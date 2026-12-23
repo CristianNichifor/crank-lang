@@ -15,11 +15,15 @@ has to be the first thing its statement evaluates.
 from dataclasses import replace
 from pathlib import Path
 import re
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_TYPES, BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Ty, deepcopy, lex
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_TYPES, BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Token, Ty, deepcopy, lex
 
 HELD = "@catch_"
 CAUGHT = "@caught_"
 TEXT_INTRINSICS = ("error_message", "error_name")
+_TEXT_NAMING_KINDS = frozenset({"name", "member"})
+_CALLED_KINDS = frozenset({"name"})
+# Exact types of metadata that is none of Node, list, tuple or dict, so it holds no syntax.
+_NO_SYNTAX = frozenset({Ty, str, bool, int, float, type(None), Token})
 
 
 def parse_handler(parser, token, operand, record):
@@ -68,6 +72,33 @@ def nodes_of(root):
                         stack.append(attr)
         elif isinstance(value, (list, tuple)): stack.extend(value)
         elif isinstance(value, dict): stack.extend(value.values())
+
+
+def _values_found(roots, kinds, wanted):
+    """The members of wanted that a node of one of kinds below roots has as its value.
+
+    The nodes are those of nodes_of. Only whether a value occurs is asked, so
+    the walk yields nothing, builds no set of every value and ends with the
+    last wanted value."""
+    missing = set(wanted)
+    found = set()
+    if not missing: return found
+    stack = [roots]
+    pop, push, extend = stack.pop, stack.append, stack.extend
+    while stack:
+        value = pop()
+        if isinstance(value, Node):
+            if value.kind in kinds and value.value in missing:
+                found.add(value.value)
+                missing.discard(value.value)
+                if not missing: break
+            if value.children: extend(value.children)
+            if value.attrs:
+                for attr in value.attrs.values():
+                    if type(attr) not in _NO_SYNTAX and isinstance(attr, (Node, list, tuple, dict)): push(attr)
+        elif isinstance(value, (list, tuple)): extend(value)
+        elif isinstance(value, dict): extend(value.values())
+    return found
 
 
 def hide_binding(fallback, name, hidden):
@@ -643,10 +674,13 @@ def split_test(test, body_name):
 
 def add_text_functions(program):
     """Declare error_message and error_name for each error enum, if the program names them."""
-    used = {n.value for n in nodes_of(program.children) if n.kind in {"name", "member"}}
-    used = [text for text in TEXT_INTRINSICS if text in used]
+    enums = [n for n in program.children if n.attrs.get("error_enum")]
     declared = {n.value for n in program.children}
-    for enum in [n for n in program.children if used and n.attrs.get("error_enum")]:
+    # Only a text that some enum still lacks can add a declaration, so only those are searched for.
+    lacking = [text for text in TEXT_INTRINSICS if any(text_function(text, enum.value) not in declared for enum in enums)]
+    used = _values_found(program.children, _TEXT_NAMING_KINDS, lacking)
+    used = [text for text in lacking if text in used]
+    for enum in enums:
         for text in used:
             if text_function(text, enum.value) not in declared: program.children.append(text_declaration(text, enum))
 
@@ -687,7 +721,8 @@ def drop_unused_text(checker):
     """Remove the text functions no checked call reaches."""
     generated = [n for n in checker.program.children if n.attrs.get("error_text")]
     if not generated: return
-    used = {n.value for n in nodes_of([n for n in checker.program.children if not n.attrs.get("error_text")]) if n.kind == "name"}
+    used = _values_found([n for n in checker.program.children if not n.attrs.get("error_text")], _CALLED_KINDS,
+                         [n.value for n in generated])
     for n in generated:
         if n.value not in used:
             checker.program.children.remove(n)

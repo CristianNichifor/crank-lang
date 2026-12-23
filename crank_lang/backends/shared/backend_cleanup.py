@@ -92,8 +92,9 @@ class DestructionPlans:
         self._active = set()
 
     def plan(self, ty: Ty) -> DestructionPlan:
-        if ty in self._plans:
-            return self._plans[ty]
+        found = self._plans.get(ty)  # one hash of the type on a hit
+        if found is not None:
+            return found
         if ty in self._active:
             raise ValueError(f'Recursive destruction type: {ty}')
         self._active.add(ty)
@@ -169,15 +170,17 @@ class DestructionPlans:
 
     def drop_functions(self, ty) -> tuple[str, ...]:
         """The Cleanup bodies that destroying ty may run, each once, in plan order."""
-        if ty not in self._drops:
-            found, pending = {}, list(reversed(self.plan(ty).actions))
-            while pending:
-                action = pending.pop()
-                if isinstance(action, CallDrop): found[action.function] = None
-                nested = getattr(action, 'plan', None) or getattr(action, 'element', None) or getattr(action, 'payload', None)
-                if nested is not None: pending.extend(reversed(nested.actions))
-            self._drops[ty] = tuple(found)
-        return self._drops[ty]
+        known = self._drops.get(ty)  # one hash of the type on a hit
+        if known is not None:
+            return known
+        found, pending = {}, list(reversed(self.plan(ty).actions))
+        while pending:
+            action = pending.pop()
+            if isinstance(action, CallDrop): found[action.function] = None
+            nested = getattr(action, 'plan', None) or getattr(action, 'element', None) or getattr(action, 'payload', None)
+            if nested is not None: pending.extend(reversed(nested.actions))
+        known = self._drops[ty] = tuple(found)
+        return known
 
 
 @dataclass(frozen=True)
@@ -219,16 +222,21 @@ class Scope:
 
     def release_temporaries(self, start: int) -> tuple[Owner, ...]:
         """Remove only temporaries since mark, returning reverse destruction order."""
-        if type(start) is not int or not 0 <= start <= len(self.owners):
+        owners = self.owners
+        if type(start) is not int or not 0 <= start <= len(owners):
             raise ValueError(f'Invalid owner mark: {start}')
-        suffix = self.owners[start:]
-        self.owners[start:] = [owner for owner in suffix if not owner.temporary]
-        return tuple(owner for owner in reversed(suffix) if owner.temporary and not owner.forgotten)
+        if start == len(owners):
+            return ()  # nothing was registered since the mark
+        suffix = owners[start:]
+        owners[start:] = [owner for owner in suffix if not owner.temporary]
+        return tuple([owner for owner in reversed(suffix) if owner.temporary and not owner.forgotten])
 
 
 def join_owners(first, second):
     """Owners still tracked after both branches: a branch that moved one forgot it."""
-    return [[x if x.forgotten else y for x, y in zip(a, b)] + b[len(a):] for a, b in zip(first, second)]
+    # A scope without owners at the first join point takes the second list as it is.
+    return [[x if x.forgotten else y for x, y in zip(a, b)] + b[len(a):] if a else b[:]
+            for a, b in zip(first, second)]
 
 
 class CleanupScheduler:
@@ -283,7 +291,18 @@ class CleanupScheduler:
         if type(depth) is not int or not 0 <= depth <= len(self.scopes):
             raise ValueError(f'Invalid cleanup depth: {depth}')
         for scope in reversed(self.scopes[depth:]):
+            if not scope.owners and not scope.defers:
+                continue  # nothing is yielded for this scope, so nothing can register an owner in it
             pending = [owner for owner in reversed(scope.owners) if owner.temporary and not owner.forgotten] if pending_first else []
             yield from pending
             yield from reversed(scope.defers)
-            yield from (owner for owner in reversed(scope.owners) if not owner.forgotten and not any(owner is ended for ended in pending))
+            # The owner list is read here, after the defers; each owner is filtered when it is reached.
+            if pending:
+                ended = {id(owner) for owner in pending}  # pending keeps them alive, so ids are identities
+                for owner in reversed(scope.owners):
+                    if not owner.forgotten and id(owner) not in ended:
+                        yield owner
+            else:
+                for owner in reversed(scope.owners):
+                    if not owner.forgotten:
+                        yield owner

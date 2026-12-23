@@ -22,8 +22,13 @@ _BUILTIN_TYPES = LANGUAGE_INTEGERS | {
     'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator', 'IO'}
 
 
+# json.dumps builds an equal encoder on every call when separators are given.
+# The encoder holds only this fixed configuration, never an encoded value.
+_encode = json.JSONEncoder(separators=(',', ':'), ensure_ascii=True).encode
+
+
 def _hash(value):
-    return sha256(json.dumps(value, separators=(',', ':'), ensure_ascii=True).encode('utf-8')).hexdigest()
+    return sha256(_encode(value).encode('utf-8')).hexdigest()
 
 
 def _strings(record, *fields):
@@ -32,8 +37,8 @@ def _strings(record, *fields):
 
 
 def _digest(value):
-    if (type(value) is not str or len(value) != 64
-            or any(c not in '0123456789abcdefABCDEF' for c in value)):
+    # str.strip leaves '' exactly when every character is a hexadecimal digit.
+    if type(value) is not str or len(value) != 64 or value.strip('0123456789abcdefABCDEF'):
         raise ValueError('Identity digests require a 64-character hexadecimal string')
 
 
@@ -45,7 +50,9 @@ class DeclarationId:
     name: str
 
     def __post_init__(self):
-        _strings(self, 'module_path', 'namespace', 'kind', 'name')
+        if (type(self.module_path) is not str or type(self.namespace) is not str
+                or type(self.kind) is not str or type(self.name) is not str):
+            raise ValueError('Identity string fields require plain immutable strings')
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,14 +72,16 @@ class DeclarationIdentity:
     def __post_init__(self):
         if type(self.declaration_id) is not DeclarationId or type(self.ambiguous) is not bool:
             raise ValueError('Declaration identity requires a frozen ID and boolean ambiguity')
-        if (any(type(getattr(self, field)) is not int for field in
-                ('occurrence', 'start', 'end', 'line', 'column'))
+        if (type(self.occurrence) is not int or type(self.start) is not int
+                or type(self.end) is not int or type(self.line) is not int
+                or type(self.column) is not int
                 or self.occurrence < 0 or self.start < 0 or self.end < self.start
                 or self.line < 1 or self.column < 1):
             raise ValueError('Declaration identity requires valid integer positions/occurrence')
-        for value in (self.signature_sha256, self.body_sha256,
-                      self.diagnostic_revision_sha256, self.spelling_sha256):
-            _digest(value)
+        _digest(self.signature_sha256)
+        _digest(self.body_sha256)
+        _digest(self.diagnostic_revision_sha256)
+        _digest(self.spelling_sha256)
 
     @property
     def source_location_sha256(self):
@@ -168,9 +177,11 @@ def canonical_substitution(value, data=None, *, _depth=0):
 
 def function_instance_id(source_declaration_id, parameters, mapping, *, data=None):
     """Build a stable structural instance ID without using specialization order."""
-    if (type(source_declaration_id) is not tuple or len(source_declaration_id) != 4
-            or any(type(part) is not str for part in source_declaration_id)):
+    if type(source_declaration_id) is not tuple or len(source_declaration_id) != 4:
         return None
+    for part in source_declaration_id:
+        if type(part) is not str:
+            return None
     substitutions = []
     for name, comptime in parameters:
         if type(name) is not str or type(comptime) is not bool:
@@ -238,8 +249,9 @@ def build_module_identity(path, source, program, *, source_sha256=None, _tokens=
         occurrence = occurrences[identity]
         occurrences[identity] += 1
         split = _body_start(selected) if node.kind in {'fn', 'test'} else len(selected)
-        signature = tuple((t.kind, t.text) for t in selected[:split])
-        body = tuple((t.kind, t.text) for t in selected[split:])
+        # JSON writes a list exactly as it writes a tuple.
+        signature = [(t.kind, t.text) for t in selected[:split]]
+        body = [(t.kind, t.text) for t in selected[split:]]
         first, last = selected[0], selected[-1]
         declarations.append(DeclarationIdentity(
             identity, occurrence, names[namespace, node.value] > 1,

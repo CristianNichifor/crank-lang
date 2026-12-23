@@ -16,6 +16,9 @@ _AUTHORITY_CALLS = frozenset({'system_allocator', 'allocator_of', *ALLOCATOR_FOR
                               'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'})
 _OTHER_STORAGE = frozenset({'arena', 'arena_from_slice', 'arena_from_address', 'os.args', 'os.env', 'allocator_read_file'})
 _AUTHORITY_TYPES = frozenset({'Allocator', 'SystemAllocator', 'NativeAllocator'})
+_REGION_CALLS = frozenset({'arena_from_slice', 'arena_from_address'})
+# The attributes that _region_and_authority reads.
+_WALKED_ATTRS = frozenset({'params', 'fields', 'body', 'else'})
 # Walk categories by exact class, resolved once per class with isinstance.
 _SKIP, _TYPE, _NODE, _DICT, _SEQUENCE = range(5)
 # Exact classes of attribute values that hold nothing to walk.
@@ -66,33 +69,50 @@ def uses_arena(ir):
     if _signature_uses_arena(ir):
         return True
     # Reachability is order-independent, so each type, node and container
-    # is visited once; scalars are skipped by class.
+    # is read once. A type or scalar of an attribute is read where it is
+    # met and a list is queued without its scalars; none of them is queued.
     pending = list(ir.functions.values())
     seen = set()
+    clean = set()  # ids of the types that reach no arena type
     categories = {}
+    leaves = _LEAVES
     while pending:
         value = pending.pop()
         cls = type(value)
-        category = categories.get(cls)
-        if category is None:
-            category = categories[cls] = _category(cls)
-        if category is _SKIP:
-            continue
+        if cls is not Node:
+            category = categories.get(cls)
+            if category is None:
+                category = categories[cls] = _category(cls)
+            if category is _SKIP:
+                continue
+            if category is _TYPE:
+                if id(value) not in clean:
+                    if _arena_type(value): return True
+                    clean.add(id(value))
+                continue
+            if category is not _NODE:
+                if id(value) not in seen:
+                    seen.add(id(value))
+                    pending.extend(value.values() if category is _DICT else value)
+                continue
         if id(value) in seen:
             continue
         seen.add(id(value))
-        if category is _TYPE:
-            if value.name in _ARENA_TYPES: return True
-            if value.elem is not None:
-                pending.append(value.elem)
-            pending.extend(value.args)
-        elif category is _NODE:
-            if value.kind == 'call' and value.children[0].value in _ARENA_CALLS:
-                return True
-            pending.extend(value.children)
-            pending.extend(value.attrs.values())
-        elif category is _DICT: pending.extend(value.values())
-        else: pending.extend(value)
+        children = value.children
+        if value.kind == 'call' and children[0].value in _ARENA_CALLS:
+            return True
+        if children: pending.extend(children)
+        for item in value.attrs.values():
+            cls = type(item)
+            if cls is Ty:
+                if id(item) not in clean:
+                    if _arena_type(item): return True
+                    clean.add(id(item))
+            elif cls is list:
+                if item and id(item) not in seen:
+                    seen.add(id(item))
+                    pending.extend([part for part in item if type(part) not in leaves])
+            elif cls not in leaves: pending.append(item)
     return False
 
 
@@ -132,6 +152,7 @@ def direct_heap_calls(ir):
     if uses_native_providers(ir): return ir, uses_arena(ir)
     holders = set()   # the functions that make or are lent the system heap
     types, categories = {}, {}
+    leaves = _LEAVES
     for name, function in ir.functions.items():
         holds = any(parameter.attrs['type'].name in BORROWED for parameter in function.attrs['params'])
         arena = False
@@ -139,32 +160,40 @@ def direct_heap_calls(ir):
         while pending:
             value = pending.pop()
             cls = type(value)
-            category = categories.get(cls)
-            if category is None: category = categories[cls] = _category(cls)
-            if category is _SKIP: continue
-            if category is _TYPE:
-                if not arena:
-                    arena = types.get(id(value))
-                    if arena is None: arena = types[id(value)] = _arena_type(value)
-                continue
+            if cls is Node: category = _NODE
+            else:
+                category = categories.get(cls)
+                if category is None: category = categories[cls] = _category(cls)
+                if category is _SKIP: continue
+                if category is _TYPE:
+                    if not arena:
+                        arena = types.get(id(value))
+                        if arena is None: arena = types[id(value)] = _arena_type(value)
+                    continue
             if id(value) in seen: continue
             seen.add(id(value))
             if category is _NODE:
+                children = value.children
                 if value.kind == 'call':
-                    callee = value.children[0].value
+                    callee = children[0].value
                     if callee in _ARENA_CALLS:
                         if _other_storage(callee, value): return ir, True
                         arena = True
                         if callee in MAKING: holds = True
-                pending.extend(value.children)
-                # A type of an attribute is read here and a scalar is skipped; neither is queued.
+                if children: pending.extend(children)
+                # A type of an attribute is read here, a scalar is skipped and a
+                # list is queued without its scalars; none of them is queued.
                 for item in value.attrs.values():
                     cls = type(item)
                     if cls is Ty:
                         if not arena:
                             arena = types.get(id(item))
                             if arena is None: arena = types[id(item)] = _arena_type(item)
-                    elif cls not in _LEAVES: pending.append(item)
+                    elif cls is list:
+                        if item and id(item) not in seen:
+                            seen.add(id(item))
+                            pending.extend([part for part in item if type(part) not in leaves])
+                    elif cls not in leaves: pending.append(item)
             elif category is _DICT: pending.extend(value.values())
             else: pending.extend(value)
         if holds: holders.add(name)
@@ -200,7 +229,7 @@ def _region_and_authority(ir, region, authority):
         children = node.children
         if node.kind == 'call':
             callee = children[0].value
-            if not region and callee in {'arena_from_slice', 'arena_from_address'}:
+            if not region and callee in _REGION_CALLS:
                 region = True
             if not authority and callee in _AUTHORITY_CALLS:
                 authority = True
@@ -211,6 +240,10 @@ def _region_and_authority(ir, region, authority):
             if type_index is not None:
                 children = [child for index, child in enumerate(children) if index != type_index]
         attrs = node.attrs
+        # Most nodes hold none of the four attributes this walk reads.
+        if _WALKED_ATTRS.isdisjoint(attrs):
+            if children: pending.extend(children)
+            continue
         if not authority:
             params = attrs.get('params')
             if params and any(p.attrs['type'].name in _AUTHORITY_TYPES for p in params):

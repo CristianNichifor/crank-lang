@@ -788,6 +788,14 @@ class _ProgramParseCache(ParseCache):
     that cannot be frozen stays a live private copy, as in the inherited cache.
     Bytes that do not load are dropped by the request that asked for them: it
     parses the source again and keeps that revision as a live private copy.
+
+    The bytes written here hold a plain Token or Node as its field values in
+    field order, and a hit rebuilds it by calling the class on them. No field
+    name is written per record and no state dict is built per record on a hit.
+    A record with any other attribute layout or a subclass is written with its
+    named state, and a tree this form cannot write (a Node that is reached
+    again through its own fields without passing a list or dict) is written as
+    _FrozenTree.freeze writes it, so what a hit returns is unchanged.
     """
     def __init__(self, max_entries=128, *, collect_identities=False):
         super().__init__(max_entries, collect_identities=collect_identities)
@@ -805,11 +813,56 @@ class _ProgramParseCache(ParseCache):
         self.max_entries = max(self.max_entries, len(self._request_paths))
         return super()._parse(path, source, item_docs=item_docs)
 
+    @staticmethod
+    def _positional(record):
+        """The field names of a dataclass that record(*values) rebuilds exactly, or None."""
+        from dataclasses import fields
+        if hasattr(record, '__post_init__') or '__slots__' in vars(record):
+            return None
+        names = tuple(field.name for field in fields(record) if field.init)
+        return names if len(names) == len(fields(record)) else None
+
+    @classmethod
+    def _freeze(cls, tree):
+        """tree as a _FrozenTree with positional Token and Node records, or None."""
+        from crank_lang.frontend.frontend import StaticTable, Token
+        from crank_lang.semantics.affine import Affine
+        shared = []
+
+        def position(value):
+            shared.append(value)
+            return _shared_record, (len(shared) - 1,)
+
+        def record(names):
+            def reduce(value):
+                # Exact type by dispatch. Any other set or order of attributes is
+                # written with its names, as the default reduction writes it.
+                state = vars(value)
+                if tuple(state) == names:
+                    return type(value), tuple(state.values())
+                return value.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
+            return reduce
+        table = {Ty: position, Affine: position, StaticTable: position}
+        for plain in (Token, Node):
+            names = cls._positional(plain)
+            if names is not None:
+                table[plain] = record(names)
+        try:
+            stream = io.BytesIO()
+            pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
+            pickler.dispatch_table = table
+            pickler.dump(tree)
+        except _FROZEN_TREE_FAILURES:
+            return None
+        return _FrozenTree(stream.getvalue(), tuple(shared))
+
     def _retain(self, key, result):
         if self._keep_live == key:
             self._keep_live = None
         else:
-            frozen = _FrozenTree.freeze(result)
+            # A Node is written after its fields: a cycle that reaches it without
+            # passing a list or dict is not writable positionally.
+            frozen = self._freeze(result) or _FrozenTree.freeze(result)
             if frozen is not None:
                 return frozen
         return super()._retain(key, result)

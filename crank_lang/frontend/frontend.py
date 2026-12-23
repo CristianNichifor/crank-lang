@@ -411,6 +411,7 @@ BUFFER_TYPE_OPERANDS = {"buffer", "buffer.reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
+_VIEWED_NAMES = frozenset({"array", "buffer", "slice"})
 ATOMIC_CELL_TYPES = NUMBERS | {"bool"}
 ATOMIC_ORDERS = frozenset({"relaxed", "sequentially_consistent", "acquire", "release", "acquire_release"})
 ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "sequentially_consistent"})
@@ -976,14 +977,24 @@ def mentions_ref(ty):
 
 def expression_children(node):
     """Return runtime operands of a lowered expression, including record fields."""
-    children = node.children
     if node.kind == "call":
-        type_index = 0 if children[0].value == "native_allocator" else TYPE_OPERAND_POSITIONS.get(children[0].value)
+        children = node.children
+        callee = children[0].value
+        type_index = 0 if callee == "native_allocator" else TYPE_OPERAND_POSITIONS.get(callee)
+        # One fresh list per call: the callee is sliced off and the type operand deleted in place.
         children = children[1:]
-        if type_index is not None:
-            children = children[:type_index] + children[type_index + 1:]
-    fields = node.attrs.get("fields")
-    return [*children, *fields.values()] if fields else children
+        if type_index is not None and type_index < len(children):
+            del children[type_index]
+        fields = node.attrs.get("fields")
+        if fields:
+            children.extend(fields.values())
+        return children
+    # Any other node without fields returns its own list, as it always has.
+    if "fields" in node.attrs:
+        fields = node.attrs["fields"]
+        if fields:
+            return [*node.children, *fields.values()]
+    return node.children
 
 
 # Token kinds in match order, each with the pattern of its spellings.
@@ -1341,26 +1352,60 @@ def static_table_node(node, table):
     return node
 
 
+# Values that hold no node, by exact type. A liveness list of binding numbers
+# or a dict of effect flags is only such values, so static_tables() never
+# puts it on its stack. A type outside this set is walked as before.
+_TABLE_WALK_LEAVES = frozenset((Ty, int, str, bool, float, _NONE_TYPE, StaticTable))
+
+
 def static_tables(nodes):
     """Distinct static tables referenced from a node tree, in first-use order."""
     found, stack = {}, list(nodes)
+    pop, push, extend = stack.pop, stack.append, stack.extend
+    leaves, only_leaves = _TABLE_WALK_LEAVES, _TABLE_WALK_LEAVES.issuperset
     while stack:
-        value = stack.pop()
-        if isinstance(value, Node):
+        value = pop()
+        kind = type(value)
+        if kind is Node:
             if value.kind == "static_table":
                 table = value.attrs["static_table"]
                 found.setdefault(table.symbol, table)
             if value.children:
-                stack.extend(reversed(value.children))
-            # Most attributes are resolved types or scalars. Filter them in
-            # this loop without constructing a generator for every node.
+                extend(reversed(value.children))
+            # Most attributes are resolved types or scalars, and most lists
+            # are empty or hold binding numbers. Drop those here: a pushed
+            # value costs a pop and a dispatch for it and for each element.
+            for attr in value.attrs.values():
+                kind = type(attr)
+                if kind in leaves: continue
+                if kind is list:
+                    if attr and not only_leaves(map(type, attr)): push(attr)
+                elif kind is Node or isinstance(attr, (Node, list, tuple, dict)):
+                    push(attr)
+        elif kind in leaves:
+            continue
+        elif kind is list or kind is tuple:
+            extend(reversed(value))
+        elif kind is dict:
+            # A dict of lists (effects by parameter) is common; skip the
+            # lists that hold no node, as for an attribute.
+            for item in value.values():
+                kind = type(item)
+                if kind in leaves: continue
+                if kind is not list or item and not only_leaves(map(type, item)): push(item)
+        elif isinstance(value, Node):
+            if value.kind == "static_table":
+                table = value.attrs["static_table"]
+                found.setdefault(table.symbol, table)
+            if value.children:
+                extend(reversed(value.children))
             for attr in value.attrs.values():
                 if type(attr) is not Ty and isinstance(attr, (Node, list, tuple, dict)):
-                    stack.append(attr)
+                    push(attr)
         elif isinstance(value, (list, tuple)):
-            stack.extend(reversed(value))
+            extend(reversed(value))
         elif isinstance(value, dict):
-            stack.extend(value.values())
+            extend(value.values())
     return list(found.values())
 
 
@@ -4735,11 +4780,23 @@ class Checker(ViewTypes):
         # copy duplicates no ownership and carries no borrow out of the place.
         return self.buffer_element_kind(ty) == 'copy' and not self.owns_value(ty)
     def check_projection(self, n, ty, readonly_slice=False, owning_ok=False):
+        # Only a node marked as a projection of an owning element or of a borrowed
+        # place can be rejected here; expr() tests the same two marks before calling.
         if ty.name in _SCALAR_NAMES or ty.name in self.generics:
             return
-        if n.attrs.get("owning_element_projection") and not owning_ok and not (readonly_slice and ty.name in {'array', 'buffer', 'slice'}) and not self.plain_value(ty):
-            self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
-        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer", "slice"}) and not (owning_ok and n.attrs.get("alias_mut")) and not (n.attrs.get("alias_mut") and not self.owns_value(ty)) and not self.plain_value(ty) and not self.derived_equal():
+        attrs = n.attrs
+        owning = attrs.get("owning_element_projection") and not owning_ok
+        borrowed = attrs.get("borrowed_projection")
+        if not (owning or borrowed) or (readonly_slice and ty.name in _VIEWED_NAMES):
+            return
+        if owning:
+            if not self.plain_value(ty):
+                self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
+            # A plain value also passes the borrowed rule below, which asks the same question.
+            return
+        if attrs.get("alias_mut") and (owning_ok or not self.owns_value(ty)):
+            return
+        if not self.plain_value(ty) and not self.derived_equal():
             self.fail("E122", "A borrowed aggregate requires a projection or a read-only view", n)
     def derived_equal(self):
         # The generated equal() of impl Equal from fields only reads both operands of its one ==.
@@ -4773,7 +4830,10 @@ class Checker(ViewTypes):
                 from crank_lang.frontend.constant_values import holds_views
                 if holds_views(self, ty) and "constant" not in self.current.attrs:
                     self.fail("E713", f"A copy of {n.value} would be an array of views; use {n.value}[i], {n.value}.len or a for loop", n)
-            self.check_projection(n, ty, readonly_slice)
+            # check_projection only rejects a node that carries one of these marks.
+            attrs = n.attrs
+            if "borrowed_projection" in attrs or "owning_element_projection" in attrs:
+                self.check_projection(n, ty, readonly_slice)
         return ty
     def check_repeated(self, n):
         """Every element of { repeat value } is a copy, so a call in value may only build data."""
