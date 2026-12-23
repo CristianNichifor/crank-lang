@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Install the current committed Crank toolchain into a new local directory."""
 import argparse
+import importlib.util
 import io
+import marshal
 import os
 from pathlib import Path
+import py_compile
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
+import types
 
 ROOT = Path(__file__).resolve().parents[1]
 INPUTS = ('crank', 'crank-stream', 'crank.py', 'crank_lang', 'base', 'core',
@@ -55,7 +60,41 @@ def unpack(data, folder):
                 raise ValueError(f'unsupported installation entry {entry.name!r}')
 
 
-def install(destination):
+def bytecode_path(source):
+    """Where this interpreter looks for the bytecode of an installed source.
+
+    Spelled out instead of asked of importlib, whose answer follows
+    PYTHONPYCACHEPREFIX out of the installation."""
+    tag = sys.implementation.cache_tag
+    if tag is None:
+        raise ValueError('this Python does not keep bytecode files, so there is nothing to prewarm')
+    return source.parent / '__pycache__' / f'{source.name[:-3]}.{tag}.pyc'
+
+
+def prewarm(folder, home):
+    """Compile every Python source under folder for the interpreter running the installer.
+
+    Each file records the hash of its source and asks the importer to check it
+    (PEP 552), so a moved or copied installation keeps its bytecode and an
+    edited source is compiled again. Code names its source under home, where the
+    installation will stand. Optimized runs (-O) and other Python versions look
+    for other file names, find none and compile the sources as before."""
+    sources = sorted(path for path in folder.rglob('*.py') if path.is_file())
+    for source in sources:
+        cached = bytecode_path(source)
+        py_compile.compile(str(source), cfile=str(cached), dfile=str(home / source.relative_to(folder)),
+                           doraise=True, optimize=0,
+                           invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+        # Read back what the importer will read: its header must accept this source.
+        data = cached.read_bytes()
+        if (data[:4] != importlib.util.MAGIC_NUMBER or int.from_bytes(data[4:8], 'little') != 0b11 or
+                data[8:16] != importlib.util.source_hash(source.read_bytes()) or
+                not isinstance(marshal.loads(data[16:]), types.CodeType)):
+            raise ValueError(f'bytecode written for {source.relative_to(folder).as_posix()} does not match its source')
+    return len(sources)
+
+
+def install(destination, *, prewarm_bytecode=False):
     parent = destination.parent.resolve(strict=True)
     target = parent / destination.name
     if not destination.name or destination.name == '..' or os.path.lexists(target):
@@ -73,6 +112,9 @@ def install(destination):
         stage.mkdir(mode=0o700)
         unpack(data, stage)
         (stage / 'REVISION').write_text(commit + '\n', encoding='ascii')
+        if prewarm_bytecode:
+            # Still in staging: a source that does not compile leaves the destination absent.
+            prewarm(stage, target)
         if os.path.lexists(target):
             raise FileExistsError(target)
         stage.rename(target)
@@ -82,10 +124,14 @@ def install(destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('destination', type=Path, help='New directory under an existing parent')
+    parser.add_argument('--prewarm-bytecode', action='store_true',
+                        help='Also compile the Python sources for this interpreter, so that the first '
+                             'command and a read-only installation start without compiling them')
     args = parser.parse_args()
     try:
-        target = install(args.destination)
-    except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as exc:
+        target = install(args.destination, prewarm_bytecode=args.prewarm_bytecode)
+    except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError,
+            py_compile.PyCompileError) as exc:
         parser.error(str(exc))
     print(target / 'crank')
 
