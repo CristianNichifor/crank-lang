@@ -4,6 +4,7 @@ A rule may refuse a place itself when it knows the reason; source_fixes.py
 proves the others by compiling the rewritten file.
 """
 from dataclasses import dataclass
+import re
 
 from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import LEAVING, VOID, Node, Parser, Ty
@@ -293,9 +294,74 @@ def closure_types(p):
         yield place
 
 
+def _view_call(node):
+    return node.kind == "call" and len(node.children) == 2 and node.children[0].kind == "name" and node.children[0].value == "view"
+
+
+def _named_place(node):
+    """Whether node is a name or a field path of one: reading it calls nothing and cannot trap."""
+    while node.kind == "member": node = node.children[0]
+    return node.kind == "name"
+
+
+def redundant_views(checker, calls):
+    """The "(" of each view(place) that a checked call passes where the callee already asks for that slice,
+    with the "(" of the call and the checker's name of the callee.
+
+    All of these hold for every checked copy of the call: the callee is a
+    declared function without comptime parameters, so no type is inferred from
+    the argument, and not a closure the checker put in place of a function
+    value; the parameter is a read-only []T; the place is a name or a field
+    path whose type is an array, buffer or slice of exactly T; and the result
+    is void or a plain value, with or without an error, so no borrow of the
+    argument outlives the call."""
+    kept, dropped = {}, set()
+    for node in calls:
+        views = [(at, arg) for at, arg in enumerate(node.children[1:]) if _view_call(arg)]
+        if not views: continue
+        callee = checker.functions.get(node.children[0].value) if node.children[0].kind == "name" else None
+        params = callee.attrs["params"] if callee is not None else []
+        result = callee.attrs.get("return") if callee is not None else None
+        if result is not None and result.name == "error": result = result.elem
+        sound = (callee is not None and "closure" not in callee.attrs and len(params) == len(node.children) - 1
+                 and not any(q.attrs["comptime"] for q in params)
+                 and (result is None or result == VOID or checker.plain_value(result)))
+        for at, arg in views:
+            start = arg.token.start
+            wanted = params[at].attrs["type"] if sound else None
+            got = arg.children[1].attrs.get("resolved")
+            if (sound and not params[at].attrs["mutable"] and wanted.name == "slice" and _named_place(arg.children[1])
+                    and got is not None and got.name in {"array", "buffer", "slice"} and got.elem == wanted.elem
+                    and arg.attrs.get("resolved") == wanted and kept.get(start, (node.token.start, callee.value)) == (node.token.start, callee.value)):
+                kept[start] = node.token.start, callee.value
+            else: dropped.add(start)
+    return {start: found for start, found in kept.items() if start not in dropped}
+
+
+def view_arguments(p, evidence):
+    """total(view(items)) -> total(items), where a read-only []T parameter already borrows the named array, buffer or slice"""
+    for start, (call, callee) in sorted(evidence.views.items()):
+        index, outer = p.at.get(start), p.at.get(call)
+        if index is None or outer is None or p.tokens[index].text != "(" or p.tokens[index - 1].text != "view": continue
+        # The call names the function it declares, bundled modules included: a function value or a
+        # specialized copy has another name.
+        written = p.tokens[outer - 1]
+        if written.kind != "id" or not re.fullmatch(r"(m\d+__)?" + re.escape(written.text), callee): continue
+        close = p.match.get(index)
+        # The view is one whole argument: not mut view(...), not view(...)[a..b] and not a member of it.
+        if close is None or p.tokens[index - 2].text not in {"(", ","} or p.tokens[close + 1].text not in {",", ")"}: continue
+        if any(t.kind != "id" and t.text != "." for t in p.tokens[index + 1:close]): continue
+        name = p.tokens[index - 1]
+        place = Place("view-arguments", name.line, [(name.start, p.tokens[index + 1].start, ""), (p.tokens[close - 1].end, p.tokens[close].end, "")])
+        if p.commented(name.start, p.tokens[close].end): place.refused = "a comment would be lost"
+        yield place
+
+
 # In the order they run: no rule makes a new place for one before it.
 SYNTAX_RULES = {"catch-exit": leaving_handlers, "field-shorthand": field_shorthand,
                 "final-return": final_returns, "byte-strings": byte_strings, "repeat": repeated_values, "range-loops": range_loops}
-RULES = {**SYNTAX_RULES, "type-arguments": type_arguments, "closure-types": closure_types}
+RULES = {**SYNTAX_RULES, "type-arguments": type_arguments, "closure-types": closure_types, "view-arguments": view_arguments}
 # Whether a place qualifies is the checker's answer, so one it rejects was never a place.
-TYPED_RULES = frozenset({"byte-strings", "type-arguments", "closure-types"})
+TYPED_RULES = frozenset({"byte-strings", "type-arguments", "closure-types", "view-arguments"})
+# These read the checker's Evidence for the file as it is, so each runs alone and is not part of syntax.
+EVIDENCE_RULES = frozenset({"type-arguments", "view-arguments"})
