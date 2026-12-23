@@ -914,7 +914,18 @@ def expression_children(node):
     return [*children, *fields.values()] if fields else children
 
 
-_PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^~\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')
+# Token kinds in match order, each with the pattern of its spellings.
+_LEXEMES = (
+    ("space", r"[ \t\r]+"),
+    ("comment", r"//[^\n]*"),
+    ("nl", r"\n"),
+    ("number", r"0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})'"),
+    ("string", r'"(?:\\.|[^"\\\n])*"'),
+    ("id", r"[A-Za-z_][A-Za-z_0-9]*"),
+    ("op", r"->|==|!=|<=|>=|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^~\-]"),
+    ("bad", r"'(?:\\.|[^'\\\n])*'|."),
+)
+_PATTERN = re.compile("|".join(f"(?P<{kind}>{pattern})" for kind, pattern in _LEXEMES))
 
 # Spellings the parser matches by SymbolId. Every symbol table starts with
 # them in this order, so their ids are the same in every parse. Each must lex
@@ -933,7 +944,15 @@ _FIXED_SPELLINGS = (
 # The same alternatives without names: findall then returns plain spellings,
 # which are contiguous because "bad" takes any other character. The kind is
 # read from the first character, so no match object is built per token.
-_SPELLINGS = re.compile(re.sub(r"\(\?P<\w+>", "(?:", _PATTERN.pattern))
+# The alternatives are tried most frequent first. A kind may move ahead of
+# another only when no spelling of one starts with a first character of the
+# other, so the first alternative that matches at a position is the same as in
+# _PATTERN: "comment" stays ahead of "op" (both start with "/") and "number"
+# and "string" stay ahead of "bad" (quotes). _LONE_OPERATORS are the operators
+# that begin no longer operator and no comment, tried ahead of the other "op" spellings.
+_LONE_OPERATORS = r"[{}()\[\],:;~]"
+_SPELLING_ORDER = ("id", "space", _LONE_OPERATORS, "nl", "number", "string", "comment", "op", "bad")
+_SPELLINGS = re.compile("|".join(dict(_LEXEMES).get(kind, kind) for kind in _SPELLING_ORDER))
 _KIND_BY_FIRST = dict.fromkeys(" \t\r", "space")
 _KIND_BY_FIRST["\n"] = "nl"
 _KIND_BY_FIRST.update(dict.fromkeys("0123456789", "number"))
@@ -1031,31 +1050,30 @@ def lex(source, *, symbols=None, file="", _view=None, _lossless=True):
     find, intern, texts = symbols.find, symbols.intern, symbols.texts
     add_token, add_significant, add_symbol = tokens.append, significant.append, significant_symbols.append
     kind_by_first = _KIND_BY_FIRST.get
-    line, col, start = 1, 1, 0
+    # A column is start - line_base: only a newline updates the line state.
+    line, start, line_base = 1, 0, -1
     for text in _SPELLINGS.findall(source):
         end = start + len(text)
         kind = kind_by_first(text[0]) or _kind_of(text)
         if kind == "id" or kind == "op":
             symbol = find(text)
             if symbol is None: symbol = intern(text)
-            t = Token(kind, texts[symbol], start, end, line, col, file)
+            t = Token(kind, texts[symbol], start, end, line, start - line_base, file)
             if _lossless: add_token(t)
             add_significant(t); add_symbol(symbol)
-            col += end - start
         elif kind == "space" or kind == "comment":
-            if _lossless: add_token(Token(kind, text, start, end, line, col, file))
-            col += end - start
+            if _lossless: add_token(Token(kind, text, start, end, line, start - line_base, file))
         elif kind == "nl":
-            if _lossless: add_token(Token(kind, text, start, end, line, col, file))
-            line, col = line + 1, 1
+            if _lossless: add_token(Token(kind, text, start, end, line, start - line_base, file))
+            line += 1; line_base = start
         else:
-            t = Token(kind, text, start, end, line, col, file)
+            t = Token(kind, text, start, end, line, start - line_base, file)
             if _lossless: add_token(t)
             add_significant(t); add_symbol(NO_SYMBOL)
             if kind == "bad": diagnostics.append(_unexpected(t))
-            col += end - start
         start = end
-    t = Token("eof", "<eof>", len(source), len(source), line, col, file)
+    start = len(source)
+    t = Token("eof", "<eof>", start, start, line, start - line_base, file)
     if _lossless: tokens.append(t)
     significant.append(t)
     significant_symbols.append(NO_SYMBOL)
