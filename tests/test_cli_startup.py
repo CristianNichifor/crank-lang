@@ -1,5 +1,7 @@
 """Common CLI paths should import only the stages they use."""
 from pathlib import Path
+import argparse
+import json
 import subprocess
 import sys
 import tempfile
@@ -15,8 +17,136 @@ finally:
     print(*sorted(name for name in sys.modules if name.startswith('crank_lang.')), sep='\\n', file=sys.stderr)
 """
 
+ALL_MODULES = PROBE.replace(" if name.startswith('crank_lang.')", "")
+
+
+def described(parser):
+    """What a parser accepts and prints, with the parsers of its subcommands."""
+    rows = [parser.prog, parser.description, parser.allow_abbrev, parser.format_help()]
+    for action in parser._actions:
+        choices = action.choices
+        if isinstance(action, argparse._SubParsersAction):
+            choices = {name: described(child) for name, child in choices.items()}
+        elif choices is not None:
+            choices = list(choices)
+        rows.append((type(action).__name__, action.option_strings, action.dest, action.nargs, action.const,
+                     action.default, action.type, choices, action.required, action.help, action.metavar))
+    rows.append([[action.dest for action in group._group_actions] + [group.required]
+                 for group in parser._mutually_exclusive_groups])
+    return rows
+
+
+def commands(parser):
+    return next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction)).choices
+
+
+class OneCommandParserTests(unittest.TestCase):
+    """A command line that names a command builds that parser alone; it must be the same parser."""
+    def test_each_command_alone_equals_its_parser_among_all(self):
+        import crank
+        every = commands(crank.command_parser()[0])
+        self.assertGreater(len(every), 30)
+        for name, expected in every.items():
+            with self.subTest(command=name):
+                alone = commands(crank.command_parser(name)[0])
+                self.assertEqual(list(alone), [name])
+                self.assertEqual(described(alone[name]), described(expected))
+
+    def test_a_word_that_names_no_command_gets_every_command(self):
+        import crank
+        every = list(commands(crank.command_parser()[0]))
+        for word in ("chekc", "", "Check"):
+            with self.subTest(word=word):
+                self.assertEqual(list(commands(crank.command_parser(word)[0])), every)
+
+    def test_the_parsers_that_handlers_use_are_the_real_ones(self):
+        import crank
+        for name, place in (("run-wasi-filter", 1), ("fuzz", 2)):
+            with self.subTest(command=name):
+                result = crank.command_parser(name)
+                self.assertIs(result[place], commands(result[0])[name])
+        self.assertEqual(crank.command_parser("check")[3], crank.command_parser()[3])
+
+    def test_help_keeps_the_layout_of_argparse_at_any_terminal_width(self):
+        # The formatter asks for the width when it first lays out text; argparse asks when it is made.
+        import crank
+        from unittest import mock
+        def text(formatter, action):
+            parser = argparse.ArgumentParser(prog="crank sample", formatter_class=formatter,
+                                             description="Compile a complete program. " * 6)
+            parser.add_argument("file", nargs="?", help="Source file of the program. " * 5)
+            parser.add_argument("--native-artifact", choices=["exe", "shared", "both", "static"],
+                                help="Select native link products. " * 5)
+            for number in range(8): parser.add_argument(f"--option-{number}", metavar="VALUE")
+            return getattr(parser, action)()
+        for columns in ("20", "50", "80", "132"):
+            for action in ("format_help", "format_usage"):
+                with self.subTest(columns=columns, action=action), mock.patch.dict("os.environ", COLUMNS=columns):
+                    self.assertEqual(text(crank.DeferredColorHelpFormatter, action),
+                                     text(argparse.HelpFormatter, action))
+        self.assertEqual(crank.DeferredColorHelpFormatter("crank", width=40)._width, 40)
+
+    def run_crank(self, *args):
+        return subprocess.run([sys.executable, "crank", *args], cwd=ROOT, capture_output=True, text=True, timeout=30)
+
+    def test_an_unknown_command_still_lists_the_commands(self):
+        process = self.run_crank("chekc", "examples/numeric.crk")
+        self.assertEqual(process.returncode, 2)
+        self.assertIn("argument COMMAND: invalid choice: 'chekc'", process.stderr)
+        for name in ("snapshot", "check", "build", "bounds"):
+            self.assertIn(name, process.stderr)
+
+    def test_help_and_usage_errors_keep_their_text(self):
+        listing = self.run_crank("--help")
+        self.assertEqual(listing.returncode, 0)
+        for name in ("check", "build", "fmt", "workspace", "version"):
+            self.assertRegex(listing.stdout, rf"(?m)^\s+{name}\b")
+        refused = self.run_crank("check", "examples/numeric.crk", "--no-such-option")
+        self.assertEqual(refused.returncode, 2)
+        self.assertEqual(refused.stderr.splitlines()[0],
+                         "usage: crank COMMAND [OPTIONS] (crank --help lists the commands)")
+        self.assertIn("crank: error: unrecognized arguments: --no-such-option", refused.stderr)
+        self.assertTrue(self.run_crank("build", "--help").stdout.startswith("usage: crank build [-h]"))
+        self.assertEqual(self.run_crank("--version").stdout, self.run_crank("version").stdout)
+
 
 class StartupTests(unittest.TestCase):
+    def all_modules(self, *args, status=0):
+        process = subprocess.run([sys.executable, "-c", ALL_MODULES, *args], cwd=ROOT, capture_output=True,
+                                 text=True, timeout=30)
+        self.assertEqual(process.returncode, status, process.stderr)
+        return process, set(process.stderr.splitlines())
+
+    def test_a_check_loads_no_process_or_temporary_file_modules(self):
+        for args in (("check", "examples/numeric.crk"), ("check", "examples/numeric.crk", "--json")):
+            with self.subTest(args=args):
+                process, modules = self.all_modules(*args)
+                self.assertIn("crank_lang.tooling.compiler_profile", modules)
+                for name in ("subprocess", "tempfile", "shutil", "random"):
+                    self.assertNotIn(name, modules)
+                if "--json" in args: self.assertTrue(json.loads(process.stdout)["ok"])
+
+    def test_a_failed_check_reports_without_the_process_module(self):
+        # The handlers of run_command name subprocess exceptions that this process cannot raise.
+        with tempfile.TemporaryDirectory() as folder:
+            missing = str(Path(folder) / "missing.crk")
+            process, modules = self.all_modules("check", missing, status=1)
+            self.assertNotIn("subprocess", modules)
+            self.assertTrue(process.stderr.startswith("error: "), process.stderr)
+            self.assertNotIn("Traceback", process.stderr)
+            process, _ = self.all_modules("check", missing, "--json", status=1)
+            report = json.loads(process.stdout)
+            self.assertFalse(report["ok"])
+            self.assertIn("missing.crk", report["diagnostics"][0])
+
+    def test_process_errors_are_caught_once_the_module_is_loaded(self):
+        import crank
+        for name in ("CalledProcessError", "TimeoutExpired", "SubprocessError"):
+            self.assertEqual(crank.subprocess_errors(name), (getattr(subprocess, name),))
+        probe = "import sys; sys.path.insert(0, '.'); import crank; print(crank.subprocess_errors('TimeoutExpired'))"
+        alone = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(alone.stdout.strip(), "()", alone.stderr)
+
     def modules(self, *args):
         process = subprocess.run([sys.executable, "-c", PROBE, *args], cwd=ROOT, capture_output=True,
                                  text=True, timeout=30)
