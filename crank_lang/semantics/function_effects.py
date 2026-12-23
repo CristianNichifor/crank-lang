@@ -33,6 +33,10 @@ _OWNED_VALUE_NODES = frozenset({'call', 'array', 'record', 'variant', 'enum_take
                                 'prefix', 'cast', 'binary'})
 _TRAPPING_NODES = frozenset({'binary', 'prefix', 'cast', 'index', 'slice', 'deref',
                              'enum_take', 'enum_is'})
+# Known kinds that no rule of _direct_effects reads, such as names and literals.
+_INERT_NODES = _KNOWN_NODES - _OWNED_VALUE_NODES - _TRAPPING_NODES - {
+    'bind', 'destructure', 'drop', 'assign', 'while', 'for', 'call'}
+_TRAPPING_INTRINSICS = frozenset({'fail', 'assert', 'assert_equal'}) | TRAPPING_NUMERIC_INTRINSICS
 
 
 def effect_names(summary):
@@ -52,14 +56,19 @@ def _walk(function):
         if not isinstance(node, Node):
             yield None
             continue
-        if id(node) in seen:
+        identity = id(node)
+        if identity in seen:
             continue
-        seen.add(id(node))
+        seen.add(identity)
         yield node
-        nested = [*expression_children(node)]
-        for key in ('body', 'else', 'arms'):
-            nested.extend(node.attrs.get(key, ()))
-        pending.extend(reversed(nested))
+        nested, attrs = expression_children(node), node.attrs
+        if 'body' in attrs or 'else' in attrs or 'arms' in attrs:
+            # expression_children may return the node's own list.
+            nested = [*nested]
+            for key in ('body', 'else', 'arms'):
+                nested.extend(attrs.get(key, ()))
+        if nested:
+            pending.extend(reversed(nested))
 
 
 def _direct_effects(ir, function, drops):
@@ -86,6 +95,8 @@ def _direct_effects(ir, function, drops):
             unknown('unknown-node-value', function)
             continue
         kind = node.kind
+        if kind in _INERT_NODES:
+            continue
         if kind not in _KNOWN_NODES:
             unknown('unknown-node:' + kind, node)
         if kind in {'bind', 'destructure'} and _owned(node.attrs.get('resolved'), ir):
@@ -130,7 +141,7 @@ def _direct_effects(ir, function, drops):
                 observe('may_release', 'release:' + target, node)
             if target in _ALLOCATOR_MUTATION:
                 observe('may_allocator_mutation', 'allocator-mutation:' + target, node)
-            if target in {'fail', 'assert', 'assert_equal'} | TRAPPING_NUMERIC_INTRINSICS:
+            if target in _TRAPPING_INTRINSICS:
                 observe('may_trap', 'may-trap:' + target, node)
     if getattr(ir, 'native_providers', {}) and 'may_release' in origins:
         unknown('provider-backed-cleanup-callback', function)
@@ -190,6 +201,7 @@ def compute_function_effects(ir, *, origins=True, roots=None):
         return files[file]
 
     result = {name: {'version': 1, **dict.fromkeys(_FLAGS, False)} for name in seeds}
+    effectful = set()
     for flag in _FLAGS:
         # Breadth-first from direct observations makes the first discovered
         # path a shortest call chain, including implicit Cleanup calls.
@@ -201,18 +213,27 @@ def compute_function_effects(ir, *, origins=True, roots=None):
                 if caller not in following:
                     following[caller] = target
                     pending.append(caller)
-        for name in following:
+        effectful.update(following)
+        # A callee precedes its callers in breadth-first order, so a caller's
+        # chain extends a finished one. Each summary gets a list of its own.
+        chains = {}
+        for name, target in following.items():
             result[name][flag] = True
-            if origins and (roots is None or name in roots):
+            if not origins:
+                continue
+            if roots is None:
+                chain = chains[name] = [name] if target is None else [name, *chains[target]]
+            elif name in roots:
                 chain = [name]
                 while following[chain[-1]] is not None:
                     chain.append(following[chain[-1]])
-                operation, token = seeds[chain[-1]][0][flag]
-                result[name].setdefault('origins', {})[flag] = _origin(operation, token, chain, source_file(token.file))
+            else:
+                continue
+            operation, token = seeds[chain[-1]][0][flag]
+            result[name].setdefault('origins', {})[flag] = _origin(operation, token, chain, source_file(token.file))
     for name, summary in result.items():
         summary['reasons'] = sorted(seeds[name][1] | {
-            'callee:' + target for target in calls[name]
-            if any(result[target][flag] for flag in _FLAGS)})
+            'callee:' + target for target in calls[name] if target in effectful})
         if origins:
             summary.setdefault('origins', {})
     return result

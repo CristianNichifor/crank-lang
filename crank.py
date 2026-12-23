@@ -8,7 +8,6 @@ import io
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 if __name__ == "__main__" and sys.argv[1:2] == ["build"]:
@@ -18,6 +17,13 @@ if __name__ == "__main__" and sys.argv[1:2] == ["build"]:
     gc.disable()
 
 ROOT = Path(__file__).resolve().parent
+
+def subprocess_errors(name):
+    """A subprocess exception class as the tuple of an except clause, which a check need not import the module to name.
+
+    Only a process that loaded subprocess can raise one; in any other, the empty tuple matches nothing."""
+    module = sys.modules.get("subprocess")
+    return (getattr(module, name),) if hasattr(module, name) else ()
 
 def compile_path(path, **options):
     # Keep the entry point used by documentation tests without importing
@@ -412,6 +418,7 @@ def demo():
         print(f"{'PASS' if found else 'FAIL'} {p.name}: expected {expected}")
         if not found: failures += 1; display(result)
     print("\n--- Native and WebAssembly numeric exports ---", flush=True)
+    import subprocess
     from crank_lang.backends.c.backend import build
     from crank_lang.tooling.run_folders import build_folder
     try:
@@ -425,7 +432,7 @@ def demo():
                 valid = native.returncode == wasm.returncode == 0 and float(native.stdout) == float(wasm.stdout) == float(expected)
                 print(f"{'PASS' if valid else 'FAIL'} {name}: native={native.stdout.strip()}, wasm={wasm.stdout.strip()}")
                 if not valid: failures += 1
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, *subprocess_errors("SubprocessError")) as e:
         failures += 1; print(f"Backend demo failed: {e}", file=sys.stderr)
     print(f"\n{'All demonstrations passed.' if not failures else f'{failures} demonstration(s) failed.'}")
     return 1 if failures else 0
@@ -476,17 +483,31 @@ def profile(args):
     return 0
 
 class DeferredColorHelpFormatter(argparse.HelpFormatter):
-    """Resolve the help colour theme only when help or an error is rendered.
+    """Resolve the help colour theme and the terminal width only when help or an error is rendered.
 
     argparse creates a formatter for every add_argument call; resolving the
-    theme there imports _colorize on every invocation, including builds.
+    theme there imports _colorize on every invocation, including builds, and
+    asking for the width of the terminal imports shutil.
     """
+    def __init__(self, prog, indent_increment=2, max_help_position=24, width=None, **options):
+        super().__init__(prog, indent_increment, max_help_position, 80 if width is None else width, **options)
+        if width is None:
+            # The two attributes that argparse derives from the width; __getattr__ supplies them.
+            del self._width, self._max_help_position
+            self._requested_help_position = max_help_position
+
     def _set_color(self, color):
         self._requested_color = color
 
     def __getattr__(self, name):
         if name in ("_theme", "_decolor") and "_requested_color" in self.__dict__:
             super()._set_color(self.__dict__.pop("_requested_color"))
+            return getattr(self, name)
+        if name in ("_width", "_max_help_position") and "_requested_help_position" in self.__dict__:
+            import shutil
+            self._width = shutil.get_terminal_size().columns - 2
+            self._max_help_position = min(self.__dict__.pop("_requested_help_position"),
+                                          max(self._width - 20, self._indent_increment * 2))
             return getattr(self, name)
         raise AttributeError(name)
 
@@ -541,17 +562,43 @@ def also_doc_examples(args, status):
                                      silent_when_none=True, timeout_ms=args.compiled_timeout_ms))
 
 
-def run_command(folders):
-    """Parse and run one command; folders holds the output folder it uses until the end."""
+class UnusedParser:
+    """Takes the options of a command that this invocation did not name, and keeps none of them."""
+    def add_argument(self, *names, **options): return None
+    def add_mutually_exclusive_group(self, **options): return self
+    def add_subparsers(self, **options): return self
+    def add_parser(self, name, **options): return self
+
+
+class CommandParsers:
+    """The subcommands of crank: every one, or only the one that the command line names.
+
+    Building all the parsers costs more than a small check, and argparse reads only the one it
+    dispatches to. The list of commands in crank --help and in the error for an unknown command
+    needs them all, so command_parser builds them all there."""
+    def __init__(self, action, only):
+        self.action, self.only, self.names = action, only, []
+
+    def add_parser(self, name, **options):
+        self.names.append(name)
+        if self.only is None or name == self.only: return self.action.add_parser(name, **options)
+        return UnusedParser()
+
+
+def command_parser(only=None):
+    """The crank parser, its run-wasi-filter and fuzz parsers and the commands that have a project entry.
+
+    With only, the parser has that one command; a word that names no command gives the full parser,
+    which reports it."""
     p = argparse.ArgumentParser(prog="crank", usage="crank COMMAND [OPTIONS] (crank --help lists the commands)",
                                 description=__doc__, formatter_class=DeferredColorHelpFormatter)
     # An explicit prog skips formatting the parent usage (it has no positionals).
-    sub = p.add_subparsers(dest="command", required=True, prog=p.prog, metavar="COMMAND")
+    sub = CommandParsers(p.add_subparsers(dest="command", required=True, prog=p.prog, metavar="COMMAND"), only)
 
     def grouped_help():
         # Fixed-width plain text: the same bytes in any terminal.
         from crank_lang.tooling.cli_help import render
-        return render({action.dest: action.help for action in sub._choices_actions}, __doc__)
+        return render({action.dest: action.help for action in sub.action._choices_actions}, __doc__)
     p.format_help = grouped_help
     strict_help = "Reject unverified raw offsets and potentially overlapping raw slice loans"
     project_commands = {"check", "run", "test", "build", "doc", "snapshot"}
@@ -924,6 +971,12 @@ def run_command(folders):
     s.add_argument("file")
     s.add_argument("--json", action="store_true", help="Print the report as one JSON document")
     collection_arguments(s)
+    if only is not None and only not in sub.names: return command_parser()
+    return p, filter_parser, fuzz_parser, project_commands
+
+
+def run_command(folders):
+    """Parse and run one command; folders holds the output folder it uses until the end."""
     # What follows "--" belongs to the program, options included.
     words, program_args = sys.argv[1:], []
     # Only recognize leading aliases. A guest may receive these same words after --.
@@ -939,6 +992,9 @@ def run_command(folders):
     if words[:1] in (["run"], ["snapshot"]) and "--" in words:
         program_args = words[words.index("--") + 1:]
         words = words[:words.index("--")]
+    # An option in the first place (crank --help) is for the full parser.
+    named = words[0] if words and not words[0].startswith("-") else None
+    p, filter_parser, fuzz_parser, project_commands = command_parser(named)
     args = p.parse_args(words)
     if args.command == "explain":
         from crank_lang.tooling.diagnostic_explanations import explain
@@ -1387,6 +1443,7 @@ def run_command(folders):
                                  memory_limit=getattr(args, "memory_limit", None),_native_lines=native_lines,native_simd=False,**linked)
                 wasm_manifest = build(wasm_checker,wasm_folder,target="wasm",memory_limit=args.memory_limit)[1] if separate else manifest
             if args.command=="run":
+                import subprocess
                 from crank_lang.backends.c.native_build import host_target
                 cmd=[str(folder/host_target().program_name)] if selected=="native" else ["node",str(ROOT/"runtime/js/wasm-call.mjs"),str(folder),"__run"]
                 status = subprocess.run([*cmd,*program_args],timeout=30,
@@ -1452,9 +1509,9 @@ def run_command(folders):
         return also_doc_examples(args, display(result))
     except Fault as e:
         return refused(e.diagnostic.render(source, args.file), issues=[e.diagnostic.issue()])
-    except subprocess.CalledProcessError as e:
+    except subprocess_errors("CalledProcessError") as e:
         return refused(e.stderr or str(e))
-    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+    except (OSError, ValueError, *subprocess_errors("TimeoutExpired")) as e:
         return refused(f"error: {e}")
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr); return 130

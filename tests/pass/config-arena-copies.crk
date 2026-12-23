@@ -1,0 +1,104 @@
+import "core:config_arena"
+import "core:map"
+import "base:mem"
+
+pub error Error {
+    include map.Error,
+    include mem.ArenaError,
+    UnexpectedDiagnostic = "unexpected diagnostic",
+}
+
+fn line(doc: mut Buffer(u8), key: str, body: []u8) -> mem.Error!void {
+    try buffer.append(mut doc, view(key))
+    try buffer.append(mut doc, view(" = "))
+    try buffer.push(mut doc, 34 as u8)
+    try buffer.append(mut doc, body)
+    try buffer.push(mut doc, 34 as u8)
+    try buffer.push(mut doc, 10 as u8)
+}
+
+// Every owned field is copied whole and keeps its exact reservation.
+fn exact(row: ref config_arena.Entry, section: str, key: str, value: []u8) {
+    assert(view(row.section) == view(section))
+    assert(view(row.key) == view(key))
+    assert(view(row.value) == value)
+    assert_equal(buffer.capacity(row.section), row.section.len)
+    assert_equal(buffer.capacity(row.key), row.key.len)
+    assert_equal(buffer.capacity(row.value), row.value.len)
+}
+
+// Escapes at the start, end and middle of a value, adjacent escapes, a value
+// that is one escape, plain and empty values, and a pair before any section.
+fn copies(space: mut Arena) -> Error!usize {
+    mut heap = system_allocator()
+    mut doc = try buffer.reserve(u8, mut heap, 128)
+    try line(mut doc, "k0", [0]u8 {})
+    try buffer.append(mut doc, view("[s]\n"))
+    try line(mut doc, "k1", [5]u8 {112, 108, 97, 105, 110})
+    try line(mut doc, "k2", [6]u8 {92, 110, 92, 116, 97, 98})
+    try line(mut doc, "k3", [4]u8 {97, 98, 92, 92})
+    try line(mut doc, "k4", [7]u8 {97, 92, 34, 98, 92, 92, 99})
+    try line(mut doc, "k5", [2]u8 {92, 114})
+    let parsed = try config_arena.parse(mut space, doc)
+    match move parsed {
+        config_arena.ParseResult.Parsed(rows) {
+            assert_equal(rows.storage.len, 6)
+            exact(ref rows.storage[0], "", "k0", [0]u8 {})
+            exact(ref rows.storage[1], "s", "k1", [5]u8 {112, 108, 97, 105, 110})
+            exact(ref rows.storage[2], "s", "k2", [4]u8 {10, 9, 97, 98})
+            exact(ref rows.storage[3], "s", "k3", [3]u8 {97, 98, 92})
+            exact(ref rows.storage[4], "s", "k4", [5]u8 {97, 34, 98, 92, 99})
+            exact(ref rows.storage[5], "s", "k5", [1]u8 {13})
+            return rows.storage.len
+        }
+        config_arena.ParseResult.Invalid(problem) { fail Error.UnexpectedDiagnostic }
+    }
+}
+
+fn rejected(space: mut Arena, body: []u8, kind: config_arena.DiagnosticKind, start: usize, end: usize) -> Error!void {
+    mut heap = system_allocator()
+    mut doc = try buffer.reserve(u8, mut heap, 32)
+    try buffer.append(mut doc, view("ok = \"x\"\nk = \""))
+    try buffer.append(mut doc, body)
+    let parsed = try config_arena.parse(mut space, doc)
+    match move parsed {
+        config_arena.ParseResult.Parsed(rows) { assert(false) }
+        config_arena.ParseResult.Invalid(problem) {
+            assert_equal(problem.kind, kind)
+            assert_equal(problem.start, start)
+            assert_equal(problem.end, end)
+        }
+    }
+}
+
+fn work() -> Error!i32 {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 8192)
+    assert_equal(try copies(mut space), 6)
+    let used = 8192 - arena_remaining(mut space)
+    arena_reset(mut space)
+    // Unknown escape, escape cut off by the line end, control byte, missing quote.
+    try rejected(mut space, [4]u8 {97, 92, 113, 34}, config_arena.DiagnosticKind.InvalidEscape, 15, 17)
+    try rejected(mut space, [2]u8 {97, 92}, config_arena.DiagnosticKind.InvalidEscape, 15, 16)
+    try rejected(mut space, [3]u8 {97, 7, 34}, config_arena.DiagnosticKind.Syntax, 15, 16)
+    try rejected(mut space, [2]u8 {97, 98}, config_arena.DiagnosticKind.Syntax, 16, 16)
+    arena_reset(mut space)
+    assert_equal(arena_remaining(mut space), 8192)
+    return used as i32
+}
+
+export extern "C" fn probe() -> i32 {
+    let answer = work() catch -1
+    assert_equal(live_allocations(), 0)
+    return answer
+}
+
+fn main() {
+    print(probe())
+}
+
+// 2240 arena bytes is what the per-byte copy charged for this document too.
+test "arena parser copies names and value runs into exact reservations" {
+    assert_equal(probe(), 2240)
+    assert_equal(probe(), 2240)
+}

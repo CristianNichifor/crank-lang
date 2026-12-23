@@ -186,7 +186,8 @@ def _parse_module(path, source, *, _identity_sink=None, item_docs=None):
     return program
 
 
-BUNDLED_CORE = Path(__file__).resolve().parents[2] / "core"
+_COMPILER_ROOT = Path(__file__).resolve().parents[2]
+BUNDLED_CORE = _COMPILER_ROOT / "core"
 
 
 def bundled_core(path):
@@ -462,9 +463,12 @@ def bundled_spelling(name):
 
 def builtin_module_name(path):
     """The dotted name of a module shipped with the compiler (base/, core/), or None for user code."""
-    path = Path(path).resolve()
+    return _resolved_builtin_module_name(Path(path).resolve())
+
+def _resolved_builtin_module_name(path):
+    """builtin_module_name for a path that is already resolved, with no file system work."""
     if path.parent == COMPILER_ENUMS: return f"compiler.{path.stem}"
-    try: relative = path.relative_to(Path(__file__).resolve().parents[2])
+    try: relative = path.relative_to(_COMPILER_ROOT)
     except ValueError: return None
     return ".".join([*relative.parts[:-1], module_stem(path)]) if relative.parts[0] in {"base", "core"} else None
 
@@ -506,6 +510,9 @@ class ModuleLoader:
         self.item_docs = {"declarations": [], "constants": {}, "aliases": {}} if item_docs else None
         # One realpath per path in this load: each import resolves its target several times.
         self._real_paths = {}
+        # Lexical facts about paths, asked once per import. They read no file, so they cannot go stale.
+        self._core_paths = {}
+        self._bundled_files = {}
         self.modules = {}
         self.read_for_enum = False  # a module was read for the enum of a builtin, see drop_unimported
         self.unnamed_imports = set()  # modules that are part of the program although no import names them
@@ -514,6 +521,7 @@ class ModuleLoader:
         self.exported_constants = {}
         self.exported_aliases = {}
         self.active = []
+        self._active_paths = set()  # the members of active: a cycle test per import, whatever the depth
         self.followed_imports = []  # (module spelling, token) of the imports that lead to the file being read
         self.target_restricted_imports = {}  # module spelling: the import in the program's own source that led to it (E209)
         self.units = []
@@ -670,6 +678,15 @@ class ModuleLoader:
         return found
     def source_exists(self, path):
         return path.is_file()
+    def _bundled_core(self, path):
+        found = self._core_paths.get(path)
+        if found is None: found = self._core_paths[path] = bundled_core(path)
+        return found
+    def _file_in_bundled_folder(self, file):
+        """Whether the source file of a token lies directly in base/ or core/."""
+        found = self._bundled_files.get(file)
+        if found is None: found = self._bundled_files[file] = Path(file).parent in _BUNDLED_FOLDERS
+        return found
     def visit(self, path, entry=False, import_token=None):
         path = self.real(path)
         if self._entry is None:
@@ -678,7 +695,7 @@ class ModuleLoader:
             if self.target is None: self.target = own or "native"
             if own not in {None, self.target}: self.error("E297", f"{path.name} is a file for target {own}, not {self.target}", Parser("", file=str(path)).t)
         if len(self.active)>128: self.error("E201","Import nesting exceeds 128 modules",import_token)
-        if path in self.active: self.error("E201", import_cycle_message(self.active, path), import_token)
+        if path in self._active_paths: self.error("E201", import_cycle_message(self.active, path), import_token)
         if path in self.modules: return self.modules[path]
         if path in self.inline_sources: source = self.inline_sources[path]
         elif not self.source_exists(path): self.error("E202", f"Module file not found: {path}", import_token)
@@ -742,7 +759,7 @@ class ModuleLoader:
                      *(name for name, node in pending_constants.items() if node.attrs.get("export"))):
             public[name] = f"@constant_{index}_{name}"
         self.exported_constants[path] = exported_constants
-        in_core = bundled_core(path)
+        in_core = self._bundled_core(path)
         # A bundled host module can itself be the entry (e.g. crank test).
         # There is no import token then, so report at its module declaration.
         if entry and path.parent == BUNDLED_CORE:
@@ -776,6 +793,8 @@ class ModuleLoader:
                 self.distinct_types.add(renamed[name])
         self.modules[path] = public
         self.active.append(path)
+        self._active_paths.add(path)
+        in_bundled_folder = path.parent in _BUNDLED_FOLDERS
         imported = {}; constant_imports = {}; alias_imports = {}
         # Namespace name -> (module spelling, exported symbols, core-only names).
         namespaces = {}
@@ -788,12 +807,12 @@ class ModuleLoader:
                 symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
             else:
                 # Refused inside a bundled module, the error belongs to the program's own import that led here.
-                own = next((at for at in reversed(self.followed_imports) if Path(at[1].file).parent not in _BUNDLED_FOLDERS), None)
-                if own is None or path.parent not in _BUNDLED_FOLDERS: require_platform_module(module_name, self.platform, n.token)
+                own = next((at for at in reversed(self.followed_imports) if not self._file_in_bundled_folder(at[1].file)), None)
+                if own is None or not in_bundled_folder: require_platform_module(module_name, self.platform, n.token)
                 else: require_platform_module(module_name, self.platform, own[1],
                                               [name for name, _ in self.followed_imports[self.followed_imports.index(own):]])
                 if module_name in TARGET_RESTRICTED_MODULES.values():
-                    self.target_restricted_imports.setdefault(module_name, n.token if own is None or path.parent not in _BUNDLED_FOLDERS else own[1])
+                    self.target_restricted_imports.setdefault(module_name, n.token if own is None or not in_bundled_folder else own[1])
                 target = self.resolve_import(path, module_name, n.token)
                 if module_name.startswith(("core.", "base.")) and not target.is_file():
                     if has_module(Path(__file__).parents[2].joinpath(*module_name.split(".")).with_suffix(SOURCE_SUFFIX)):
@@ -802,15 +821,16 @@ class ModuleLoader:
                                    f"Qualify its names: {module_name.rsplit('.', 1)[-1]}.{names[0]}")
                 if path in self.inline_sources and not module_name.startswith(("base:", "core:")):
                     self.error("E203", "A program given as text has no folder: it can import only base: and core: modules", n.token)
-                self.imports.append((path, module_name, self.real(target), n.token))
+                resolved_target = self.real(target)
+                self.imports.append((path, module_name, resolved_target, n.token))
                 self.followed_imports.append((module_name, n.token))
                 try: symbols = self.visit(target, import_token=n.token)
                 finally: self.followed_imports.pop()
                 if file_target(target): self.check_target_files(target)
                 # Names the target exports only to its package, hidden from this importer.
-                package_only = self.core_only[self.real(target)]
-                if package_only and same_package(path, self.real(target)): package_only = frozenset()
-                scope = "core.* modules" if bundled_core(target) else "modules in its package"
+                package_only = self.core_only[resolved_target]
+                if package_only and same_package(path, resolved_target): package_only = frozenset()
+                scope = "core.* modules" if self._bundled_core(target) else "modules in its package"
             if namespace is not None:
                 if namespace in namespaces or namespace in imported or namespace in renamed:
                     self.error("E293", f"Namespace {namespace} conflicts with another module symbol", n.token,
@@ -818,7 +838,6 @@ class ModuleLoader:
                 namespaces[namespace] = (module_name, symbols, package_only, scope)
                 if module_name not in COMPILER_MODULES:
                     # Constants and aliases are read through the namespace under their dotted spelling.
-                    resolved_target = self.real(target)
                     for exported, found in ((self.exported_constants, constant_imports), (self.exported_aliases, alias_imports)):
                         found.update({f"{namespace}.{name}": value for name, value in exported.get(resolved_target, {}).items()
                                       if name not in package_only})
@@ -830,7 +849,6 @@ class ModuleLoader:
                     self.error("E104", f"Import conflicts with declaration {name}", n.token)
                 if name in namespaces:
                     self.error("E293", f"Namespace {name} conflicts with another module symbol", n.token)
-                resolved_target = self.real(target)
                 if name in self.exported_constants.get(resolved_target, {}):
                     constant_imports[name] = self.exported_constants[resolved_target][name]
                 elif name in self.exported_aliases.get(resolved_target, {}):
@@ -950,7 +968,7 @@ class ModuleLoader:
                 if fields:
                     for c in fields.values(): bind_namespace_members(c)
         trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public, qualified,
-                                                         builtin_module_name(path))
+                                                         _resolved_builtin_module_name(path))
         if entry and self.item_docs is not None:
             self.item_docs["constants"].update(constant_imports)
             self.item_docs["symbols"] = {**mapping, **{
@@ -967,6 +985,7 @@ class ModuleLoader:
         siblings = {trait[:-len("MutableIterable")] + "Iterable" for trait in iter_ids if trait.endswith("__MutableIterable")}
         iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
         projections = {}
+        builtin_types = TYPES | {"IO"}
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty):
                 for symbol in sorted(t.symbols) if isinstance(t, Affine) else ():
@@ -1003,7 +1022,7 @@ class ModuleLoader:
             else:
                 # T.Item, an associated type of a type parameter, stays as written.
                 name = t.name if t.name in parameters else mapping.get(t.name, t.name)
-                known = (t.name in parameters or t.name in mapping or t.name in TYPES | {"IO"}
+                known = (t.name in parameters or t.name in mapping or t.name in builtin_types
                          or t.elem is not None or t.name in resolved_symbols
                          or t.name in RAW_POINTER_TYPES or t.name in {"Opaque", "CFn"}
                          or t.name.split(".")[0] in parameters)
@@ -1017,9 +1036,14 @@ class ModuleLoader:
                           ty(t.size, context, parameters, strict))
             if t.name.endswith(".Vector") and Ty("@simd.count") in t.args:
                 self.error("E130", "Generic data arguments must be types", context.token)
-            element = ty(t.elem, context, parameters, strict, argument)
-            args = tuple(ty(arg, context, parameters, strict, argument=True) for arg in t.args)
-            return Ty(name, element, None if t.name.endswith(".Vector") else ty(t.size, context, parameters, strict), args)
+            # An absent element or length and an integer length are returned as they are: no call for them.
+            element = t.elem
+            if element is not None: element = ty(element, context, parameters, strict, argument)
+            args = tuple(ty(arg, context, parameters, strict, argument=True) for arg in t.args) if t.args else ()
+            size = t.size
+            if t.name.endswith(".Vector"): size = None
+            elif size is not None and type(size) is not int: size = ty(size, context, parameters, strict)
+            return Ty(name, element, size, args)
         vector_aliases = {name: target for name, target in alias_imports.items()
                           if target.name == "@simd.Vector"}
         for namespace, (_, symbols, _, _) in namespaces.items():
@@ -1250,7 +1274,7 @@ class ModuleLoader:
             if not conforms(_shape(method, self_type, len(impl_parameters(method))), _shape(dispatcher, self_type, 1),
                             dispatcher.attrs.get("trait_types", ()), bound):
                 self.error("E221", f"{method.attrs['trait_impl'][1]} does not match the signature in trait {trait}", method.token)
-        self.active.pop()
+        self._active_paths.discard(self.active.pop())
         return public
     def adapt_entry(self):
         """Mint the Host token: main(host: Host) becomes main() with a minted local,

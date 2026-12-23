@@ -11,7 +11,6 @@ import json
 import os
 import threading
 import time
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -79,6 +78,7 @@ class CompilerProfiler:
             "events": self.events,
             "counters": self.counters,
         }, indent=2, sort_keys=True) + "\n"
+        import tempfile  # only a profile that is written needs it, and it loads shutil and random
         fd, temporary = tempfile.mkstemp(prefix=".compiler-profile-", dir=self.destination.parent)
         try:
             with open(fd, "w") as stream:

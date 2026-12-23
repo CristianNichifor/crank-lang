@@ -477,8 +477,12 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     # name without folders (CBackend.unit_names).
     stable = getattr(emitter, "unit_names", {})
     units = [("runtime", "runtime", "#define UNI_NATIVE_RUNTIME\n" + include)]
+    # A module whose functions were all specialized or folded elsewhere has a blank
+    # body. Its unit would be the shared header alone, which defines no symbol
+    # outside the runtime unit, so no compiler is started for it (as for a blank entry).
     units += sorted((("module:" + name, "module:" + stable.get(name, name), body)
-                     for name, body in emitter.native_modules.items()), key=lambda unit: unit[1])
+                     for name, body in emitter.native_modules.items() if body.strip()),
+                    key=lambda unit: unit[1])
     if emitter.native_entry.strip():
         units.append(("entry", "entry", emitter.native_entry))
     if whole_program is not None:

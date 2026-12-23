@@ -12,6 +12,8 @@ from pathlib import Path
 from hashlib import sha256
 from threading import Lock
 import copy
+import io
+import pickle
 import re
 
 from crank_lang.tooling.compiler_profile import phase
@@ -679,6 +681,66 @@ class _StagedFunctions:
     manifest: object = None
 
 
+def _shared_record(position):
+    """Stands in the bytes of a _FrozenTree for one shared record; _ThawTree binds it to that tree's table."""
+    raise pickle.UnpicklingError('A frozen parse tree is read only through its own table')
+
+
+class _ThawTree(pickle.Unpickler):
+    def __init__(self, frozen):
+        super().__init__(io.BytesIO(frozen.data))
+        self._shared = frozen.shared
+
+    def find_class(self, module, name):
+        if name == '_shared_record' and module == __name__:
+            return self._shared.__getitem__
+        return super().find_class(module, name)
+
+
+class _FrozenTree:
+    """One retained parse tree as immutable bytes instead of a live graph.
+
+    The inherited cache copies an entry with copy.deepcopy on every hit; this
+    record answers that copy by loading its bytes, so each hit is still a
+    private tree that shares nothing mutable with the cache or another request.
+    Sharing and cycles inside the tree are kept as deepcopy keeps them, and the
+    immutable records that deepcopy returns as themselves (types, affine
+    lengths, static tables) stay the same objects: the bytes hold only their
+    position in shared.
+    """
+    __slots__ = ('data', 'shared')
+
+    def __init__(self, data, shared):
+        self.data, self.shared = data, shared
+
+    @classmethod
+    def freeze(cls, tree):
+        """The frozen form of tree, or None when it must stay a live tree."""
+        from crank_lang.frontend.frontend import StaticTable
+        from crank_lang.semantics.affine import Affine
+        shared = []
+
+        def position(value):
+            # The pickler remembers each object it wrote, so one record is placed once.
+            shared.append(value)
+            return _shared_record, (len(shared) - 1,)
+        try:
+            stream = io.BytesIO()
+            pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
+            # Looked up by exact type inside the pickler: no call per ordinary object.
+            pickler.dispatch_table = {Ty: position, Affine: position, StaticTable: position}
+            pickler.dump(tree)
+            frozen = cls(stream.getvalue(), tuple(shared))
+            copy.deepcopy(frozen)  # Keep bytes only when they are known to load.
+        except (RecursionError, pickle.PickleError, TypeError, AttributeError,
+                ValueError, ImportError, IndexError):
+            return None
+        return frozen
+
+    def __deepcopy__(self, memo):
+        return _ThawTree(self).load()
+
+
 class _ProgramParseCache(ParseCache):
     """Parse cache bounded by the one program its session retains.
 
@@ -687,8 +749,10 @@ class _ProgramParseCache(ParseCache):
     reused. Here the bound is the configured floor or the number of distinct
     sources of the request in flight, whichever is larger: a request never
     evicts its own sources, and the next request starts from the size of the
-    last one, so a program that shrank gives the room back. Keys, hashing and
-    the private copy handed to each loader are the inherited ones.
+    last one, so a program that shrank gives the room back. Keys and hashing
+    are the inherited ones. A retained tree is held as bytes (_FrozenTree), not
+    as a second live graph: a hit loads a private tree from them. A tree that
+    cannot be frozen stays a live private copy, as in the inherited cache.
     """
     def __init__(self, max_entries=128, *, collect_identities=False):
         super().__init__(max_entries, collect_identities=collect_identities)
@@ -703,7 +767,16 @@ class _ProgramParseCache(ParseCache):
     def _parse(self, path, source, *, item_docs=None):
         self._request_paths.add(str(path))
         self.max_entries = max(self.max_entries, len(self._request_paths))
-        return super()._parse(path, source, item_docs=item_docs)
+        found = super()._parse(path, source, item_docs=item_docs)
+        # A miss left the private live copy of this path's tree; freeze that
+        # copy, never the tree just handed to the caller.
+        key = self._by_path.get(str(path))
+        held = self._entries.get(key) if key is not None else None
+        if held is not None and type(held) is not _FrozenTree:
+            frozen = _FrozenTree.freeze(held)
+            if frozen is not None:
+                self._entries[key] = frozen
+        return found
 
 
 class FunctionReuseSession:
