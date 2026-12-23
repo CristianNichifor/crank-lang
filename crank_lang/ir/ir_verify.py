@@ -35,9 +35,14 @@ def addressable(node):
 def operands(node):
     """expression_children as a sequence, without a generator for plain nodes."""
     if node.kind == 'call':
-        return list(expression_children(node))
+        return expression_children(node)
     fields = node.attrs.get('fields')
     return [*node.children, *fields.values()] if fields else node.children
+
+
+class _Context(tuple):
+    """(deferred, capability, unsafe_depth) to restore; no IR value has this class."""
+    __slots__ = ()
 
 
 def _binding_scope(fn, fail):
@@ -294,7 +299,7 @@ def verify_ir(ir):
         for param in fn.attrs['params']:
             if contains_native(param.attrs['type']) and (param.attrs['type'] != Ty('NativeAllocator') or not param.attrs.get('mutable')):
                 fail('native authority requires a direct mutable parameter', param)
-        def native_check(node, deferred):
+        def native_check(node, deferred, parts):
             if node.kind == 'bind' and node.attrs.get('resolved') == Ty('Allocator'):
                 init = node.children[0]
                 if node.attrs.get('borrow_alias') or init.kind != 'call' or init.children[0].value != 'allocator_of':
@@ -306,8 +311,8 @@ def verify_ir(ir):
                          and init.children[0].children[0].value == 'native_allocator')
                 if not valid: fail('native authority must be directly constructed into a mutable local', node)
                 native_constructors.add(id(init.children[0]))
-            if node.kind == 'call':
-                name, args = ir.call_parts(node)
+            if parts is not None:
+                name, args = parts
                 target = ir.functions.get(name)
                 for index, arg in enumerate(args):
                     if arg.kind == 'prefix' and arg.value == 'mut' and arg.children[0].attrs.get('resolved') == Ty('NativeAllocator'):
@@ -343,7 +348,9 @@ def verify_ir(ir):
                     declaration(node, node.children[0].attrs['resolved'].elem)
                     if node.attrs.get('borrow_alias') or node.attrs.get('mutable'):
                         borrowed.add(node.attrs['binding'])
-                for key in ('body', 'else'): collect(node.attrs.get(key, ()))
+                attrs = node.attrs
+                if 'body' in attrs: collect(attrs['body'])
+                if 'else' in attrs: collect(attrs['else'])
         def signature_and_declarations():
             concrete(fn.attrs.get('return'), fn)
             for p in fn.attrs['params']:
@@ -365,8 +372,8 @@ def verify_ir(ir):
                     return True
             return node.kind in {'member', 'index', 'deref', 'enum_borrow'} and readonly_owner_projection(node.children[0])
 
-        def visit(node, capability, unsafe_depth):
-            """Check one node; the walk below supplies its lexical context."""
+        def visit(node, capability, unsafe_depth, parts):
+            """Check one node; the walk below supplies its lexical context and call parts."""
             if node.kind == 'name' and node.attrs.get('resolved') == Ty('NativeAllocator') and id(node) not in native_arguments:
                 fail('native authority escaped a direct mutable argument', node)
             if node.kind == 'assign' and readonly_owner_projection(node.children[0]):
@@ -407,8 +414,8 @@ def verify_ir(ir):
                 source = node.children[0].attrs.get('resolved')
                 if source is None or source.name != 'ref' or source.elem != node.attrs.get('resolved') or not node.attrs.get('borrowed_projection'):
                     fail('invalid borrowed-result dereference', node)
-            if node.kind == 'call':
-                name, args = ir.call_parts(node)
+            if parts is not None:
+                name, args = parts
                 target = ir.functions.get(name) or ir.foreign_functions.get(name)
                 if name == 'native_allocator':
                     if not unsafe_depth or id(node) not in native_constructors:
@@ -453,7 +460,10 @@ def verify_ir(ir):
 
         # Native-authority failures precede every other failure of this function,
         # so the remaining checks run first with their first failure deferred.
-        # One preorder walk then performs native and node checks together.
+        # One preorder walk then performs native and node checks together. Its
+        # lexical context lives in three locals; a _Context entry restores them
+        # where a defer, with or unsafe statement changed them, so the stack
+        # holds bare nodes and no tuple is built per node.
         try:
             signature_and_declarations()
         except Exception as error:
@@ -461,24 +471,39 @@ def verify_ir(ir):
         else:
             pending_error = None
         visiting = pending_error is None
-        stack = [(node, False, fn.attrs.get('using'), 0) for node in reversed(fn.children)]
+        deferred, capability, unsafe_depth = False, fn.attrs.get('using'), 0
+        stack = list(reversed(fn.children))
         while stack:
-            node, deferred, capability, unsafe_depth = stack.pop()
-            native_check(node, deferred)
+            node = stack.pop()
+            if node.__class__ is _Context:
+                deferred, capability, unsafe_depth = node
+                continue
+            kind = node.kind
+            parts = ir.call_parts(node) if kind == 'call' else None
+            native_check(node, deferred, parts)
             if visiting:
                 try:
-                    visit(node, capability, unsafe_depth)
+                    visit(node, capability, unsafe_depth, parts)
                 except Exception as error:
                     pending_error, visiting = error, False
-            inner = deferred or node.kind == 'defer'
             attrs = node.attrs
-            if 'else' in attrs:
-                stack.extend((child, inner, capability, unsafe_depth) for child in reversed(attrs['else']))
-            if 'body' in attrs:
-                body_capability = node.value if node.kind == 'with' else capability
-                body_depth = unsafe_depth + (node.kind == 'unsafe')
-                stack.extend((child, inner, body_capability, body_depth) for child in reversed(attrs['body']))
-            stack.extend((child, inner, capability, unsafe_depth) for child in reversed(operands(node)))
+            # Visit order is operands, body, else, then what follows the node.
+            if kind == 'defer' or 'body' in attrs or 'else' in attrs:
+                inner = deferred or kind == 'defer'
+                scoped = 'body' in attrs and kind in ('with', 'unsafe')
+                if scoped or inner is not deferred:
+                    stack.append(_Context((deferred, capability, unsafe_depth)))
+                if 'else' in attrs:
+                    stack.extend(reversed(attrs['else']))
+                if scoped:
+                    stack.append(_Context((inner, capability, unsafe_depth)))
+                    stack.extend(reversed(attrs['body']))
+                    stack.append(_Context((inner, node.value if kind == 'with' else capability,
+                                           unsafe_depth + (kind == 'unsafe'))))
+                elif 'body' in attrs:
+                    stack.extend(reversed(attrs['body']))
+                deferred = inner
+            stack.extend(reversed(operands(node)))
         if pending_error is not None:
             raise pending_error
         if check_values:
