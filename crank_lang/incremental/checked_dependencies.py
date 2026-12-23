@@ -138,7 +138,8 @@ def _walk_function(function):
                 continue
             seen.add(id(item))
             nodes.append(item)
-            pending.extend(reversed(item.children))
+            if item.children:
+                pending.extend(reversed(item.children))
             # Push only values that can hold nodes or types; skipping
             # scalars leaves the node order unchanged.
             for value in reversed(item.attrs.values()):
@@ -219,6 +220,10 @@ def _iter_types(value, seen=None):
 
 
 _SELF_FROZEN = frozenset({str, int, bool, bytes, type(None)})
+# Binding facts in summary order, each with whether it names bindings.
+_BINDING_FACT_KEYS = tuple((key, key in _BINDING_LIST_KEYS) for key in (
+    'name', 'type', 'kind', 'parameter', 'mutable', 'origins',
+    'arena_roots', 'arena_kind', 'arena_device_region', 'owner_provenance'))
 
 
 def _freeze(value, *, binding_ids=None, key=None, types=None):
@@ -433,18 +438,34 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback, t
             fallback.add('unsupported checked function attribute: ' + key)
         else:
             facts.append(('function', key, frozen))
+    # Nodes of one kind repeat a few attribute layouts. The checked keys of a
+    # layout, in sorted order, depend only on its keys, so they are selected
+    # once per layout within this call.
+    layouts = {}
     for node in nodes:
         attrs = node.attrs
-        present = _CHECKED_NODE_ATTRS.intersection(attrs)
+        if not attrs:
+            continue
+        layout = tuple(attrs)
+        present = layouts.get(layout)
+        if present is None:
+            present = layouts[layout] = tuple(
+                (key, key in _BINDING_LIST_KEYS)
+                for key in sorted(_CHECKED_NODE_ATTRS.intersection(layout)))
         if not present:
             continue
         selected = []
-        for key in sorted(present) if len(present) > 1 else present:
-            frozen = _freeze(attrs[key], binding_ids=binding_ids, key=key, types=types)
-            if frozen is _UNSUPPORTED:
-                fallback.add('unsupported checked node attribute: ' + key)
-            else:
-                selected.append((key, frozen))
+        for key, binding_key in present:
+            frozen = attrs[key]
+            kind = type(frozen)
+            # A scalar is its own frozen form unless it names a binding;
+            # _freeze decides every other value, including that one.
+            if kind not in _SELF_FROZEN or binding_key and kind is int and frozen >= 0:
+                frozen = _freeze(frozen, binding_ids=binding_ids, key=key, types=types)
+                if frozen is _UNSUPPORTED:
+                    fallback.add('unsupported checked node attribute: ' + key)
+                    continue
+            selected.append((key, frozen))
         if selected:
             facts.append(('node', node.kind, tuple(selected)))
     local_bindings = []
@@ -455,15 +476,17 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback, t
                 fallback.add('binding lacks stable local ordinal')
                 continue
             entry = []
-            for key in ('name', 'type', 'kind', 'parameter', 'mutable', 'origins',
-                        'arena_roots', 'arena_kind', 'arena_device_region', 'owner_provenance'):
+            for key, binding_key in _BINDING_FACT_KEYS:
                 if key not in info:
                     continue
-                frozen = _freeze(info[key], binding_ids=binding_ids, key=key, types=types)
-                if frozen is _UNSUPPORTED:
-                    fallback.add('unsupported binding fact: ' + key)
-                else:
-                    entry.append((key, frozen))
+                frozen = info[key]
+                kind = type(frozen)
+                if kind not in _SELF_FROZEN or binding_key and kind is int and frozen >= 0:
+                    frozen = _freeze(frozen, binding_ids=binding_ids, key=key, types=types)
+                    if frozen is _UNSUPPORTED:
+                        fallback.add('unsupported binding fact: ' + key)
+                        continue
+                entry.append((key, frozen))
             local_bindings.append((ordinal, tuple(entry)))
     if local_bindings:
         facts.append(('bindings', tuple(sorted(local_bindings))))
