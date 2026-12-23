@@ -94,9 +94,16 @@ def _body_evidence(loop, limit, reject, aliases):
         pending.extend((child, nested) for child in expression_children(node))
 
 
-def ranges(fn, stage):
-    """A range proof belongs to one final step under a strict typed guard."""
-    all_nodes, named = _survey(fn.children)
+def ranges(fn, stage, listed=None):
+    """A range proof belongs to one final step under a strict typed guard.
+
+    `listed` holds the nodes of this unchanged body in `pass_verify.nodes` order.
+    """
+    if listed is None:
+        all_nodes, named = _survey(fn.children)
+    else:
+        unnamed = _EVIDENCE.isdisjoint
+        all_nodes, named = listed, [node for node in listed if not unnamed(node.attrs)]
     candidates = {id(n): n for n in named
                   if "range_step" in n.attrs or "step_proof" in n.attrs or "index_floor" in n.attrs
                   or n.attrs.get("loop_index") or n.attrs.get("latched")
