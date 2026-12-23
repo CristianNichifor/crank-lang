@@ -31,6 +31,8 @@ def _copy_ast_record(value, memo):
     Register first so shared tokens, metadata aliases and cycles retain their
     identity within the new graph. Types remain immutable through Ty's hook.
     """
+    if type(value) is Node and _COPY_ATOMICS_IGNORE_MEMO and id(value) not in memo:
+        return _copy_value(value, memo)  # the same registrations, on the inlined path
     result = object.__new__(type(value))
     memo[id(value)] = result
     state = vars(value)
@@ -41,6 +43,7 @@ def _copy_ast_record(value, memo):
 
 
 _MISSING = object()
+_NEW = object.__new__
 _TOKEN_FIELDS = ("kind", "text", "start", "end", "line", "col", "file")
 _AFFINE = affine.Affine
 
@@ -53,8 +56,12 @@ def _copy_value(value, memo):
     identities, state dict aliases and cycles are memoized exactly as deepcopy
     does. Originals stay reachable from the root being copied, so their ids
     cannot be reused and they need no keep-alive entries. Atomic types are
-    recognised by identity, never by hashing a value's type. A node costs two
-    frames per nesting level, itself and its child list.
+    recognised by identity, never by hashing a value's type.
+
+    A node copies its own token, lists and dicts (children, attrs) in place,
+    in field order and with the registrations the separate branches make, so
+    a node costs one frame per nesting level. A lexer token is still built by
+    its constructor, so a copy has the layout the Token branch gives it.
     """
     cls = type(value)
     # Callers filter the common atomics, so test the record types first.
@@ -67,7 +74,7 @@ def _copy_value(value, memo):
     if result is not _MISSING:
         return result
     if cls is Node:
-        result = memo[key] = object.__new__(Node)
+        result = memo[key] = _NEW(Node)
         state = value.__dict__
         copied = memo.get(id(state), _MISSING)
         if copied is _MISSING:
@@ -75,8 +82,52 @@ def _copy_value(value, memo):
             for k, v in state.items():
                 if type(k) is not str: k = _copy_value(k, memo)
                 kind = type(v)
-                copied[k] = (v if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
-                             else _copy_value(v, memo))
+                if kind is str or kind is int or kind is bool or kind is _NONE_TYPE:
+                    copied[k] = v
+                    continue
+                if kind is list:
+                    held = memo.get(id(v), _MISSING)
+                    if held is _MISSING:
+                        held = memo[id(v)] = []
+                        for item in v:
+                            kind = type(item)
+                            held.append(item if kind is str or kind is int or kind is bool
+                                        or kind is _NONE_TYPE else _copy_value(item, memo))
+                    copied[k] = held
+                elif kind is dict:
+                    held = memo.get(id(v), _MISSING)
+                    if held is _MISSING:
+                        held = memo[id(v)] = {}
+                        for name, item in v.items():
+                            if type(name) is not str: name = _copy_value(name, memo)
+                            kind = type(item)
+                            if kind is str or kind is int or kind is bool or kind is _NONE_TYPE:
+                                held[name] = item
+                            elif kind is Ty or kind is _AFFINE:
+                                held[name] = memo.get(id(item), item)
+                            else:
+                                held[name] = _copy_value(item, memo)
+                    copied[k] = held
+                elif kind is Token:
+                    held = memo.get(id(v), _MISSING)
+                    if held is _MISSING:
+                        fields = v.__dict__
+                        if len(fields) == 7 and id(fields) not in memo:
+                            kind, text, start, end, line, col, file = fields.values()
+                            if (type(kind) is str and type(text) is str and type(start) is int
+                                    and type(end) is int and type(line) is int and type(col) is int
+                                    and type(file) is str and tuple(fields) == _TOKEN_FIELDS):
+                                # Built as the Token branch builds it: a copied state dict
+                                # is cheaper to make, but larger and slower to read later.
+                                held = memo[id(v)] = Token(kind, text, start, end, line, col, file)
+                                memo[id(fields)] = held.__dict__
+                            else:
+                                held = _copy_value(v, memo)
+                        else:
+                            held = _copy_value(v, memo)
+                    copied[k] = held
+                else:
+                    copied[k] = _copy_value(v, memo)
         result.__dict__ = copied
         return result
     if cls is list:
