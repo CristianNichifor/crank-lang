@@ -317,7 +317,7 @@ def render(report):
                 f"{row['rechecks_skipped']} | {'yes' if row['bundle_reused'] else 'no'} |")
         lines += ["", "### Checked dependencies", "",
                   "A dash means a whole-bundle hit bypassed the graph.", "",
-                  "| Scenario | Demanded | Nodes reused / extracted | Dirty | Summaries reused / built |",
+                  "| Scenario | Demanded | Local facts unchanged / changed | Dirty | Summaries reused / built |",
                   "| --- | ---: | ---: | ---: | ---: |"]
         for scenario, row in scenarios.items():
             queries = row["dependency_queries"]
@@ -325,7 +325,7 @@ def render(report):
                 lines.append(f"| {scenario} | - | - | - | - |")
             else:
                 lines.append(f"| {scenario} | {queries['demanded']} | "
-                             f"{queries['nodes_reused']} / {queries['nodes_extracted']} | "
+                             f"{queries['unchanged']} / {queries['changed']} | "
                              f"{queries['dirty']} | "
                              f"{queries['summaries_reused']} / {queries['summaries_built']} |")
         names = []

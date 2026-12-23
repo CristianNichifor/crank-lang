@@ -114,7 +114,7 @@ class QueryGraphTests(unittest.TestCase):
             'live set': lambda fn: fn.children[0].attrs.__setitem__('live_before', []),
             'callee': lambda fn: next(node for node in self.nodes(fn) if node.kind == 'call')
             .attrs.__setitem__('callee', 'lone'),
-            'type': lambda fn: fn.children[0].attrs.__setitem__('type', Ty('u8')),
+            'type': lambda fn: fn.children[0].attrs.__setitem__('type', Ty('Unknown')),
             'binding list': lambda fn: fn.children[0].attrs.__setitem__('origins', [10 ** 30]),
         }
         for label, change in changes.items():
@@ -122,7 +122,8 @@ class QueryGraphTests(unittest.TestCase):
                 ir = self.ir(CHAIN)
                 change(ir.functions['middle'])
                 _, tampered = self.query(ir, graph)
-                self.assertEqual(tampered.stats.changed, 1)
+                # Its callers are top and main.
+                self.assertEqual(tampered.stats.dirty, 3)
 
     @staticmethod
     def nodes(function):

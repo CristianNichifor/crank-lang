@@ -96,10 +96,10 @@ class EditReuseWorkloadTests(unittest.TestCase):
                 else:
                     self.assertEqual(queries["functions"], row["functions"])
                     self.assertEqual(queries["demanded"],
-                                     queries["nodes_reused"] + queries["nodes_extracted"])
+                                     queries["unchanged"] + queries["changed"])
                     self.assertLessEqual(queries["dirty"], queries["demanded"])
                     if scenario == "cold":
-                        self.assertEqual(queries["nodes_reused"], 0)
+                        self.assertEqual(queries["unchanged"], 0)
                     elif scenario in unchanged:
                         self.assertGreater(queries["summaries_reused"], 0)
                 self.assertEqual(row["fresh_ns"], [])
