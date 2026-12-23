@@ -279,6 +279,8 @@ class DirectWasmBackend:
         self.numeric_forms = {}
         self.manifest = {}
         self.layouts = BackendLayouts(self.ir.records)
+        # Storage types that check_type() accepted for this module's records.
+        self._checked_types = set()
         self.io_calls = []
         self.memory = False
         self.equalities = {}
@@ -450,8 +452,15 @@ class DirectWasmBackend:
         self.check_type(ty, node)
         return "i32"
 
+    _checked_types = None  # set by _start(); None checks every request in full
+
     def check_type(self, ty, node, active=None):
         if ty == VOID or ty.name in SCALARS:
+            return
+        checked = self._checked_types
+        if checked is not None and ty in checked:
+            # Accepted before against the same records: it failed nowhere, and
+            # it already raised needs_allocator and memory, which only rise.
             return
         active = set() if active is None else active
         if ty in active:
@@ -477,6 +486,8 @@ class DirectWasmBackend:
         if layout.size >= 1 << 32:
             self.fail(node, f"storage layout exceeds wasm32 address space: {ty}")
         self.memory = True
+        if checked is not None:
+            checked.add(ty)
 
     aligned_records = None  # whether a record has an align(N) field, found at the first heap_alignment
     def heap_alignment(self, buffer_ty):
