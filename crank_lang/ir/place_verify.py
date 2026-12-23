@@ -11,7 +11,8 @@ from crank_lang.frontend.frontend import expression_children
 from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.ir.descriptor_results import sources as descriptor_sources
 from crank_lang.ir.origin_verify import DescriptorDefinitions
-from crank_lang.ir.pass_verify import failure, nodes
+from crank_lang.ir.pass_verify import failure
+from crank_lang.ir.shared_bodies import listing
 
 
 def _add(a, b, scale=1):
@@ -314,29 +315,27 @@ def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, 
             spans.append((base, root, lo, hi, mutable))
 
 
-# Only these statements and operands introduce or combine loans.
-_PLACES = frozenset(("bind", "for", "destructure", "call", "record"))
+# Only these introduce or combine loans, or guard the loans below them.
+_PLACES = ("bind", "for", "destructure", "call", "record", "if")
 
 
 def _paths(body):
     """The branch conditions enclosing each node, in `pass_verify.nodes` order."""
-    found = []
     pending = [(n, ()) for n in reversed(body)]
     while pending:
         node, guards = pending.pop()
-        found.append(guards)
+        yield guards
         for key in ("arms", "else", "body"):
             path = guards
             if node.kind == "if" and key in ("body", "else"):
                 path += ((node.children[0], key == "body"),)
             pending.extend((c, path) for c in reversed(node.attrs.get(key, ())))
         pending.extend((c, guards) for c in reversed(expression_children(node)))
-    return found
 
 
 def verify_places(ir, stage, bodies=None):
     for name, fn in ir.functions.items():
-        body = tuple(nodes(fn.children)) if bodies is None else bodies.of(fn)
+        body = listing(fn.children) if bodies is None else bodies.of(fn)
         # Keep immutable snapshots separate from reaching assignments.
         redirected = {
             path[0] for stmt in body
@@ -362,16 +361,20 @@ def verify_places(ir, stage, bodies=None):
 
         for param in fn.attrs["params"]:
             remember(param)
-        paths = []
+        paths, walk = [], _paths(fn.children)
 
         def guards():
             # Few loans meet, so most functions never need their branch paths.
-            if not paths:
-                paths.extend(_paths(fn.children))
+            # Stop at this node: a later malformed one must not hide its failure.
+            while len(paths) <= position:
+                paths.append(next(walk))
             return paths[position]
 
         for position, node in enumerate(body):
             if node.kind not in _PLACES:
+                continue
+            if node.kind == "if":
+                node.children[0]  # A branch without its condition is malformed.
                 continue
             if node.kind in ("bind", "for"):
                 remember(node)

@@ -11,7 +11,7 @@ from crank_lang.ir.ir_verify import IRInvariantError
 from crank_lang.ir.origin_verify import DescriptorDefinitions, OriginEvidence
 from crank_lang.ir.pass_verify import nodes, slab_proofs, structural, verification
 from crank_lang.ir.place_verify import verify_places
-from crank_lang.ir.shared_bodies import SharedBodies
+from crank_lang.ir.shared_bodies import SharedBodies, listing
 from tools.checks.conformance import checked
 
 ROOT = Path(__file__).parent
@@ -109,13 +109,29 @@ class ListingTests(Case):
                 self.assertEqual(outcome(lambda: new.extend(id(n) for n in nodes(body))), before)
                 self.assertEqual(new, old)
 
+    def test_replays_require_operand_sequences_with_and_without_the_listing(self):
+        # An empty set holds no node, yet it is not an operand list.
+        for value in (set(), None, 0):
+            ir = self.program("pass/range-loops.crk")
+            leaf = next(n for n in nodes(ir.functions["main"].children) if n.kind == "literal")
+            leaf.children = value
+            for bodies in (None, SharedBodies()):
+                with self.subTest(value=value, shared=bodies is not None):
+                    with self.assertRaises(TypeError):
+                        verify_places(ir, "s", bodies)
+                    with self.assertRaises(TypeError):
+                        for fn in ir.functions.values():
+                            loop_verify.ranges(fn, "s", bodies and bodies.of(fn))
+                    with self.assertRaises(TypeError):
+                        structural(ir, "s")
+
     def test_branch_paths_match_the_former_place_walk(self):
         conditions = 0
         for ir in self.programs.values():
             for fn in ir.functions.values():
                 expected = list(guarded(fn.children))
                 self.assertEqual([id(n) for n, _ in expected], [id(n) for n in nodes(fn.children)])
-                found = place_verify._paths(fn.children)
+                found = list(place_verify._paths(fn.children))
                 self.assertEqual(len(found), len(expected))
                 for path, (_, guards) in zip(found, expected):
                     self.assertEqual([(id(c), t) for c, t in path], [(id(c), t) for c, t in guards])
@@ -137,7 +153,7 @@ class SharedEvidenceTests(Case):
                 for fn in ir.functions.values():
                     one, two = DescriptorDefinitions(fn, ir), DescriptorDefinitions(fn, ir, bodies.of(fn))
                     for table in ("before", "values", "fixed", "aliases", "iterators"):
-                        self.assertEqual(repr(getattr(one, table)), repr(getattr(two, table)), table)
+                        self.assertEqual(getattr(one, table), getattr(two, table), table)
 
     def test_a_pass_leaves_the_program_and_its_listing_unchanged(self):
         made = []
@@ -163,9 +179,9 @@ class SharedEvidenceTests(Case):
 
         def counted(body):
             walked.append(id(body))
-            return nodes(body)
+            return listing(body)
 
-        with patch.object(shared_bodies, "nodes", counted):
+        with patch.object(shared_bodies, "listing", counted):
             structural(ir, "s")
             self.assertEqual(walked, [id(fn.children) for fn in ir.functions.values()])
             structural(ir, "s")  # nothing is kept from the pass before
@@ -199,6 +215,21 @@ class RejectionTests(Case):
             branch = ir.functions["ordered"].children[0]
             branch.attrs["body"], branch.attrs["else"] = branch.attrs["else"], branch.attrs["body"]
         self.rejected(ir, change, "cannot rederive disjoint subslice loans")
+
+    def test_overlap_is_reported_before_a_later_malformed_branch(self):
+        ir = self.program("fixtures/affine-subslices.crk")
+        fn = ir.functions["frame"]
+        branch = type(fn)("if", fn.token, attrs={"body": [], "else": []})
+        fn.children.append(branch)
+        for bodies in (None, SharedBodies()):
+            with self.assertRaises(IndexError):
+                verify_places(ir, "s", bodies)
+        call = next(n for n in nodes(fn.children) if n.kind == "call")
+        call.children[2].children[1] = deepcopy(call.children[1].children[0].children[1])
+        for bodies in (None, SharedBodies()):
+            with self.assertRaises(IRInvariantError) as raised:
+                verify_places(ir, "s", bodies)
+            self.assertIn("function frame: cannot rederive disjoint subslice loans", raised.exception.diagnostic.message)
 
     def test_range_step_changed_after_an_accepted_pass(self):
         ir = self.program("pass/range-loops.crk")
