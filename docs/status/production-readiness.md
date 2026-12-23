@@ -1,5 +1,28 @@
 # Production readiness checks
 
+## General-purpose candidate
+
+[Batch 4](../design/general-purpose.md#delivery-order) checks the following
+workflows together. Release qualification remains open until the
+[release evidence](../design/full-language.md#ci-tree-check) matches one
+source tree and the platform exclusions have been reviewed.
+
+| Workflow | Acceptance check | Coverage limit |
+| --- | --- | --- |
+| [HTTP service](../../applications/crank_http/README.md) | Concurrent requests, deadline, supervisor cancellation and refusal | The fixture handles one request per connection. |
+| [KV store](../../applications/kv/README.md) | Competing writers, torn writes, repair, compaction and reopen | Cooperating writers use a lock marker. Interruption can leave a stale marker. |
+| [Package client](../../applications/package_client/README.md) | Inspect permissions, move the client and rebuild offline | Uses a local registry fixture. |
+| [Configuration CLI](../../applications/config_check/README.md) | Help, argument failures, JSON diagnostics and exit status | The benchmark Wasm runner supplies no arguments. |
+| [Language server](../guides/editor-projects.md) | Refresh shared diagnostics after changing or closing an importer | Process task tests invoke the CLI without launching VS Code. |
+| [CSV pipeline](../../applications/csv_counts/README.md) | Cross a chunk boundary, group records and drain sorted rows | Only Linux measures pipe occupancy. |
+| [Wasm lab](../../applications/wasm_lab/README.md) | Reject unexpected imports and recover from canvas failures | Node simulates the canvas. The step cap applies to the bundled kernels. |
+| [Simulation](../../applications/simulation/README.md) | Retry an interrupted replay with the same scheduler and trace storage | Live allocation checks can miss transient allocations. |
+
+Use the [installation guide](../guides/local-install.md) and
+[migration walkthrough](../guides/migration.md) to compare two checkouts.
+The [exclusion inventory](../design/full-language.md#ci-tree-check) covers
+files omitted before test discovery as well as recorded skips.
+
 ## Feature coverage on 2026-12-21
 
 [#258](https://github.com/CristianNichifor/crank-lang/pull/258) merged as

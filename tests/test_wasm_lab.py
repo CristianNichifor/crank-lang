@@ -26,7 +26,8 @@ const document = {
     querySelectorAll: () => [],
     getElementById: key => elements[key] ??= {}
 };
-const lab = new Function('document', script + '\nreturn {kernel,modules};')(document);
+const load = new Function('document', script + '\nreturn {kernel,modules};');
+const lab = load(document);
 const first = frame;
 assert.equal(first.length, 96*72*4);
 assert.ok(elements.status.textContent.includes('still inside'));
@@ -54,6 +55,38 @@ for (const backend of ['direct', 'clang']) {
     assert.equal(step(0, 0, 1, 0, 3), 3);
     assert.equal(step(0, 0, 0.2501, 0, 1000), -1);
 }
+
+// A valid module importing env.write. Reject it before instantiation,
+// including when the user switches engines after a successful frame.
+const requesting = Buffer.from('0061736d01000000010401600000020d0103656e760577726974650000', 'hex');
+assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(requesting)),
+                 [{module: 'env', name: 'write', kind: 'function'}]);
+elements.engine.value = 'direct';
+const fresh = load(document);
+const previous = frame;
+const original = fresh.modules.clang;
+fresh.modules.clang = requesting.toString('base64');
+elements.engine.value = 'clang';
+elements.engine.onchange();
+assert.match(elements.status.textContent, /cannot import host capabilities/);
+assert.equal(elements.save.disabled, true);
+assert.equal(elements.measure.textContent, '');
+assert.strictEqual(frame, previous);
+fresh.modules.clang = original;
+elements.engine.onchange();
+assert.deepEqual(frame, previous);
+assert.equal(elements.save.disabled, false);
+
+// Failure to present a frame must not leave stale results marked as current.
+const present = context.putImageData;
+context.putImageData = () => { throw new Error('canvas lost'); };
+elements.reset.onclick();
+assert.equal(elements.status.textContent, 'Render failed. canvas lost');
+assert.equal(elements.save.disabled, true);
+context.putImageData = present;
+elements.reset.onclick();
+assert.match(elements.status.textContent, /still inside/);
+assert.equal(elements.save.disabled, false);
 """
 
 

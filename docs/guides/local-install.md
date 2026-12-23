@@ -61,6 +61,26 @@ crank test main.crk --backend all
 On Windows, replace `crank` in each command with
 `python "$HOME\crank-local\crank"`. The run prints `42`.
 
+## Check the installed tools
+
+The installation includes the Unicode tables and their
+[license](../../LICENSE-UNICODE). Keep `LICENSE-UNICODE` with the toolchain.
+Both debugger adapters ship under `tools/`. To try the
+[Wasm debugger](wasm-debugging.md), start in a writable project directory
+with Node and `llvm-dwarfdump` available. Run Python from the installation
+so it finds the adapter. Keep the build outside the installation.
+
+```sh
+tool="$HOME/crank-local"
+out="$PWD/debug-direct"
+"$tool/crank" build "$tool/examples/function-values.crk" --target wasm --wasm-backend direct --dwarf -o "$out"
+(cd "$tool" && python3 -m tools.wasm_debug "$out" -b function-values.crk:20)
+```
+
+At the stop, `print x` should show `x i32 = 3`. Type `quit` to exit.
+For [native debugging on Linux](native-debugging.md), pass
+`-x "$tool/tools/crank-gdb.py"` to a Python-enabled GDB.
+
 ## Move or upgrade
 
 Move the whole directory together and adjust the command path. The launcher
@@ -71,3 +91,6 @@ including an empty directory or dangling link, is refused. Installation uses
 temporary staging under the same parent. A failed copy leaves the destination
 absent. To uninstall, remove your path entry and the dedicated directory
 after checking that you have kept your own projects elsewhere.
+
+See [Migrate a project between snapshots](migration.md) for a side-by-side
+installation, a sample source rewrite and rollback steps.

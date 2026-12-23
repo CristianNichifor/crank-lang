@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -72,17 +73,25 @@ class LocalInstallTests(unittest.TestCase):
         env = os.environ.copy()
         env.pop('PYTHONPATH', None)
 
-        def run(*cmd):
-            result = subprocess.run(cmd, cwd=self.root, env=env, capture_output=True, timeout=120)
+        def run(*cmd, cwd=self.root):
+            result = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, (cmd, result.stdout, result.stderr))
             return result.stdout.strip()
 
-        run(sys.executable, install.ROOT / 'scripts/install.py', self.dest)
+        # Exercise Git for Windows line endings even on Unix runners.
+        with patch.dict(env, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.autocrlf',
+                        GIT_CONFIG_VALUE_0='true'):
+            run(sys.executable, install.ROOT / 'scripts/install.py', self.dest)
         moved = self.dest.rename(self.root / 'new location')
         self.assertEqual((moved / 'REVISION').read_text().strip(),
                          install.git('rev-parse', 'HEAD').decode().strip())
         self.assertFalse((moved / '.git').exists())
         self.assertFalse((moved / 'outputs').exists())
+        self.assertEqual((moved / 'LICENSE-UNICODE').read_bytes(),
+                         install.git('show', 'HEAD:LICENSE-UNICODE'))
+        for tool in ('crank-gdb.py', 'wasm_debug/session.mjs'):
+            self.assertTrue((moved / 'tools' / tool).is_file(), tool)
+        run(sys.executable, '-m', 'tools.wasm_debug', '--help', cwd=moved)
         (self.root / 'main.crk').write_text(PROGRAM, encoding='utf-8')
         cli = [sys.executable, moved / 'crank']
         if os.name == 'posix':
@@ -94,6 +103,53 @@ class LocalInstallTests(unittest.TestCase):
         exe = 'program.exe' if os.name == 'nt' else 'program'
         self.assertEqual(run(self.root / 'out' / exe), b'42')
         run(*cli, 'test', 'main.crk', '--backend', 'all')
+
+    @unittest.skipUnless((install.ROOT / '.git').exists(), 'installer uses the current commit')
+    def test_installed_migration_walkthrough(self):
+        install.install(self.dest)
+        env = os.environ.copy()
+        env.pop('PYTHONPATH', None)
+
+        def cli(*args):
+            result = subprocess.run([sys.executable, self.dest / 'crank', *args], cwd=self.root,
+                                    env=env, capture_output=True, timeout=120)
+            self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
+            return result.stdout.strip()
+
+        guide = (install.ROOT / 'docs/guides/migration.md').read_text(encoding='utf-8')
+        source = guide.split('```crk test\n', 1)[1].split('```', 1)[0].encode()
+        main = self.root / 'main.crk'
+        main.write_bytes(source)
+        (self.root / 'before.crk').write_bytes(source)
+        self.assertEqual(cli('run', main), b'42')
+        rewrite = ('fix', 'type-arguments', main)
+        cli(*rewrite, '--diff')
+        self.assertEqual(main.read_bytes(), source)
+        cli(*rewrite)
+        self.assertIn(b'print(identity(n))', main.read_bytes())
+        cli(*rewrite, '--check')
+        cli('fmt', '--check', main)
+        self.assertIn(b'unchanged', cli('api', main, '--compare', 'before.crk', '--effects'))
+        cli('test', main)
+        self.assertEqual(cli('run', main), b'42')
+
+    @unittest.skipUnless((install.ROOT / '.git').exists() and shutil.which('node') and
+                         (shutil.which('llvm-dwarfdump') or shutil.which('llvm-dwarfdump-22')),
+                         'requires Git checkout, Node and llvm-dwarfdump')
+    def test_installed_wasm_debugger(self):
+        install.install(self.dest)
+        env = os.environ.copy()
+        env.pop('PYTHONPATH', None)
+        out = self.root / 'debug build'
+        example = self.dest / 'examples/function-values.crk'
+        subprocess.run([sys.executable, self.dest / 'crank', 'build', example, '--target', 'wasm',
+                        '--wasm-backend', 'direct', '--dwarf', '-o', out],
+                       env=env, cwd=self.root, timeout=120, check=True, capture_output=True)
+        result = subprocess.run([sys.executable, '-m', 'tools.wasm_debug', out,
+                                 '-b', 'function-values.crk:20'], cwd=self.dest, env=env,
+                                input=b'print x\nquit\n', capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'x i32 = 3', result.stderr)
 
     @unittest.skipUnless((install.ROOT / '.git').exists(), 'installer uses the current commit')
     def test_installed_workspace_uses_member_entries_and_native_limits(self):

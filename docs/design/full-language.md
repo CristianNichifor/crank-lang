@@ -162,11 +162,19 @@ checkout or under ignored outputs. Capture the PR rollup and both full
 platform runs as JSON.
 
 ```sh
+# Start at the repository root and keep each capture separate.
+root=$(pwd)
+mkdir -p outputs/release
+cd "$(mktemp -d outputs/release/capture.XXXXXXXX)"
+mkdir reports
 gh pr view "$pr" --json headRefOid,statusCheckRollup > pr.json
 gh run view "$windows_run" --json databaseId,headSha,workflowName,event,status,conclusion,jobs > windows.json
 gh run view "$macos_run" --json databaseId,headSha,workflowName,event,status,conclusion,jobs > macos.json
 # Keep the raw log and the original ZIP bytes for every full matrix job.
-mkdir -p reports
+# Windows ARM64 runs a single SDK test without an artifact upload.
+arm_job=$(jq -r '.statusCheckRollup[] | select(.workflowName == "Windows ARM64 native teams" and
+  .name == "Scoped worker runtime (windows-11-arm)") | .detailsUrl | split("/")[-1]' pr.json)
+gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/jobs/$arm_job/logs" > "reports/$arm_job.log"
 {
   jq -r '.jobs[].databaseId' windows.json macos.json
   jq -r '.statusCheckRollup[] | select(.workflowName == "compiler correctness" and
@@ -176,11 +184,12 @@ mkdir -p reports
   artifact=$(sed -nE 's/.*successfully finalized[.] Artifact ID ([0-9]+).*/\1/p' "reports/$job.log")
   gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/artifacts/$artifact/zip" > "reports/$artifact.zip"
 done
-python3 tools/bench/bench_changed.py --base "$base_sha" --candidate "$nightly_sha" \
+(cd "$root" && python3 tools/bench/bench_changed.py --base "$base_sha" --candidate "$nightly_sha" \
   --suites compiler-throughput,direct-wasm,clang-wasm --max-count-increase 1 \
-  --max-compiler-increase 2 --max-compiler-total-increase 5
-cp outputs/bench-changed/last.json team-costs.json
-python3 scripts/check_release_evidence.py --reports reports --nightly "$nightly_sha" \
+  --max-compiler-increase 2 --max-compiler-total-increase 5)
+cp "$root/outputs/bench-changed/last.json" team-costs.json
+# Build pr-checkouts.json here from the checkout logs as described below.
+python3 "$root/scripts/check_release_evidence.py" --reports reports --nightly "$nightly_sha" \
   --team-costs team-costs.json --pr pr.json --pr-checkouts pr-checkouts.json --windows windows.json --macos macos.json > evidence.json
 ```
 
@@ -191,8 +200,11 @@ so the PR head is insufficient to identify their input. Keep those commits
 available in the local repository and preserve the captured JSON with the
 logs. Run the verifier again if the PR head or any cited run changes.
 
-With `--reports`, each platform and Linux phase job needs an exact checkout,
-matching shard upload and original ZIP digest. Linux must supply 12 unit
+With `--reports`, the verifier checks its own clean checkout against the
+candidate tree. It requires the Windows ARM64 job log to show the recorded
+checkout and exactly one successful native team SDK probe. This covers
+drain, cancellation and partial startup on that host. Each platform and
+Linux phase job needs an exact checkout, matching shard upload and original ZIP digest. Linux must supply 12 unit
 shards, four corpus shards and a Wasmtime receipt per architecture from
 one attempt. The verifier repeats CI inventory and source checks. Reused
 phases without fresh artifacts cannot qualify. Each host must run the
@@ -206,8 +218,8 @@ unit reports to verify regular-file expiry and retry, socket handoff and
 resumption, independent TCP progress and Wasm C exports. Also inspect the
 dedicated directory adapter step for the cases that need the Node addon.
 
-For a grouped inventory, run
-`python3 scripts/review_release_exclusions.py evidence.json reports > exclusions.json`.
+For a grouped inventory, stay in the capture directory and run
+`python3 "$root/scripts/review_release_exclusions.py" evidence.json reports > exclusions.json`.
 Inspect `jq '.unit_operations[] | select(.status != "passed")' exclusions.json`
 for unresolved operations. A separate addon run needs its own log evidence.
 See [the #277 review](../status/exclusions-277.md) for a worked example
@@ -225,8 +237,19 @@ the tree and exact exclusion list. Required scoped-team skips always fail.
 Use `--jobs-only` for a preliminary CI tree comparison without artifacts.
 Neither mode certifies the release. Review optional job skips, files excluded
 before collection, tool compatibility, showcase results and cost reports
-separately. Download the artifacts before retention expires. Treat captured
-logs and the written review as trusted inputs.
+separately. Check the whole-file entries in
+[`PLATFORM_GAPS`](../../tests/conftest.py) against the frozen tree. These
+produce no JUnit skip rows. Windows currently omits six files under `tests/`:
+
+- `test_ci_reuse_tested_inputs.py` uses a POSIX shell and PATH for its fake CLI.
+- `test_dir_changes.py`, `test_native_provider_runtime.py` and
+  `test_native_provider_integration.py` import the POSIX resource module.
+- `test_recipes.py` invokes shell or make through WSL.
+- `test_config_benchmarks.py` depends on Go and Zig.
+
+Record the affected operations, reasons and any separate same-host evidence
+alongside the reviewed JSON. Download the artifacts before retention expires.
+Treat captured logs and the written review as trusted inputs.
 
 ### Batch record
 

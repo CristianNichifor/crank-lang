@@ -17,6 +17,23 @@
       "args": ["bench", "${file}", "--repeat", "5", "--json"],
       "options": {"cwd": "${fileDirname}"},
       "problemMatcher": []
+    },
+    {
+      "label": "Crank test project entry",
+      "type": "process",
+      "command": "crank",
+      "args": ["test", "--backend", "all"],
+      "options": {"cwd": "${fileDirname}"},
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Crank benchmark project entry",
+      "type": "process",
+      "command": "crank",
+      "args": ["bench", "--repeat", "5", "--json"],
+      "options": {"cwd": "${fileDirname}"},
+      "problemMatcher": []
     }
   ]
 }

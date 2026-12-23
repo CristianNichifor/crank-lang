@@ -1,0 +1,92 @@
+# Migrate a project between Crank snapshots
+
+Crank identifies [development snapshots](versioning.md) by commit. Keep the
+old installation and a clean copy of your project, including manifests,
+locks and pinned dependencies. Record the old toolchain's `REVISION`, test
+results and expected application output before changing anything.
+
+## Install alongside the old snapshot
+
+From the root of a clean Git checkout of the intended candidate, choose a
+new destination outside the checkout. Compare the full commit with the one
+you intended to test. These shell commands leave the old launcher on your path.
+
+```sh
+git status --short
+git rev-parse HEAD
+candidate="$HOME/crank-candidate"
+python3 scripts/install.py "$candidate"
+test "$(cat "$candidate/REVISION")" = "$(git rev-parse HEAD)"
+new="$candidate/crank"
+```
+
+Stop on any error. See [local installation](local-install.md) for tool
+prerequisites and PowerShell commands. For the commands below, PowerShell
+users can replace `"$new"` with `python "$HOME\crank-candidate\crank"`.
+
+## Rehearse a change
+
+In an empty directory outside both trees, save this as `main.crk`. The
+explicit type argument is still valid. Removing it is optional.
+
+```crk test
+import "core:unicode"
+
+pub fn identity(comptime T: Type, value: T) -> T { return value }
+
+fn main() {
+    let n: i32 = 42
+    print(identity(i32, n))
+}
+
+test "fold a key" {
+    mut work = [7]u32 { repeat 0 }
+    let count = try unicode.measure(unicode.Transform.Fold, "Straße", mut work[0..])
+    assert_equal(count, 7)
+}
+```
+
+```sh
+cp main.crk before.crk
+"$new" check main.crk
+"$new" run main.crk
+"$new" fix --list
+"$new" fix type-arguments main.crk --diff
+```
+
+Review the preview. It should replace `identity(i32, n)` with `identity(n)`
+because `n` already has type `i32`. Apply just this rule and check the result.
+
+```sh
+"$new" fix type-arguments main.crk
+"$new" fix type-arguments main.crk --check
+"$new" fmt --check main.crk
+"$new" api main.crk --compare before.crk --effects
+"$new" test main.crk --backend all
+"$new" run main.crk
+```
+
+Both runs print `42`. The public interface stays unchanged and the test
+checks a Unicode case expansion on all four engines.
+
+## Check your project
+
+1. Work in a copy or branch. In each project with pinned collections, run
+   `"$new" lock --check` before building. Investigate changed inputs before
+   regenerating a lock. Review dependency and permission changes separately.
+2. Run `"$new" check` at the project entry. For a workspace, use
+   `"$new" workspace check`. Resolve rejected syntax and ownership errors
+   before optional rewrites. Keep explicit types if inference is ambiguous.
+   Inspect E816 sites manually when a rule leaves them unchanged.
+3. Compare public modules against the saved tree with [api --compare](module-api.md).
+   The candidate reads both inputs. If it cannot check the old source, use
+   interface listings saved with the old compiler for manual review.
+   Investigate both `review` and `breaking` reports.
+4. Rebuild into fresh directories for each deployed target. Run your tests,
+   including denied grants and failure cases, and compare application output
+   with the baseline. An unchanged source interface cannot establish binary
+   compatibility. Test host bindings with the newly built artifacts.
+
+Switch your path and editor launcher only after those checks pass. To roll
+back, select the old launcher, restore the matching project and dependency
+snapshot, and rebuild in a separate directory.

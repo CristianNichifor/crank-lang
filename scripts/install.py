@@ -49,7 +49,8 @@ def install(destination):
     if not (ROOT / '.git').exists():
         raise ValueError('run the installer from a Git checkout')
     commit = git('rev-parse', '--verify', 'HEAD^{commit}').decode().strip()
-    data = git('archive', '--format=tar', commit, '--', *INPUTS)
+    # Keep Git from rewriting installed bytes according to the host checkout policy.
+    data = git('-c', 'core.autocrlf=false', 'archive', '--format=tar', commit, '--', *INPUTS)
     with tempfile.TemporaryDirectory(dir=parent) as temp:
         stage = Path(temp) / 'toolchain'
         stage.mkdir(mode=0o700)

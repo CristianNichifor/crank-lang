@@ -26,7 +26,6 @@ if sys.platform == "darwin":
 # The causes of the Windows entries.
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
-WINDOWS_GH = "calls gh, which has no token in this job"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
 WINDOWS_NODE_DIR = "descriptor-relative directory operations need the opt-in Windows Node addon"
 MACOS_NODE_DIR = "descriptor-relative directory operations need the opt-in macOS Node addon"
@@ -78,8 +77,6 @@ PLATFORM_GAPS = {
         }),
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
-        # gh without a token: 1 entries, 9 failing tests
-        "tests/test_ci_reuse_tested_tree.py": WINDOWS_GH,
         # Linux-only os calls
         "tests/test_bench_changed.py::CompilerThroughputTests::test_fallback_hands_valgrind_the_compiler_and_not_a_wrapper":
             WINDOWS_POSIX,

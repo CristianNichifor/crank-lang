@@ -478,6 +478,9 @@ class OverlayLoader(ModuleLoader):
         super().__init__(parse_cache=parse_cache, item_docs=item_docs)
         self.overlay = overlay
 
+    def source_exists(self, path):
+        return str(path) in self.overlay or super().source_exists(path)
+
     def read_source(self, path):
         text = self.overlay.get(str(path))
         if text is None:
@@ -498,20 +501,42 @@ class Analysis:
         self.doc_issues = doc_issues  # checked-documentation diagnostics for the entry
 
         self._line_indexes = {}       # built on demand for this analysis's source texts
-        self._effect_checker, self._effect_ir = checker, ir
+        self._checker, self._ir = checker, ir
+        self._bounds = None
         self._effects = None if checker is not None or ir is not None else {}
+
+    def _lowered(self):
+        if self._checker is not None:
+            from crank_lang.ir.ir import lower
+            checker, self._checker = self._checker, None
+            try:
+                self._ir = lower(checker)
+            except (Fault, RecursionError):
+                return None
+        return self._ir
+
+    def retained_check(self, path, line, column):
+        if self._bounds is None:
+            self._bounds = {}
+            ir = self._lowered()
+            if ir is not None:
+                from crank_lang.backends.c.backend import CBackend
+                from crank_lang.tooling.bounds_report import _sites
+                try:
+                    self._bounds, _, _ = _sites(CBackend(ir))
+                except (Fault, RecursionError):
+                    pass
+        return self._bounds.get((path, line, column))
 
     def effect_documentation(self, site):
         name = self.index.functions.get(site)
         if name is None:
             return None
         if self._effects is None:
-            from crank_lang.ir.ir import lower
             from crank_lang.semantics.function_effects import compute_function_effects
-            checker, ir = self._effect_checker, self._effect_ir
-            self._effect_checker = self._effect_ir = None
+            ir = self._lowered()
             try:
-                self._effects = compute_function_effects(ir if ir is not None else lower(checker), origins=False)
+                self._effects = compute_function_effects(ir, origins=False) if ir is not None else {}
             except (Fault, RecursionError):
                 self._effects = {}  # The ordinary signature is still available.
         summary = self._effects.get(name)
@@ -533,11 +558,12 @@ class Server:
         self.output = output
         self.documents = {}          # resolved path -> buffer text
         self.parse_cache = ParseCache()
-        self.published = {}          # entry path -> paths it last published to
+        self.published = {}          # entry path -> diagnostics by target path
         self.analyses = {}           # entry path -> Analysis
         self.last_good = {}          # entry path -> last Analysis that parsed
         self.encoding = "utf-16"
         self.check_item_docs = False
+        self.related_information = False
         self.shutdown_requested = False
         self.workspace_roots = []    # resolved folders the client opened, from initialize
         self.scanned = {}            # path of an unopened workspace file -> Analysis of it as an entry
@@ -646,7 +672,7 @@ class Server:
         lines = analysis.line_index(path)
         return LineIndex(self.text_of(path)) if lines is None else lines
 
-    def _diagnostic(self, lines, diagnostic):
+    def _diagnostic(self, lines, diagnostic, analysis=None):
         token = diagnostic.token
         line, column = max(token.line - 1, 0), max(token.col - 1, 0)
         width = max(len(token.text), 1)
@@ -654,6 +680,13 @@ class Server:
         item = {"range": {"start": lines.position_of(line, column, self.encoding),
                           "end": lines.position_of(line, column + width, self.encoding)},
                 "severity": 1, "code": diagnostic.code, "source": "crank", "message": message}
+        for note, site in diagnostic.notes:
+            file = str(Path(site.file).resolve()) if site.file else None
+            if self.related_information and analysis and file in analysis.sources:
+                location = self._location(analysis, file, site.start, site.end)
+                item.setdefault("relatedInformation", []).append({"location": location, "message": note})
+            else:
+                item["message"] += f"\n{site.file}:{site.line}:{site.col} {note}"
         suggestion = _SUGGESTION.search(diagnostic.hint or "")
         if suggestion:
             item["data"] = {"replacement": short_name(suggestion.group(1))}
@@ -669,17 +702,24 @@ class Server:
             item["data"] = {"replacement": issue["replacement"]}
         return item
 
-    def publish(self, path):
-        analysis = self.analyse(path)
-        grouped = {target: [self._diagnostic(self.lines_of(analysis, target), d) for d in items]
+    def _update_diagnostics(self, path, targets, *, saved=False):
+        analysis = self.analyse(path, check_ownership=True) if saved else self.analyse(path)
+        grouped = {target: [self._diagnostic(self.lines_of(analysis, target), d, analysis) for d in items]
                    for target, items in analysis.grouped.items()}
         if analysis.doc_issues:
             lines = self.lines_of(analysis, path)
             grouped[path].extend(self._doc_diagnostic(lines, issue) for issue in analysis.doc_issues)
-        for stale in self.published.get(path, set()) - set(grouped):
-            grouped[stale] = []
-        self.published[path] = {p for p, items in grouped.items() if items} | {path}
-        for target, items in grouped.items():
+        targets.update(dict.fromkeys(grouped))
+        targets.update(dict.fromkeys(self.published.get(path, ())))
+        self.published[path] = grouped
+
+    def _publish_targets(self, targets):
+        # LSP replaces all diagnostics for a URI. Combine open entries only
+        # after refreshing every importer, including ones that dropped a file.
+        for target in targets:
+            items = [item for grouped in self.published.values() for item in grouped.get(target, ())]
+            if len(items) > 1:
+                items = list({json.dumps(item, sort_keys=True): item for item in items}.values())
             self.send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
                        "params": {"uri": uri_from_path(target), "diagnostics": items}})
 
@@ -1150,6 +1190,15 @@ class Server:
 
     def hover(self, params):
         path, analysis, offset, found = self._occurrence(params)
+        lines = self.lines_of(analysis, path)
+        if lines.source[offset:offset + 1] == "[":
+            line = _bisect(lines.starts, offset)
+            check = analysis.retained_check(path, line + 1, offset - lines.starts[line] + 1)
+            if check:
+                kind, reason, missing = check
+                value = f"Native bounds check retained for {kind} (`{reason}`)\n\n{missing}"
+                return {"contents": {"kind": "markdown", "value": value},
+                        "range": self._range(lines, offset, offset + 1)}
         if found is None:
             found = next(((start, end, text, None) for (file, start, end), text in analysis.index.closures.items()
                           if file == path and start <= offset <= end), None)
@@ -1159,7 +1208,6 @@ class Server:
             if not target:
                 return None
             found = (declared[1][0], declared[1][1], target[2], declared[0])
-        lines = self.lines_of(analysis, path)
         value = f"```crank\n{found[2]}\n```"
         effects = analysis.effect_documentation(found[3]) if found[2].startswith("fn ") else None
         if effects is not None:
@@ -1265,6 +1313,8 @@ class Server:
         general = (params.get("capabilities") or {}).get("general") or {}
         offered = general.get("positionEncodings") or []
         self.encoding = "utf-32" if "utf-32" in offered else "utf-16"
+        document = (params.get("capabilities") or {}).get("textDocument") or {}
+        self.related_information = (document.get("publishDiagnostics") or {}).get("relatedInformation") is True
         options = params.get("initializationOptions")
         self.check_item_docs = isinstance(options, dict) and options.get("checkItemDocs") is True
         folders = [folder.get("uri") for folder in params.get("workspaceFolders") or []] or [params.get("rootUri")]
@@ -1291,14 +1341,20 @@ class Server:
             capabilities["documentFormattingProvider"] = True
         return {"capabilities": capabilities, "serverInfo": {"name": "crank-lsp", "version": "0.2"}}
 
-    def _refresh_entries(self, changed, *, exclude=None, rediscover=False):
+    def _refresh_entries(self, changed, *, edited=None, rediscover=False, saved=False):
         """Refresh each affected open entry once, including transitive users."""
         # A newly created target variant or a changed manifest can change
         # resolution without modifying any previously loaded source.
         if rediscover:
             self.scanned.clear()
+        targets = {}  # Preserve notification order, edited document first.
+        if edited is not None:
+            if edited in self.documents:
+                self._update_diagnostics(edited, targets, saved=saved)
+            else:
+                targets.update(dict.fromkeys(self.published.pop(edited, ())))
         for entry in self.documents:
-            if entry == exclude:
+            if entry == edited:
                 continue
             analysis = self.analyses.get(entry)
             good = self.last_good.get(entry)
@@ -1307,7 +1363,8 @@ class Server:
                 # Completion may retain a broken document's previous index,
                 # but it must never retain a superseded imported interface.
                 self.last_good.pop(entry, None)
-                self.publish(entry)
+                self._update_diagnostics(entry, targets, saved=saved)
+        self._publish_targets(targets)
 
     def handle(self, message):
         method = message.get("method")
@@ -1351,12 +1408,9 @@ class Server:
                 self.documents.pop(path, None)
                 self.analyses.pop(path, None)
                 self.last_good.pop(path, None)
-                for target in self.published.pop(path, ()):
-                    self.send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
-                               "params": {"uri": uri_from_path(target), "diagnostics": []}})
-            if method != "textDocument/didClose":
-                self.publish(path)
-            self._refresh_entries({path}, exclude=path)
+            # A missing import has no source dependency until its buffer opens.
+            created = method == "textDocument/didOpen" and not Path(path).is_file()
+            self._refresh_entries({path}, edited=path, rediscover=created, saved=method == "textDocument/didSave")
         elif method == "workspace/didChangeWatchedFiles":
             changed = set()
             rediscover = False
