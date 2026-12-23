@@ -1,6 +1,7 @@
 """tools/bench/benchmark_compiler_rate.py: counts, limits and a tiny real measurement."""
 import io
 import json
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -234,10 +235,16 @@ class MeasurementTests(unittest.TestCase):
             self.assertIn("timed out", entry["error"])
             self.assertTrue(entry["phases"]["emit"].get("error"))
             self.assertNotIn("summary", entry["phases"]["emit"])
-            report = rate.measure(Path(temp) / "small", lines=40, modules=2, samples=1, phases=("emit",),
-                                  warmup=False, memory_limit_mib=48)
+            # The compiler's own memory footprint varies by Python and machine.
+            # Exercise the actual child limit with a deterministic oversized request.
+            probe = [sys.executable, "-I", "-S", "-c",
+                     "import resource; assert resource.getrlimit(resource.RLIMIT_AS) == (256 << 20,)*2; "
+                     "bytearray(300 << 20)"]
+            with patch.object(rate, "phase_command", return_value=probe):
+                report = rate.measure(Path(temp) / "small", lines=40, modules=2, samples=1, phases=("emit",),
+                                      warmup=False, memory_limit_mib=256)
             self.assertFalse(report["complete"])
-            self.assertIn("status", report["workloads"][0]["error"])
+            self.assertIn("MemoryError", report["workloads"][0]["error"])
             self.assertEqual(json.loads((Path(temp) / "small" / "report.json").read_text()), report)
 
 

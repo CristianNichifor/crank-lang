@@ -74,7 +74,12 @@ def _launch(config_path):
 
 # The launcher must stay small: it leaves before the compiler-facing imports.
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--launch":
-    raise SystemExit(_launch(sys.argv[2]))
+    try:
+        raise SystemExit(_launch(sys.argv[2]))
+    except MemoryError:
+        sys.exit("address-space limit too small for the benchmark launcher")
+    except (OSError, ValueError) as error:
+        sys.exit(f"cannot launch bounded process: {error}")
 
 
 import argparse
