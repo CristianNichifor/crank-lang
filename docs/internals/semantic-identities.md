@@ -107,12 +107,18 @@ Concrete functions outside that slice (aggregate, owning or borrowed
 signatures, ordinary calls) are still source-checked and lowered on every
 request, but their concrete recheck and ownership check are carried over from
 the previous successful request when two things hold: the function's stamped
-signature, body and location revisions are unchanged, and the program's
-interface revision is unchanged. The interface revision digests every loaded
-module's source, in load order, with only the bodies of non-generic functions
-cut out. Any edit to an import, type, enum, context, generic declaration,
-function signature or text outside such a body therefore carries nothing for
-the whole program. Both checks read only the function's own lowered body,
+signature, body and location revisions are unchanged, and so is its declaration
+environment. The interface revision digests every loaded module's source, in
+load order, with only the bodies of non-generic functions cut out. A function's
+environment is the part of it for its own module, the modules that one imports
+(directly or not) and the ambient modules, with load positions and resolved
+imports. Ambient are bundled modules, modules no import names, and modules that
+spell `impl`, `trait`, `extern`, `unsafe` or a native allocator, with all they
+import: those act on functions that never import them. An edit to an import,
+type, enum, context, generic declaration, function signature or text outside
+such a body therefore carries nothing in the modules that can see it. Copies
+made for a closure or `for mut` call are never replayed or carried: their key
+does not name the types their caller chose. Both checks read only the function's own lowered body,
 declarations and callee signatures, so a callee body edit cannot change their
 verdict. Generic specializations are always rechecked, because their concrete
 check is their only type check. Liveness, origins, arena provenance, effects

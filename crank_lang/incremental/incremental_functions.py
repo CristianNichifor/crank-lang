@@ -196,17 +196,34 @@ def _interface_revision(loader, program):
     return tuple(modules)
 
 
+def _declaration_environments(loader, program):
+    """What the functions of each module can depend on, or None when that is not known."""
+    from crank_lang.frontend.modules import in_bundled_folder
+    from crank_lang.incremental.query_graph import DeclarationEnvironments
+    revision = _interface_revision(loader, program)
+    if revision is None:
+        return None
+    modules = {str(path): path for path in loader.modules}
+    imports = [(str(importer), str(target)) for importer, _, target, _ in loader.imports]
+    entry = str(loader._entry)
+    if entry not in modules or any(name not in modules for edge in imports for name in edge):
+        return None
+    return DeclarationEnvironments(
+        revision, imports, loader.sources, entry,
+        bundled={name for name, path in modules.items() if in_bundled_folder(path)})
+
+
 class _Entries(dict):
     """Retained function entries plus the request facts published with them."""
     __slots__ = ('rechecked', 'work', 'call_checked', 'call_work', 'graph')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # (interface revision, keys that passed concrete checking and ownership)
+        # (DeclarationEnvironments, keys that passed concrete checking and ownership)
         self.rechecked = None
         # (body checks, body skips, ownership checks, ownership skips)
         self.work = None
-        # (interface revision, keys whose retained image and recipes matched
+        # (DeclarationEnvironments, keys whose retained image and recipes matched
         # the call sequence of their freshly checked source)
         self.call_checked = None
         # (call-sequence comparisons made, comparisons carried)
@@ -305,13 +322,14 @@ class _Transaction:
         self.disabled = disabled
         self._allow_parser_replay = _allow_parser_replay
         # Concrete functions that passed their post-lowering checks in the
-        # previous request, supplied only under an equal interface revision.
+        # previous request, each supplied only under an equal declaration
+        # environment (query_graph.DeclarationEnvironments).
         self._rechecked = _rechecked
         # The concrete checker also fills in operand types after lowering.
         self.needs_operand_types = set()
         # Image entries of the previous request whose lowered call sequence
         # equalled the one its checked source resolved to, supplied only under
-        # an equal interface revision. The key fixes the body, the revision
+        # an equal declaration environment. The key fixes the body, the environment
         # fixes every declaration that body can name, so the comparison would
         # repeat its last result. Recipe targets and substitutions, the image
         # key and specialization remain validated on every hit.
@@ -629,7 +647,7 @@ class _Transaction:
         # The source check, lowering and every cross-function analysis still
         # run. Only the two per-function verdicts are carried over: both read
         # this lowered body, declarations and callee signatures, and all three
-        # are fixed by the key and the interface revision.
+        # are fixed by the key and the function's declaration environment.
         if self.disabled or not self._rechecked or function.value in self.needs_operand_types:
             return False
         key = _recheck_key(function)
@@ -907,7 +925,7 @@ class FunctionReuseSession:
     Eligible hits skip lowering, concrete body checking and ownership. Closed
     scalar hits can also skip their source body check. Other concrete functions
     carry only their concrete recheck and ownership check, and only while the
-    program's interface revision is unchanged. Under that same revision an
+    declarations of the modules they can depend on are unchanged. Then an
     image hit that was already compared with the call sequence of its checked
     source carries that comparison. Final snapshots can be
     reused after dependency validation. No speedup is implied.
@@ -977,16 +995,14 @@ class FunctionReuseSession:
                         and _may_have_raw_native_only(loader.sources.values())
                         and native_only_feature_token(program) is not None)
             with phase("interface revision"):
-                interface = _interface_revision(loader, program)
-            carried = getattr(self._entries, 'rechecked', None)
-            call_checked = getattr(self._entries, 'call_checked', None)
+                environments = _declaration_environments(loader, program)
+                rechecked = call_checked = frozenset()
+                if environments is not None:
+                    rechecked = environments.carried(getattr(self._entries, 'rechecked', None))
+                    call_checked = environments.carried(getattr(self._entries, 'call_checked', None))
             transaction = _Transaction(
                 self._entries, disabled, _allow_parser_replay=_allow_parser_replay,
-                _rechecked=(carried[1] if carried is not None and interface is not None
-                            and carried[0] == interface else frozenset()),
-                _call_checked=(call_checked[1] if call_checked is not None
-                               and interface is not None and call_checked[0] == interface
-                               else frozenset()))
+                _rechecked=rechecked, _call_checked=call_checked)
             # This exact no-cache loader's parser graph has stayed local to
             # this producer. Declaration graphs are disjoint except immutable
             # types/identity metadata and the combined root's first token.
@@ -1037,10 +1053,10 @@ class FunctionReuseSession:
                                   _freeze_functions_verified(ir, missing))
             replacement = _Entries()
             replacement.graph = graph
-            if interface is not None and not transaction.disabled:
+            if environments is not None and not transaction.disabled:
                 # Every function here was checked in this request or carried
-                # from one that checked it under this same interface.
-                replacement.rechecked = (interface, frozenset(
+                # from one that checked it under this same environment.
+                replacement.rechecked = (environments, frozenset(
                     key for function in ir.functions.values()
                     if (key := _recheck_key(function)) is not None))
             replacement.work = (transaction.body_checks, transaction.body_skips,
@@ -1058,10 +1074,10 @@ class FunctionReuseSession:
                                               identity, transaction.recipes.get(key[0], ()))
                 if type(body) is bytes and body_key in transaction.call_checked:
                     call_keys.add(body_key)
-            if interface is not None and not transaction.disabled:
+            if environments is not None and not transaction.disabled:
                 # Published with the entries they describe: a function that was
                 # lowered afresh, remapped or left unpublished is not carried.
-                replacement.call_checked = (interface, frozenset(call_keys))
+                replacement.call_checked = (environments, frozenset(call_keys))
             # The runtime validation right after this owns the compiler check;
             # nothing between the two can change the interpreter or sources.
             with phase("dependency manifest"):

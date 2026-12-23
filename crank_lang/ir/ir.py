@@ -10,7 +10,7 @@ import copy
 import math
 from crank_lang.semantics import affine
 from collections import deque
-from crank_lang.frontend.frontend import Node, Ty, VOID, Fault, Checker, clone_ast, _TASK_FORMS_PARSED, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
+from crank_lang.frontend.frontend import Node, Token, Ty, VOID, Fault, Checker, clone_ast, _TASK_FORMS_PARSED, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
 from crank_lang.frontend.instance_chains import InstanceChains
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
@@ -42,6 +42,72 @@ _LOWERED_NESTED_KEYS = frozenset(("body", "else", "params", "arms", "fields"))
 # The only kinds Lowerer.node rewrites after substituting their attributes.
 _LOWERED_REWRITTEN_KINDS = frozenset(("simd", "call", "static_table", "destructure", "arm", "record"))
 _LITERAL_NESTED_KEYS = frozenset(("fields", "else", "body"))
+# Values no pass changes in place: a copied template refers to the same ones.
+_TEMPLATE_SHARED = frozenset((str, int, bool, float, type(None), Ty, affine.Affine))
+
+
+class _NotATree(Exception):
+    """A template that clone_ast has to copy: it repeats a container or holds an unknown value."""
+
+
+def _copy_template(original, known_tree=False):
+    """The tree clone_ast(original) returns for a generic function, or None.
+
+    Every node, list, dict and token is new, and a token that several nodes
+    hold stays one token. clone_ast also keeps a memo of every container, so
+    that one reached twice stays one. Here a template that repeats a container
+    or holds a value of another type is refused, before anything was changed.
+    known_tree says that an earlier copy of the same template was not refused.
+    """
+    tokens = {}
+    containers = []
+    reached = containers.append
+
+    def copy_value(value):
+        kind = type(value)
+        if kind in _TEMPLATE_SHARED: return value
+        if kind is Node: return copy_node(value)
+        if kind is Token: return copy_token(value)
+        if kind is list:
+            reached(id(value))
+            return [copy_node(item) if type(item) is Node else copy_value(item) for item in value]
+        if kind is dict:
+            reached(id(value))
+            for name in value:
+                if type(name) not in _TEMPLATE_SHARED: raise _NotATree
+            return {name: copy_value(item) for name, item in value.items()}
+        if kind is tuple:
+            for item in value:
+                # A tuple is shared only when nothing in it can change.
+                if copy_value(item) is not item: raise _NotATree
+            return value
+        raise _NotATree
+
+    def copy_token(token):
+        copied = tokens.get(id(token))
+        if copied is None:
+            if len(token.__dict__) != 7: raise _NotATree
+            copied = tokens[id(token)] = Token(token.kind, token.text, token.start, token.end,
+                                               token.line, token.col, token.file)
+        return copied
+
+    def copy_node(node):
+        children, attrs, token = node.children, node.attrs, node.token
+        if not known_tree:
+            if (type(children) is not list or type(attrs) is not dict or len(node.__dict__) != 5
+                    or type(node.value) not in _TEMPLATE_SHARED or type(token) is not Token):
+                raise _NotATree
+            reached(id(node)); reached(id(children)); reached(id(attrs))
+        copied = attrs.copy()
+        for name, value in attrs.items():
+            if type(value) not in _TEMPLATE_SHARED: copied[name] = copy_value(value)
+        return Node(node.kind, tokens.get(id(token)) or copy_token(token), node.value,
+                    [copy_node(child) if type(child) is Node else copy_value(child) for child in children]
+                    if children else [], copied)
+
+    try: result = copy_node(original)
+    except _NotATree: return None
+    return result if len(set(containers)) == len(containers) else None
 
 
 def _validate_literals(function):
@@ -162,6 +228,9 @@ def _is_parameter(ty, mapping):
 
 
 class Lowerer:
+    # Whether node() is in a copied template, whose attribute dicts only this instance holds.
+    _active_attrs_private = False
+
     def __init__(self, checker, *, stable_bindings=False, _function_reuse=None,
                  _owned_entry=False, _observe=None):
         if type(stable_bindings) is not bool:
@@ -222,6 +291,9 @@ class Lowerer:
         # Functions that call themselves, the only ones E712 examines.
         self._self_recursive = set()
         self._reuse_target_is_leaf = {}
+        self._copied_templates = set()  # keys of instances made by _copy_template
+        self._known_trees = set()  # id() of the templates it copied; the checker holds them
+        self._active_function_keyed = None
         self._has_drop_impls = "cleanup" in getattr(checker, "trait_methods", {})
 
     @property
@@ -310,7 +382,7 @@ class Lowerer:
                     fn.token = copy.copy(fn.token)
             else:
                 fn = (original if self._can_transfer_owned_function(original, signature, mapping)
-                      else clone_ast(original))
+                      else self._copy_function(original, mapping, key))
             self._attach_function_instance_id(fn, original, signature, mapping)
             fn.value = key
             if mapping:
@@ -329,6 +401,16 @@ class Lowerer:
             (fn, self._with_associated_types(original, mapping, site), replayed is not None))
         self._record_reuse_recipe(original, mapping, site, key)
         return key
+
+    def _copy_function(self, original, mapping, key):
+        if mapping and type(original) is Node:
+            # Lowering an instance never writes to its template, so one check holds.
+            copied = _copy_template(original, id(original) in self._known_trees)
+            if copied is not None:
+                self._known_trees.add(id(original))
+                self._copied_templates.add(key)
+                return copied
+        return clone_ast(original)
 
     def _with_associated_types(self, original, mapping, site):
         """Bind T.Item of each bounded parameter to the type its impl fixes for this instance."""
@@ -432,6 +514,14 @@ class Lowerer:
     def node(self, n, mapping):
         self.token = n.token
         kind, attrs = n.kind, n.attrs
+        if (kind == "literal" or kind == "name") and not n.children and type(attrs) is dict and len(attrs) == 1:
+            # Almost half of all nodes: a leaf with one concrete atomic type.
+            ty = attrs.get("resolved")
+            if (type(ty) is Ty and ty.elem is None and ty.size is None and not ty.args
+                    and ty.name not in RAW_POINTER_TYPES
+                    and (not mapping or ty.name not in mapping and (kind == "literal" or n.value not in mapping))):
+                if not self._active_attrs_private: n.attrs = attrs.copy()
+                return
         # A borrowed projection can consume a newly lowered call. Its
         # operand needs the concrete checker to restore the result type.
         if (kind == "deref" and self._function_reuse is not None
@@ -447,30 +537,30 @@ class Lowerer:
         # Only the code that chose T answers for its Cleanup body (semantics/host_uses.py).
         supplied = mapping and self._has_drop_impls and _is_parameter(
             attrs.get("type") if kind == "param" else attrs.get("resolved"), mapping)
-        if kind not in _LOWERED_REWRITTEN_KINDS and type(attrs) is dict:
-            # Most nodes are only substituted and descended into. Build the
-            # fresh dict subst returns without a call for it, or for a concrete
-            # atomic type that subst would hand back unchanged.
-            fresh = {}
+        if type(attrs) is dict and kind != "simd":
+            # Only the members that change are replaced, in a fresh dict: another
+            # node may hold this one. A copied template needs no second dict.
+            fresh = attrs if self._active_attrs_private else attrs.copy()
             for key, value in attrs.items():
                 member = type(value)
                 if member is Ty:
-                    if (value.elem is not None or value.size is not None or value.args
-                            or value.name in mapping or value.name in RAW_POINTER_TYPES):
-                        value = self.subst(value, mapping)
-                elif member not in _SUBST_UNCHANGED:
-                    value = self.subst(value, mapping)
-                fresh[key] = value
+                    if (value.elem is None and value.size is None and not value.args
+                            and value.name not in mapping and value.name not in RAW_POINTER_TYPES):
+                        continue
+                elif member in _SUBST_UNCHANGED:
+                    continue
+                changed = self.subst(value, mapping)
+                if changed is not value: fresh[key] = changed
             if supplied: fresh["supplied_type"] = True
-            n.attrs = fresh
-            for c in n.children: self.node(c, mapping)
-            attrs = n.attrs
-            if _LOWERED_NESTED_KEYS.isdisjoint(attrs): return
-            for key in ("body", "else", "params", "arms"):
-                for c in attrs.get(key, ()): self.node(c, mapping)
-            for c in attrs.get("fields", {}).values(): self.node(c, mapping)
-            return
-        if n.kind == "simd":
+            n.attrs = attrs = fresh
+            if kind not in _LOWERED_REWRITTEN_KINDS:
+                for c in n.children: self.node(c, mapping)
+                if _LOWERED_NESTED_KEYS.isdisjoint(attrs): return
+                for key in ("body", "else", "params", "arms"):
+                    for c in attrs.get(key, ()): self.node(c, mapping)
+                for c in attrs.get("fields", {}).values(): self.node(c, mapping)
+                return
+        elif n.kind == "simd":
             # Shape metadata describes the lanes of the operation.
             shape = n.attrs.pop("simd_shape")
             size = affine.as_affine(shape.size).substitute(mapping, n.token)
@@ -483,9 +573,10 @@ class Lowerer:
                 if lane.terms:
                     raise Fault("E386", "Vector lane index was not fully specialized", n.token)
                 n.attrs["lane"] = lane.constant
+            if supplied: n.attrs["supplied_type"] = True
         else:
             n.attrs = self.subst(n.attrs, mapping)
-        if supplied: n.attrs["supplied_type"] = True
+            if supplied: n.attrs["supplied_type"] = True
         if n.kind == "call" and "key_policy_operation" in n.attrs:
             from crank_lang.frontend.key_policies import lower_call
             try:
@@ -512,7 +603,13 @@ class Lowerer:
             return
         if n.kind == "call":
             if self._function_reuse is not None and self._active_source_function is not None:
-                self._function_reuse.prepare_generic_call(self._active_source_function, n, self)
+                if self._active_function_keyed is None:
+                    # The key reads only the signature and revisions, which no
+                    # call changes. A function without one has no entry to refuse.
+                    from crank_lang.incremental.incremental_functions import _key
+                    self._active_function_keyed = _key(self._active_source_function) is not None
+                if self._active_function_keyed:
+                    self._function_reuse.prepare_generic_call(self._active_source_function, n, self)
             name, args = self.checker.call_parts(n)
             indirect = "indirect" in n.attrs
             signature = None if indirect else self.function_signatures.get(name)
@@ -616,6 +713,8 @@ class Lowerer:
                     continue
                 self.active_instantiation = self.specialization_sites.get(fn.value)
                 self._active_source_function = fn
+                self._active_function_keyed = None
+                self._active_attrs_private = fn.value in self._copied_templates
                 self._active_recipe_list = []
                 self._active_recipe_keys = set()
                 self._active_recipe_invalid = False

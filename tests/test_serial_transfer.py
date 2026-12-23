@@ -45,6 +45,8 @@ class SerialTransferTests(unittest.TestCase):
         answers, copied = [], []
         gate, clone = Lowerer._can_transfer_owned_function, ir_module.clone_ast
 
+        copy_template = ir_module._copy_template
+
         def asked(lowerer, fn, signature, mapping):
             answer = gate(lowerer, fn, signature, mapping)
             answers.append((fn.value, bool(mapping), answer))
@@ -55,7 +57,15 @@ class SerialTransferTests(unittest.TestCase):
                 copied.append(value.value)
             return clone(value)
 
+        def copied_template(value, known_tree):
+            result = copy_template(value, known_tree)
+            # A declined fast path falls back to clone_ast, counted above.
+            if result is not None:
+                copied.append(value.value)
+            return result
+
         with patch.object(Lowerer, '_can_transfer_owned_function', asked), \
+                patch.object(ir_module, '_copy_template', copied_template), \
                 patch.object(ir_module, 'clone_ast', cloned):
             ir = _lower_owned_fresh(checker) if owned else lower(checker)
         return checker, before, ir, answers, copied

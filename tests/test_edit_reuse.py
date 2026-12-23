@@ -137,8 +137,11 @@ class EditReuseWorkloadTests(unittest.TestCase):
                 self.assertEqual(scenarios[scenario]["rechecks_run"], specializations + 1,
                                  (arm, scenario))
             for scenario in ("interface", "layout", "generic-body"):
-                self.assertEqual(scenarios[scenario]["rechecks_skipped"], entries,
-                                 (arm, scenario))
+                # report.crk is imported by main.crk only: every other module carries.
+                self.assertGreater(scenarios[scenario]["rechecks_skipped"], entries,
+                                   (arm, scenario))
+                self.assertGreater(scenarios[scenario]["rechecks_run"], specializations + 1,
+                                   (arm, scenario))
             eligibility = scenarios["unchanged"]["eligibility"]
             self.assertEqual(eligibility["reusable"], scenarios["unchanged"]["function_entries"])
             self.assertGreater(eligibility["non-scalar return"], eligibility["reusable"])

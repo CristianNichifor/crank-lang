@@ -6,6 +6,7 @@ import ctypes
 from functools import cached_property
 from dataclasses import replace
 import json
+import operator
 import os
 import platform
 import re
@@ -16,7 +17,7 @@ import threading
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.target_files import WASI_SOCKET_MODES
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
-from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
+from crank_lang.frontend.frontend import (Fault, Node, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
@@ -25,7 +26,11 @@ from crank_lang.ir.call_count_sums import call_count_additions
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import monotone_offsets
 from crank_lang.ir.stable_names import StableNames
-from crank_lang.backends.shared.backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers, without_unused_arena, reached_program
+from crank_lang.backends.shared.backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers, reached_program
+from crank_lang.backends.shared import backend_arena
+from crank_lang.backends.shared.backend_arena import (_ARENA_CALLS, _DICT, _LEAVES, _NODE, _SEQUENCE, _TYPE, _arena_type, _category,
+                                                      _other_storage)
+from crank_lang.ir.allocator_lowering import BORROWED, MAKING, system_heap_only
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
 from crank_lang.backends.shared.backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CallDrop, CleanupScheduler, Deferred, join_owners)
@@ -174,6 +179,27 @@ _C_INVALID_ORDERS = {"load": frozenset({"release", "acquire_release"}), "store":
 UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
 UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+class _NameScan:
+    """The words of a text that begin with `prefix`, as IDENTIFIER.findall() would give them.
+
+    The pattern starts with the literal prefix, so the search skips to its
+    occurrences and builds no string for any other word; the look-behind then
+    drops the ones inside a longer word. A word character that starts no word
+    (the last octal digit of an escape in a string) can also precede one, and
+    then only the full scan tells where the word began."""
+    def __init__(self, prefix):
+        self.prefix = prefix
+        self.words = re.compile(rf"{prefix}(?<!\w{prefix})\w*").findall
+        self.unclear = re.compile(rf"{prefix}(?<=[^\WA-Za-z_]{prefix})").search
+
+    def __call__(self, text):
+        if self.unclear(text) is None: return self.words(text)
+        return [word for word in IDENTIFIER.findall(text) if word.startswith(self.prefix)]
+
+
+_LOCAL_WORDS, _PARAMETER_WORDS, _RUNTIME_WORDS = _NameScan("u_"), _NameScan("arg_"), _NameScan("uni_")
 # How many names that occur once mark_unused_names looks up before it scans for declarations instead.
 UNUSED_LOCAL_PROBES = 32
 LINE_MARK = "\0"  # in no C text: c_string escapes it
@@ -184,11 +210,12 @@ def mark_unused_names(body):
 
     Lowering emits some bindings unconditionally; the attribute keeps GCC and
     Clang quiet without changing code generation."""
-    counts = collections.Counter(IDENTIFIER.findall(body))
+    counts = collections.Counter(_LOCAL_WORDS(body))
+    counts.update(_PARAMETER_WORDS(body))
     # Either scan changes the body only at a name that occurs once: a local
     # that stands before " = ", or a parameter. Most bodies hold neither and
     # are returned as they are.
-    once = [name for name, count in counts.items() if count == 1 and name.startswith(("u_", "arg_"))]
+    once = [name for name, count in counts.items() if count == 1]
     locals_once = [name for name in once if name.startswith("u_")]
     # Each test reads the body once more, so a body with many such names is scanned directly.
     if len(locals_once) > UNUSED_LOCAL_PROBES or any(name + " = " in body for name in locals_once):
@@ -248,6 +275,92 @@ class LoopFrame:
     def goto(self, kind, fresh):
         if kind not in self.targets: self.targets[kind] = fresh(f"loop_{kind}")
         return self.targets[kind]
+
+
+class _Survey:
+    """What one walk of each function tells the setup, and the table scan after emission.
+
+    Setup asked three questions of every node in turn: does a function need the
+    arena runtime or hold the system heap, does it ask for random bytes, does it
+    read a static table. Each answer is by function node. A survey belongs to
+    one emitter; a function node it does not know has no answer here."""
+
+    def __init__(self):
+        self.functions = {}  # name -> (function node, arena, holds, elsewhere, random, tables)
+
+    def add(self, functions):
+        """Walk the functions that are not known yet.
+
+        The nodes are those of nodes_of() and static_tables(), and the types and
+        calls are judged as direct_heap_calls() judges them."""
+        known, types, categories, leaves = self.functions, {}, {}, _LEAVES
+        for name, function in functions.items():
+            if name in known and known[name][0] is function: continue
+            holds = any(parameter.attrs["type"].name in BORROWED for parameter in function.attrs["params"])
+            arena = elsewhere = random = tables = False
+            pending = [function]
+            pop, push, extend = pending.pop, pending.append, pending.extend
+            while pending:
+                value = pop()
+                cls = type(value)
+                if cls is not Node:
+                    category = categories.get(cls)
+                    if category is None: category = categories[cls] = _category(cls)
+                    if category is _TYPE:
+                        if not arena:
+                            arena = types.get(id(value))
+                            if arena is None: arena = types[id(value)] = _arena_type(value)
+                        continue
+                    if category is _DICT: extend(value.values())
+                    elif category is _SEQUENCE: extend(value)
+                    if category is not _NODE: continue
+                children, kind = value.children, value.kind
+                if kind == "call":
+                    callee = children[0].value
+                    if callee in _ARENA_CALLS:
+                        arena = True
+                        if not elsewhere: elsewhere = _other_storage(callee, value)
+                        if callee in MAKING: holds = True
+                    elif callee == "host_random_fill": random = True
+                elif kind == "static_table": tables = True
+                if children: extend(children)
+                for item in value.attrs.values():
+                    cls = type(item)
+                    if cls is Ty:
+                        if not arena:
+                            arena = types.get(id(item))
+                            if arena is None: arena = types[id(item)] = _arena_type(item)
+                    elif cls is list:
+                        if item: extend([part for part in item if type(part) not in leaves])
+                    elif cls not in leaves: push(item)
+            known[name] = function, arena, holds, elsewhere, random, tables
+
+    def without_unused_arena(self, ir):
+        """backend_arena.without_unused_arena(ir), judged from the survey."""
+        reached = reached_program(ir)
+        self.add(reached.functions)
+        rows = [self.functions[name] for name in reached.functions]
+        # A function with an arena type that neither makes nor borrows the heap has an arena of its own.
+        if any(elsewhere or arena and not holds for _, arena, holds, elsewhere, _, _ in rows): return ir
+        holders = {name for name in reached.functions if self.functions[name][2]}
+        if not holders: return reached
+        direct = system_heap_only(reached, holders)
+        rewritten = replace(direct, functions={name: direct.functions[name] for name in holders})
+        if backend_arena.uses_arena(rewritten): return ir
+        # The rewriting takes nodes away and adds neither a table nor a call for random bytes.
+        for name in holders: self.functions[name] = direct.functions[name], *self.functions[name][1:]
+        return direct
+
+    def without_unused_random(self, ir):
+        """without_unused_random(ir), which changes nothing where no function asks for random bytes."""
+        self.add(ir.functions)
+        return without_unused_random(ir) if any(self.functions[name][4] for name in ir.functions) else ir
+
+    def with_tables(self, functions):
+        """The functions that may read a static table, in their order."""
+        for function in functions:
+            row = self.functions.get(function.value)
+            if row is None or row[0] is not function or row[5]: yield function
 
 
 def without_unused_random(ir):
@@ -373,12 +486,13 @@ class CBackend(NativeBoundsFacts):
         self.program = self.ir  # whole keeps its functions that no entry reaches
         if not whole:
             self.ir = self.emission_program(self.ir)
+        self._survey = _Survey()
         self.arena_enabled = uses_arena(self.ir) or self.provider_enabled
         if self.arena_enabled and not self.provider_enabled and not whole:
-            used = without_unused_arena(self.ir)
+            used = self._survey.without_unused_arena(self.ir)
             if used is not self.ir: self.ir, self.arena_enabled = used, False
         if not whole:
-            self.ir = without_unused_random(self.ir)
+            self.ir = self._survey.without_unused_random(self.ir)
         if audit:
             pass_verify.pruned_functions(ir, self.ir, "C backend pruning")
         if _producer_owned and not self.arena_enabled:
@@ -1444,7 +1558,8 @@ class CBackend(NativeBoundsFacts):
         return value
     def static_table_definitions(self):
         """Module constant arrays as static const storage, one per table, by C name."""
-        roots = [*self.ir.functions.values(), *self.ir.tests]
+        with_tables = self._survey.with_tables
+        roots = [*with_tables(self.ir.functions.values()), *with_tables(self.ir.tests)]
         tables = {}
         for table in static_tables(roots):
             name = self.table_name(table)
@@ -4756,9 +4871,16 @@ void crank_run_guarded(void (*test)(void)) {
             signatures + list(map(self.placed, self.ir.functions.values(), bodies)) + bodies[function_body_count:])+"\n"
         return self.with_debug_lines(source),manifest
 
+_GENERATED_PREFIXES = operator.methodcaller("startswith", ("u_", "uni_"))
+
 def referenced_names(text, named):
     """What `named` holds for each C name that occurs in `text`."""
-    return {named[word] for word in C_IDENTIFIER.findall(text) if word in named}
+    # C_IDENTIFIER and IDENTIFIER split a text alike unless it holds a letter outside ASCII.
+    if text.isascii() and all(map(_GENERATED_PREFIXES, named)):
+        words = {*_LOCAL_WORDS(text), *_RUNTIME_WORDS(text)}
+    else:
+        words = C_IDENTIFIER.findall(text)
+    return {named[word] for word in words if word in named}
 
 def reject_trapping_operations(checker, profile):
     """Raise E720 for the first operation a no-trap build cannot prove safe.
