@@ -126,7 +126,7 @@ rename itself fails partway through publication.
 Inside a session, a body outside the scalar generation cache can also reuse
 its C text. The emitter checks the program environment, lowered function
 content, signature and recorded function dependencies. A hit restores the
-types, tables and runtime selections used by that fragment. This step happens
+types and runtime selections used by that fragment. This step happens
 after checking and lowering. A hit says nothing about whether checking was
 skipped. Debug line output, trap reports, providers and foreign functions
 disable this path.

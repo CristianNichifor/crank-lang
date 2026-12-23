@@ -168,7 +168,7 @@ class ContentReuseTests(unittest.TestCase):
             else: raise AssertionError('an invalid program was emitted')
             assert unchanged(before)
 
-            # Fail inside a body, while the emitter's registries are detached.
+            # Fail inside a body, while the emitter reads the observed program.
             edit('return pair.missing }', 'return pair.left + 5 }')
             block = CBackend.block
             def broken(backend, statements):

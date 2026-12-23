@@ -8,8 +8,8 @@ Every other body is cached by content. Its key is a digest of its lowered IR
 and its signature; its entry records which functions of the program the emitter
 read while it wrote the text, with a digest of each. A private body edit
 therefore emits the edited function and the functions whose text could depend
-on that body again, and leaves the rest. Such an entry also replays the types,
-constant tables and runtime selections its emission added to the bundle.
+on that body again, and leaves the rest. Such an entry also replays the type
+declarations and runtime selections its emission added to the bundle.
 
 ``emit`` also retains the last artifact-only bundle with the dependency
 manifest that produced it. A later ``emit`` whose every recorded input is
@@ -45,8 +45,7 @@ class _Fragment:
     """A body cached by content, with everything its emission read and added."""
     body: _Body
     dependencies: tuple  # (function name, content digest) of each function read
-    types: tuple         # (type, (C name, declaration)) in order of first use
-    tables: tuple        # (table symbol, C name)
+    types: tuple         # the types it spelled, in order of first use
     selections: tuple    # _SELECTIONS its emission turned on
 
 
@@ -146,6 +145,23 @@ class _ObservedFunctions(dict):
         return super().items()
 
 
+class _ObservedSpellings(dict):
+    """The emitter's memo of C type names, recording each type a body spells.
+
+    Spelling a type is what declares it, so repeating the same requests in
+    the same order declares the same types in the same order.
+    """
+    __slots__ = ("used",)
+
+    def __init__(self, spellings):
+        super().__init__(spellings)
+        self.used = {}
+
+    def get(self, ty, default=None):
+        self.used[ty] = None
+        return super().get(ty, default)
+
+
 class _FragmentRecorder:
     """Content-keyed reuse for the bodies the scalar generations do not cover."""
     def __init__(self, backend, previous, previous_environment):
@@ -160,6 +176,7 @@ class _FragmentRecorder:
         self._pending = None
         self._program = None
         self._functions = None
+        self._spellings = None
 
     def _program_facts(self):
         """What any body's text may depend on besides functions it reads, or None.
@@ -196,6 +213,7 @@ class _FragmentRecorder:
         self._functions = _ObservedFunctions(self.backend.ir.functions)
         self._program = copy.copy(self.backend.ir)
         self._program.functions = self._functions
+        self._spellings = self.backend.ctype_spellings = _ObservedSpellings(self.backend.ctype_spellings)
 
     def _digest(self, name):
         if name not in self._digests:
@@ -217,43 +235,35 @@ class _FragmentRecorder:
                 for name, digest in fragment.dependencies):
             self.staged[key] = fragment
             self.hits += 1
-            self._add(fragment.types, fragment.tables, fragment.selections)
+            for ty in fragment.types:
+                self.backend.ctype(ty)
+            self._select(fragment.selections)
             return fragment.body
-        # A miss is emitted against empty registries, so the fragment holds
-        # every type and table it uses, not only the ones it saw first.
+        # The fragment holds every type and selection the body uses, not only
+        # the ones it is the first to use.
         backend = self.backend
-        self._pending = key, backend.ir, backend.types, backend.ctype_spellings, backend.table_names, tuple(
-            name for name in _SELECTIONS if getattr(backend, name, False))
+        self._pending = key, backend.ir, self._selected()
         self._functions.begin()
+        self._spellings.used = {}
         backend.ir = self._program
-        backend.types, backend.ctype_spellings, backend.table_names = {}, {}, {}
         for name in _SELECTIONS:
             backend.__dict__.pop(name, None)
         return None
 
-    def _add(self, types, tables, selections):
-        backend = self.backend
-        for ty, declared in types:
-            # A declared type's dependencies are declared before it, so
-            # adding the missing ones in order repeats first-use order.
-            backend.types.setdefault(ty, declared)
-        for symbol, name in tables:
-            backend.table_names.setdefault(symbol, name)
+    def _selected(self):
+        return tuple(name for name in _SELECTIONS if getattr(self.backend, name, False))
+
+    def _select(self, selections):
         for name in selections:
-            setattr(backend, name, True)
+            setattr(self.backend, name, True)
 
     def capture(self, body):
         if self._pending is None:
             return
-        backend = self.backend
-        key, ir, types, spellings, tables, selections = self._pending
+        key, self.backend.ir, earlier = self._pending
         self._pending = None
-        added = (tuple(backend.types.items()), tuple(backend.table_names.items()),
-                 tuple(name for name in _SELECTIONS if getattr(backend, name, False)))
-        spellings.update(backend.ctype_spellings)
-        backend.ir, backend.types, backend.ctype_spellings, backend.table_names = ir, types, spellings, tables
-        self._add((), (), selections)
-        self._add(*added)
+        types, selections = tuple(self._spellings.used), self._selected()
+        self._select(earlier)
         self.emitted += 1
         if self._functions.whole:
             return
@@ -265,7 +275,7 @@ class _FragmentRecorder:
             if content is None:
                 return
             dependencies.append((name, content[0]))
-        self.staged[key] = _Fragment(body, tuple(dependencies), *added)
+        self.staged[key] = _Fragment(body, tuple(dependencies), types, selections)
 
 
 class _EmissionTransaction:
