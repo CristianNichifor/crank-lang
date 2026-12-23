@@ -4156,7 +4156,7 @@ class CBackend(NativeBoundsFacts):
                     if self.kept_checks is None:
                         self.kept_checks = []
                     first_check = len(self.kept_checks)
-                from crank_lang.backends.direct_wasm.direct_wasm_memory import address_taken_bindings
+                from crank_lang.backends.shared.place_addresses import address_taken_bindings
                 self.address_taken = address_taken_bindings(fn, self.ir)
                 self.reset_bounds_facts(fn)
                 self.shared_slices = {p.attrs["binding"] for p in fn.attrs["params"]

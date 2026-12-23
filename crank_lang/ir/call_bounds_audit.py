@@ -66,7 +66,7 @@ def _all_returns(fn, view, views, addresses, target):
 
 
 def _justified(ir, view, call, target):
-    from crank_lang.backends.direct_wasm.direct_wasm_memory import address_taken_bindings
+    from crank_lang.backends.shared.place_addresses import address_taken_bindings
 
     if (view is None or call.kind != "call" or "indirect" in call.attrs or not call.children
             or call.children[0].kind != "name" or "binding" in call.children[0].attrs):
