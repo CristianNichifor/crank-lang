@@ -4812,6 +4812,38 @@ NATIVE_THREADS = 0
 TASK_THUNK_END = "#endif /* uni task thunks */"
 
 
+def _foreign_scan(program, foreign, paths):
+    """Whether the program declares anything foreign, and the files its tokens name.
+
+    paths=False leaves the file set empty: the caller has the loaded source text
+    instead. Nothing else is then asked, so a foreign answer ends the walk.
+    """
+    from crank_lang.frontend.frontend import expression_children
+    token_paths = set()
+    if foreign and not paths:
+        return foreign, token_paths
+    pending = list(getattr(program, "children", ())) + list(getattr(program, "functions", {}).values())
+    if paths:
+        while pending:
+            node = pending.pop()
+            if node.token.file:
+                token_paths.add(str(node.token.file))
+            foreign |= bool(node.attrs.get("foreign"))
+            pending.extend(expression_children(node))
+            pending.extend(node.attrs.get("body", ()))
+            pending.extend(node.attrs.get("else", ()))
+        return foreign, token_paths
+    while pending:
+        node = pending.pop()
+        attrs = node.attrs
+        if attrs.get("foreign"):
+            return True, token_paths
+        pending.extend(expression_children(node))
+        pending.extend(attrs.get("body", ()))
+        pending.extend(attrs.get("else", ()))
+    return foreign, token_paths
+
+
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
@@ -4929,21 +4961,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("--native-lto requires --target native or both")
     from crank_lang.backends.c.native_build import (lto_link_options, foreign_object_inputs, stage_foreign_objects,
                               verify_foreign_inputs, digest_file)
-    from crank_lang.frontend.frontend import expression_children, reject_foreign_features
+    from crank_lang.frontend.frontend import reject_foreign_features
     program = checker if hasattr(checker, "exports") else checker.program
     foreign = bool(getattr(checker, "foreign_functions", {}) or getattr(checker, "native_providers", {}))
     declarations = foreign
-    pending = list(getattr(program, "children", ())) + list(getattr(program, "functions", {}).values())
-    token_paths = set()
-    while pending:
-        node = pending.pop()
-        if node.token.file:
-            token_paths.add(str(node.token.file))
-        foreign |= bool(node.attrs.get("foreign"))
-        declarations |= bool(node.attrs.get("foreign"))
-        pending.extend(expression_children(node))
-        pending.extend(node.attrs.get("body", ()))
-        pending.extend(node.attrs.get("else", ()))
+    source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
+    # Token paths stand in for loaded source text only: with source_inputs every later
+    # reader takes those, so the scan then answers one question and stops once it has.
+    foreign, token_paths = _foreign_scan(program, foreign, not source_inputs)
+    declarations |= foreign
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_providers(program, getattr(checker, "native_providers", None))
     if target != "native":
@@ -4965,7 +4991,6 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             from crank_lang.frontend.permissions import require_extern
             require_extern(getattr(checker, "permissions", None), option, names[0])
     foreign_inputs = foreign_object_inputs(foreign_objects)
-    source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
     snapshots = {}
     if foreign or foreign_inputs:
         byte_digests = getattr(checker, "source_byte_digests", {})
