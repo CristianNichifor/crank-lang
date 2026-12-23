@@ -115,6 +115,7 @@ class PlanTests(Case):
         self.assertEqual([len(share) for share in shares([1] * 12, 0.3, 2)], [8, 4])
         self.assertEqual([len(share) for share in shares([1] * 12, 1.0, 4)], [4, 4, 4, 0])
 
+    @unittest.skipUnless(FORKS, "needs fork on Linux")
     def test_shares_that_lose_or_repeat_a_function_are_refused(self):
         def lost(weights, whole=0.0, workers=2):
             return tuple(share - {0} for share in shares(weights, whole, workers))
@@ -145,6 +146,7 @@ class PlanTests(Case):
                                (3, [ours[:1] + [["b", [[1]]]], theirs]), (3, [ours[:1] + [["b", [[1], [2]]]], theirs])):
             self.assertFalse(parallel_verify._complete(steps, [records[0], records[1]], count))
 
+    @unittest.skipUnless(FORKS, "needs fork on Linux")
     def test_whole_program_replays_must_run_somewhere(self):
         run = parallel_verify._Worker.run
 
@@ -547,6 +549,7 @@ class ControlGroupTests(FreshProcessCase):
 
 
 class NestingTests(FreshProcessCase):
+    @unittest.skipUnless(FORKS, "needs fork on Linux")
     def test_no_engine_starts_workers_inside_a_worker(self):
         from crank_lang.incremental.parallel_parse import usable_workers
         from crank_lang.tooling import parallel_budget

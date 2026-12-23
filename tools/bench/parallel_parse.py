@@ -16,7 +16,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import resource
+try: import resource
+except ImportError: resource = None  # Windows, where nothing here can be measured
 import shutil
 import statistics
 import subprocess
