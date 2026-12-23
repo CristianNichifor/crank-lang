@@ -976,14 +976,24 @@ def mentions_ref(ty):
 
 def expression_children(node):
     """Return runtime operands of a lowered expression, including record fields."""
-    children = node.children
     if node.kind == "call":
-        type_index = 0 if children[0].value == "native_allocator" else TYPE_OPERAND_POSITIONS.get(children[0].value)
+        children = node.children
+        callee = children[0].value
+        type_index = 0 if callee == "native_allocator" else TYPE_OPERAND_POSITIONS.get(callee)
+        # One fresh list per call: the callee is sliced off and the type operand deleted in place.
         children = children[1:]
-        if type_index is not None:
-            children = children[:type_index] + children[type_index + 1:]
-    fields = node.attrs.get("fields")
-    return [*children, *fields.values()] if fields else children
+        if type_index is not None and type_index < len(children):
+            del children[type_index]
+        fields = node.attrs.get("fields")
+        if fields:
+            children.extend(fields.values())
+        return children
+    # Any other node without fields returns its own list, as it always has.
+    if "fields" in node.attrs:
+        fields = node.attrs["fields"]
+        if fields:
+            return [*node.children, *fields.values()]
+    return node.children
 
 
 # Token kinds in match order, each with the pattern of its spellings.
