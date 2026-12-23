@@ -1496,9 +1496,11 @@ class Origins:
                 for child in node.attrs.get(key, ()):
                     find_calls(child, caller)
 
-        for name in self.summaries:
-            for node in self.ir.functions[name].children:
-                find_calls(node, name)
+        try:
+            for name in self.summaries:
+                for node in self.ir.functions[name].children:
+                    find_calls(node, name)
+        finally: find_calls = None  # its own closure cell would keep the program until a full collection
         iterations = 0
         checked = set()  # functions that passed every check against final summaries
         for group in scc_order(self.summaries, callees):

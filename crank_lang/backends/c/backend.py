@@ -821,6 +821,7 @@ class CBackend(NativeBoundsFacts):
                 lines.append(f'_Static_assert(sizeof((({ctype} *)0)->{path}) == {current.stride}, "array stride mismatch: {ctype}.{path}");')
                 members(rep.element, current.element, path + ".", base)
         members(self.layouts.representation(ty), layout)
+        members = None  # one self-referring closure a layout would wait for a full collection
         return lines
     def unit_definitions(self, tables):
         """Every definition that a native unit takes only when it names it, by C name.
@@ -1714,7 +1715,8 @@ class CBackend(NativeBoundsFacts):
                     self.cleanup(len(self.scopes)-1); self.scopes.pop()
                 else:
                     raise ValueError(f"Unsupported sequencing step: {k}")
-        emit(steps)
+        try: emit(steps)
+        finally: emit = None  # its own closure cell would keep the program until a full collection
         return result, values
     def eager(self, operands):
         steps = plan_eager(self.ty(n) for n in operands)
@@ -2407,7 +2409,9 @@ class CBackend(NativeBoundsFacts):
                 if isinstance(item, (list, tuple)): pending.extend(item)
                 elif isinstance(item, dict): pending.extend(item.values())
                 elif hasattr(item, "kind") and hasattr(item, "attrs"): visit(item, nested)
-        for statement in loop.attrs["body"]: visit(statement, False)
+        try:
+            for statement in loop.attrs["body"]: visit(statement, False)
+        finally: visit = None  # visit and candidate name each other, which would keep the program until a full collection
         spoiled.add(loop.value)
         # An unsigned step larger than the entire range cannot prove even
         # one iteration safe and may not fit the generated ULL divisor.
@@ -4866,7 +4870,8 @@ void crank_run_guarded(void (*test)(void)) {
                         bodies.append(body)
                     elif name in definitions or name in shared_signatures:
                         declared.append(definitions.get(name) or shared_signatures[name])
-            need(names)
+            try: need(names)
+            finally: need = None  # its own closure cell would keep the program until a full collection
             return "".join(text + "\n" for text in declared + bodies), seen
         pointers = '_Static_assert(sizeof(void *) == 8 && _Alignof(void *) == 8, "unsupported pointer ABI");'
         scalars = [line for ty in self.layout_types() if ty not in self.types and ty.name not in self.small_integers

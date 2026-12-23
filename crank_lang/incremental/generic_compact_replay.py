@@ -170,6 +170,8 @@ def _current_recipe_calls(function, recipes, lowerer):
                 return False
         return all(visit(child) for child in node.attrs.get('fields', {}).values())
 
-    if not visit(function) or len(encountered) != len(recipes):
+    try: matched = visit(function)
+    finally: visit = None  # its own closure cell would keep the checker until a full collection
+    if not matched or len(encountered) != len(recipes):
         return None
     return tuple(calls)
