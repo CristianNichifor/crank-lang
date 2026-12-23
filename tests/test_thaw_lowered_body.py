@@ -1,7 +1,9 @@
 """Thawing a lowered-body image rebuilds the same graph as the plain record decoder."""
+import gc
 import marshal
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Node, Token, Ty
 from crank_lang.frontend.modules import ModuleLoader
@@ -118,6 +120,24 @@ class ThawLoweredBodyTests(unittest.TestCase):
                 self.assertEqual(seen[1], seen[0])
                 self.assertEqual(actual is None, expected is None)
                 self.assertEqual(actual is None, reject is not None)
+
+    def test_collection_before_packing_preserves_image_bytes(self):
+        value = {"items": [[1], [2]]}
+        pack = immutable_ir._pack_image
+
+        def collect_then_pack(roots, graph):
+            gc.collect()
+            return pack(roots, graph)
+
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            expected = _ImageBuilder.capture(value)
+            with patch.object(immutable_ir, "_pack_image", collect_then_pack):
+                self.assertEqual(_ImageBuilder.capture(value), expected)
+        finally:
+            if enabled:
+                gc.enable()
 
     def test_retained_images_are_compact_deterministic_bytes(self):
         path = ROOT / PROGRAMS[0]

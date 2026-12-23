@@ -998,15 +998,17 @@ def expression_children(node):
 
 
 # Token kinds in match order, each with the pattern of its spellings.
+# A quoted spelling is a run of plain characters, then escapes each followed by
+# a run: the same texts as one alternation per character, read a run at a time.
 _LEXEMES = (
     ("space", r"[ \t\r]+"),
     ("comment", r"//[^\n]*"),
     ("nl", r"\n"),
     ("number", r"0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})'"),
-    ("string", r'"(?:\\.|[^"\\\n])*"'),
+    ("string", r'"[^"\\\n]*(?:\\.[^"\\\n]*)*"'),
     ("id", r"[A-Za-z_][A-Za-z_0-9]*"),
     ("op", r"->|==|!=|<=|>=|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^~\-]"),
-    ("bad", r"'(?:\\.|[^'\\\n])*'|."),
+    ("bad", r"'[^'\\\n]*(?:\\.[^'\\\n]*)*'|."),
 )
 _PATTERN = re.compile("|".join(f"(?P<{kind}>{pattern})" for kind, pattern in _LEXEMES))
 

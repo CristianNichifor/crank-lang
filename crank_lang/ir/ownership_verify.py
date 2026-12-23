@@ -12,14 +12,21 @@ _CLOSE_INTRINSICS = frozenset({"host_file_close", "host_net_close", "host_net_gr
 
 def verify_moves(ir, stage):
     """Check affine transfer sites and uses across structured control flow."""
-    types = {}
+    types, seen = {}, {}
 
     def affine_type(ty):
+        # Most uses share one type object. An entry keeps its object, so the
+        # id stays taken, and equal types still meet in the structural table.
+        entry = seen.get(id(ty))
+        if entry is not None and entry[0] is ty:
+            return entry[1]
         if not isinstance(ty, Ty):
             return False
-        if ty not in types:
-            types[ty] = affine(ty, ir.records)
-        return types[ty]
+        answer = types.get(ty)
+        if answer is None:
+            answer = types[ty] = affine(ty, ir.records)
+        seen[id(ty)] = ty, answer
+        return answer
 
     affine_bindings = {identity for identity, binding in ir.binding_info.items() if affine_type(binding["type"])}
     owners = {identity for identity in affine_bindings if owns(ir.binding_info[identity]["type"], ir.records)}
@@ -58,18 +65,24 @@ def verify_moves(ir, stage):
                 required.add(key)
             if name in ir.must_close:
                 handles.add(key)
+    transfers = {}
     for name, function in ir.functions.items():
         if name in ir.imported:
             continue
-        Replay(ir, stage, name, affine_type, affine_bindings, owners, cleanup, required, handles).function(function)
+        Replay(ir, stage, name, affine_type, affine_bindings, owners, cleanup, required, handles,
+               transfers).function(function)
 
 
 class Replay:
-    def __init__(self, ir, stage, name, affine_type, affine_bindings, owners, cleanup, required, handles):
+    def __init__(self, ir, stage, name, affine_type, affine_bindings, owners, cleanup, required, handles,
+                 transfers=None):
         self.ir, self.stage, self.name = ir, stage, name
         self.affine_type, self.affine, self.owners = affine_type, affine_bindings, owners
         self.borrowed = set()
-        self.protected = set()
+        # Earlier operands of the calls being replayed, innermost last.
+        self.protected = []
+        # Which parameters of a declared callee take ownership, by callee name.
+        self.transfers = {} if transfers is None else transfers
         self.cleanup = cleanup
         self.transferred = set()
         self.required, self.handles = required, handles
@@ -78,8 +91,11 @@ class Replay:
         self.pending = False
 
     def obligation(self, ty, *, error=False):
+        required = self.ir.must_close if error else self.ir.must_consume
+        if not required:
+            return False
         while ty and ty.name not in {"slice", "ref"} and ty.size != "id":
-            if ty.name in (self.ir.must_close if error else self.ir.must_consume):
+            if ty.name in required:
                 return True
             ty = ty.elem
         return False
@@ -116,17 +132,20 @@ class Replay:
 
     def expression(self, node, unavailable, deferred, repeated, *, consume=False):
         kind = node.kind
-        if (not consume and self.ir.must_consume and
-                (kind in {"call", "record", "array", "variant"} or kind == "prefix" and node.value == "try"
-                 or kind == "binary" and node.value == "catch") and self.obligation(node.attrs.get("resolved"))):
-            self.reject(node, "MustConsume: temporary has no consuming destination")
         if kind == "name":
+            # Never a temporary: the most frequent operand is answered first.
             identity = node.attrs.get("binding")
             if identity in unavailable:
                 self.reject(node, f"affine binding {node.value!r} used after a move or cleanup")
             if consume and identity in self.affine:
                 self.reject(node, f"transfer of affine binding {node.value!r} requires an explicit move")
             return
+        if kind == "literal" and not node.children and not node.attrs.get("fields"):
+            return
+        if (not consume and self.ir.must_consume and
+                (kind in {"call", "record", "array", "variant"} or kind == "prefix" and node.value == "try"
+                 or kind == "binary" and node.value == "catch") and self.obligation(node.attrs.get("resolved"))):
+            self.reject(node, "MustConsume: temporary has no consuming destination")
         if kind == "prefix" and node.value == "move":
             operand = node.children[0]
             self.expression(operand, unavailable, deferred, repeated)
@@ -157,17 +176,16 @@ class Replay:
         if kind == "call":
             name, args = self.ir.call_parts(node)
             pending = self.pending
-            previous = self.protected
-            self.pending = pending
-            self.protected = previous.copy()
+            protected = self.protected
+            earlier = len(protected)
             for child, takes_ownership in self.call_operands(node, name, args):
                 self.expression(child, unavailable, deferred, repeated, consume=takes_ownership)
                 if takes_ownership and self.obligation(child.attrs.get("resolved"), error=True):
                     self.pending = True
-                self.protected.update(n.attrs.get("binding") for n in nodes([child])
-                                      if n.kind == "name" and n.attrs.get("binding") in self.affine)
+                # A later transfer searches this operand. Most calls move nothing.
+                protected.append(child)
             self.pending = pending
-            self.protected = previous
+            del protected[earlier:]
             if name in _CLOSE_INTRINSICS:
                 # These reserved primitives receive the descriptor projection,
                 # but the checker considers the enclosing handle consumed.
@@ -205,7 +223,8 @@ class Replay:
             self.reject(operand, f"{operation} invalidates a deferred use of {operand.value!r}")
         if identity in repeated:
             self.reject(operand, f"{operation} consumes outer affine binding {operand.value!r} in a loop")
-        if identity in self.protected:
+        if self.protected and identity in self.affine and any(
+                n.kind == "name" and n.attrs.get("binding") == identity for n in nodes(self.protected)):
             self.reject(operand, f"{operation} invalidates an earlier argument using {operand.value!r}")
         if identity in self.cleanup:
             self.transferred.add(identity)
@@ -213,14 +232,17 @@ class Replay:
         unavailable.add(identity)
 
     def call_operands(self, node, name, args):
-        function = self.ir.functions.get(name) or self.ir.foreign_functions.get(name)
-        if function is not None:
-            for param, argument in zip(function.attrs["params"], args):
-                transfers = not (param.attrs.get("readonly") or param.attrs.get("mutable"))
-                yield argument, transfers and self.affine_type(param.attrs["type"])
-            return
-        for index, argument in enumerate(expression_children(node)):
-            yield argument, index == _CONSUMING_INTRINSICS.get(name)
+        modes = self.transfers.get(name)
+        if modes is None:
+            function = self.ir.functions.get(name) or self.ir.foreign_functions.get(name)
+            if function is None:
+                consumed = _CONSUMING_INTRINSICS.get(name)
+                return [(argument, index == consumed) for index, argument in enumerate(expression_children(node))]
+            # The declaration is the same at every call of this replay.
+            modes = self.transfers[name] = tuple(
+                not (param.attrs.get("readonly") or param.attrs.get("mutable")) and self.affine_type(param.attrs["type"])
+                for param in function.attrs["params"])
+        return zip(args, modes)
 
     def constructor_operands(self, node):
         ty = node.attrs["resolved"]

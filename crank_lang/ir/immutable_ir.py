@@ -362,7 +362,11 @@ class _ImageBuilder(_Builder):
         # The inherited encode defines the format; _encode_image is its
         # specialized equivalent for this hot producer-local path.
         try:
-            return _pack_image(*_encode_image(values))
+            # CPython marshal uses reference counts to decide which handles to
+            # tag as shared. Keep the handle table alive through packing, just
+            # like _Builder.seen, independent of cyclic collection timing.
+            handles = {}
+            return _pack_image(*_encode_image(values, handles))
         except RecursionError as error:
             raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
 
@@ -375,14 +379,15 @@ class _ImageBuilder(_Builder):
         return (_GRAPH_TAGS[record_type], *fields)
 
 
-def _encode_image(values):
+def _encode_image(values, seen=None):
     """Encode records exactly as _ImageBuilder.encode would, in one closure.
 
     Records and indexes follow the same preorder. A slot that is still None
     belongs to an object on the active path, so revisiting it is a cycle.
     """
     graph = []
-    seen = {}
+    if seen is None:
+        seen = {}
     atoms = _ATOM_TYPES
     supported = _CAPTURE_TYPES
     record_tags = {kind: _GRAPH_TAGS[frozen] for kind, frozen in _RECORD_CLASSES.items()}
@@ -422,8 +427,11 @@ def _encode_image(values):
         graph[index] = record
         return handle
 
-    roots = tuple([encode(value) for value in values])
-    return roots, graph
+    try:
+        return tuple([encode(value) for value in values]), graph
+    finally:
+        # Break the recursive closure so the table can be released promptly.
+        del encode
 
 
 def _thaw_lowered_body(image, *, _validate_node=None):

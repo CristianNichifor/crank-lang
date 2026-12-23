@@ -45,6 +45,8 @@ HOST_FUNCTIONS = {
 # How a call was chosen. Unmarked edges were chosen by the function itself, so an
 # edge that no pass marks is charged: a missing mark can only refuse too much.
 _CLOSURE, _TYPE, _VALUE = "closure", "type", "value"
+# The only nodes that name a function or a use themselves; every other node is read for its kind and its parts.
+_NAMING_NODES = frozenset({"unsafe", "function_ref", "c_function", "call"})
 
 
 class _Edge:
@@ -74,29 +76,42 @@ class HostUses:
         if function.value in ir.imported:
             # What its module found already holds the uses of everything it calls.
             return {use: (function.value, function) for use in ir.imported[function.value].host}, []
+        # Each table is looked up once a function instead of once a node.
+        functions, foreign, call_parts = ir.functions, ir.foreign_functions, ir.call_parts
+        known_nodes, known_intrinsics, host_functions = _KNOWN_NODES, _KNOWN_INTRINSICS, HOST_FUNCTIONS
         pending = list(reversed(function.children))
+        pop, extend = pending.pop, pending.extend
         while pending:
-            node = pending.pop()
-            if not isinstance(node, Node): continue
-            target = None
-            if node.kind not in _KNOWN_NODES: uses.setdefault(UNKNOWN, (node.kind, node))
-            if node.kind == "unsafe": uses.setdefault("unsafe", ("unsafe", node))
-            elif node.kind == "function_ref": target = node.value
-            elif node.kind == "c_function": target = node.attrs["callee"]
-            elif node.kind == "call" and not node.attrs.get("indirect"): target = ir.call_parts(node)[0]
-            if target == "__task_parallel": uses.setdefault("threads", ("task.parallel", node))
-            if target in ir.functions:
-                attrs = node.attrs
-                edges.append(_Edge(target, node, attrs.get("supplied"), attrs))
-                if "names_function" in attrs:
-                    if attrs["names_function"] in ir.functions: edges.append(_Edge(attrs["names_function"], node))
-                    else: uses.setdefault(UNKNOWN, (attrs["names_function"], node))
-            elif target in ir.foreign_functions: uses.setdefault("extern", (target, node))
-            elif target in HOST_FUNCTIONS: uses.setdefault(HOST_FUNCTIONS[target], (target, node))
-            elif target is not None and target not in _KNOWN_INTRINSICS: uses.setdefault(UNKNOWN, (target, node))
-            nested = [*expression_children(node)]
-            for key in ("body", "else", "arms"): nested.extend(node.attrs.get(key, ()))
-            pending.extend(reversed(nested))
+            node = pop()
+            if node.__class__ is not Node and not isinstance(node, Node): continue
+            kind, attrs = node.kind, node.attrs
+            if kind not in known_nodes: uses.setdefault(UNKNOWN, (kind, node))
+            if kind in _NAMING_NODES:
+                target = None
+                if kind == "unsafe": uses.setdefault("unsafe", ("unsafe", node))
+                elif kind == "function_ref": target = node.value
+                elif kind == "c_function": target = attrs["callee"]
+                elif kind == "call" and not attrs.get("indirect"): target = call_parts(node)[0]
+                if target == "__task_parallel": uses.setdefault("threads", ("task.parallel", node))
+                if target in functions:
+                    edges.append(_Edge(target, node, attrs.get("supplied"), attrs))
+                    if "names_function" in attrs:
+                        if attrs["names_function"] in functions: edges.append(_Edge(attrs["names_function"], node))
+                        else: uses.setdefault(UNKNOWN, (attrs["names_function"], node))
+                elif target in foreign: uses.setdefault("extern", (target, node))
+                elif target in host_functions: uses.setdefault(host_functions[target], (target, node))
+                elif target is not None and target not in known_intrinsics: uses.setdefault(UNKNOWN, (target, node))
+                # Only a call leaves out operands (expression_children).
+                operands = expression_children(node) if kind == "call" else node.children
+            else:
+                operands = node.children
+            if "body" in attrs or "else" in attrs or "arms" in attrs or "fields" in attrs:
+                nested = [*expression_children(node)]
+                for key in ("body", "else", "arms"): nested.extend(attrs.get(key, ()))
+                nested.reverse()
+                extend(nested)
+            # Most nodes are plain expressions: their operands go on as they are.
+            elif operands: extend(operands[::-1])
         supplied = self.drops.supplied_to(function)
         edges += [_Edge(name, node, _TYPE if name in supplied else None)
                   for name, node in self.drops.of_function(function).items()]
@@ -181,6 +196,7 @@ class Libraries:
     def __init__(self, owners, bundled):
         self.owners = owners
         self.bundled = frozenset(Path(folder) for folder in bundled)
+        self._inside = self.bundled, {}  # (the folders it was asked of, file -> below one of them)
 
     def owner(self, file):
         """The library name; None for base: and core:, whose uses count for the code that calls them;
@@ -189,7 +205,14 @@ class Libraries:
         # components, so a bundled folder also owns its files on Windows.
         owner = self.owners.get(file)
         if owner is not None: return owner
-        return None if file and not self.bundled.isdisjoint(Path(file).parents) else UNOWNED
+        if not file: return UNOWNED
+        # Many functions share a file, and its folders are compared as paths. The answer
+        # holds for one set of bundled folders, so it is kept with that set.
+        bundled, inside = self._inside
+        if bundled is not self.bundled: bundled, inside = self._inside = self.bundled, {}
+        found = inside.get(file)
+        if found is None: found = inside[file] = not bundled.isdisjoint(Path(file).parents)
+        return None if found else UNOWNED
 
 
 def readable(name):

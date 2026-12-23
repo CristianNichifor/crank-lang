@@ -21,6 +21,13 @@ AUTHORITY_TYPES = {'Arena', 'NativeAllocator', 'Allocator', 'SystemAllocator'}
 _STORAGE_OPERATIONS = frozenset(ALLOCATOR_FORMS.values())
 ALLOCATOR_INTRINSICS = {'system_allocator', 'allocator_of', 'allocator_byte_builder_with_capacity',
                         'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'} | _STORAGE_OPERATIONS
+# Builtins that allocate from the authority named first.
+_SOURCED_INTRINSICS = _STORAGE_OPERATIONS | {'allocator_byte_builder_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}
+_CHANGING_INTRINSICS = (BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
+                        | {'byte_builder.with_capacity_in', 'slab_push', 'slab_reserve', 'slab_clear'})
+# A read of a place holds no value of its own for cleanup to register.
+_PLACE_KINDS = frozenset({'name', 'member', 'index', 'enum_borrow'})
+_UNSET = object()
 MAX_PATHS = 8192
 MAX_UPDATES = 100000
 
@@ -41,16 +48,22 @@ def loop_target(loops, jump, outside):
 
 
 def walk(node):
+    """Every node below and including this one: a node, its else, its body, then its operands, each in source order."""
     pending = [node]
+    pop, extend = pending.pop, pending.extend
     while pending:
-        item = pending.pop()
+        item = pop()
         yield item
-        pending.extend(reversed(list(expression_children(item))))
-        for key in ('body', 'else'):
-            pending.extend(reversed(item.attrs.get(key, ())))
+        attrs = item.attrs
+        # Read after the yield, as the consumer may have changed the node. Only a call leaves operands out.
+        children = expression_children(item) if item.kind == 'call' or attrs.get('fields') else item.children
+        if children: extend(reversed(children))
+        if 'body' in attrs: extend(reversed(attrs['body']))
+        if 'else' in attrs: extend(reversed(attrs['else']))
 
 
 def contains_arena(ty, records):
+    if ty.elem is None and not ty.args and ty.name not in records: return ty.name in AUTHORITY_TYPES
     seen, pending = set(), [ty]
     while pending:
         item = pending.pop()
@@ -281,8 +294,9 @@ class ArenaProvenance:
                 identity = node.attrs['binding']
                 self.scope_of[identity] = scope + (index, 'body')
                 self.nodes[identity] = node
-            for key in ('body', 'else'):
-                self.index_scope(node.attrs.get(key, ()), scope + (index, key))
+            attrs = node.attrs
+            if 'body' in attrs: self.index_scope(attrs['body'], scope + (index, 'body'))
+            if 'else' in attrs: self.index_scope(attrs['else'], scope + (index, 'else'))
 
     def shape(self, ty, node):
         pending, visits = [(ty, False)], 0
@@ -411,8 +425,9 @@ class ArenaProvenance:
             return Place(parent.binding, parent.path + part, backing)
         return None
 
-    def address(self, node):
-        location = self.place(node)
+    def address(self, node, location=_UNSET):
+        """The roots of the storage a node names. location: its place(), when the caller has just taken it."""
+        if location is _UNSET: location = self.place(node)
         if location is None:
             # Origins rejects borrowed temporaries. Value projections must not
             # recursively reevaluate themselves while asking for an address.
@@ -526,9 +541,9 @@ class ArenaProvenance:
 
     def expr(self, node, arena_operand=False, constructor=False):
         value = self._expr(node, arena_operand, constructor)
-        if self.enforce and owns(node.attrs.get('resolved', VOID), self.ir.records):
+        if self.enforce and value.pv and node.kind not in _PLACE_KINDS and owns(node.attrs.get('resolved', VOID), self.ir.records):
             roots = self.concrete_roots(all_atoms(value.pv))
-            if roots and node.kind not in {'name', 'member', 'index', 'enum_borrow'}:
+            if roots:
                 node.attrs['arena_value_roots'] = sorted(set(node.attrs.get('arena_value_roots', ())) | roots)
         return value
 
@@ -654,7 +669,7 @@ class ArenaProvenance:
             value = Value({ARENA: frozenset(owner.pv.get(SLAB, ()))})
             self.found.allocates_from |= self.provider_atoms(node.attrs['resolved'], value)
             return value
-        if name in _STORAGE_OPERATIONS | {'allocator_byte_builder_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'}:
+        if name in _SOURCED_INTRINSICS:
             source = args[0].children[0]
             if self.enforce and source.kind != 'name': fail(node, 'Allocator source must be a direct mutable authority name')
             value = self.expr(source, arena_operand=True)
@@ -719,10 +734,12 @@ class ArenaProvenance:
                 is_arena = param.attrs['type'].name in AUTHORITY_TYPES
                 if self.enforce and is_arena and actual.kind != 'name': fail(arg, 'Arena arguments require a direct name')
                 value = self.expr(actual, arena_operand=is_arena)
+                # Whether a node is a place is fixed by its form, and address() changes no binding of a place.
+                location = self.place(actual)
                 if param.attrs['mutable'] or param.attrs.get('readonly') or param.attrs['type'].name == 'slice':
-                    value = Value(value.pv, value.backing | self.address(actual))
+                    value = Value(value.pv, value.backing | self.address(actual, location))
                 value = self.adapt(value, actual.attrs.get('resolved', VOID), param.attrs['type'])
-                actuals.append(value); places.append(self.place(actual))
+                actuals.append(value); places.append(location)
                 providers.append(self.provider_atoms(actual.attrs["resolved"], value) if is_arena else frozenset())
             summary = self.summaries[name]
             if self.enforce and self.ir.task_functions:
@@ -940,7 +957,9 @@ class ArenaProvenance:
                 continue
             else:
                 for child in node.children: self.expr(child)
-            for key in ('body', 'else'): self.block(node.attrs.get(key, ()))
+            attrs = node.attrs
+            if 'body' in attrs: self.block(attrs['body'])
+            if 'else' in attrs: self.block(attrs['else'])
 
     def settled(self, opened, attempt):
         """Whether the pass opened at this tick proves its own fixed point.
@@ -1046,20 +1065,28 @@ class ArenaProvenance:
         self.ir.analysis_stats['owner_summary_updates'] = updates
 
     def run(self):
-        for record in self.ir.records.values():
+        records, known = self.ir.records, {}
+
+        def contains(ty):
+            """contains_arena() of a type, walked once for all the declarations that name it."""
+            if ty.elem is None and not ty.args and ty.name not in records: return ty.name in AUTHORITY_TYPES
+            found = known.get(ty)
+            if found is None: found = known[ty] = contains_arena(ty, records)
+            return found
+        for record in records.values():
             for f in record.children:
                 if record.kind == 'type' and f.attrs['type'] == Ty('Arena'):
                     continue
-                if contains_arena(f.attrs['type'], self.ir.records): fail(f, 'Arena cannot be contained')
+                if contains(f.attrs['type']): fail(f, 'Arena cannot be contained')
         callers, graph = defaultdict(set), {}
         for name, fn in self.ir.functions.items():
             result = fn.attrs['return']
             payload = result.elem if result.name == 'error' else result
-            if contains_arena(result, self.ir.records) and not (
+            if contains(result) and not (
                     result.name == 'error' and payload == Ty('Arena') or payload.name in self.ir.records):
                 fail(fn, 'Arena cannot be returned')
             for p in fn.attrs['params']:
-                if contains_arena(p.attrs['type'], self.ir.records) and (p.attrs['type'].name not in AUTHORITY_TYPES or not p.attrs['mutable']): fail(p, 'Arena parameters must be direct mutable borrows')
+                if contains(p.attrs['type']) and (p.attrs['type'].name not in AUTHORITY_TYPES or not p.attrs['mutable']): fail(p, 'Arena parameters must be direct mutable borrows')
             graph[name] = self.callees(fn)
             for callee in graph[name]: callers[callee].add(name)
         self.converge(callers, graph, self.ir.functions)
@@ -1305,8 +1332,7 @@ class TaskAllocators:
 
     @staticmethod
     def changes(call):
-        return call.children[0].value in (BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | ARENA_INTRINSICS | ALLOCATOR_INTRINSICS
-                                          | {'byte_builder.with_capacity_in', 'slab_push', 'slab_reserve', 'slab_clear'})
+        return call.children[0].value in _CHANGING_INTRINSICS
 
     def behind(self, binding):
         """The arenas that may hold the value of a local or a parameter."""

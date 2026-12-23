@@ -8,7 +8,7 @@ from copy import deepcopy
 
 from crank_lang.frontend.frontend import borrowed_type, dyn_loan_result, expression_children, holds_view
 from crank_lang.frontend.task_forms import FLAG
-from crank_lang.ir.pass_verify import failure, nodes
+from crank_lang.ir.pass_verify import failure
 
 
 def _place(node):
@@ -16,6 +16,28 @@ def _place(node):
             node.kind == "prefix" and node.value in {"ref", "mut", "move"}):
         node = node.children[0]
     return node.attrs.get("binding") if node.kind == "name" else None
+
+
+def _walk(body):
+    """The nodes of pass_verify.nodes(body), in its order, as one list.
+
+    The replays below visit whole function bodies. Building the list here
+    avoids resuming a generator and copying each operand list per node.
+    """
+    found = []
+    pending = list(reversed(body))
+    while pending:
+        node = pending.pop()
+        found.append(node)
+        attrs = node.attrs
+        for key in ("arms", "else", "body"):
+            nested = attrs.get(key, ())
+            if nested:
+                pending.extend(reversed(nested))
+        operands = expression_children(node)
+        if operands:
+            pending.extend(reversed(operands))
+    return found
 
 
 def _carries_view(ir, ty, known):
@@ -174,13 +196,14 @@ class DescriptorDefinitions:
             root, prefix = self.aliases.get(key, (key, ()))
             return root, prefix + tuple(reversed(fields))
 
-        for n in nodes(fn.children):
-            if n.kind == "for" and "binding" in n.attrs:
+        for n in _walk(fn.children):
+            kind = n.kind
+            if kind == "for" and "binding" in n.attrs:
                 # An element write updates a value in the borrowed container.
                 # It cannot redirect the iteration binding to a new address.
                 borrowed = n.attrs.get("mutable") or n.attrs.get("borrow_alias")
                 self.iterators[n.attrs["binding"]] = n.children[0] if borrowed else None
-            if n.kind == "bind" and n.children and "binding" in n.attrs:
+            elif kind == "bind" and n.children and "binding" in n.attrs:
                 key = n.attrs["binding"]
                 if n.attrs.get("alias_mutable") and not n.attrs.get("mutable") and tracked(n.attrs["resolved"]):
                     # An exclusive alias follows later writes to its place,
@@ -192,13 +215,13 @@ class DescriptorDefinitions:
                     self.fixed[key] = n.children[0]
                 elif tracked(n.attrs["resolved"]):
                     paths[key].add(())
-            elif n.kind == "assign" and n.children[0].kind == "member" and tracked(n.children[0].attrs["resolved"]):
+            elif kind == "assign" and n.children[0].kind == "member" and tracked(n.children[0].attrs["resolved"]):
                 key, fields = target(n.children[0])
                 if key is not None:
                     paths[key].add(fields)
 
         def visit(node, state):
-            for child in nodes(expression_children(node)):
+            for child in _walk(expression_children(node)):
                 if child.kind == "name" and target(child)[0] in paths:
                     self.before[id(child)] = state
             if node.kind == "bind" and node.children:
@@ -291,7 +314,7 @@ class OriginEvidence:
             self.returned[name] = set()
             redirects[name] = {param.attrs["binding"] for param in fn.attrs["params"]
                                if param.attrs["type"].name == "slice" and param.attrs.get("mutable")}
-            for node in nodes(fn.children):
+            for node in _walk(fn.children):
                 if node.kind == "call" and not node.attrs.get("indirect"):
                     callers[self.ir.call_parts(node)[0]].add(name)
 
@@ -354,12 +377,12 @@ class OriginEvidence:
     def check_drops(self, function):
         from crank_lang.semantics.liveness import live_block
 
-        original = list(nodes(function.children))
+        original = _walk(function.children)
         if not any(node.kind == "drop" for node in original):
             return
         copied = deepcopy(function.children)
         live_block(copied)
-        for actual, replayed in zip(original, nodes(copied), strict=True):
+        for actual, replayed in zip(original, _walk(copied), strict=True):
             if actual.kind == "drop" and actual.attrs.get("binding") in self.retained(
                     actual, replayed.attrs.get("live_after", ())):
                 failure(self.stage, self.name, actual, f"cleanup would destroy live backing storage {actual.value!r}")
@@ -504,9 +527,11 @@ class OriginEvidence:
             place = place.children[0]
 
     def expression(self, node, pending):
-        if node.kind == "prefix" and node.value == "mut":
-            self.writable_place(node.children[0])
-        if node.kind == "binary" and node.value in {"and", "or", "catch"}:
+        kind = node.kind
+        if kind == "prefix":
+            if node.value == "mut":
+                self.writable_place(node.children[0])
+        elif kind == "binary" and node.value in {"and", "or", "catch"}:
             left, right = node.children
             self.expression(left, pending)
             # The right operand may run, but cannot end an obligation on
@@ -514,8 +539,10 @@ class OriginEvidence:
             self.expression(right, pending.copy())
             return
         for child in expression_children(node):
-            self.expression(child, pending)
-        if node.kind == "prefix" and node.value == "move" and node.children[0].kind == "name":
+            # A name or literal without operands has nothing to replay.
+            if child.children or child.kind not in {"name", "literal"} or child.attrs.get("fields"):
+                self.expression(child, pending)
+        if kind == "prefix" and node.value == "move" and node.children[0].kind == "name":
             operand = node.children[0]
             identity = operand.attrs.get("binding")
             if identity in self.handles:
@@ -526,26 +553,31 @@ class OriginEvidence:
     def block(self, body, incoming):
         pending = incoming.copy()
         launched = set()
+        before = self.before
         for node in body:
-            self.view_origins.update(self.before.get(id(node), {}))
-            if node.kind == "assign" or node.kind == "bind" and node.attrs.get("alias_mutable"):
+            kind = node.kind
+            if before:
+                state = before.get(id(node))
+                if state:
+                    self.view_origins.update(state)
+            if kind == "assign" or kind == "bind" and node.attrs.get("alias_mutable"):
                 self.writable_place(node.children[0])
-            if node.kind == "for" and node.attrs.get("mutable"):
+            if kind == "for" and node.attrs.get("mutable"):
                 if self.carries_view(node.children[0].attrs["resolved"].elem):
                     failure(self.stage, self.name, node, "writable indexed element contains a stored view")
-            if node.kind != "defer":
+            if kind != "defer":
                 for child in expression_children(node):
                     self.expression(child, pending)
-            if node.kind == "bind":
+            if kind == "bind":
                 self.bind(node, pending)
                 identity = node.attrs["binding"]
                 if identity in pending:
                     launched.add(identity)
-            elif node.kind == "drop":
+            elif kind == "drop":
                 target = node.attrs.get("binding")
-                if any(target in roots for roots in pending.values()):
+                if pending and any(target in roots for roots in pending.values()):
                     failure(self.stage, self.name, node, f"cleanup would invalidate outstanding loan of {node.value!r}")
-            elif node.kind == "if":
+            elif kind == "if":
                 yes = self.block(node.attrs["body"], pending)
                 condition = node.children[0]
                 if condition.kind == "literal" and condition.value is True:
@@ -553,14 +585,14 @@ class OriginEvidence:
                 else:
                     no = self.block(node.attrs["else"], pending)
                     pending = None if yes is None and no is None else {**(yes or {}), **(no or {})}
-            elif node.kind in {"with", "unsafe"}:
+            elif kind in {"with", "unsafe"}:
                 pending = self.block(node.attrs["body"], pending)
-            elif node.kind in {"for", "while"}:
+            elif kind in {"for", "while"}:
                 self.block(node.attrs["body"], pending)
             if pending is None:
                 return None
-            if node.kind in {"return", "break", "continue"}:
-                leaving = pending.keys() if node.kind == "return" else launched & pending.keys()
+            if kind in {"return", "break", "continue"}:
+                leaving = pending.keys() if kind == "return" else launched & pending.keys()
                 self.check_exit(node, leaving)
                 return None
             if pending:

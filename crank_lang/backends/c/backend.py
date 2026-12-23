@@ -173,6 +173,8 @@ _C_INVALID_ORDERS = {"load": frozenset({"release", "acquire_release"}), "store":
 UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
 UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+# How many names that occur once mark_unused_names looks up before it scans for declarations instead.
+UNUSED_LOCAL_PROBES = 32
 LINE_MARK = "\0"  # in no C text: c_string escapes it
 
 
@@ -182,9 +184,17 @@ def mark_unused_names(body):
     Lowering emits some bindings unconditionally; the attribute keeps GCC and
     Clang quiet without changing code generation."""
     counts = collections.Counter(IDENTIFIER.findall(body))
-    def local(match):
-        return match.group(1) + ("__attribute__((unused)) " if counts[match.group(2)] == 1 else "")
-    body = UNUSED_LOCAL.sub(local, body)
+    # Either scan changes the body only at a name that occurs once: a local
+    # that stands before " = ", or a parameter. Most bodies hold neither and
+    # are returned as they are.
+    once = [name for name, count in counts.items() if count == 1 and name.startswith(("u_", "arg_"))]
+    locals_once = [name for name in once if name.startswith("u_")]
+    # Each test reads the body once more, so a body with many such names is scanned directly.
+    if len(locals_once) > UNUSED_LOCAL_PROBES or any(name + " = " in body for name in locals_once):
+        def local(match):
+            return match.group(1) + ("__attribute__((unused)) " if counts[match.group(2)] == 1 else "")
+        body = UNUSED_LOCAL.sub(local, body)
+    if len(locals_once) == len(once): return body
     signature, newline, rest = body.partition("\n")
     signature = UNUSED_PARAMETER.sub(
         lambda m: m.group(1) + (" __attribute__((unused))" if counts[m.group(1)] == 1 else ""), signature)
@@ -727,6 +737,7 @@ class CBackend(NativeBoundsFacts):
     def signature(self, fn):
         params = []
         snapshots = self.windows_slice_locals(fn)
+        passed = self.passed_buffers(fn)
         for p in fn.attrs["params"]:
             ty = p.attrs["type"]
             # A mut argument is exclusive for the call (SPEC.md, "Mutable
@@ -735,7 +746,7 @@ class CBackend(NativeBoundsFacts):
             # inlining and cost binary-trees 1.8% instructions.
             restrict = "restrict " if ty.name in PYCTYPES else ""
             pointer = f" *{restrict}" if p.attrs["mutable"] and ty.name != "slice" else " "
-            if p.attrs["binding"] in self.passed_buffers(fn):
+            if p.attrs["binding"] in passed:
                 params.append(f"{self.ctype(ty.elem)} *data_{p.value}, uni_u64 len_{p.value}")
             elif p.attrs.get("readonly"):
                 params.append(f"const {self.ctype(ty)} *arg_{p.value}")
@@ -805,7 +816,7 @@ class CBackend(NativeBoundsFacts):
         if candidates:
             # Generated function references must retain the ordinary C ABI.
             for fn in self.ir.functions.values():
-                candidates.difference_update(node.value for node in walk(fn) if node.kind == "function_ref")
+                candidates.difference_update(self.linkage_facts(fn)[5])
         return frozenset(candidates)
 
     # Integer argument registers of the x86-64 C calling convention.
@@ -830,8 +841,7 @@ class CBackend(NativeBoundsFacts):
                      if name not in kept and found(reader)}
             if nodes:
                 for caller in functions.values():
-                    for n in walk(caller):
-                        if n.kind == "function_ref": nodes.pop(n.value, None)
+                    for name in self.linkage_facts(caller)[5]: nodes.pop(name, None)
             passed = {}
             for name in nodes:
                 reader = functions[name]
@@ -885,7 +895,6 @@ class CBackend(NativeBoundsFacts):
         # Inlined, the reference needs no result struct either.
         cache = self.__dict__.setdefault("_borrowed_lookup", {})
         if fn.value not in cache:
-            from crank_lang.semantics.arena_provenance import walk
             result = fn.attrs["return"]
             if result.name == "error": result = result.elem
             cache[fn.value] = (result is not None and result.name in {"ref", "slice"}
@@ -897,15 +906,11 @@ class CBackend(NativeBoundsFacts):
     def small_predicate(self, fn):
         # A small test of a borrowed value (core.map holds) is always inlined:
         # as a call it makes its caller save what it holds in registers.
-        from crank_lang.semantics.arena_provenance import walk
-        def leaf(callee):
-            return not any(n.kind in {"while", "for"} or n.kind == "call" and self.ir.call_parts(n)[0] in self.ir.functions
-                           for n in walk(callee))
         if fn.attrs["return"].name != "bool" or not any(p.attrs.get("readonly") for p in fn.attrs["params"]): return False
-        nodes = list(walk(fn))
-        if len(nodes) > self.PREDICATE_NODES or any(n.kind in {"while", "for"} for n in nodes): return False
-        callees = [self.ir.call_parts(n)[0] for n in nodes if n.kind == "call"]
-        return all(leaf(self.ir.functions[name]) for name in callees if name in self.ir.functions)
+        _, count, called, _, _, _, loops = self.linkage_facts(fn)
+        if count > self.PREDICATE_NODES or loops: return False
+        functions = self.ir.functions
+        return all(self.loop_free_leaf(name) for name in called if name in functions)
     def has_loop(self, statements):
         pending = list(statements)
         while pending:
@@ -937,8 +942,9 @@ class CBackend(NativeBoundsFacts):
         return fn.value in self._after_fast_path
     def atomic_body(self, fn, signature):
         """Native C11 body of a base:atomic operation on the cell's storage, else None."""
+        if not fn.attrs.get("base_atomic"): return None
         match = _ATOMIC_OPERATION.search(fn.value)
-        if not fn.attrs.get("base_atomic") or match is None: return None
+        if match is None: return None
         params = {p.value: p for p in fn.attrs["params"]}
         target = params["target"]
         typed = params.get("value") or params.get("expected")
@@ -1000,14 +1006,12 @@ class CBackend(NativeBoundsFacts):
         return f"{signature}\n{self.atomic_guard}\n{{ {atomic} }}\n#else\n{plain}\n#endif"
     def reaches_itself(self, fn):
         # GCC rejects always_inline on any call cycle, mutual recursion included.
-        from crank_lang.semantics.arena_provenance import walk
-        seen, stack = set(), [fn.value]
+        functions, name = self.ir.functions, fn.value
+        seen, stack = set(), [name]
         while stack:
-            for n in walk(self.ir.functions[stack.pop()]):
-                if n.kind != "call": continue
-                callee = self.ir.call_parts(n)[0]
-                if callee == fn.value: return True
-                if callee in self.ir.functions and callee not in seen:
+            for callee in self.linkage_facts(functions[stack.pop()])[2]:
+                if callee == name: return True
+                if callee in functions and callee not in seen:
                     seen.add(callee); stack.append(callee)
         return False
     def function_shape(self, fn):
@@ -1019,13 +1023,46 @@ class CBackend(NativeBoundsFacts):
         cache = self.__dict__.setdefault("_function_shape", {})
         entry = cache.get(fn.value)
         if entry is None or entry[0] is not fn:
-            from crank_lang.semantics.arena_provenance import walk
-            count, called, call_parts = 0, set(), self.ir.call_parts
-            for node in walk(fn):
-                count += 1
-                if node.kind == "call": called.add(call_parts(node)[0])
-            entry = cache[fn.value] = (fn, count, frozenset(called))
+            entry = cache[fn.value] = self.linkage_facts(fn)[:3]
         return entry[1:]
+    def linkage_facts(self, fn):
+        """What one walk of fn tells every linkage question, as a tuple:
+
+        fn, its IR node count, the names its call nodes name, the program
+        functions it calls (one per call node, in walk order), the program
+        functions another node of it names (each once, in walk order), the
+        functions it takes as values and whether it holds a loop. The signatures, the call graph and the
+        single-call marks all read this one record. The nodes and their order
+        are those of arena_provenance.walk; the entry holds its function node,
+        so another node of the same name is walked again."""
+        cache = self.__dict__.setdefault("_linkage_facts", {})
+        entry = cache.get(fn.value)
+        if entry is None or entry[0] is not fn:
+            from crank_lang.frontend.frontend import expression_children
+            functions, call_parts = self.ir.functions, self.ir.call_parts
+            count, called, callees, named, references, loops = 0, set(), [], {}, set(), False
+            pending = [fn]
+            while pending:
+                node = pending.pop()
+                count += 1
+                kind, attrs = node.kind, node.attrs
+                if kind == "call":
+                    callee = call_parts(node)[0]
+                    called.add(callee)
+                    if callee in functions: callees.append(callee)
+                else:
+                    if kind == "function_ref": references.add(node.value)
+                    elif kind == "while" or kind == "for": loops = True
+                    value = node.value
+                    if node is not fn and isinstance(value, str) and value in functions: named[value] = None
+                pending.extend(reversed(expression_children(node)))
+                body = attrs.get("body")
+                if body: pending.extend(reversed(body))
+                body = attrs.get("else")
+                if body: pending.extend(reversed(body))
+            entry = cache[fn.value] = (fn, count, frozenset(called), tuple(callees), tuple(named),
+                                       frozenset(references), loops)
+        return entry
     def single_call_functions(self):
         # Functions with exactly one call site in the IR, not calling
         # themselves and not kept out of line as growth paths. One unit
@@ -1036,7 +1073,6 @@ class CBackend(NativeBoundsFacts):
         # unit, so its call does not cost the callee the single-use bonus there,
         # and must not cost it the UNI_SINGLE_CALL mark here.
         if "_single_call" not in self.__dict__:
-            from crank_lang.semantics.arena_provenance import walk
             from crank_lang.semantics.drop_calls import DropCalls
             functions, drops = self.ir.functions, DropCalls(self.ir)
             calls, referenced_values, destroying = {}, set(), set()
@@ -1046,19 +1082,12 @@ class CBackend(NativeBoundsFacts):
                 # One function may destroy at many places, so a Cleanup body never counts as called once.
                 bodies = drops.of_function(caller)
                 destroying.update(bodies)
+                facts = self.linkage_facts(caller)
                 calls.setdefault(caller.value, []).extend(bodies)
-                count, called = 0, set()
-                for node in walk(caller):
-                    count += 1
-                    if node.kind == "call":
-                        callee = self.ir.call_parts(node)[0]
-                        called.add(callee)
-                        if callee in functions:
-                            calls.setdefault(caller.value, []).append(callee)
-                    elif node is not caller and isinstance(node.value, str) and node.value in functions:
-                        referenced_values.add(node.value)
-                # This walk already saw what function_shape() would compute.
-                shapes[caller.value] = (caller, count, frozenset(called))
+                calls[caller.value].extend(facts[3])
+                referenced_values.update(facts[4])
+                # The shared walk already saw what function_shape() would compute.
+                shapes[caller.value] = facts[:3]
             roots = ({fn.value for fn in self.ir.tests} | self.native_shared_functions | referenced_values | ({"main"} & functions.keys()))
             reachable, pending = set(roots), list(roots)
             while pending:
@@ -1088,7 +1117,12 @@ class CBackend(NativeBoundsFacts):
         # and out-of-line hash and compare calls. Growth is amortized, so the
         # extra call costs little.
         cache = self.__dict__.setdefault("_grows_storage", {})
-        if fn.value not in cache: cache[fn.value] = self.calls_growth(self.ir, fn, self.function_shape(fn)[1])
+        if fn.value not in cache:
+            called, functions = self.function_shape(fn)[1], self.ir.functions
+            # calls_growth() with every walk it would make already done.
+            cache[fn.value] = "buffer.grow" in called or (
+                ("buffer.push" in called or "buffer.append" in called)
+                and any("buffer.grow" in self.linkage_facts(functions[name])[2] for name in called if name in functions))
         return cache[fn.value]
     @staticmethod
     def calls_growth(ir, fn, called=None):
@@ -1109,38 +1143,35 @@ class CBackend(NativeBoundsFacts):
         each json string and literal paid a call, a frame and a reload of the
         caller's registers: 3% of json's cycles (ThinLTO, aligned jumps). A
         leaf may call loop-free functions that call nothing (byte tests)."""
-        from crank_lang.semantics.arena_provenance import walk
         if fn.attrs["return"].name != "error": return False
         cache = self.__dict__.setdefault("_recursion_leaf", {})
         if fn.value in cache: return cache[fn.value]
         callers = self.function_callers().get(fn.value)
         found = bool(callers) and all(self.cycle_member(name) for name in callers)
         if found:
-            nodes = list(walk(fn))
-            found = len(nodes) <= self.RECURSION_LEAF_NODES and not any(
-                n.kind == "call" and self.ir.call_parts(n)[0] in self.ir.functions
-                and not self.loop_free_leaf(self.ir.call_parts(n)[0]) for n in nodes)
+            _, count, called = self.linkage_facts(fn)[:3]
+            functions = self.ir.functions
+            found = count <= self.RECURSION_LEAF_NODES and not any(
+                name in functions and not self.loop_free_leaf(name) for name in called)
         cache[fn.value] = found
         return found
     def loop_free_leaf(self, name):
         """Whether the program function `name` has no loop and calls no program function."""
-        from crank_lang.semantics.arena_provenance import walk
         cache = self.__dict__.setdefault("_loop_free_leaf", {})
         if name not in cache:
-            cache[name] = not any(item.kind in {"while", "for"} or item.kind == "call"
-                                  and self.ir.call_parts(item)[0] in self.ir.functions
-                                  for item in walk(self.ir.functions[name]))
+            functions = self.ir.functions
+            facts = self.linkage_facts(functions[name])
+            cache[name] = not facts[6] and not any(callee in functions for callee in facts[2])
         return cache[name]
     def call_graph(self):
         """(callee -> callers, caller -> callees) over the program functions, one walk each."""
         if "_call_graph" not in self.__dict__:
-            from crank_lang.semantics.arena_provenance import walk
             callers, callees = {}, {}
             for caller in self.ir.functions.values():
-                for n in walk(caller):
-                    if n.kind == "call" and self.ir.call_parts(n)[0] in self.ir.functions:
-                        callers.setdefault(self.ir.call_parts(n)[0], set()).add(caller.value)
-                        callees.setdefault(caller.value, set()).add(self.ir.call_parts(n)[0])
+                # One entry per call node, in walk order, as a walk of the caller meets them.
+                for callee in self.linkage_facts(caller)[3]:
+                    callers.setdefault(callee, set()).add(caller.value)
+                    callees.setdefault(caller.value, set()).add(callee)
             self._call_graph = callers, callees
         return self._call_graph
     def function_callers(self):
@@ -3380,19 +3411,25 @@ class CBackend(NativeBoundsFacts):
             # None selects stackful waits. No call in this group may be replayed.
             pipe_steps = None if native_fiber_wait(operations) else native_pipe_steps(operations)
         group_context = (file_group, [], deadline, pipe_steps) if file_group is not None else None
-        for i, n in enumerate(body):
-            key = self.scalar_element_store(n)
-            self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous_store else frozenset()
+        none_repeated = frozenset()
+        prior = None
+        for n in body:
+            # Only a plain `=` can be a scalar element store (the first test of scalar_element_store).
+            key = self.scalar_element_store(n) if n.kind == "assign" and n.value == "=" else None
+            if key is not None and key[:2] == previous_store:
+                self.repeated_indexes = frozenset({key[2]})
+                if self.bounds_audit_function is not None:
+                    from crank_lang.ir import bounds_audit
+                    bounds_audit.repeated_store(self.bounds_audit_function, prior, n, self.repeated_indexes)
+            else:
+                self.repeated_indexes = none_repeated
             previous_store = key and key[:2]
-            if self.repeated_indexes and self.bounds_audit_function is not None:
-                from crank_lang.ir import bounds_audit
-                bounds_audit.repeated_store(self.bounds_audit_function, body[i - 1] if i else None,
-                                            n, self.repeated_indexes)
             if single and n is single[0]:
                 emit_single_read(self, single)
             else:
-                self.stmt(n, file_group=group_context, previous=body[i - 1] if i else None)
-            self.repeated_indexes = frozenset()
+                self.stmt(n, file_group=group_context, previous=prior)
+            self.repeated_indexes = none_repeated
+            prior = n
         # A block ending in return/break/continue already ran its cleanup on
         # that exit; cleanup emitted after it could never execute.
         if not body or body[-1].kind not in {"return", "break", "continue"}:
@@ -3682,7 +3719,8 @@ class CBackend(NativeBoundsFacts):
                 elif n.kind == "destructure":
                     for binding in n.attrs["bindings"]:
                         self.debug_binding(binding)
-            if n.kind not in {"return", "break", "continue"}:
+            # With no owner past the mark the release would select nothing.
+            if scope.mark() != start and n.kind not in {"return", "break", "continue"}:
                 self.release_temporaries(scope, start)
         finally:
             learned = self.leave_statement(n, outer)

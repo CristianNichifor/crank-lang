@@ -60,6 +60,9 @@ class GenericData(ViewTypes):
         self.bounded = False
         # Whether some constructor leaves out its type arguments (open_constructor).
         self.has_open = False
+        # While run rewrites the program: each written type slot rewrite resolved, with its
+        # node, for check_storage_depth. None otherwise, so other callers of rewrite keep nothing.
+        self.storage_slots = None
         for node in program.children:
             if node.kind not in _DATA_DECLARATIONS | {"context", "fn"}:
                 continue
@@ -263,10 +266,18 @@ class GenericData(ViewTypes):
                     active.add(other.value)
                     stack.append((other, dependencies(other)))
 
-    def check_storage_depth(self, program):
+    def check_storage_depth(self, program, rewritten=None):
+        """E183 for a layout with generic data that nests past the storage limit.
+
+        rewritten is (count, slots) when rewrite has just visited the first count children
+        of program and kept every written type slot under them: those children are then
+        only walked to report a fault, never to find that there is none."""
         declarations = {node.value: node for node in program.children
                         if node.kind in _DATA_DECLARATIONS | {"context"}}
         depths = {}
+        # The levels of each declaration whose layout involves generic data: only a type
+        # that ends in one of these can be refused.
+        limited = {}
 
         def leaf(ty):
             wrappers = 0
@@ -298,26 +309,53 @@ class GenericData(ViewTypes):
                 generic |= child_generic
             require_fit(levels, generic, self.sites.get(node.value, node))
             depths[node.value] = levels, generic
+            if generic: limited[node.value] = levels
+        if not limited:
+            return  # no layout involves generic data, so no slot can be refused
 
-        pending = list(program.children)
-        pop, extend = pending.pop, pending.extend
-        has_no_storage_attributes = _STORAGE_ATTRIBUTES.isdisjoint
-        while pending:
-            node = pop()
-            extend(node.children)
-            attrs = node.attrs
-            # Checked expression nodes usually carry only inferred metadata.
-            # The depth limit uses written type slots and the nested ASTs.
-            if has_no_storage_attributes(attrs):
-                continue
-            for key in _STORAGE_TYPES:
-                ty = attrs.get(key)
-                if ty is not None:
-                    require_fit(*depth(ty), node)
-            for key in _STORAGE_NESTED:
-                extend(attrs.get(key, ()))
-            if "fields" in attrs:
-                extend(attrs["fields"].values())
+        def unfit(ty):
+            """Whether require_fit(*depth(ty), ...) would refuse ty."""
+            wrappers = 0
+            while ty.elem is not None:
+                wrappers += 1
+                ty = ty.elem
+            levels = limited.get(ty.name)
+            return levels is not None and levels + wrappers > _MAX_STORAGE_DEPTH
+
+        def walk(pending):
+            """Refuse the first unfit slot under these nodes, last node first."""
+            pop, extend = pending.pop, pending.extend
+            has_no_storage_attributes = _STORAGE_ATTRIBUTES.isdisjoint
+            while pending:
+                node = pop()
+                children = node.children
+                if children: extend(children)
+                attrs = node.attrs
+                # Checked expression nodes usually carry only inferred metadata.
+                # The depth limit uses written type slots and the nested ASTs.
+                if not attrs or has_no_storage_attributes(attrs):
+                    continue
+                for key in _STORAGE_TYPES:
+                    ty = attrs.get(key)
+                    if ty is not None and unfit(ty):
+                        require_fit(*depth(ty), node)
+                for key in _STORAGE_NESTED:
+                    extend(attrs.get(key, ()))
+                if "fields" in attrs:
+                    extend(attrs["fields"].values())
+
+        if rewritten is None:
+            walk(list(program.children))
+            return
+        # The walk takes the last child first, so the children after the rewritten ones
+        # come first here as they do in the walk of the whole program.
+        count, slots = rewritten
+        walk(program.children[count:])
+        for ty, _ in slots:
+            if unfit(ty):
+                # The walk of the whole program decides, and reports the slot it meets first.
+                walk(program.children[:count])
+                return
 
     def source_name(self, declaration):
         if declaration.attrs.get("variant_record"): return declaration.attrs["display_name"]
@@ -513,7 +551,8 @@ class GenericData(ViewTypes):
             for key in ("type", "return", "key_policy_type"):
                 ty = node.attrs.get(key)
                 if ty is not None:
-                    node.attrs[key] = self.resolve(ty, node, {}, symbolic)
+                    node.attrs[key] = ty = self.resolve(ty, node, {}, symbolic)
+                    if self.storage_slots is not None: self.storage_slots.append((ty, node))
         if node.kind == "record":
             instance = node.attrs.pop("instance_type", None)
             if instance is None and node.value in self.templates: self.open_constructor(node)
@@ -647,19 +686,24 @@ class GenericData(ViewTypes):
         # boundary, and keep generic/foreign/capability functions on copying.
         program = copy.copy(self.program)
         program.children = []
-        for node in self.program.children:
-            if node.attrs.get("type_params"):
-                continue
-            transfer = (_owned and node.kind == "fn"
-                        and node.token is not self.program.token
-                        and not node.attrs.get("foreign")
-                        and not node.attrs.get("constraints")
-                        and node.attrs.get("using") is None
-                        and not any(param.attrs.get("comptime")
-                                    for param in node.attrs.get("params", ())))
-            concrete = node if transfer else clone_ast(node)
-            self.rewrite(concrete)
-            program.children.append(concrete)
+        self.storage_slots = slots = []
+        try:
+            for node in self.program.children:
+                if node.attrs.get("type_params"):
+                    continue
+                transfer = (_owned and node.kind == "fn"
+                            and node.token is not self.program.token
+                            and not node.attrs.get("foreign")
+                            and not node.attrs.get("constraints")
+                            and node.attrs.get("using") is None
+                            and not any(param.attrs.get("comptime")
+                                        for param in node.attrs.get("params", ())))
+                concrete = node if transfer else clone_ast(node)
+                self.rewrite(concrete)
+                program.children.append(concrete)
+        finally:
+            self.storage_slots = None
+        rewritten = len(program.children)
         program.children.extend(self.concrete.values())
-        self.check_storage_depth(program)
+        self.check_storage_depth(program, (rewritten, slots))
         return program, self.checked_arguments

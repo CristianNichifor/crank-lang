@@ -156,19 +156,55 @@ def _writes(node, key, is_write):
         key = key.key
         is_write = _changes_view(key)
     binding = key_binding(key)
+    field = isinstance(key, tuple)
+    # Children are pushed in the order they were before (operands, body, else),
+    # so uses are judged in the same order; only the per-node generators went.
     pending = [(node, None, None)]
+    pop, push = pending.pop, pending.append
     while pending:
-        item, parent, grand = pending.pop()
-        if item.kind == "name" and item.attrs.get("binding") == binding:
-            if isinstance(key, tuple) and parent is not None and parent.kind == "member"                     and parent.children and parent.children[0] is item:
+        item, parent, grand = pop()
+        attrs = item.attrs
+        if item.kind == "name" and attrs.get("binding") == binding:
+            if field and parent is not None and parent.kind == "member"                     and parent.children and parent.children[0] is item:
                 if is_write(parent, grand):
                     return True
             elif is_write(item, parent):
                 return True
-        pending.extend((child, item, parent) for child in expression_children(item))
-        pending.extend((child, item, parent) for child in item.attrs.get("body", ()))
-        pending.extend((child, item, parent) for child in item.attrs.get("else", ()))
+        for child in expression_children(item):
+            push((child, item, parent))
+        nested = attrs.get("body")
+        if nested:
+            for child in nested:
+                push((child, item, parent))
+        nested = attrs.get("else")
+        if nested:
+            for child in nested:
+                push((child, item, parent))
     return False
+
+
+def _asked_once(node, may_write_index):
+    """`may_write_index` that walks `node` once for each key, however many facts rest on that key.
+
+    The answer for (node, key) depends on nothing a caller changes between
+    two questions of one call, so the table lives only as long as that call
+    and holds answers about `node` alone. Other nodes are asked as before."""
+    answers = {}
+
+    def asked(other, key):
+        if other is not node:
+            return may_write_index(other, key)
+        known = answers.get(key)
+        if known is None:
+            known = answers[key] = bool(may_write_index(node, key))
+        return known
+    return asked
+
+
+def _view_changes(node, view):
+    """Whether `node` may change the length of the volatile `view` (see _changes_view)."""
+    return _writes(node, view, None)
+
 
 def _comparison_candidates(root, holds):
     for candidate in normalized_guards.comparisons(root, holds):
@@ -288,8 +324,11 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
             for length, other in ((left, right), (right, left)):
                 if view_length(length) and literal(other) == 0:
                     facts.add((("atleast", 1), view_of(length), 0))
+    if not facts:
+        return facts
     # A later operand of the same condition may still move the index.
-    return {fact for fact in facts if not any(may_write(node, key) for key in fact_keys(fact))}
+    moved = _asked_once(node, may_write)
+    return {fact for fact in facts if not any(moved(node, key) for key in fact_keys(fact))}
 
 
 def guard_alias(node, views, aliases, address_taken):
@@ -333,15 +372,19 @@ def sure_indexes(statement):
     only when no part of the evaluated expression may write the index."""
     roots = statement.children[:1] if statement.kind in {"if", "while"} else (
         statement.children if statement.kind in {"bind", "assign", "expr", "return"} else ())
-    found, pending = set(), list(roots)
+    found, pending, written = set(), list(roots), {}
     while pending:
         item = pending.pop()
         if item.kind == "index":
             source, index = item.children
             if (source.kind == "name" and "binding" in source.attrs and index.kind == "name"
-                    and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
-                    and not any(may_write(root, index.attrs["binding"]) for root in roots)):
-                found.add(id(item))
+                    and "binding" in index.attrs and index.attrs["resolved"].name == "usize"):
+                binding = index.attrs["binding"]
+                moved = written.get(binding)
+                if moved is None:
+                    moved = written[binding] = any(may_write(root, binding) for root in roots)
+                if not moved:
+                    found.add(id(item))
         elif item.kind == "binary":
             pending.extend(item.children[:1] if item.value in {"and", "or"} else item.children)
         elif item.kind == "cast" or (item.kind == "prefix" and item.value in {"-", "!", "not"}):
@@ -363,13 +406,14 @@ def refuted_indexes(condition, statement, slice_fields):
         else:
             disjuncts.append(item)
     facts = set()
+    moved = _asked_once(statement, may_write)
     while disjuncts:
         item = disjuncts.pop()
         if item.kind == "index":
             source, index = item.children
             if (source.kind == "name" and source.attrs.get("binding") in slice_fields and index.kind == "name"
                     and "binding" in index.attrs and index.attrs["resolved"].name == "usize"
-                    and not may_write(statement, index.attrs["binding"])):
+                    and not moved(statement, index.attrs["binding"])):
                 facts.add((source.attrs["binding"], index.attrs["binding"], 0))
         elif item.kind == "binary":
             disjuncts.extend(item.children[:1] if item.value in {"and", "or"} else item.children)
@@ -431,8 +475,9 @@ def descriptor_untouched(fn, binding, functions=None):
     descriptor of its own, and rebinding it leaves this one as it was
     (SPEC "Rebinding a mutable slice parameter")."""
     pending = [(node, None, None) for node in fn.children]
+    pop, push = pending.pop, pending.append
     while pending:
-        item, parent, outer = pending.pop()
+        item, parent, outer = pop()
         if item.kind == "name" and item.attrs.get("binding") == binding:
             lent = parent is not None and parent.kind == "prefix" and parent.value == "mut" and len(parent.children) == 1
             call = outer if lent else parent
@@ -441,9 +486,16 @@ def descriptor_untouched(fn, binding, functions=None):
             if not passed and not (parent is not None and parent.children and parent.children[0] is item
                                    and (parent.kind == "index" or (parent.kind == "member" and parent.value == "len"))):
                 return False
-        pending.extend((child, item, parent) for child in expression_children(item))
-        pending.extend((child, item, parent) for child in item.attrs.get("body", ()))
-        pending.extend((child, item, parent) for child in item.attrs.get("else", ()))
+        for child in expression_children(item):
+            push((child, item, parent))
+        nested = item.attrs.get("body")
+        if nested:
+            for child in nested:
+                push((child, item, parent))
+        nested = item.attrs.get("else")
+        if nested:
+            for child in nested:
+                push((child, item, parent))
     return True
 
 
@@ -504,8 +556,9 @@ def _loop_candidates(loop, entry, body_end, may_write_index):
         return found
     at_end = best(body_end)
     result = set()
+    in_loop, in_condition = _asked_once(loop, may_write_index), _asked_once(condition, may_write_index)
     for (view, key), slack in best(entry).items():
-        if (view, key) in at_end and may_write_index(loop, key) and not may_write_index(condition, key):
+        if (view, key) in at_end and in_loop(loop, key) and not in_condition(condition, key):
             result.add((view, key, min(slack, at_end[(view, key)])))
     return frozenset(result)
 
@@ -893,10 +946,11 @@ def guarded_step_facts(n, proven, views, remaining, address_taken):
         return frozenset()
     guard = bound_facts(condition, views, remaining)
     result = set()
+    changed = _asked_once(n, _view_changes)
     for fact in proven:
         if len(fact) != 3 or isinstance(fact[0], tuple) or fact[1] != key:
             continue
-        if isinstance(fact[0], VolatileView) and _writes(n, fact[0], None):
+        if isinstance(fact[0], VolatileView) and changed(n, fact[0]):
             continue
         inside = max([fact[2]] + [found[2] for found in guard
                                   if len(found) == 3 and found[0] == fact[0] and found[1] == key])
@@ -917,6 +971,7 @@ def transitive_facts(condition, proven):
     if not proven:
         return frozenset()
     facts = set()
+    moved = _asked_once(condition, may_write)
     for _, _, low, relation, high in _comparisons(condition, True):
         if relation not in {"<", "<="}:
             continue
@@ -927,7 +982,7 @@ def transitive_facts(condition, proven):
             continue
         if not guard_validation.valid_offset(low, parsed[2], parsed[1]):
             continue
-        if may_write(condition, upper) or may_write(condition, parsed[2]):
+        if moved(condition, upper) or moved(condition, parsed[2]):
             continue
         for fact in proven:
             if len(fact) == 3 and not isinstance(fact[0], tuple) and fact[1] == upper:
@@ -964,6 +1019,7 @@ def readonly_records(fn):
 def _volatile(facts, node, stable, address_taken):
     """The plain upper bounds of `facts` over views outside `stable`, as volatile facts `node` leaves true."""
     found = set()
+    changed = _asked_once(node, _view_changes)
     for fact in facts:
         view = fact[0]
         if len(fact) != 3 or view is None or isinstance(view, VolatileView):
@@ -973,7 +1029,7 @@ def _volatile(facts, node, stable, address_taken):
         if view in stable or key_binding(view) in address_taken:
             continue
         view = VolatileView(view)
-        if not _writes(node, view, None):
+        if not changed(node, view):
             found.add((view, fact[1], fact[2]))
     return frozenset(found)
 
@@ -1049,14 +1105,16 @@ def facts_after_statement(n, kept, views, remaining, may_write_index):
         # Control reaches past `if c { ...; return }` only when c was false:
         # through no else, or through an else that wrote nothing the facts name.
         learned = refuted_indexes(condition, n, views) | bound_facts(condition, views, remaining, holds=False)
-        if otherwise:
-            learned = {fact for fact in learned if not fact_written(fact, n, may_write_index)}
+        if otherwise and learned:
+            asked = _asked_once(n, may_write_index)
+            learned = {fact for fact in learned if not fact_written(fact, n, asked)}
         return frozenset(kept) | frozenset(learned)
     if otherwise and otherwise[-1].kind in EXITS:
         # Past `if c { ... } else { ...; return }` c held, unless the
         # then-branch wrote the index.
+        asked = _asked_once(n, may_write_index)
         return frozenset(kept) | frozenset(fact for fact in bound_facts(condition, views, remaining)
-                                           if not fact_written(fact, n, may_write_index))
+                                           if not fact_written(fact, n, asked))
     return frozenset(kept)
 
 
@@ -1112,7 +1170,8 @@ def result_below_parameters(fn, address_taken):
                     return False
                 return True
             stepped = stepped_facts(statement, proven, address_taken)
-            kept = frozenset(fact for fact in proven if not fact_written(fact, statement, written))
+            asked = _asked_once(statement, written)
+            kept = frozenset(fact for fact in proven if not fact_written(fact, statement, asked))
             if statement.kind == "if" and not statement.attrs.get("match_scope"):
                 if not walk(statement.attrs.get("body") or (), kept | branch_facts(statement, views, {}, True), view):
                     return False
@@ -1120,7 +1179,7 @@ def result_below_parameters(fn, address_taken):
                     return False
             elif _contains_return(statement):
                 return False
-            proven = facts_after_statement(statement, kept | stepped, views, {}, written)
+            proven = facts_after_statement(statement, kept | stepped, views, {}, asked)
         return True
 
     def ends_in_return(body):

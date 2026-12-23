@@ -131,14 +131,29 @@ def _decode(code, structural=False):
             if 0x45 <= op <= 0xc4 or op in _BARE:
                 pass
             elif op in _INDEXED:
-                immediate, position = _leb(code, position)
+                # Most immediates are one LEB byte: read those without a call.
+                immediate = code[position]
+                if immediate < 0x80:
+                    position += 1
+                else:
+                    immediate, position = _leb(code, position)
             elif 0x28 <= op <= 0x3e:
-                flags, position = _leb(code, position)
+                flags = code[position]
+                if flags < 0x80:
+                    position += 1
+                else:
+                    flags, position = _leb(code, position)
                 if flags & 0x40:
                     _, position = _leb(code, position)
-                _, position = _leb(code, position)
+                if code[position] < 0x80:
+                    position += 1
+                else:
+                    _, position = _leb(code, position)
             elif op == 0x41 or op == 0x42:
-                _, position = _leb(code, position)
+                if code[position] < 0x80:
+                    position += 1
+                else:
+                    _, position = _leb(code, position)
             elif op == BLOCK or op == LOOP or op == IF:
                 if code[position] in _BLOCKTYPES:
                     immediate = code[position]
@@ -622,6 +637,9 @@ def mask_tests(code):
 _CHECKED_BYTE = (LOCAL_GET, LOCAL_TEE, LOCAL_GET, 0x29, 0x5a, IF, UNREACHABLE, END,
                  LOCAL_GET, 0x28, LOCAL_GET, 0xa7, 0x6a, 0x2d, LOCAL_TEE)
 _MEMORY_WRITES = frozenset(range(0x36, 0x3f)) | {CALL, _CALL_INDIRECT, MEMORY_COPY, MEMORY_FILL, 0x40}
+# i64.ge_u; if (no result); unreachable; end: instructions 4 to 7 of every
+# checked byte load, whose bytes are fixed. Code without them has no such load.
+_CHECKED_BYTE_GUARD = bytes((0x5a, IF, 0x40, UNREACHABLE, END))
 
 
 def _checked_byte(instructions, index):
@@ -656,6 +674,8 @@ def reuse_checked_byte_loads(code):
     memory may be written (a store, call or bulk operation), the enclosing
     region ends or an else starts another arm. A loop header starts with no
     facts. The replaced check cannot trap: the same check already passed."""
+    if _CHECKED_BYTE_GUARD not in code:
+        return code
     try:
         instructions = decode(code)
     except Unsupported:
@@ -668,7 +688,8 @@ def reuse_checked_byte_loads(code):
     count, index = len(instructions), 0
     while index < count:
         op, immediate, raw = instructions[index]
-        found = _checked_byte(instructions, index)
+        # Every checked byte load starts with local.get.
+        found = _checked_byte(instructions, index) if op == LOCAL_GET else None
         if found is not None:
             key, x, v = found
             # Writes of other locals inside the window: only X and V.

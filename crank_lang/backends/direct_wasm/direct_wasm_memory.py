@@ -532,7 +532,8 @@ class MemoryEmitter(FunctionEmitter):
         # Both survive the shallow environment snapshot used by deferred calls.
         self.address_taken = address_taken_bindings(fn, backend.ir)
         # Bindings no index fact may rest on (see address_taken_bindings).
-        self.fact_blockers = address_taken_bindings(fn, backend.ir, persistent=True)
+        # The persistent query only leaves places out, so nothing taken means nothing blocks.
+        self.fact_blockers = address_taken_bindings(fn, backend.ir, persistent=True) if self.address_taken else set()
         self.slice_fields = {}
         if self.backend.audit_ir:
             self.checked_slice_fields = {}
