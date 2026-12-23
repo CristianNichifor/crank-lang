@@ -21,6 +21,14 @@ STATIC = -5
 # The result of a call to a function of which no return is known yet, while the
 # summaries grow. It is never part of a summary: the function is read again.
 UNKNOWN = -6
+# Intrinsics that change their first argument, and those that only inspect what they are given.
+FIRST_ARGUMENT_MUTATORS = frozenset(
+    BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"})
+    | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder.with_capacity_in", "bytes_move", "store_little_endian"})
+INSPECTING_INTRINSICS = frozenset({
+    "view", "print", "assert_equal", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open",
+    "host_process_pipeline", "host_process_run", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode",
+    "host_file_write", "host_dir_open", "host_dir_open_file"})
 
 
 class Origins:
@@ -33,6 +41,9 @@ class Origins:
         self.ir = ir
         self.info = ir.binding_info
         self.views_held = {}  # holds_view's answer per type
+        # Names of scalar types that no declaration of this program takes: a value of one
+        # holds no view, borrows nothing and owns nothing, so no type predicate is asked of it.
+        self.scalar_names = frozenset((NUMBERS | {"bool"}) - ir.records.keys())
         # No call of an unreachable function (closures_escaping.py) runs: its result borrows nothing.
         self.summaries = {name: {STATIC} if fn.attrs.get("unreachable") else set() for name, fn in ir.functions.items()
                           if fn.attrs["return"].name == "slice" or borrowed_type(fn.attrs["return"])
@@ -98,7 +109,9 @@ class Origins:
         return decl is not None and decl.kind == "enum" and self.holds_view(ty)
 
     def view_value(self, ty):
-        return self.view_record(ty) or self.view_enum(ty)
+        """view_record(ty) or view_enum(ty), with one lookup of the declaration."""
+        decl = self.ir.records.get(ty.name) if getattr(ty, "name", None) else None
+        return decl is not None and (decl.kind == "type" or decl.kind == "enum") and self.holds_view(ty)
 
     def drops_view(self, ty):
         """Whether destroying a value of type ty runs a Cleanup body that can read a view."""
@@ -303,6 +316,7 @@ class Origins:
         # iteration held it keeps that storage exclusive for as long as it is live,
         # after the granting scope ends. Only the descriptor itself may reach it.
         # A local mut dyn descriptor also holds an exclusive loan through its last use.
+        if not self.locks: return
         holder = self.place_identity(node)
         for identity, backing in self.locks.items():
             if (identity != holder and identity in self.live and identity in self.active
@@ -490,8 +504,9 @@ class Origins:
     def check_read(self, roots, exclusive, node):
         self.check_iteration_access(roots, node)
         if self.task_loans: check_task_loans(self, roots, node, False)
+        if not self.enforce or not exclusive: return
         overlap = (roots & exclusive) - self.settled
-        if self.enforce and overlap - self.excused(overlap, node):
+        if overlap and overlap - self.excused(overlap, node):
             self.fail("E172", "Read overlaps an exclusive argument or active mutation", node,
                       "Bind the value with let before the call.")
 
@@ -543,7 +558,7 @@ class Origins:
         # Nothing writes static bytes; a view of what the value itself stores names the value.
         roots = roots - {STATIC} | ({through} if through in self.view_records else set())
         pins = [r for r in sorted(self.live & self.active & self.view_records)
-                if r != through and roots & self.views[r] and not (self.taken and self.beside(r, node))] if self.enforce else []
+                if r != through and roots & self.views[r] and not (self.taken and self.beside(r, node))] if self.enforce and self.view_records else []
         if pins:
             notes = self.loan_notes(roots & self.views[pins[0]], pins[0])
             if pins[0] in self.mut_results:
@@ -552,7 +567,7 @@ class Origins:
             self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node,
                       "Finish using the record before changing its backing storage.", notes=notes)
         if not self.enforce: return
-        for identity in sorted(self.live & self.active & self.allocator_owners.keys() - {through}):
+        for identity in sorted(self.live & self.active & self.allocator_owners.keys() - {through}) if self.allocator_owners else ():
             held = sorted(root for root in roots & self.allocator_owners[identity] if root >= 0)
             if held and not self.allocated_before(identity):
                 self.fail("E172", f"Cannot change or move {self.info[held[0]]['name']} while {self.info[identity]['name']}, the allocator of its storage, is live", node,
@@ -680,8 +695,9 @@ class Origins:
             left = self.expression(node.children[0], borrowed, exclusive)
             left_type = node.children[0].attrs["resolved"]
             # An operand that carries a view is read again by the operator, after the right one ran.
-            keep = left if (left_type.name == "slice" or borrowed_type(left_type) or self.view_value(left_type)
-                            or self.view_result(left_type) or owns(left_type, self.ir.records)) else set()
+            keep = left if not (left_type.elem is None and left_type.name in self.scalar_names) and (
+                left_type.name == "slice" or borrowed_type(left_type) or self.view_value(left_type)
+                or self.view_result(left_type) or owns(left_type, self.ir.records)) else set()
             outer_waiting = self.waiting
             if node.value != "catch":  # the fallback runs when there is no value
                 if self.ir_drops and keep: self.keep_temporary(node.children[0], keep)
@@ -804,14 +820,16 @@ class Origins:
         self.partial, self.held_partial = {}, {}
         outer_settled, outer_waiting = self.settled, self.waiting
         actual_origins = []
+        type_operand = TYPE_OPERAND_POSITIONS.get(name)
+        parameters = function.attrs["params"] if function else None
+        changes_first = name in FIRST_ARGUMENT_MUTATORS
+        inspected = not function and name in INSPECTING_INTRINSICS
         for index, argument in enumerate(arguments):
-            if index == TYPE_OPERAND_POSITIONS.get(name):
+            if index == type_operand:
                 actual_origins.append(set())
                 continue
-            parameter = function.attrs["params"][index] if function else None
-            mutable = (parameter is not None and parameter.attrs["mutable"]) or (
-                name in BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder.with_capacity_in", "bytes_move", "store_little_endian"} and index == 0
-            )
+            parameter = parameters[index] if function else None
+            mutable = (parameter is not None and parameter.attrs["mutable"]) or (changes_first and index == 0)
             actual = argument.children[0] if mutable else argument
             base = self.place_identity(actual) if argument.attrs.get("subslice_span") else None
             if base is not None and argument.attrs.get("disjoint_subslice"):
@@ -863,7 +881,6 @@ class Origins:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
                 is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or self.view_value(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
-                inspected = not function and name in {"view", "print", "assert_equal", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open", "host_process_pipeline", "host_process_run", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_write", "host_dir_open", "host_dir_open_file"}
                 if is_view or inspected:
                     if base is not None or span_held: self.track_spans(span_held, roots, held, base)
                     place = self.node_path(actual) if self.field_argument(actual) else None
