@@ -302,9 +302,19 @@ took 1.11×. These shared-runner timings guide profiling.
 
 ### Large builds before self-hosting
 
-The long-term compiler throughput target is **at least 1 million source
-lines per second**, with **3 million** as the stretch goal. Track it in
-both Python and self-hosted builds. The primary comparison is a fresh
+Optimize single-threaded compilation first. The 1–3 million lines/s goal
+applies to parallel compilation of one project. Track these targets in both
+Python and self-hosted builds.
+
+| Compiler workers | Target physical source lines/s |
+| ---: | ---: |
+| 1 | 200,000–300,000 |
+| 4 | 500,000–900,000 |
+| 8 | ≥1,000,000 |
+| 16–32 | 2,000,000–3,000,000+ |
+
+Report speedup against one worker on the same host and input. Keep concurrent
+independent builds separate. The primary comparison is a fresh
 compilation through checked C emission, including ownership checks and
 lowering. Also publish full clean-build throughput from process launch
 through native linking, with the build mode named.
@@ -328,9 +338,10 @@ The [10k CI baseline](https://github.com/CristianNichifor/crank-lang/actions/run
 measured the frontend through C emission. Session time relative to fresh was
 1.245× cold, 0.606× unchanged and 0.625× after a leaf edit. Reduce the cold
 penalty and memory cost while preserving edit speed. The
-[50k CI run](https://github.com/CristianNichifor/crank-lang/actions/runs/51210047253)
-exceeded the shared 300-second deadline. Obtain a complete paired run with
-the same deadline and verification before claiming a 50k result.
+[50k Linux run](https://github.com/CristianNichifor/crank-lang/actions/runs/51246897490)
+completed three verified rounds within 300 seconds. One compiler worker
+processed 49,808 physical lines in a median 10.651 seconds through fresh
+C emission (4,676 lines/s), excluding process startup and native linking.
 
 Carry these measurements into Phase F. Compare successive compiler generations
 on the same sources and hardware. Measure the effect of self-hosting directly.

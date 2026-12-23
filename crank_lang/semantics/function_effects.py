@@ -153,6 +153,82 @@ def _origin(operation, token, chain, file):
             'file': file, 'line': token.line, 'column': token.col}
 
 
+def _source_files(ir):
+    source_folder = getattr(ir, 'source_folder', None)
+    files = {}
+
+    def source_file(file):
+        if file not in files:
+            path = Path(file)
+            files[file] = (path.relative_to(source_folder).as_posix()
+                           if source_folder and path.is_relative_to(source_folder) else file)
+        return files[file]
+    return source_file
+
+
+def _callers(calls):
+    """callee -> its callers, in the order of calls."""
+    reverse = defaultdict(list)
+    for caller, targets in calls.items():
+        for target in targets:
+            reverse[target].append(caller)
+    return reverse
+
+
+def _first_paths(flag, seeds, reverse):
+    """function -> the callee through which it first reaches flag, None where it observes flag itself."""
+    # Breadth-first from direct observations makes the first discovered
+    # path a shortest call chain, including implicit Cleanup calls.
+    following = {name: None for name, (direct, _) in seeds.items() if flag in direct}
+    pending = deque(following)
+    while pending:
+        target = pending.popleft()
+        for caller in reverse[target]:
+            if caller not in following:
+                following[caller] = target
+                pending.append(caller)
+    return following
+
+
+def _reached_origins(ir, roots, flags):
+    """root -> {flag: origin} for each of flags the root may have, as compute_function_effects reports it.
+
+    Only the functions that the roots reach are read. A flag of a function and its
+    shortest chain depend on that function and its callees, and the functions reached
+    keep the name order of the whole program, so each search meets them in the order
+    of the full analysis and settles on the same witness.
+
+    This holds for direct observations. The witness of a recursive cycle is placed by
+    a walk that starts from every function of the program, so may_diverge is refused.
+    """
+    if 'may_diverge' in flags:
+        raise ValueError('the origin of may_diverge depends on the whole program')
+    functions, drops, scans = ir.functions, DropCalls(ir), {}
+    pending = sorted(name for name in roots if name in functions)
+    while pending:
+        name = pending.pop()
+        if name not in scans:
+            scans[name] = _direct_effects(ir, functions[name], drops)
+            pending.extend(target for target in scans[name][2] if target not in scans)
+    seeds, calls = {}, {}
+    for name in sorted(scans):
+        direct, reasons, calls[name] = scans[name]
+        seeds[name] = direct, reasons
+    reverse, source_file = _callers(calls), _source_files(ir)
+    found = {name: {} for name in sorted(roots) if name in seeds}
+    for flag in flags:
+        following = _first_paths(flag, seeds, reverse)
+        for name, witnesses in found.items():
+            if name not in following:
+                continue
+            chain = [name]
+            while following[chain[-1]] is not None:
+                chain.append(following[chain[-1]])
+            operation, token = seeds[chain[-1]][0][flag]
+            witnesses[flag] = _origin(operation, token, chain, source_file(token.file))
+    return found
+
+
 def compute_function_effects(ir, *, origins=True, roots=None):
     """Return deterministic conservative may-effect summaries without mutation."""
     seeds, calls, drops = {}, {}, DropCalls(ir)
@@ -162,10 +238,7 @@ def compute_function_effects(ir, *, origins=True, roots=None):
 
     # Kahn elimination leaves recursive components and their callers.
     outdegree = {name: len(targets) for name, targets in calls.items()}
-    reverse = defaultdict(list)
-    for caller, targets in calls.items():
-        for target in targets:
-            reverse[target].append(caller)
+    reverse = _callers(calls)
     sinks = deque(name for name, degree in outdegree.items() if degree == 0)
     while sinks:
         target = sinks.popleft()
@@ -190,29 +263,11 @@ def compute_function_effects(ir, *, origins=True, roots=None):
             seeds[name][0].setdefault('may_diverge', ('recursive-call-cycle', edge.token))
         visited.update(path)
 
-    source_folder = getattr(ir, 'source_folder', None)
-    files = {}
-
-    def source_file(file):
-        if file not in files:
-            path = Path(file)
-            files[file] = (path.relative_to(source_folder).as_posix()
-                           if source_folder and path.is_relative_to(source_folder) else file)
-        return files[file]
-
+    source_file = _source_files(ir)
     result = {name: {'version': 1, **dict.fromkeys(_FLAGS, False)} for name in seeds}
     effectful = set()
     for flag in _FLAGS:
-        # Breadth-first from direct observations makes the first discovered
-        # path a shortest call chain, including implicit Cleanup calls.
-        following = {name: None for name, (direct, _) in seeds.items() if flag in direct}
-        pending = deque(following)
-        while pending:
-            target = pending.popleft()
-            for caller in reverse[target]:
-                if caller not in following:
-                    following[caller] = target
-                    pending.append(caller)
+        following = _first_paths(flag, seeds, reverse)
         effectful.update(following)
         # A callee precedes its callers in breadth-first order, so a caller's
         # chain extends a finished one. Each summary gets a list of its own.
@@ -255,11 +310,12 @@ def check_compute_worker_effects(ir, roots):
     roots = set(roots)
     if not roots:
         return
-    summaries = compute_function_effects(ir, roots=roots)
+    # A worker answers for what it reaches, so the rest of the program is not read.
+    witnesses = _reached_origins(ir, roots, _COMPUTE_FORBIDDEN)
     for name in sorted(roots):
         for flag in _COMPUTE_FORBIDDEN:
-            if summaries[name][flag]:
-                witness = summaries[name]['origins'][flag]
+            if flag in witnesses[name]:
+                witness = witnesses[name][flag]
                 origin = _describe_origin(witness['operation'], witness['call_chain'], witness['file'],
                                           witness['line'], witness['column'])
                 raise ValueError(f'compute-only worker forbids {flag.removeprefix("may_")}: {origin}')

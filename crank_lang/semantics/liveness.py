@@ -10,7 +10,17 @@ from crank_lang.frontend.frontend import Node, expression_children
 from crank_lang.semantics.ownership import owns
 
 
-def uses(node):
+def uses(node, memo=None):
+    """Bindings read by `node`. With `memo`, the caller keeps one answer per node.
+
+    `memo` maps id(node) to (node, bindings): holding the node keeps its id from
+    being reused while the memo lives. A memoized set is shared, so the caller
+    must not change it. Only `live_block` passes one, for a single loop statement.
+    """
+    if memo is not None:
+        known = memo.get(id(node))
+        if known is not None:
+            return known[1]
     result = set()
     pending = [node]
     pop, extend = pending.pop, pending.extend
@@ -27,6 +37,8 @@ def uses(node):
             extend(item.children)
             if "fields" in attrs:
                 extend(attrs["fields"].values())
+    if memo is not None:
+        memo[id(node)] = (node, result)
     return result
 
 
@@ -129,15 +141,22 @@ class Bindings:
         return self.info
 
 
-def live_block(body, live_out=(), pending_deferred=(), loops=()):
-    """`loops` holds (label, live after the loop, live at its head), innermost last."""
+def live_block(body, live_out=(), pending_deferred=(), loops=(), _uses=None):
+    """`loops` holds (label, live after the loop, live at its head), innermost last.
+
+    `_uses` is private to the loop fixed point below. An outermost loop statement
+    makes one memo for `uses`, and every analysis of its body (repeated until the
+    head is stable, and again for each inner loop) reads it instead of walking the
+    same statements again. The memo ends with that loop statement. Nothing here
+    changes what `uses` reads: only the live_* facts are written.
+    """
     # Each registration adds only the bindings not already kept by an
     # earlier (or enclosing) defer. A jump before it skips that registration.
     deferred = set(pending_deferred)
     registrations = []
     for node in body:
         if node.kind == "defer":
-            added = uses(node) - deferred
+            added = uses(node, _uses) - deferred
             registrations.append(added)
             deferred.update(added)
     live = set(live_out) | deferred
@@ -145,14 +164,15 @@ def live_block(body, live_out=(), pending_deferred=(), loops=()):
         node.attrs["live_after"] = sorted(live)
         node.attrs["deferred_live"] = sorted(deferred)
         if node.kind == "if":
-            yes = live_block(node.attrs["body"], live, deferred, loops)
-            no = live_block(node.attrs["else"], live, deferred, loops)
-            live = yes | no | uses(node)
+            yes = live_block(node.attrs["body"], live, deferred, loops, _uses)
+            no = live_block(node.attrs["else"], live, deferred, loops, _uses)
+            live = yes | no | uses(node, _uses)
         elif node.kind in {"for", "while"}:
-            iterator_uses = uses(node)
+            memo = {} if _uses is None else _uses
+            iterator_uses = uses(node, memo)
             head = live | iterator_uses
             while True:
-                body_live = live_block(node.attrs["body"], head, deferred, (*loops, (node.attrs.get("label"), live, head)))
+                body_live = live_block(node.attrs["body"], head, deferred, (*loops, (node.attrs.get("label"), live, head)), memo)
                 if node.kind == "for":
                     body_live.discard(node.attrs["binding"])
                 updated = live | iterator_uses | body_live
@@ -161,13 +181,13 @@ def live_block(body, live_out=(), pending_deferred=(), loops=()):
                 head = updated
             live = head
         elif node.kind in {"with", "unsafe"}:
-            live = live_block(node.attrs["body"], live, deferred, loops) | uses(node)
+            live = live_block(node.attrs["body"], live, deferred, loops, _uses) | uses(node, _uses)
         elif node.kind == "defer":
             # The normal path still needs these names in live. Only an exit
             # before this point can bypass their use during cleanup.
             deferred.difference_update(registrations.pop())
         elif node.kind == "return":
-            live = uses(node) | deferred
+            live = uses(node, _uses) | deferred
         elif node.kind in {"break", "continue"}:
             # What follows in the block may return; the jump reaches the code after or at the head of its loop.
             _, after, head = next(loop for loop in reversed(loops) if node.value in {None, loop[0]})
@@ -177,7 +197,7 @@ def live_block(body, live_out=(), pending_deferred=(), loops=()):
                 live.discard(node.attrs["binding"])
             elif node.kind == "destructure":
                 live.difference_update(b.attrs["binding"] for b in node.attrs["bindings"])
-            live.update(uses(node))
+            live.update(uses(node, _uses))
         live.update(deferred)
         node.attrs["live_before"] = sorted(live)
     return live
@@ -235,9 +255,9 @@ def insert_last_use_drops(ir, *, record=None):
             elif node.kind == "destructure":
                 candidates.update(b.attrs["binding"] for b in node.attrs["bindings"]
                                   if owns(b.attrs["resolved"], ir.records))
-            retained = effective_live(ir, node.attrs.get("live_after", ()))
-            retained |= effective_live(ir, node.attrs.get("deferred_live", ()))
-            retained |= effective_live(ir, node.attrs.get("task_keeps", ()))  # arena_provenance.py
+            # One closure over all three: reachability distributes over their union.
+            retained = effective_live(ir, {*node.attrs.get("live_after", ()), *node.attrs.get("deferred_live", ()),
+                                           *node.attrs.get("task_keeps", ())})  # task_keeps: arena_provenance.py
             if node.kind in {"return", "break", "continue"}:
                 # Existing structured cleanup handles these exits, including owners
                 # whose last use occurs in the return expression.

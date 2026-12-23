@@ -18,6 +18,8 @@ _OTHER_STORAGE = frozenset({'arena', 'arena_from_slice', 'arena_from_address', '
 _AUTHORITY_TYPES = frozenset({'Allocator', 'SystemAllocator', 'NativeAllocator'})
 # Walk categories by exact class, resolved once per class with isinstance.
 _SKIP, _TYPE, _NODE, _DICT, _SEQUENCE = range(5)
+# Exact classes of attribute values that hold nothing to walk.
+_LEAVES = frozenset({str, bool, int, float, type(None)})
 
 
 def _category(cls):
@@ -155,7 +157,14 @@ def direct_heap_calls(ir):
                         arena = True
                         if callee in MAKING: holds = True
                 pending.extend(value.children)
-                pending.extend(value.attrs.values())
+                # A type of an attribute is read here and a scalar is skipped; neither is queued.
+                for item in value.attrs.values():
+                    cls = type(item)
+                    if cls is Ty:
+                        if not arena:
+                            arena = types.get(id(item))
+                            if arena is None: arena = types[id(item)] = _arena_type(item)
+                    elif cls not in _LEAVES: pending.append(item)
             elif category is _DICT: pending.extend(value.values())
             else: pending.extend(value)
         if holds: holders.add(name)
@@ -198,15 +207,22 @@ def _region_and_authority(ir, region, authority):
                 if region:
                     break
             type_index = 0 if callee == 'native_allocator' else TYPE_OPERAND_POSITIONS.get(callee)
-            children = [child for index, child in enumerate(children[1:]) if index != type_index]
+            children = children[1:]
+            if type_index is not None:
+                children = [child for index, child in enumerate(children) if index != type_index]
         attrs = node.attrs
-        if not authority and any(p.attrs['type'].name in _AUTHORITY_TYPES
-                                 for p in attrs.get('params', ())):
-            authority = True
+        if not authority:
+            params = attrs.get('params')
+            if params and any(p.attrs['type'].name in _AUTHORITY_TYPES for p in params):
+                authority = True
         pending.extend(children)
-        pending.extend(attrs.get('fields', {}).values())
-        pending.extend(attrs.get('body', ()))
-        pending.extend(attrs.get('else', ()))
+        # Same order as before: operands, then fields, body and else.
+        fields = attrs.get('fields')
+        if fields: pending.extend(fields.values())
+        body = attrs.get('body')
+        if body: pending.extend(body)
+        other = attrs.get('else')
+        if other: pending.extend(other)
     return region, authority
 
 
