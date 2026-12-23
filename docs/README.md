@@ -88,6 +88,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Indexed collection changes](reference/indexed-collections.md)
 - [Iteration protocol](reference/iteration.md)
 - [Explicit key policies](reference/key-policies.md)
+- [Collection operations and shared membership](guides/collection-operations.md)
 - [core.map](reference/map.md)
 - [Native allocator providers](reference/native-provider-runtime.md)
 - [Operational contract: access, initialization, cleanup and failure](reference/operational-contract.md)

@@ -4494,6 +4494,10 @@ See docs/reference/allocator-authority.md for the closed-provider boundary.
 
 ## String map removal
 
+`map.contains` and `set.has` take a shared reference. An existing shared
+loan may remain live across a membership query. See the
+[collection migration guide](docs/guides/collection-operations.md).
+
 In [`core:map`](docs/reference/map.md), `map.take_ordered(V, mut m, key)`
 removes an entry and transfers its value to the caller, preserving the
 relative iteration order of all surviving entries. Like `take`, it compares

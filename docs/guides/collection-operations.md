@@ -97,19 +97,11 @@ error[E111]: Parameter map does not accept an explicit mut argument
 ```
 
 No spelling is accepted by both an older snapshot and this one, so edit the
-calls together with the toolchain change. From a clean working tree:
-
-```sh
-git ls-files -z '*.crk' | xargs -0 perl -pi -e \
-  's/(?<![\w])(map\.contains|set\.has)\(((?:[A-Za-z_][\w.]*(?:\([^()]*\))?\s*,\s*)?)mut\s+/$1($2/g'
-git diff --stat
-```
-
-The pattern leaves `key_map.contains` and `key_set.has` alone, since they
-still need `mut`. It covers one explicit type argument such as `Buffer(u8)`.
-For `import "core:map" as table`, add `table\.contains` to the alternation.
-It misses a call split across lines after `(`. Run `crank check` on each
-entry file and fix what E111 still reports.
+calls together with the toolchain change. Find candidate calls with
+`git grep -nE '(contains|has)[[:space:]]*[(]' -- '*.crk'`. Check which
+module each call uses, including renamed imports. Keep `mut` for
+`key_map.contains` and `key_set.has`. Run `crank check` on each entry file
+and refresh project locks with `crank lock`.
 
 A function that took the collection as `mut` only to ask for membership can
 now take it as `ref`. That edit is optional and changes its callers the same

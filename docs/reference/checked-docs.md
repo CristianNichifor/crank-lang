@@ -46,6 +46,7 @@ suggest the same replacement. Machine-readable diagnostics include it as
 examples.
 
 Use `./crank doc FILE.crk --json` to inspect one file without executing it.
+For a bundled module with source, use its import name, as in `./crank doc core:fs --json`.
 The report includes the items, resolved mentions, diagnostic spans and
 example IDs. Use `--target wasm` when the documentation refers to Wasm
 variants of imported declarations.

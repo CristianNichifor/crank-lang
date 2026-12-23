@@ -9,15 +9,15 @@ union or clear.
 | --- | --- |
 | `create(mut a, keys: usize) -> map.Error!Set` | As `map.new`: room in the index for that many keys; more than 1048576 is `map too large`. All storage is in `a`. |
 | `insert(mut s, key: []u8) -> map.Error!bool` | Validates UTF-8 first (`invalid UTF-8`, no change). `true`: newly inserted. `false`: already present; nothing is allocated and the size is unchanged. |
-| `has(mut s, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice is absent. |
+| `has(s: ref Set, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice is absent. |
 | `remove(mut s, key: []u8) -> bool` | Bytewise lookup with no UTF-8 validation. Returns `true` and releases the stored key if present. Returns `false` if absent, including an invalid slice. Does not allocate or shrink capacity. |
-| `size(mut s) -> usize` | Number of keys. |
+| `size(s: ref Set) -> usize` | Number of keys. |
 
 `allocation failed` and `map too large` (entry count at the integer limit,
 checked before any change) are the other errors from `insert`. Every error leaves
 the logical contents unchanged; after a failed growth attempt the private storage
-may be larger. All calls except `create` take the set as `mut`, an exclusive
-borrow.
+may be larger. `insert` and `remove` borrow the set exclusively.
+`has`, `size` and `get` take a shared reference.
 
 Hash, growth, removal and cost are those of the [map](map.md). A duplicate is
 found before any allocation.
