@@ -120,3 +120,17 @@ or linking failures preserve the previous successful cache.
 Compilation, link, and freshness failures leave the published build untouched.
 Publishing several files uses filesystem renames and is not crash-atomic if a
 rename itself fails partway through publication.
+
+## Reusing additional C fragments
+
+Inside a session, a body outside the scalar generation cache can also reuse
+its C text. The emitter checks the program environment, lowered function
+content, signature and recorded function dependencies. A hit restores the
+types, tables and runtime selections used by that fragment. This step happens
+after checking and lowering. A hit says nothing about whether checking was
+skipped. Debug line output, trap reports, providers and foreign functions
+disable this path.
+
+The existing body counters describe the scalar cache. The compiler profiler
+records additional fragment reuse separately in `session_fragment_hits` and
+`session_fragment_misses`. A whole-bundle hit bypasses both caches.

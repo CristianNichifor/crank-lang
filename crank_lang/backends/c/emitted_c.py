@@ -1,4 +1,4 @@
-"""Producer-owned reuse of emitted scalar C function bodies.
+"""Producer-owned reuse of emitted C function bodies.
 
 Use ``CEmissionSession`` to emit a C bundle, optionally with inspectable IR.
 Cached C fragments are keyed by trusted function generation identities and the
@@ -502,6 +502,11 @@ class CEmissionSession:
                         backend, self._fragments, self._fragment_environment)
                 with phase("C emission"):
                     source, manifest = backend.generate()
+                from crank_lang.tooling.compiler_profile import active
+                profiler = active()
+                if profiler is not None:
+                    profiler.add_counter("session_fragment_hits", transaction.fragments.hits)
+                    profiler.add_counter("session_fragment_misses", transaction.fragments.emitted)
             except BaseException:
                 self._functions._validate()
                 raise
