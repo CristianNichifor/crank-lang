@@ -3401,19 +3401,25 @@ class CBackend(NativeBoundsFacts):
             # None selects stackful waits. No call in this group may be replayed.
             pipe_steps = None if native_fiber_wait(operations) else native_pipe_steps(operations)
         group_context = (file_group, [], deadline, pipe_steps) if file_group is not None else None
-        for i, n in enumerate(body):
-            key = self.scalar_element_store(n)
-            self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous_store else frozenset()
+        none_repeated = frozenset()
+        prior = None
+        for n in body:
+            # Only a plain `=` can be a scalar element store (the first test of scalar_element_store).
+            key = self.scalar_element_store(n) if n.kind == "assign" and n.value == "=" else None
+            if key is not None and key[:2] == previous_store:
+                self.repeated_indexes = frozenset({key[2]})
+                if self.bounds_audit_function is not None:
+                    from crank_lang.ir import bounds_audit
+                    bounds_audit.repeated_store(self.bounds_audit_function, prior, n, self.repeated_indexes)
+            else:
+                self.repeated_indexes = none_repeated
             previous_store = key and key[:2]
-            if self.repeated_indexes and self.bounds_audit_function is not None:
-                from crank_lang.ir import bounds_audit
-                bounds_audit.repeated_store(self.bounds_audit_function, body[i - 1] if i else None,
-                                            n, self.repeated_indexes)
             if single and n is single[0]:
                 emit_single_read(self, single)
             else:
-                self.stmt(n, file_group=group_context, previous=body[i - 1] if i else None)
-            self.repeated_indexes = frozenset()
+                self.stmt(n, file_group=group_context, previous=prior)
+            self.repeated_indexes = none_repeated
+            prior = n
         # A block ending in return/break/continue already ran its cleanup on
         # that exit; cleanup emitted after it could never execute.
         if not body or body[-1].kind not in {"return", "break", "continue"}:
@@ -3703,7 +3709,8 @@ class CBackend(NativeBoundsFacts):
                 elif n.kind == "destructure":
                     for binding in n.attrs["bindings"]:
                         self.debug_binding(binding)
-            if n.kind not in {"return", "break", "continue"}:
+            # With no owner past the mark the release would select nothing.
+            if scope.mark() != start and n.kind not in {"return", "break", "continue"}:
                 self.release_temporaries(scope, start)
         finally:
             learned = self.leave_statement(n, outer)
