@@ -78,7 +78,10 @@ def _copy_value(value, memo):
         state = value.__dict__
         copied = memo.get(id(state), _MISSING)
         if copied is _MISSING:
-            copied = memo[id(state)] = {}
+            # Populate the new instance's own dictionary so it can share
+            # field names with other nodes. Register it before descending:
+            # metadata may point back to the live state dictionary.
+            copied = memo[id(state)] = result.__dict__
             for k, v in state.items():
                 if type(k) is not str: k = _copy_value(k, memo)
                 kind = type(v)
@@ -128,7 +131,8 @@ def _copy_value(value, memo):
                     copied[k] = held
                 else:
                     copied[k] = _copy_value(v, memo)
-        result.__dict__ = copied
+        else:
+            result.__dict__ = copied
         return result
     if cls is list:
         result = memo[key] = []
