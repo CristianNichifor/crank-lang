@@ -15,6 +15,26 @@ export fn new(scratch: mut []u8) -> Reader {
     return Reader { scratch: scratch[0..], used: 0 }
 }
 
+// Lines and fragments up to this size stay in the byte loops. Setting up a
+// vector search or copy costs more than it saves on them.
+const PROBE: usize = 8
+
+// The end of a line whose first PROBE bytes hold no LF: its LF, or the end of
+// the chunk. An LF may sit one byte past the room, and the search stops there
+// so that an overlong line costs no more than its limit.
+fn long_end(chunk: []u8, start: usize, room: usize) -> Error!usize {
+    mut stop = chunk.len
+    if stop - start > room { stop = start + room + 1 }
+    let end = bytes_find(chunk[0..stop], 10, start + PROBE)
+    if end - start > room { fail Error.LineTooLong }
+    return end
+}
+
+// Slices of equal length, so that a compiler can copy whole vectors.
+fn append(into: mut []u8, part: []u8) {
+    for i in 0..part.len { into[i] = part[i] }
+}
+
 fn deliver(line: []u8, terminated: bool, visitor: ref fn(json.Value) -> json.Error!bool) -> Error!bool {
     if line.len == 0 or (terminated and line == "\r") { return true }
     let value = try json.parse(line)
@@ -32,6 +52,10 @@ export fn feed(reader: mut Reader, chunk: []u8, last: bool, visitor: ref fn(json
         let room = reader.scratch.len - reader.used
         while at < chunk.len and chunk[at] != 10 {
             if at - start == room { fail Error.LineTooLong }
+            if at - start == PROBE {
+                at = try long_end(chunk, start, room)
+                break
+            }
             at += 1
         }
         let terminated = at < chunk.len
@@ -43,9 +67,14 @@ export fn feed(reader: mut Reader, chunk: []u8, last: bool, visitor: ref fn(json
         if complete and reader.used == 0 {
             if !try deliver(chunk[start..end], terminated, visitor) { return at }
         } else {
-            for i in start..end {
-                reader.scratch[reader.used] = chunk[i]
-                reader.used += 1
+            if end - start > PROBE {
+                append(mut reader.scratch[reader.used..reader.used + (end - start)], chunk[start..end])
+                reader.used += end - start
+            } else {
+                for i in start..end {
+                    reader.scratch[reader.used] = chunk[i]
+                    reader.used += 1
+                }
             }
             if complete {
                 let size = reader.used
