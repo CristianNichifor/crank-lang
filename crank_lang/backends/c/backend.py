@@ -1507,11 +1507,9 @@ class CBackend(NativeBoundsFacts):
             nonlocal result, snapshot, checkpoint, unset
             for step in steps:
                 k, i = step.kind, step.index
-                if k == StepKind.MARK_TEMPORARIES:
-                    checkpoint = (self.scopes.current, self.scopes.current.mark())
-                elif k == StepKind.RELEASE_TEMPORARIES:
-                    self.release_temporaries(*checkpoint)
-                elif k == StepKind.EVALUATE:
+                # Kinds are distinct enum members, so the order of these tests only
+                # sets how many run: the two most frequent kinds come first.
+                if k is StepKind.EVALUATE:
                     extra = self.operand_extra_facts(operands[i])
                     if extra:
                         outer = self.proven
@@ -1520,64 +1518,68 @@ class CBackend(NativeBoundsFacts):
                         finally: self.proven = outer
                     else:
                         originals[i] = values[i] = self.expr(operands[i])
-                elif k == StepKind.READONLY_BORROW:
+                elif k is StepKind.ADAPT:
+                    values[i] = self.adapt(values[i], step.source_type, step.target_type)
+                elif k is StepKind.MARK_TEMPORARIES:
+                    checkpoint = (self.scopes.current, self.scopes.current.mark())
+                elif k is StepKind.RELEASE_TEMPORARIES:
+                    self.release_temporaries(*checkpoint)
+                elif k is StepKind.READONLY_BORROW:
                     originals[i] = values[i] = self.readonly_address(operands[i], step.target_type)
-                elif k == StepKind.BORROW:
+                elif k is StepKind.BORROW:
                     originals[i] = values[i] = self.borrow(operands[i])
-                elif k == StepKind.MUTABLE_PLACE:
+                elif k is StepKind.MUTABLE_PLACE:
                     # A mutable subslice is a fresh descriptor over the base's storage.
                     subslice = operands[i].kind == "slice" and step.target_type.name == "slice"
                     originals[i] = values[i] = self.expr(operands[i]) if subslice else self.place(operands[i])
-                elif k == StepKind.CAPTURE_ADDRESS:
+                elif k is StepKind.CAPTURE_ADDRESS:
                     ptr = self.fresh("ptr")
                     self.line(f"{self.ctype(step.target_type)} *{ptr} = &({values[i]});")
                     values[i] = ptr
-                elif k == StepKind.ADAPT:
-                    values[i] = self.adapt(values[i], step.source_type, step.target_type)
-                elif k in {StepKind.CAPTURE_VALUE, StepKind.STAGE_OWNER}:
+                elif k is StepKind.CAPTURE_VALUE or k is StepKind.STAGE_OWNER:
                     values[i] = self.temporary(step.target_type, values[i])
-                elif k == StepKind.CLEAR_SOURCE:
+                elif k is StepKind.CLEAR_SOURCE:
                     self.clear(originals[i], step.source_type)
-                elif k == StepKind.HANDOFF_OWNER:
+                elif k is StepKind.HANDOFF_OWNER:
                     pending = values[i]
                     values[i] = self.temporary(step.target_type, pending, track=False)
                     self.clear(pending, step.source_type)
-                elif k == StepKind.INVOKE:
+                elif k is StepKind.INVOKE:
                     result = invoke([values[i] for i in range(len(operands))])
-                elif k == StepKind.CAPTURE_RESULT:
+                elif k is StepKind.CAPTURE_RESULT:
                     result = construct([values[i] for i in range(len(operands))])
-                elif k == StepKind.SNAPSHOT:
+                elif k is StepKind.SNAPSHOT:
                     snapshot = self.temporary(step.target_type, f"*{values[i]}")
-                elif k == StepKind.COMBINE:
+                elif k is StepKind.COMBINE:
                     values[i] = self.arithmetic(step.operator, snapshot, values[i], step.target_type, operands[0])
-                elif k == StepKind.STORE:
+                elif k is StepKind.STORE:
                     self.line(f"*{values[0]} = {values[i]};")
-                elif k == StepKind.CAPTURE_RETURN:
+                elif k is StepKind.CAPTURE_RETURN:
                     result = self.temporary(step.target_type, values[i], track=False)
-                elif k == StepKind.EMPTY_RETURN:
+                elif k is StepKind.EMPTY_RETURN:
                     result = self.temporary(step.target_type, f"({self.ctype(step.target_type)}){{0}}", track=False) if step.target_type.name == "error" else ""
-                elif k == StepKind.CLEANUP_ALL:
+                elif k is StepKind.CLEANUP_ALL:
                     self.cleanup(0, site=exit_site, edge="return")
-                elif k == StepKind.RETURN:
+                elif k is StepKind.RETURN:
                     self.leave_function(result)
-                elif k == StepKind.INITIALIZE_RESULT:
+                elif k is StepKind.INITIALIZE_RESULT:
                     initial = f"{values[i]}.value" if step.operator == "catch" else values[i]
                     result = "0" if step.target_type == VOID else self.temporary(step.target_type, initial)
                     if step.operator == "catch" and self.destruction.calls_drop(step.target_type):
                         # On the failed branch it holds nothing until the fallback succeeds.
                         unset = self.scopes.snapshot()
                         self.scopes.forget(result)
-                elif k == StepKind.BRANCH:
+                elif k is StepKind.BRANCH:
                     condition = {Gate.TRUE: values[i], Gate.FALSE: f"!{values[i]}", Gate.FAILED: f"{values[i]}.failed"}[step.gate]
                     self.line(f"if ({condition}) {{"); self.indent += 1
                     emit(step.body)
                     self.indent -= 1; self.line("}")
                     if unset is not None: self.scopes.restore(unset)
-                elif k == StepKind.ENTER_SCOPE:
+                elif k is StepKind.ENTER_SCOPE:
                     self.scopes.push()
-                elif k == StepKind.SET_RESULT:
+                elif k is StepKind.SET_RESULT:
                     if step.target_type != VOID: self.line(f"{result} = {self.adapt(values[i], self.ty(operands[i]), step.target_type)};")
-                elif k == StepKind.CLEANUP_BRANCH:
+                elif k is StepKind.CLEANUP_BRANCH:
                     self.cleanup(len(self.scopes)-1); self.scopes.pop()
                 else:
                     raise ValueError(f"Unsupported sequencing step: {k}")
