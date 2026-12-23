@@ -92,6 +92,18 @@ def _replayable_substitution(value):
     return _scalar(value)
 
 
+def _declared(function, source_id):
+    """Whether function is the declaration source_id names, not a copy made from it.
+
+    Checking a call with a closure, or a for mut over a generic collection,
+    emits a copy under a new name that keeps the identity and revisions of its
+    template. Its types and calls come from the caller, so an edit of the
+    caller's body changes the copy but no part of its key.
+    """
+    return (type(source_id) is tuple and len(source_id) == 4 and function.value in (
+        source_id[3], f"m{function.attrs.get('module_id')}__{source_id[3]}"))
+
+
 def _key(function, *, _source=False):
     if type(function) is not Node or function.kind != 'fn':
         return None
@@ -106,7 +118,8 @@ def _key(function, *, _source=False):
     if (type(identity) is not tuple or len(identity) != 2 or identity[1]
             or any(type(value) is not str or len(value) != 64 for value in revisions)
             or attrs.get('using') is not None or attrs.get('constraints')
-            or attrs.get('foreign') or not _scalar(attrs.get('return'))):
+            or attrs.get('foreign') or not _scalar(attrs.get('return'))
+            or not _declared(function, identity[0])):
         return None
     for parameter in attrs.get('params', ()):
         if (parameter.attrs.get('comptime') or parameter.attrs.get('mutable')
@@ -122,7 +135,8 @@ def _recheck_key(function):
     """Key a concrete function whose post-lowering checks can be carried over.
 
     Generic specializations are excluded: their concrete check is their only
-    type check and writes annotations that later passes read.
+    type check and writes annotations that later passes read. Copies made for a
+    caller are excluded too: the key does not name what the caller chose.
     """
     if type(function) is not Node or function.kind != 'fn':
         return None
@@ -133,6 +147,7 @@ def _recheck_key(function):
     if (type(identity) is not tuple or len(identity) != 2 or identity[1]
             or any(type(value) is not str or len(value) != 64 for value in revisions)
             or attrs.get('foreign') or attrs.get('constraints') or 'test_name' in attrs
+            or not _declared(function, identity[0])
             or any(parameter.attrs.get('comptime') for parameter in attrs.get('params', ()))):
         return None
     return (identity, function.value, attrs.get('module_id'), *revisions)

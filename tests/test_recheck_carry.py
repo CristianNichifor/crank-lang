@@ -107,6 +107,57 @@ class RecheckCarryTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_copies_made_for_a_caller_are_never_replayed_or_carried(self):
+        # The copy keeps its template's identity and revisions, but the caller's
+        # body chose its types: only that body changes between the requests.
+        self.client('''
+            HEAD = ('import "base:mem"\\nerror Error { include mem.Error }\\n'
+                    'fn both(comptime T:Type, value:T, f: ref fn(T)->i32)->i32 {'
+                    ' let a = f(move value) let b = f(move value) return a + b }\\n'
+                    'fn same(comptime T:Type, value:T, f: ref fn(i32)->i32)->T { return value }\\n'
+                    'fn run()->Error!i32 { mut heap = system_allocator()\\n')
+            TAIL = '}\\nfn main()->i32 { return run() catch 99 }\\n'
+            SMALL = '    let n: i32 = 3\\n    return both(i32, n, fn (x) { return x })\\n'
+            OWNER = ('    mut n = try buffer(u8, mut heap, 2)\\n'
+                     '    return both(Buffer(u8), move n, fn (x) { return x.len as i32 })\\n')
+            def scalar(ty):
+                return f'    let n: {ty} = 3\\n    return same({ty}, n, fn (x) {{ return x }}) as i32\\n'
+            def failure(action):
+                try: action()
+                except Fault as error:
+                    d = error.diagnostic
+                    return d.code, d.message, d.token.file, d.token.start
+                raise AssertionError('expected a diagnostic')
+
+            main.write_text(HEAD + SMALL + TAIL)
+            session = FunctionReuseSession()
+            session.compile(main)
+            main.write_text(HEAD + OWNER + TAIL)
+            expected = failure(fresh)
+            assert expected[0] == 'E160' and failure(lambda: session.compile(main)) == expected
+            for ty in ('i32', 'i64', 'i32'):
+                main.write_text(HEAD + scalar(ty) + TAIL)
+                for _ in range(2):
+                    assert output(session.compile(main).ir) == output(fresh()), ty
+            session.close()
+        ''')
+
+
+    def test_session_preserves_borrower_diagnostic_notes(self):
+        self.client(f'''
+            from tools.bench.benchmark_semantic_session import compile_fresh_stable
+            main.write_bytes(Path({str(ROOT / 'tests/reject/stored-view-outlive.crk')!r}).read_bytes())
+            session = FunctionReuseSession()
+            for compile_source in (session.compile, compile_fresh_stable):
+                try: compile_source(main)
+                except Fault as error:
+                    diagnostic = error.diagnostic
+                    assert diagnostic.code == 'E245', diagnostic
+                    assert diagnostic.notes, diagnostic
+                else: raise AssertionError('expected E245')
+            session.close()
+        ''')
+
     def test_warm_indirect_calls_and_borrowed_results_have_concrete_operand_types(self):
         self.client(f'''
             from crank_lang.backends.c.emitted_c import CEmissionSession

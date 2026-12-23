@@ -379,7 +379,7 @@ def compile_fresh(path):
     program, checker, diagnostics, sources = compile_path(path)
     if diagnostics:
         d = diagnostics[0]
-        raise Fault(d.code, d.message, d.token, d.hint)
+        raise Fault(d.code, d.message, d.token, d.hint, notes=d.notes)
     return lower(checker)
 
 
@@ -391,7 +391,7 @@ def compile_fresh_stable(path):
     _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(path)
     if diagnostics:
         d = diagnostics[0]
-        raise Fault(d.code, d.message, d.token, d.hint)
+        raise Fault(d.code, d.message, d.token, d.hint, notes=d.notes)
     return lower(checker, stable_bindings=True)
 
 
