@@ -138,6 +138,11 @@ def _emitted_c_setup(scenarios, arm):
                          and arm in (EMITTED_C_ARMS[0], EMITTED_C_ARTIFACT_ARM)) else ()
 
 
+# Buffering bounds for canonical_ir_sha256; neither affects the hashed bytes.
+_CANONICAL_FRAME_BATCH = 4096
+_CANONICAL_FRAME_CACHE = 1 << 16
+
+
 def stats(values):
     if not values:
         raise ValueError('No observations')
@@ -150,17 +155,46 @@ def canonical_ir_sha256(ir):
     Object numbers follow deterministic insertion-order traversal. Active backedges
     fail closed; repeated completed objects emit references rather than duplicate
     potentially large subgraphs. No semantic/dynamic record fields are omitted.
+
+    The byte stream is a sequence of ``<utf8 length>:<text>`` frames. Frames are
+    buffered and hashed in batches, exact ``str``/``int`` leaves are framed without
+    the general JSON encoder, and a record's field dictionary is walked in the
+    record's own frame. None of this changes a byte of the stream.
     """
     from crank_lang.semantics.affine import Affine
     from crank_lang.frontend.frontend import Node, StaticTable, Token, Ty
     from crank_lang.ir.ir import ProgramIR
     allowed = (ProgramIR, Node, Token, Ty, Affine, StaticTable)
+    graph_types = allowed + (dict, list, tuple, set, frozenset)
     digest = hashlib.sha256()
     seen, active = {}, set()
+    frames = []
+    append = frames.append
+    escape = json.encoder.encode_basestring_ascii
+    text_frames, int_frames = {}, {}
+
+    def flush():
+        digest.update(''.join(frames).encode('utf-8'))
+        frames.clear()
 
     def emit(value):
-        data = value.encode('utf-8')
-        digest.update(str(len(data)).encode('ascii') + b':' + data)
+        append(str(len(value.encode('utf-8'))) + ':' + value)
+
+    def text_frame(value):
+        # Same text as encoded_key(['str', value]); escaped JSON is ASCII.
+        body = '["str",' + escape(value) + ']'
+        frame = str(len(body)) + ':' + body
+        if len(text_frames) < _CANONICAL_FRAME_CACHE:
+            text_frames[value] = frame
+        return frame
+
+    def int_frame(value):
+        # Same text as encoded_key(['int', value]); JSON writes int.__repr__.
+        body = '["int",' + int.__repr__(value) + ']'
+        frame = str(len(body)) + ':' + body
+        if len(int_frames) < _CANONICAL_FRAME_CACHE:
+            int_frames[value] = frame
+        return frame
 
     def key(value):
         if value is None or type(value) in (str, int, bool):
@@ -181,10 +215,17 @@ def canonical_ir_sha256(ir):
         return json.dumps(value, separators=(',', ':'), ensure_ascii=True)
 
     def visit(value):
-        if value is None or type(value) in (str, int, bool, bytes, float, Ty, Affine):
+        kind = type(value)
+        if kind is str:
+            append(text_frames.get(value) or text_frame(value))
+            return
+        if kind is int:
+            append(int_frames.get(value) or int_frame(value))
+            return
+        if value is None or kind in (bool, bytes, float, Ty, Affine):
             emit(encoded_key(key(value)))
             return
-        if type(value) in (tuple, frozenset):
+        if kind in (tuple, frozenset):
             try:
                 immutable = key(value)
             except TypeError:
@@ -192,8 +233,8 @@ def canonical_ir_sha256(ir):
             else:
                 emit(encoded_key(immutable))
                 return
-        if type(value) not in allowed + (dict, list, tuple, set, frozenset):
-            raise TypeError('Unsupported IR field: ' + type(value).__name__)
+        if kind not in graph_types:
+            raise TypeError('Unsupported IR field: ' + kind.__name__)
         identity = id(value)
         if identity in active:
             raise ValueError('Cycle in canonical IR graph')
@@ -202,21 +243,53 @@ def canonical_ir_sha256(ir):
             return
         seen[identity] = len(seen)
         active.add(identity)
-        emit(type(value).__name__); emit(str(seen[identity]))
-        if type(value) in allowed:
-            visit({name: getattr(value, name) for name in StaticTable.__slots__} if type(value) is StaticTable else vars(value))
-        elif type(value) is dict:
+        emit(kind.__name__); emit(str(seen[identity]))
+        if len(frames) >= _CANONICAL_FRAME_BATCH:
+            flush()
+        record = None
+        if kind in allowed:
+            fields = ({name: getattr(value, name) for name in StaticTable.__slots__}
+                      if kind is StaticTable else vars(value))
+            if type(fields) is not dict:
+                visit(fields)  # Refuses it exactly like any other unsupported field.
+                active.remove(identity)
+                return
+            # The field dictionary is a numbered graph object of its own.
+            record, value, identity, kind = identity, fields, id(fields), dict
+            if identity in active:
+                raise ValueError('Cycle in canonical IR graph')
+            if identity in seen:
+                emit('ref'); emit(str(seen[identity]))
+                active.remove(record)
+                return
+            seen[identity] = len(seen)
+            active.add(identity)
+            emit('dict'); emit(str(seen[identity]))
+        if kind is dict:
             emit(str(len(value)))
-            for k in value:
-                visit(k); visit(value[k])
+            for k, child in value.items():
+                if type(k) is str:
+                    append(text_frames.get(k) or text_frame(k))
+                else:
+                    visit(k)
+                kind = type(child)
+                if kind is str:
+                    append(text_frames.get(child) or text_frame(child))
+                elif kind is int:
+                    append(int_frames.get(child) or int_frame(child))
+                else:
+                    visit(child)
         else:
             emit(str(len(value)))
-            items = sorted(value, key=lambda k: encoded_key(key(k))) if type(value) in (set, frozenset) else value
+            items = sorted(value, key=lambda k: encoded_key(key(k))) if kind in (set, frozenset) else value
             for child in items:
                 visit(child)
         active.remove(identity)
+        if record is not None:
+            active.remove(record)
 
     visit(ir)
+    flush()
     return digest.hexdigest()
 
 
