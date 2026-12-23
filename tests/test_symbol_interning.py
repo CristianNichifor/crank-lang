@@ -32,6 +32,7 @@ class LegacyParser(Parser):
     """The parser before interning: every match compares token text."""
     def __init__(self, source):
         self.lossless, self.diagnostics = legacy_lex(source)
+        self._named_types = {}  # typ() shares bare types within one parser, independently of symbol interning.
         self.tokens = [t for t in self.lossless if t.kind not in ("space", "comment", "nl")]
         self.source = source
         self.pos = 0
