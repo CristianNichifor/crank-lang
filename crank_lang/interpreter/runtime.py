@@ -1,6 +1,7 @@
 """Bounded reference interpreter. Host Python memory management is not language ABI."""
 from __future__ import annotations
 from dataclasses import dataclass
+from functools import cached_property
 import copy
 from itertools import islice
 import math
@@ -13,7 +14,6 @@ from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
 )
-from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.semantics.ownership import owns
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 from crank_lang.ir.call_count_sums import call_count_additions, wrap
@@ -312,7 +312,6 @@ class Interpreter:
                                 "interpreter", native_evidence)
         self.checker = checker
         self.count_sums, self.count_sum_cache = frozenset(), {}
-        self.layouts = BackendLayouts(checker.records)
         self.output = output
         self.input_reader = input_reader
         self.stream_reader = None
@@ -340,9 +339,10 @@ class Interpreter:
         # Cleanup values and unbound buffers and arenas share one creation order.
         self.registered = 0
         # Only programs with a Cleanup impl pay for tracking Cleanup owners.
-        from crank_lang.backends.shared.backend_cleanup import DestructionPlans
-        self.drop_plans = (DestructionPlans(self.checker.records)
-                           if any(isinstance(r.attrs.get("drop"), str) for r in self.checker.records.values()) else None)
+        self.drop_plans = None
+        if any(isinstance(r.attrs.get("drop"), str) for r in self.checker.records.values()):
+            from crank_lang.backends.shared.backend_cleanup import DestructionPlans
+            self.drop_plans = DestructionPlans(self.checker.records)
         self.return_scopes = []
         self.return_types = []
         self.live = 0
@@ -357,6 +357,12 @@ class Interpreter:
         self.identity_counter = 0
         self.temporaries = {}
         self.arena_slots = [None] * 8
+    @cached_property
+    def layouts(self):
+        """Storage layouts of the program's records, built at the first size or stride
+        request: a program that never grows a buffer or takes a size loads no layout code."""
+        from crank_lang.backends.shared.backend_layouts import BackendLayouts
+        return BackendLayouts(self.checker.records)
     def tick(self, n):
         self.steps += 1
         if self.steps > self.limit: raise Fault("R001", f"Execution budget exceeded ({self.limit} steps)", n.token, "Check for an infinite loop or raise --steps.")
@@ -647,8 +653,8 @@ class Interpreter:
         """Bytes more that a compiled heap block of element values takes to start
         at an align(N) above 16; arena and --memory-limit charges count them."""
         from crank_lang.frontend.field_alignment import records_align_fields, heap_alignment
-        if self.aligned_records is None: self.aligned_records = records_align_fields(self.layouts.records)
-        return heap_alignment(element, self.layouts.records) if self.aligned_records else 0
+        if self.aligned_records is None: self.aligned_records = records_align_fields(self.checker.records)
+        return heap_alignment(element, self.checker.records) if self.aligned_records else 0
 
     def heap_take(self, owner, nbytes):
         owner.heap_charge = (nbytes + 15) & ~15
@@ -1063,7 +1069,7 @@ class Interpreter:
         if place.kind != "member": return 1
         ty = place.children[0].attrs.get("resolved")
         while ty is not None and ty.name == "ref": ty = ty.elem
-        record = self.layouts.records.get(ty.name) if ty is not None else None
+        record = self.checker.records.get(ty.name) if ty is not None else None
         if record is None or record.kind != "type": return 1
         field = next((f for f in record.children if f.value == place.value), None)
         return field.attrs.get("align", 1) if field is not None else 1

@@ -13,17 +13,39 @@ VALTYPE = {'i32': b'\x7f', 'i64': b'\x7e', 'f32': b'\x7d', 'f64': b'\x7c'}
 BLOCK_VOID = b'\x40'
 
 
+# Most indices, offsets and constants a module holds fit one LEB128 byte:
+# unsigned 0..127 is the byte itself, signed -64..63 its low seven bits. These
+# immutable tables give those encodings without building a bytearray.
+_ONE_BYTE = tuple(bytes((value,)) for value in range(128))
+
+
 def uleb(value):
     """Minimal unsigned LEB128; accepts arbitrary nonnegative Python integers."""
     if type(value) is not int or value < 0:
         raise ValueError('Unsigned LEB128 requires a nonnegative integer')
+    if value < 128:
+        return _ONE_BYTE[value]
+    if value < 16384:
+        return bytes((value & 0x7f | 0x80, value >> 7))
     encoded = bytearray()
-    while True:
-        byte = value & 0x7f
+    while value >= 128:
+        encoded.append(value & 0x7f | 0x80)
         value >>= 7
-        encoded.append(byte | (0x80 if value else 0))
-        if not value:
-            return bytes(encoded)
+    encoded.append(value)
+    return bytes(encoded)
+
+
+def _signed(value):
+    """Minimal signed LEB128 of an integer the caller has range-checked."""
+    if -64 <= value < 64:
+        return _ONE_BYTE[value & 0x7f]
+    encoded = bytearray()
+    # The last byte holds a value whose sign bit is bit 6 of its seven bits.
+    while not -64 <= value < 64:
+        encoded.append(value & 0x7f | 0x80)
+        value >>= 7
+    encoded.append(value & 0x7f)
+    return bytes(encoded)
 
 
 def sleb(value, bits=32):
@@ -32,14 +54,7 @@ def sleb(value, bits=32):
         raise ValueError('Signed LEB128 requires a positive bit width')
     if type(value) is not int or not -(1 << (bits - 1)) <= value < (1 << (bits - 1)):
         raise ValueError(f'Value is outside signed {bits}-bit range')
-    encoded = bytearray()
-    while True:
-        byte = value & 0x7f
-        value >>= 7
-        done = (value == 0 and not byte & 0x40) or (value == -1 and byte & 0x40)
-        encoded.append(byte | (0 if done else 0x80))
-        if done:
-            return bytes(encoded)
+    return _signed(value)
 
 
 def _read_uleb(data, position):
@@ -56,6 +71,8 @@ def _read_uleb(data, position):
 def _u32(value):
     if type(value) is not int or not 0 <= value < 1 << 32:
         raise ValueError('Index or length must be an unsigned 32-bit integer')
+    if value < 128:
+        return _ONE_BYTE[value]
     return uleb(value)
 
 
@@ -89,6 +106,9 @@ for i, (name, alignment) in enumerate((
 )):
     OP[name] = bytes([0x28 + i])
     _MEMORY_ALIGNMENTS[name] = alignment
+# {name: opcode plus alignment byte, by alignment exponent}.
+_MEMORY_PREFIXES = {name: tuple(OP[name] + _ONE_BYTE[exponent] for exponent in range(alignment + 1))
+                    for name, alignment in _MEMORY_ALIGNMENTS.items()}
 OP['memory.copy'] = b'\xfc\x0a'
 OP['memory.fill'] = b'\xfc\x0b'
 
@@ -99,7 +119,9 @@ def memory_op(name, alignment=0, offset=0):
         raise ValueError(f'Not a load/store instruction: {name}')
     if type(alignment) is not int or not 0 <= alignment <= _MEMORY_ALIGNMENTS[name]:
         raise ValueError(f'Invalid alignment exponent for {name}: {alignment}')
-    return OP[name] + _u32(alignment) + _u32(offset)
+    if type(offset) is int and 0 <= offset < 128:
+        return _MEMORY_PREFIXES[name][alignment] + _ONE_BYTE[offset]
+    return _MEMORY_PREFIXES[name][alignment] + _u32(offset)
 
 
 def memory_copy():
@@ -117,11 +139,27 @@ def memory_fill():
     return OP['memory.fill'] + b'\x00'
 
 
+def _indexed(name):
+    """The instruction with each one-byte index, for the encoders below."""
+    return tuple(OP[name] + index for index in _ONE_BYTE)
+
+
+_GLOBAL_GET, _GLOBAL_SET = _indexed('global.get'), _indexed('global.set')
+_LOCAL_GET, _LOCAL_SET, _LOCAL_TEE = _indexed('local.get'), _indexed('local.set'), _indexed('local.tee')
+_CALL = _indexed('call')
+# i32.const and i64.const of -64..63, by the low seven bits of the value.
+_SMALL_CONST = {'i32': _indexed('i32.const'), 'i64': _indexed('i64.const')}
+
+
 def global_get(index):
+    if type(index) is int and 0 <= index < 128:
+        return _GLOBAL_GET[index]
     return OP['global.get'] + _u32(index)
 
 
 def global_set(index):
+    if type(index) is int and 0 <= index < 128:
+        return _GLOBAL_SET[index]
     return OP['global.set'] + _u32(index)
 
 
@@ -155,14 +193,20 @@ for i, name in enumerate('''
 
 
 def local_get(index):
+    if type(index) is int and 0 <= index < 128:
+        return _LOCAL_GET[index]
     return OP['local.get'] + _u32(index)
 
 
 def local_set(index):
+    if type(index) is int and 0 <= index < 128:
+        return _LOCAL_SET[index]
     return OP['local.set'] + _u32(index)
 
 
 def local_tee(index):
+    if type(index) is int and 0 <= index < 128:
+        return _LOCAL_TEE[index]
     return OP['local.tee'] + _u32(index)
 
 
@@ -171,6 +215,8 @@ def call_indirect(type_index):
 
 
 def call(index):
+    if type(index) is int and 0 <= index < 128:
+        return _CALL[index]
     return OP['call'] + _u32(index)
 
 
@@ -180,6 +226,10 @@ def const(value, wasm_type):
     For example const(0xffffffff, 'i32') encodes the same bits as const(-1, 'i32').
     Floats use IEEE little-endian bytes and preserve signed zero.
     """
+    if type(value) is int and -64 <= value < 64 and type(wasm_type) is str:
+        small = _SMALL_CONST.get(wasm_type)
+        if small is not None:
+            return small[value & 0x7f]
     _type(wasm_type)
     if wasm_type in {'i32', 'i64'}:
         bits = 32 if wasm_type == 'i32' else 64
@@ -187,7 +237,7 @@ def const(value, wasm_type):
             raise ValueError(f'Constant is outside {wasm_type} signed/unsigned range')
         if value >= 1 << (bits - 1):
             value -= 1 << bits
-        payload = sleb(value, bits)
+        payload = _signed(value)
     else:
         if type(value) not in (int, float):
             raise ValueError('Floating constant requires a number')

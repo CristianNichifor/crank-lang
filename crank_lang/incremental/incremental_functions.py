@@ -833,20 +833,24 @@ class _ProgramParseCache(ParseCache):
             shared.append(value)
             return _shared_record, (len(shared) - 1,)
 
-        def record(names):
+        def record(plain, names):
+            names = list(names)
+
             def reduce(value):
-                # Exact type by dispatch. Any other set or order of attributes is
-                # written with its names, as the default reduction writes it.
-                state = vars(value)
-                if tuple(state) == names:
-                    return type(value), tuple(state.values())
+                # Exact type by dispatch, so the class is plain itself. Any other
+                # set or order of attributes is written with its names, as the
+                # default reduction writes it. This runs once per record of a
+                # miss: the state is read and compared without a call.
+                state = value.__dict__
+                if [*state] == names:
+                    return plain, tuple(state.values())
                 return value.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
             return reduce
         table = {Ty: position, Affine: position, StaticTable: position}
         for plain in (Token, Node):
             names = cls._positional(plain)
             if names is not None:
-                table[plain] = record(names)
+                table[plain] = record(plain, names)
         try:
             stream = io.BytesIO()
             pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
