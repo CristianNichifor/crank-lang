@@ -292,6 +292,8 @@ class _Transaction:
         # Concrete functions that passed their post-lowering checks in the
         # previous request, supplied only under an equal interface revision.
         self._rechecked = _rechecked
+        # The concrete checker also fills in operand types after lowering.
+        self.needs_operand_types = set()
         # Image entries of the previous request whose lowered call sequence
         # equalled the one its checked source resolved to, supplied only under
         # an equal interface revision. The key fixes the body, the revision
@@ -613,7 +615,7 @@ class _Transaction:
         # run. Only the two per-function verdicts are carried over: both read
         # this lowered body, declarations and callee signatures, and all three
         # are fixed by the key and the interface revision.
-        if self.disabled or not self._rechecked:
+        if self.disabled or not self._rechecked or function.value in self.needs_operand_types:
             return False
         key = _recheck_key(function)
         return key is not None and key in self._rechecked

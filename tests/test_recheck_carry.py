@@ -107,6 +107,24 @@ class RecheckCarryTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_warm_indirect_calls_and_borrowed_results_have_concrete_operand_types(self):
+        self.client(f'''
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            fixtures = Path({str(ROOT / 'tests/pass')!r})
+            session = CEmissionSession(reuse_unchanged_bundle=False)
+            for name in ('return-void-call', 'map-dense', 'iteration-for-mut', 'map-errors'):
+                session.clear()
+                source = root / (name + '.crk')
+                source.write_bytes((fixtures / source.name).read_bytes())
+                cold = session.emit(source)
+                warm = session.emit(source)
+                assert not warm.bundle_reused
+                assert (warm.source, warm.manifest, warm.native_header, warm.native_modules,
+                        warm.native_entry) == (cold.source, cold.manifest, cold.native_header,
+                                              cold.native_modules, cold.native_entry), name
+            session.close()
+        ''')
+
     def test_body_edit_rechecks_only_the_edited_function_and_specializations(self):
         self.client('''
             write()

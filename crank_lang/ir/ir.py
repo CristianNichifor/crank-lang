@@ -432,6 +432,11 @@ class Lowerer:
     def node(self, n, mapping):
         self.token = n.token
         kind, attrs = n.kind, n.attrs
+        # Some checked source operands have no concrete type until the
+        # post-lowering check. A previous verdict cannot provide that type.
+        if (self._function_reuse is not None and self._active_source_function is not None
+                and (kind == "deref" or (kind == "call" and attrs.get("indirect")))):
+            self._function_reuse.needs_operand_types.add(self._active_source_function.value)
         if mapping and kind == "name" and type(mapping.get(n.value)) is int:
             value = mapping[n.value]
             n.kind = "cast"; n.value = None
