@@ -172,11 +172,17 @@ class Ownership:
         self.discharged=set()
         self.pending=[]
         self.protected=set()
+        # Where each dead binding gave up its value: name -> (token, verb). Read only for a binding
+        # that is not live, and dropped when the name is bound again.
+        self.moved={}
     def roots(self,n):
         roots={n.value} if n.kind=="name" and n.value in self.env and affine(self.env[n.value][0],self.ir.records) else set()
         for c in expression_children(n): roots |= self.roots(c)
         return roots
-    def fail(self,n,msg): raise Fault("E160",msg,n.token)
+    def fail(self,n,msg,moved=None):
+        """E160. For a dead binding, moved names it and the note points to where it gave up its value."""
+        site=self.moved.get(moved)
+        raise Fault("E160",msg,n.token,notes=() if site is None else ((f"{moved!r} {site[1]} here",site[0]),))
     def borrowed_take(self,n):
         """E754: a field pattern takes its source apart, so the source must be owned here."""
         source=n.children[0] if n.kind=="prefix" and n.value=="move" else n
@@ -225,7 +231,7 @@ class Ownership:
         if k=="name":
             if n.value in self.env:
                 ty,live,borrowed=self.env[n.value]
-                if not live: self.fail(n,f"Use of moved or possibly moved value {n.value!r}")
+                if not live: self.fail(n,f"Use of moved or possibly moved value {n.value!r}",n.value)
                 if consume and affine(ty,self.ir.records): self.fail(n,f"Moving {n.value!r} requires 'move {n.value}'")
             return
         if k=="prefix" and n.value=="move":
@@ -234,15 +240,15 @@ class Ownership:
             name=target.value; ty,live,borrowed=self.env[name]
             if not affine(ty,self.ir.records):
                 # A plain value is copied: the source stays live and unrestricted.
-                if not live: self.fail(n,f"Use of moved or possibly moved value {name!r}")
+                if not live: self.fail(n,f"Use of moved or possibly moved value {name!r}",name)
                 return
             if not consume: self.fail(n,"move is only valid where ownership is transferred")
-            if not live: self.fail(n,f"Value {name!r} was already moved")
+            if not live: self.fail(n,f"Value {name!r} was already moved",name)
             if borrowed: self.fail(n,f"Cannot move borrowed binding {name!r}")
             if any(name in roots for roots in self.loops): self.fail(n,f"Cannot move outer owner {name!r} inside a loop")
             if name in self.protected: self.fail(n,f"Cannot move {name!r} while an earlier operand or destination still accesses it")
             if name in self.deferred: self.fail(n,f"Cannot move {name!r}; a deferred call still needs it")
-            self.env[name]=(ty,False,borrowed)
+            self.env[name]=(ty,False,borrowed); self.moved[name]=(n.token,"moved")
             return
         if k == "deref":
             if consume and self.owned(n): self.fail(n, "Cannot consume a borrowed owner")
@@ -256,7 +262,7 @@ class Ownership:
         if k=="enum_take" and n.attrs["tag"]=="value":
             # A catch handled the failure, so the held result gives up its payload here.
             self.expr(n.children[0]); name=n.children[0].value; ty,live,borrowed=self.env[name]
-            if affine(ty,self.ir.records): self.env[name]=(ty,False,borrowed)
+            if affine(ty,self.ir.records): self.env[name]=(ty,False,borrowed); self.moved[name]=(n.token,"moved")
             return
         if k=="call":
             name,args=self.ir.call_parts(n)
@@ -289,7 +295,7 @@ class Ownership:
                         ty,_,borrowed=self.env[root]
                         if borrowed: self.fail(n,f"Cannot close the borrowed handle {root!r}")
                         if root in self.deferred or any(root in roots for roots in self.loops): self.fail(n,f"Cannot close {root!r} here")
-                        self.env[root]=(ty,False,borrowed)
+                        self.env[root]=(ty,False,borrowed); self.moved[root]=(n.token,"closed")
             self.protected=previous; del self.pending[pending:]
             return
         if k in {"record","array","variant"}:
@@ -342,7 +348,7 @@ class Ownership:
                 self.expr(n.children[0], not borrowed and affine(n.attrs["resolved"],self.ir.records))
                 if n.value in self.env and affine(self.env[n.value][0],self.ir.records): self.fail(n,"Shadowing an owning binding is not supported")
                 if n.value in self.env: shadowed.add(n.value)
-                self.env[n.value]=(n.attrs["resolved"],True,borrowed)
+                self.env[n.value]=(n.attrs["resolved"],True,borrowed); self.moved.pop(n.value,None)
                 self.declared[n.value]=n
                 if self.must_consume is not None and not borrowed and isinstance(n.value,str) and n.value.startswith("@match_"):
                     # A consuming match takes the value apart: what is left to consume is the payload an arm binds.
@@ -363,7 +369,7 @@ class Ownership:
                 for binding in n.attrs["bindings"]:
                     if binding.value in self.env and affine(self.env[binding.value][0],self.ir.records): self.fail(binding,"Shadowing an owning binding is not supported")
                     if binding.value in self.env: shadowed.add(binding.value)
-                    self.env[binding.value]=(binding.attrs["resolved"],True,False)
+                    self.env[binding.value]=(binding.attrs["resolved"],True,False); self.moved.pop(binding.value,None)
                     self.declared[binding.value]=binding
             elif n.kind=="assign":
                 self.expr(n.children[0])
@@ -399,6 +405,9 @@ class Ownership:
                 taken={name for name in old if old[name]!=self.env[name]}
                 if any(owns(old[name][0],self.ir.records) for name in taken): self.fail(n,"Deferred calls may borrow owners but cannot move them")
                 self.env=old
+                # The token ends with this block, so a later use is told which deferred call took it.
+                for name in taken:
+                    if name in self.moved: self.moved[name]=(self.moved[name][0],"moved by a deferred call")
                 self.discharged |= taken
                 self.deferred |= self.roots(n.children[0])
             elif n.kind=="if":
@@ -417,9 +426,12 @@ class Ownership:
                     if self.has_drop is not None: self.join(self.env,branch_initial)
                     self.env=branch_initial
                     continue
-                self.block(n.attrs["body"]); yes=dict(self.env)
+                self.block(n.attrs["body"]); yes=dict(self.env); first=dict(self.moved)
                 self.env=dict(branch_initial); self.block(n.attrs["else"]); no=dict(self.env)
                 self.join(yes,no)
+                # Both branches may move a binding: report the first move in source order.
+                for name,site in first.items():
+                    if name in yes and not yes[name][1]: self.moved[name]=site
             elif n.kind in {"for","while"}:
                 # A condition/body may run repeatedly; neither may consume an outer owner.
                 self.loops.append(set(self.env)); self.labels.append(n.attrs.get("label")); self.expr(n.children[0])
@@ -430,11 +442,12 @@ class Ownership:
                     previous = self.env.get(n.value)
                     if borrowed and previous is not None and affine(previous[0],self.ir.records):
                         self.fail(n,"Shadowing an owning binding is not supported")
-                    self.env[n.value]=(element,True,borrowed or n.attrs["mutable"])
+                    self.env[n.value]=(element,True,borrowed or n.attrs["mutable"]); site=self.moved.pop(n.value,None)
                 self.block(n.attrs["body"])
                 if n.kind=="for":
                     if previous is None: self.env.pop(n.value,None)
                     else: self.env[n.value] = previous
+                    if site is not None: self.moved[n.value]=site
                 self.loops.pop(); self.labels.pop()
             elif n.kind=="unsafe": self.block(n.attrs["body"])
             elif n.kind=="with": self.expr(n.children[0],self.owned(n.children[0])); self.block(n.attrs["body"])
@@ -456,6 +469,7 @@ class Ownership:
                 self.analysis_reuse.ownership_checks += 1
             self.env={p.value:(p.attrs["type"],True,p.attrs["mutable"] or p.attrs.get("readonly", False)) for p in fn.attrs["params"]}
             self.loops=[]; self.labels=[]; self.deferred=set(); self.discharged=set(); self.pending=[]; self.protected=set()
+            self.moved={}
             self.declared={p.value:p for p in fn.attrs["params"]}
             self.block(fn.children)
             if self.must_consume is not None and not (fn.children and fn.children[-1].kind=="return"):
