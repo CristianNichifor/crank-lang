@@ -13,6 +13,13 @@ ROOT = Path(__file__).resolve().parents[1]
 INPUTS = ('crank', 'crank-stream', 'crank.py', 'crank_lang', 'base', 'core',
           'runtime', 'tools', 'examples', 'LICENSE', 'LICENSE-APACHE', 'LICENSE-MIT',
           'LICENSE-UNICODE')
+# The registry that `crank --explain` reads and every page its answers name.
+# tests/test_local_install.py compares this list with the catalogue.
+DOCS = ('docs/design/design-order.md', 'docs/reference/agent-quick-reference.md',
+        'docs/reference/borrowed-dispatch.md', 'docs/reference/c-interop.md',
+        'docs/reference/checked-docs.md', 'docs/reference/iteration.md',
+        'docs/reference/resource-profiles.md', 'docs/reference/stored-views.md',
+        'docs/reference/wasm-workers.md')
 
 
 def git(*args):
@@ -20,12 +27,21 @@ def git(*args):
                                    env=dict(os.environ, GIT_NO_LAZY_FETCH='1'))
 
 
+def expected(name, entry):
+    if name.parts[0] in INPUTS:
+        return True
+    path = name.as_posix()
+    if entry.isdir():
+        return any(page.startswith(path + '/') for page in DOCS)
+    return path in DOCS
+
+
 def unpack(data, folder):
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
         for entry in archive:
             name = Path(entry.name)
             if (not name.parts or name.anchor or '..' in name.parts or
-                    name.parts[0] not in INPUTS or '\\' in entry.name or ':' in entry.name):
+                    '\\' in entry.name or ':' in entry.name or not expected(name, entry)):
                 raise ValueError(f'unexpected installation path {entry.name!r}')
             target = folder / name
             if entry.isdir():
@@ -50,7 +66,8 @@ def install(destination):
         raise ValueError('run the installer from a Git checkout')
     commit = git('rev-parse', '--verify', 'HEAD^{commit}').decode().strip()
     # Keep Git from rewriting installed bytes according to the host checkout policy.
-    data = git('-c', 'core.autocrlf=false', 'archive', '--format=tar', commit, '--', *INPUTS)
+    # A page missing from the commit stops the archive, so no installation names an absent file.
+    data = git('-c', 'core.autocrlf=false', 'archive', '--format=tar', commit, '--', *INPUTS, *DOCS)
     with tempfile.TemporaryDirectory(dir=parent) as temp:
         stage = Path(temp) / 'toolchain'
         stage.mkdir(mode=0o700)
