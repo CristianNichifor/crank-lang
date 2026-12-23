@@ -134,14 +134,18 @@ def _align(size, alignment):
 
 
 def _target(target: str | Target) -> Target:
+    """The canonical Target for a name or an equal Target value."""
+    if target is NATIVE64 or target is WASM32:
+        return target
     if isinstance(target, str):
         try:
-            target = TARGETS[target]
+            return TARGETS[target]
         except KeyError:
             raise ValueError(f'Unsupported layout target: {target}') from None
-    if target not in (WASM32, NATIVE64):
-        raise ValueError(f'Unsupported layout target: {target}')
-    return target
+    for known in (WASM32, NATIVE64):
+        if target == known:
+            return known
+    raise ValueError(f'Unsupported layout target: {target}')
 
 
 def calculate_layout(rep: Representation, target: str | Target, resolve=None) -> Layout:
@@ -154,12 +158,14 @@ def calculate_layout(rep: Representation, target: str | Target, resolve=None) ->
 
 
 def _calculate_layout(rep, target, resolve, cache, active):
+    # cache and active belong to this one target, so the type alone is the key.
     if isinstance(rep, Reference):
         if resolve is None:
             raise ValueError('Reference layout requires a type resolver')
-        key = (rep.ty, target)
-        if key in cache:
-            return cache[key]
+        key = rep.ty
+        result = cache.get(key)
+        if result is not None:
+            return result
         if key in active:
             raise ValueError(f'Recursive by-value representation: {rep.ty}')
         active.add(key)
@@ -186,17 +192,27 @@ def _calculate_layout(rep, target, resolve, cache, active):
             raise ValueError('Empty C aggregates require an explicit sentinel field')
         size, alignment, fields = 0, 1, []
         names = set()
+        struct = isinstance(rep, Struct)
         for field in rep.fields:
-            if field.name in names:
-                raise ValueError(f'Duplicate representation field: {field.name}')
-            names.add(field.name)
+            name = field.name
+            if name in names:
+                raise ValueError(f'Duplicate representation field: {name}')
+            names.add(name)
             member = _calculate_layout(field.representation, target, resolve, cache, active)
-            member_alignment = max(member.alignment, field.alignment)
-            offset = _align(size, member_alignment) if isinstance(rep, Struct) else 0
-            size = offset + member.size if isinstance(rep, Struct) else max(size, member.size)
-            alignment = max(alignment, member_alignment)
-            fields.append(FieldLayout(field.name, offset, member))
-        return Layout('struct' if isinstance(rep, Struct) else 'union',
+            member_alignment = member.alignment
+            if field.alignment > member_alignment:
+                member_alignment = field.alignment
+            if struct:
+                offset = (size + member_alignment - 1) // member_alignment * member_alignment
+                size = offset + member.size
+            else:
+                offset = 0
+                if member.size > size:
+                    size = member.size
+            if member_alignment > alignment:
+                alignment = member_alignment
+            fields.append(FieldLayout(name, offset, member))
+        return Layout('struct' if struct else 'union',
                       _align(size, alignment), alignment, tuple(fields))
     raise TypeError(f'Unknown representation: {rep!r}')
 
@@ -208,12 +224,15 @@ class BackendLayouts:
         self.records = records if records is not None else {}
         self._destruction = DestructionPlans(self.records)
         self._representations = {}
-        self._layouts = {}
+        # One table per target, keyed by type: a repeated request hashes the
+        # type once and builds nothing.
+        self._layouts = {target: {} for target in TARGETS}
         self._active = set()
 
     def representation(self, ty: Ty) -> Representation:
-        if ty in self._representations:
-            return self._representations[ty]
+        rep = self._representations.get(ty)
+        if rep is not None:
+            return rep
         if ty in self._active:
             raise ValueError(f'Recursive by-value representation: {ty}')
         self._active.add(ty)
@@ -283,5 +302,9 @@ class BackendLayouts:
 
     def layout(self, ty: Ty, target: str | Target) -> Layout:
         """Return a shared immutable layout cached by concrete type and target."""
-        return _calculate_layout(Reference(ty), _target(target), self.representation,
-                                 self._layouts, set())
+        target = _target(target)
+        cache = self._layouts[target.name]
+        layout = cache.get(ty)
+        if layout is not None:
+            return layout
+        return _calculate_layout(Reference(ty), target, self.representation, cache, set())

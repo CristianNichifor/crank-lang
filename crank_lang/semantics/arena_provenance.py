@@ -224,6 +224,7 @@ def scc_order(functions, graph):
 class ArenaProvenance:
     skip_settled_passes = True
     fold_enforcement = True
+    reuse_operands = True
 
     def __init__(self, ir):
         self.passes = self.replays = self.function_runs = 0
@@ -232,6 +233,7 @@ class ArenaProvenance:
         self.shapes = {}
         self.types = ClosureTypes(ir.records)
         self.enforce = False
+        self.operands, self.epoch = {}, 0
         self.scope_of = {}
         self.nodes = {}
         # For the batches of pooled spawns: the allocators a call may use or release into, by the
@@ -335,6 +337,29 @@ class ArenaProvenance:
             self.info[identity]['owner_provenance'] = describe(value.pv)
             node.attrs['owner_provenance'] = describe(value.pv)
 
+    def invalidate(self):
+        """Forget every operand value: binding state, the open pass or the reading mode may differ now."""
+        self.epoch += 1
+        if self.operands: self.operands = {}
+
+    def operand(self, node):
+        """The value of a projection's base, evaluated once while nothing it reads can change.
+
+        address() derives the storage of an unplaced projection from its base
+        again, after expr() has evaluated that base. A repeated evaluation
+        joins the same roots into the same state and reaches the same checks,
+        so its value is kept until the first bind, store, alias, statement,
+        pass or change of defer mode. An evaluation that changed state itself
+        is not kept: its repeat may read more than it did.
+        """
+        if not self.reuse_operands: return self.expr(node)
+        known = self.operands.get(id(node))
+        if known is not None: return known
+        epoch = self.epoch
+        value = self.expr(node)
+        if epoch == self.epoch: self.operands[id(node)] = value
+        return value
+
     def changed(self, identity):
         """Record that a binding's state changed after a read in an open pass."""
         seen = self.read.get(identity, 0)
@@ -342,12 +367,14 @@ class ArenaProvenance:
 
     def alias(self, identity, location):
         if self.aliases.get(identity) != location: self.changed(identity)
+        self.invalidate()
         self.aliases[identity] = location
 
     def bind(self, identity, value, node):
         previous = self.values.get(identity, Value())
         merged = Value(joined(previous.pv, value.pv), previous.backing | value.backing)
         if merged != previous: self.changed(identity)
+        self.invalidate()
         self.values[identity] = merged
         self.annotate(identity, node)
 
@@ -390,13 +417,13 @@ class ArenaProvenance:
             # Origins rejects borrowed temporaries. Value projections must not
             # recursively reevaluate themselves while asking for an address.
             if node.kind == 'deref':
-                value = self.expr(node.children[0])
+                value = self.operand(node.children[0])
                 roots = value.backing
                 if node.attrs['resolved'].name in {'buffer', 'ByteBuilder'}:
                     roots |= frozenset(value.pv.get(SLAB, ()))
                 return roots
             if node.kind in {'member', 'index', 'enum_borrow'}:
-                base = self.expr(node.children[0])
+                base = self.operand(node.children[0])
                 roots = self.address(node.children[0]) | base.backing
                 part = ('field', node.value) if node.kind == 'member' else ('variant', node.attrs['tag']) if node.kind == 'enum_borrow' else ELEMENT
                 projected = project(base.pv, part)
@@ -469,6 +496,7 @@ class ArenaProvenance:
         current = self.values.get(location.binding, Value())
         merged = Value(joined(current.pv, prefix(pv, location.path)), current.backing)
         if merged != current: self.changed(location.binding)
+        self.invalidate()
         self.values[location.binding] = merged
         if location.binding in self.parameter_index:
             index = self.parameter_index[location.binding]
@@ -525,7 +553,7 @@ class ArenaProvenance:
                 self.call_allocators[id(node)] |= {(self.function_node.value, atom) for atom in value.atoms()}
             return Value(value.pv, value.backing if ty.name == 'slice' or borrowed_type(ty) else frozenset())
         if kind == 'deref':
-            value = self.expr(node.children[0])
+            value = self.operand(node.children[0])
             # Value reads copy scalars/arrays; taking this place's address below
             # separately retains the reference's backing storage.
             return self.observe(Value(value.pv))
@@ -542,13 +570,13 @@ class ArenaProvenance:
         if kind == 'member':
             if self.enforce and ty == Ty('Arena'):
                 fail(node, 'Unpack a hosted Arena by consuming the whole record')
-            base = self.expr(node.children[0])
+            base = self.operand(node.children[0])
             return self.observe(Value(project(base.pv, ('field', node.value)))) if self.rooted(ty) else Value()
         if kind == 'index':
-            base = self.expr(node.children[0]); self.expr(node.children[1])
+            base = self.operand(node.children[0]); self.expr(node.children[1])
             return self.observe(Value(project(base.pv, ELEMENT))) if self.rooted(ty) else Value()
         if kind in {'enum_take', 'enum_borrow'}:
-            value = self.expr(node.children[0])
+            value = self.operand(node.children[0])
             if node.attrs['tag'] == 'value': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
             return self.observe(Value(project(value.pv, ('variant', node.attrs['tag'])), self.address(node) if kind == 'enum_borrow' else frozenset()))
         if kind == 'slice':
@@ -758,6 +786,7 @@ class ArenaProvenance:
 
     def block(self, body):
         for node in body:
+            self.invalidate()
             self.reset_statement = node.children[0] if node.kind == 'expr' else None
             if node.kind == 'bind':
                 identity, ty, init = node.attrs['binding'], node.attrs['resolved'], node.children[0]
@@ -875,6 +904,7 @@ class ArenaProvenance:
             elif node.kind == 'defer':
                 old = self.defer_mode; self.defer_mode = True
                 self.expr(node.children[0]); self.defer_mode = old
+                self.invalidate()
                 if self.enforce and any(a.kind in {'local', 'arena'} for a in self.found.deferred):
                     fail(node, 'Deferred operations cannot carry Arena or rooted storage')
             elif node.kind in {'for', 'while'}:
@@ -902,6 +932,7 @@ class ArenaProvenance:
                 for attempt in range(MAX_PATHS):
                     before = dict(self.values)
                     self.tick += 1; opened = self.tick
+                    self.invalidate()
                     if node.kind == 'while': self.expr(node.children[0])
                     self.block(node.attrs['body'])
                     if self.settled(opened, attempt) or before == self.values: break
@@ -942,6 +973,7 @@ class ArenaProvenance:
         self.values, self.aliases, self.local_arenas = {}, {}, set()
         self.found, self.defer_mode, self.reset_statement = Summary(), False, None
         self.read, self.tick, self.stale = {}, 0, 0
+        self.operands, self.epoch = {}, 0
         for index, param in enumerate(self.params):
             ty, identity = param.attrs['type'], param.attrs['binding']
             if ty.name in {'Arena', 'NativeAllocator', 'Allocator'}:
@@ -958,6 +990,7 @@ class ArenaProvenance:
         for attempt in range(MAX_PATHS):
             before = dict(self.values)
             self.tick += 1; opened = self.tick
+            self.invalidate()
             self.block(function.children)
             self.check_budget(function)
             if self.settled(opened, attempt) or before == self.values: break

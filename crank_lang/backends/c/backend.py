@@ -412,6 +412,11 @@ class CBackend(NativeBoundsFacts):
         self.layouts = BackendLayouts(self.ir.records)
         self.destruction = DestructionPlans(self.ir.records)
         self.types = {}
+        # Spellings this emitter has already resolved, and the assertion lines
+        # of a type's layout per target. Both hold only what the uncached path
+        # returned for the same key, and neither outlives the emitter.
+        self.ctype_spellings = {}
+        self.layout_assertion_lines = {}
         self.table_names = {}
         self.helpers = set()
         self.counter = 0
@@ -544,7 +549,15 @@ class CBackend(NativeBoundsFacts):
             name = self.table_names[table.symbol] = f"uni_table_{table.name}_{digest}"
         return name
     def ctype(self, ty):
-        if ty.name in CTYPES: return CTYPES[ty.name]
+        spelling = CTYPES.get(ty.name)
+        if spelling is not None: return spelling
+        # A type keeps its spelling for the whole emitter: the IR and its C
+        # records are fixed after setup, and self.types only gains entries.
+        spelling = self.ctype_spellings.get(ty)
+        if spelling is None: spelling = self.ctype_spellings[ty] = self.spell_ctype(ty)
+        return spelling
+    def spell_ctype(self, ty):
+        """The spelling of a type that is not a scalar, declaring it on first use."""
         c_spelling = self.c_boundary_ctype(ty)
         if c_spelling is not None: return c_spelling
         if ty in self.types: return self.types[ty][0]
@@ -650,6 +663,11 @@ class CBackend(NativeBoundsFacts):
         lines.append("#endif")
         return "\n".join(lines)
     def layout_assertion(self, ty, target):
+        # module.c and the native units assert the same native64 layouts.
+        lines = self.layout_assertion_lines.get((ty, target))
+        if lines is None: lines = self.layout_assertion_lines[ty, target] = tuple(self.checked_layout(ty, target))
+        return lines
+    def checked_layout(self, ty, target):
         ctype = self.ctype(ty)
         layout = self.layouts.layout(ty, target)
         lines = [f'_Static_assert(sizeof({ctype}) == {layout.size} && _Alignof({ctype}) == {layout.alignment}, "layout mismatch: {ctype}");']

@@ -40,6 +40,10 @@ class NativeBoundsFacts:
     view_blockers = frozenset()  # names whose slices and buffers hold no fact: their address is taken
     readonly_views = frozenset()
     kept_checks = None  # crank bounds sets a list: (index node, reason ID, missing fact) of each emitted check
+    # may_write_index answers of the function being emitted: {(id(node), key): (node, answer)}.
+    # write_answer_guard names the function state the answers were computed under.
+    write_answers = None
+    write_answer_guard = None
 
     def note_kept_check(self, n, base, index):
         """Record for crank bounds that the access `n` keeps its check, and which fact was missing."""
@@ -103,12 +107,38 @@ class NativeBoundsFacts:
         self.operand_facts = {}
         self.readonly_views = facts_rules.readonly_records(fn)
         self.view_blockers = frozenset(address_taken) - self.readonly_views
+        # Answers about the previous function do not carry over, even for a node both share.
+        self.write_answers = None
 
     def may_write_index(self, node, binding):
-        if isinstance(binding, facts_rules.VolatileView) and facts_rules.key_binding(binding) in self.readonly_views:
+        """Whether `node` may write the fact key `binding`.
+
+        A statement is asked about the same key once per fact that rests on
+        it, and again when it is left and when the facts after it are
+        learned. The answer depends only on the node, the key, the
+        address-taken bindings and the read-only records, so it is kept
+        while those last: reset_bounds_facts drops every answer, and so does
+        a change of either set (another object or another size). The node
+        is held with its answer, so its id cannot name another node."""
+        address_taken = getattr(self, "address_taken", ())
+        readonly = self.readonly_views
+        guard = self.write_answer_guard
+        answers = self.write_answers
+        if (answers is None or guard[0] is not address_taken or guard[1] != len(address_taken)
+                or guard[2] is not readonly):
+            answers = self.write_answers = {}
+            self.write_answer_guard = address_taken, len(address_taken), readonly
+        slot = id(node), binding
+        known = answers.get(slot)
+        if known is not None and known[0] is node:
+            return known[1]
+        if isinstance(binding, facts_rules.VolatileView) and facts_rules.key_binding(binding) in readonly:
             # A read-only record handed on to a callee is not changed by it.
-            return facts_rules.may_write_wide(node, binding)
-        return facts_rules.may_write_index(node, binding, getattr(self, "address_taken", ()))
+            answer = facts_rules.may_write_wide(node, binding)
+        else:
+            answer = facts_rules.may_write_index(node, binding, address_taken)
+        answers[slot] = node, answer
+        return answer
 
     def result_below_parameters(self, call):
         """Parameter positions whose length bounds the result of `call` (see bounds_facts)."""

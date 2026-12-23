@@ -21,14 +21,19 @@ class AccessPlan:
     result: str | None = None
 
 
+# The two plans are immutable all the way down, so every caller shares them.
+_INDEX = AccessPlan((("index", True), ("length", False)), (
+    BoundsCheck("index", ">=", "length", unsigned=True),
+), result="index")
+_RANGE = AccessPlan((("start", True), ("end", True), ("length", False)), (
+    BoundsCheck("end", ">", "length", unsigned=True),
+    BoundsCheck("start", ">", "end", unsigned=True),
+))
+
+
 def plan_index():
-    return AccessPlan((("index", True), ("length", False)), (
-        BoundsCheck("index", ">=", "length", unsigned=True),
-    ), result="index")
+    return _INDEX
 
 
 def plan_range():
-    return AccessPlan((("start", True), ("end", True), ("length", False)), (
-        BoundsCheck("end", ">", "length", unsigned=True),
-        BoundsCheck("start", ">", "end", unsigned=True),
-    ))
+    return _RANGE

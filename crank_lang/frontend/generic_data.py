@@ -21,6 +21,7 @@ _STORAGE_TYPES = ("type", "return", "key_policy_type")
 _STORAGE_NESTED = ("params", "body", "else", "arms")
 _STORAGE_ATTRIBUTES = frozenset((*_STORAGE_TYPES, *_STORAGE_NESTED, "fields"))
 _MAX_DISPLAY_LENGTH = 4096
+_NO_NAMES = frozenset()
 
 
 def _dyn_marks(declaration):
@@ -51,6 +52,9 @@ class GenericData(ViewTypes):
         self.levels = {}  # how deep the types of each instance nest, itself included
         self.concrete = {}
         self.sites = {}
+        # What each application resolved to without a mapping, by the application and the
+        # comptime names in scope. This generic data's own; a fork takes a copy.
+        self.resolved = {}
         self.checked_arguments = []
         self.invalid_cells = {}
         self.bounded = False
@@ -427,13 +431,24 @@ class GenericData(ViewTypes):
             return Ty("fn", self.resolve(ty.elem, node, mapping, symbolic), ty.size,
                       tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args))
         if ty.args or ty.name in self.templates:
+            # An application is admitted and resolved by its parts and the comptime names in
+            # scope alone. Instances are only added, so one that resolved resolves to the
+            # same type again and adds nothing: the site is only read to report a fault or
+            # to name where a new instance was first made. A fault is never kept.
+            key = None if mapping else (ty, frozenset(symbolic) if symbolic else _NO_NAMES)
+            if key is not None:
+                result = self.resolved.get(key)
+                if result is not None: return result
             declaration = self.application(ty, node)
             for argument in ty.args:
                 self.check_argument(argument, mapping.keys() | symbolic, node)
             arguments = tuple(self.resolve(arg, node, mapping, symbolic) for arg in ty.args)
             if any(self.depends(arg, symbolic) for arg in arguments):
-                return Ty(ty.name, args=arguments)
-            return self.instantiate(declaration, arguments, node)
+                result = Ty(ty.name, args=arguments)
+            else:
+                result = self.instantiate(declaration, arguments, node)
+            if key is not None: self.resolved[key] = result
+            return result
         if ty.name in mapping and ty.elem is None:
             return mapping[ty.name]
         if ty.name in symbolic and ty.elem is None:
@@ -613,6 +628,7 @@ class GenericData(ViewTypes):
         result.levels = self.levels.copy()
         result.concrete = clone_ast(self.concrete)
         result.sites = self.sites.copy()
+        result.resolved = self.resolved.copy()
         result.checked_arguments = self.checked_arguments.copy()
         result.invalid_cells = self.invalid_cells.copy()
         return result
