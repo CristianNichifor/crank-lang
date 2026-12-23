@@ -296,7 +296,7 @@ def _checked_collection_table(table):
     return roots
 
 
-def named_collections(entry):
+def named_collections(entry, seen=None):
     """Named roots of the build that compiles entry: {name: resolved directory}, in name order.
 
     The table is the [collections] section of the nearest crank.toml at or
@@ -306,10 +306,11 @@ def named_collections(entry):
     when an import names a collection that is not built in, so a program
     without named roots does no extra file system work. Raises ValueError
     for a table that breaks a rule of docs/reference/collections.md, Named roots.
+    seen is the caller's table of nearest_config.
     """
     table = {}
     project = Path(entry).absolute().parent
-    config = nearest_config(entry)
+    config = nearest_config(entry, seen)
     if config is not None:
         from crank_lang.frontend.permissions import read_config
         section = read_config(config)[1].get("collections", {})
@@ -335,12 +336,21 @@ class ConfigError(ValueError):
         return Fault("E414", str(self), self.token or token, self.hint)
 
 
-def nearest_config(entry):
+def nearest_config(entry, seen=None):
     """The crank.toml that governs entry, or None.
 
     ConfigError for one that is not a file or is spelled in another case: passing it over would
-    switch off the permissions it holds. A folder that cannot be listed shows only the exact name."""
+    switch off the permissions it holds. A folder that cannot be listed shows only the exact name.
+
+    seen is a table that the caller keeps for one load or one command and no longer: folder as
+    spelled, links unresolved -> the answer for a file in it. A folder in the table is not listed
+    again, nor are those above it. Only an answer is kept, never a fault, so a fault is found again."""
+    found, listed = None, []
     for folder in Path(entry).absolute().parents:
+        if seen is not None and folder in seen:
+            found = seen[folder]
+            break
+        listed.append(folder)
         config = folder / CONFIG_FILE
         try: names = os.listdir(folder)
         except OSError: names = [CONFIG_FILE] if os.path.lexists(config) else []
@@ -350,16 +360,20 @@ def nearest_config(entry):
         if CONFIG_FILE in names:
             if not config.is_file():
                 raise ConfigError(f"{config} is not a file that can be read", "Make it a regular file or a link to one, or remove it.")
-            return config
-    return None
+            found = config
+            break
+    if seen is not None:
+        for folder in listed: seen[folder] = found
+    return found
 
 
-def load_permissions(entry, token=None):
+def load_permissions(entry, token=None, seen=None):
     """The [permissions] table of the nearest crank.toml at or above entry, or None.
 
-    Every build asks, so a program without a crank.toml pays a few file tests and no import."""
+    Every build asks, so a program without a crank.toml pays a few file tests and no import.
+    seen is the caller's table of nearest_config."""
     try:
-        config = nearest_config(entry)
+        config = nearest_config(entry, seen)
         if config is None: return None
         from crank_lang.frontend.permissions import parse_permissions
         return parse_permissions(entry, config, token=token)
@@ -536,6 +550,7 @@ class ModuleLoader:
         # Only an answer is kept, never a fault, and the table dies with the loader.
         self._resolved_imports = {}
         self._enum_files = {}  # core.name of an enum a builtin fails with -> its file for this target
+        self._config_folders = {}  # the table of nearest_config for this load: the entry is asked about several times
         self.modules = {}
         self.read_for_enum = False  # a module was read for the enum of a builtin, see drop_unimported
         self.unnamed_imports = set()  # modules that are part of the program although no import names them
@@ -598,12 +613,12 @@ class ModuleLoader:
     def named_collections(self):
         """Named roots of this build, read on the first import that needs them."""
         if self._named_collections is None:
-            self._named_collections = named_collections(self._entry)
+            self._named_collections = named_collections(self._entry, self._config_folders)
         return self._named_collections
     def load_permissions(self, token):
         """The [permissions] table that limits this program, or None; text compiled without a file has none."""
         if self._entry is None or self._entry in self.inline_sources: return None
-        return load_permissions(self._entry, token)
+        return load_permissions(self._entry, token, self._config_folders)
     def collection_table(self):
         """The (name, directory) pairs this build consulted: () when no import named a root."""
         return tuple((name, str(root)) for name, root in (self._named_collections or {}).items())
@@ -1423,7 +1438,7 @@ class ModuleLoader:
         token = self.units[0].token if self.units else Parser("").t
         self.permissions = self.load_permissions(token)
         if self.permissions is not None:
-            for at, reason, hint in module_owners(self._entry, self.imports, named_collections(self._entry))[1]:
+            for at, reason, hint in module_owners(self._entry, self.imports, named_collections(self._entry, self._config_folders))[1]:
                 raise Fault("E414", f"No library owns this module for certain: {reason}", at, hint)
         if self._named_collections and self._entry not in self.inline_sources:
             # Only a program that imported from a named root pays for the lock and [package].

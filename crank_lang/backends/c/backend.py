@@ -5829,8 +5829,9 @@ def dependency_file(output, targets, sources):
     from crank_lang.frontend.modules import nearest_config
     def spelled(path): return re.sub(r"([ #])", r"\\\1", os.fspath(path).replace("$", "$$"))
     files = dict.fromkeys(str(Path(path).resolve()) for path in sources if Path(path).is_file())
+    folders = {}  # one search per folder of this rule: the modules of a folder share their crank.toml
     for path in list(files):
-        config = nearest_config(path)
+        config = nearest_config(path, folders)
         if config is not None: files[str(config)] = None
     rule = " ".join(spelled(os.path.join(output, name)) for name in targets) + ":"
     return (" \\\n  ".join([rule, *map(spelled, files)]) + "\n"
