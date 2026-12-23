@@ -164,12 +164,24 @@ class ProgramsSuiteTests(unittest.TestCase):
         self.assertEqual(calls, ['base', 'candidate'])
         self.assertEqual(rows, [])
         self.assertEqual(len(bench_changed.count_regressions(evidence, 1)), 1)
-        self.assertTrue(all(item['same'] for item in evidence if 'result' in item['key']))
+        self.assertTrue(all(item['same'] for item in evidence if item['key'].endswith(' result')))
 
 
 class CountGateTests(unittest.TestCase):
     def evidence(self, base, cand, key='direct executed total'):
         return [{'suite': 'direct-wasm', 'key': key, 'base': base, 'candidate': cand, 'same': base == cand}]
+
+    def test_result_in_workload_name_does_not_turn_counts_into_output(self):
+        for name in ('dyn-record-result', 'dyn-nested-result'):
+            with self.subTest(name=name):
+                key = f'{name} direct'
+                counts = self.evidence(966, 950, key + ' executed total')
+                counts += self.evidence(1085, 1069, key + ' executed cost')
+                self.assertFalse(bench_changed.results_differ(counts + self.evidence('ok', 'ok', key + ' result')))
+                self.assertTrue(bench_changed.results_differ(counts + self.evidence('ok', 'bad', key + ' result')))
+                self.assertFalse(bench_changed.results_differ(self.evidence(None, 'ok', key + ' result')))
+                rise = self.evidence(100, 102, key + ' executed cost')
+                self.assertEqual(bench_changed.count_regressions(rise, 1), rise)
 
     def test_only_executed_counts_past_the_limit_regress(self):
         self.assertEqual(len(bench_changed.count_regressions(self.evidence(1000, 1011), 1)), 1)
