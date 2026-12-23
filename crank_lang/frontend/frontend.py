@@ -502,6 +502,21 @@ SETTLED_READ_INTRINSICS = having("settled_read")
 RESERVED_DECLARATIONS = TYPES | having("reserved")
 
 
+def _named_type(types, name):
+    """Ty(name), built once per name in the table of the Parser or Checker that asks.
+
+    The table belongs to that one parser or checker and is dropped with it, so no
+    type outlives the compilation that made it and none is kept for the process.
+    Only a bare name is shared: without an element, size or arguments the name is
+    all there is to a type, and two of them were already equal and hashed alike.
+    """
+    ty = types.get(name)
+    if ty is None:
+        if type(name) is not str: return Ty(name)
+        ty = types[name] = Ty(name)
+    return ty
+
+
 def function_type(params, result):
     """fn(P...) -> R: a non-capturing function value (a code address)."""
     return Ty("fn", result, None, params)
@@ -715,20 +730,21 @@ def construct_units(program):
             if isinstance(value, list): pending.extend((item, False) for item in value if isinstance(item, Node))
 
 
-def type_operand(node, qualified=False, *, parameters=()):
+def type_operand(node, qualified=False, *, parameters=(), types=None):
     """Read an explicit named type operand from call-shaped syntax.
 
     The parser passes qualified=True to accept namespace.Type before module
     resolution; afterwards a namespace member is already a plain name.
     T.Item remains a member and is a type only for a type parameter T.
     The caller checks the associated name against the parameter's bounds.
+    types is the caller's own table of bare named types (_named_type).
     """
     if "projected_operand" in node.attrs:
         return node.attrs["projected_operand"]
     if "simd_type_operand" in node.attrs:
         return node.attrs["simd_type_operand"]
     if node.kind == "name":
-        return Ty(node.value)
+        return Ty(node.value) if types is None else _named_type(types, node.value)
     member = qualified_name(node)
     if member and (qualified or node.children[0].value in parameters):
         return Ty(member)
@@ -738,9 +754,9 @@ def type_operand(node, qualified=False, *, parameters=()):
             if len(node.children) != 3:
                 raise Fault("E108", "simd.Vector expects two arguments", node.token)
             size = affine.expression(node.children[2])
-            element = type_operand(node.children[1], qualified, parameters=parameters)
+            element = type_operand(node.children[1], qualified, parameters=parameters, types=types)
             return Ty(name, element, size if size.symbols else size.constant)
-        args = tuple(type_operand(arg, qualified, parameters=parameters) for arg in node.children[1:])
+        args = tuple(type_operand(arg, qualified, parameters=parameters, types=types) for arg in node.children[1:])
         if name == "Buffer" and len(args) == 1:
             return Ty("buffer", args[0])
         if name == "[]" and len(args) == 1:
@@ -1596,6 +1612,7 @@ class Parser:
         if type(file) is not str: raise TypeError("file must be a string")
         # token_symbols[i] is the SymbolId of tokens[i], or NO_SYMBOL.
         self.symbols = symbols
+        self._named_types = {}  # this parser's bare named types (_named_type)
         self.tokens, self.token_symbols = [], array("I")
         self.lossless, self.diagnostics = lex(source, symbols=symbols, file=file,
                                               _view=(self.tokens, self.token_symbols), _lossless=_lossless)
@@ -1718,9 +1735,9 @@ class Parser:
         if self.accept("!"):
             if result and self.accept("mut"):
                 self.mut_result_parsed = True
-                return Ty("error", Ty("ref", self.typ()), Ty(name))
-            return Ty("error", self.typ(), Ty(name))
-        return Ty(name)
+                return Ty("error", Ty("ref", self.typ()), _named_type(self._named_types, name))
+            return Ty("error", self.typ(), _named_type(self._named_types, name))
+        return _named_type(self._named_types, name)
     def type_parameters(self):
         parameters = []
         if self.accept("("):
@@ -2669,6 +2686,7 @@ class Checker(ViewTypes):
                    for value in (_analysis_reuse, _source_body_reuse)):
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
         self.program = program
+        self._named_types = {}  # this checker's bare named types (_named_type)
         self.dyn_views = {}
         self.failure_enums = None  # error_handlers.failure_enum
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
@@ -5259,8 +5277,10 @@ class Checker(ViewTypes):
         if isinstance(size, affine.Affine):
             size = size.substitute(mapping, self.current.token)
             if not size.terms: size = size.constant if ty.name == "@simd.Vector" else affine.concrete(size,self.current.token,affine.MAX_ARRAY)
-        result = Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size,
-                    tuple(self.substitute(arg, mapping) for arg in ty.args))
+        elem = self.substitute(ty.elem, mapping) if ty.elem else None
+        args = tuple(self.substitute(arg, mapping) for arg in ty.args)
+        # A type the mapping leaves as it was is that type: nothing new to build.
+        result = ty if elem is ty.elem and size is ty.size and args == ty.args else Ty(ty.name, elem, size, args)
         return self.resolve_data_type(result, self.current) if result.args or result.name == "@simd.Vector" else result
     def allocation_authority(self, target):
         """Check the allocator of a call, written `mut name`, and note its provider for the IR."""
@@ -5965,7 +5985,7 @@ class Checker(ViewTypes):
                         self.fail("E181", "Cannot prove compile-time argument is within 0..2147483647; add a where constraint",arg)
                     mapping[p.value] = value
                     continue
-                argument_type = type_operand(arg, parameters=self.generics)
+                argument_type = type_operand(arg, parameters=self.generics, types=self._named_types)
                 if mentions_arena(argument_type): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", arg)
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)
