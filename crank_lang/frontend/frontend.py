@@ -3429,6 +3429,9 @@ class Checker(ViewTypes):
         """Supply a known type to a call or open constructor before checking it."""
         if want is None: return
         if node.kind == "call": node.attrs["expected_result"] = want
+        elif (node.kind == "prefix" and node.value == "try" or node.kind == "binary" and node.value == "catch") and node.children[0].kind == "call":
+            # try and catch yield the success value of their operand, so that is what the place expects of the call.
+            node.children[0].attrs["expected_success"] = want.elem if want.name == "error" else want
         if not self.data.has_open: return
         if want.name == "error": want = want.elem
         if "open_data" in node.attrs and not self.data.close_constructor(node, want):
@@ -5300,10 +5303,42 @@ class Checker(ViewTypes):
             ty = distinct_types.base_type(declaration)
         self.reject_token(ty, node)
 
-    def allocating_call(self, name, args, n):
+    def fallible_expected(self, expected, success, result):
+        """The expected result of a call under try: its own error set around the success type the place expects."""
+        if expected is None and success is not None and result.name == "error":
+            return Ty("error", success, result.size)
+        return expected
+    def infer_reserve_element(self, args, n, expected):
+        """buffer.reserve(mut allocator, capacity): take Item from the expected Buffer(Item) and write it back.
+
+        The rules are those of an omitted comptime Type argument (G1): an exact structural match
+        against the declared result Buffer(Item), and E360 when the place has no such type or the
+        element has no spelling. The call is rewritten to the explicit form, which is checked as written."""
+        want = expected.elem if expected is not None and expected.name == "error" else None
+        if want is None or want.name != "buffer" or want.elem is None or want.size is not None:
+            self.fail("E360", "Element type Item of buffer.reserve is not determined by the call's arguments", n,
+                      "Annotate the result as Buffer(Item), or write buffer.reserve(Item, mut allocator, capacity)." if expected is None
+                      else f"The expected {self.type_display(expected)} does not match mem.Error!Buffer(Item) exactly; "
+                           "handle the error with try or catch, or write buffer.reserve(Item, mut allocator, capacity).")
+        element = want.elem
+        if self.comptime_argument_node(element, n.token) is None:
+            self.fail("E360", f"Element type Item of buffer.reserve would be {self.type_display(element)}, which cannot be written as a comptime argument", n,
+                      "Only named types and explicit type applications are comptime type arguments.")
+        self.data.check_argument(element, self.generics, n)
+        self.valid_type(element, n, allow_slice=True)
+        # The form element_operand leaves for a written operand.
+        plain = element.elem is None and not element.args and element.size is None
+        operand = Node("name", n.token, element.name, attrs={} if plain else {"comptime_type": element})
+        n.children.insert(1, operand)
+        self.inferred_calls.append((n.token, f"buffer.reserve({self.type_display(element)}, ...)"))
+        return [operand, *args]
+    def allocating_call(self, name, args, n, expected=None):
         """The calls of ALLOCATOR_FORMS: fresh storage from a named allocator."""
         form, at = _ALLOCATING_CALLS[name], ALLOCATOR_POSITIONS[name]
         arity = 2 if name in {"clone", "byte_builder.with_capacity"} else 3
+        if name == "buffer.reserve" and len(args) == 2 and args[0].kind == "prefix" and args[0].value == "mut":
+            # G1.1: a call passes its element type or none.
+            args = self.infer_reserve_element(args, n, expected)
         if len(args) != arity:
             named = any(arg.kind == "prefix" and arg.value == "mut" for arg in args)
             self.fail("E108", f"{name} expects {arity} arguments" if named else f"{name} names no allocator", n,
@@ -5365,6 +5400,7 @@ class Checker(ViewTypes):
         return Ty("error", Ty("buffer", Ty("u8")))
     def call(self, n):
         expected = n.attrs.pop("expected_result", None)
+        success = n.attrs.pop("expected_success", None)
         if self.distinct:
             from crank_lang.frontend.distinct_types import operation, check_operation
             found = operation(self, n)
@@ -5427,7 +5463,7 @@ class Checker(ViewTypes):
             if template.attrs.get("dyn_params") and any(p.attrs.get("dyn_mut") for p in template.attrs["params"]):
                 from crank_lang.frontend.dyn_views import arguments
                 arguments(self, template, n.children[1:])
-            checked = closures.specialise_call(self, n, expected)
+            checked = closures.specialise_call(self, n, self.fallible_expected(expected, success, template.attrs["return"]))
             if checked is not None: return checked
             callee = n.children[0]
         if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
@@ -5532,7 +5568,7 @@ class Checker(ViewTypes):
             self.mutable(place, owning_ok=True)
             return Ty("usize") if name == "arena_remaining" else VOID
         if name in ALLOCATOR_FORMS:
-            return self.allocating_call(name, args, n)
+            return self.allocating_call(name, args, n, self.fallible_expected(expected, success, Ty("error", VOID)))
         if name in BYTE_BUILDER_INTRINSICS:
             return self.byte_builder_call(name, args, n)
         if name in OS_INTRINSICS:
@@ -5887,6 +5923,7 @@ class Checker(ViewTypes):
             self.fail("E112", "Capability call overlaps mutable iteration of a context field", n)
         params = fn.attrs["params"]
         unbound = None
+        expected = self.fallible_expected(expected, success, fn.attrs["return"])
         if len(params) != len(args):
             # G1.1: a call passes every comptime argument or none of them.
             pairs = self.inference_pairs(fn, params, args)
