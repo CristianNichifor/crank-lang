@@ -1,0 +1,607 @@
+{
+ "format": "crank.wasm-budgets.v1",
+ "model": {
+  "simd_model": "simd-v2",
+  "op_weights_sha256": "a927d5d1604700499e574406926d1cf1c570b7fd664bebe5817e4a59caef5070",
+  "bytes_per_instruction": 8
+ },
+ "max_increase_percent": {
+  "static": {
+   "module_bytes": 1,
+   "code_bytes": 1
+  },
+  "dynamic": {
+   "cost": 1
+  }
+ },
+ "workloads": {
+  "expressions/small": {
+   "program": "expressions/small",
+   "input_sha256": "2d74a566a6fadaec6c3e34003e89644bf0481e44fd94fcb1384c430c03784675",
+   "static": {
+    "module_bytes": 3653,
+    "code_bytes": 3248,
+    "data_bytes": 192,
+    "functions": 10,
+    "instructions": 1519
+   },
+   "dynamic": {
+    "cost": 66225.0,
+    "instructions": 65869,
+    "op_weight": 352,
+    "calls": 77,
+    "loads": 3696,
+    "stores": 897,
+    "copy_bytes": 0,
+    "fill_bytes": 32
+   }
+  },
+  "packets/small": {
+   "program": "packets/small",
+   "input_sha256": "3940001d25f07a25c845033c5da8e805ff657e8d05f004271de09e1d049acd4f",
+   "static": {
+    "module_bytes": 3353,
+    "code_bytes": 2853,
+    "data_bytes": 293,
+    "functions": 11,
+    "instructions": 1292
+   },
+   "dynamic": {
+    "cost": 90311.0,
+    "instructions": 73538,
+    "op_weight": 16742,
+    "calls": 37,
+    "loads": 3146,
+    "stores": 75,
+    "copy_bytes": 120,
+    "fill_bytes": 128
+   }
+  },
+  "nbody/small": {
+   "program": "nbody/small",
+   "input_sha256": "1e85696b65d80e18ed01b430d0f3260058ed2a24df1672e783d5446eaf62bb92",
+   "static": {
+    "module_bytes": 4610,
+    "code_bytes": 4179,
+    "data_bytes": 192,
+    "functions": 13,
+    "instructions": 1746
+   },
+   "dynamic": {
+    "cost": 1900875.0,
+    "instructions": 1760220,
+    "op_weight": 140301,
+    "calls": 1017,
+    "loads": 170287,
+    "stores": 75069,
+    "copy_bytes": 2800,
+    "fill_bytes": 32
+   }
+  },
+  "binary-trees/small": {
+   "program": "binary-trees/small",
+   "input_sha256": "7d5c1e0325b3a9667327481c74e0d25be3866260622b2e6d4dae7052cc22af48",
+   "static": {
+    "module_bytes": 4242,
+    "code_bytes": 3721,
+    "data_bytes": 300,
+    "functions": 15,
+    "instructions": 1702
+   },
+   "dynamic": {
+    "cost": 2572038.0,
+    "instructions": 2570662,
+    "op_weight": 0,
+    "calls": 52638,
+    "loads": 144669,
+    "stores": 105851,
+    "copy_bytes": 0,
+    "fill_bytes": 11008
+   }
+  },
+  "word-count/small": {
+   "program": "word-count/small",
+   "input_sha256": "d29dbb85d9308a73b46164d0ddca46a6c7a2fd88643c9fde815ce1833fce7fc4",
+   "static": {
+    "module_bytes": 10800,
+    "code_bytes": 10173,
+    "data_bytes": 323,
+    "functions": 24,
+    "instructions": 4562
+   },
+   "dynamic": {
+    "cost": 839629.875,
+    "instructions": 830028,
+    "op_weight": 4788,
+    "calls": 3151,
+    "loads": 57512,
+    "stores": 8559,
+    "copy_bytes": 12311,
+    "fill_bytes": 26200
+   }
+  },
+  "identifier-intern/small": {
+   "program": "identifier-intern/small",
+   "input_sha256": "a60a137de72b2d7fdd6aa89ca3a3cc726567cfebe7618f0f6fd69becc27f59b7",
+   "static": {
+    "module_bytes": 8996,
+    "code_bytes": 8408,
+    "data_bytes": 318,
+    "functions": 20,
+    "instructions": 3727
+   },
+   "dynamic": {
+    "cost": 176874.75,
+    "instructions": 175143,
+    "op_weight": 1159,
+    "calls": 584,
+    "loads": 9890,
+    "stores": 3509,
+    "copy_bytes": 2310,
+    "fill_bytes": 2272
+   }
+  },
+  "read-input/small": {
+   "program": "read-input/small",
+   "input_sha256": "f929c2456c2a14ac497df5717312c120a3439694318a938ccc6685e56e25518f",
+   "static": {
+    "module_bytes": 3586,
+    "code_bytes": 3130,
+    "data_bytes": 217,
+    "functions": 20,
+    "instructions": 1429
+   },
+   "dynamic": {
+    "cost": 940.0,
+    "instructions": 834,
+    "op_weight": 99,
+    "calls": 26,
+    "loads": 48,
+    "stores": 40,
+    "copy_bytes": 0,
+    "fill_bytes": 56
+   }
+  },
+  "hash-mix/small": {
+   "program": "hash-mix/small",
+   "input_sha256": "46e426f1f2c4cd752350055d89aefe3158aa7f44c956d73c739ca9d75f1f4186",
+   "static": {
+    "module_bytes": 2687,
+    "code_bytes": 2284,
+    "data_bytes": 192,
+    "functions": 11,
+    "instructions": 1008
+   },
+   "dynamic": {
+    "cost": 800813.0,
+    "instructions": 800809,
+    "op_weight": 0,
+    "calls": 20,
+    "loads": 27,
+    "stores": 31,
+    "copy_bytes": 0,
+    "fill_bytes": 32
+   }
+  },
+  "json/small": {
+   "program": "json/small",
+   "input_sha256": "869235d6035b7f35b83977338db43bddb84e0ccb173b894eb0737315a7c61e97",
+   "static": {
+    "module_bytes": 5871,
+    "code_bytes": 5333,
+    "data_bytes": 296,
+    "functions": 19,
+    "instructions": 2404
+   },
+   "dynamic": {
+    "cost": 84275.0,
+    "instructions": 84255,
+    "op_weight": 0,
+    "calls": 650,
+    "loads": 4991,
+    "stores": 864,
+    "copy_bytes": 0,
+    "fill_bytes": 160
+   }
+  },
+  "sort/small": {
+   "program": "sort/small",
+   "input_sha256": "11b72622282b915caf4c35f7df737e03f30954b85c6d7715e4fdb8de36119b91",
+   "static": {
+    "module_bytes": 3897,
+    "code_bytes": 3419,
+    "data_bytes": 252,
+    "functions": 15,
+    "instructions": 1534
+   },
+   "dynamic": {
+    "cost": 953560.0,
+    "instructions": 935384,
+    "op_weight": 15618,
+    "calls": 50,
+    "loads": 54139,
+    "stores": 14092,
+    "copy_bytes": 4096,
+    "fill_bytes": 16368
+   }
+  },
+  "group-by/small": {
+   "program": "group-by/small",
+   "input_sha256": "1c36fbef0a1285c3a4e455e0aa9fd84ee06279a91193aaf73a07005b9a2e29d6",
+   "static": {
+    "module_bytes": 11634,
+    "code_bytes": 10999,
+    "data_bytes": 332,
+    "functions": 23,
+    "instructions": 4931
+   },
+   "dynamic": {
+    "cost": 1373924.125,
+    "instructions": 1352161,
+    "op_weight": 4260,
+    "calls": 3184,
+    "loads": 76238,
+    "stores": 10172,
+    "copy_bytes": 95953,
+    "fill_bytes": 44072
+   }
+  },
+  "fmt-ints/small": {
+   "program": "fmt-ints/small",
+   "input_sha256": "1e85696b65d80e18ed01b430d0f3260058ed2a24df1672e783d5446eaf62bb92",
+   "static": {
+    "module_bytes": 3618,
+    "code_bytes": 3138,
+    "data_bytes": 245,
+    "functions": 12,
+    "instructions": 1408
+   },
+   "dynamic": {
+    "cost": 2234066.0,
+    "instructions": 1423324,
+    "op_weight": 808222,
+    "calls": 1014,
+    "loads": 18053,
+    "stores": 13046,
+    "copy_bytes": 16000,
+    "fill_bytes": 4160
+   }
+  },
+  "fmt-mixed/small": {
+   "program": "fmt-mixed/small",
+   "input_sha256": "1e85696b65d80e18ed01b430d0f3260058ed2a24df1672e783d5446eaf62bb92",
+   "static": {
+    "module_bytes": 9235,
+    "code_bytes": 8647,
+    "data_bytes": 322,
+    "functions": 16,
+    "instructions": 3817
+   },
+   "dynamic": {
+    "cost": 8267686.25,
+    "instructions": 5984711,
+    "op_weight": 2239910,
+    "calls": 7017,
+    "loads": 172497,
+    "stores": 87674,
+    "copy_bytes": 320325,
+    "fill_bytes": 24197
+   }
+  },
+  "log-summary/small": {
+   "program": "log-summary/small",
+   "input_sha256": "8a53d21d3d52d50260f281acb9e6c5745459dc31d4a0dcbe7350ca2abf4a9711",
+   "static": {
+    "module_bytes": 44669,
+    "code_bytes": 42541,
+    "data_bytes": 1654,
+    "functions": 71,
+    "instructions": 18794
+   },
+   "dynamic": {
+    "cost": 2701264.0,
+    "instructions": 2681388,
+    "op_weight": 5457,
+    "calls": 5252,
+    "loads": 131070,
+    "stores": 97014,
+    "copy_bytes": 81384,
+    "fill_bytes": 33968
+   }
+  },
+  "config-check/small": {
+   "program": "config-check/small",
+   "input_sha256": "e576cd79496cc8feb084cd09a1d56e29da41ea197bc64c44276b7a1f4cc5526e",
+   "static": {
+    "module_bytes": 52849,
+    "code_bytes": 48975,
+    "data_bytes": 3355,
+    "functions": 76,
+    "instructions": 21633
+   },
+   "dynamic": {
+    "cost": 691527.75,
+    "instructions": 689697,
+    "op_weight": 118,
+    "calls": 161,
+    "loads": 2645,
+    "stores": 67085,
+    "copy_bytes": 11094,
+    "fill_bytes": 2608
+   }
+  },
+  "kv/small": {
+   "program": "kv/small",
+   "input_sha256": "0e18c91e93d1b5c262efa2c65a0bbf5594f687a29ad66592a815a5e4adc7514d",
+   "static": {
+    "module_bytes": 63165,
+    "code_bytes": 60486,
+    "data_bytes": 1964,
+    "functions": 103,
+    "instructions": 27010
+   },
+   "dynamic": {
+    "cost": 18167684.375,
+    "instructions": 18015313,
+    "op_weight": 704,
+    "calls": 46332,
+    "loads": 458933,
+    "stores": 1296153,
+    "copy_bytes": 1039403,
+    "fill_bytes": 173936
+   }
+  },
+  "typed-errors/small": {
+   "program": "typed-errors/small",
+   "input_sha256": "3d34111c6f72793e393bb81abd2a84e683a4b819f23306a15265e915a78a5e5e",
+   "static": {
+    "module_bytes": 2780,
+    "code_bytes": 2389,
+    "data_bytes": 184,
+    "functions": 11,
+    "instructions": 1090
+   },
+   "dynamic": {
+    "cost": 1309458.0,
+    "instructions": 949204,
+    "op_weight": 360250,
+    "calls": 2014,
+    "loads": 5776,
+    "stores": 6031,
+    "copy_bytes": 0,
+    "fill_bytes": 32
+   }
+  },
+  "random/small": {
+   "program": "random/small",
+   "input_sha256": "46e426f1f2c4cd752350055d89aefe3158aa7f44c956d73c739ca9d75f1f4186",
+   "static": {
+    "module_bytes": 4102,
+    "code_bytes": 3677,
+    "data_bytes": 192,
+    "functions": 12,
+    "instructions": 1648
+   },
+   "dynamic": {
+    "cost": 3587658.0,
+    "instructions": 3376470,
+    "op_weight": 190000,
+    "calls": 10596,
+    "loads": 389126,
+    "stores": 205787,
+    "copy_bytes": 169216,
+    "fill_bytes": 288
+   }
+  },
+  "split-once/small": {
+   "program": "split-once/small",
+   "input_sha256": "b275205e262c4b156d87d495b3e408d60049bc104022a7636bdc7bdb575ddb07",
+   "static": {
+    "module_bytes": 3564,
+    "code_bytes": 3172,
+    "data_bytes": 180,
+    "functions": 11,
+    "instructions": 1443
+   },
+   "dynamic": {
+    "cost": 36238.0,
+    "instructions": 35477,
+    "op_weight": 0,
+    "calls": 89,
+    "loads": 1639,
+    "stores": 318,
+    "copy_bytes": 5808,
+    "fill_bytes": 280
+   }
+  },
+  "random-fill/small": {
+   "program": "random-fill/small",
+   "input_sha256": "1027e59a7378f92ca1514284c267edc39736d08281d7e05383e026af96c7ff0e",
+   "static": {
+    "module_bytes": 3087,
+    "code_bytes": 2595,
+    "data_bytes": 263,
+    "functions": 11,
+    "instructions": 1189
+   },
+   "dynamic": {
+    "cost": 4880.25,
+    "instructions": 4299,
+    "op_weight": 0,
+    "calls": 43,
+    "loads": 228,
+    "stores": 125,
+    "copy_bytes": 512,
+    "fill_bytes": 4138
+   }
+  },
+  "reading-queue/small": {
+   "program": "reading-queue/small",
+   "input_sha256": "6dd5364bea787e33112c141c2c019054f3108668cc6d3ed8bcf941a59bc96f20",
+   "static": {
+    "module_bytes": 15843,
+    "code_bytes": 14945,
+    "data_bytes": 552,
+    "functions": 27,
+    "instructions": 6689
+   },
+   "dynamic": {
+    "cost": 47096.0,
+    "instructions": 45057,
+    "op_weight": 836,
+    "calls": 177,
+    "loads": 3478,
+    "stores": 1782,
+    "copy_bytes": 7168,
+    "fill_bytes": 2456
+   }
+  },
+  "task-read-group/small": {
+   "program": "task-read-group/small",
+   "input_sha256": "8401b588060e36a44ef84900436f991e8d697c9b5a10fe88fcfd52c8bea3a5f8",
+   "static": {
+    "module_bytes": 7792,
+    "code_bytes": 6007,
+    "data_bytes": 1518,
+    "functions": 9,
+    "instructions": 2587
+   },
+   "dynamic": {
+    "cost": 1787.0,
+    "instructions": 1702,
+    "op_weight": 0,
+    "calls": 56,
+    "loads": 92,
+    "stores": 73,
+    "copy_bytes": 608,
+    "fill_bytes": 72
+   }
+  },
+  "main/host-startup": {
+   "main": "host-startup",
+   "input_sha256": "12ca91cf80393dc3a1d2d5bd19d8a5f2a1ee83368da3f98bdef2e3d379427418",
+   "static": {
+    "module_bytes": 2776,
+    "code_bytes": 2362,
+    "data_bytes": 192,
+    "functions": 9,
+    "instructions": 1075
+   },
+   "dynamic": {
+    "cost": 281.0,
+    "instructions": 276,
+    "op_weight": 0,
+    "calls": 7,
+    "loads": 12,
+    "stores": 11,
+    "copy_bytes": 0,
+    "fill_bytes": 40
+   }
+  },
+  "main/print-numbers": {
+   "main": "print-numbers",
+   "input_sha256": "12ca91cf80393dc3a1d2d5bd19d8a5f2a1ee83368da3f98bdef2e3d379427418",
+   "static": {
+    "module_bytes": 17129,
+    "code_bytes": 5777,
+    "data_bytes": 10941,
+    "functions": 57,
+    "instructions": 2576
+   },
+   "dynamic": {
+    "cost": 5158.0,
+    "instructions": 4715,
+    "op_weight": 437,
+    "calls": 97,
+    "loads": 35,
+    "stores": 30,
+    "copy_bytes": 0,
+    "fill_bytes": 48
+   }
+  },
+  "main/regex-replace": {
+   "main": "regex-replace",
+   "input_sha256": "12ca91cf80393dc3a1d2d5bd19d8a5f2a1ee83368da3f98bdef2e3d379427418",
+   "static": {
+    "module_bytes": 8622,
+    "code_bytes": 8295,
+    "data_bytes": 98,
+    "functions": 14,
+    "instructions": 3756
+   },
+   "dynamic": {
+    "cost": 92754.5,
+    "instructions": 87265,
+    "op_weight": 3254,
+    "calls": 118,
+    "loads": 2903,
+    "stores": 6717,
+    "copy_bytes": 17192,
+    "fill_bytes": 692
+   }
+  },
+  "main/channel-multi-record": {
+   "main": "channel-multi-record",
+   "input_sha256": "12ca91cf80393dc3a1d2d5bd19d8a5f2a1ee83368da3f98bdef2e3d379427418",
+   "static": {
+    "module_bytes": 10138,
+    "code_bytes": 9558,
+    "data_bytes": 280,
+    "functions": 30,
+    "instructions": 4251
+   },
+   "dynamic": {
+    "cost": 81620.0,
+    "instructions": 77506,
+    "op_weight": 1419,
+    "calls": 364,
+    "loads": 5853,
+    "stores": 3166,
+    "copy_bytes": 18344,
+    "fill_bytes": 3216
+   }
+  },
+  "main/dyn-multiple": {
+   "main": "dyn-multiple",
+   "input_sha256": "12ca91cf80393dc3a1d2d5bd19d8a5f2a1ee83368da3f98bdef2e3d379427418",
+   "static": {
+    "module_bytes": 1482,
+    "code_bytes": 1269,
+    "data_bytes": 40,
+    "functions": 16,
+    "instructions": 584
+   },
+   "dynamic": {
+    "cost": 228.0,
+    "instructions": 219,
+    "op_weight": 9,
+    "calls": 10,
+    "loads": 15,
+    "stores": 17,
+    "copy_bytes": 0,
+    "fill_bytes": 0
+   }
+  },
+  "main/owning-box": {
+   "main": "owning-box",
+   "input_sha256": "12ca91cf80393dc3a1d2d5bd19d8a5f2a1ee83368da3f98bdef2e3d379427418",
+   "static": {
+    "module_bytes": 4472,
+    "code_bytes": 4214,
+    "data_bytes": 72,
+    "functions": 10,
+    "instructions": 1864
+   },
+   "dynamic": {
+    "cost": 1213.0,
+    "instructions": 1142,
+    "op_weight": 0,
+    "calls": 15,
+    "loads": 58,
+    "stores": 70,
+    "copy_bytes": 440,
+    "fill_bytes": 128
+   }
+  }
+ }
+}
