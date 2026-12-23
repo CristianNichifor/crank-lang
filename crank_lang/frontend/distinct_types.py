@@ -192,47 +192,74 @@ def check_operation(checker, n, declaration, name):
 
 
 def erase(checker):
-    """Replace every distinct type by its base and every operation by its operand."""
+    """Replace every distinct type by its base and every operation by its operand.
+
+    Equal types become one object, the first the walk meets, so a program holds
+    few types and most references repeat an object already answered. by_identity
+    answers those without hashing the type's structure again. Its entries keep
+    their key alive: a replaced type may lose its last reference during the walk,
+    and its id could then name another type. Both tables end with this call.
+    """
     bases = {name: base_type(n) for name, n in checker.distinct.items()}
     types = {}
+    by_identity = {}
 
     def erase_type(ty):
+        known = by_identity.get(id(ty))
+        if known is not None: return known[1]
         result = types.get(ty)
-        if result is not None: return result
-        if ty.name in bases and ty.elem is None and not ty.args:
-            result = erase_type(bases[ty.name])
-        else:
-            elem = erase_type(ty.elem) if ty.elem is not None else None
-            args = tuple(erase_type(a) for a in ty.args)
-            result = ty if elem is ty.elem and args == ty.args else Ty(ty.name, elem, ty.size, args)
-        types[ty] = result
+        if result is None:
+            if ty.elem is None and not ty.args:
+                result = erase_type(bases[ty.name]) if ty.name in bases else ty
+            else:
+                elem = erase_type(ty.elem) if ty.elem is not None else None
+                args = tuple(erase_type(a) for a in ty.args)
+                result = ty if elem is ty.elem and args == ty.args else Ty(ty.name, elem, ty.size, args)
+            types[ty] = result
+        by_identity[id(ty)] = ty, result
         return result
 
     seen = {}
 
+    def walk_node(value):
+        key = id(value)
+        known = seen.get(key)
+        if known is not None: return known
+        attrs = value.attrs
+        if attrs.get("distinct_operation"):
+            operand = value.children[1]
+            literal = operand.children[0] if operand.kind == "prefix" and operand.value == "-" else operand
+            if literal.kind == "literal" and "resolved" in literal.attrs:
+                # The re-check before IR has no distinct context left to type it.
+                literal.attrs["constant_type"] = erase_type(literal.attrs["resolved"])
+            seen[key] = result = walk(operand)
+            return result
+        seen[key] = value
+        if value.kind == "name" and value.value in bases:
+            # A type operand such as buffer(UserId, n) names its base.
+            erased = erase_type(Ty(value.value))
+            if erased.elem is None and not erased.args and erased.size is None: value.value = erased.name
+        children = value.children
+        if type(children) is list:
+            # In place, without a frame per list: most nodes have few children or none.
+            for i, item in enumerate(children):
+                kind = type(item)
+                if kind is Node: children[i] = walk_node(item)
+                elif kind in _CONTAINERS: children[i] = walk(item)
+        else:
+            value.children = walk(children)
+        for k, v in attrs.items():
+            kind = type(v)
+            if kind is Ty:
+                known = by_identity.get(id(v))
+                attrs[k] = known[1] if known is not None else erase_type(v)
+            elif kind in _CONTAINERS and v: attrs[k] = walk(v)
+        return value
+
     def walk(value):
         kind = type(value)
+        if kind is Node: return walk_node(value)
         if kind is Ty: return erase_type(value)
-        if kind is Node:
-            key = id(value)
-            if key in seen: return seen[key]
-            if value.attrs.get("distinct_operation"):
-                operand = value.children[1]
-                literal = operand.children[0] if operand.kind == "prefix" and operand.value == "-" else operand
-                if literal.kind == "literal" and "resolved" in literal.attrs:
-                    # The re-check before IR has no distinct context left to type it.
-                    literal.attrs["constant_type"] = erase_type(literal.attrs["resolved"])
-                seen[key] = result = walk(operand)
-                return result
-            seen[key] = value
-            if value.kind == "name" and value.value in bases:
-                # A type operand such as buffer(UserId, n) names its base.
-                erased = erase_type(Ty(value.value))
-                if erased.elem is None and not erased.args and erased.size is None: value.value = erased.name
-            value.children = walk(value.children)
-            for k, v in value.attrs.items():
-                if type(v) in _CONTAINERS: value.attrs[k] = walk(v)
-            return value
         if kind is list:
             for i, item in enumerate(value):
                 if type(item) in _CONTAINERS: value[i] = walk(item)
@@ -253,13 +280,20 @@ def erase(checker):
         if data is not None:
             # IR lowering re-checks generic data and its recorded arguments.
             for name, value in vars(data).items():
-                if name != "program" and type(value) in _CONTAINERS: setattr(data, name, walk(value))
+                if name == "declarations":
+                    # The source's functions, of which run() made the program's: from here on a
+                    # function is only asked for its kind, name and identity. Those that are still
+                    # part of the program were walked with it, so a second, superseded copy of
+                    # every body stays as it is, like the one data.program holds.
+                    for key, declaration in value.items():
+                        if declaration.kind != "fn": value[key] = walk(declaration)
+                elif name != "program" and type(value) in _CONTAINERS: setattr(data, name, walk(value))
         for table in (checker.records, checker.functions, checker.contexts):
             for name in list(table):
                 if name in bases and table is checker.records: del table[name]
                 elif type(table[name]) is Node: walk(table[name])
     finally:
-        erase_type = walk = None  # their closure cells would keep every visited node until a full collection
+        erase_type = walk_node = walk = None  # Release recursive closures and visited nodes.
     checker.distinct = {}
 
 
