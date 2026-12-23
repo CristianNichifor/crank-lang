@@ -1,8 +1,15 @@
-"""Producer-owned reuse of emitted scalar C function bodies.
+"""Producer-owned reuse of emitted C function bodies.
 
 Use ``CEmissionSession`` to emit a C bundle, optionally with inspectable IR.
 Cached C fragments are keyed by trusted function generation identities and the
 complete function-name/mode environment used by emission.
+
+Every other body is cached by content. Its key is a digest of its lowered IR
+and its signature; its entry records which functions of the program the emitter
+read while it wrote the text, with a digest of each. A private body edit
+therefore emits the edited function and the functions whose text could depend
+on that body again, and leaves the rest. Such an entry also replays the type
+declarations and runtime selections its emission added to the bundle.
 
 ``emit`` also retains the last artifact-only bundle with the dependency
 manifest that produced it. A later ``emit`` whose every recorded input is
@@ -19,6 +26,7 @@ import gc
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO, TextIOWrapper
+import pickle
 from pathlib import Path
 from crank_lang.tooling.compiler_profile import collector_paused, phase
 from crank_lang.incremental.incremental_functions import FunctionReuseSession, _EmissionIdentity, _SnapshotMode, _scalar
@@ -32,8 +40,247 @@ class _Body:
     uses_network: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _Fragment:
+    """A body cached by content, with everything its emission read and added."""
+    body: _Body
+    dependencies: tuple  # (function name, content digest) of each function read
+    types: tuple         # the types it spelled, in order of first use
+    selections: tuple    # _SELECTIONS its emission turned on
+
+
+# What an emitted body adds to the emitter besides its text and helpers: the
+# runtime parts the bundle needs. A body only ever turns one on.
+_SELECTIONS = ("uses_files", "uses_dirs", "uses_file_time", "uses_random",
+               "uses_process", "uses_network", "reads_at")
+
+
+class _ContentDigest:
+    """The write end of one digest; refuses content that must not be cached."""
+    LIMIT = 1 << 23
+
+    def __init__(self):
+        self.sha256 = sha256()
+        self.size = 0
+        self.tasks = False
+
+    def write(self, data):
+        self.size += len(data)
+        if self.size > self.LIMIT:
+            raise ValueError("Function content is too large to digest")
+        # Task lowering reads the call graph through its own analyses. Any
+        # mention, even in a name or a string, keeps a function uncached.
+        self.tasks = self.tasks or b"task" in bytes(data)
+        self.sha256.update(data)
+        return len(data)
+
+
+def _token_content(token):
+    # The emitter reads a token's position only for trap sites and debug
+    # lines, and _program_facts refuses both, so text that only moved in its
+    # file keeps its digest.
+    return tuple, ((token.kind, token.text, token.file),)
+
+
+def _declaration_content(node):
+    """A declaration without the revisions of its original text.
+
+    They name that text, positions included. The emitter reads the lowered
+    form instead.
+    """
+    return (node.kind, node.token, node.value, node.children,
+            {key: value for key, value in node.attrs.items()
+             if not (key.startswith("source_") and key.endswith("_sha256"))})
+
+
+def _content(value):
+    """(digest, mentions a task) of checked IR, or None if it has no canonical form.
+
+    Without a pickle memo the bytes depend on values alone, never on which
+    equal objects are shared. A cycle or an unknown object has no digest.
+    """
+    from crank_lang.frontend.frontend import Token
+    sink = _ContentDigest()
+    try:
+        pickler = pickle.Pickler(sink, protocol=pickle.HIGHEST_PROTOCOL)
+        pickler.fast = True
+        pickler.dispatch_table = {Token: _token_content}
+        pickler.dump(value)
+    except (RecursionError, pickle.PickleError, TypeError, AttributeError, ValueError):
+        return None
+    return sink.sha256.digest(), sink.tasks
+
+
+class _ObservedFunctions(dict):
+    """The program's functions, recording each one an emission reads.
+
+    Whether a name exists needs no record: the names are in the environment.
+    A read of the whole table depends on every body, so it is not cached.
+    """
+    __slots__ = ("read", "whole")
+
+    def __init__(self, functions):
+        super().__init__(functions)
+        self.begin()
+
+    def begin(self):
+        self.read = {}
+        self.whole = False
+
+    def __getitem__(self, name):
+        self.read[name] = None
+        return super().__getitem__(name)
+
+    def get(self, name, default=None):
+        if name in self:
+            self.read[name] = None
+        return super().get(name, default)
+
+    def values(self):
+        self.whole = True
+        return super().values()
+
+    def items(self):
+        self.whole = True
+        return super().items()
+
+
+class _ObservedSpellings(dict):
+    """The emitter's memo of C type names, recording each type a body spells.
+
+    Spelling a type is what declares it, so repeating the same requests in
+    the same order declares the same types in the same order.
+    """
+    __slots__ = ("used",)
+
+    def __init__(self, spellings):
+        super().__init__(spellings)
+        self.used = {}
+
+    def get(self, ty, default=None):
+        self.used[ty] = None
+        return super().get(ty, default)
+
+
+class _FragmentRecorder:
+    """Content-keyed reuse for the bodies the scalar generations do not cover."""
+    def __init__(self, backend, previous, previous_environment):
+        self.backend = backend
+        self.previous = previous
+        self.previous_environment = previous_environment
+        self.environment = None
+        self.staged = {}
+        self.hits = 0
+        self.emitted = 0
+        self._digests = {}
+        self._pending = None
+        self._program = None
+        self._functions = None
+        self._spellings = None
+
+    def _program_facts(self):
+        """What any body's text may depend on besides functions it reads, or None.
+
+        Declarations are included whole, because the emitter memoizes answers
+        that read the parameters of a callee's callee.
+        """
+        backend, ir = self.backend, self.backend.ir
+        if (backend.audit_ir or backend.trap_reports or backend.release_reports
+                or backend.debug_lines or backend.no_trap or backend.memory_limit is not None
+                or backend.provider_enabled or backend.task_file_pair_experiment
+                or ir.foreign_functions or ir.native_providers or ir.exports):
+            return None
+        records = _content((
+            tuple((name, _declaration_content(record)) for name, record in ir.records.items()),
+            ir.closure_environments, sorted(ir.must_consume), sorted(ir.must_close),
+            ir.module_names, ir.made_names))
+        if records is None:
+            return None
+        declarations = tuple(
+            (name, function.attrs["return"], function.attrs.get("using"),
+             tuple((parameter.value, parameter.attrs["type"], bool(parameter.attrs.get("mutable")),
+                    bool(parameter.attrs.get("readonly"))) for parameter in function.attrs["params"]))
+            for name, function in ir.functions.items())
+        return (records[0], declarations, frozenset(function.value for function in ir.tests))
+
+    def set_environment(self, environment):
+        facts = self._program_facts()
+        if facts is None:
+            return
+        self.environment = (environment, facts)
+        if self.previous_environment != self.environment:
+            self.previous = {}
+        self._functions = _ObservedFunctions(self.backend.ir.functions)
+        self._program = copy.copy(self.backend.ir)
+        self._program.functions = self._functions
+        self._spellings = self.backend.ctype_spellings = _ObservedSpellings(self.backend.ctype_spellings)
+
+    def _digest(self, name):
+        if name not in self._digests:
+            function = dict.get(self._functions, name)
+            self._digests[name] = (None if function is None else
+                                   _content(_declaration_content(function)))
+        return self._digests[name]
+
+    def lookup(self, function, signature):
+        if self.environment is None:
+            return None
+        content = self._digest(function.value)
+        if content is None or content[1]:
+            return None
+        key = function.value, signature, content[0]
+        fragment = self.previous.get(key)
+        if fragment is not None and all(
+                (current := self._digest(name)) is not None and current[0] == digest
+                for name, digest in fragment.dependencies):
+            self.staged[key] = fragment
+            self.hits += 1
+            for ty in fragment.types:
+                self.backend.ctype(ty)
+            self._select(fragment.selections)
+            return fragment.body
+        # The fragment holds every type and selection the body uses, not only
+        # the ones it is the first to use.
+        backend = self.backend
+        self._pending = key, backend.ir, self._selected()
+        self._functions.begin()
+        self._spellings.used = {}
+        backend.ir = self._program
+        for name in _SELECTIONS:
+            backend.__dict__.pop(name, None)
+        return None
+
+    def _selected(self):
+        return tuple(name for name in _SELECTIONS if getattr(self.backend, name, False))
+
+    def _select(self, selections):
+        for name in selections:
+            setattr(self.backend, name, True)
+
+    def capture(self, body):
+        if self._pending is None:
+            return
+        key, self.backend.ir, earlier = self._pending
+        self._pending = None
+        types, selections = tuple(self._spellings.used), self._selected()
+        self._select(earlier)
+        self.emitted += 1
+        if self._functions.whole:
+            return
+        dependencies = []
+        for name in self._functions.read:
+            if name == key[0]:
+                continue  # The key holds its own content.
+            content = self._digest(name)
+            if content is None:
+                return
+            dependencies.append((name, content[0]))
+        self.staged[key] = _Fragment(body, tuple(dependencies), types, selections)
+
+
 class _EmissionTransaction:
     def __init__(self, previous, generations, previous_environment):
+        self.fragments = None
         self.previous = previous
         self.generations = generations
         self.previous_environment = previous_environment
@@ -59,6 +306,8 @@ class _EmissionTransaction:
         self.environment = environment
         if self.previous_environment != environment:
             self.previous = {}
+        if self.fragments is not None:
+            self.fragments.set_environment(environment)
 
     def _key(self, function, signature, disabled):
         generation = self.generations.get(function.value)
@@ -69,7 +318,7 @@ class _EmissionTransaction:
     def lookup(self, function, signature, *, disabled=False):
         key = self._key(function, signature, disabled)
         if key is None:
-            return None
+            return None if self.fragments is None else self.fragments.lookup(function, signature)
         entry = self.previous.get(key)
         if entry is None:
             return None
@@ -79,9 +328,12 @@ class _EmissionTransaction:
 
     def capture(self, function, signature, body, helpers, *, disabled=False, uses_process=False, uses_network=False):
         key = self._key(function, signature, disabled)
+        entry = _Body(body, frozenset(helpers), uses_process, uses_network)
         if key is None:
+            if self.fragments is not None:
+                self.fragments.capture(entry)
             return
-        self.staged[key] = _Body(body, frozenset(helpers), uses_process, uses_network)
+        self.staged[key] = entry
         self.eligible_bodies_emitted += 1
 
 
@@ -194,6 +446,8 @@ class CEmissionSession:
         self._functions = FunctionReuseSession(verify_executable_hash=verify_executable_hash)
         self._bodies = {}
         self._environment = None
+        self._fragments = {}
+        self._fragment_environment = None
         self._reuse_unchanged_bundle = reuse_unchanged_bundle
         self._bundle = None
         self._unreclaimed_request = False
@@ -222,6 +476,8 @@ class CEmissionSession:
     def clear(self):
         self._bodies.clear()
         self._environment = None
+        self._fragments = {}
+        self._fragment_environment = None
         self._bundle = None
         self._functions.clear()
 
@@ -261,8 +517,15 @@ class CEmissionSession:
                     backend._initialize(stage.ir, profile=profile,
                                         _function_emission_reuse=transaction,
                                         _producer_owned=True)
+                    transaction.fragments = _FragmentRecorder(
+                        backend, self._fragments, self._fragment_environment)
                 with phase("C emission"):
                     source, manifest = backend.generate()
+                from crank_lang.tooling.compiler_profile import active
+                profiler = active()
+                if profiler is not None:
+                    profiler.add_counter("session_fragment_hits", transaction.fragments.hits)
+                    profiler.add_counter("session_fragment_misses", transaction.fragments.emitted)
             except BaseException:
                 self._functions._validate()
                 raise
@@ -277,6 +540,8 @@ class CEmissionSession:
         self._functions._entries = replacement
         self._bodies = transaction.staged
         self._environment = transaction.environment
+        self._fragments = transaction.fragments.staged
+        self._fragment_environment = transaction.fragments.environment
         self._bundle = bundle
 
     def _reuse_bundle(self, entry, profile):

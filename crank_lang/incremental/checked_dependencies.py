@@ -87,8 +87,8 @@ _UNSUPPORTED = object()
 
 
 def _is_digest(value):
-    return (type(value) is str and len(value) == 64
-            and all(char in '0123456789abcdef' for char in value))
+    # str.strip leaves '' exactly when every character is a hexadecimal digit.
+    return type(value) is str and len(value) == 64 and not value.strip('0123456789abcdef')
 
 
 def _source_id(value):
@@ -661,8 +661,32 @@ def checked_function_dependencies(ir):
     return _checked_function_dependencies(ir)
 
 
+def _reachable_calls(ir, roots, walks, fallback_by_function):
+    """Resolve the calls of ``roots`` and of every function they reach.
+
+    A foreign declaration ends the search, as it does when references are
+    built. Call fallback reasons are recorded for exactly the resolved names.
+    """
+    calls = {}
+    pending = list(roots)
+    while pending:
+        name = pending.pop()
+        if name in calls:
+            continue
+        calls[name] = targets = _function_calls(walks[name][0], ir, fallback_by_function[name])
+        pending.extend(target for kind, target in targets
+                       if kind == 'function' and target not in ir.foreign_functions)
+    return calls
+
+
 def _checked_function_dependencies(ir, *, select=None):
-    """Extract global evidence before materializing the requested summaries."""
+    """Extract global evidence before materializing the requested summaries.
+
+    Every function is walked and identified before ``select`` runs, so
+    malformed metadata and duplicate identities anywhere are still seen. A
+    summary depends only on its function and the functions that one reaches;
+    calls, layouts and checked facts are extracted for those alone.
+    """
     program_fallback = set()
     if getattr(ir, 'source_native_only_token', None) is not None:
         program_fallback.add('native-only source')
@@ -674,13 +698,9 @@ def _checked_function_dependencies(ir, *, select=None):
     record_edges = {}
     binding_ids, binding_info_by_instance = _binding_index(ir)
     metadata = {}
-    calls = {}
-    layouts_by_function = {}
-    facts_by_function = {}
+    walks = {}
     fallback_by_function = {}
     ids_by_function = {}
-    # The IR keeps every type alive for this walk, so identities stay unique.
-    types = {}
     for name, function in ir.functions.items():
         fallback = set(program_fallback)
         info = _source_metadata(function, require_instance=True)
@@ -693,13 +713,7 @@ def _checked_function_dependencies(ir, *, select=None):
         if function.attrs.get('using') is not None:
             fallback.add('ambient context dependency')
         # Call edges, checked facts and layout types share one walk.
-        nodes, type_names = _walk_function(function)
-        calls[name] = _function_calls(nodes, ir, fallback)
-        layouts_by_function[name] = _layout_dependencies(ir, type_names, layouts, fallback, record_edges)
-        instance = info[1] if info is not None else None
-        local_binding_info = binding_info_by_instance.get(instance, ())
-        facts_by_function[name] = _checked_facts(
-            function, nodes, binding_ids, local_binding_info, fallback, types)
+        walks[name] = _walk_function(function)
         fallback_by_function[name] = fallback
 
     id_owners = {}
@@ -709,6 +723,23 @@ def _checked_function_dependencies(ir, *, select=None):
         if len(owners) > 1:
             for name in owners:
                 fallback_by_function[name].add('duplicate function instance identity')
+
+    selected = [name for name, function in ir.functions.items()
+                if select is None or select(name, function)]
+    calls = _reachable_calls(ir, selected, walks, fallback_by_function)
+    layouts_by_function = {}
+    facts_by_function = {}
+    # The IR keeps every type alive for this walk, so identities stay unique.
+    types = {}
+    for name in calls:
+        nodes, type_names = walks.pop(name)
+        fallback = fallback_by_function[name]
+        layouts_by_function[name] = _layout_dependencies(ir, type_names, layouts, fallback, record_edges)
+        info = metadata[name]
+        instance = info[1] if info is not None else None
+        local_binding_info = binding_info_by_instance.get(instance, ())
+        facts_by_function[name] = _checked_facts(
+            ir.functions[name], nodes, binding_ids, local_binding_info, fallback, types)
 
     function_refs = {}
 
@@ -758,10 +789,8 @@ def _checked_function_dependencies(ir, *, select=None):
 
     _propagate_incomplete_dependencies(direct_names, fallback_by_function)
 
-    # Unselected functions still supply facts, identities, edges and
-    # fallback evidence for the selected functions that reach them.
-    selected = [name for name, function in ir.functions.items()
-                if select is None or select(name, function)]
+    # Reached functions supply facts, identities, edges and fallback evidence
+    # for the selected functions even when they have no summary themselves.
     closures = _transitive_closures(direct_names, selected)
     summaries = {}
     for name in selected:

@@ -183,7 +183,7 @@ def _interface_revision(loader, program):
 
 class _Entries(dict):
     """Retained function entries plus the request facts published with them."""
-    __slots__ = ('rechecked', 'work', 'call_checked', 'call_work')
+    __slots__ = ('rechecked', 'work', 'call_checked', 'call_work', 'graph')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -196,10 +196,12 @@ class _Entries(dict):
         self.call_checked = None
         # (call-sequence comparisons made, comparisons carried)
         self.call_work = None
+        # The dependency queries of the request that published these entries.
+        self.graph = None
 
     def clear(self):
         super().clear()
-        self.rechecked = self.work = self.call_checked = self.call_work = None
+        self.rechecked = self.work = self.call_checked = self.call_work = self.graph = None
 
 
 def _capture_is_pure(function, call_names):
@@ -910,6 +912,12 @@ class FunctionReuseSession:
         self.clear()
         self._guard.close()
 
+    @property
+    def query_stats(self):
+        """Query counts of the published request, or None when nothing is retained."""
+        graph = getattr(self._entries, 'graph', None)
+        return graph.stats if graph is not None else None
+
     def _validate(self, *, _check_compiler=True):
         from crank_lang.incremental.semantic_session import CompilerDrift
         try:
@@ -926,7 +934,7 @@ class FunctionReuseSession:
     def _stage(self, entry, *, snapshot_mode, _allow_parser_replay=False,
                _defer_compiler_validation=False):
         from crank_lang.incremental.semantic_session import CompilerDrift
-        from crank_lang.incremental.checked_dependencies import _checked_function_dependencies
+        from crank_lang.incremental.query_graph import query_function_dependencies
         self._validate()
         dep = self._guard._runtime.dependencies
         invocation = str(Path(entry).absolute())
@@ -982,7 +990,8 @@ class FunctionReuseSession:
                 return True
 
             with phase("dependency summaries"):
-                dependencies = _checked_function_dependencies(ir, select=select)
+                dependencies, graph = query_function_dependencies(
+                    ir, select=select, previous=getattr(self._entries, 'graph', None))
             reusable = {}
             eligible = {}
             for name, dependency in dependencies.items():
@@ -1010,6 +1019,7 @@ class FunctionReuseSession:
                     finals.update((snapshot.name, snapshot) for snapshot in
                                   _freeze_functions_verified(ir, missing))
             replacement = _Entries()
+            replacement.graph = graph
             if interface is not None and not transaction.disabled:
                 # Every function here was checked in this request or carried
                 # from one that checked it under this same interface.
