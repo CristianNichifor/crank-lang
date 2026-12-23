@@ -70,7 +70,7 @@ change. The Python compiler remains authoritative.
 
 The [#289 snapshot](https://github.com/CristianNichifor/crank-lang/pull/289)
 (`db437c5e`) includes hosted networking, file metadata, two-stage Linux
-pipelines, Unicode 16.0 and native and Wasm debuggers. This candidate adds
+pipelines, Unicode 16.0 and native and Wasm debuggers. The [#290 snapshot](docs/status/qualification-290.md) adds
 [project editor tasks](docs/guides/bench.md) and checks the
 [migration walkthrough](docs/guides/migration.md) from an installed toolchain.
 See the [qualification matrix](docs/status/production-readiness.md#general-purpose-candidate)

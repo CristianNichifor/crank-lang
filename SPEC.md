@@ -10,6 +10,7 @@ the original proposal or the later v2 suggestions.
 For a project built with a different snapshot, follow the
 [migration guide](docs/guides/migration.md) and check the
 [host support matrix](docs/status/production-readiness.md#general-purpose-candidate).
+The [#290 qualification record](docs/status/qualification-290.md) identifies the tested tree and host exclusions.
 Editor diagnostics and debugger displays do not change program semantics.
 
 ## Trust boundary and assumptions
