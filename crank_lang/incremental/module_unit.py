@@ -256,7 +256,8 @@ class ModuleUnit(ModuleLoader):
 
     def discover(self, path, implicit_modules=()):
         self.trait_table = {}
-        self.visit(path)
+        try: self.visit(path)
+        finally: self.release_closures()
         self.adapt_entry()
         own = self.units
         direct = [*(file for _, _, file, _ in self.imports), *self.unnamed_imports]

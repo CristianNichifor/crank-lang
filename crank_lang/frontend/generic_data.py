@@ -40,6 +40,14 @@ def _variant_mark(declaration, display=None):
     return {"variant_record": True, "display_name": display or declaration.attrs["display_name"]}
 
 
+def _substitute(ty, mapping):
+    """ty with each type parameter in mapping replaced by its argument."""
+    if ty.name in mapping and ty.elem is None: return mapping[ty.name]
+    if ty.elem is None and not ty.args: return ty
+    return Ty(ty.name, ty.elem and _substitute(ty.elem, mapping), ty.size,
+              tuple(_substitute(argument, mapping) for argument in ty.args))
+
+
 class GenericData(ViewTypes):
     def __init__(self, program):
         self.program = program
@@ -150,15 +158,10 @@ class GenericData(ViewTypes):
     def applied_fields(self, ty):
         """(field, type) pairs of a generic application with its arguments substituted.
         Unlike fields(), this creates no instance, so emitted code is unchanged."""
-        def substitute(ty, mapping):
-            if ty.name in mapping and ty.elem is None: return mapping[ty.name]
-            if ty.elem is None and not ty.args: return ty
-            return Ty(ty.name, ty.elem and substitute(ty.elem, mapping), ty.size,
-                      tuple(substitute(argument, mapping) for argument in ty.args))
         declaration = self.templates.get(ty.name)
         if declaration is None: return []
         mapping = {param.value: arg for param, arg in zip(self.parameters(declaration), ty.args)}
-        return [(field, substitute(field.attrs["type"], mapping)) for field in declaration.children]
+        return [(field, _substitute(field.attrs["type"], mapping)) for field in declaration.children]
 
     def value_declaration(self, ty):
         if ty.args: return self.templates.get(ty.name)

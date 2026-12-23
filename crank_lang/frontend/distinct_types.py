@@ -247,16 +247,19 @@ def erase(checker):
 
     program = checker.program
     program.children = [n for n in program.children if n.value not in bases or n.kind != "type"]
-    walk(program)
-    data = getattr(checker, "data", None)
-    if data is not None:
-        # IR lowering re-checks generic data and its recorded arguments.
-        for name, value in vars(data).items():
-            if name != "program" and type(value) in _CONTAINERS: setattr(data, name, walk(value))
-    for table in (checker.records, checker.functions, checker.contexts):
-        for name in list(table):
-            if name in bases and table is checker.records: del table[name]
-            elif type(table[name]) is Node: walk(table[name])
+    try:
+        walk(program)
+        data = getattr(checker, "data", None)
+        if data is not None:
+            # IR lowering re-checks generic data and its recorded arguments.
+            for name, value in vars(data).items():
+                if name != "program" and type(value) in _CONTAINERS: setattr(data, name, walk(value))
+        for table in (checker.records, checker.functions, checker.contexts):
+            for name in list(table):
+                if name in bases and table is checker.records: del table[name]
+                elif type(table[name]) is Node: walk(table[name])
+    finally:
+        erase_type = walk = None  # their closure cells would keep every visited node until a full collection
     checker.distinct = {}
 
 

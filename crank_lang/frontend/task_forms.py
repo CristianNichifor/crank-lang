@@ -200,13 +200,11 @@ def _state(token, value):
     return Node("cast", token, None, [Node("literal", token, value)], {"type": TASK_CANCEL, "task_internal": True})
 
 
-def _requests(statement):
+def _requests(node):
     """Whether a statement of a scope body calls task.request_cancel, outside nested task_scope blocks."""
-    def visit(node):
-        if not isinstance(node, Node) or node.kind == "task_scope": return False
-        if _task_call(node, "request_cancel", 1): return True
-        return any(visit(child) for child in _operands(node)) or any(visit(s) for inner in _nested(node) for s in inner)
-    return visit(statement)
+    if not isinstance(node, Node) or node.kind == "task_scope": return False
+    if _task_call(node, "request_cancel", 1): return True
+    return any(_requests(child) for child in _operands(node)) or any(_requests(s) for inner in _nested(node) for s in inner)
 
 
 class _Scope:
@@ -412,7 +410,8 @@ class _Rewriter:
                 raise Fault("E110", f"Cannot mutate cancel token {target.value!r}", target.token,
                             "A task.Cancel binding follows its scope's cancellation flag; request cancellation with task.request_cancel(scope).")
             for child in _operands(node): visit(child)
-        visit(statement)
+        try: visit(statement)
+        finally: visit = None  # it is in its own closure cell
 
     def request_cancel(self, statement, scope):
         """task.request_cancel(scope): set the scope flag and refresh its tokens (section 4)."""
@@ -930,11 +929,14 @@ class _Rewriter:
             for child in _operands(node): visit(child)
             for inner in _nested(node):
                 for statement in inner: visit(statement)
-        for statement in body:
-            expression = statement.children[0] if statement.kind == "expr" and statement.children else None
-            if expression is not None and expression.kind == "prefix" and expression.value == "try" and _task_call(expression.children[0], "join", 1):
-                continue
-            visit(statement)
+        try:
+            for statement in body:
+                expression = statement.children[0] if statement.kind == "expr" and statement.children else None
+                if expression is not None and expression.kind == "prefix" and expression.value == "try" and _task_call(expression.children[0], "join", 1):
+                    continue
+                visit(statement)
+        finally:
+            visit = None  # it is in its own closure cell
         return used
 
     def spawn(self, spawn, scope, handle=None):

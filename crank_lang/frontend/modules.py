@@ -73,11 +73,14 @@ def _project_associated(loader, sites, scope, aliases, program):
         return Ty(t.name, replace(t.elem, node, nested), t.size,
                   tuple(replace(arg, node, nested) for arg in t.args))
 
-    for name, target in aliases.items():
-        aliases[name] = replace(target, program)
-    for node in sites.values():
-        for key, value in node.attrs.items():
-            if isinstance(value, Ty): node.attrs[key] = replace(value, node)
+    try:
+        for name, target in aliases.items():
+            aliases[name] = replace(target, program)
+        for node in sites.values():
+            for key, value in node.attrs.items():
+                if isinstance(value, Ty): node.attrs[key] = replace(value, node)
+    finally:
+        replace = None  # its own closure cell would keep the loader until a full collection
 
 
 class _NotRestored(Exception):
@@ -535,6 +538,24 @@ def resolve_import(importer, module_name, *, observe=None, named=None, target="n
     return select_file(plain, target, token, observe)
 
 
+def _restamp(node, token):
+    """Give node and everything under it the token."""
+    from crank_lang.frontend.frontend import expression_children
+    node.token = token
+    for child in expression_children(node): _restamp(child, token)
+    for child in node.children: _restamp(child, token)
+
+
+def _validate_vector_alias(loader, target, lanes, token):
+    if target.name == "@simd.Vector":
+        if lanes.get(target.elem) != target.size:
+            loader.error("E385", f"Unsupported SIMD shape {target}", token)
+    if target.elem is not None:
+        _validate_vector_alias(loader, target.elem, lanes, token)
+    for argument in target.args:
+        _validate_vector_alias(loader, argument, lanes, token)
+
+
 class ModuleLoader:
     def __init__(self, parse_cache=None, *, stable_identities=False,
                  _certify_source_node=None, _certify_source_call=None, target=None, platform=None, item_docs=False):
@@ -594,6 +615,7 @@ class ModuleLoader:
         self._closed_source_bodies = set()
         self._certify_source_call = _certify_source_call
         self._scalar_call_bodies = set()
+        self._release_visit = None  # breaks the closure cycles of a visit that has not finished
     def resolve_import(self, importer, module_name, token=None):
         # A collection import names one file whatever imports it; a file import one per importing folder.
         key = ((module_name, self.target) if ':' in module_name
@@ -625,6 +647,10 @@ class ModuleLoader:
         if self._named_collections is None:
             self._named_collections = named_collections(self._entry, self._config_folders)
         return self._named_collections
+    def release_closures(self):
+        """Break the closure cycles of a visit that failed; a finished visit broke its own."""
+        release, self._release_visit = self._release_visit, None
+        if release is not None: release()
     def load_permissions(self, token):
         """The [permissions] table that limits this program, or None; text compiled without a file has none."""
         if self._entry is None or self._entry in self.inline_sources: return None
@@ -1001,6 +1027,16 @@ class ModuleLoader:
                         if binding.value in mapping: self.error("E205", f"Local name {binding.value} shadows a module symbol", binding.token)
                 if node.kind == "arm" and node.attrs["payload_name"] in mapping:
                     self.error("E205", "Pattern binding shadows a module symbol",node.token)
+        def release():
+            """Empty the cells of the recursive closures below.
+
+            Each closure is in its own cell, and together they hold this loader and the
+            tree of the module: without this only a full collection would free them.
+            """
+            nonlocal verify_local, bind_namespace_members, ty, rewrite
+            verify_local = bind_namespace_members = ty = rewrite = None
+        # Every import is visited by now, so no other visit is unfinished past this point.
+        self._release_visit = release
         def verify_local(node):
             """The shadowing check alone: every node that can bind a local, in source order."""
             attrs = node.attrs
@@ -1165,19 +1201,10 @@ class ModuleLoader:
         if any(module_name == "base:simd" for module_name, *_ in namespaces.values()):
             from crank_lang.frontend.generic_data import _SIMD_LANES
 
-            def validate_vector_alias(target):
-                if target.name == "@simd.Vector":
-                    if _SIMD_LANES.get(target.elem) != target.size:
-                        self.error("E385", f"Unsupported SIMD shape {target}", program.token)
-                if target.elem is not None:
-                    validate_vector_alias(target.elem)
-                for argument in target.args:
-                    validate_vector_alias(argument)
-
             for alias, target in program.attrs.get("vector_aliases", {}).items():
                 target = substitute_constant_sizes(target, constant_imports, program.token)
                 target = ty(target, program, frozenset())
-                validate_vector_alias(target)
+                _validate_vector_alias(self, target, _SIMD_LANES, program.token)
                 if target.name == "@simd.Vector":
                     vector_aliases[alias] = target
         # An exported alias names its target in this module's spelling.
@@ -1396,6 +1423,7 @@ class ModuleLoader:
                             dispatcher.attrs.get("trait_types", ()), bound):
                 self.error("E221", f"{method.attrs['trait_impl'][1]} does not match the signature in trait {trait}", method.token)
         self._active_paths.discard(self.active.pop())
+        self.release_closures()
         return public
     def adapt_entry(self):
         """Mint the Host token: main(host: Host) becomes main() with a minted local,
@@ -1437,12 +1465,7 @@ class ModuleLoader:
             else:
                 continue
             minted = Parser(f"fn m() {{ let {p.value} = {host['mint']}() }}").program().children[0].children[0]
-            from crank_lang.frontend.frontend import expression_children
-            def restamp(n):
-                n.token = p.token
-                for c in expression_children(n): restamp(c)
-                for c in n.children: restamp(c)
-            restamp(minted)
+            _restamp(minted, p.token)
             unit.attrs["params"] = unit.attrs["params"][1:]
             unit.children.insert(0, minted)
     def compiler_enum(self, name):
@@ -1464,14 +1487,17 @@ class ModuleLoader:
         """
         from crank_lang.tooling.compiler_profile import phase
         with phase("resolution"):
-            self.visit(path,entry=True)
-            if file_target(self._entry): self.check_target_files(self._entry)
-            self.adapt_entry()
-            implicit = {name: select_file(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX), self.target)
-                        for name in implicit_modules}
-            self.unnamed_imports |= {self.real(declared) for declared in implicit.values()}
-            self.implicit_symbols = {name: self.visit(declared) for name, declared in implicit.items()}
-            self.drop_unimported()
+            try:
+                self.visit(path,entry=True)
+                if file_target(self._entry): self.check_target_files(self._entry)
+                self.adapt_entry()
+                implicit = {name: select_file(BUNDLED_CORE.parent.joinpath(*name.split('.')).with_suffix(SOURCE_SUFFIX), self.target)
+                            for name in implicit_modules}
+                self.unnamed_imports |= {self.real(declared) for declared in implicit.values()}
+                self.implicit_symbols = {name: self.visit(declared) for name, declared in implicit.items()}
+                self.drop_unimported()
+            finally:
+                self.release_closures()
         token = self.units[0].token if self.units else Parser("").t
         self.permissions = self.load_permissions(token)
         if self.permissions is not None:
@@ -1504,6 +1530,7 @@ class ModuleLoader:
         program.attrs["module_names"] = module_names(tuple(self.modules), self.real(self._entry), self.imports)
         return program
     def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None):
+        from crank_lang.frontend.instance_chains import release_owner
         from crank_lang.tooling.compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
@@ -1523,6 +1550,8 @@ class ModuleLoader:
                 diagnostics=checker.check()
             except RecursionError:
                 raise Fault("E003", "Type or expression nesting exceeds the frontend limit", program.token) from None
+            finally:
+                release_owner(checker)
         checker.module_imports = self._entry, tuple(self.imports)
         checker.permissions = self.permissions  # set last: checking own fn values replaces the state of the checker
         return checker, diagnostics

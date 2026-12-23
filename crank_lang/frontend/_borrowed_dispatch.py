@@ -45,7 +45,8 @@ def _ordered_methods(checker, trait, methods):
             append(parent)
         order.extend(by_owner.get(owner, ()))
 
-    append(trait)
+    try: append(trait)
+    finally: append = None  # its own closure cell would keep the checker until a full collection
     return tuple(order)
 
 
@@ -103,7 +104,8 @@ def _view_width(checker, ty):
             count += words
         widths[t] = count
         return count
-    return width(ty)
+    try: return width(ty)
+    finally: width = None  # its own closure cell would keep the checker until a full collection
 
 
 def _borrowed_result(ty):

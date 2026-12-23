@@ -11,7 +11,7 @@ import math
 from crank_lang.semantics import affine
 from collections import deque
 from crank_lang.frontend.frontend import Node, Token, Ty, VOID, Fault, Checker, clone_ast, _TASK_FORMS_PARSED, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
-from crank_lang.frontend.instance_chains import InstanceChains
+from crank_lang.frontend.instance_chains import InstanceChains, release_owner
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
 
@@ -755,7 +755,8 @@ class Lowerer:
         checked = Checker(program, _analysis_reuse=self._function_reuse)
         checked.imported = self.ir.imported
         with phase("specialization checking"):
-            errors = list(self.data.invalid_cells.values()) if self.data.invalid_cells else checked.check()
+            try: errors = list(self.data.invalid_cells.values()) if self.data.invalid_cells else checked.check()
+            finally: release_owner(checked)
         if errors:
             d = errors[0]
             raise Fault(d.code, d.message, d.token, d.hint)

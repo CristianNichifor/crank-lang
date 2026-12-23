@@ -209,7 +209,10 @@ def place_handlers(statement, pending):
     elif statement.kind in {"while", "defer"} or statement.attrs.get("borrowed"): roots = []
     elif statement.kind == "for" and len(statement.children) == 2 and statement.children[0].kind == "literal": roots = statement.children[1:]
     else: roots = statement.children[:1]
-    for root in roots: lift(root)
+    try:
+        for root in roots: lift(root)
+    finally:
+        lift = None  # its own closure cell would keep the statement until a full collection
     if waiting: raise misplaced(next(n for n in pending if id(n) in waiting), statement)
     statement.attrs["catch_follow"] = result[-1].attrs["catch_follow"]
     return result
@@ -383,8 +386,11 @@ def expand_includes(program, checker):
         enum.attrs["included"] = included
         expanding.pop()
 
-    for enum in declared.values():
-        if enum.attrs.get("error_enum"): expand(enum)
+    try:
+        for enum in declared.values():
+            if enum.attrs.get("error_enum"): expand(enum)
+    finally:
+        expand = None  # its own closure cell would keep the checker until a full collection
 
 
 def _runs(codes):
