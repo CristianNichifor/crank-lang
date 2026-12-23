@@ -30,7 +30,7 @@ fn grow() -> ProgramError!i32 {
     try map.set(mut m, key(7), 1000)
     assert_equal(map.len(m), 16)
     assert_equal(try map.get(m, key(7)), 1000)
-    assert(!map.contains(mut m, key(500)))
+    assert(!map.contains(m, key(500)))
     mut sum: i32 = 0
     id = 0
     while id < 16 {
@@ -61,7 +61,7 @@ fn collisions() -> ProgramError!i32 {
         id += 1
         kept += 1
     }
-    assert(!map.contains(mut m, key(collider(id))))
+    assert(!map.contains(m, key(collider(id))))
     return sum
 }
 
@@ -76,8 +76,8 @@ fn owning() -> ProgramError!i32 {
     let bad = [2]u8 { 255, 0 }
     map.add(mut m, bad, try buffer.fill(mut heap, 3, 9 as u8)) catch print("invalid key, live same", live_allocations() == before)
     assert_equal(map.len(m), 6)
-    assert(map.contains(mut m, key(5)))
-    assert(!map.contains(mut m, bad))
+    assert(map.contains(m, key(5)))
+    assert(!map.contains(m, bad))
     return map.len(m) as i32
 }
 

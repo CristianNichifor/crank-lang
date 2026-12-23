@@ -22,7 +22,7 @@ fn check(m: mut map.Map(usize), live: []bool) -> map.Error!bool {
     for n in 0..live.len {
         mut raw = [12]u8 {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
         let len = key(mut raw, n)
-        if map.contains(mut m, raw[0..len]) != live[n] { return false }
+        if map.contains(m, raw[0..len]) != live[n] { return false }
         if live[n] {
             count += 1
             if try map.get(m, raw[0..len]) != n or try map.get_key_ref(m, raw[0..len]) != raw[0..len] { return false }

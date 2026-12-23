@@ -68,7 +68,7 @@ fn map_round(bytes: usize) -> Error!u64 {
         let before = map.len(m)
         if !mapped(mut m, key, i as i32) {
             assert_equal(map.len(m), before)
-            assert(!map.contains(mut m, key))
+            assert(!map.contains(m, key))
             mut j: u8 = 0
             while j < i {
                 assert_equal(try map.get(m, [4]u8 { 107, 33 + j, 33, 120 }), j as i32)

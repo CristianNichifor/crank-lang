@@ -209,7 +209,7 @@ class AllocatorTests(unittest.TestCase):
             assert_equal(try map.take(mut m,"aaaa"),0)
             // The four removed bytes are not enough for eight, and are for four.
             assert(map.add(mut m,"too long",9)==oom())
-            assert(!map.contains(mut m,"too long") and !map.contains(mut m,"aaaa"))
+            assert(!map.contains(m,"too long") and !map.contains(m,"aaaa"))
             assert(holds(mut m,"bbbbccccdddd",1))
             try map.add(mut m,"eeee",4)
             assert(holds(mut m,"bbbbccccddddeeee",1))

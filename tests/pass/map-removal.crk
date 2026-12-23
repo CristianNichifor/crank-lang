@@ -40,7 +40,7 @@ fn work() -> core_map.Error!i32 {
     assert_equal(live_allocations(), live)
     let value = try core_map.take(mut map, b)
     assert_equal(value[0], 22)
-    assert(!core_map.contains(mut map, b))
+    assert(!core_map.contains(map, b))
     assert_equal(core_map.len(map), 2)
     assert(core_map.remove(mut map, a))
     assert(!core_map.remove(mut map, a))

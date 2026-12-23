@@ -20,7 +20,7 @@ fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }
 ///     mut heap = system_allocator()
 ///     mut seen = try set.create(mut heap, 4)
 ///     print(try set.insert(mut seen, "ada"), try set.insert(mut seen, "ada"))
-///     print(set.has(mut seen, "alan"), set.size(seen))
+///     print(set.has(seen, "alan"), set.size(seen))
 /// }
 /// ```
 /// ```text
@@ -43,9 +43,10 @@ export fn insert(set: mut Set, key: []u8) -> map.Error!bool {
     return true
 }
 
-// Bytewise lookup; an invalid slice is simply absent.
-export fn has(set: mut Set, key: []u8) -> bool {
-    return map.contains(mut set.members, key)
+// Bytewise shared lookup; an invalid slice is simply absent. Nothing is
+// allocated or written, so it can run while a key borrowed by get is in use.
+export fn has(set: ref Set, key: []u8) -> bool {
+    return map.contains(set.members, key)
 }
 
 // All present entries store true; an absent or invalid key returns false.
