@@ -33,6 +33,7 @@ from crank_lang.backends.shared.backend_sequence import (StepKind, Gate, Paramet
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
 from crank_lang.backends.shared.backend_access import plan_index, plan_range
+from crank_lang.backends.shared.function_index import FunctionIndex
 from crank_lang.backends.c.native_bounds import NativeBoundsFacts
 from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
@@ -4224,18 +4225,15 @@ class CBackend(NativeBoundsFacts):
                 self.raw_arrays = {}
                 self.nonnegative_bindings = set()
                 self.raw_backings = []
+                # One walk for every scan before the body. Nothing up to
+                # monotone_offsets changes the IR; emission never sees the index.
+                body_index = FunctionIndex(fn)
                 if self.region_enabled:
-                    from crank_lang.frontend.frontend import expression_children
-                    pending = list(fn.children)
-                    while pending:
-                        node = pending.pop()
-                        if node.kind == "bind" and node.attrs.get("arena_backing_storage"):
+                    for node in body_index.binds:
+                        if node.attrs.get("arena_backing_storage"):
                             pointer = self.fresh("region_storage")
                             self.raw_arrays[node.attrs["binding"]] = pointer
                             self.raw_backings.append((node, pointer))
-                        pending.extend(expression_children(node))
-                        pending.extend(node.attrs.get("body", ()))
-                        pending.extend(node.attrs.get("else", ()))
                     for parameter in fn.attrs["params"]:
                         ty = parameter.attrs["type"]
                         if (parameter.attrs["mutable"] or parameter.attrs.get("readonly")) and ty.name == "array" and ty.elem == Ty("u8"):
@@ -4249,8 +4247,8 @@ class CBackend(NativeBoundsFacts):
                         self.kept_checks = []
                     first_check = len(self.kept_checks)
                 from crank_lang.backends.shared.place_addresses import address_taken_bindings
-                self.address_taken = address_taken_bindings(fn, self.ir)
-                self.reset_bounds_facts(fn)
+                self.address_taken = address_taken_bindings(fn, self.ir, index=body_index)
+                self.reset_bounds_facts(fn, body_index)
                 self.shared_slices = {p.attrs["binding"] for p in fn.attrs["params"]
                                       if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
@@ -4262,7 +4260,9 @@ class CBackend(NativeBoundsFacts):
                 if self.audit_ir and self.accumulator_operations:
                     from crank_lang.ir import accumulator_audit
                     accumulator_audit.verify(self.ir, (fn,), self.accumulator_operations)
-                self.monotone_differences = monotone_offsets(fn)
+                # It proves differences of two names only: a body without one has no answer.
+                self.monotone_differences = monotone_offsets(fn) if body_index.differences else frozenset()
+                del body_index
                 if self.audit_ir and self.monotone_differences:
                     from crank_lang.ir import loop_verify
                     loop_verify.offsets((fn,), self.monotone_differences)

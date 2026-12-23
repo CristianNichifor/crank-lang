@@ -22,6 +22,7 @@ warmed process. It excludes process start, native compilation and linking.
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
@@ -217,6 +218,10 @@ def run_worker(config):
                 (0, 0) if emission.bundle_reused
                 else session._functions._entries.work[:2])
             if profiler is not None:
+                # A bundle hit bypasses staging. Its published graph still
+                # describes the previous request and must not be counted again.
+                sample["dependency_queries"] = (
+                    None if emission.bundle_reused else asdict(session._functions.query_stats))
                 sample["phases"] = _phases(profiler, session_ns)
                 sample["counters"] = dict(profiler.counters)
                 sample["eligibility"] = _eligibility(ir, session._functions._entries)
@@ -271,7 +276,7 @@ def run(destination, *, rounds=3):
                 **{name: profiled[name] for name in (
                     "functions", "function_entries", "c_bodies_reused", "c_bodies_emitted",
                     "bundle_reused", "rechecks_run", "rechecks_skipped",
-                    "phases", "counters", "eligibility")}}
+                    "phases", "counters", "eligibility", "dependency_queries")}}
     report = {"format": FORMAT, "revision": revision, "git_status": status,
               "workload_sha256": WORKLOAD_SHA256, "rounds": rounds,
               "workload": {"files": len(inventory(WORKLOAD)),
@@ -310,6 +315,19 @@ def render(report):
                 f"{row['function_entries']} | {row['c_bodies_reused']} / "
                 f"{row['c_bodies_emitted']} | {row['rechecks_run']} / "
                 f"{row['rechecks_skipped']} | {'yes' if row['bundle_reused'] else 'no'} |")
+        lines += ["", "### Checked dependencies", "",
+                  "A dash means a whole-bundle hit bypassed the graph.", "",
+                  "| Scenario | Demanded | Local facts unchanged / changed | Dirty | Summaries reused / built |",
+                  "| --- | ---: | ---: | ---: | ---: |"]
+        for scenario, row in scenarios.items():
+            queries = row["dependency_queries"]
+            if queries is None:
+                lines.append(f"| {scenario} | - | - | - | - |")
+            else:
+                lines.append(f"| {scenario} | {queries['demanded']} | "
+                             f"{queries['unchanged']} / {queries['changed']} | "
+                             f"{queries['dirty']} | "
+                             f"{queries['summaries_reused']} / {queries['summaries_built']} |")
         names = []
         for row in scenarios.values():
             names += [name for name in row["phases"] if name not in names]

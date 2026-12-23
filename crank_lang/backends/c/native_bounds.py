@@ -83,14 +83,15 @@ class NativeBoundsFacts:
             return "index_expression", f"`{text}` is not a usize `i`, `i + k` or `i - c`: no fact can bound it"
         return "view_guard", f"no guard gives `{text} < {base.value}.len` on every path here, unwritten since"
 
-    def reset_bounds_facts(self, fn):
+    def reset_bounds_facts(self, fn, index=None):
+        """Start the facts of `fn`; `index` is a FunctionIndex of its present body, if there is one."""
         self.bounds_audit_function = fn.value if pass_verify.enabled() else None
         if self.bounds_audit_function is not None:
             self._audit_body = fn
             self._audit_ranges = None
         memory = _analysis()
         address_taken = getattr(self, "address_taken", set())
-        self.stable_views = memory.stable_view_bindings(fn, address_taken)
+        self.stable_views = memory.stable_view_bindings(fn, address_taken, index)
         # A mutable slice parameter used only for its elements, .len and as an
         # argument of a function of the program keeps its descriptor for the whole call.
         # A mut lend to a call is no lasting address: the callee gets the descriptor by value.

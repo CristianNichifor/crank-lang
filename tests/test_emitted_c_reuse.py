@@ -148,7 +148,7 @@ class EmittedCReuseTests(unittest.TestCase):
 
     def test_artifact_emission_elides_final_images_and_matches_fresh_ir_and_bundle(self):
         self.client('''
-            from crank_lang.incremental import checked_dependencies
+            from crank_lang.incremental import query_graph
             from crank_lang.backends.c.backend import CBackend
             from tools.bench.benchmark_scalability import generate_workload, mutate
             from tools.bench.benchmark_semantic_session import canonical_ir_sha256, compile_fresh_stable
@@ -172,15 +172,22 @@ class EmittedCReuseTests(unittest.TestCase):
                 source, manifest = backend.generate()
                 expected_summaries = [name for name in ir.functions
                                       if name.endswith(('__score_0', '__score_1'))]
-                summary_type = checked_dependencies.FunctionDependencySummary
+                previous = session._functions._entries.graph
+                summary_type = query_graph.FunctionDependencySummary
                 with patch.object(CBackend, 'generate', observe), \\
-                     patch.object(checked_dependencies, 'FunctionDependencySummary',
+                     patch.object(query_graph, 'FunctionDependencySummary',
                                   wraps=summary_type) as summaries, \\
                      patch.object(_ImageBuilder, 'capture', wraps=_ImageBuilder.capture) as captures:
                     result = session.emit(workload.source)
                     assert [len(call.args) for call in captures.call_args_list] == capture_shapes
                     constructed = [call.args[0] for call in summaries.call_args_list]
-                    assert constructed == expected_summaries, (constructed, expected_summaries)
+                    graph = session._functions._entries.graph
+                    rebuilt = [name for name in expected_summaries
+                               if previous is None or name not in previous.nodes
+                               or name not in graph.nodes
+                               or graph.nodes[name].summary is not previous.nodes[name].summary]
+                    assert constructed == rebuilt, (constructed, rebuilt)
+                    assert graph.stats.summaries_reused == len(expected_summaries) - len(rebuilt)
                 assert observed.pop() == expected_ir
                 assert type(result) is CEmission
                 assert not hasattr(result, 'ir') and not hasattr(result, 'compilation')
@@ -439,7 +446,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from crank_lang.incremental.semantic_dependencies import DependencyChanged
             from crank_lang.incremental.semantic_session import CompilerDrift
             from crank_lang.frontend.frontend import Fault
-            from crank_lang.incremental import checked_dependencies
+            from crank_lang.incremental import query_graph
             path = root / 'main.crk'
             original = 'fn leaf(x:i32)->i32 { return x+1 }'
             path.write_text(original)
@@ -453,11 +460,11 @@ class EmittedCReuseTests(unittest.TestCase):
             else: raise AssertionError('invalid function accepted')
             assert session._functions._entries is previous and session._bodies is fragments
             path.write_text(original)
-            extract = checked_dependencies._checked_function_dependencies
-            def change_source(ir, *, select=None):
+            extract = query_graph.query_function_dependencies
+            def change_source(ir, **options):
                 path.write_text(original.replace('x+1', 'x+2'))
-                return extract(ir, select=select)
-            with patch.object(checked_dependencies, '_checked_function_dependencies', change_source):
+                return extract(ir, **options)
+            with patch.object(query_graph, 'query_function_dependencies', change_source):
                 try: session.compile(path)
                 except DependencyChanged: pass
                 else: raise AssertionError('source drift accepted')

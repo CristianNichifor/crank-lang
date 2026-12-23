@@ -14,6 +14,8 @@ revision-selection, interning, hashing, cross-edit reuse or binding-remapping
 API. Thawed functions can be reattached only with compatible checked program
 context; a trusted producer must establish any reuse authority.
 
+Producer-built snapshots retain a compact record image. Their graph is expanded
+and validated again when it is first read; thaw decodes the image directly.
 All graph records are slot-frozen and contain only immutable values/handles.
 Handles belong to their snapshot. Mutable aliases, including record state-dict
 aliases, survive thaw; each thaw allocates its own mutable graph. Cycles and
@@ -21,6 +23,7 @@ unknown Python representations fail explicitly. Public APIs accept no serialized
 """
 from dataclasses import dataclass
 import marshal
+from threading import RLock
 import zlib
 
 from crank_lang.semantics.affine import Affine
@@ -138,8 +141,25 @@ def _validate_edge(edge, graph_size):
         raise SnapshotError('Graph handle is outside its snapshot')
 
 
+class _RetainedImage:
+    """Slot for the compact image behind a producer-built snapshot."""
+    __slots__ = ('_image',)
+
+
+# Expansion publishes one graph per snapshot. Reentrant because an allocation
+# inside it may run a finalizer that inspects another snapshot.
+_EXPANSION_LOCK = RLock()
+
+
 @dataclass(frozen=True, slots=True, eq=False)
-class FunctionSnapshot:
+class FunctionSnapshot(_RetainedImage):
+    """One function's immutable graph.
+
+    Producer-built snapshots retain only the compact record image. Their
+    `graph` slot stays empty until first read, when the records are expanded
+    and validated by the ordinary constructor. Caller-built snapshots supply a
+    graph and have no image.
+    """
     name: str
     root: Handle
     binding_info: Handle
@@ -153,6 +173,7 @@ class FunctionSnapshot:
             raise TypeError('Function snapshots require a root Handle')
         if type(self.binding_info) is not Handle or type(self.summary_context) is not Handle:
             raise TypeError('Function snapshots require binding and summary Handles')
+        atoms = _ATOM_TYPES  # Atoms are always valid edges; check the rest.
         for record in self.graph:
             if type(record) not in _GRAPH_CLASSES:
                 raise TypeError('Unsupported immutable graph record')
@@ -170,21 +191,24 @@ class FunctionSnapshot:
                     if type(pair) is not tuple or len(pair) != 2:
                         raise TypeError('Immutable mapping entries require tuple pairs')
                     for edge in pair:
-                        _validate_edge(edge, len(self.graph))
+                        if type(edge) not in atoms:
+                            _validate_edge(edge, len(self.graph))
             elif type(record) is FrozenSequence:
                 if type(record.kind) is not str or record.kind not in ('list', 'tuple'):
                     raise SnapshotError('Unsupported immutable sequence kind')
                 if type(record.items) is not tuple:
                     raise TypeError('Immutable sequence payloads require a tuple')
                 for edge in record.items:
-                    _validate_edge(edge, len(self.graph))
+                    if type(edge) not in atoms:
+                        _validate_edge(edge, len(self.graph))
             else:
                 if type(record.kind) is not str or record.kind not in ('set', 'frozenset'):
                     raise SnapshotError('Unsupported immutable set kind')
                 if type(record.items) is not frozenset:
                     raise TypeError('Immutable set payloads require a frozenset')
                 for edge in record.items:
-                    _validate_edge(edge, len(self.graph))
+                    if type(edge) not in atoms:
+                        _validate_edge(edge, len(self.graph))
             if type(record) in _MUTABLE_CLASSES and type(self.resolve(record.fields)) is not FrozenOrderedMapping:
                 raise SnapshotError('Record state must be an ordered mapping')
         if type(self.resolve(self.root)) is not FrozenNode:
@@ -193,6 +217,12 @@ class FunctionSnapshot:
             raise SnapshotError('Function binding metadata must be an ordered mapping')
         if type(self.resolve(self.summary_context)) is not FrozenOrderedMapping:
             raise SnapshotError('Function summary context must be an ordered mapping')
+
+    def __getattr__(self, field):
+        # Only reached for an empty slot: a filled `graph` costs nothing extra.
+        if field == 'graph':
+            return _expand_snapshot(self)
+        raise AttributeError(f'{type(self).__name__!r} object has no attribute {field!r}')
 
     def resolve(self, handle):
         """Inspect an immutable record in O(1); this grants no reuse authority."""
@@ -319,12 +349,11 @@ def _function_capture_inputs(ir, name):
 
 def _freeze_function_verified(ir, name):
     function, bindings, summaries = _function_capture_inputs(ir, name)
-    builder = _Builder()
     try:
-        root = builder.encode(function)
-        binding_info = builder.encode(bindings)
-        summary_context = builder.encode(summaries)
-        return FunctionSnapshot(name, root, binding_info, summary_context, tuple(builder.graph))
+        handles = {}  # Alive through packing; see _ImageBuilder.capture.
+        roots, records = _encode_image((function, bindings, summaries), handles)
+        _validate_records(roots, records)
+        return _packed_snapshot(name, roots, _pack_image(roots, records))
     except RecursionError as error:
         raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
 
@@ -354,6 +383,118 @@ def _image_payload(image):
         return zlib.decompress(image)
     except zlib.error as error:
         raise SnapshotError('Lowered-body image is damaged') from error
+
+
+def _validate_records(roots, records):
+    """Apply every FunctionSnapshot structural check to a compact record table."""
+    size = len(records)
+    atoms = _ATOM_TYPES
+    record_tags = len(_MUTABLE_CLASSES)
+    mapping_tag, sequence_tag, set_tag = (
+        _GRAPH_TAGS[kind] for kind in (FrozenOrderedMapping, FrozenSequence, FrozenSet))
+
+    def target(edge):
+        if type(edge) is not tuple or len(edge) != 1 or type(edge[0]) is not int:
+            raise TypeError('Immutable graph edges require an atom or Handle')
+        if not 0 <= edge[0] < size:
+            raise SnapshotError('Graph handle is outside its snapshot')
+        return records[edge[0]]
+
+    for record in records:
+        if type(record) is not tuple or not record or type(record[0]) is not int:
+            raise TypeError('Unsupported immutable graph record')
+        tag = record[0]
+        if 0 <= tag < record_tags and len(record) == 2:
+            if target(record[1])[0] != mapping_tag:
+                raise SnapshotError('Record state must be an ordered mapping')
+        elif tag == mapping_tag and len(record) == 2:
+            if type(record[1]) is not tuple:
+                raise TypeError('Immutable mappings require a tuple of pairs')
+            for pair in record[1]:
+                if type(pair) is not tuple or len(pair) != 2:
+                    raise TypeError('Immutable mapping entries require tuple pairs')
+                key, item = pair
+                if type(key) not in atoms:
+                    target(key)
+                if type(item) not in atoms:
+                    target(item)
+        elif tag == sequence_tag and len(record) == 3:
+            if record[1] not in ('list', 'tuple'):
+                raise SnapshotError('Unsupported immutable sequence kind')
+            if type(record[2]) is not tuple:
+                raise TypeError('Immutable sequence payloads require a tuple')
+            for edge in record[2]:
+                if type(edge) not in atoms:
+                    target(edge)
+        elif tag == set_tag and len(record) == 3:
+            if record[1] not in ('set', 'frozenset'):
+                raise SnapshotError('Unsupported immutable set kind')
+            if type(record[2]) is not frozenset:
+                raise TypeError('Immutable set payloads require a frozenset')
+            for edge in record[2]:
+                if type(edge) not in atoms:
+                    target(edge)
+        else:
+            raise TypeError('Unsupported immutable graph record')
+    root, binding_info, summary_context = roots
+    if target(root)[0] != _GRAPH_TAGS[FrozenNode]:
+        raise SnapshotError('Function snapshot root must be a node')
+    if target(binding_info)[0] != mapping_tag:
+        raise SnapshotError('Function binding metadata must be an ordered mapping')
+    if target(summary_context)[0] != mapping_tag:
+        raise SnapshotError('Function summary context must be an ordered mapping')
+
+
+def _packed_snapshot(name, roots, image):
+    """Wrap an image whose records have just passed `_validate_records`."""
+    snapshot = object.__new__(FunctionSnapshot)
+    for field, value in zip(('name', 'root', 'binding_info', 'summary_context', '_image'),
+                            (name, *(Handle(root[0]) for root in roots), image)):
+        object.__setattr__(snapshot, field, value)
+    return snapshot
+
+
+def _expand_snapshot(snapshot):
+    with _EXPANSION_LOCK:
+        try:
+            # Another thread may have published the graph while this one waited.
+            return object.__getattribute__(snapshot, 'graph')
+        except AttributeError:
+            pass
+        _, records = marshal.loads(_image_payload(object.__getattribute__(snapshot, '_image')))
+        # The constructor repeats the complete validation on the public records.
+        # Only a graph that passed it is published.
+        graph = FunctionSnapshot(snapshot.name, snapshot.root, snapshot.binding_info,
+                                 snapshot.summary_context, _expand_records(records)).graph
+        object.__setattr__(snapshot, 'graph', graph)
+        return graph
+
+
+def _expand_records(records):
+    """Turn a compact record table into public records sharing one handle each."""
+    new, set_field = object.__new__, object.__setattr__
+    handles = []
+    for index in range(len(records)):
+        handle = new(Handle)
+        set_field(handle, 'index', index)
+        handles.append(handle)
+    graph = []
+    for fields in records:
+        kind = _GRAPH_CLASSES[fields[0]]
+        record = new(kind)
+        if kind in _MUTABLE_CLASSES:
+            set_field(record, 'fields', handles[fields[1][0]])
+        elif kind is FrozenOrderedMapping:
+            set_field(record, 'items', tuple([
+                (handles[key[0]] if type(key) is tuple else key,
+                 handles[item[0]] if type(item) is tuple else item)
+                for key, item in fields[1]]))
+        else:
+            set_field(record, 'kind', fields[1])
+            set_field(record, 'items', type(fields[2])([
+                handles[edge[0]] if type(edge) is tuple else edge for edge in fields[2]]))
+        graph.append(record)
+    return tuple(graph)
 
 
 class _ImageBuilder(_Builder):
@@ -413,15 +554,31 @@ def _encode_image(values, seen=None):
         graph.append(None)
         tag = record_tags.get(kind)
         if tag is not None:
-            record = (tag, encode(vars(value)))
+            # The state dict is almost always new here and takes the next index.
+            # Encode it in this frame; an alias uses its existing handle.
+            state = vars(value)
+            identity = id(state)
+            fields = seen.get(identity)
+            if fields is None and type(state) is dict:
+                fields = (index + 1,)
+                seen[identity] = fields
+                graph.append(None)
+                graph[index + 1] = (mapping_tag, tuple([
+                    (key if type(key) in atoms else encode(key),
+                     item if type(item) in atoms else encode(item))
+                    for key, item in state.items()]))
+            else:
+                fields = encode(state)
+            record = (tag, fields)
         elif kind is dict:
             record = (mapping_tag, tuple([
                 (key if type(key) in atoms else encode(key),
                  item if type(item) in atoms else encode(item))
                 for key, item in value.items()]))
         elif kind is list or kind is tuple:
+            # Half of a body's sequences are empty child and argument lists.
             record = (sequence_tag, kind.__name__, tuple([
-                item if type(item) in atoms else encode(item) for item in value]))
+                item if type(item) in atoms else encode(item) for item in value]) if value else ())
         else:
             record = (set_tag, kind.__name__, frozenset([encode(item) for item in value]))
         graph[index] = record
@@ -438,6 +595,15 @@ def _thaw_lowered_body(image, *, _validate_node=None):
     # The encoder rejects cycles and emits only exact supported types. Each call
     # reconstructs an independent mutable graph, including aliased state dicts.
     (root,), records = marshal.loads(_image_payload(image))
+    bodies = _decode_records((root,), records, _validate_node)
+    return None if bodies is None else bodies[0]
+
+
+def _decode_records(roots, records, _validate_node=None):
+    """Rebuild roots over one memo, so aliases between them survive.
+
+    Consumes `records`. Returns None when `_validate_node` rejects a node.
+    """
     memo = {}
     valid = True
     mutable_classes, mapping_tags, containers = _THAW_MUTABLE, _THAW_MAPPING, _CONTAINERS
@@ -458,7 +624,16 @@ def _thaw_lowered_body(image, *, _validate_node=None):
         if mutable is not None:
             value = new(mutable)
             fields = record[1]
-            set_state(value, '__dict__', decode(fields) if type(fields) is tuple else fields)
+            index_of_state = fields[0]
+            state = lookup(index_of_state)
+            if state is None:
+                table = records[index_of_state]
+                if not mapping_tags[table[0]]:
+                    raise SnapshotError('Record state must be an ordered mapping')
+                state = {(decode(k) if type(k) is tuple else k): (decode(v) if type(v) is tuple else v)
+                         for k, v in table[1]}
+                memo[index_of_state] = state
+            set_state(value, '__dict__', state)
             if _validate_node is not None and valid and mutable is Node:
                 valid = _validate_node(value)
         elif mapping_tags[tag]:
@@ -466,15 +641,16 @@ def _thaw_lowered_body(image, *, _validate_node=None):
                      for k, v in record[1]}
         else:
             collection = containers[record[1]]
-            value = [decode(item) if type(item) is tuple else item for item in record[2]]
+            items = record[2]
+            value = [decode(item) if type(item) is tuple else item for item in items] if items else []
             if collection is not list:
                 value = collection(value)
         memo[index] = value
         return value
 
     try:
-        body = decode(root) if type(root) is tuple else root
-        return body if valid else None
+        values = [decode(root) if type(root) is tuple else root for root in roots]
+        return values if valid else None
     except RecursionError as error:
         raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
     finally:
@@ -502,24 +678,9 @@ class _CheckedGeneration:
     def snapshot(self):
         if self._snapshot is None:
             roots, records = marshal.loads(_image_payload(self._image))
-            handles = tuple(Handle(i) for i in range(len(records)))
-
-            def edge(value):
-                return handles[value[0]] if type(value) is tuple else value
-
-            graph = []
-            for tag, *fields in records:
-                kind = _GRAPH_CLASSES[tag]
-                if kind in _MUTABLE_CLASSES:
-                    record = _Builder._record(kind, edge(fields[0]))
-                elif kind is FrozenOrderedMapping:
-                    items = tuple((edge(k), edge(v)) for k, v in fields[0])
-                    record = _Builder._record(kind, items)
-                else:
-                    container, items = fields
-                    record = _Builder._record(kind, container, type(items)(edge(v) for v in items))
-                graph.append(record)
-            self._snapshot = FunctionSnapshot(self.name, *(edge(v) for v in roots), tuple(graph))
+            _validate_records(roots, records)
+            # The snapshot takes over this image; its graph expands when read.
+            self._snapshot = _packed_snapshot(self.name, roots, self._image)
             self._image = None
         return self._snapshot
 
@@ -590,6 +751,12 @@ def thaw_function_with_context(snapshot):
 
 
 def _thaw_payload(snapshot, *, include_context):
+    image = getattr(snapshot, '_image', None)
+    if image is not None:
+        roots, records = marshal.loads(_image_payload(image))
+        if include_context:
+            return tuple(_decode_records(roots, records))
+        return (*_decode_records(roots[:1], records), None, None)
     memo, active = {}, set()
 
     def decode(value):

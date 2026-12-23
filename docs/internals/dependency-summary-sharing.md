@@ -4,7 +4,13 @@ This design targets memory retained by a function reuse session. Its value depen
 
 ## What is allocated today
 
-`checked_function_dependencies()` memoizes one `FunctionDependencyRef` per resolved internal callee name per extraction. Direct and transitive tuples for different callers already point to those same immutable records. Each requested caller still discovers its own reachable set, sorts the names, and builds a tuple of references. The public extractor returns all summaries. `FunctionReuseSession._stage()` uses a private selector to materialize final summaries only for staged body candidates, then retains those that pass the existing fallback and reuse checks. All functions still contribute metadata, checked facts, layouts, direct edges, duplicate-identity checks and fallback propagation before selection.
+`checked_function_dependencies()` memoizes one `FunctionDependencyRef` per resolved internal callee name per extraction. Direct and transitive tuples for different callers already point to those same immutable records. Each requested caller still discovers its own reachable set, sorts the names, and builds a tuple of references. The public extractor returns all summaries. Its selective mode walks every function for identity checks and extracts facts for the requested functions and their callees.
+
+## Session queries
+
+A function reuse session stages a dependency graph alongside its candidate entries. The graph checks instance identity across the program and extracts current local facts for the selected functions and their reachable callees. It compares metadata, calls, layouts and checked facts against the previous successful request. A change or incomplete evidence invalidates the function and its callers. Only clean summaries survive. Failed requests leave the last successful graph in place. Closing the session drops the graph.
+
+Run `python3 tools/bench/benchmark_edit_reuse.py --output-dir outputs/edit-queries` to compare each request with a fresh compile. The checked dependencies table separates local changes from the total dirty count including callers. A whole-bundle hit bypasses this work. The graph lives within one session and does not persist across CLI invocations. The compiler still performs the checks needed to establish current facts.
 
 For a chain of `n` functions, fully expanded transitive tuples contain `n(n-1)/2` reference slots for at most `n-1` distinct callee records. In a diamond, both branches can refer to the same leaf record, and the root includes the leaf once. Building every concrete tuple has a cost proportional to the expanded output even with perfect sharing of the records. Peak extraction memory and the memory remaining after publication answer different questions.
 
