@@ -129,7 +129,7 @@ class FunctionSnapshotContextTests(unittest.TestCase):
 
     def test_compact_image_encoder_matches_reference_builder(self):
         import marshal
-        from crank_lang.ir.immutable_ir import _ImageBuilder, _function_capture_inputs
+        from crank_lang.ir.immutable_ir import _ImageBuilder, _function_capture_inputs, _image_payload
 
         def reference(*values):
             builder = _ImageBuilder()
@@ -143,7 +143,7 @@ class FunctionSnapshotContextTests(unittest.TestCase):
             function.attrs['container_kinds'] = ([1], (2,), {3}, frozenset({4}), {'k': [function.token]})
             inputs = _function_capture_inputs(ir, name)
             for values in ((function,), inputs):
-                self.assertEqual(_ImageBuilder.capture(*values), reference(*values), name)
+                self.assertEqual(_image_payload(_ImageBuilder.capture(*values)), reference(*values), name)
                 compared += 1
         self.assertGreater(compared, 2)
 

@@ -159,7 +159,12 @@ def canonical_ir_sha256(ir):
     The byte stream is a sequence of ``<utf8 length>:<text>`` frames. Frames are
     buffered and hashed in batches, exact ``str``/``int`` leaves are framed without
     the general JSON encoder, and a record's field dictionary is walked in the
-    record's own frame. None of this changes a byte of the stream.
+    record's own frame. Type names, object numbers and lengths are ASCII, so their
+    frames are written without encoding them first. The frame of an immutable leaf
+    (None, a bool, a float, a Ty, an Affine, or a tuple or frozenset of those) is
+    kept under the leaf's id() while the leaf itself is held, and written again for
+    every later visit of that same object; equal frame texts share one string. None
+    of this changes a byte of the stream.
 
     A StaticTable has slots, so its field dictionary is built here. Each one is
     held until the traversal ends: object numbers are keyed by id(), and a freed
@@ -178,6 +183,10 @@ def canonical_ir_sha256(ir):
     append = frames.append
     escape = json.encoder.encode_basestring_ascii
     text_frames, int_frames = {}, {}
+    count_frames = {}
+    # id() -> frame. Each cached leaf is held, which keeps its id() from being reused.
+    leaf_frames, held_leaves, shared_frames = {}, [], {}
+    leaf_kinds = (bool, bytes, float, Ty, Affine)
 
     def flush():
         digest.update(''.join(frames).encode('utf-8'))
@@ -185,6 +194,31 @@ def canonical_ir_sha256(ir):
 
     def emit(value):
         append(str(len(value.encode('utf-8'))) + ':' + value)
+
+    def count_frame(value):
+        # Same text as emit(str(value)); decimal digits are one byte each.
+        body = str(value)
+        frame = str(len(body)) + ':' + body
+        if len(count_frames) < _CANONICAL_FRAME_CACHE:
+            count_frames[value] = frame
+        return frame
+
+    def leaf_frame(value, immutable):
+        # Same text as emit(encoded_key(immutable)); escaped JSON is ASCII.
+        body = encoded_key(immutable)
+        frame = str(len(body)) + ':' + body
+        if type(value) is not bytes and len(leaf_frames) < _CANONICAL_FRAME_CACHE:
+            leaf_frames[id(value)] = shared_frames.setdefault(frame, frame)
+            held_leaves.append(value)
+        return frame
+
+    name_frames = {}
+    for graph_type in graph_types:
+        emit(graph_type.__name__)
+        name_frames[graph_type] = frames.pop()
+    emit('ref')
+    ref_frame = frames.pop()
+    dict_frame = name_frames[dict]
 
     def text_frame(value):
         # Same text as encoded_key(['str', value]); escaped JSON is ASCII.
@@ -228,28 +262,36 @@ def canonical_ir_sha256(ir):
         if kind is int:
             append(int_frames.get(value) or int_frame(value))
             return
-        if value is None or kind in (bool, bytes, float, Ty, Affine):
-            emit(encoded_key(key(value)))
+        if value is None or kind in leaf_kinds:
+            append(leaf_frames.get(id(value)) or leaf_frame(value, key(value)))
             return
         if kind in (tuple, frozenset):
+            cached = leaf_frames.get(id(value))
+            if cached is not None:
+                append(cached)
+                return
             try:
                 immutable = key(value)
             except TypeError:
                 pass  # Mutable descendants still participate in graph aliases.
             else:
-                emit(encoded_key(immutable))
+                append(leaf_frame(value, immutable))
                 return
         if kind not in graph_types:
             raise TypeError('Unsupported IR field: ' + kind.__name__)
         identity = id(value)
         if identity in active:
             raise ValueError('Cycle in canonical IR graph')
-        if identity in seen:
-            emit('ref'); emit(str(seen[identity]))
+        number = seen.get(identity)
+        if number is not None:
+            number = str(number)
+            append(ref_frame); append(str(len(number)) + ':' + number)
             return
-        seen[identity] = len(seen)
+        number = len(seen)
+        seen[identity] = number
         active.add(identity)
-        emit(kind.__name__); emit(str(seen[identity]))
+        number = str(number)
+        append(name_frames[kind]); append(str(len(number)) + ':' + number)
         if len(frames) >= _CANONICAL_FRAME_BATCH:
             flush()
         record = None
@@ -267,15 +309,20 @@ def canonical_ir_sha256(ir):
             record, value, identity, kind = identity, fields, id(fields), dict
             if identity in active:
                 raise ValueError('Cycle in canonical IR graph')
-            if identity in seen:
-                emit('ref'); emit(str(seen[identity]))
+            number = seen.get(identity)
+            if number is not None:
+                number = str(number)
+                append(ref_frame); append(str(len(number)) + ':' + number)
                 active.remove(record)
                 return
-            seen[identity] = len(seen)
+            number = len(seen)
+            seen[identity] = number
             active.add(identity)
-            emit('dict'); emit(str(seen[identity]))
+            number = str(number)
+            append(dict_frame); append(str(len(number)) + ':' + number)
+        count = len(value)
+        append(count_frames.get(count) or count_frame(count))
         if kind is dict:
-            emit(str(len(value)))
             for k, child in value.items():
                 if type(k) is str:
                     append(text_frames.get(k) or text_frame(k))
@@ -289,10 +336,15 @@ def canonical_ir_sha256(ir):
                 else:
                     visit(child)
         else:
-            emit(str(len(value)))
             items = sorted(value, key=lambda k: encoded_key(key(k))) if kind in (set, frozenset) else value
             for child in items:
-                visit(child)
+                kind = type(child)
+                if kind is str:
+                    append(text_frames.get(child) or text_frame(child))
+                elif kind is int:
+                    append(int_frames.get(child) or int_frame(child))
+                else:
+                    visit(child)
         active.remove(identity)
         if record is not None:
             active.remove(record)

@@ -453,6 +453,83 @@ class CanonicalFingerprintEquivalenceTests(unittest.TestCase):
                          'TypeError')
         self.assertEqual(bench.canonical_ir_sha256(ir), expected)
 
+    def repeated_leaves(self):
+        from crank_lang.frontend.frontend import Node, Token, Ty
+        from crank_lang.semantics.affine import Affine
+        token = Token('name', 'x', 0, 1, 1, 1)
+        shared = Ty('array', elem=Ty('i32'), size=Affine(2, (('n', 3),)), args=(Ty('u8'),))
+        equal = Ty('array', elem=Ty('i32'), size=Affine(2, (('n', 3),)), args=(Ty('u8'),))
+        other = Ty('array', elem=Ty('i64'), size=Affine(2, (('n', 3),)), args=(Ty('u8'),))
+        affine = Affine(-1, (('a', 1), ('b', -2)))
+        pair = (shared, 'caf\u00e9', 1.5)
+        mixed = (shared, [token])  # Not a leaf: numbered once, then written as a reference.
+        members = frozenset({'x', 2, None})
+        leaves = [shared, equal, other, shared.elem, affine, pair, mixed, members, None, True, False,
+                  1, 1.0, 0.0, -0.0, 0, b'\x00\xff', '1', (), (1,), (True,), (1.0,)]
+        nodes = [Node('name', token, 'x', [], {'ty': leaf, 'again': leaf, 'kinds': [leaf, shared, pair]})
+                 for leaf in leaves * 3]
+        return shared, _program(functions={'f': nodes, 'direct': leaves + leaves, 'keys': {pair: shared, (): pair}},
+                                future=[{members, pair, ()}, (pair, pair), [mixed, mixed]])
+
+    def test_repeated_immutable_leaves_hash_the_same_bytes_under_every_cache_bound(self):
+        shared, ir = self.repeated_leaves()
+        expected, expected_digest = _stream(reference_canonical_ir_sha256, ir)
+        for batch, cache in ((1, 0), (1, 1), (3, 2), (7, 5), (4096, 1 << 16)):
+            with self.subTest(batch=batch, cache=cache), \
+                    patch.object(bench, '_CANONICAL_FRAME_BATCH', batch), \
+                    patch.object(bench, '_CANONICAL_FRAME_CACHE', cache):
+                self.assertEqual(_stream(bench.canonical_ir_sha256, ir), (expected, expected_digest))
+        # No frame outlives a call: a leaf changed between calls is read again.
+        self.assertEqual(bench.canonical_ir_sha256(ir), expected_digest)
+        object.__setattr__(shared, 'name', 'slice')
+        self.assert_same_stream(ir)
+        self.assertNotEqual(bench.canonical_ir_sha256(ir), expected_digest)
+        object.__setattr__(shared, 'name', 'array')
+        self.assertEqual(bench.canonical_ir_sha256(ir), expected_digest)
+        object.__setattr__(shared, 'size', [1])
+        outcome = _outcome(reference_canonical_ir_sha256, ir)
+        self.assertEqual(outcome[0], 'TypeError')
+        self.assertEqual(_outcome(bench.canonical_ir_sha256, ir), outcome)
+
+    def test_a_repeated_immutable_leaf_is_encoded_once(self):
+        from crank_lang.frontend.frontend import Node, Token, Ty
+        token = Token('name', 'x', 0, 1, 1, 1)
+
+        def encodings(ir):
+            real = json.dumps
+            with patch.object(json, 'dumps', side_effect=real) as dumps:
+                digest = bench.canonical_ir_sha256(ir)
+            return dumps.call_count, digest
+
+        counts = {}
+        for uses in (1, 50, 400):
+            shared, pair = Ty('array', elem=Ty('i32'), size=4), (1, 'a', 2.5)
+            ir = _program(functions={'f': [Node('name', token, 'x', [], {'ty': shared, 'span': pair, 'none': None,
+                                                                         'flag': True}) for _ in range(uses)]})
+            counts[uses], digest = encodings(ir)
+            self.assertEqual(digest, reference_canonical_ir_sha256(ir))
+        # The type, the tuple, None and True are encoded once however often they are used.
+        self.assertEqual(counts[50], counts[1])
+        self.assertEqual(counts[400], counts[1])
+        self.assertGreaterEqual(counts[1], 4)
+
+        # Equal leaves that are different objects are each read: nothing is assumed from equality.
+        def distinct(uses):
+            return _program(functions={'f': [Node('name', token, 'x', [], {'ty': Ty('array', elem=Ty('i32'), size=4)})
+                                             for _ in range(uses)]})
+        one, many = distinct(1), distinct(50)
+        self.assertEqual(encodings(many)[0] - encodings(one)[0], 49)
+        self.assertEqual(encodings(many)[1], reference_canonical_ir_sha256(many))
+        # Without the cache every visit encodes, and the digest is the same.
+        shared = Ty('i32')
+        repeated = _program(functions={'f': [shared] * 50})
+        cached = encodings(repeated)
+        with patch.object(bench, '_CANONICAL_FRAME_CACHE', 0):
+            uncached = encodings(repeated)
+        self.assertGreaterEqual(uncached[0] - cached[0], 49)
+        self.assertEqual(uncached[1], cached[1])
+        self.assertEqual(cached[1], reference_canonical_ir_sha256(repeated))
+
 
 if __name__ == '__main__':
     unittest.main()

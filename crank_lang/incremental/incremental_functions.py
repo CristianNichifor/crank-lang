@@ -19,7 +19,7 @@ import re
 from crank_lang.tooling.compiler_profile import phase
 from crank_lang.frontend.frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, INT_BINARY_INTRINSICS,
                       INT_UNARY_INTRINSICS, INT_CHECKED_INTRINSICS)
-from crank_lang.frontend.modules import ParseCache
+from crank_lang.frontend.modules import ParseCache, _NotRestored
 from crank_lang.ir.immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
                           _freeze_functions_verified, _thaw_lowered_body)
 from crank_lang.incremental.liveness_sidecar import _ScalarBody, _project, _raw_ordinary_call, _restore_i32_body
@@ -183,7 +183,7 @@ def _interface_revision(loader, program):
 
 class _Entries(dict):
     """Retained function entries plus the request facts published with them."""
-    __slots__ = ('rechecked', 'work')
+    __slots__ = ('rechecked', 'work', 'call_checked', 'call_work')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -191,10 +191,15 @@ class _Entries(dict):
         self.rechecked = None
         # (body checks, body skips, ownership checks, ownership skips)
         self.work = None
+        # (interface revision, keys whose retained image and recipes matched
+        # the call sequence of their freshly checked source)
+        self.call_checked = None
+        # (call-sequence comparisons made, comparisons carried)
+        self.call_work = None
 
     def clear(self):
         super().clear()
-        self.rechecked = self.work = None
+        self.rechecked = self.work = self.call_checked = self.call_work = None
 
 
 def _capture_is_pure(function, call_names):
@@ -278,13 +283,23 @@ class _Entry:
 
 class _Transaction:
     def __init__(self, previous, disabled=False, *, _allow_parser_replay=False,
-                 _rechecked=frozenset()):
+                 _rechecked=frozenset(), _call_checked=frozenset()):
         self.previous = previous
         self.disabled = disabled
         self._allow_parser_replay = _allow_parser_replay
         # Concrete functions that passed their post-lowering checks in the
         # previous request, supplied only under an equal interface revision.
         self._rechecked = _rechecked
+        # Image entries of the previous request whose lowered call sequence
+        # equalled the one its checked source resolved to, supplied only under
+        # an equal interface revision. The key fixes the body, the revision
+        # fixes every declaration that body can name, so the comparison would
+        # repeat its last result. Recipe targets and substitutions, the image
+        # key and specialization remain validated on every hit.
+        self._call_checked = _call_checked
+        self.call_checked = set()
+        self.call_checks = 0
+        self.call_skips = 0
         self._scalar_source_keys = set()
         self._scalar_call_keys = set()
         self._generic_source_invalid = set()
@@ -503,13 +518,19 @@ class _Transaction:
                 return None
             replayed = function
         else:
-            current_calls = _current_recipe_calls(function, recipes, lowerer) if recipes else ()
+            carried = bool(recipes) and key in self._call_checked
+            current_calls = (_current_recipe_calls(function, recipes, lowerer)
+                             if recipes and not carried else ())
             if current_calls is None:
                 return None
             replayed = _thaw_lowered_body(body)
-            if (_key(replayed) != key
-                    or (recipes and _lowered_recipe_calls(replayed) != current_calls)):
+            if (_key(replayed) != key or (recipes and not carried
+                                          and _lowered_recipe_calls(replayed) != current_calls)):
                 return None
+            if carried:
+                self.call_skips += 1
+            elif recipes:
+                self.call_checks += 1
         # Complete validation, decoding and ownership copies before mutating
         # specialization order/name state.
         owned_requests = [(target, copy.deepcopy(dict(mapping)), copy.deepcopy(site), old_name)
@@ -535,6 +556,10 @@ class _Transaction:
             if (candidate is not None and _match_generic_body(
                     function, candidate, recipes, lowerer) is not None):
                 body = candidate
+        if recipes and not compact and body is previous.body:
+            # Only the very image and recipes that were compared stay carried:
+            # a remap or a compact payload publishes a body that was not.
+            self.call_checked.add(key)
         return self._record_replay(replayed, key, body, recipes)
 
     def _record_replay(self, replayed, key, body, recipes):
@@ -697,6 +722,11 @@ class _ThawTree(pickle.Unpickler):
         return super().find_class(module, name)
 
 
+# What writing or loading the bytes of a tree may raise for a tree that must stay live.
+_FROZEN_TREE_FAILURES = (RecursionError, pickle.PickleError, TypeError, AttributeError,
+                         ValueError, ImportError, IndexError, EOFError)
+
+
 class _FrozenTree:
     """One retained parse tree as immutable bytes instead of a live graph.
 
@@ -707,6 +737,11 @@ class _FrozenTree:
     immutable records that deepcopy returns as themselves (types, affine
     lengths, static tables) stay the same objects: the bytes hold only their
     position in shared.
+
+    Writing the bytes reads the tree and changes nothing in it, and the bytes
+    of a tree are those of its deepcopy, so a tree is frozen directly: no
+    private live copy is made first. The bytes are first loaded by the request
+    that reuses them, not when they are written.
     """
     __slots__ = ('data', 'shared')
 
@@ -730,12 +765,9 @@ class _FrozenTree:
             # Looked up by exact type inside the pickler: no call per ordinary object.
             pickler.dispatch_table = {Ty: position, Affine: position, StaticTable: position}
             pickler.dump(tree)
-            frozen = cls(stream.getvalue(), tuple(shared))
-            copy.deepcopy(frozen)  # Keep bytes only when they are known to load.
-        except (RecursionError, pickle.PickleError, TypeError, AttributeError,
-                ValueError, ImportError, IndexError):
+        except _FROZEN_TREE_FAILURES:
             return None
-        return frozen
+        return cls(stream.getvalue(), tuple(shared))
 
     def __deepcopy__(self, memo):
         return _ThawTree(self).load()
@@ -751,13 +783,17 @@ class _ProgramParseCache(ParseCache):
     evicts its own sources, and the next request starts from the size of the
     last one, so a program that shrank gives the room back. Keys and hashing
     are the inherited ones. A retained tree is held as bytes (_FrozenTree), not
-    as a second live graph: a hit loads a private tree from them. A tree that
-    cannot be frozen stays a live private copy, as in the inherited cache.
+    as a second live graph: a miss writes them from the tree it parsed, before
+    any caller sees that tree, and a hit loads a private tree from them. A tree
+    that cannot be frozen stays a live private copy, as in the inherited cache.
+    Bytes that do not load are dropped by the request that asked for them: it
+    parses the source again and keeps that revision as a live private copy.
     """
     def __init__(self, max_entries=128, *, collect_identities=False):
         super().__init__(max_entries, collect_identities=collect_identities)
         self._floor = max_entries
         self._request_paths = set()
+        self._keep_live = None  # The one key whose bytes just failed to load.
 
     def begin_request(self):
         self.max_entries = max(self._floor, len(self._request_paths))
@@ -767,16 +803,25 @@ class _ProgramParseCache(ParseCache):
     def _parse(self, path, source, *, item_docs=None):
         self._request_paths.add(str(path))
         self.max_entries = max(self.max_entries, len(self._request_paths))
-        found = super()._parse(path, source, item_docs=item_docs)
-        # A miss left the private live copy of this path's tree; freeze that
-        # copy, never the tree just handed to the caller.
-        key = self._by_path.get(str(path))
-        held = self._entries.get(key) if key is not None else None
-        if held is not None and type(held) is not _FrozenTree:
-            frozen = _FrozenTree.freeze(held)
+        return super()._parse(path, source, item_docs=item_docs)
+
+    def _retain(self, key, result):
+        if self._keep_live == key:
+            self._keep_live = None
+        else:
+            frozen = _FrozenTree.freeze(result)
             if frozen is not None:
-                self._entries[key] = frozen
-        return found
+                return frozen
+        return super()._retain(key, result)
+
+    def _restore(self, key, held):
+        if type(held) is not _FrozenTree:
+            return super()._restore(key, held)
+        try:
+            return _ThawTree(held).load()
+        except _FROZEN_TREE_FAILURES as error:
+            self._keep_live = key
+            raise _NotRestored from error
 
 
 class FunctionReuseSession:
@@ -786,7 +831,9 @@ class FunctionReuseSession:
     Eligible hits skip lowering, concrete body checking and ownership. Closed
     scalar hits can also skip their source body check. Other concrete functions
     carry only their concrete recheck and ownership check, and only while the
-    program's interface revision is unchanged. Final snapshots can be
+    program's interface revision is unchanged. Under that same revision an
+    image hit that was already compared with the call sequence of its checked
+    source carries that comparison. Final snapshots can be
     reused after dependency validation. No speedup is implied.
     """
     def __init__(self, *, verify_executable_hash=False):
@@ -850,10 +897,14 @@ class FunctionReuseSession:
             with phase("interface revision"):
                 interface = _interface_revision(loader, program)
             carried = getattr(self._entries, 'rechecked', None)
+            call_checked = getattr(self._entries, 'call_checked', None)
             transaction = _Transaction(
                 self._entries, disabled, _allow_parser_replay=_allow_parser_replay,
                 _rechecked=(carried[1] if carried is not None and interface is not None
-                            and carried[0] == interface else frozenset()))
+                            and carried[0] == interface else frozenset()),
+                _call_checked=(call_checked[1] if call_checked is not None
+                               and interface is not None and call_checked[0] == interface
+                               else frozenset()))
             # This exact no-cache loader's parser graph has stayed local to
             # this producer. Declaration graphs are disjoint except immutable
             # types/identity metadata and the combined root's first token.
@@ -910,6 +961,8 @@ class FunctionReuseSession:
                     if (key := _recheck_key(function)) is not None))
             replacement.work = (transaction.body_checks, transaction.body_skips,
                                 transaction.ownership_checks, transaction.ownership_skips)
+            replacement.call_work = (transaction.call_checks, transaction.call_skips)
+            call_keys = set()
             for name, (key, (body_key, body), dependency) in eligible.items():
                 previous = reusable.get(name)
                 # Artifact-only requests keep an already published snapshot
@@ -919,6 +972,12 @@ class FunctionReuseSession:
                             _EmissionIdentity(name) if for_emission else None)
                 replacement[key[0]] = _Entry(body_key, body, finals.get(name), dependency,
                                               identity, transaction.recipes.get(key[0], ()))
+                if type(body) is bytes and body_key in transaction.call_checked:
+                    call_keys.add(body_key)
+            if interface is not None and not transaction.disabled:
+                # Published with the entries they describe: a function that was
+                # lowered afresh, remapped or left unpublished is not carried.
+                replacement.call_checked = (interface, frozenset(call_keys))
             # The runtime validation right after this owns the compiler check;
             # nothing between the two can change the interpreter or sources.
             with phase("dependency manifest"):

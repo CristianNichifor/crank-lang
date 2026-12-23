@@ -340,5 +340,118 @@ class BundleReuseTests(unittest.TestCase):
         self.assertLessEqual(names, {name for name, _ in emitted_c._backend_data()})
 
 
+RECLAIM = '''
+import gc
+
+gc.collect()
+gc.set_threshold(0)  # no automatic collection: every full collection below is the session's
+events = []
+
+
+def record(stage, info):
+    if stage == 'stop' and info['generation'] == 2:
+        events.append(('collected', info['collected']))
+
+
+parse = modules._parse_module
+
+
+def parsed(*arguments, **options):
+    events.append('parse')
+    return parse(*arguments, **options)
+
+
+gc.callbacks.append(record)
+modules._parse_module = parsed
+
+
+def request(operation):
+    del events[:]
+    result = operation()
+    return result, list(events)
+
+
+def collections(seen):
+    return [event for event in seen if event != 'parse']
+'''
+
+
+class RequestReclamationTests(unittest.TestCase):
+    """A request's dropped tree is collected before the next one is built."""
+
+    def run_client(self, body):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "client.py"
+            script.write_text(f"fixture = {str(FIXTURE)!r}\n" + PRELUDE + RECLAIM + textwrap.dedent(body))
+            result = bootstrap(script)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_previous_request_is_collected_once_before_the_next_one_parses(self):
+        for method in ('emit', 'compile'):  # one session per interpreter
+            with self.subTest(method=method):
+                self.run_client('''
+                method = METHOD
+                session = CEmissionSession(reuse_unchanged_bundle=False)
+                call = getattr(session, method)
+                first, seen = request(lambda: call(entry))
+                assert collections(seen) == [], (method, seen)  # nothing to collect yet
+                assert 'parse' in seen
+                kept = bundle(first)
+                second, seen = request(lambda: call(entry))
+                assert len(collections(seen)) == 1 and seen[0][0] == 'collected', (method, seen)
+                assert seen[0][1] > 0, (method, seen)  # the first request's cyclic tree
+                assert gc.isenabled()
+                assert bundle(first) == kept == bundle(second) == fresh()
+                if method == 'compile':
+                    # A retained result keeps its own tree across the collection.
+                    assert first.ir is not second.ir
+                    assert list(first.ir.functions) == list(second.ir.functions)
+                _, seen = request(session.close)
+                assert len(seen) == 1 and seen[0][1] > 0, (method, seen)
+                _, seen = request(session.close)
+                assert seen == [], (method, seen)
+                '''.replace('METHOD', repr(method)))
+
+    def test_bundle_hits_failures_and_a_disabled_collector_keep_their_contracts(self):
+        self.run_client('''
+            session = CEmissionSession()
+            first, seen = request(lambda: session.emit(entry))
+            assert collections(seen) == [] and not first.bundle_reused
+            kept = bundle(first)
+
+            hit, seen = request(lambda: session.emit(entry))
+            assert hit.bundle_reused and seen == [], seen  # a hit builds nothing and collects nothing
+
+            # A failed request collects its predecessor, keeps the retained
+            # bundle and leaves its own tree to the request after it.
+            good = entry.read_bytes()
+            replace('main.crk', 'scalar_adjust(record.id)', 'scalar_adjust(record.id) + missing_name')
+            failure, seen = request(lambda: diagnostic(lambda: session.emit(entry)))
+            assert len(collections(seen)) == 1 and seen[0][0] == 'collected', seen
+            assert failure[0].startswith('E'), failure
+            entry.write_bytes(good)
+            hit, seen = request(lambda: session.emit(entry))
+            assert hit.bundle_reused and seen == [], seen
+            assert bundle(hit) == kept == bundle(first) == fresh()
+
+            # The caller's disabled collector is left alone; the debt is paid
+            # by the first request after it is enabled again.
+            replace('main.crk', 'scalar_adjust(record.id)', 'scalar_adjust(record.id) + 1')
+            gc.disable()
+            edited, seen = request(lambda: session.emit(entry))
+            assert collections(seen) == [] and not gc.isenabled(), seen
+            assert not edited.bundle_reused and bundle(edited) == fresh() != kept
+            entry.write_bytes(good)
+            again, seen = request(lambda: session.emit(entry))
+            assert collections(seen) == [] and not gc.isenabled(), seen
+            gc.enable()
+            replace('main.crk', 'scalar_adjust(record.id)', 'scalar_adjust(record.id) + 2')
+            last, seen = request(lambda: session.emit(entry))
+            assert len(collections(seen)) == 1 and seen[0][0] == 'collected' and seen[0][1] > 0, seen
+            assert bundle(last) == fresh() and bundle(again) == kept == bundle(first)
+            session.close()
+        ''')
+
+
 if __name__ == "__main__":
     unittest.main()
