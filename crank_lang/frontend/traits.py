@@ -7,7 +7,7 @@ and direct calls. See docs/TRAITS-DESIGN.md (branch docs/design-traits).
 import copy
 import re
 
-from crank_lang.frontend.frontend import Diagnostic, Fault, Node, Ty, VOID
+from crank_lang.frontend.frontend import Diagnostic, Fault, Node, Ty, VOID, forget_declaration
 
 
 def trait_path(parser):
@@ -1328,6 +1328,7 @@ def instance_call(checker, n, fn, args):
         instance.value = name
         checker.made_names[name] = f"{fn.value} of {key[1]}"
         for attr in ("instance_checked", "bounds"): instance.attrs.pop(attr, None)
+        forget_declaration(instance)
         instance.attrs["params"] = [p for p in instance.attrs["params"] if not p.attrs["comptime"]]
         _substitute_types(checker, instance, mapping, parameters)
         checker.functions[name] = instance

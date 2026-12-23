@@ -192,6 +192,16 @@ def clone_ast(value):
     return (_copy_owned if _PRIVATE_REFERENCES else _copy_value)(value, {})
 
 
+def forget_declaration(function):
+    """Take the identity of the source declaration from a function made out of it.
+
+    A session numbers bindings by that identity, so two copies that hold it
+    collide. A copy without one is compiled again on each request."""
+    for key in ("source_declaration_id", "function_instance_id", "source_signature_sha256",
+                "source_body_sha256", "source_location_sha256", "source_spelling_sha256"):
+        function.attrs.pop(key, None)
+
+
 def _private_references():
     """What sys.getrefcount reports for a container that only its owner and one local hold.
 

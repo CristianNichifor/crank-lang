@@ -67,6 +67,8 @@ sentinels retain their existing meaning. Generic identities use ordered concrete
 substitutions, not generated specialization ordinals; unsupported nominal
 identities fail closed. These IDs remain stable across unrelated declaration
 insertions but are not a cross-machine disk-cache format.
+A copy made for a closure or `for mut` call holds no declaration identity, since
+several come from one declaration; its bindings take ordinary numbers.
 
 `checked_function_dependencies(ir)` describes resolved callees, layouts,
 generic sources and checked lifetime/effect metadata with deeply immutable

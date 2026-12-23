@@ -10,7 +10,7 @@ indirect call, and every backend sees only plain functions.
 from copy import copy
 import re
 
-from crank_lang.frontend.frontend import (Binding, FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _numeric_literal, _string_literal, clone_ast, is_function_type,
+from crank_lang.frontend.frontend import (Binding, FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _numeric_literal, _string_literal, clone_ast, forget_declaration, is_function_type,
                       type_operand)
 from crank_lang.frontend.instance_chains import asking
 
@@ -594,6 +594,7 @@ def specialise_call(checker, n, expected=None):
     passed = ", ".join(f"{parameter} = {target} {names}" for parameter, (target, names, _) in targets.items())
     checker.made_names[spec.value] = f"{callee.value} of {key or mapping}: {passed}"
     spec.attrs.pop("export", None)
+    forget_declaration(spec)
     checker.__dict__.setdefault("display_names", {})[spec.value] = _display_name(checker, callee.value)
     spec.attrs["params"] = [q for q in spec.attrs["params"]
                             if q.value not in targets and not q.attrs["comptime"]] + extra_params
