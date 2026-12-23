@@ -20,6 +20,16 @@ from crank_lang.semantics.affine import Affine
 from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
+# The namespace pass of ModuleLoader.visit tests a node's kind against these sets once.
+# Kinds that can spell namespace.member: a call, a member, a record literal and a match arm.
+_NAMESPACE_KINDS = frozenset({"call", "member", "record", "arm"})
+_PLAIN_LEAVES = frozenset({"name", "literal"})
+# Kinds whose value is a module symbol and takes the module's name for it.
+_RENAMED_KINDS = frozenset({"fn", "foreign_allocator", "type", "context", "enum", "record"})
+# Attributes that hold a type, a key policy or a context to resolve, and attributes that hold nodes.
+_RESOLVED_ATTRIBUTES = frozenset({"type", "resolved", "return", "trait_self", "enum_type", "instance_type",
+                                  "key_policy_type", "key_policy_hash", "key_policy_equal", "using"})
+_WALKED_ATTRIBUTES = frozenset({"params", "type_params", "body", "else", "arms", "fields"})
 # Names every non-core module sees without an import (core.host).
 PRELUDE_NAMES = ("Host", "stdio", "Equal")
 # The module each prelude name comes from.
@@ -1011,49 +1021,54 @@ class ModuleLoader:
             nodes that check reaches. The caller reports through verify_declaration when
             this walk fails, so a diagnostic never depends on the two being one walk.
             """
-            if verify and (n.kind in local_binders and (n.value in mapping or n.value in namespaces)
-                           or n.attrs and ("pattern" in n.attrs or n.kind == "arm")):
+            kind, attrs = n.kind, n.attrs
+            if verify and (kind in local_binders and (n.value in mapping or n.value in namespaces)
+                           or attrs and ("pattern" in attrs or kind == "arm")):
                 check_local(n)
-            if n.kind == "call" and n.children[0].kind == "member" and n.children[0].value == "location":
-                member = n.children[0]
-                owner = member.children[0]
-                if owner.kind == "name" and owner.value in namespaces and namespaces[owner.value][0] == "base:source":
-                    if len(n.children) != 1:
-                        self.error("E108", "source.location expects no arguments", n.token)
-                    # Resolve before specialization. Never embed the checkout directory.
-                    at = member.token
-                    filename = path.name.encode("utf-8", "replace").decode("utf-8")
-                    n.kind, n.value, n.children = "literal", f"{filename}:{at.line}:{at.col}", []
+            # Only these four kinds can spell a namespace; every other node is just walked.
+            if kind in _NAMESPACE_KINDS:
+                if kind == "call" and n.children[0].kind == "member" and n.children[0].value == "location":
+                    member = n.children[0]
+                    owner = member.children[0]
+                    if owner.kind == "name" and owner.value in namespaces and namespaces[owner.value][0] == "base:source":
+                        if len(n.children) != 1:
+                            self.error("E108", "source.location expects no arguments", n.token)
+                        # Resolve before specialization. Never embed the checkout directory.
+                        at = member.token
+                        filename = path.name.encode("utf-8", "replace").decode("utf-8")
+                        n.kind, n.value, n.children = "literal", f"{filename}:{at.line}:{at.col}", []
+                        return
+                if (kind == "member" and n.children[0].kind == "name" and n.children[0].value in namespaces
+                        and (n.value == "Error" or n.children[0].value != "task" or not task_enum or n.value in task_traits)):
+                    symbol = qualified(n.children[0].value, n.value, n.token)
+                    if symbol == "@source.location":
+                        self.error("E108", "Call source.location() directly", n.token)
+                    resolved_symbols.add(symbol)
+                    n.kind, n.value, n.children = "name", symbol, []
                     return
-            if (n.kind == "member" and n.children[0].kind == "name" and n.children[0].value in namespaces
-                    and (n.value == "Error" or n.children[0].value != "task" or not task_enum or n.value in task_traits)):
-                symbol = qualified(n.children[0].value, n.value, n.token)
-                if symbol == "@source.location":
-                    self.error("E108", "Call source.location() directly", n.token)
-                resolved_symbols.add(symbol)
-                n.kind, n.value, n.children = "name", symbol, []
-                return
-            if (n.kind == "call" and n.children[-1].attrs.get("variant_payload") and n.children[0].children[0].kind == "name"
-                    and n.children[0].children[0].value in namespaces):
-                # An uppercase namespace: Name.Record { ... } is a record, not a variant.
-                record = n.children[-1]
-                n.kind, n.value, n.children, n.token = "record", f"{n.children[0].children[0].value}.{n.children[0].value}", [], record.token
-                n.attrs = {"fields": record.attrs["fields"]}
-            if n.kind == "record" and "." in n.value:
-                namespace, member = n.value.split(".", 1)
-                written, n.value = n.value, qualified(namespace, member, n.token)
-                target = alias_imports.get(written)
-                if target is not None and target.elem is None and target.size is None and "instance_type" not in n.attrs:
-                    # namespace.Alias { ... } constructs the alias's record; the type pass resolves the arguments.
-                    if target.args: n.attrs["instance_type"] = Ty(written)
-                    n.value = target.name
-                resolved_symbols.add(n.value)
-            if n.kind == "arm" and "." in n.attrs["enum"]:
-                namespace, member = n.attrs["enum"].split(".", 1)
-                n.attrs["enum"] = qualified(namespace, member, n.token)
-                resolved_symbols.add(n.attrs["enum"])
-            for c in n.children: bind_namespace_members(c, verify)
-            attrs = n.attrs
+                if (kind == "call" and n.children[-1].attrs.get("variant_payload") and n.children[0].children[0].kind == "name"
+                        and n.children[0].children[0].value in namespaces):
+                    # An uppercase namespace: Name.Record { ... } is a record, not a variant.
+                    record = n.children[-1]
+                    n.kind, n.value, n.children, n.token = "record", f"{n.children[0].children[0].value}.{n.children[0].value}", [], record.token
+                    n.attrs = {"fields": record.attrs["fields"]}
+                    kind, attrs = "record", n.attrs
+                if kind == "record" and "." in n.value:
+                    namespace, member = n.value.split(".", 1)
+                    written, n.value = n.value, qualified(namespace, member, n.token)
+                    target = alias_imports.get(written)
+                    if target is not None and target.elem is None and target.size is None and "instance_type" not in attrs:
+                        # namespace.Alias { ... } constructs the alias's record; the type pass resolves the arguments.
+                        if target.args: attrs["instance_type"] = Ty(written)
+                        n.value = target.name
+                    resolved_symbols.add(n.value)
+                if kind == "arm" and "." in attrs["enum"]:
+                    namespace, member = attrs["enum"].split(".", 1)
+                    attrs["enum"] = qualified(namespace, member, n.token)
+                    resolved_symbols.add(attrs["enum"])
+            for c in n.children:
+                # A name or literal with neither children nor attributes binds and declares nothing.
+                if c.children or c.attrs or c.kind not in _PLAIN_LEAVES: bind_namespace_members(c, verify)
             if attrs:
                 # verify_local reads neither record fields nor the type parameters of a nested node.
                 for c in attrs.get("params", ()): bind_namespace_members(c, verify)
@@ -1222,46 +1237,50 @@ class ModuleLoader:
         def is_enum(name): return mapping.get(name, name) in self.enums
         def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False, _callee=False):
             nonlocal certifying, has_calls, callables
-            if n.kind == "member" and not _callee or n.kind == "call" and len(n.children) == 1: construct_unit(n, is_enum)
-            if n.kind == "fn":
-                callables = {param.value for param in n.attrs["params"] if param.attrs["type"].name == "fn"}
-            if n.attrs.get("type_params"):
-                parameters = {param.value for param in n.attrs["type_params"]}
+            # One read of the kind chooses the work of this node. A name, the commonest node, is done
+            # after one test, and a node without attributes reads none. The order of every check of
+            # one node is the order it had when each kind was tested in turn.
+            kind = n.kind
+            if kind == "member":
+                if not _callee:
+                    construct_unit(n, is_enum)
+                    kind = n.kind
+            elif kind == "call" and len(n.children) == 1: construct_unit(n, is_enum)
+            attrs = n.attrs
+            if kind == "fn":
+                callables = {param.value for param in attrs["params"] if param.attrs["type"].name == "fn"}
+            if attrs and attrs.get("type_params"):
+                parameters = {param.value for param in attrs["type_params"]}
                 strict = True
-            elif n.kind == "fn":
-                parameters = {param.value for param in n.attrs["params"] if param.attrs["comptime"]}
+            elif kind == "fn":
+                parameters = {param.value for param in attrs["params"] if param.attrs["comptime"]}
                 # A trait's associated types are names of its signatures only.
-                parameters |= set(n.attrs.get("trait_types", ()))
+                parameters |= set(attrs.get("trait_types", ()))
                 strict = not entry or any(param.attrs["comptime"] and param.attrs["type"] == Ty("Type")
-                                          for param in n.attrs["params"])
-            if (n.kind == "record" and "instance_type" not in n.attrs and "variant_payload" not in n.attrs
-                    and n.value in alias_imports and n.value not in parameters):
-                # A record literal that names an imported alias constructs the alias's record.
-                target = alias_imports[n.value]
-                if target.elem is None and target.size is None:
-                    # Left as the alias: the type pass below replaces it by the exporter's resolved type.
-                    if target.args: n.attrs["instance_type"] = Ty(n.value)
-                    n.value = target.name
-            if strict and n.kind == "record" and "instance_type" not in n.attrs and "variant_payload" not in n.attrs and (
-                    n.value not in mapping and n.value != "IO" and n.value not in resolved_symbols):
-                self.error("E102", f"Unknown record {n.value} in this module", n.token)
-            if n.kind in {"fn","foreign_allocator","type","context","enum","record"}: n.value=mapping.get(n.value,n.value)
-            if n.kind == "name":
-                if n.value in namespaces and not (task_enum and n.value == "task"):
-                    self.error("E294", f"Namespace {n.value} is not a value", n.token,
-                               f"Call one of its exported functions: {n.value}.name(...)")
-                n.value=mapping.get(n.value,n.value)
-            if strict and not entry and n.kind == "arm" and n.attrs["enum"] not in mapping and n.attrs["enum"] not in parameters and n.attrs["enum"] not in resolved_symbols:
-                self.error("E102", f"Unknown enum {n.attrs['enum']} in this module", n.token)
-            if strict and not entry and n.kind == "with" and n.value not in mapping and n.value != "IO":
-                self.error("E102", f"Unknown context {n.value} in this module", n.token)
-            if n.kind == "arm": n.attrs["enum"] = mapping.get(n.attrs["enum"],n.attrs["enum"])
-            if n.kind == "for" and iter_ids: n.attrs["trait_scope"] = iter_ids
-            if n.kind == "call":
+                                          for param in attrs["params"])
+            if kind == "name":
+                value = n.value
+                if value in namespaces and not (task_enum and value == "task"):
+                    self.error("E294", f"Namespace {value} is not a value", n.token,
+                               f"Call one of its exported functions: {value}.name(...)")
+                n.value = mapping.get(value, value)
+            elif kind == "call":
                 callee, *arguments = n.children
-                if callee.kind == "name" and callee.value in resolved_symbols:
-                    # namespace.function(...) is a direct call of the export.
-                    check_function_operands(callee, arguments, parameters, strict, callee.value)
+                if callee.kind == "name":
+                    if callee.value in resolved_symbols:
+                        # namespace.function(...) is a direct call of the export.
+                        check_function_operands(callee, arguments, parameters, strict, callee.value)
+                    else:
+                        check_function_operands(callee, arguments, parameters, strict)
+                        if callee.value in {"key_hash", "key_equal", "key_policy_check"}:
+                            for operand in arguments[:2 if callee.value == "key_policy_check" else 1]:
+                                ty(type_operand(operand), operand, parameters, argument=True)
+                        type_index = TYPE_OPERAND_POSITIONS.get(callee.value)
+                        if type_index is not None and type_index < len(arguments):
+                            operand = arguments[type_index]
+                            check_applied_operand(operand, parameters)
+                            if not entry and operand.kind == "name":
+                                ty(Ty(operand.value), operand, parameters, argument=True)
                 elif callee.kind == "member":
                     owner = callee.children[0]
                     if callee.value in known_methods:
@@ -1274,48 +1293,66 @@ class ModuleLoader:
                     head = owner.children[0] if owner.kind == "call" else owner
                     if head.kind == "name" and mapping.get(head.value, head.value) in self.enums:
                         check_applied_operand(owner, parameters)
-                elif callee.kind == "name":
-                    check_function_operands(callee, arguments, parameters, strict)
-                    if callee.value in {"key_hash", "key_equal", "key_policy_check"}:
-                        for operand in arguments[:2 if callee.value == "key_policy_check" else 1]:
-                            ty(type_operand(operand), operand, parameters, argument=True)
-                    type_index = TYPE_OPERAND_POSITIONS.get(callee.value)
-                    if type_index is not None and type_index < len(arguments):
-                        operand = arguments[type_index]
-                        check_applied_operand(operand, parameters)
-                        if not entry and operand.kind == "name":
-                            ty(Ty(operand.value), operand, parameters, argument=True)
-            if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and (n.children[0].children[0].value in mapping or n.children[0].children[0].value in resolved_symbols)):
-                n.children[0].value=mapping.get(n.children[0].value,n.children[0].value)
-            if n.kind == "with": n.value=mapping.get(n.value,n.value)
-            if n.attrs:
+                    if not (owner.kind == "name" and (owner.value in mapping or owner.value in resolved_symbols)):
+                        callee.value = mapping.get(callee.value, callee.value)
+            elif kind in _RENAMED_KINDS:
+                if kind == "record":
+                    if ("instance_type" not in attrs and "variant_payload" not in attrs
+                            and n.value in alias_imports and n.value not in parameters):
+                        # A record literal that names an imported alias constructs the alias's record.
+                        target = alias_imports[n.value]
+                        if target.elem is None and target.size is None:
+                            # Left as the alias: the type pass below replaces it by the exporter's resolved type.
+                            if target.args: attrs["instance_type"] = Ty(n.value)
+                            n.value = target.name
+                    if strict and "instance_type" not in attrs and "variant_payload" not in attrs and (
+                            n.value not in mapping and n.value != "IO" and n.value not in resolved_symbols):
+                        self.error("E102", f"Unknown record {n.value} in this module", n.token)
+                n.value = mapping.get(n.value, n.value)
+            elif kind == "arm":
+                if strict and not entry and attrs["enum"] not in mapping and attrs["enum"] not in parameters and attrs["enum"] not in resolved_symbols:
+                    self.error("E102", f"Unknown enum {attrs['enum']} in this module", n.token)
+                attrs["enum"] = mapping.get(attrs["enum"], attrs["enum"])
+            elif kind == "with":
+                if strict and not entry and n.value not in mapping and n.value != "IO":
+                    self.error("E102", f"Unknown context {n.value} in this module", n.token)
+                n.value = mapping.get(n.value, n.value)
+            elif kind == "for":
+                if iter_ids: attrs["trait_scope"] = iter_ids
+            if attrs and not _RESOLVED_ATTRIBUTES.isdisjoint(attrs):
                 for key in ("type", "resolved", "return", "trait_self", "enum_type", "instance_type", "key_policy_type"):
-                    if key in n.attrs: n.attrs[key]=ty(n.attrs[key], n, parameters, strict)
+                    if key in attrs: attrs[key] = ty(attrs[key], n, parameters, strict)
                 for policy_member in ("key_policy_hash", "key_policy_equal"):
-                    if policy_member in n.attrs:
-                        policy_name = n.attrs[policy_member]
-                        if "." in policy_name: n.attrs[policy_member] = qualified(*policy_name.split("."), n.token)
-                        elif policy_name in mapping: n.attrs[policy_member] = mapping[policy_name]
+                    if policy_member in attrs:
+                        policy_name = attrs[policy_member]
+                        if "." in policy_name: attrs[policy_member] = qualified(*policy_name.split("."), n.token)
+                        elif policy_name in mapping: attrs[policy_member] = mapping[policy_name]
                         else: self.error("E101", f"Unknown policy function {policy_name} in this module", n.token)
-                if n.attrs.get("using") and not entry and n.attrs["using"] not in mapping and n.attrs["using"] != "IO":
-                    self.error("E102", f"Unknown context {n.attrs['using']} in this module", n.token)
-                if n.attrs.get("using"): n.attrs["using"]=mapping.get(n.attrs["using"],n.attrs["using"])
+                using = attrs.get("using")
+                if using:
+                    if not entry and using not in mapping and using != "IO":
+                        self.error("E102", f"Unknown context {using} in this module", n.token)
+                    attrs["using"] = mapping.get(using, using)
+            children = n.children
             if (certifying and certify_call is not None
-                    and n.kind == "call" and certify_call(n)):
+                    and kind == "call" and certify_call(n)):
                 has_calls = True
                 # A direct callee is resolved as a function name, not a local
                 # expression. Rewrite it normally without the lexical test.
-                rewrite(n.children[0], parameters, strict, _call_head=True, _callee=True)
-                for c in n.children[1:]: rewrite(c, parameters, strict)
+                rewrite(children[0], parameters, strict, _call_head=True, _callee=True)
+                for c in children[1:]: rewrite(c, parameters, strict)
             else:
                 if certifying and not _call_head and not certify_node(n):
                     certifying = False
-                callee = n.children[0] if n.kind == "call" else None
-                for c in n.children: rewrite(c, parameters, strict, _callee=c is callee)
-            if n.attrs:
+                if kind == "call":
+                    callee = children[0]
+                    for c in children: rewrite(c, parameters, strict, _callee=c is callee)
+                else:
+                    for c in children: rewrite(c, parameters, strict)
+            if attrs and not _WALKED_ATTRIBUTES.isdisjoint(attrs):
                 for key in ("params", "type_params", "body", "else", "arms"):
-                    for c in n.attrs.get(key, ()): rewrite(c, parameters, strict)
-                fields = n.attrs.get("fields")
+                    for c in attrs.get(key, ()): rewrite(c, parameters, strict)
+                fields = attrs.get("fields")
                 if fields:
                     for c in fields.values(): rewrite(c, parameters, strict)
         # Imported constants become typed literals under the same scoping as
