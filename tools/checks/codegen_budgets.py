@@ -97,10 +97,10 @@ class NativeBounds(CBackend):
         self.counts = {}
         self.current_function = None
 
-    def reset_bounds_facts(self, fn):
+    def reset_bounds_facts(self, fn, index=None):
         self.current_function = fn.value
         self.counts[fn.value] = 0
-        super().reset_bounds_facts(fn)
+        super().reset_bounds_facts(fn, index)
 
     def note_kept_check(self, node, base, index):
         self.counts[self.current_function] += 1
