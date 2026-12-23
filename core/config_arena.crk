@@ -132,27 +132,28 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
 // Exact capacities; every owned byte slab belongs to the supplied arena.
 fn copy_name(space: mut Allocator, input: []u8) -> mem.Error!Buffer(u8) {
     mut name = try buffer.reserve(u8, mut space, input.len)
-    mut cursor: usize = 0
-    while cursor < input.len {
-        try buffer.push(mut name, input[cursor])
-        cursor += 1
-    }
+    // One checked copy of the whole name; it fits the exact reservation.
+    try buffer.append(mut name, input)
     return move name
 }
 
 fn decode_value(space: mut Allocator, input: []u8, length: usize) -> mem.Error!Buffer(u8) {
     mut output = try buffer.reserve(u8, mut space, length)
+    mut run: usize = 0
     mut cursor: usize = 0
-    // scan_assignment validated every escape and the exact decoded length.
+    // scan_assignment validated every escape and the exact decoded length, so
+    // each run of plain bytes between escapes is copied once into the reservation.
     while cursor < input.len {
         if input[cursor] == 92 {
+            if run < cursor { try buffer.append(mut output, input[run..cursor]) }
             try buffer.push(mut output, unescape(input[cursor + 1]))
             cursor += 2
+            run = cursor
         } else {
-            try buffer.push(mut output, input[cursor])
             cursor += 1
         }
     }
+    if run < cursor { try buffer.append(mut output, input[run..cursor]) }
     return move output
 }
 
