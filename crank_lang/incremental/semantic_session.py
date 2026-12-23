@@ -6,6 +6,7 @@ Ordinary imported construction is deliberately unsupported.
 """
 import collections
 import copy
+from dataclasses import dataclass, field, replace
 import hashlib
 import importlib.abc
 import importlib.util
@@ -16,6 +17,7 @@ import pickle
 import runpy
 import sys
 import threading
+from types import MappingProxyType
 
 _ROOT = Path(__file__).resolve().parents[2]
 _NAME = 'crank_lang.incremental.semantic_session'
@@ -107,12 +109,22 @@ class _Snapshot:
     """
     __slots__ = ('data', 'shared', 'tree')
 
+    def __setattr__(self, name, value):
+        raise AttributeError('A published snapshot is immutable')
+
+    def __delattr__(self, name):
+        raise AttributeError('A published snapshot is immutable')
+
+    def _seal(self, **fields):
+        """Construction only: nothing may write to a snapshot once it is staged."""
+        for name, value in fields.items():
+            object.__setattr__(self, name, value)
+
     def __init__(self, result, shared_types):
         self._freeze(result, shared_types, {})
 
     def _freeze(self, result, shared_types, paths):
         """paths maps a source path string to its negative persistent id (see _RelocatableSnapshot)."""
-        self.data = self.shared = self.tree = None
         shared, index = [], {}
 
         def shared_id(value):
@@ -133,12 +145,11 @@ class _Snapshot:
             pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
             pickler.persistent_id = shared_or_path_id if paths else shared_id
             pickler.dump(result)
-            self.data, self.shared = stream.getvalue(), tuple(shared)
+            self._seal(data=stream.getvalue(), shared=tuple(shared), tree=None)
             self.thaw()  # Publish bytes only when they are known to load.
         except (RecursionError, pickle.PickleError, TypeError, AttributeError,
                 ValueError, ImportError):
-            self.data = self.shared = None
-            self.tree = copy.deepcopy(result)
+            self._seal(data=None, shared=None, tree=copy.deepcopy(result))
 
     def thaw(self):
         if self.data is None:
@@ -193,8 +204,7 @@ class _RelocatableSnapshot(_Snapshot):
     __slots__ = ('located', 'roots')
 
     def __init__(self, result, shared_types, located, roots):
-        self.located = tuple((name, inner) for _, name, inner in located)
-        self.roots = roots
+        self._seal(located=tuple((name, inner) for _, name, inner in located), roots=roots)
         self._freeze(result, shared_types,
                      {path: -1 - number for number, (path, _, _) in enumerate(located)})
 
@@ -214,11 +224,116 @@ class _RelocatableSnapshot(_Snapshot):
         return unpickler.load()
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _Published:
+    """One immutable version of everything a session has published.
+
+    generation names the served content: the snapshots, the invocation each
+    belongs to and the manifests. Every change of content, and every clear or
+    close, takes a new number and no number is used twice, so equal generations
+    of one session mean equal content. LRU order and the counters are
+    bookkeeping: they get a new state object but keep the generation. The
+    mappings are read-only views of dicts that no one else holds; a successor
+    is always built from copies.
+    """
+    generation: int = 0
+    # key -> snapshot, least recently used first
+    entries: MappingProxyType = field(
+        default_factory=lambda: MappingProxyType(collections.OrderedDict()))
+    # key -> invocation path of each successful snapshot, so that a later
+    # successful revision of that same invocation supersedes it. The
+    # invocation path (rather than the resolved target) keeps symlink
+    # retargeting within one family while distinct entry paths stay apart.
+    invocations: MappingProxyType = field(default_factory=lambda: MappingProxyType({}))
+    # invocation path -> manifest of its snapshot
+    manifests: MappingProxyType = field(default_factory=lambda: MappingProxyType({}))
+    hits: int = 0
+    misses: int = 0
+    closed: bool = False
+
+    def emptied(self, *, closed=False):
+        return _Published(self.generation + 1, hits=self.hits, misses=self.misses,
+                          closed=self.closed or closed)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _Staged:
+    """What one successful request wants to publish; private to that request.
+
+    snapshot is None for a hit. manifest is None when the published one stands.
+    """
+    key: str
+    invocation: str
+    snapshot: _Snapshot | None = None
+    manifest: object = None
+
+    def counted(self, state):
+        """The request was served, without a change of content."""
+        if self.snapshot is None:
+            return replace(state, hits=state.hits + 1)
+        return replace(state, misses=state.misses + 1)
+
+    def onto(self, state, max_entries):
+        """The successor of state. state is only read, so a failure here changes nothing."""
+        return self._hit(state) if self.snapshot is None else self._miss(state, max_entries)
+
+    def _hit(self, state):
+        entries, manifests, generation = state.entries, state.manifests, state.generation
+        if next(reversed(entries)) != self.key:
+            entries = entries.copy()
+            entries.move_to_end(self.key)
+            entries = MappingProxyType(entries)
+        if self.manifest is not None and manifests.get(self.invocation) != self.manifest:
+            # A named root moved: verified reuse checks the current table.
+            manifests = MappingProxyType({**manifests, self.invocation: self.manifest})
+            generation += 1
+        return replace(state, generation=generation, entries=entries, manifests=manifests,
+                       hits=state.hits + 1)
+
+    def _miss(self, state, max_entries):
+        entries, invocations = state.entries.copy(), state.invocations.copy()
+        # Supersede the older successful revision of this invocation.
+        for key, invocation in state.invocations.items():
+            if invocation == self.invocation:
+                entries.pop(key, None)
+                invocations.pop(key, None)
+        entries[self.key] = self.snapshot
+        invocations[self.key] = self.invocation
+        while len(entries) > max_entries:
+            evicted, _ = entries.popitem(last=False)
+            invocations.pop(evicted, None)
+        manifests = {**state.manifests, self.invocation: self.manifest}
+        live = set(invocations.values())
+        manifests = {name: manifest for name, manifest in manifests.items() if name in live}
+        return replace(state, generation=state.generation + 1, entries=MappingProxyType(entries),
+                       invocations=MappingProxyType(invocations),
+                       manifests=MappingProxyType(manifests), misses=state.misses + 1)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SessionRead:
+    """One answered request. The caller owns result, a mutable ProgramIR.
+
+    generation is the published generation that holds this answer under key,
+    or None when it was not published because the session's content changed
+    while the request ran. It equals SemanticSession.generation until any
+    later change of content, also of another entry.
+    """
+    generation: int | None
+    key: str
+    result: object
+
+
 class SemanticSession:
     """One single-threaded, bounded session per strict bootstrap interpreter.
 
     This API returns fully checked target-independent IR. Backend validation is
     still mandatory. Callers must not monkeypatch compiler modules or globals.
+
+    All published state is one immutable _Published value. A request reads the
+    version it started with, stages its change privately and publishes it by
+    rebinding self._published once. That isolates failed and nested requests;
+    it is not a lock, and requests from several threads stay rejected.
     """
     def __init__(self, max_entries=8, *, verify_executable_hash=False,
                  reuse_verified_discovery=True):
@@ -236,38 +351,80 @@ class SemanticSession:
         # recorded resolution probe instead of rediscovering, so each request
         # still gets exactly the result a fresh discovery would produce.
         self._reuse_verified_discovery = reuse_verified_discovery
-        # invocation path -> manifest of its newest published snapshot.
-        self._manifests = {}
         # Strict sessions hash the Python executable in full on every check.
         self._verify_executable_hash = bool(verify_executable_hash)
         self._runtime.validate(verify_executable_hash=self._verify_executable_hash)
         _CREATED = True
         self.max_entries = max_entries
-        self._entries = collections.OrderedDict()
-        # Track the invocation path for each successful snapshot so a later
-        # successful revision of that same invocation supersedes it. The
-        # invocation path (rather than the resolved target) keeps symlink
-        # retargeting within one family while distinct entry paths stay apart.
-        self._entry_invocations = {}
+        self._published = _Published()
         self._thread = threading.get_ident()
-        self._closed = False
-        self.hits = self.misses = 0
+
+    @property
+    def generation(self):
+        """Identity of the published content: a miss, clear or close moves it, an ordinary hit does not."""
+        return self._published.generation
 
     @property
     def size(self):
-        return len(self._entries)
+        return len(self._published.entries)
+
+    @property
+    def hits(self):
+        return self._published.hits
+
+    @property
+    def misses(self):
+        return self._published.misses
+
+    @property
+    def _closed(self):
+        return self._published.closed
+
+    @property
+    def _entries(self):
+        return self._published.entries
+
+    @_entries.setter
+    def _entries(self, entries):
+        # Fault injection for the publication tests: the compiler never assigns this.
+        state = self._published
+        self._published = replace(state, generation=state.generation + 1,
+                                  entries=MappingProxyType(entries))
+
+    @property
+    def _entry_invocations(self):
+        return self._published.invocations
+
+    @property
+    def _manifests(self):
+        return self._published.manifests
 
     def clear(self):
-        self._entries.clear()
-        self._entry_invocations.clear()
-        self._manifests.clear()
+        self._published = self._published.emptied()
 
     def close(self):
-        self.clear()
-        self._closed = True
+        self._published = self._published.emptied(closed=True)
+
+    def _publish(self, base, staged):
+        """Publish what a request that read base staged; return the generation holding it.
+
+        A change of content since base (a clear, or a request nested in this
+        one) is never overwritten or undone. The answer is still correct, as it
+        was validated against the sources, so it is only counted.
+        """
+        state = self._published
+        if state.closed:
+            raise CompilerDrift('Semantic session is closed or invalidated')
+        if state.generation != base.generation:
+            self._published = staged.counted(state)
+            return base.generation if staged.snapshot is None else None
+        # Built completely before the one assignment that makes it visible.
+        following = staged.onto(state, self.max_entries)
+        self._published = following
+        return following.generation
 
     def _validate(self, *, _check_compiler=True):
-        if self._closed:
+        if self._published.closed:
             raise CompilerDrift('Semantic session is closed or invalidated')
         if threading.get_ident() != self._thread:
             raise RuntimeError('Semantic session must remain on its creating thread')
@@ -280,15 +437,20 @@ class SemanticSession:
 
     def compile(self, entry):
         """Successful complete IR only, exactly as fresh discovery would produce it."""
+        return self.read(entry).result
+
+    def read(self, entry):
+        """compile(), together with the identity of the generation that holds the answer."""
         self._validate()
+        base = self._published  # Every lookup of this request reads this one version.
         from crank_lang.tooling.compiler_profile import phase
         dep = self._runtime.dependencies
         invocation = str(Path(entry).absolute())
         resolved = str(Path(invocation).resolve())
         if self._reuse_verified_discovery:
-            result = self._verified_reuse(invocation, resolved)
-            if result is not None:
-                return result
+            answer = self._verified_reuse(base, invocation, resolved)
+            if answer is not None:
+                return answer
         loader = dep._RecordingLoader()
         try:
             with phase('semantic session discovery'):
@@ -301,9 +463,10 @@ class SemanticSession:
             self._validate()
             with phase('semantic session dependency key'):
                 key = before.key
-            if key in self._entries and self._entries[key].serves(before.collections):
+            published = base.entries.get(key)
+            if published is not None and published.serves(before.collections):
                 with phase('semantic session hit return copy'):
-                    result = self._entries[key].thaw_at(before.collections)
+                    result = published.thaw_at(before.collections)
                 self._validate()
                 with phase('semantic session dependency manifest'):
                     after = dep._manifest_for_loader(loader, invocation, resolved, self._runtime.identity,
@@ -312,12 +475,9 @@ class SemanticSession:
                     raise dep.DependencyChanged('Dependencies changed during snapshot copying')
                 self._validate()
                 with phase('semantic session publication'):
-                    self._entries.move_to_end(key)
-                    if before.collections and invocation in self._manifests:
-                        # A named root may have moved: verified reuse checks the current table.
-                        self._manifests[invocation] = after
-                    self.hits += 1
-                return result
+                    generation = self._publish(base, _Staged(
+                        key, invocation, manifest=after if before.collections else None))
+                return SessionRead(generation, key, result)
             with phase('semantic session miss checking/lowering'):
                 result = loader._check_and_lower_owned_fresh()
             # Keep one private snapshot; the original fresh IR belongs to this
@@ -340,29 +500,10 @@ class SemanticSession:
                 raise dep.DependencyChanged('Dependencies changed during semantic checking')
             self._validate()
             with phase('semantic session publication'):
-                # Supersede an older successful revision only after the new
-                # snapshot and post-lowering dependency check both succeeded.
-                # Stage both bounded indexes before swapping either one so an
-                # allocation failure during publication keeps the old snapshot.
-                entries = self._entries.copy()
-                entry_invocations = self._entry_invocations.copy()
-                for previous_key, previous_invocation in tuple(entry_invocations.items()):
-                    if previous_invocation == invocation:
-                        entries.pop(previous_key, None)
-                        entry_invocations.pop(previous_key, None)
-                entries[key] = snapshot
-                entry_invocations[key] = invocation
-                manifests = {k: v for k, v in self._manifests.items()
-                             if v.key in entries and k != invocation}
-                manifests[invocation] = after
-                while len(entries) > self.max_entries:
-                    evicted, _ = entries.popitem(last=False)
-                    entry_invocations.pop(evicted, None)
-                self._entries = entries
-                self._entry_invocations = entry_invocations
-                self._manifests = {k: v for k, v in manifests.items() if v.key in entries}
-                self.misses += 1
-            return result
+                # Only now that the new snapshot and the post-lowering
+                # dependency check both succeeded may it replace a revision.
+                generation = self._publish(base, _Staged(key, invocation, snapshot, after))
+            return SessionRead(generation, key, result)
         except CompilerDrift:
             self.close()
             raise
@@ -371,29 +512,29 @@ class SemanticSession:
             self._validate()
             raise
 
-    def _verified_reuse(self, invocation, resolved):
-        """Return the stored IR when the recorded manifest still holds, else None."""
+    def _verified_reuse(self, base, invocation, resolved):
+        """Return base's stored IR when its recorded manifest still holds, else None."""
         from crank_lang.tooling.compiler_profile import phase
-        manifest = self._manifests.get(invocation)
+        manifest = base.manifests.get(invocation)
         if manifest is None:
             return None
         key = manifest.key
-        if key not in self._entries:
+        published = base.entries.get(key)
+        if published is None:
             return None
         dep = self._runtime.dependencies
         with phase('semantic session manifest verification'):
             if not dep.manifest_still_holds(manifest, resolved):
                 return None
         with phase('semantic session hit return copy'):
-            result = self._entries[key].thaw_at(manifest.collections)
+            result = published.thaw_at(manifest.collections)
         self._validate()
         with phase('semantic session manifest verification'):
             if not dep.manifest_still_holds(manifest, resolved):
                 return None  # Changed while copying: fall back to discovery.
         with phase('semantic session publication'):
-            self._entries.move_to_end(key)
-            self.hits += 1
-        return result
+            generation = self._publish(base, _Staged(key, invocation))
+        return SessionRead(generation, key, result)
 
 
 def _main():
