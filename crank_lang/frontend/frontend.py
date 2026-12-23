@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, asdict
 import copy
 import functools
 import re
+from itertools import islice
 from crank_lang.frontend.builtin_registry import having
 from crank_lang.semantics import affine
 from array import array
@@ -2828,6 +2829,7 @@ class Checker(ViewTypes):
         self._named_types = {}  # this checker's bare named types (_named_type)
         # (generic data, {substituted application -> its resolved type}) of this checker (substitute).
         self._substituted = (None, {})
+        self._records_synced = (None, None, 0)
         self.dyn_views = {}
         self.failure_enums = None  # error_handlers.failure_enum
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
@@ -3007,8 +3009,32 @@ class Checker(ViewTypes):
         self.fail("E101", f"Unknown name {name!r}", node, f"Did you mean {suggestion[0]!r}?" if suggestion else "Declare the name before using it.")
     def resolve_data_type(self, ty, node):
         ty = self.data.resolve(ty, node, {}, self.generics)
-        self.records.update(self.data.concrete)
+        self.sync_records(ty)
         return ty
+    def sync_records(self, ty=None):
+        """Give records the concrete generic instances, as records.update(data.concrete) would.
+
+        Generic data only gains instances, at the end of its table, so only the ones made
+        since the last copy are new, and they are added in the order they were made. The
+        mark names this table of records and this table of instances: a checker copied with
+        another of either copies all of them. So does one whose record of ty is missing or
+        is not the instance's own.
+        """
+        records, concrete = self.records, self.data.concrete
+        known_records, known_concrete, count = self._records_synced
+        made = len(concrete) - count
+        if known_records is records and known_concrete is concrete and made >= 0:
+            if made:
+                added = list(islice(reversed(concrete), made))
+                while added:
+                    name = added.pop()
+                    records[name] = concrete[name]
+                self._records_synced = (records, concrete, len(concrete))
+            if ty is None: return
+            held = concrete.get(ty.name)
+            if held is None or records.get(ty.name) is held: return
+        records.update(concrete)
+        self._records_synced = (records, concrete, len(concrete))
     def same_module(self, declaration):
         """Private fields are visible only inside their declaring module (default 0)."""
         accessor = self.current.attrs.get("module_id", 0) if self.current is not None else 0
@@ -3133,7 +3159,7 @@ class Checker(ViewTypes):
             return None  # one machine word with no declaration behind it
         if ty.args and ty.name in self.data.templates:
             declaration = self.data.symbolic_declaration(ty, node or self.current, self.generics)
-            self.records.update(self.data.concrete)
+            self.sync_records()
             return declaration
         if ty.name in self.generics:
             return None
@@ -5434,7 +5460,7 @@ class Checker(ViewTypes):
         if result is None:
             result = ty if elem is ty.elem and size is ty.size and args == ty.args else Ty(ty.name, elem, size, args)
             result = resolved[key] = self.resolve_data_type(result, self.current)
-        else: self.records.update(data.concrete)  # as resolve_data_type leaves them
+        else: self.sync_records(result)  # as resolve_data_type leaves them
         return result
     def allocation_authority(self, target):
         """Check the allocator of a call, written `mut name`, and note its provider for the IR."""
