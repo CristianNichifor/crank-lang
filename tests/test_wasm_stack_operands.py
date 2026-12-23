@@ -330,7 +330,7 @@ class StackOperandShapeTests(unittest.TestCase):
         for name in ("left", "right", "update"):
             locals_, instructions = bodies[name]
             ops = [raw for _, _, raw in instructions]
-            self.assertEqual(locals_, ("i64",) if name == "update" else ())
+            self.assertEqual(locals_, (), name)
             self.assertNotIn(OP["i64.div_u"], ops)
             self.assertEqual(ops.count(OP["i64.mul"]), 1)
             self.assertEqual(ops.count(OP["i64.gt_u"]), 1)
@@ -354,12 +354,11 @@ class StackOperandShapeTests(unittest.TestCase):
             self.assertEqual(locals_, (), name)
             self.assertEqual(self.writes(instructions), [], name)
         locals_, instructions = bodies['step']
-        self.assertEqual(locals_, ('i32',))
-        # The first update reads a directly and places fold's arguments on
-        # the stack. The only writes are the two updates of x.
+        self.assertEqual(locals_, ())
+        # Both updates stay on the stack, including the result of fold.
         prefix = b''.join(raw for _, _, raw in instructions[:3])
         self.assertEqual(prefix, local_get(0) + const(1, 'i64') + const(2, 'i64'))
-        self.assertEqual(self.writes(instructions), [2, 2])
+        self.assertEqual(self.writes(instructions), [])
 
     def test_aggregate_calls_and_fields_use_no_temporaries(self):
         bodies = self.bodies(PRELUDE + '''
@@ -369,9 +368,10 @@ class StackOperandShapeTests(unittest.TestCase):
         ''')
         for name in ('pick', 'build', 'run'):
             locals_, instructions = bodies[name]
-            # Only the frame pointer and the saved stack pointer.
-            self.assertEqual(locals_, ('i32', 'i32'), name)
-            self.assertLessEqual(len(self.writes(instructions)), 2, name)
+            # Only run needs the frame pointer and saved stack pointer.
+            expected = ('i32', 'i32') if name == 'run' else ()
+            self.assertEqual(locals_, expected, name)
+            self.assertLessEqual(len(self.writes(instructions)), len(expected), name)
 
 
 if __name__ == '__main__':

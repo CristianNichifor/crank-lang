@@ -1,0 +1,76 @@
+import "core:bytes"
+
+// The definition of bytes.inspect, one byte at a time.
+fn agrees(data: []u8) -> bool {
+    mut lines: usize = 0
+    mut digits: usize = 0
+    mut checksum: u64 = 0
+    for byte in data {
+        if byte == '\n' { lines += 1 }
+        if byte >= '0' and byte <= '9' { digits += 1 }
+        checksum += byte as u64
+    }
+    if data.len > 0 and data[data.len - 1] != '\n' { lines += 1 }
+    let stats = bytes.inspect(data)
+    return stats.bytes == data.len and stats.lines == lines and stats.digits == digits and stats.checksum == checksum
+}
+
+// Each value of a byte in each place of a word, between neighbours that carry the most.
+fn every_value(around: u8, first: usize, last: usize) -> bool {
+    mut data = [32]u8 { repeat around }
+    for value in first..last {
+        let at = value % 8
+        for place in 0..8 {
+            data[8 + (at + place) % 8] = (value + place) as u8 & 255
+        }
+        if !agrees(data) { return false }
+    }
+    return true
+}
+
+fn main() {
+    let text: []u8 = "2026-12-23 first line\n10 more digits: 0123456789\nno end"
+    let stats = bytes.inspect(text)
+    print(stats.bytes, stats.lines, stats.digits, stats.checksum)
+    let none = bytes.inspect("")
+    print(none.bytes, none.lines, none.digits, none.checksum)
+}
+
+test "each length and alignment around the word loop" {
+    let kinds = [8]u8 { '\n', '0', '9', '/', ':', 138, 176, 255 }
+    mut data = [64]u8 { repeat 0 }
+    for at in 0..64 { data[at] = kinds[(at * 5 + at / 8) % 8] }
+    for start in 0..3 {
+        for end in 24 + start..52 { assert(agrees(data[start..end])) }
+    }
+}
+
+test "short inputs" {
+    let text: []u8 = "1\n\n22/:\n"
+    for end in 0..text.len + 1 { assert(agrees(text[0..end])) }
+}
+
+test "each byte value between zeros" { assert(every_value(0, 0, 128)) }
+test "each high byte value between zeros" { assert(every_value(0, 128, 249)) }
+test "each byte value between 255s" { assert(every_value(255, 0, 128)) }
+test "each high byte value between 255s" { assert(every_value(255, 128, 249)) }
+
+// 1024 bytes are one full block: the counts and sums are the largest a lane holds.
+fn full(byte: u8, extra: usize) -> bytes.Statistics {
+    let data = [1057]u8 { repeat byte }
+    return bytes.inspect(data[0..1024 + extra])
+}
+
+test "full blocks do not carry between lanes" {
+    for extra in 0..33 {
+        if extra % 8 == 0 or extra == 31 {
+            let n = 1024 + extra
+            let top = full(255, extra)
+            assert(top.lines == 1 and top.digits == 0 and top.checksum == 255 * n as u64)
+            let ends = full('\n', extra)
+            assert(ends.lines == n and ends.digits == 0 and ends.checksum == 10 * n as u64)
+            let nines = full('9', extra)
+            assert(nines.lines == 1 and nines.digits == n and nines.checksum == 57 * n as u64)
+        }
+    }
+}

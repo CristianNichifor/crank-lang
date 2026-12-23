@@ -31,6 +31,9 @@ jobs:
         with:
           node-version: '24.11.1'
           package-manager-cache: false
+      - name: Check Direct Wasm size and execution budgets
+        if: steps.docs.outputs.docs-only != 'true'
+        run: python tools/bench/wasm_budgets.py check
       - name: Select suites
         id: select
         if: steps.docs.outputs.docs-only != 'true'
