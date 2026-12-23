@@ -45,7 +45,9 @@ class InstanceChains:
         # reference back would keep its whole program until a full collection.
         if isinstance(spell, MethodType):
             method = WeakMethod(spell)
-            spell = lambda name: method()(name)
+            def spell(name):
+                owned = method()
+                return name if owned is None else owned(name)  # as the chains of a freed checker
         self.spell = spell  # the name of a function as its source has it
         self.links = {}
 
