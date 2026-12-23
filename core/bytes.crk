@@ -16,7 +16,61 @@ pub type Statistics {
     checksum: u64
 }
 
+// The sum of the four 16-bit lanes of pairs.
+fn sum_pairs(pairs: u64) -> u64 {
+    let halves = (pairs & 0x0000ffff0000ffff) + (pairs >> 16 & 0x0000ffff0000ffff)
+    return (halves & 0xffffffff) + (halves >> 32)
+}
+
+// The sums of neighbouring bytes of word, in four 16-bit lanes.
+fn byte_pairs(word: u64) -> u64 { return (word & 0x00ff00ff00ff00ff) + (word >> 8 & 0x00ff00ff00ff00ff) }
+
+// inspect, for at least eight bytes: whole words first, then the rest one by one.
+// It counts in the bytes of a word. A block is at most 128 words: a byte then
+// counts to 128 and a 16-bit lane sums to 128 * 510, so no lane carries into the
+// next and the wrapping additions never wrap.
+fn inspect_words(data: []u8) -> Statistics {
+    mut lines: usize = 0
+    mut digits: usize = 0
+    mut checksum: u64 = 0
+    mut at: usize = 0
+    while data.len - at >= 8 {
+        mut words = (data.len - at) / 8
+        if words > 128 { words = 128 }
+        let block = data[at..at + words * 8]
+        mut line_counts: u64 = 0
+        mut digit_counts: u64 = 0
+        mut sums: u64 = 0
+        for i in 0..words {
+            let word = load_little_endian(block, u64, i * 8)
+            let low = word & 0x7f7f7f7f7f7f7f7f
+            // The high bit of each byte: clear only where the byte is 10.
+            let other = int.wrapping_add(low ^ 0x0a0a0a0a0a0a0a0a, 0x7f7f7f7f7f7f7f7f) | word
+            line_counts = int.wrapping_add(line_counts, (other >> 7 & 0x0101010101010101) ^ 0x0101010101010101)
+            // The high bit of each byte: set by + 80 from '0' on, by + 70 after '9'.
+            let digit = int.wrapping_add(low, 0x5050505050505050) & ((int.wrapping_add(low, 0x4646464646464646) | word) ^ 0x8080808080808080)
+            digit_counts = int.wrapping_add(digit_counts, digit >> 7 & 0x0101010101010101)
+            sums = int.wrapping_add(sums, byte_pairs(word))
+        }
+        lines += sum_pairs(byte_pairs(line_counts)) as usize
+        digits += sum_pairs(byte_pairs(digit_counts)) as usize
+        checksum += sum_pairs(sums)
+        at += words * 8
+    }
+    for byte in data[at..data.len] {
+        if byte == 10 { lines += 1 }
+        if is_digit(byte) { digits += 1 }
+        checksum += byte as u64
+    }
+    if data.len > 0 {
+        if data[data.len - 1] != 10 { lines += 1 }
+    }
+    return Statistics { bytes: data.len, lines, digits, checksum }
+}
+
+// The words pay for themselves from about 32 bytes on.
 export fn inspect(data: []u8) -> Statistics {
+    if data.len >= 32 { return inspect_words(data) }
     mut lines: usize = 0
     mut digits: usize = 0
     mut checksum: u64 = 0
