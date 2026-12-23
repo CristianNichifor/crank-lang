@@ -1076,8 +1076,7 @@ def main(argv=None):
               'in the same pull request.')
     for line in count_accepted:
         print(f'count rise accepted by this change: {line}')
-    # A workload new in the candidate has no base result to differ from.
-    wrong = any(not item['same'] for item in evidence if 'result' in item['key'] and item['base'] is not None)
+    wrong = results_differ(evidence)
     uncounted = native_gate and uncounted_native(names, evidence)
     if uncounted:
         print(NO_NATIVE_COUNTS)
@@ -1223,6 +1222,13 @@ def accepted_counts(base_commit, cand_tree):
         allowances[row] = allowances.get(row, 0.0) + value
         added.append(line)
     return allowances, added
+
+
+def results_differ(evidence):
+    """Compare the result metric of workloads present in the base revision."""
+    # A workload name can itself contain "result", as in dyn-record-result.
+    return any(not item['same'] for item in evidence
+               if item['base'] is not None and item['key'].rpartition(' ')[2] == 'result')
 
 
 def count_regressions(evidence, limit, allowances=None):
