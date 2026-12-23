@@ -277,7 +277,7 @@ class FrozenParseTreeTests(unittest.TestCase):
         from crank_lang.frontend.modules import ModuleLoader
         from crank_lang.incremental.incremental_functions import _FrozenTree, _ProgramParseCache
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'main.crk'
+            path = Path(tmp).resolve() / 'main.crk'
             path.write_text('/// First words.\nfn main() {}\n')
             cache = _ProgramParseCache(collect_identities=True)
 

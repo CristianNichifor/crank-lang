@@ -424,12 +424,12 @@ class RequestReclamationTests(unittest.TestCase):
 
             # A failed request collects its predecessor, keeps the retained
             # bundle and leaves its own tree to the request after it.
-            good = entry.read_text()
+            good = entry.read_bytes()
             replace('main.crk', 'scalar_adjust(record.id)', 'scalar_adjust(record.id) + missing_name')
             failure, seen = request(lambda: diagnostic(lambda: session.emit(entry)))
             assert len(collections(seen)) == 1 and seen[0][0] == 'collected', seen
             assert failure[0].startswith('E'), failure
-            entry.write_text(good)
+            entry.write_bytes(good)
             hit, seen = request(lambda: session.emit(entry))
             assert hit.bundle_reused and seen == [], seen
             assert bundle(hit) == kept == bundle(first) == fresh()
@@ -441,7 +441,7 @@ class RequestReclamationTests(unittest.TestCase):
             edited, seen = request(lambda: session.emit(entry))
             assert collections(seen) == [] and not gc.isenabled(), seen
             assert not edited.bundle_reused and bundle(edited) == fresh() != kept
-            entry.write_text(good)
+            entry.write_bytes(good)
             again, seen = request(lambda: session.emit(entry))
             assert collections(seen) == [] and not gc.isenabled(), seen
             gc.enable()
