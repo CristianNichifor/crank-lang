@@ -275,6 +275,30 @@ def doc_view(args, *, platform=None):
     return 1 if diagnostics else 0
 
 
+def bundled_module_arguments(args):
+    """Replace core:name and base:name in the FILE of crank api and crank doc by the bundled file.
+
+    Returns None to continue, or the exit status after reporting a name that does not
+    resolve. Reads only the bundled library, as an import of the same name does."""
+    from crank_lang.frontend.frontend import Fault
+    from crank_lang.tooling.bundled_names import bundled_file, fault_issue, fault_text, is_bundled_name
+    args.file_label = args.file
+    if is_bundled_name(getattr(args, "check", None)):
+        raise ValueError(f"--check reads a saved copy from a file, and {args.check} is a module name. Write ./{args.check} for a file of that name.")
+    try:
+        for option in ("file", "compare"):
+            spelling = getattr(args, option, None)
+            if is_bundled_name(spelling):
+                setattr(args, option, str(bundled_file(spelling, args.target)))
+    except Fault as fault:
+        if args.command == "doc" and args.json:
+            print(json.dumps({"ok": False, "items": [], "diagnostics": [fault_issue(fault)], "examples": []}))
+        else:
+            print(fault_text(fault), file=sys.stderr)
+        return 1
+    return None
+
+
 def check_from_cache(args, source):
     """The result of crank check --cache, or None when the ordinary check must answer."""
     from crank_lang.incremental.module_cache import check_cached, differences
@@ -700,7 +724,7 @@ def run_command(folders):
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
     s = sub.add_parser("doc", help="Inspect checked item documentation without running examples",
                        formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("file", nargs="?", help=entry_help)
+    s.add_argument("file", nargs="?", help=entry_help + ", or a bundled module name such as core:fs or base:mem")
     s.add_argument("--json", action="store_true", help="Report items, diagnostics and example identities as JSON")
     s.add_argument("--target", choices=["native", "wasm", "windows-msvc"],
                    help="Select target-specific module files")
@@ -821,14 +845,14 @@ def run_command(folders):
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
     s = sub.add_parser("api", help="Print the declarations that other modules can use", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("file")
+    s.add_argument("file", help="A source file, or a bundled module name such as core:fs or base:mem")
     s.add_argument("--json", action="store_true", help="Print the whole interface in its canonical form, with the hash of each item")
     api_view = s.add_mutually_exclusive_group()
     api_view.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
     api_view.add_argument("--effects", action="store_true", help="Show inferred may-effects beside function signatures")
     comparison = s.add_mutually_exclusive_group()
     comparison.add_argument("--check", metavar="FILE", help="Print nothing but the difference from this saved copy; exit 1 when there is one")
-    comparison.add_argument("--compare", metavar="OLD_MODULE", help="Compare against earlier source and exit 1 for removals or changes needing review")
+    comparison.add_argument("--compare", metavar="OLD_MODULE", help="Compare against earlier source, a file or a bundled module name, and exit 1 for removals or changes needing review")
     s.add_argument("--target", choices=["native", "wasm"],
                    help="The target whose files are read of a module that has one per target (default: the one in the name of FILE, or native)")
     collection_arguments(s)
@@ -923,6 +947,9 @@ def run_command(folders):
                     result.update(output=[], issues=[], warnings=[])
                 print(json.dumps(result))
                 return 1
+        if args.command in ("api", "doc"):
+            named = bundled_module_arguments(args)
+            if named is not None: return named
         if args.command == "snapshot":
             from crank_lang.tooling.snapshot import snapshot
             return snapshot(args, program_args)
@@ -1112,7 +1139,7 @@ def run_command(folders):
         if args.command == "api":
             from crank_lang.tooling.module_api import api
             return api(args.file, as_json=args.json, declared=args.declared, check=args.check,
-                       target=args.target, effects=args.effects, compare=args.compare)
+                       target=args.target, effects=args.effects, compare=args.compare, label=args.file_label)
         if args.command == "report":
             from crank_lang.tooling.unsafe_report import report_unsafe
             linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
