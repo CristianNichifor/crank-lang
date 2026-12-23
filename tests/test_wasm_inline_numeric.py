@@ -222,7 +222,7 @@ class InlineNumericTests(unittest.TestCase):
             category = "comparison" if op in COMPARISONS else "arithmetic"
             form = inline.numeric_forms[(category, op, ty)]
             # Operands stay on the stack, then the bare operator: no call.
-            tail = local_get(0) + local_get(1) + form.stack_ops + OP["return"] + OP["unreachable"] + OP["end"]
+            tail = local_get(0) + local_get(1) + form.stack_ops + OP["end"]
             self.assertTrue(inline.module._bodies[index].endswith(tail), name)
 
     def test_checked_operators_run_in_place(self):
