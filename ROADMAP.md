@@ -302,6 +302,20 @@ took 1.11×. These shared-runner timings guide profiling.
 
 ### Large builds before self-hosting
 
+The long-term compiler throughput target is **at least 1 million source
+lines per second**, with **3 million** as the stretch goal. Track it in
+both Python and self-hosted builds. The primary comparison is a fresh
+compilation through checked C emission, including ownership checks and
+lowering. Also publish full clean-build throughput from process launch
+through native linking, with the build mode named.
+
+Count actual physical source lines in each distinct input file once.
+Publish bytes, tokens, module count, hardware, parallelism and cache state
+with elapsed times. Use real projects alongside generated scaling inputs.
+Report lexer throughput separately. For incremental edits report latency,
+changed lines and reuse counts. Never credit unchanged files as newly
+compiled lines.
+
 Measure the Python compiler on real projects and the generated 10k and 50k
 workloads. Record actual lines, modules, throughput, peak RSS and retained
 memory across edits. Separate startup, parsing, checking, specialization,
