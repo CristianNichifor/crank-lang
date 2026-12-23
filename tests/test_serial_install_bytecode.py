@@ -85,7 +85,7 @@ class InstallBytecodeTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=self.home)
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         (self.root / 'main.crk').write_text(PROGRAM, encoding='utf-8')
 
     def copy(self, source, name='tools moved'):

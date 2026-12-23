@@ -28,6 +28,18 @@ python "$HOME\crank-local\crank" --explain E172
 Get-Content "$HOME\crank-local\REVISION"
 ```
 
+For faster first launches or a read-only installation, add
+`--prewarm-bytecode` to the installer command. For example, run
+`python3 scripts/install.py --prewarm-bytecode "$HOME/crank-local"` on
+Linux or macOS. This spends extra time and disk space at installation to
+build a Python bytecode cache. The default installation ships source only.
+
+Use the same Python interpreter for installation and execution to benefit
+from the cache. Python checks the source hash before using each cached
+module. A different cache tag or an optimized Python run can require
+compiling the source again. The cache is part of the trusted installation.
+Keep the directory writable only by trusted users.
+
 The installation contains the Python compiler, both launchers, the bundled
 `base:` and `core:` modules, runtimes, tools, examples and licenses.
 Keep Python available. Native builds require a working Clang toolchain.
