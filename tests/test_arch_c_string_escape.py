@@ -1,4 +1,5 @@
 """c_string spells every byte as the per-byte rule does, and emitted trap sites keep that spelling."""
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,11 +54,14 @@ class CStringEscape(unittest.TestCase):
         backend.report_traps()
         backend.debug_lines = True
         source, _ = backend.generate()
-        return str(entry), source, backend
+        return str(entry.resolve()), source, backend
 
     def test_trap_sites_and_line_files_keep_the_escaped_path(self):
         with tempfile.TemporaryDirectory() as root:
-            for name in ("plain", "odd ?? \u00e9\"q"):
+            names = ["plain", "spaces and \u00e9"]
+            if os.name != "nt":  # Windows forbids question marks and quotes in filenames.
+                names.append('odd ?? \u00e9"q')
+            for name in names:
                 folder = Path(root) / name
                 folder.mkdir()
                 path, source, backend = self.emitted(folder)
