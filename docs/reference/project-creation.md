@@ -15,6 +15,24 @@ The example prints `42`. Its test exercises the same function as the entry
 point. The four-engine command requires the native and Wasm toolchains.
 Use `crank test` for the interpreter alone. See [project entry selection](project-entry.md).
 
+After creating the files, `new` and `init` print the commands to try next.
+
+```text
+Created crank.toml and main.crk in hello-world
+
+Next commands:
+  cd hello-world
+  crank check
+  crank run
+  crank test
+```
+
+The interpreter runs each listed command, so Python is the only requirement.
+The `cd` line is omitted when the project is the current directory. A
+directory name with spaces or shell characters is quoted for a POSIX shell,
+or in double quotes on Windows. The commands assume `crank` is on your
+command search path. `crank --help` lists every command by task.
+
 For a directory you already have, run `crank init` inside it or pass the
 directory to `crank init PATH`. Both commands accept `--name my_package`
 to override the directory name. Use this when the directory name contains

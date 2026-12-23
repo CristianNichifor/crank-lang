@@ -23,7 +23,7 @@ error Failure {
 type Row { start: usize, end: usize, count: u64 }
 
 fn add(counts: mut map.Map(u64), key: []u8) -> Failure!void {
-    if map.len(counts) == GROUPS and !map.contains(mut counts, key) { fail Failure.TooManyGroups }
+    if map.len(counts) == GROUPS and !map.contains(counts, key) { fail Failure.TooManyGroups }
     let count = mut try map.get_or_add(mut counts, key, 0)
     if count == 18446744073709551615 { fail Failure.CountOverflow }
     count += 1

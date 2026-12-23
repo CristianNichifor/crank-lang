@@ -16,10 +16,10 @@ fn run() -> map.Error!usize {
     }
     print(fresh)
     print(try set.insert(mut s, words[3..6]))
-    print(set.has(mut s, view([3]u8 {99, 111, 119})))
+    print(set.has(s, view([3]u8 {99, 111, 119})))
     mut rejected: usize = 0
     if set.insert(mut s, view([1]u8 {255})) == invalid() { rejected += 1 }
-    if set.has(mut s, view([1]u8 {255})) { rejected += 10 }
+    if set.has(s, view([1]u8 {255})) { rejected += 10 }
     print(rejected + 1)
     return set.size(s) - 3
 }

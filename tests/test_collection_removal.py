@@ -53,7 +53,7 @@ class CollectionRemovalTests(unittest.TestCase):
         body += 'assert_equal(map.len(i32, table), 16)\n'
         for i in reversed(range(len(keys))):
             if i % 2:
-                body += f'assert(!map.contains(i32, mut table, view(key{i}())))\n'
+                body += f'assert(!map.contains(i32, table, view(key{i}())))\n'
             else:
                 body += f'assert_equal(try map.take(i32, mut table, view(key{i}())), {i+1000})\n'
         body += 'assert_equal(map.len(i32, table), 0)\nreturn 31\n'
@@ -132,17 +132,17 @@ fn run() -> Error!i32 {
     assert_equal(moved.len, 2)
     assert_equal(moved[0], 42)
     assert_equal(moved[1], 42)
-    assert(!map.contains(Buffer(u8), mut table, view([1]u8 {97})))
+    assert(!map.contains(Buffer(u8), table, view([1]u8 {97})))
     assert_equal(map.len(Buffer(u8), table), 2)
     try exhaust(mut hogs)
     assert(map.remove(Buffer(u8), mut table, view([1]u8 {98})))
     assert_equal(map.len(Buffer(u8), table), 1)
-    assert(map.contains(Buffer(u8), mut table, view([1]u8 {99})))
+    assert(map.contains(Buffer(u8), table, view([1]u8 {99})))
     try exhaust(mut hogs)
     assert(erase(mut words, view([1]u8 {97})))
     assert_equal(set.size(words), 1)
-    assert(set.has(mut words, view([1]u8 {98})))
-    assert(!set.has(mut words, view([1]u8 {97})))
+    assert(set.has(words, view([1]u8 {98})))
+    assert(!set.has(words, view([1]u8 {97})))
     return 42
 }
 export extern "C" fn probe() -> i32 {

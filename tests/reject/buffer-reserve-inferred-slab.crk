@@ -1,0 +1,6 @@
+// expect: E360
+import "base:mem"
+fn run(heap: mut Allocator) -> mem.Error!usize {
+    let items: Slab(u8) = try buffer.reserve(mut heap, 4)
+    return items.len
+}

@@ -992,3 +992,108 @@ def _thread_at(instructions, index, reads):
         out += bytes([LOCAL_GET]) + _encode_u32(value) + bytes([LOCAL_SET]) + _encode_u32(alias)
     out += body(tail2) + set_target + bytes([END]) * len(arms)
     return bytes(out), end2 + 2
+
+
+# Integer comparisons and their complements, i32 then i64: eq/ne, lt_s/ge_s,
+# lt_u/ge_u, gt_s/le_s and gt_u/le_u. Float comparisons are left out: with a
+# NaN operand both a comparison and its opposite are false.
+_INVERSE = {}
+for _base in (0x46, 0x51):
+    for _one, _other in ((0, 1), (2, 8), (3, 9), (4, 6), (5, 7)):
+        _INVERSE[_base + _one] = _base + _other
+        _INVERSE[_base + _other] = _base + _one
+del _base, _one, _other
+
+
+def _exit_arm(instructions, start):
+    """(else index, arm with outer branch depths lowered by one) for the
+    `if (result i32)` at start when it is `if T else i32.const 0 end`
+    followed by `i32.eqz; br_if`, else None.
+
+    T may hold whole blocks, trap guards and branches. A branch to the if
+    itself would need the if's label, and a br_table is not rewritten."""
+    depth, arm = 0, []
+    for position in range(start + 1, len(instructions)):
+        item = instructions[position]
+        op = item[0]
+        if op in (BLOCK, LOOP, IF):
+            depth += 1
+        elif op == END:
+            if depth == 0:
+                return None
+            depth -= 1
+        elif op == ELSE and depth == 0:
+            if (position + 4 >= len(instructions) or instructions[position + 1][2] != b'\x41\x00'
+                    or instructions[position + 2][0] != END or instructions[position + 3][0] != _I32_EQZ
+                    or instructions[position + 4][0] != BR_IF):
+                return None
+            return position, arm
+        elif op == BR or op == BR_IF:
+            if item[1] == depth:
+                return None
+            if item[1] > depth:
+                item = [op, item[1] - 1, bytes([op]) + _encode_u32(item[1] - 1)]
+        elif op == BR_TABLE:
+            return None
+        arm.append(item)
+    return None
+
+
+def _branch_unless(out):
+    """Append to out the test that leaves a following br_if taken when the
+    i32 the instructions in out leave is zero."""
+    if out and out[-1][0] in _INVERSE:
+        op = _INVERSE[out[-1][0]]
+        out[-1] = [op, None, bytes([op])]
+    elif out and out[-1][0] == _I32_EQZ:
+        # br_if tests for nonzero, which a second i32.eqz would only restore.
+        out.pop()
+    else:
+        out.append([_I32_EQZ, None, bytes([_I32_EQZ])])
+
+
+def branch_and_exits(code):
+    """code with `a; if (result i32) T else i32.const 0 end; i32.eqz; br_if L`
+    rewritten to `a; i32.eqz; br_if L; T; i32.eqz; br_if L`: the exit test of
+    a loop whose condition is a short-circuit `and`.
+
+    When a is zero the if gave zero and the branch was taken, as it is now
+    before T runs. Otherwise T runs once and its value decides the same
+    branch. T keeps its instructions and their order, so every load, check
+    and trap in it happens exactly when it did. L is counted from outside
+    the if both times; branches in T that leave the if cross one label fewer.
+    The operand stack under a and under T's value is the one br_if L had, so
+    the label receives what it did. A chain a and b and c is rewritten from
+    its last term, which leaves the next if in front of an i32.eqz; br_if.
+
+    An integer comparison in front of a new i32.eqz becomes its complement,
+    and an i32.eqz in front of one is dropped instead: br_if only tests for
+    nonzero."""
+    # Skip decoding functions without the required else, zero, end, eqz,
+    # br_if sequence. A match in immediate data still needs the full check.
+    if b"\x05\x41\x00\x0b\x45\x0d" not in code:
+        return code
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    changed = False
+    for index in range(len(instructions) - 1, 0, -1):
+        if instructions[index][0] != IF or instructions[index][1] != 0x7f:
+            continue
+        found = _exit_arm(instructions, index)
+        if found is None:
+            continue
+        otherwise, arm = found
+        exit_branch = instructions[otherwise + 4]
+        # The condition stays in place: only its own last instruction is read.
+        head = instructions[max(index - 2, 0):index]
+        base = len(head)
+        _branch_unless(head)
+        arm = list(arm)
+        if not arm:
+            continue
+        _branch_unless(arm)
+        instructions[index - base:otherwise + 4] = head + [exit_branch] + arm
+        changed = True
+    return b''.join(item[2] for item in instructions) if changed else code

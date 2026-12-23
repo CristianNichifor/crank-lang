@@ -17,7 +17,7 @@ from pathlib import Path
 import re
 
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.tooling.fix_rules import RULES, Refusal, SYNTAX_RULES, TYPED_RULES, SpanParser, type_arguments
+from crank_lang.tooling.fix_rules import EVIDENCE_RULES, RULES, Refusal, SYNTAX_RULES, TYPED_RULES, SpanParser, redundant_views
 from crank_lang.frontend.frontend import Fault, Node, Token
 
 
@@ -113,6 +113,7 @@ class Evidence:
     emitted: set = field(default_factory=set)     # numbers of the declarations with emitted code
     shapes: dict = field(default_factory=dict)    # number of a declaration -> its checked trees
     explicit: dict = field(default_factory=dict)  # "(" of a call -> how many comptime arguments it writes
+    views: dict = field(default_factory=dict)     # "(" of each view(place) argument that a []T parameter makes redundant -> its call and callee
     emit_direct: object = None
 
     @cached_property
@@ -172,6 +173,7 @@ def compile_text(path, text, *, imported=False):
         callee = checker.functions.get(node.children[0].value)
         count = sum(q.attrs["comptime"] for q in callee.attrs["params"]) if callee is not None else 0
         if count and len(node.children) - 1 == len(callee.attrs["params"]) > count: found.explicit[node.token.start] = count
+    found.views = redundant_views(checker, [node for node in nodes_of([n for n in bodies if own(n)]) if node.kind == "call" and own(node)])
     checker.program_only = True
     try:
         emitter = CBackend(checker, whole=True)
@@ -273,7 +275,7 @@ class FileFix:
     def places(self, rule, text, numbers):
         parser = SpanParser(text, self.path)
         parser.finish()
-        found = list(type_arguments(parser, self.original) if rule == "type-arguments" else RULES[rule](parser))
+        found = list(RULES[rule](parser, self.original) if rule in EVIDENCE_RULES else RULES[rule](parser))
         for place in found: place.line = numbers[place.line - 1]
         return [p for p in found if not p.refused], [p for p in found if p.refused]
 
@@ -362,7 +364,7 @@ class FileFix:
 
     def run(self):
         """Work out the new text; raises Refusal for a file that does not compile."""
-        if "type-arguments" in self.rules: self.compile_original()
+        if EVIDENCE_RULES.intersection(self.rules): self.compile_original()
         trial = self.apply()
         if trial.places:
             if self.original is None: self.compile_original()

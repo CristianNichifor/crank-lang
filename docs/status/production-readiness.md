@@ -3,9 +3,9 @@
 ## General-purpose candidate
 
 [Batch 4](../design/general-purpose.md#delivery-order) checks the following
-workflows together. Release qualification remains open until the
-[release evidence](../design/full-language.md#ci-tree-check) matches one
-source tree and the platform exclusions have been reviewed.
+workflows together. The [#290 qualification record](qualification-290.md)
+covers the merged tree, the reviewed exclusions and the limitations of
+each runner. Changes after that tree require their own checks.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -140,11 +140,8 @@ The local I/O audit ran 30 tests across the grant, cancellation, worker
 network and WASI batch suites. Twenty-eight passed. Linux skipped the two
 Windows-only directory tests.
 
-F23 remains open for release evidence. Collect the runner results, relevant
-skip reasons and unused-feature count reports on the published tree. The
-[Batch 4 gate](../design/full-language.md#4-release-evidence) also requires
-the complete showcase, sanitizer, ownership, lockfile, fresh-build, reuse
-and instruction checks before promotion.
+F23 remained open at that snapshot. The [#290 review](qualification-290.md)
+records the later same-tree results and the remaining host limitations.
 
 ## Nightly
 

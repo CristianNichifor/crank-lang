@@ -72,6 +72,9 @@ Generic data takes `comptime` type parameters in parentheses, and is applied
 the same way: `Pool(T)`, `Buffer(u8)`, `Pair(i32)`. A call passes every
 `comptime` argument or none. With none, argument types, a known result type
 and typed returns of closures with known inputs can supply them.
+For example, `mut bytes: Buffer(u8) = try buffer.reserve(mut heap, 16)`
+gets the element type from the binding. Without a known result type,
+write `buffer.reserve(u8, mut heap, 16)`.
 
 ```crk test
 type Pair(comptime T: Type) { left: T, right: T }
@@ -120,6 +123,66 @@ test "modes at the call site" {
 An owner (a `Buffer`, a record that holds one, a token) is moved with
 `move value`; a second use after a move is E160. A function may return a
 borrow of a `ref` parameter, such as `fn payload(e: ref Entry) -> []u8`.
+
+### Slice parameters borrow the argument
+
+A read-only `[]T` parameter already borrows an array, a `Buffer(T)` or another
+slice for the call, so pass the storage itself. `view(x)` there is the same
+borrow written twice: nothing is copied either way and the loan ends with the
+call. A `mut []T` parameter takes `mut x`, never `mut view(x)` (E110).
+
+```crk test
+import "base:mem"
+
+fn total(items: []i32) -> i32 {
+    mut sum = 0
+    for x in items { sum += x }
+    return sum
+}
+
+fn first(comptime T: Type, items: []T) -> T { return items[0] }
+
+fn raise(items: mut []i32) { items[0] += 1 }
+
+test "pass the storage, not a view of it" {
+    mut table = [4]i32 { 1, 5, 2, 8 }
+    mut heap = system_allocator()
+    mut grown = try buffer.reserve(i32, mut heap, 2)
+    try buffer.push(mut grown, 3)
+    let tail: []i32 = table[2..4]
+    let whole: []i32 = table
+    let snapshot = table
+    assert_equal(total(table), 16)
+    assert_equal(total(grown), 3)
+    assert_equal(total(tail), 10)
+    assert_equal(total(whole), 16)
+    assert_equal(total(view(table)), 16)
+    raise(mut table)
+    assert_equal(first(view(table)), 2)
+    assert_equal(first(i32, table), 2)
+    assert_equal(snapshot[0], 1)
+}
+```
+
+Keep `view` where it does work the parameter cannot do:
+
+- A generic `[]T` parameter infers `T` only from a slice: `first(table)` is
+  E360, so write `first(view(table))` or `first(i32, table)`.
+- A `str` variable is not a slice: `bytes.starts_with(view(word), "a")`.
+  Only a string literal converts by itself (E103 otherwise).
+- A local needs a slice type to borrow: `let whole: []i32 = table` and
+  `let part = table[1..3]` are slices, as is `let whole = view(table)`.
+  A bare `let snapshot = table` copies the array.
+- A callee that returns a slice of its parameter borrows the same storage with
+  either spelling: changing `table` while the result is live is E172.
+
+`./crank fix view-arguments FILE --diff` shows the views it can prove
+redundant, and without `--diff` removes them. It is not part of
+`crank fix syntax`. It only touches `f(view(place))` where `f` is a declared
+function without `comptime` parameters, the parameter is a read-only `[]T`,
+`place` is a name or field path of exactly that element type and the result is
+void or a plain value. The rewritten file must emit the same C and Direct Wasm,
+or the place stays as it was.
 
 One call or record can borrow disjoint slices of a named base. The checker
 can prove boundaries such as `2 * n` and `n + n` equal for an immutable

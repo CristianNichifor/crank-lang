@@ -1,0 +1,9 @@
+// expect: R004
+
+fn main() {
+    let values = [3]i32 { 1, 2, 3 }
+    let items: []i32 = view(values)
+    mut total = 0
+    for i in 0..=items.len { total += items[i] }
+    print(total)
+}

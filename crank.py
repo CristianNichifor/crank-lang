@@ -275,6 +275,30 @@ def doc_view(args, *, platform=None):
     return 1 if diagnostics else 0
 
 
+def bundled_module_arguments(args):
+    """Replace core:name and base:name in the FILE of crank api and crank doc by the bundled file.
+
+    Returns None to continue, or the exit status after reporting a name that does not
+    resolve. Reads only the bundled library, as an import of the same name does."""
+    from crank_lang.frontend.frontend import Fault
+    from crank_lang.tooling.bundled_names import bundled_file, fault_issue, fault_text, is_bundled_name
+    args.file_label = args.file
+    if is_bundled_name(getattr(args, "check", None)):
+        raise ValueError(f"--check reads a saved copy from a file, and {args.check} is a module name. Write ./{args.check} for a file of that name.")
+    try:
+        for option in ("file", "compare"):
+            spelling = getattr(args, option, None)
+            if is_bundled_name(spelling):
+                setattr(args, option, str(bundled_file(spelling, args.target)))
+    except Fault as fault:
+        if args.command == "doc" and args.json:
+            print(json.dumps({"ok": False, "items": [], "diagnostics": [fault_issue(fault)], "examples": []}))
+        else:
+            print(fault_text(fault), file=sys.stderr)
+        return 1
+    return None
+
+
 def check_from_cache(args, source):
     """The result of crank check --cache, or None when the ordinary check must answer."""
     from crank_lang.incremental.module_cache import check_cached, differences
@@ -305,6 +329,30 @@ def display(result, failures=True):
     print(f"[{result['milliseconds']:.2f} ms{tokens}; {result['steps']} interpreter steps]", file=sys.stderr)
     if failures: show_failures(result.get("failed", ()))
     return result.get("exit_code",0 if result["ok"] else 1)
+
+def reports_one_json_object(args):
+    """Whether this check, run or test prints one JSON object, so a failure before evaluation must too.
+
+    A compiled run or test passes the program's own output through, and prints no object on success either."""
+    if not getattr(args, "json", False) or args.command not in PROGRAM_ACTIONS: return False
+    if args.command == "test" and args.docs: return True
+    backend = getattr(args, "backend", "interpreter")
+    return backend == "interpreter" or args.command == "test" and (backend == "all" or args.native_coverage)
+
+def early_failure(args, messages, issues=(), warnings=(), started=None):
+    """The --json object of a check, run or test that failed before evaluation.
+
+    It has the keys evaluate gives a program with a semantic error, so a client reads a stale
+    lock, a missing project, a parse error and a type error the same way. issues has an entry
+    for each coded diagnostic; a host error such as a missing file has only its text."""
+    result = {"ok": False, "output": [], "diagnostics": list(messages), "issues": list(issues),
+              "warnings": list(warnings)}
+    if args.command == "test" and args.docs:
+        return {**result, "passed": 0, "total": 0, "examples": []}
+    if args.command == "test" and args.native_coverage: result["failed"] = []
+    elapsed = 0.0 if started is None else round((time.perf_counter() - started) * 1000, 3)
+    return {**result, "tokens": None, "functions": [], "steps": 0, "action": args.command,
+            "stdout": "", "stdout_base64": "", "milliseconds": elapsed}
 
 # What an example reads from standard input in crank demo and crank play; any other finds it empty.
 EXAMPLE_INPUT = {
@@ -495,9 +543,16 @@ def also_doc_examples(args, status):
 
 def run_command(folders):
     """Parse and run one command; folders holds the output folder it uses until the end."""
-    p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
+    p = argparse.ArgumentParser(prog="crank", usage="crank COMMAND [OPTIONS] (crank --help lists the commands)",
+                                description=__doc__, formatter_class=DeferredColorHelpFormatter)
     # An explicit prog skips formatting the parent usage (it has no positionals).
-    sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
+    sub = p.add_subparsers(dest="command", required=True, prog=p.prog, metavar="COMMAND")
+
+    def grouped_help():
+        # Fixed-width plain text: the same bytes in any terminal.
+        from crank_lang.tooling.cli_help import render
+        return render({action.dest: action.help for action in sub._choices_actions}, __doc__)
+    p.format_help = grouped_help
     strict_help = "Reject unverified raw offsets and potentially overlapping raw slice loans"
     project_commands = {"check", "run", "test", "build", "doc", "snapshot"}
     entry_help = "Source file (default project entry or main.crk beside the nearest crank.toml)"
@@ -508,8 +563,14 @@ def run_command(folders):
     s.add_argument("--update", action="store_true", help="Record successful stdout instead of comparing it")
     s.add_argument("--backend", choices=["interpreter", "native", "wasm", "direct-wasm"], default="interpreter")
     s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")
-    for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
-        s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
+    for command, summary in (("run", "Run main on the interpreter or a chosen backend"),
+                             ("check", "Check a program and its tests without running them"),
+                             ("test", "Run test blocks; --backend all compares the four backends"),
+                             ("ast", "Print the parsed syntax tree as JSON"),
+                             ("tokens", "Print the tokens of a source file"),
+                             ("ir", "Print the typed intermediate representation as JSON"),
+                             ("effects", "Report the may-effects and host uses of each function as JSON")):
+        s = sub.add_parser(command, help=summary, formatter_class=DeferredColorHelpFormatter)
         if command in project_commands:
             suffix = ". Pass program arguments after --" if command == "run" else ""
             s.add_argument("file", nargs="?", help=entry_help + suffix)
@@ -700,7 +761,7 @@ def run_command(folders):
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
     s = sub.add_parser("doc", help="Inspect checked item documentation without running examples",
                        formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("file", nargs="?", help=entry_help)
+    s.add_argument("file", nargs="?", help=entry_help + ", or a bundled module name such as core:fs or base:mem")
     s.add_argument("--json", action="store_true", help="Report items, diagnostics and example identities as JSON")
     s.add_argument("--target", choices=["native", "wasm", "windows-msvc"],
                    help="Select target-specific module files")
@@ -785,6 +846,11 @@ def run_command(folders):
         s.add_argument("path", **({"nargs": "?", "default": "."} if command == "init" else {}),
                        help="Project directory" + (" (default: current directory)" if command == "init" else ""))
         s.add_argument("--name", help="Package name (default: directory name)")
+    s = sub.add_parser("version", help="Print the toolchain revision and the compiler digest that crank.lock records",
+                       description="Print the revision of this toolchain and the compiler line of crank.lock. "
+                                   "Reads only the toolchain directory: REVISION when installed, .git in a checkout.",
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("--json", action="store_true", help="Print one JSON object with the schema crank.version")
     s = sub.add_parser("publish", help="Publish a source package to a local registry", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("--registry", required=True, metavar="DIR")
     s.add_argument("--version", required=True, metavar="X.Y.Z")
@@ -821,14 +887,14 @@ def run_command(folders):
     s.add_argument("--check", action="store_true", help="Change nothing; exit 1 when a file is not formatted")
     s.add_argument("--skip-invalid", action="store_true", help="Leave files with lexical or parse errors alone")
     s = sub.add_parser("api", help="Print the declarations that other modules can use", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("file")
+    s.add_argument("file", help="A source file, or a bundled module name such as core:fs or base:mem")
     s.add_argument("--json", action="store_true", help="Print the whole interface in its canonical form, with the hash of each item")
     api_view = s.add_mutually_exclusive_group()
     api_view.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
     api_view.add_argument("--effects", action="store_true", help="Show inferred may-effects beside function signatures")
     comparison = s.add_mutually_exclusive_group()
     comparison.add_argument("--check", metavar="FILE", help="Print nothing but the difference from this saved copy; exit 1 when there is one")
-    comparison.add_argument("--compare", metavar="OLD_MODULE", help="Compare against earlier source and exit 1 for removals or changes needing review")
+    comparison.add_argument("--compare", metavar="OLD_MODULE", help="Compare against earlier source, a file or a bundled module name, and exit 1 for removals or changes needing review")
     s.add_argument("--target", choices=["native", "wasm"],
                    help="The target whose files are read of a module that has one per target (default: the one in the name of FILE, or native)")
     collection_arguments(s)
@@ -866,6 +932,8 @@ def run_command(folders):
         words[0] = "bounds"
     elif words[:1] == ["--explain"]:
         words[0] = "explain"
+    elif words[:1] == ["--version"]:
+        words[0] = "version"
     elif words and words[0].startswith("--explain="):
         words[:1] = ["explain", words[0].partition("=")[2]]
     if words[:1] in (["run"], ["snapshot"]) and "--" in words:
@@ -875,13 +943,18 @@ def run_command(folders):
     if args.command == "explain":
         from crank_lang.tooling.diagnostic_explanations import explain
         return explain(args.code, as_json=args.json)
+    if args.command == "version":
+        from crank_lang.tooling.version_info import version_command
+        return version_command(ROOT, as_json=args.json)
     native_lines = None
+    started = time.perf_counter()
 
-    def refused(*messages):
-        # A failed check, selection or build never produced a coverage bitmap.
-        if native_lines is not None and args.json:
+    def refused(*messages, issues=(), warnings=()):
+        # A JSON client gets one object on standard output and nothing else; a failed check,
+        # selection or build never produced a coverage bitmap either.
+        if reports_one_json_object(args):
             details = [m.decode(errors="replace") if isinstance(m, bytes) else str(m) for m in messages]
-            print(json.dumps(dict(ok=False, failed=[], output=[], diagnostics=details)))
+            print(json.dumps(early_failure(args, details, issues, warnings, started)))
         else:
             for message in messages: print(message, file=sys.stderr)
         return 1
@@ -905,24 +978,24 @@ def run_command(folders):
                     return 1
                 return refused(issue)
         if args.command in ("new", "init"):
-            from crank_lang.tooling.project_init import create_project
+            from crank_lang.tooling.project_init import create_project, next_commands
             create_project(args.path, args.name, new=args.command == "new")
             print(f"Created crank.toml and main.crk in {args.path}")
+            print("\n".join(["", "Next commands:", *("  " + line for line in next_commands(args.path))]))
             return 0
         if args.command in project_commands and args.file is None:
             from crank_lang.tooling.project_entry import project_entry
             try:
                 args.file = str(project_entry(Path.cwd()))
             except (ValueError, OSError) as error:
-                if not getattr(args, "json", False):
+                # check, run and test report it as any other early failure, in the handlers below.
+                if args.command != "doc" or not getattr(args, "json", False):
                     raise
-                result = dict(ok=False, diagnostics=[str(error)])
-                if args.command == "doc":
-                    result.update(items=[], examples=[])
-                else:
-                    result.update(output=[], issues=[], warnings=[])
-                print(json.dumps(result))
+                print(json.dumps(dict(ok=False, diagnostics=[str(error)], items=[], examples=[])))
                 return 1
+        if args.command in ("api", "doc"):
+            named = bundled_module_arguments(args)
+            if named is not None: return named
         if args.command == "snapshot":
             from crank_lang.tooling.snapshot import snapshot
             return snapshot(args, program_args)
@@ -1112,7 +1185,7 @@ def run_command(folders):
         if args.command == "api":
             from crank_lang.tooling.module_api import api
             return api(args.file, as_json=args.json, declared=args.declared, check=args.check,
-                       target=args.target, effects=args.effects, compare=args.compare)
+                       target=args.target, effects=args.effects, compare=args.compare, label=args.file_label)
         if args.command == "report":
             from crank_lang.tooling.unsafe_report import report_unsafe
             linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
@@ -1282,7 +1355,8 @@ def run_command(folders):
         if selected!="interpreter" and args.command in {"run","test"}:
             if not (selected == "all" and args.command == "test"): report_warnings(checker, source, args.file)
             if diagnostics:
-                return refused(*(d.render(source, args.file) for d in diagnostics))
+                return refused(*(d.render(source, args.file) for d in diagnostics), issues=[d.issue() for d in diagnostics],
+                               warnings=render_warnings(checker, source, args.file) if selected == "all" else ())
             if args.command=="test":
                 from crank_lang.tooling.run_tests import cases, run_compiled, select
                 chosen, selection = select(cases([n for n in checker.program.children if n.kind=="test"], args.file),
@@ -1299,8 +1373,8 @@ def run_command(folders):
                 _, wasm_checker, wasm_diagnostics, _ = compile_path(args.file, target="wasm")
                 wasm_diagnostics = unsafe_policy(args, wasm_checker, wasm_diagnostics)
                 if wasm_diagnostics:
-                    for d in wasm_diagnostics: print(d.render(source, args.file), file=sys.stderr)
-                    return 1
+                    return refused(*(d.render(source, args.file) for d in wasm_diagnostics),
+                                   issues=[d.issue() for d in wasm_diagnostics])
                 wasm_checker.testing = wasm_checker.program_only = wasm_checker.include_tests = True
                 wasm_folder = folder / "wasm"
             if selected == "direct-wasm":
@@ -1377,7 +1451,7 @@ def run_command(folders):
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
         return also_doc_examples(args, display(result))
     except Fault as e:
-        return refused(e.diagnostic.render(source, args.file))
+        return refused(e.diagnostic.render(source, args.file), issues=[e.diagnostic.issue()])
     except subprocess.CalledProcessError as e:
         return refused(e.stderr or str(e))
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:

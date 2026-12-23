@@ -14,9 +14,18 @@ round, defers a call or declares i again sits in a scope of its own before it:
 There a continue of this loop leaves that inner scope (attribute "latched"), so
 every round reaches the one step. i < end holds whenever the step runs, so it
 cannot overflow, even when b is the largest value of the type.
+
+for i in a..=b runs the round i == b too. Its loop tests i <= end and leaves
+after that round, before the step:
+
+        while i <= end { BODY  if i == end { break }  i += 1 }
+
+BODY sits in a scope of its own under the same conditions, so a continue still
+reaches the exit test. The step runs only under i < end and cannot overflow; a
+loop that ends at the largest value of its type leaves through the exit test.
 """
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.frontend.frontend import BOOL, Node, Ty, constant_integer
+from crank_lang.frontend.frontend import BOOL, Node, Ty, clone_ast, constant_integer
 from crank_lang.integer_types import INTEGER_TYPES
 
 USIZE, BYTE = Ty("usize"), Ty("u8")
@@ -26,6 +35,7 @@ def lower_range(checker, n):
     """Check the range loop n and turn it into the tree above."""
     start, end = n.children
     token, index, body, label = n.token, n.value, n.attrs["body"], n.attrs.get("label")
+    inclusive = bool(n.attrs.get("inclusive"))
     start, end = folded(start), folded(end)
     if untyped(start) and untyped(end): bound_type = BYTE if "byte" in {**start.attrs, **end.attrs} else USIZE
     else: bound_type = USIZE if untyped(end) else stable_type(checker, end, index, body)
@@ -68,20 +78,31 @@ def lower_range(checker, n):
         # With two literals, or one, the literal takes the type of the other end.
         ty = declare(index, start, bound_type if untyped(start) else None, loop_index=True)
         if literals: checker.scopes[-1][index].literal_start = values[0]
-        if limit is end and bound_type is None: declare(held, end, ty, hidden=True); limit = None
+        # A negative integer expression remains a prefix or binary node so its
+        # operands are checked in the induction type. Evaluate it exactly once,
+        # then give both the guard and final iteration test the same binding.
+        if limit is end and (bound_type is None or (end.kind != "literal" and untyped(end))):
+            declare(held, end, ty, hidden=True)
+            limit = None
         if limit is None: limit = Node("name", token, held)
-        condition = Node("binary", token, "<", [Node("name", token, index), limit])
+        condition = Node("binary", token, "<=" if inclusive else "<", [Node("name", token, index), limit])
         floor = constant_integer(start)
         if floor is not None and floor > 0: condition.attrs["index_floor"] = floor
         step = Node("assign", token, "+=", [Node("name", token, index, attrs={"loop_step": True}), Node("literal", token, 1)])
         # Read only by a --no-trap build, which accepts this one step without a check.
         step.attrs["step_proof"] = "the step runs only under i < end, so i + 1 is at most end"
+        tail = [step]
+        if inclusive:
+            # The last round leaves here, so the step never runs at i == end.
+            condition.attrs["range_inclusive"] = True
+            last = Node("binary", token, "==", [Node("name", token, index), clone_ast(limit)])
+            tail.insert(0, Node("if", token, None, [last], {"body": [Node("break", token)], "else": [], "range_exit": True}))
         latched = continues_loop(body, label)
         if latched: step.attrs["range_step"] = True
         if latched or any(m.kind == "defer" or index in declared(m) for m in body):
             body = [Node("if", token, None, [Node("literal", token, True)],
                          {"body": body, "else": [], "match_scope": True, "range_scope": True, **({"latched": True, "label": label} if latched else {})})]
-        loop = Node("while", token, None, [condition], {"body": [*body, step]})
+        loop = Node("while", token, None, [condition], {"body": [*body, *tail]})
         if label is not None: loop.attrs["label"] = label
         checker.stmt(loop)
         statements.append(loop)

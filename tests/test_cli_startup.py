@@ -2,6 +2,7 @@
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -38,3 +39,21 @@ class StartupTests(unittest.TestCase):
         modules = self.modules("check", "examples/numeric.crk")
         self.assertIn("crank_lang.ir.ir", modules)
         self.assertNotIn("crank_lang.interpreter.runtime", modules)
+
+    def test_native_emission_does_not_load_the_wasm_emitter(self):
+        # --emit c stops before the C compiler, so the probe needs no toolchain.
+        with tempfile.TemporaryDirectory() as folder:
+            modules = self.modules("build", "examples/numeric.crk", "--target", "native", "--emit", "c",
+                                   "-o", folder)
+            self.assertTrue((Path(folder) / "module.c").is_file())
+        self.assertIn("crank_lang.backends.c.backend", modules)
+        self.assertIn("crank_lang.backends.shared.place_addresses", modules)
+        self.assertNotIn("crank_lang.backends.direct_wasm.direct_wasm", modules)
+        self.assertNotIn("crank_lang.backends.direct_wasm.direct_wasm_memory", modules)
+
+    def test_both_emitters_share_the_address_walks(self):
+        from crank_lang.backends.direct_wasm import direct_wasm_memory
+        from crank_lang.backends.shared import place_addresses
+        for name in ("address_taken_bindings", "stable_view_bindings"):
+            with self.subTest(name=name):
+                self.assertIs(getattr(direct_wasm_memory, name), getattr(place_addresses, name))

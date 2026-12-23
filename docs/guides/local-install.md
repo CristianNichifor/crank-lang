@@ -12,6 +12,8 @@ python3 scripts/install.py "$HOME/crank-local"
 export PATH="$HOME/crank-local:$PATH"
 cd "$HOME"
 crank --help
+crank --version
+crank --explain E172
 cat "$HOME/crank-local/REVISION"
 ```
 
@@ -21,6 +23,8 @@ On Windows, run these commands in PowerShell.
 python scripts/install.py "$HOME\crank-local"
 Set-Location $HOME
 python "$HOME\crank-local\crank" --help
+python "$HOME\crank-local\crank" --version
+python "$HOME\crank-local\crank" --explain E172
 Get-Content "$HOME\crank-local\REVISION"
 ```
 

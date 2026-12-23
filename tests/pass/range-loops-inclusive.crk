@@ -1,0 +1,185 @@
+import "base:mem"
+
+error Error { include mem.Error }
+
+type Table { count: usize, cells: [4]i32 }
+
+fn mark(trace: mut [4]i32, at: usize, by: i32) { trace[at] += by }
+
+fn step(calls: mut i32, value: i32) -> i32 {
+    calls = calls * 10 + value
+    return value
+}
+
+fn sum_through(values: []i32, last: usize) -> i32 {
+    mut total = 0
+    for i in 0..=last { total += values[i] }
+    return total
+}
+
+fn sum_below(values: []i32) -> i32 {
+    mut total = 0
+    for i in 0..values.len { total += values[i] }
+    return total
+}
+
+fn before(values: []i32) -> i32 {
+    mut total = 0
+    for i in 1..=values.len - 1 { total += values[i - 1] }
+    return total
+}
+
+fn leaves(limit: i32, trace: mut [4]i32) -> i32 {
+    for i in 0..=limit {
+        defer mark(mut trace, 0, 1)
+        if i == 1 { continue }
+        defer mark(mut trace, 1, 1)
+        if i == 4 { break }
+        if i == 7 { return i }
+    }
+    return -1
+}
+
+fn owners(rounds: usize) -> Error!usize {
+    mut heap = system_allocator()
+    mut kept: usize = 0
+    for i in 0..=rounds {
+        mut items = try buffer.reserve(usize, mut heap, 2)
+        try buffer.push(mut items, i)
+        if i % 2 == 1 { continue }
+        if i == 8 { break }
+        kept += items[0]
+    }
+    return kept
+}
+
+fn pairs(size: usize) -> usize {
+    mut found: usize = 0
+    rows: for row in 0..=size {
+        for column in 0..=size {
+            if column > row { continue rows }
+            if row == size and column == 1 { break rows }
+            found += 1
+        }
+    }
+    return found
+}
+
+test "an inclusive range runs its end" {
+    let values = [5]i32 { 1, 2, 3, 9, 5 }
+    assert_equal(sum_through(view(values), 4), 20)
+    assert_equal(sum_through(view(values), 0), 1)
+    assert_equal(sum_below(view(values)), 20)
+    assert_equal(before(view(values)), 15)
+    mut rounds = 0
+    for i in 3..=3 { rounds += 1 }
+    assert_equal(rounds, 1)
+    for i in 5..=2 { assert(false) }
+    for i in 4..=3 { assert(false) }
+    for i in 2 as i32..=-2 { assert(false) }
+    mut signed = 0
+    for i in -2 as i32..=2 { signed += i * i }
+    assert_equal(signed, 10)
+    mut letters: u32 = 0
+    for c in 'a'..='z' { letters += 1 }
+    assert_equal(letters, 26)
+    assert_equal(pairs(3), 7)
+}
+
+test "a half-open range still leaves out its end" {
+    mut rounds = 0
+    for i in 0..4 { rounds += 1 }
+    assert_equal(rounds, 4)
+    for i in 3..3 { assert(false) }
+    mut last: u8 = 0
+    for i in 250 as u8..255 { last = i }
+    assert_equal(last, 254)
+}
+
+test "the largest value of a type is the last round" {
+    mut rounds = 0
+    mut last: u8 = 0
+    for i in 250 as u8..=255 {
+        rounds += 1
+        last = i
+    }
+    assert_equal(rounds, 6)
+    assert_equal(last, 255)
+    mut bytes = 0
+    for i in 0 as u8..=255 { bytes += 1 }
+    assert_equal(bytes, 256)
+    let top: i32 = 2147483647
+    mut odd = 0
+    for i in top - 3..=top {
+        if i % 2 == 0 { continue }
+        odd += 1
+    }
+    assert_equal(odd, 2)
+    mut skipped = 0
+    for i in top - 1..=top {
+        skipped += 1
+        if i == top { continue }
+    }
+    assert_equal(skipped, 2)
+    mut left = 0
+    for i in top - 1..=top {
+        left += 1
+        if i == top { break }
+    }
+    assert_equal(left, 2)
+    let most: u64 = 18446744073709551615
+    mut wide = 0
+    for i in most - 2..=most { wide += 1 }
+    assert_equal(wide, 3)
+    let size: usize = 18446744073709551615
+    mut sizes = 0
+    for i in size..=size { sizes += 1 }
+    assert_equal(sizes, 1)
+    let high: i64 = 9223372036854775807
+    mut long = 0
+    for i in high - 1..=high { long += 1 }
+    assert_equal(long, 2)
+    let low: i8 = -128
+    mut small = 0
+    for i in low..=127 { small += 1 }
+    assert_equal(small, 256)
+    for i in 127 as i8..=low { assert(false) }
+}
+
+test "every exit cleans up once" {
+    mut trace = [4]i32 { repeat 0 }
+    assert_equal(leaves(3, mut trace), -1)
+    assert_equal(trace, [4]i32 { 4, 3, 0, 0 })
+    assert_equal(leaves(9, mut trace), -1)
+    assert_equal(trace, [4]i32 { 9, 7, 0, 0 })
+    assert_equal(owners(4) catch 0, 6)
+    assert_equal(owners(20) catch 0, 12)
+}
+
+test "both ends are read once, in order" {
+    mut calls = 0
+    mut rounds = 0
+    for i in step(mut calls, 1)..=step(mut calls, 4) { rounds += i }
+    assert_equal(calls, 14)
+    assert_equal(rounds, 10)
+    mut count: usize = 3
+    mut seen: usize = 0
+    for i in 0..=count {
+        count += 1
+        seen += 1
+    }
+    assert_equal(seen, 4)
+    assert_equal(count, 7)
+    mut table = Table { count: 1, cells: [4]i32 { repeat 0 } }
+    for i in 0..=table.count {
+        table.count = 3
+        table.cells[i] += 1
+    }
+    assert_equal(table.cells, [4]i32 { 1, 1, 0, 0 })
+    let i: usize = 2
+    mut hidden: usize = 0
+    for i in i..=i + 1 { hidden += i }
+    assert_equal(hidden, 5)
+}
+
+fn main() {}

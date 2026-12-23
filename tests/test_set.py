@@ -87,7 +87,7 @@ fn run() -> maps.Error!i64 {
     let after = live_allocations()
     if try set.insert(mut s, view([0]u8 {})) { return -6 }
     if live_allocations() != after or set.size(s) != 41 { return -7 }
-    if !set.has(mut s, view([0]u8 {})) or set.has(mut s, view(key(40))) { return -8 }
+    if !set.has(s, view([0]u8 {})) or set.has(s, view(key(40))) { return -8 }
     return set.size(s) as i64
 }
 export extern "C" fn probe() -> i64 { return run() catch -100 }
@@ -117,7 +117,7 @@ fn run() -> maps.Error!i64 {
         let word = bad[i..i + 2]
         if set.insert(mut s, word) != invalid() { return -2 }
         if live_allocations() != live or set.size(s) != 1 { return -3 }
-        if set.has(mut s, word) { return -4 }
+        if set.has(s, word) { return -4 }
         i += 2
     }
     // A lone surrogate and an overlong form are also rejected.
@@ -157,12 +157,12 @@ fn run() -> maps.Error!i64 {
     word[2] = 99
     if !(try set.insert(mut s, view(word))) { return -1 }
     word[1] = 120
-    if !set.has(mut s, view([3]u8 {97, 98, 99})) { return -2 }
-    if set.has(mut s, view(word)) { return -3 }
+    if !set.has(s, view([3]u8 {97, 98, 99})) { return -2 }
+    if set.has(s, view(word)) { return -3 }
     let freed = move word
-    if !set.has(mut s, view([3]u8 {97, 98, 99})) { return -4 }
+    if !set.has(s, view([3]u8 {97, 98, 99})) { return -4 }
     // Prefixes and extensions are distinct keys.
-    if set.has(mut s, view([2]u8 {97, 98})) or set.has(mut s, view([4]u8 {97, 98, 99, 0})) { return -5 }
+    if set.has(s, view([2]u8 {97, 98})) or set.has(s, view([4]u8 {97, 98, 99, 0})) { return -5 }
     if !(try set.insert(mut s, view([4]u8 {97, 98, 99, 0}))) { return -6 }
     return set.size(s) as i64
 }
@@ -202,12 +202,12 @@ fn run() -> maps.Error!i64 {{
     let live = live_allocations()
     i = 0
     while i < {count} {{
-        if !set.has(mut s, all[i * 6..i * 6 + 6]) {{ return -2 }}
+        if !set.has(s, all[i * 6..i * 6 + 6]) {{ return -2 }}
         if try set.insert(mut s, all[i * 6..i * 6 + 6]) {{ return -3 }}
         i += 1
     }}
     if live_allocations() != live {{ return -4 }}
-    if set.has(mut s, view({array(absent)})) {{ return -5 }}
+    if set.has(s, view({array(absent)})) {{ return -5 }}
     return set.size(s) as i64
 }}
 export extern "C" fn probe() -> i64 {{ return run() catch -100 }}
@@ -286,10 +286,10 @@ fn fill(s: mut set.Set, from: u32) -> Error!u32 {
 fn check(s: mut set.Set, count: u32) -> Error!void {
     mut i: u32 = 0
     while i < count {
-        if !set.has(mut s, view(key(i))) { fail Error.Lost }
+        if !set.has(s, view(key(i))) { fail Error.Lost }
         i += 1
     }
-    if set.has(mut s, view(key(count))) { fail Error.Phantom }
+    if set.has(s, view(key(count))) { fail Error.Phantom }
     if set.size(s) != count as usize { fail Error.Size }
     // Duplicates still answer false without allocating, even when full.
     let live = live_allocations()

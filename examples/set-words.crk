@@ -37,8 +37,8 @@ fn run() -> Error!i32 {
     }
     print("fresh", fresh, "again", again, "size", set.size(s), "no allocation", live_allocations() == before)
     let accent = [3]u8 { 99, 195, 169 }
-    print("accent", try set.insert(mut s, accent), try set.insert(mut s, accent), set.has(mut s, accent), set.size(s))
-    print("has", set.has(mut s, word(3)), set.has(mut s, word(500)), set.has(mut s, [2]u8 { 255, 0 }))
+    print("accent", try set.insert(mut s, accent), try set.insert(mut s, accent), set.has(s, accent), set.size(s))
+    print("has", set.has(s, word(3)), set.has(s, word(500)), set.has(s, [2]u8 { 255, 0 }))
     let mid = live_allocations()
     bad_key(mut s) catch print("invalid key rejected, size", set.size(s), "live same", live_allocations() == mid)
     return set.size(s) as i32

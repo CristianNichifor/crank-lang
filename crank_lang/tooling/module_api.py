@@ -172,8 +172,10 @@ def api_text(source, interface=None):
     return "".join(shown[at] + "\n" for at in sorted(shown))
 
 
-def api(path, *, as_json=False, declared=False, check=None, target=None, effects=False, compare=None):
-    """Print the interface of one module, or compare it with the file check; return the exit status."""
+def api(path, *, as_json=False, declared=False, check=None, target=None, effects=False, compare=None, label=None):
+    """Print the interface of one module, or compare it with the file check; return the exit status.
+
+    label is how the caller spelled the module when path is the file of a bundled name."""
     interface = Interface(path, target, include_may_effects=effects and not declared)
     if compare is not None:
         from .api_compatibility import report
@@ -189,6 +191,6 @@ def api(path, *, as_json=False, declared=False, check=None, target=None, effects
     if check is None:
         sys.stdout.write(text)
         return 0
-    difference = list(difflib.unified_diff(Path(check).read_text().splitlines(True), text.splitlines(True), check, str(path)))
+    difference = list(difflib.unified_diff(Path(check).read_text().splitlines(True), text.splitlines(True), check, str(label or path)))
     sys.stdout.writelines(difference)
     return 1 if difference else 0

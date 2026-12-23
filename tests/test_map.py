@@ -124,7 +124,7 @@ fn on_the_heap() -> map.Error!i32 {
         if map.set(i32, mut m, k, 3) != invalid() { return 4 }
         if core_set.insert(mut s, k) != invalid_b() { return 5 }
         if live_allocations() != base { return 6 }
-        if map.contains(i32, mut m, k) { return 7 }
+        if map.contains(i32, m, k) { return 7 }
         i += 1
     }
     if map.len(i32, m) != 2 or core_set.size(s) != 2 { return 8 }
@@ -134,7 +134,7 @@ fn on_the_heap() -> map.Error!i32 {
     try map.set(i32, mut m, view([3]u8 {226, 130, 172}), 4)
     if !(try core_set.insert(mut s, view([2]u8 {195, 169}))) { return 11 }
     if map.len(i32, m) != 4 or core_set.size(s) != 3 { return 12 }
-    if !map.contains(i32, mut m, view([3]u8 {226, 130, 172})) { return 13 }
+    if !map.contains(i32, m, view([3]u8 {226, 130, 172})) { return 13 }
     return 0
 }
 fn in_arena() -> Error!i32 {
@@ -314,7 +314,7 @@ fn run() -> map.Error!i32 {{
     let second = try verify(mut m, 3)
     if second != 0 {{ return second }}
     let gone = {array(absent)}
-    if map.contains(i32, mut m, gone) {{ return 5 }}
+    if map.contains(i32, m, gone) {{ return 5 }}
     if !absent(m, gone) {{ return 6 }}
     return 0
 }}
@@ -355,7 +355,7 @@ fn main() -> map.Error!void {{
     for id in probes {{
         let start = id as usize * 6
         let key = keys[start..start + 6]
-        if map.contains(mut m, key) {{
+        if map.contains(m, key) {{
             assert_equal(try map.take_ordered(mut m, key), id)
         }} else {{
             try map.add(mut m, key, id)
@@ -388,12 +388,12 @@ fn run() -> map.Error!i32 {
     if map.add(Buffer(u8), mut m, name, try buffer(u8, mut heap, 5)) != dup() { return 3 }
     if live_allocations() != after { return 4 }
     // Lookups never validate: an invalid slice simply matches nothing.
-    if map.contains(Buffer(u8), mut m, bad) { return 5 }
-    if !map.contains(Buffer(u8), mut m, name) { return 6 }
+    if map.contains(Buffer(u8), m, bad) { return 5 }
+    if !map.contains(Buffer(u8), m, name) { return 6 }
     let empty = [0]u8 {}
-    if map.contains(Buffer(u8), mut m, empty) { return 7 }
+    if map.contains(Buffer(u8), m, empty) { return 7 }
     try map.add(Buffer(u8), mut m, empty, try buffer(u8, mut heap, 0))
-    if !map.contains(Buffer(u8), mut m, empty) or map.len(Buffer(u8), m) != 2 { return 8 }
+    if !map.contains(Buffer(u8), m, empty) or map.len(Buffer(u8), m) != 2 { return 8 }
     mut c = try map.new(i32, mut heap, 0)
     if map.set(i32, mut c, bad, 1) != invalid() { return 9 }
     if !absent(c, name) { return 10 }
@@ -469,7 +469,7 @@ fn check(m: mut map.Map(i32), upto: u32) -> bool {
         i += 1
     }
     let next = key(upto)
-    return !map.contains(i32, mut m, next) and map.len(i32, m) == upto as usize
+    return !map.contains(i32, m, next) and map.len(i32, m) == upto as usize
 }
 // Adds keys from `from` until an allocation failure; any other error is a fault.
 fn fill(m: mut map.Map(i32), from: u32) -> u32 {
@@ -556,7 +556,7 @@ fn main() {}
                     let before = map.len(m)
                     if !added(mut m, key, i as i32) {
                         assert_equal(map.len(m), before)
-                        assert(!map.contains(mut m, key))
+                        assert(!map.contains(m, key))
                         try map.add(mut m, key, i as i32)
                     }
                     assert_equal(map.len(m), before + 1)

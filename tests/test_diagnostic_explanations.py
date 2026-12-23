@@ -52,8 +52,14 @@ class ExplanationTests(unittest.TestCase):
         self.assertEqual(text.returncode, 0, text.stderr)
         self.assertEqual(data.returncode, 0, data.stderr)
         entry = json.loads(data.stdout)
-        for key in ('code', 'summary', 'reference', 'suggestion'):
+        for key in ('code', 'summary', 'suggestion'):
             self.assertIn(entry[key], text.stdout)
+        # Away from the toolchain root, text mode names a page that opens from here.
+        self.assertEqual(text.stdout.splitlines()[-1], f"See {ROOT / entry['reference']}")
+        self.assertTrue((ROOT / entry['reference']).is_file())
+        local = subprocess.run([sys.executable, ROOT / 'crank', '--explain', 'E160'], cwd=ROOT,
+                               text=True, capture_output=True, timeout=60)
+        self.assertEqual(local.stdout.splitlines()[-1], 'See ' + entry['reference'])
         self.assertIn('move', text.stdout)
 
     def test_registry_and_guides(self):
@@ -73,6 +79,21 @@ class ExplanationTests(unittest.TestCase):
                 entry = explanations.lookup(code)
                 self.assertIn(term, entry['summary'] + (entry['suggestion'] or ''))
         self.assertIsNone(explanations.lookup('E191')['suggestion'])
+
+    def test_missing_registry_names_the_absolute_path(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(explanations, 'ROOT', Path(folder)):
+            entry = explanations.lookup('W001')
+            self.assertFalse(entry['ok'])
+            self.assertIn(str(Path(folder) / explanations.REGISTRY), entry['error'])
+            # Codes with a built-in summary need no registry.
+            self.assertTrue(explanations.lookup('E160')['ok'])
+
+    def test_references_cover_every_answer(self):
+        pages = explanations.references()
+        self.assertEqual(pages, sorted(set(pages)))
+        self.assertIn(explanations.REGISTRY, pages)
+        for code in explanations.GUIDANCE:
+            self.assertIn(explanations.lookup(code)['reference'], pages)
 
     def test_unknown_reserved_and_malformed(self):
         for code in ('E250', 'E270', 'E308', 'E394', 'E769', 'E806', 'E999', 'X160', 'E1600', '../E160'):

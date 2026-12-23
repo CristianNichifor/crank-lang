@@ -32,7 +32,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               write_profile_evidence)
 from crank_lang.backends.direct_wasm import wasm_numeric
 from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
-from crank_lang.backends.direct_wasm.wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
+from crank_lang.backends.direct_wasm.wasm_code import (branch_and_exits, drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        remove_local_copies, reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm import wasm_inline
 from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, masked_count, proven_floor_divisor,
@@ -101,7 +101,7 @@ def _rewritten(code, local_count, function_arity, debug_frames=(), *, verify=Non
     if verify:
         verify("promote_frame_cells", code, len(cells))
     for rewrite in (merge_frames, forward_loads, flatten_or, mask_tests, drop_masked_range_checks,
-                    tee_pairs, reuse_checked_byte_loads, thread_width_chains):
+                    tee_pairs, reuse_checked_byte_loads, thread_width_chains, branch_and_exits):
         before = code
         code = rewrite(code)
         if verify:

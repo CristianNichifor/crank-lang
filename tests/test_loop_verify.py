@@ -22,6 +22,15 @@ RANGE = """export extern "C" fn probe(n: u32) -> u32 {
     return sum
 }
 """
+INCLUSIVE = """export extern "C" fn probe(n: u32) -> u32 {
+    mut sum: u32 = 0
+    for i in 3..=n {
+        if i == 5 { continue }
+        sum += i
+    }
+    return sum
+}
+"""
 WHILE = """export extern "C" fn probe(n: usize) -> usize {
     let slots = [2]usize { 0, n }
     mut i: usize = slots[0]
@@ -69,6 +78,52 @@ class LoopVerificationTests(unittest.TestCase):
                     with pass_verify.verification(target), self.assertRaisesRegex(IRInvariantError, "range induction"):
                         backend(ir).generate()
 
+    def test_inclusive_range_replay_requires_the_exit_before_the_step(self):
+        changes = ("no exit", "strict guard", "other limit", "unmarked exit", "exit falls through",
+                   "labelled exit", "half-open marked", "exit elsewhere")
+        for backend, target, _ in BACKENDS:
+            for change in changes:
+                with self.subTest(target=target, change=change):
+                    ir = program(RANGE if change == "half-open marked" else INCLUSIVE)
+                    body = ir.functions["probe"].children
+                    loop = next(n for n in pass_verify.nodes(body) if n.kind == "while")
+                    guard, steps = loop.children[0], loop.attrs["body"]
+                    if change == "half-open marked":
+                        guard.attrs["range_inclusive"] = True
+                    else:
+                        leave = steps[-2]
+                        self.assertEqual((guard.value, leave.kind, leave.attrs.get("range_exit")), ("<=", "if", True))
+                        if change == "no exit":
+                            del steps[-2]
+                        elif change == "strict guard":
+                            guard.value = "<"
+                        elif change == "other limit":
+                            leave.children[0].children[1] = deepcopy(leave.children[0].children[0])
+                        elif change == "unmarked exit":
+                            leave.attrs.pop("range_exit")
+                        elif change == "exit falls through":
+                            leave.attrs["body"] = []
+                        elif change == "labelled exit":
+                            leave.attrs["body"][0].value = "outer"
+                        else:
+                            body[0].attrs["range_exit"] = True
+                    with pass_verify.verification(target), self.assertRaisesRegex(IRInvariantError, "range induction"):
+                        backend(ir).generate()
+
+    def test_negative_range_limits_verify_after_lowering(self):
+        for op in ("..", "..="):
+            for end in ("-2", "(1 - 3)", "-128"):
+                with self.subTest(op=op, end=end), pass_verify.verification("both"):
+                    program("fn main() { for i in -3 as i8" + op + end + " { print(i) } }")
+
+    def test_inclusive_range_keeps_its_own_condition_in_c(self):
+        counting = INCLUSIVE.replace("if i == 5 { continue }", "").replace("sum += i", "sum += 2")
+        for source in (INCLUSIVE, counting):
+            with self.subTest(source=source):
+                emitted = CBackend(program(source)).generate()[0]
+                self.assertNotIn("; UNI_LOOP_END(", emitted)
+        self.assertIn("; UNI_LOOP_END(", CBackend(program(counting.replace("..=", ".."))).generate()[0])
+
     def test_while_write_invalidates_the_guard_before_the_increment(self):
         for backend, target, producer in BACKENDS:
             with self.subTest(target=target):
@@ -78,7 +133,8 @@ class LoopVerificationTests(unittest.TestCase):
                         backend(ir).generate()
 
     def test_valid_step_checks_preserve_generated_bytes(self):
-        for source in (RANGE, RANGE.replace("if i == 5 { continue }", ""), WHILE,
+        for source in (RANGE, RANGE.replace("if i == 5 { continue }", ""), INCLUSIVE,
+                       INCLUSIVE.replace("if i == 5 { continue }", ""), WHILE,
                        WHILE.replace("i = n", "if n == 0 { break }")):
             for backend, target, _ in BACKENDS:
                 with self.subTest(source=source, target=target):
