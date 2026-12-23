@@ -13,7 +13,7 @@ output is computed in Python without reading any compiler result.
 
 Wall time and peak memory depend on the machine; lines, bytes, tokens and
 hashes do not. Sizes above 10,000 lines need --allow-large. Every measured
-process runs under an address-space limit and a timeout.
+process runs under a POSIX address-space limit and a timeout.
 
 Example (small, about a minute):
   python3 tools/bench/benchmark_compiler_rate.py --lines 2000 --output outputs/compiler-rate/local
@@ -55,7 +55,7 @@ def _launch(config_path):
     with open(config["stdout"], "wb") as out, open(config["stderr"], "wb") as err:
         started = time.perf_counter_ns()
         child = subprocess.Popen(config["args"], stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                 env=config["env"], cwd=config["cwd"], start_new_session=True)
+                                 cwd=config["cwd"], start_new_session=True)
         try:
             status = child.wait(config["timeout"])
         except subprocess.TimeoutExpired:
@@ -231,14 +231,16 @@ def phase_command(phase, source, out, *, release=False):
 def measure_process(args, folder, settings, *, timeout=None):
     """One bounded process through the launcher. The folder keeps its stdout and stderr."""
     folder.mkdir(parents=True, exist_ok=True)
-    config = {"args": [str(arg) for arg in args], "env": settings["env"], "cwd": str(ROOT),
+    config = {"args": [str(arg) for arg in args], "cwd": str(ROOT),
               "timeout": settings["timeout_seconds"] if timeout is None else timeout,
               "address_space_bytes": settings["address_space_bytes"], "cpu": settings["cpu"],
               "stdout": str(folder / "stdout.txt"), "stderr": str(folder / "stderr.txt"),
               "result": str(folder / "process.json")}
+    # Pass the environment through the process boundary only. Benchmark
+    # artifacts can be published and must never contain the whole environment.
     write_json(folder / "launch.json", config)
     launcher = subprocess.run([sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--launch",
-                               str(folder / "launch.json")], capture_output=True, text=True)
+                               str(folder / "launch.json")], env=settings["env"], capture_output=True, text=True)
     if launcher.returncode:
         raise RateError(f"launcher failed: {launcher.stderr.strip()}")
     result = json.loads((folder / "process.json").read_text(encoding="utf-8"))
@@ -426,7 +428,11 @@ def measure(output, *, sizes=(), lines=None, modules=None, projects=(), phases=P
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         raise RateError("the output folder must be new or empty; keep old evidence and choose another")
     workloads = [prepare_project(index, path) for index, path in enumerate(projects)]
-    environment = {key: value for key, value in os.environ.items()}
+    if os.name != "posix":
+        raise RateError("timed runs require POSIX resource limits and process groups")
+    if cpu is not None and (not hasattr(os, "sched_getaffinity") or cpu not in os.sched_getaffinity(0)):
+        raise RateError("select an available CPU on a host with CPU affinity support")
+    environment = os.environ.copy()
     environment["UNI_NATIVE_JOBS"] = str(jobs)
     settings = {"phases": [phase for phase in PHASES if phase in phases], "samples": samples,
                 "allow_large": allow_large, "timeout_seconds": timeout, "run_timeout_seconds": run_timeout,

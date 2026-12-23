@@ -85,6 +85,18 @@ class LimitTests(unittest.TestCase):
                 rate.measure(out, lines=40)
             self.assertEqual((out / "old.json").read_text(), "{}")
 
+    def test_launch_artifact_omits_environment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "sample"
+            settings = {"env": {"PRIVATE": "never-publish"}, "timeout_seconds": 1,
+                        "address_space_bytes": 1000000, "cpu": None}
+            with patch.object(rate.subprocess, "run", side_effect=RuntimeError("stop")) as launch:
+                with self.assertRaisesRegex(RuntimeError, "stop"):
+                    rate.measure_process(["example"], folder, settings)
+            self.assertEqual(launch.call_args.kwargs["env"], settings["env"])
+            self.assertNotIn("never-publish", (folder / "launch.json").read_text())
+
+    @unittest.skipUnless(rate.os.name == "posix", "uses POSIX resource limits")
     def test_a_large_project_stops_before_its_samples(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "main.crk"
@@ -98,6 +110,7 @@ class LimitTests(unittest.TestCase):
             self.assertEqual(entry["phases"], {})
 
 
+@unittest.skipUnless(rate.os.name == "posix", "uses POSIX resource limits")
 class MeasurementTests(unittest.TestCase):
     """One real run: 60 generated lines and a three-line project, two fresh samples of each phase."""
 
