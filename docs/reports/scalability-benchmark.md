@@ -72,3 +72,29 @@ Executable/Wasm hashes must match verification on every measurement build.
 Immutable verification snapshots are rehashed after measurement; only the working
 build directories may change. Sizes and engines use fixed order, with sequential
 edit scenarios; this harness does not claim randomized sampling or collect peak RSS.
+
+## Single-threaded compiler throughput
+
+For a fresh process on a POSIX host, run the following from the repository root.
+Choose a new output directory each time.
+
+```sh
+python3 tools/bench/benchmark_compiler_rate.py --size 10k \
+  --project applications/log_summary --phases emit --samples 3 \
+  --output outputs/compiler-rate/serial
+```
+
+The `emit` timer includes Python startup, parsing, checking, lowering and writing
+C. Compare this with the [roadmap](../../ROADMAP.md#large-builds-before-self-hosting)
+compiler-only target by reporting startup separately. Each sample has its own
+output directory. Record the Python bytecode cache state and host load from
+`report.json`. A fresh process can still read cached Python bytecode.
+
+Use `--phases emit native --jobs 1` to also measure a clean build through
+native linking. The jobs setting controls external native compilation.
+It leaves the Crank frontend single-threaded. Generated programs run against
+an independent expected result after native timing. Project programs are
+built without running them. Use `--allow-large` for workloads over 10,000
+lines. Count each input file once, including imported code. The report
+separates bundled source counts and shows repeated line content through the
+distinct line count.
