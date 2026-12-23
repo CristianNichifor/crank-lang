@@ -39,6 +39,8 @@ _OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
 _SUBST_UNCHANGED = frozenset((str, int, bool, float, type(None), Node))
 # Attributes whose nodes Lowerer.node and _validate_literals descend into.
 _LOWERED_NESTED_KEYS = frozenset(("body", "else", "params", "arms", "fields"))
+# The only kinds Lowerer.node rewrites after substituting their attributes.
+_LOWERED_REWRITTEN_KINDS = frozenset(("simd", "call", "static_table", "destructure", "arm", "record"))
 _LITERAL_NESTED_KEYS = frozenset(("fields", "else", "body"))
 
 
@@ -429,7 +431,8 @@ class Lowerer:
 
     def node(self, n, mapping):
         self.token = n.token
-        if n.kind == "name" and type(mapping.get(n.value)) is int:
+        kind, attrs = n.kind, n.attrs
+        if mapping and kind == "name" and type(mapping.get(n.value)) is int:
             value = mapping[n.value]
             n.kind = "cast"; n.value = None
             n.children = [Node("literal",n.token,value)]
@@ -437,7 +440,30 @@ class Lowerer:
             return
         # Only the code that chose T answers for its Cleanup body (semantics/host_uses.py).
         supplied = mapping and self._has_drop_impls and _is_parameter(
-            n.attrs.get("type") if n.kind == "param" else n.attrs.get("resolved"), mapping)
+            attrs.get("type") if kind == "param" else attrs.get("resolved"), mapping)
+        if kind not in _LOWERED_REWRITTEN_KINDS and type(attrs) is dict:
+            # Most nodes are only substituted and descended into. Build the
+            # fresh dict subst returns without a call for it, or for a concrete
+            # atomic type that subst would hand back unchanged.
+            fresh = {}
+            for key, value in attrs.items():
+                member = type(value)
+                if member is Ty:
+                    if (value.elem is not None or value.size is not None or value.args
+                            or value.name in mapping or value.name in RAW_POINTER_TYPES):
+                        value = self.subst(value, mapping)
+                elif member not in _SUBST_UNCHANGED:
+                    value = self.subst(value, mapping)
+                fresh[key] = value
+            if supplied: fresh["supplied_type"] = True
+            n.attrs = fresh
+            for c in n.children: self.node(c, mapping)
+            attrs = n.attrs
+            if _LOWERED_NESTED_KEYS.isdisjoint(attrs): return
+            for key in ("body", "else", "params", "arms"):
+                for c in attrs.get(key, ()): self.node(c, mapping)
+            for c in attrs.get("fields", {}).values(): self.node(c, mapping)
+            return
         if n.kind == "simd":
             # Shape metadata describes the lanes of the operation.
             shape = n.attrs.pop("simd_shape")
