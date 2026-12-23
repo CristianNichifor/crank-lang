@@ -3,6 +3,7 @@
 IDs distinguish shadowed names. Loop liveness is solved to a fixed point, and
 pending deferred expressions remain live through their scope's cleanup boundary.
 """
+from bisect import bisect_left, insort
 import hashlib
 import json
 
@@ -15,7 +16,8 @@ def uses(node, memo=None):
 
     `memo` maps id(node) to (node, bindings): holding the node keeps its id from
     being reused while the memo lives. A memoized set is shared, so the caller
-    must not change it. Only `live_block` passes one, for a single loop statement.
+    must not change it. `analyze_liveness` fills one while it resolves names, and
+    `live_block` makes one for a single loop statement when it was given none.
     """
     if memo is not None:
         known = memo.get(id(node))
@@ -23,9 +25,8 @@ def uses(node, memo=None):
             return known[1]
     result = set()
     pending = [node]
-    pop, extend = pending.pop, pending.extend
-    while pending:
-        item = pop()
+    extend = pending.extend
+    for item in pending:  # grows while it is read
         kind = item.kind
         attrs = item.attrs
         if kind == "name":
@@ -34,7 +35,8 @@ def uses(node, memo=None):
         if kind == "call":
             extend(expression_children(item))
         else:
-            extend(item.children)
+            if item.children:
+                extend(item.children)
             if "fields" in attrs:
                 extend(attrs["fields"].values())
     if memo is not None:
@@ -52,6 +54,14 @@ class Bindings:
         self._stable_prefix = None
         self._local_ordinal = 0
         self._prefix_identities = {}
+        # With a dict here (analyze_liveness only), resolving the names of a
+        # statement also records what `uses` would answer for it. `rebound` tells
+        # that a node already held another binding: it may be reachable twice, so
+        # an answer recorded earlier may be out of date and none can be used. The
+        # same holds when one of the `unresolved` names has a binding at the end.
+        self.collected = None
+        self.rebound = False
+        self.unresolved = []
 
     @staticmethod
     def _prefix_for_identity(identity):
@@ -78,6 +88,8 @@ class Bindings:
             identity = len(self.info)
             while identity in self.info:
                 identity += 1
+        if self.collected is not None and node.attrs.get("binding", identity) != identity:
+            self.rebound = True
         node.attrs["binding"] = identity
         binding = {
             "name": node.value,
@@ -100,18 +112,60 @@ class Bindings:
         for child in expression_children(node):
             self.expression(child)
 
+    def _collect(self, node):
+        """Resolve the operands of statement `node` and record its `uses`.
+
+        `uses` reads every name that has a binding, also one this pass does not
+        resolve, and visits the same operands from a statement's children on. A
+        statement that is itself a name or call, or holds fields, is left to it.
+        """
+        binding_of = self.env.get
+        found = set()
+        pending = [*node.children]
+        extend = pending.extend
+        for item in pending:  # grows while it is read
+            kind = item.kind
+            attrs = item.attrs
+            if kind == "name":
+                identity = binding_of(item.value)
+                if identity is not None and item.value != "context":
+                    if attrs.setdefault("binding", identity) != identity:
+                        self.rebound = True
+                        attrs["binding"] = identity
+                    found.add(identity)
+                elif "binding" in attrs:
+                    found.add(attrs["binding"])
+                else:
+                    self.unresolved.append(item)
+            if kind == "call" or "fields" in attrs:
+                extend(expression_children(item))
+            elif item.children:
+                extend(item.children)
+        if node.kind != "name" and node.kind != "call" and "fields" not in node.attrs:
+            self.collected[id(node)] = (node, found)
+
     def block(self, body):
-        outer = dict(self.env)
+        # Names of this block go to a copy, made at its first declaration.
+        outer = self.env
         for node in body:
-            for child in node.children:
-                self.expression(child)
-            if node.kind == "bind":
+            if self.collected is not None:
+                self._collect(node)
+            else:
+                for child in node.children:
+                    self.expression(child)
+            kind = node.kind
+            if kind == "bind":
+                if self.env is outer:
+                    self.env = dict(outer)
                 self.declare(node, node.attrs["resolved"])
-            elif node.kind == "destructure":
+            elif kind == "destructure":
+                if self.env is outer:
+                    self.env = dict(outer)
                 for binding in node.attrs["bindings"]:
                     self.declare(binding, binding.attrs["resolved"])
-            elif node.kind == "for":
-                before_loop = dict(self.env)
+            elif kind == "for":
+                before_loop = self.env
+                self.env = dict(before_loop)
                 self.declare(node, node.children[0].attrs["resolved"].elem, "iteration")
                 self.block(node.attrs["body"])
                 self.env = before_loop
@@ -141,14 +195,18 @@ class Bindings:
         return self.info
 
 
+# Statements after which control does not simply go on to the next one, or that
+# hold a block or a registration. Every other statement only ends and reads.
+_CONTROL = frozenset({"if", "for", "while", "with", "unsafe", "defer", "return", "break", "continue"})
+
+
 def live_block(body, live_out=(), pending_deferred=(), loops=(), _uses=None):
     """`loops` holds (label, live after the loop, live at its head), innermost last.
 
-    `_uses` is private to the loop fixed point below. An outermost loop statement
-    makes one memo for `uses`, and every analysis of its body (repeated until the
-    head is stable, and again for each inner loop) reads it instead of walking the
-    same statements again. The memo ends with that loop statement. Nothing here
-    changes what `uses` reads: only the live_* facts are written.
+    `_uses` is private: the memo for `uses` that `analyze_liveness` filled, or that
+    an outermost loop statement makes for the repeated analyses of its body. The
+    latter ends with that loop statement. Nothing here changes what `uses` reads:
+    only the live_* facts are written, each as a list of its own.
     """
     # Each registration adds only the bindings not already kept by an
     # earlier (or enclosing) defer. A jump before it skips that registration.
@@ -160,55 +218,81 @@ def live_block(body, live_out=(), pending_deferred=(), loops=(), _uses=None):
             registrations.append(added)
             deferred.update(added)
     live = set(live_out) | deferred
+    # The same sets in order. What is live before a statement is live after the
+    # one above it, so an ordered list is made again only when its set changes.
+    ordered = sorted(live)
+    ordered_deferred = sorted(deferred)
     for node in reversed(body):
-        node.attrs["live_after"] = sorted(live)
-        node.attrs["deferred_live"] = sorted(deferred)
-        if node.kind == "if":
-            yes = live_block(node.attrs["body"], live, deferred, loops, _uses)
-            no = live_block(node.attrs["else"], live, deferred, loops, _uses)
-            live = yes | no | uses(node, _uses)
-        elif node.kind in {"for", "while"}:
+        kind = node.kind
+        attrs = node.attrs
+        attrs["live_after"] = ordered.copy()
+        attrs["deferred_live"] = ordered_deferred.copy()
+        if kind not in _CONTROL:
+            # A plain statement changes a few bindings: edit the order in place.
+            # Every fact above holds its own copy of it.
+            read = uses(node, _uses)
+            if kind == "bind" or kind == "destructure":
+                for ended in (node,) if kind == "bind" else attrs["bindings"]:
+                    identity = ended.attrs["binding"]
+                    if identity in live and identity not in read and identity not in deferred:
+                        live.remove(identity)
+                        del ordered[bisect_left(ordered, identity)]
+            if not live.issuperset(read):
+                for identity in read - live:
+                    insort(ordered, identity)
+                live |= read
+            attrs["live_before"] = ordered.copy()
+            continue
+        if kind == "if":
+            yes = live_block(attrs["body"], live, deferred, loops, _uses)
+            other = attrs["else"]
+            no = live_block(other, live, deferred, loops, _uses) if other else live
+            updated = yes | no | uses(node, _uses)
+        elif kind == "for" or kind == "while":
             memo = {} if _uses is None else _uses
             iterator_uses = uses(node, memo)
             head = live | iterator_uses
             while True:
-                body_live = live_block(node.attrs["body"], head, deferred, (*loops, (node.attrs.get("label"), live, head)), memo)
-                if node.kind == "for":
-                    body_live.discard(node.attrs["binding"])
+                body_live = live_block(attrs["body"], head, deferred, (*loops, (attrs.get("label"), live, head)), memo)
+                if kind == "for":
+                    body_live.discard(attrs["binding"])
                 updated = live | iterator_uses | body_live
                 if updated == head:
                     break
                 head = updated
-            live = head
-        elif node.kind in {"with", "unsafe"}:
-            live = live_block(node.attrs["body"], live, deferred, loops, _uses) | uses(node, _uses)
-        elif node.kind == "defer":
+        elif kind == "with" or kind == "unsafe":
+            updated = live_block(attrs["body"], live, deferred, loops, _uses) | uses(node, _uses)
+        elif kind == "defer":
             # The normal path still needs these names in live. Only an exit
             # before this point can bypass their use during cleanup.
             deferred.difference_update(registrations.pop())
-        elif node.kind == "return":
-            live = uses(node, _uses) | deferred
-        elif node.kind in {"break", "continue"}:
+            ordered_deferred = sorted(deferred)
+            attrs["live_before"] = ordered.copy()
+            continue
+        elif kind == "return":
+            updated = uses(node, _uses) | deferred
+        elif kind == "break" or kind == "continue":
             # What follows in the block may return; the jump reaches the code after or at the head of its loop.
             _, after, head = next(loop for loop in reversed(loops) if node.value in {None, loop[0]})
-            live = set(after if node.kind == "break" else head) | deferred
-        else:
-            if node.kind == "bind":
-                live.discard(node.attrs["binding"])
-            elif node.kind == "destructure":
-                live.difference_update(b.attrs["binding"] for b in node.attrs["bindings"])
-            live.update(uses(node, _uses))
-        live.update(deferred)
-        node.attrs["live_before"] = sorted(live)
+            updated = set(after if kind == "break" else head)
+        updated |= deferred
+        if updated != live:
+            ordered = sorted(updated)
+        live = updated
+        attrs["live_before"] = ordered.copy()
     return live
 
 
 def analyze_liveness(ir, *, stable=False):
     if type(stable) is not bool:
         raise TypeError("stable must be a boolean")
-    Bindings(ir, stable=stable).run()
+    bindings = Bindings(ir, stable=stable)
+    bindings.collected = {}
+    bindings.run()
+    current = not bindings.rebound and not any("binding" in name.attrs for name in bindings.unresolved)
+    memo = bindings.collected if current else None
     for function in ir.functions.values():
-        live_block(function.children)
+        live_block(function.children, _uses=memo)
 
 
 def effective_live(ir, identities):
@@ -230,15 +314,43 @@ def effective_live(ir, identities):
         identity = pending.pop()
         if identity < 0:
             continue
-        for root in set(info[identity].get("origins", ())) | set(info[identity].get("arena_roots", ())):
-            if root not in result:
-                result.add(root)
-                pending.append(root)
+        binding = info[identity]
+        for key in ("origins", "arena_roots"):
+            for root in binding.get(key, ()):
+                if root not in result:
+                    result.add(root)
+                    pending.append(root)
     return result
 
 
 def insert_last_use_drops(ir, *, record=None):
     count = 0
+    info = ir.binding_info
+    # Bindings met so far, and the roots of those that have any. This pass changes
+    # no root, so each is read once and only bindings with roots are walked again.
+    # A missing entry still raises KeyError, whether or not an owner is pending.
+    met, rooted = set(), {}
+
+    def retained_by(identities):
+        """effective_live(ir, identities) over the roots already read."""
+        if identities <= met and rooted.keys().isdisjoint(identities):
+            return identities
+        result = set(identities)
+        pending = result
+        while pending:
+            for identity in pending - met:
+                if identity >= 0:
+                    binding = info[identity]
+                    roots = {*binding.get("origins", ()), *binding.get("arena_roots", ())}
+                    if roots:
+                        rooted[identity] = roots
+                met.add(identity)
+            reached = set()
+            for identity in rooted.keys() & pending:
+                reached |= rooted[identity]
+            pending = reached - result
+            result |= pending
+        return result
 
     def block(body, parameter_owners=()):
         nonlocal count
@@ -256,8 +368,12 @@ def insert_last_use_drops(ir, *, record=None):
                 candidates.update(b.attrs["binding"] for b in node.attrs["bindings"]
                                   if owns(b.attrs["resolved"], ir.records))
             # One closure over all three: reachability distributes over their union.
-            retained = effective_live(ir, {*node.attrs.get("live_after", ()), *node.attrs.get("deferred_live", ()),
-                                           *node.attrs.get("task_keeps", ())})  # task_keeps: arena_provenance.py
+            identities = {*node.attrs.get("live_after", ()), *node.attrs.get("deferred_live", ()),
+                          *node.attrs.get("task_keeps", ())}  # task_keeps: arena_provenance.py
+            if candidates or not identities <= met:
+                retained = retained_by(identities)
+            else:
+                continue  # No owner is pending, and every binding here has its entry.
             if node.kind in {"return", "break", "continue"}:
                 # Existing structured cleanup handles these exits, including owners
                 # whose last use occurs in the return expression.
@@ -265,9 +381,9 @@ def insert_last_use_drops(ir, *, record=None):
             for identity in sorted(candidates - retained, reverse=True):
                 if record is not None:
                     record(node, identity)
-                info = ir.binding_info[identity]
-                output.append(Node("drop", node.token, info["name"], attrs={
-                    "binding": identity, "type": info["type"], "automatic": True,
+                owner = info[identity]
+                output.append(Node("drop", node.token, owner["name"], attrs={
+                    "binding": identity, "type": owner["type"], "automatic": True,
                 }))
                 candidates.remove(identity)
                 count += 1

@@ -4,6 +4,8 @@ from dataclasses import dataclass, field, asdict
 import copy
 import functools
 import re
+import sys
+import weakref
 from itertools import islice
 from crank_lang.frontend.builtin_registry import having
 from crank_lang.semantics import affine
@@ -187,7 +189,103 @@ def clone_ast(value):
     """
     if not _COPY_ATOMICS_IGNORE_MEMO:
         return deepcopy(value)
-    return _copy_value(value, {})
+    return (_copy_owned if _PRIVATE_REFERENCES else _copy_value)(value, {})
+
+
+def _private_references():
+    """What sys.getrefcount reports for a container that only its owner and one local hold.
+
+    CPython 3.14 lends a local to a call; earlier versions pass a reference of
+    their own. Zero, where counts say nothing about aliases, keeps _copy_value.
+    A larger count than this only means that the copier registers the container."""
+    if sys.implementation.name != "cpython" or not getattr(sys, "_is_gil_enabled", lambda: True)():
+        return 0
+    return 2 if sys.version_info >= (3, 14) else 3
+
+
+_PRIVATE_REFERENCES = _private_references()
+_NODE_FIELDS = ("kind", "token", "value", "children", "attrs")
+_references = sys.getrefcount
+
+
+def _copy_owned(value, memo):
+    """_copy_value for a memo that clone_ast made, which holds nothing its caller put there.
+
+    A state dictionary, children list or attrs dictionary that nothing but its
+    node refers to cannot be met again, so it needs no memo entry. Leaving out
+    the entry of a state dictionary also leaves the copy without a dictionary
+    object of its own: its fields stay inline. Anything that has another holder
+    or an unusual shape takes _copy_value's path with the same memo.
+    """
+    cls = type(value)
+    key = id(value)
+    result = memo.get(key, _MISSING)
+    if result is not _MISSING:
+        return result
+    if cls is Node:
+        state = value.__dict__
+        if _references(state) > _PRIVATE_REFERENCES or tuple(state) != _NODE_FIELDS:
+            return _copy_value(value, memo)
+        kind, token, held, children, attrs = value.kind, value.token, value.value, value.children, value.attrs
+        if type(kind) is not str or type(children) is not list or type(attrs) is not dict:
+            return _copy_value(value, memo)
+        result = memo[key] = _NEW(Node)
+        result.kind = kind
+        copied = memo.get(id(token), _MISSING)
+        result.token = _copy_owned(token, memo) if copied is _MISSING else copied
+        kind = type(held)
+        result.value = (held if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                        else _copy_owned(held, memo))
+        copied = _MISSING if _references(children) <= _PRIVATE_REFERENCES else memo.get(id(children), _MISSING)
+        if copied is _MISSING:
+            copied = []
+            if _references(children) > _PRIVATE_REFERENCES: memo[id(children)] = copied
+            result.children = copied
+            for item in children:
+                kind = type(item)
+                copied.append(item if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                              else _copy_owned(item, memo))
+        else:
+            result.children = copied
+        copied = _MISSING if _references(attrs) <= _PRIVATE_REFERENCES else memo.get(id(attrs), _MISSING)
+        if copied is _MISSING:
+            copied = {}
+            if _references(attrs) > _PRIVATE_REFERENCES: memo[id(attrs)] = copied
+            result.attrs = copied
+            for name, item in attrs.items():
+                if type(name) is not str: name = _copy_owned(name, memo)
+                kind = type(item)
+                copied[name] = (item if kind is Ty or kind is str or kind is int or kind is bool
+                                or kind is _NONE_TYPE or kind is _AFFINE else _copy_owned(item, memo))
+        else:
+            result.attrs = copied
+        return result
+    if cls is Token:
+        state = value.__dict__
+        if _references(state) <= _PRIVATE_REFERENCES and len(state) == 7:
+            kind, text, start, end, line, col, file = state.values()
+            if (type(kind) is str and type(text) is str and type(start) is int
+                    and type(end) is int and type(line) is int and type(col) is int
+                    and type(file) is str and tuple(state) == _TOKEN_FIELDS):
+                result = memo[key] = Token(kind, text, start, end, line, col, file)
+                return result
+        return _copy_value(value, memo)
+    if cls is list:
+        result = memo[key] = []
+        for item in value:
+            kind = type(item)
+            result.append(item if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                          else _copy_owned(item, memo))
+        return result
+    if cls is dict:
+        result = memo[key] = {}
+        for name, item in value.items():
+            if type(name) is not str: name = _copy_owned(name, memo)
+            kind = type(item)
+            result[name] = (item if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
+                            else _copy_owned(item, memo))
+        return result
+    return _copy_value(value, memo)
 
 @dataclass
 class Token:
@@ -827,19 +925,17 @@ def type_operand(node, qualified=False, *, parameters=(), types=None):
     raise Fault("E130", "Expected a named type or explicit type application", node.token)
 
 
-def slice_operand(ty, token):
+def slice_operand(item, token):
     """[]T in call-shaped syntax, which type_operand reads back."""
-    def operand(item):
-        if item.name == "slice": return Node("call", token, children=[Node("name", token, "[]"), operand(item.elem)])
-        if item.name == "buffer" and item.size in {None, "slab"}:
-            return Node("call", token, children=[Node("name", token, "Slab" if item.size else "Buffer"), operand(item.elem)])
-        if item.size == "id": return Node("call", token, children=[Node("name", token, "Id"), operand(item.elem)])
-        if item.elem is not None or item.size is not None:
-            raise Fault("E130", f"[]{item} cannot be written as a compile-time argument", token, "Name the element type.")
-        namespace, _, name = item.name.rpartition(".")
-        head = Node("member", token, name, [Node("name", token, namespace)]) if namespace else Node("name", token, name)
-        return Node("call", token, children=[head, *map(operand, item.args)]) if item.args else head
-    return operand(ty)
+    if item.name == "slice": return Node("call", token, children=[Node("name", token, "[]"), slice_operand(item.elem, token)])
+    if item.name == "buffer" and item.size in {None, "slab"}:
+        return Node("call", token, children=[Node("name", token, "Slab" if item.size else "Buffer"), slice_operand(item.elem, token)])
+    if item.size == "id": return Node("call", token, children=[Node("name", token, "Id"), slice_operand(item.elem, token)])
+    if item.elem is not None or item.size is not None:
+        raise Fault("E130", f"[]{item} cannot be written as a compile-time argument", token, "Name the element type.")
+    namespace, _, name = item.name.rpartition(".")
+    head = Node("member", token, name, [Node("name", token, namespace)]) if namespace else Node("name", token, name)
+    return Node("call", token, children=[head, *(slice_operand(arg, token) for arg in item.args)]) if item.args else head
 
 
 def mentions_arena(ty):
@@ -1320,6 +1416,7 @@ def evaluate_pending_constants(pending, known):
     for name, declaration in pending.items():
         try: evaluate(name, declaration)
         except Fault as e: diagnostics.append(e.diagnostic)
+    evaluate = None  # it refers to itself, and would keep the declarations until a cyclic collection
     return results, diagnostics
 
 
@@ -1549,6 +1646,12 @@ def substitute_constant_sizes(ty, constants, token, shadowed=frozenset()):
     return Ty(ty.name, elem, size, args)
 
 
+def _has_vector(ty):
+    return (ty.name.endswith(".Vector")
+            or ty.elem is not None and _has_vector(ty.elem)
+            or any(_has_vector(arg) for arg in ty.args))
+
+
 def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs=None):
     """Replace transparent type aliases and module constants in one module.
 
@@ -1703,15 +1806,14 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
         if aliases: exports["exported_aliases"] = aliases
         # Retain candidate vector aliases even when unused. The loader binds
         # their namespace before checking the compiler-known shape.
-        def has_vector(ty):
-            return (ty.name.endswith(".Vector")
-                    or ty.elem is not None and has_vector(ty.elem)
-                    or any(has_vector(arg) for arg in ty.args))
-        vector_aliases = {name: target for name, target in resolved_aliases.items() if has_vector(target)}
+        vector_aliases = {name: target for name, target in resolved_aliases.items() if _has_vector(target)}
         if vector_aliases:
             exports["vector_aliases"] = vector_aliases
         package_only = tuple(sorted(n.value for n in nodes if n.kind in _MODULE_CONSTANT_KINDS and n.attrs.get("export_core")))
         if package_only: exports["package_constants"] = package_only
+    # These refer to themselves and to each other, and would keep the
+    # declarations of the module until a cyclic collection.
+    alias = evaluate = substitute_type = None
     return kept
 
 
@@ -2864,6 +2966,26 @@ class ViewTypes:
         return declaration is not None and declaration.kind in {"type", "enum"} and self.holds_view(ty)
 
 
+def _has_try(e):
+    return (e.kind == "prefix" and e.value == "try") or any(_has_try(c) for c in [*e.children,*e.attrs.get("fields",{}).values()])
+
+
+def _rename(e, hidden, candidate):
+    if e.kind == "name" and e.value == hidden: e.value = candidate
+    for child in e.children: _rename(child, hidden, candidate)
+
+
+def _function_spelling(checker):
+    """How checker.chains spells a function. The chains belong to the checker, so they
+    refer to it weakly: a released checker is freed at once, with the tree it holds."""
+    from crank_lang.frontend.closures import display
+    owner = weakref.ref(checker)
+    def spell(name):
+        checker = owner()
+        return name if checker is None else display(checker, name)
+    return spell
+
+
 class Checker(ViewTypes):
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
                  _owned_generic_data=False):
@@ -3767,8 +3889,10 @@ class Checker(ViewTypes):
             from crank_lang.frontend import closures_escaping
             if closures_escaping.uses_escaping(self.program):
                 self.escaping_done = True
-                return closures_escaping.check_two_pass(self)
-        from crank_lang.frontend import closures
+                found = closures_escaping.check_two_pass(self)
+                # The state, chains included, came from a checker that is gone now.
+                if "chains" in self.__dict__: self.chains.spell = _function_spelling(self)
+                return found
         from crank_lang.frontend.generic_data import GenericData
         from crank_lang.frontend.instance_chains import InstanceChains
         try:
@@ -3777,13 +3901,13 @@ class Checker(ViewTypes):
                 rewrite(self.program)
             if _ERROR_INCLUDE_PARSED[0]:
                 from crank_lang.frontend.error_handlers import expand_includes
-                expand_includes(self.program, self)
+                expand_includes(self.program, weakref.proxy(self))  # its recursive helper keeps what it is given
             if _ERROR_TEXT_PARSED[0]:
                 from crank_lang.frontend.error_handlers import add_text_functions
                 add_text_functions(self.program)
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
-            self.chains = InstanceChains(self.data, lambda name: closures.display(self, name))
+            self.chains = InstanceChains(self.data, _function_spelling(self))
         except Fault as error:
             self.diagnostics.append(error.diagnostic)
             return self.diagnostics
@@ -4088,7 +4212,7 @@ class Checker(ViewTypes):
             self.functions.pop(n.value, None)
         if self.constants:
             from crank_lang.frontend import constant_values
-            if not self.diagnostics: constant_values.fold_all(self)
+            if not self.diagnostics: constant_values.fold_all(weakref.proxy(self))  # as expand_includes
             if not getattr(self, "escaping_probe", False): constant_values.drop_functions(self)
         if self.distinct and not self.diagnostics and not getattr(self, "escaping_probe", False):
             from crank_lang.frontend import distinct_types
@@ -4108,12 +4232,9 @@ class Checker(ViewTypes):
                 candidate = body[0].children[0].value; hidden = body[0].value
                 found = next((scope[candidate] for scope in reversed(self.scopes) if candidate in scope), None)
                 if found is not None and (found.ty == BOOL or found.ty.name in LANGUAGE_INTEGERS):
-                    def rename(e):
-                        if e.kind == "name" and e.value == hidden: e.value = candidate
-                        for child in e.children: rename(child)
                     arm = body[1]
                     while True:
-                        rename(arm.children[0])
+                        _rename(arm.children[0], hidden, candidate)
                         if not arm.attrs["else"] or len(arm.attrs["else"]) != 1 or not arm.attrs["else"][0].attrs.get("literal_arm"): break
                         arm = arm.attrs["else"][0]
                     del body[0]; info["scrutinee"] = direct = candidate
@@ -4574,8 +4695,7 @@ class Checker(ViewTypes):
             if n.kind == "defer" and n.children[0].kind != "call": self.fail("E150", "defer requires a function call", n)
             ty = self.expr(n.children[0])
             if n.kind == "defer":
-                def has_try(e): return (e.kind == "prefix" and e.value == "try") or any(has_try(c) for c in [*e.children,*e.attrs.get("fields",{}).values()])
-                if has_try(n.children[0]): self.fail("E150", "Deferred calls cannot propagate errors; handle them with catch", n)
+                if _has_try(n.children[0]): self.fail("E150", "Deferred calls cannot propagate errors; handle them with catch", n)
                 if ty != VOID: self.fail("E150", "Deferred calls must return void", n)
             if ty.name == "error": self.fail("E151", "Unhandled error union", n, "Use try or catch.")
         elif n.kind == "match":

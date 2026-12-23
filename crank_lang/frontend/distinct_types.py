@@ -7,6 +7,8 @@ erase() replaces Name by Base in every type and each operation by its
 operand, so no backend sees a distinct type and a program without one
 pays nothing.
 """
+import re
+
 from crank_lang.frontend.frontend import Diagnostic, Fault, Node, Ty, borrowed_type, STRING
 
 # The hidden field. "$" is not an identifier character, so source code can
@@ -95,16 +97,22 @@ def is_distinct(checker, ty):
 
 
 def mentions(checker, ty):
-    """True if ty is or contains a distinct type."""
-    pending = [ty]
+    """True if ty is or contains a distinct type.
+
+    The fields of a record are looked at once: Pair(Pair(Pair(T))) names each level
+    twice, so a walk of every path would double with each level.
+    """
+    pending, entered = [ty], set()
     while pending:
         t = pending.pop()
         if not isinstance(t, Ty): continue
         if t.name in checker.distinct: return True
         if t.elem is not None: pending.append(t.elem)
         pending.extend(t.args)
+        if t.name in entered: continue
         declaration = checker.records.get(t.name)
         if declaration is not None and declaration.attrs.get("display_name"):
+            entered.add(t.name)
             pending.extend(f.attrs["type"] for f in declaration.children)
     return False
 
@@ -192,47 +200,94 @@ def check_operation(checker, n, declaration, name):
 
 
 def erase(checker):
-    """Replace every distinct type by its base and every operation by its operand."""
+    """Replace every distinct type by its base and every operation by its operand.
+
+    Box(Name) and Box(Base) stay two instances of generic data, each printed under
+    the name it was written with. Lowering finds out whether a copy of a generic
+    function needs them to be one, and then asks for unify_instances.
+    """
     bases = {name: base_type(n) for name, n in checker.distinct.items()}
+    applications = getattr(getattr(checker, "data", None), "applications", {})
+    if _any_named(applications, bases): checker.data.may_unify = True
+    _replace(checker, bases)
+    checker.distinct = {}
+
+
+def _replace(checker, bases, names=None):
+    """Rewrite every type of the program named in bases to the type it stands for.
+
+    names does the same for the names of functions and instances that nodes hold as text.
+
+    Equal types become one object, the first the walk meets, so a program holds
+    few types and most references repeat an object already answered. by_identity
+    answers those without hashing the type's structure again. Its entries keep
+    their key alive: a replaced type may lose its last reference during the walk,
+    and its id could then name another type. Both tables end with this call.
+    """
+    data = getattr(checker, "data", None)
     types = {}
+    by_identity = {}
 
     def erase_type(ty):
+        known = by_identity.get(id(ty))
+        if known is not None: return known[1]
         result = types.get(ty)
-        if result is not None: return result
-        if ty.name in bases and ty.elem is None and not ty.args:
-            result = erase_type(bases[ty.name])
-        else:
-            elem = erase_type(ty.elem) if ty.elem is not None else None
-            args = tuple(erase_type(a) for a in ty.args)
-            result = ty if elem is ty.elem and args == ty.args else Ty(ty.name, elem, ty.size, args)
-        types[ty] = result
+        if result is None:
+            if ty.elem is None and not ty.args:
+                result = erase_type(bases[ty.name]) if ty.name in bases else ty
+            else:
+                elem = erase_type(ty.elem) if ty.elem is not None else None
+                args = tuple(erase_type(a) for a in ty.args)
+                result = ty if elem is ty.elem and args == ty.args else Ty(ty.name, elem, ty.size, args)
+            types[ty] = result
+        by_identity[id(ty)] = ty, result
         return result
 
     seen = {}
 
+    def walk_node(value):
+        key = id(value)
+        known = seen.get(key)
+        if known is not None: return known
+        attrs = value.attrs
+        if attrs.get("distinct_operation"):
+            operand = value.children[1]
+            literal = operand.children[0] if operand.kind == "prefix" and operand.value == "-" else operand
+            if literal.kind == "literal" and "resolved" in literal.attrs:
+                # The re-check before IR has no distinct context left to type it.
+                literal.attrs["constant_type"] = erase_type(literal.attrs["resolved"])
+            seen[key] = result = walk(operand)
+            return result
+        seen[key] = value
+        if value.kind == "name" and value.value in bases:
+            # A type operand such as buffer(UserId, n) names its base.
+            erased = erase_type(Ty(value.value))
+            if erased.elem is None and not erased.args and erased.size is None: value.value = erased.name
+        if names:
+            if value.kind in _NAME_KINDS and value.value in names: value.value = names[value.value]
+            for k in _NAME_ATTRIBUTES:
+                if attrs.get(k) in names: attrs[k] = names[attrs[k]]
+        children = value.children
+        if type(children) is list:
+            # In place, without a frame per list: most nodes have few children or none.
+            for i, item in enumerate(children):
+                kind = type(item)
+                if kind is Node: children[i] = walk_node(item)
+                elif kind in _CONTAINERS: children[i] = walk(item)
+        else:
+            value.children = walk(children)
+        for k, v in attrs.items():
+            kind = type(v)
+            if kind is Ty:
+                known = by_identity.get(id(v))
+                attrs[k] = known[1] if known is not None else erase_type(v)
+            elif kind in _CONTAINERS and v: attrs[k] = walk(v)
+        return value
+
     def walk(value):
         kind = type(value)
+        if kind is Node: return walk_node(value)
         if kind is Ty: return erase_type(value)
-        if kind is Node:
-            key = id(value)
-            if key in seen: return seen[key]
-            if value.attrs.get("distinct_operation"):
-                operand = value.children[1]
-                literal = operand.children[0] if operand.kind == "prefix" and operand.value == "-" else operand
-                if literal.kind == "literal" and "resolved" in literal.attrs:
-                    # The re-check before IR has no distinct context left to type it.
-                    literal.attrs["constant_type"] = erase_type(literal.attrs["resolved"])
-                seen[key] = result = walk(operand)
-                return result
-            seen[key] = value
-            if value.kind == "name" and value.value in bases:
-                # A type operand such as buffer(UserId, n) names its base.
-                erased = erase_type(Ty(value.value))
-                if erased.elem is None and not erased.args and erased.size is None: value.value = erased.name
-            value.children = walk(value.children)
-            for k, v in value.attrs.items():
-                if type(v) in _CONTAINERS: value.attrs[k] = walk(v)
-            return value
         if kind is list:
             for i, item in enumerate(value):
                 if type(item) in _CONTAINERS: value[i] = walk(item)
@@ -246,18 +301,149 @@ def erase(checker):
         return value
 
     program = checker.program
-    program.children = [n for n in program.children if n.value not in bases or n.kind != "type"]
-    walk(program)
-    data = getattr(checker, "data", None)
-    if data is not None:
-        # IR lowering re-checks generic data and its recorded arguments.
-        for name, value in vars(data).items():
-            if name != "program" and type(value) in _CONTAINERS: setattr(data, name, walk(value))
-    for table in (checker.records, checker.functions, checker.contexts):
-        for name in list(table):
-            if name in bases and table is checker.records: del table[name]
-            elif type(table[name]) is Node: walk(table[name])
-    checker.distinct = {}
+    try:
+        program.children = [n for n in program.children if n.value not in bases or n.kind not in _DATA_KINDS]
+        walk(program)
+        if data is not None:
+            # IR lowering re-checks generic data and its recorded arguments.
+            for name, value in vars(data).items():
+                if name == "declarations":
+                    # The source's functions, of which run() made the program's: from here on a
+                    # function is only asked for its kind, name and identity. Those that are still
+                    # part of the program were walked with it, so a second, superseded copy of
+                    # every body stays as it is, like the one data.program holds.
+                    for key, declaration in value.items():
+                        if declaration.kind != "fn": value[key] = walk(declaration)
+                elif name != "program" and type(value) in _CONTAINERS: setattr(data, name, walk(value))
+        for table in (checker.records, checker.functions, checker.contexts):
+            for name in list(table):
+                if name in bases and table is checker.records: del table[name]
+                elif type(table[name]) is Node: walk(table[name])
+    finally:
+        erase_type = walk_node = walk = None  # Release recursive closures and visited nodes.
+
+
+def _any_named(applications, bases):
+    """True if an instance is applied to a distinct type; only then can erasure make two equal."""
+    pending = [ty for _, arguments in applications.values() for ty in arguments]
+    while pending:
+        ty = pending.pop()
+        if ty.name in bases: return True
+        if ty.elem is not None: pending.append(ty.elem)
+        pending += ty.args
+    return False
+
+
+class InstanceClash(Fault):
+    """Lowering met two instances that are one type after erasure, as Box(Key) and Box(u64).
+
+    identities holds what they stand for (see _identity), with the instances that these
+    in turn need to be one. The fault is an ordinary type mismatch for anyone else.
+    """
+    def __init__(self, diagnostic, identities):
+        super().__init__(diagnostic.code, diagnostic.message, diagnostic.token, diagnostic.hint)
+        self.identities = identities
+
+
+def _identity(data, ty):
+    """ty with each instance spelled as its template and arguments, so equal types compare equal."""
+    application = data.applications.get(ty.name)
+    if application is not None:
+        template, arguments = application
+        return Ty(template, args=tuple(_identity(data, a) for a in arguments))
+    if ty.elem is None and not ty.args: return ty
+    return Ty(ty.name, ty.elem and _identity(data, ty.elem), ty.size, tuple(_identity(data, a) for a in ty.args))
+
+
+def clash(data, errors):
+    """The InstanceClash that explains the first error of a lowered program, or None.
+
+    An error that names two instances with one identity is about nothing else: erased,
+    they are the same type. A message holds the compiler's own names until lowering ends.
+    """
+    if not data.may_unify: return None
+    def named(error):
+        found = {}
+        for name in re.findall(r"@data_\d+", error.message):
+            if name in data.applications: found.setdefault(_identity(data, Ty(name)), set()).add(name)
+        return {identity for identity, names in found.items() if len(names) > 1}
+    if not errors or not named(errors[0]): return None
+    members = {}
+    for name in data.applications: members.setdefault(_identity(data, Ty(name)), []).append(name)
+    pending, identities = [i for error in errors for i in named(error)], set()
+    while pending:
+        identity = pending.pop()
+        if identity in identities: continue
+        identities.add(identity)
+        # Where their arguments or fields name different instances, those are one type too.
+        parts = [[*data.applications[name][1], *(f.attrs["type"] for f in data.concrete[name].children)]
+                 for name in members[identity]]
+        for same in zip(*parts):
+            if len(set(same)) > 1: pending += _instances(data, same[0])
+    return InstanceClash(errors[0], identities)
+
+
+def _instances(data, ty):
+    """The identities of the instances that ty names."""
+    if ty.name in data.applications: return [_identity(data, ty)]
+    return [i for part in (ty.elem, *ty.args) if part is not None for i in _instances(data, part)]
+
+
+def unify_instances(checker, identities):
+    """Make the instances of each of these identities one, in a program whose types are erased.
+
+    The instance written without a distinct type stays, or else the first. It is known
+    under its erased arguments, which is how a copy of a generic function asks for it, and
+    it is printed that way: Box(u64) for a Box(Key), whatever else the program declares.
+    """
+    data = checker.data
+    groups = {}
+    for name in data.applications:
+        identity = _identity(data, Ty(name))
+        if identity in identities: groups.setdefault(identity, []).append(name)
+    asked = {instance.name: identity for identity, instance in data.instances.items()}  # as written
+    kept = {identity: next((n for n in names if asked[n] == data.applications[n]), names[0])
+            for identity, names in groups.items()}
+    merged = {name: Ty(kept[identity]) for identity, names in groups.items() for name in names if name != kept[identity]}
+    names = {name: ty.name for name, ty in merged.items()}
+    for name in [name for name in checker.functions if "@data_" in name]:
+        # The functions that dyn() makes are named after the receiver.
+        renamed = _RECEIVER.sub(lambda m: m[1] + names.get(m[2], m[2]), name)
+        if renamed != name: names[name] = renamed
+    program = checker.program
+    for name, renamed in names.items():
+        fn = checker.functions.pop(name, None)
+        if fn is None: continue
+        if renamed in checker.functions: program.children = [n for n in program.children if n is not fn]
+        else:
+            fn.value = renamed
+            checker.functions[renamed] = fn
+    _replace(checker, merged, names)
+    for name in merged:
+        for held in (data.applications, data.concrete, checker.records): held.pop(name, None)
+    for identity, name in kept.items():
+        record = data.concrete[name]
+        try: record.attrs["display_name"] = _display(data, identity)
+        except Fault: pass  # past the length limit of a display name
+    # The table keeps its length, which numbers the instances that lowering adds. The
+    # last entry of an instance is its own.
+    own = {data.applications[name]: Ty(name) for name in kept.values()}
+    stale = {identity: ty for identity, ty in data.instances.items() if identity not in own}
+    data.instances = {**stale, **own}
+
+
+def _display(data, ty):
+    """The name of an identity, as GenericData.instantiate gives it."""
+    if ty.args and ty.name in data.templates:
+        template = data.templates[ty.name]
+        return data.display_application(data.source_name(template), [_display(data, a) for a in ty.args], template)
+    if ty.name == "buffer": return data.display_application("Buffer", [_display(data, ty.elem)], data.program)
+    return data.display_type(ty, None)
 
 
 _CONTAINERS = frozenset({Ty, Node, list, tuple, dict})
+_DATA_KINDS = frozenset({"type", "enum"})
+_RECEIVER = re.compile(r"(\$(?:make|static)\$)(@data_\d+)(?=\$|$)")
+# Where a node holds the name of an instance or of a function that dyn() made as text.
+_NAME_KINDS = frozenset({"name", "record", "function_ref"})
+_NAME_ATTRIBUTES = ("enum", "enum_constructor", "dyn_table")

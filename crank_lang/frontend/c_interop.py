@@ -279,8 +279,11 @@ def c_records_of(functions, c_records):
         if ty.name not in c_records or ty.name in found: return
         found.add(ty.name)
         for field in c_records[ty.name].children: visit(c_field_type(field))
-    for fn in functions:
-        for ty in (fn.attrs["return"], *(p.attrs["type"] for p in fn.attrs["params"])): visit(ty)
+    try:
+        for fn in functions:
+            for ty in (fn.attrs["return"], *(p.attrs["type"] for p in fn.attrs["params"])): visit(ty)
+    finally:
+        visit = None  # its own closure cell would keep the records until a full collection
     return {name: record for name, record in c_records.items() if name in found}
 
 
@@ -721,7 +724,8 @@ def component_export_wrapper(fn, call, c_type, export, records):
             field, = records[ty.name].children
             ty, path = field.attrs["type"], f"{path}.f_{field.value}"
         return ty, path
-    arguments = [flat(param.attrs["type"], f"a{i}") for i, param in enumerate(fn.attrs["params"])]
+    try: arguments = [flat(param.attrs["type"], f"a{i}") for i, param in enumerate(fn.attrs["params"])]
+    finally: flat = None  # its own closure cell would keep the records until a full collection
     result, called = fn.attrs["return"], call(", ".join(arguments))
     if result.name == "error":
         code = f"uint{8 * discriminant_size(len(export.result.error.labels))}_t"
@@ -824,7 +828,10 @@ def c_ordered_records(records):
             while ty.name == "array": ty = ty.elem
             add(ty.name)
         ordered[name] = c_records[name]
-    for name in c_records: add(name)
+    try:
+        for name in c_records: add(name)
+    finally:
+        add = None  # its own closure cell would keep the records until a full collection
     return ordered
 
 
@@ -839,9 +846,12 @@ def _in_definition_order(c_records):
             if ty.name in c_records and ty.name not in known and ty.name != name:
                 known.add(ty.name)
                 forward.append(ty.name)
-        if not record.attrs.get("c_opaque"):
-            for field in record.children:
-                if "CFn" in str(c_field_type(field)): visit(c_field_type(field))
+        try:
+            if not record.attrs.get("c_opaque"):
+                for field in record.children:
+                    if "CFn" in str(c_field_type(field)): visit(c_field_type(field))
+        finally:
+            visit = None  # its own closure cell would keep the records until a full collection
         known.add(name)
         yield name, record, forward
 
@@ -850,12 +860,23 @@ def c_array_names(c_records):
     """The array types of C record fields -> the struct that generated code holds each one in, inner ones first."""
     names = {}
     def add(ty):
-        if ty.name != "array": return
-        add(ty.elem)
-        names.setdefault(ty, f"uni_c_array_{len(names)}")
+        nested = []
+        while ty.name == "array":
+            nested.append(ty)
+            ty = ty.elem
+        for ty in reversed(nested): names.setdefault(ty, f"uni_c_array_{len(names)}")
     for record in c_records.values():
         for field in record.children: add(field.attrs["type"])
     return names
+
+
+def _holds_bool(ty, records, seen=()):
+    if not isinstance(ty, Ty): return False
+    if ty.name == "bool": return True
+    if any(_holds_bool(part, records, seen) for part in (ty.elem, *ty.args)): return True
+    record = records.get(ty.name)
+    return (record is not None and ty.name not in seen
+            and any(_holds_bool(f.attrs.get("type"), records, (*seen, ty.name)) for f in record.children))
 
 
 def reads_c_bools(ir):
@@ -865,13 +886,7 @@ def reads_c_bools(ir):
     every bool as "not 0". That memory is a field of a C record, or any bool
     whose address C has got; a program that calls no C keeps its plain loads.
     """
-    def holds(ty, seen=()):
-        if not isinstance(ty, Ty): return False
-        if ty.name == "bool": return True
-        if any(holds(part, seen) for part in (ty.elem, *ty.args)): return True
-        record = ir.records.get(ty.name)
-        return (record is not None and ty.name not in seen
-                and any(holds(f.attrs.get("type"), (*seen, ty.name)) for f in record.children))
+    def holds(ty): return _holds_bool(ty, ir.records)
     if any(holds(f.attrs["type"]) for r in c_layout_records(ir.records).values() for f in r.children): return True
     if not ir.foreign_functions: return False
     if any(p.attrs.get("mutable") and holds(p.attrs["type"]) for fn in ir.foreign_functions.values() for p in fn.attrs["params"]): return True
@@ -901,10 +916,13 @@ def c_struct_definitions(c_records, array_names):
         if ty.name == "usize": return f"{INTEGER_TYPES[ty.name].c_name} {name}"
         return f"{array_names[ty]} {name}" if ty.name == "array" else c_declarator(ty, name, c_records)
     def define(ty):
-        if ty.name != "array" or ty in defined: return
-        define(ty.elem)
-        defined.add(ty)
-        lines.append(f"typedef struct {{ {held(ty.elem, f'data[{ty.size}]')}; }} {array_names[ty]};")
+        nested = []
+        while ty.name == "array" and ty not in defined:
+            nested.append(ty)
+            ty = ty.elem
+        for ty in reversed(nested):
+            defined.add(ty)
+            lines.append(f"typedef struct {{ {held(ty.elem, f'data[{ty.size}]')}; }} {array_names[ty]};")
     for name, record, forward in _in_definition_order(c_records):
         lines += [f"struct {other};" for other in forward]
         if record.attrs.get("c_opaque"):

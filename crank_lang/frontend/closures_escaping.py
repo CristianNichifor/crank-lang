@@ -188,13 +188,15 @@ def complete_creations(program):
 def check_two_pass(checker):
     """Probe-check the program, rewrite own fn away, and check the result."""
     from crank_lang.frontend.frontend import Checker
+    from crank_lang.frontend.instance_chains import release_owner
     complete_creations(checker.program)
     tag(checker.program)
     pristine = clone_ast(checker.program)
     probe = Checker(checker.program)
     probe.escaping_probe = True
     probe.escaping_records = {"creations": {}, "calls": {}}
-    diagnostics = probe.check() or implicit_copies(probe)
+    try: diagnostics = probe.check() or implicit_copies(probe)
+    finally: release_owner(probe)
     if diagnostics:
         checker.__dict__.update(probe.__dict__)
         return diagnostics
@@ -210,6 +212,14 @@ def check_two_pass(checker):
     return diagnostics
 
 
+def _written(ty, applications):
+    """ty with each instance name spelled as the application it stands for."""
+    if not isinstance(ty, Ty):
+        return ty
+    ty = applications.get(ty.name, ty)
+    return Ty(ty.name, _written(ty.elem, applications), ty.size, tuple(_written(a, applications) for a in ty.args))
+
+
 def write_out_instances(probe):
     """Spell recorded types as the rewritten source does: Box(i32), not its instance.
 
@@ -221,11 +231,7 @@ def write_out_instances(probe):
     if not applications:
         return
 
-    def written(ty):
-        if not isinstance(ty, Ty):
-            return ty
-        ty = applications.get(ty.name, ty)
-        return Ty(ty.name, written(ty.elem), ty.size, tuple(written(a) for a in ty.args))
+    def written(ty): return _written(ty, applications)
     records = probe.escaping_records
     for record in records["creations"].values():
         record["type"] = written(record["type"])
@@ -306,6 +312,11 @@ def check_creation(checker, n):
     return Ty("error", ty, error)
 
 
+def _depends(ty, parameters):
+    return isinstance(ty, Ty) and (ty.name in parameters or isinstance(ty.size, Affine)
+                                   or _depends(ty.elem, parameters) or any(_depends(a, parameters) for a in ty.args))
+
+
 def _refuse_type_parameters(checker, literal, captures, declared, read):
     """One environment record and one lifted body serve every copy of a generic
     function, so the literal cannot depend on its compile-time parameters.
@@ -314,9 +325,7 @@ def _refuse_type_parameters(checker, literal, captures, declared, read):
     if not parameters:
         return
 
-    def depends(ty):
-        return isinstance(ty, Ty) and (ty.name in parameters or isinstance(ty.size, Affine)
-                                       or depends(ty.elem) or any(depends(a) for a in ty.args))
+    def depends(ty): return _depends(ty, parameters)
     if (any(depends(ty) for _, _, ty in captures)
             or any(depends(ty) for m in nodes([literal]) for ty in m.attrs.values())
             or any(m.value in parameters and m.value not in declared for m in read)):

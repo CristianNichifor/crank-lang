@@ -967,7 +967,8 @@ class FunctionReuseSession:
         return stage.compilation
 
     def _stage(self, entry, *, snapshot_mode, _allow_parser_replay=False,
-               _defer_compiler_validation=False):
+               _defer_compiler_validation=False, _without_reuse=False):
+        from crank_lang.frontend.distinct_types import InstanceClash
         from crank_lang.incremental.semantic_session import CompilerDrift
         from crank_lang.incremental.query_graph import query_function_dependencies
         self._validate()
@@ -991,9 +992,9 @@ class FunctionReuseSession:
                     _verify_executable_hash=self._guard._verify_executable_hash)
             # Generic data checking can remove source declarations. Detect
             # native-only features before those templates can disappear.
-            disabled = ('type_spellings' in program.attrs
-                        and _may_have_raw_native_only(loader.sources.values())
-                        and native_only_feature_token(program) is not None)
+            disabled = _without_reuse or ('type_spellings' in program.attrs
+                                          and _may_have_raw_native_only(loader.sources.values())
+                                          and native_only_feature_token(program) is not None)
             with phase("interface revision"):
                 environments = _declaration_environments(loader, program)
                 rechecked = call_checked = frozenset()
@@ -1097,9 +1098,15 @@ class FunctionReuseSession:
                     transaction.ownership_checks, transaction.ownership_skips,
                     len(missing), transaction.source_body_skips)
             return _StagedFunctions(ir, replacement, compilation, after)
+        except InstanceClash:
+            if _without_reuse: raise
         except CompilerDrift:
             self.close()
             raise
         except BaseException:
             self._validate()
             raise
+        # Lowering has to start again with fewer instances, and what this request
+        # already took from the last one names them.
+        return self._stage(entry, snapshot_mode=snapshot_mode, _allow_parser_replay=_allow_parser_replay,
+                           _defer_compiler_validation=_defer_compiler_validation, _without_reuse=True)
