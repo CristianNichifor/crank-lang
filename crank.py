@@ -330,6 +330,30 @@ def display(result, failures=True):
     if failures: show_failures(result.get("failed", ()))
     return result.get("exit_code",0 if result["ok"] else 1)
 
+def reports_one_json_object(args):
+    """Whether this check, run or test prints one JSON object, so a failure before evaluation must too.
+
+    A compiled run or test passes the program's own output through, and prints no object on success either."""
+    if not getattr(args, "json", False) or args.command not in PROGRAM_ACTIONS: return False
+    if args.command == "test" and args.docs: return True
+    backend = getattr(args, "backend", "interpreter")
+    return backend == "interpreter" or args.command == "test" and (backend == "all" or args.native_coverage)
+
+def early_failure(args, messages, issues=(), warnings=(), started=None):
+    """The --json object of a check, run or test that failed before evaluation.
+
+    It has the keys evaluate gives a program with a semantic error, so a client reads a stale
+    lock, a missing project, a parse error and a type error the same way. issues has an entry
+    for each coded diagnostic; a host error such as a missing file has only its text."""
+    result = {"ok": False, "output": [], "diagnostics": list(messages), "issues": list(issues),
+              "warnings": list(warnings)}
+    if args.command == "test" and args.docs:
+        return {**result, "passed": 0, "total": 0, "examples": []}
+    if args.command == "test" and args.native_coverage: result["failed"] = []
+    elapsed = 0.0 if started is None else round((time.perf_counter() - started) * 1000, 3)
+    return {**result, "tokens": None, "functions": [], "steps": 0, "action": args.command,
+            "stdout": "", "stdout_base64": "", "milliseconds": elapsed}
+
 # What an example reads from standard input in crank demo and crank play; any other finds it empty.
 EXAMPLE_INPUT = {
     **dict.fromkeys(("config-report", "config-arena-report", "config-hashed-report"), "config/sample.cfg"),
@@ -923,12 +947,14 @@ def run_command(folders):
         from crank_lang.tooling.version_info import version_command
         return version_command(ROOT, as_json=args.json)
     native_lines = None
+    started = time.perf_counter()
 
-    def refused(*messages):
-        # A failed check, selection or build never produced a coverage bitmap.
-        if native_lines is not None and args.json:
+    def refused(*messages, issues=(), warnings=()):
+        # A JSON client gets one object on standard output and nothing else; a failed check,
+        # selection or build never produced a coverage bitmap either.
+        if reports_one_json_object(args):
             details = [m.decode(errors="replace") if isinstance(m, bytes) else str(m) for m in messages]
-            print(json.dumps(dict(ok=False, failed=[], output=[], diagnostics=details)))
+            print(json.dumps(early_failure(args, details, issues, warnings, started)))
         else:
             for message in messages: print(message, file=sys.stderr)
         return 1
@@ -962,14 +988,10 @@ def run_command(folders):
             try:
                 args.file = str(project_entry(Path.cwd()))
             except (ValueError, OSError) as error:
-                if not getattr(args, "json", False):
+                # check, run and test report it as any other early failure, in the handlers below.
+                if args.command != "doc" or not getattr(args, "json", False):
                     raise
-                result = dict(ok=False, diagnostics=[str(error)])
-                if args.command == "doc":
-                    result.update(items=[], examples=[])
-                else:
-                    result.update(output=[], issues=[], warnings=[])
-                print(json.dumps(result))
+                print(json.dumps(dict(ok=False, diagnostics=[str(error)], items=[], examples=[])))
                 return 1
         if args.command in ("api", "doc"):
             named = bundled_module_arguments(args)
@@ -1333,7 +1355,8 @@ def run_command(folders):
         if selected!="interpreter" and args.command in {"run","test"}:
             if not (selected == "all" and args.command == "test"): report_warnings(checker, source, args.file)
             if diagnostics:
-                return refused(*(d.render(source, args.file) for d in diagnostics))
+                return refused(*(d.render(source, args.file) for d in diagnostics), issues=[d.issue() for d in diagnostics],
+                               warnings=render_warnings(checker, source, args.file) if selected == "all" else ())
             if args.command=="test":
                 from crank_lang.tooling.run_tests import cases, run_compiled, select
                 chosen, selection = select(cases([n for n in checker.program.children if n.kind=="test"], args.file),
@@ -1350,8 +1373,8 @@ def run_command(folders):
                 _, wasm_checker, wasm_diagnostics, _ = compile_path(args.file, target="wasm")
                 wasm_diagnostics = unsafe_policy(args, wasm_checker, wasm_diagnostics)
                 if wasm_diagnostics:
-                    for d in wasm_diagnostics: print(d.render(source, args.file), file=sys.stderr)
-                    return 1
+                    return refused(*(d.render(source, args.file) for d in wasm_diagnostics),
+                                   issues=[d.issue() for d in wasm_diagnostics])
                 wasm_checker.testing = wasm_checker.program_only = wasm_checker.include_tests = True
                 wasm_folder = folder / "wasm"
             if selected == "direct-wasm":
@@ -1428,7 +1451,7 @@ def run_command(folders):
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
         return also_doc_examples(args, display(result))
     except Fault as e:
-        return refused(e.diagnostic.render(source, args.file))
+        return refused(e.diagnostic.render(source, args.file), issues=[e.diagnostic.issue()])
     except subprocess.CalledProcessError as e:
         return refused(e.stderr or str(e))
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
