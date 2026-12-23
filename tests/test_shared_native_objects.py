@@ -231,7 +231,7 @@ class SharedObjectTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"{VARIABLE}.*{message}"): self.compile("out")
                 compiler.assert_not_called()
 
-    @unittest.skipIf(os.geteuid() == 0, "root writes everywhere")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes everywhere")
     def test_a_folder_that_cannot_be_written_only_loses_the_reuse(self):
         self.shared.mkdir(mode=0o500)
         self.addCleanup(self.shared.chmod, 0o700)
@@ -273,6 +273,9 @@ class SharedObjectTests(unittest.TestCase):
         self.compile("a")
         entries = self.entries()
         for path in entries: os.utime(path, (1, 1))
+        unrelated = self.shared / ".new-other"
+        unrelated.write_text("unrelated")
+        os.utime(unrelated, (1, 1))
         kept = self.shared / "notes.txt"
         kept.write_text("mine")
         stale = self.shared / (native_build.SHARED_TEMPORARY + "x")
@@ -283,6 +286,7 @@ class SharedObjectTests(unittest.TestCase):
             self.compile("b")
         self.assertLessEqual(sum(path.stat().st_size for path in self.entries()), 1 << 14)
         self.assertTrue(kept.exists())
+        self.assertEqual(unrelated.read_text(), "unrelated")
         self.assertFalse(stale.exists())
         self.execute(33)
 

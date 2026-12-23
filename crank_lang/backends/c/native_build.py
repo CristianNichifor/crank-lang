@@ -203,8 +203,9 @@ OBJECT_CACHE_VARIABLE = "CRANK_NATIVE_OBJECT_CACHE"
 SHARED_FORMAT = "crank.shared-native-object.v1"
 # A build that adds objects removes those used least recently above this size.
 SHARED_CACHE_BYTES = 1 << 30
-SHARED_ENTRY = re.compile(r"[0-9a-f]{64}\.obj")
-SHARED_TEMPORARY = ".new-"
+SHARED_PREFIX = "crank-v1-"
+SHARED_ENTRY = re.compile(SHARED_PREFIX + r"[0-9a-f]{64}\.obj")
+SHARED_TEMPORARY = ".new-" + SHARED_PREFIX
 
 
 class SharedObjectCache:
@@ -316,7 +317,7 @@ class SharedObjectCache:
         """Copy a valid entry to a private temporary in folder: (path, digest), or None."""
         temporary = None
         try:
-            entry = os.open(self.directory / (key + ".obj"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            entry = os.open(self.directory / (SHARED_PREFIX + key + ".obj"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with open(entry, "rb") as stream:
                 state = os.fstat(entry)
                 if not stat.S_ISREG(state.st_mode) or state.st_uid != os.geteuid() or state.st_mode & 0o022: return None
@@ -361,7 +362,7 @@ class SharedObjectCache:
                 temporary = Path(stream.name)
                 stream.write(receipt.encode() + b"\n")
                 stream.write(data)
-            temporary.replace(self.directory / (key + ".obj"))
+            temporary.replace(self.directory / (SHARED_PREFIX + key + ".obj"))
             self._added = True
         except OSError:
             pass  # a full or read-only disk only loses the reuse
