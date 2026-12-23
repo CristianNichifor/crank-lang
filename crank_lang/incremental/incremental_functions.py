@@ -183,7 +183,7 @@ def _interface_revision(loader, program):
 
 class _Entries(dict):
     """Retained function entries plus the request facts published with them."""
-    __slots__ = ('rechecked', 'work')
+    __slots__ = ('rechecked', 'work', 'call_checked', 'call_work')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -191,10 +191,15 @@ class _Entries(dict):
         self.rechecked = None
         # (body checks, body skips, ownership checks, ownership skips)
         self.work = None
+        # (interface revision, keys whose retained image and recipes matched
+        # the call sequence of their freshly checked source)
+        self.call_checked = None
+        # (call-sequence comparisons made, comparisons carried)
+        self.call_work = None
 
     def clear(self):
         super().clear()
-        self.rechecked = self.work = None
+        self.rechecked = self.work = self.call_checked = self.call_work = None
 
 
 def _capture_is_pure(function, call_names):
@@ -278,13 +283,23 @@ class _Entry:
 
 class _Transaction:
     def __init__(self, previous, disabled=False, *, _allow_parser_replay=False,
-                 _rechecked=frozenset()):
+                 _rechecked=frozenset(), _call_checked=frozenset()):
         self.previous = previous
         self.disabled = disabled
         self._allow_parser_replay = _allow_parser_replay
         # Concrete functions that passed their post-lowering checks in the
         # previous request, supplied only under an equal interface revision.
         self._rechecked = _rechecked
+        # Image entries of the previous request whose lowered call sequence
+        # equalled the one its checked source resolved to, supplied only under
+        # an equal interface revision. The key fixes the body, the revision
+        # fixes every declaration that body can name, so the comparison would
+        # repeat its last result. Recipe targets and substitutions, the image
+        # key and specialization remain validated on every hit.
+        self._call_checked = _call_checked
+        self.call_checked = set()
+        self.call_checks = 0
+        self.call_skips = 0
         self._scalar_source_keys = set()
         self._scalar_call_keys = set()
         self._generic_source_invalid = set()
@@ -503,13 +518,19 @@ class _Transaction:
                 return None
             replayed = function
         else:
-            current_calls = _current_recipe_calls(function, recipes, lowerer) if recipes else ()
+            carried = bool(recipes) and key in self._call_checked
+            current_calls = (_current_recipe_calls(function, recipes, lowerer)
+                             if recipes and not carried else ())
             if current_calls is None:
                 return None
             replayed = _thaw_lowered_body(body)
-            if (_key(replayed) != key
-                    or (recipes and _lowered_recipe_calls(replayed) != current_calls)):
+            if (_key(replayed) != key or (recipes and not carried
+                                          and _lowered_recipe_calls(replayed) != current_calls)):
                 return None
+            if carried:
+                self.call_skips += 1
+            elif recipes:
+                self.call_checks += 1
         # Complete validation, decoding and ownership copies before mutating
         # specialization order/name state.
         owned_requests = [(target, copy.deepcopy(dict(mapping)), copy.deepcopy(site), old_name)
@@ -535,6 +556,10 @@ class _Transaction:
             if (candidate is not None and _match_generic_body(
                     function, candidate, recipes, lowerer) is not None):
                 body = candidate
+        if recipes and not compact and body is previous.body:
+            # Only the very image and recipes that were compared stay carried:
+            # a remap or a compact payload publishes a body that was not.
+            self.call_checked.add(key)
         return self._record_replay(replayed, key, body, recipes)
 
     def _record_replay(self, replayed, key, body, recipes):
@@ -806,7 +831,9 @@ class FunctionReuseSession:
     Eligible hits skip lowering, concrete body checking and ownership. Closed
     scalar hits can also skip their source body check. Other concrete functions
     carry only their concrete recheck and ownership check, and only while the
-    program's interface revision is unchanged. Final snapshots can be
+    program's interface revision is unchanged. Under that same revision an
+    image hit that was already compared with the call sequence of its checked
+    source carries that comparison. Final snapshots can be
     reused after dependency validation. No speedup is implied.
     """
     def __init__(self, *, verify_executable_hash=False):
@@ -870,10 +897,14 @@ class FunctionReuseSession:
             with phase("interface revision"):
                 interface = _interface_revision(loader, program)
             carried = getattr(self._entries, 'rechecked', None)
+            call_checked = getattr(self._entries, 'call_checked', None)
             transaction = _Transaction(
                 self._entries, disabled, _allow_parser_replay=_allow_parser_replay,
                 _rechecked=(carried[1] if carried is not None and interface is not None
-                            and carried[0] == interface else frozenset()))
+                            and carried[0] == interface else frozenset()),
+                _call_checked=(call_checked[1] if call_checked is not None
+                               and interface is not None and call_checked[0] == interface
+                               else frozenset()))
             # This exact no-cache loader's parser graph has stayed local to
             # this producer. Declaration graphs are disjoint except immutable
             # types/identity metadata and the combined root's first token.
@@ -930,6 +961,8 @@ class FunctionReuseSession:
                     if (key := _recheck_key(function)) is not None))
             replacement.work = (transaction.body_checks, transaction.body_skips,
                                 transaction.ownership_checks, transaction.ownership_skips)
+            replacement.call_work = (transaction.call_checks, transaction.call_skips)
+            call_keys = set()
             for name, (key, (body_key, body), dependency) in eligible.items():
                 previous = reusable.get(name)
                 # Artifact-only requests keep an already published snapshot
@@ -939,6 +972,12 @@ class FunctionReuseSession:
                             _EmissionIdentity(name) if for_emission else None)
                 replacement[key[0]] = _Entry(body_key, body, finals.get(name), dependency,
                                               identity, transaction.recipes.get(key[0], ()))
+                if type(body) is bytes and body_key in transaction.call_checked:
+                    call_keys.add(body_key)
+            if interface is not None and not transaction.disabled:
+                # Published with the entries they describe: a function that was
+                # lowered afresh, remapped or left unpublished is not carried.
+                replacement.call_checked = (interface, frozenset(call_keys))
             # The runtime validation right after this owns the compiler check;
             # nothing between the two can change the interpreter or sources.
             with phase("dependency manifest"):
