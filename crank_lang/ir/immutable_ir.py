@@ -410,31 +410,40 @@ def _thaw_lowered_body(image, *, _validate_node=None):
     (root,), records = marshal.loads(image)
     memo = {}
     valid = True
+    mutable_classes, mapping_tags, containers = _THAW_MUTABLE, _THAW_MAPPING, _CONTAINERS
+    new, set_state, lookup = object.__new__, object.__setattr__, memo.get
 
     def decode(edge):
+        # Only handles reach this function: atoms are stored inline in their
+        # record and copied by the caller, which is most edges of a body.
+        # A decoded record is never None, so one lookup answers the memo.
         nonlocal valid
-        if type(edge) is not tuple:
-            return edge
         index = edge[0]
-        if index in memo:
-            return memo[index]
+        value = lookup(index)
+        if value is not None:
+            return value
         record = records[index]
-        kind = _GRAPH_CLASSES[record[0]]
-        if kind in _MUTABLE_CLASSES:
-            value = object.__new__(_MUTABLE_CLASSES[kind])
-            object.__setattr__(value, '__dict__', decode(record[1]))
-            if _validate_node is not None and valid and kind is FrozenNode:
+        tag = record[0]
+        mutable = mutable_classes[tag]
+        if mutable is not None:
+            value = new(mutable)
+            fields = record[1]
+            set_state(value, '__dict__', decode(fields) if type(fields) is tuple else fields)
+            if _validate_node is not None and valid and mutable is Node:
                 valid = _validate_node(value)
-        elif kind is FrozenOrderedMapping:
-            value = {decode(k): decode(v) for k, v in record[1]}
+        elif mapping_tags[tag]:
+            value = {(decode(k) if type(k) is tuple else k): (decode(v) if type(v) is tuple else v)
+                     for k, v in record[1]}
         else:
-            collection = _CONTAINERS[record[1]]
-            value = collection(decode(item) for item in record[2])
+            collection = containers[record[1]]
+            value = [decode(item) if type(item) is tuple else item for item in record[2]]
+            if collection is not list:
+                value = collection(value)
         memo[index] = value
         return value
 
     try:
-        body = decode(root)
+        body = decode(root) if type(root) is tuple else root
         return body if valid else None
     except RecursionError as error:
         raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
@@ -446,6 +455,9 @@ def _thaw_lowered_body(image, *, _validate_node=None):
 
 
 _CONTAINERS = {kind.__name__: kind for kind in (list, tuple, set, frozenset)}
+# Indexed by record tag, exactly as _GRAPH_CLASSES is.
+_THAW_MUTABLE = tuple(_MUTABLE_CLASSES.get(kind) for kind in _GRAPH_CLASSES)
+_THAW_MAPPING = tuple(kind is FrozenOrderedMapping for kind in _GRAPH_CLASSES)
 
 
 class _CheckedGeneration:

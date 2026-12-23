@@ -221,6 +221,75 @@ class FunctionEffectsTests(unittest.TestCase):
         second = compute_function_effects(ir)
         self.assertEqual(first, second)
 
+    def chain_ir(self, depth):
+        token = type('Token', (), {'line': 1, 'col': 1, 'file': 'test'})()
+        def fn(name, callee):
+            call = Node('call', token, children=[Node('name', token, callee)])
+            return Node('fn', token, name, children=[call], attrs={'params': []})
+        functions = {'leaf': fn('leaf', 'identity_token'), 'f0': fn('f0', 'leaf'), 'idle': Node('fn', token, 'idle', attrs={'params': []})}
+        functions.update((f'f{i}', fn(f'f{i}', f'f{i - 1}')) for i in range(1, depth))
+        functions['ping'], functions['pong'] = fn('ping', 'pong'), fn('pong', 'ping')
+        class FakeIR:
+            records = {}
+            foreign_functions = {}
+            native_providers = {}
+            def call_parts(self, node): return node.children[0].value, node.children[1:]
+        ir = FakeIR()
+        ir.functions = functions
+        return ir
+
+    def test_call_chains_are_exact_and_independent_for_every_caller(self):
+        depth = 40
+        summaries = compute_function_effects(self.chain_ir(depth))
+        expected = [f'f{i}' for i in reversed(range(depth))] + ['leaf']
+        chains = []
+        for start, name in enumerate(expected):
+            summary = summaries[name]
+            self.assertEqual(set(summary['origins']), {'may_mutable_state', 'may_trap'})
+            for flag, origin in summary['origins'].items():
+                self.assertEqual(origin['call_chain'], expected[start:])
+                self.assertEqual(origin['operation'], {'may_mutable_state': 'state-observation:identity_token',
+                                                       'may_trap': 'intrinsic-may-trap:identity_token'}[flag])
+                chains.append(origin['call_chain'])
+            self.assertEqual(summary['reasons'], ['callee:' + expected[start + 1]] if name != 'leaf' else
+                             ['intrinsic-may-trap:identity_token', 'state-observation:identity_token'])
+        # A report owns each chain: changing one leaves every other summary as it was.
+        self.assertEqual(len({id(chain) for chain in chains}), len(chains))
+        chains[0].clear()
+        self.assertEqual(summaries[expected[1]]['origins']['may_trap']['call_chain'], expected[1:])
+        self.assertEqual({key for key, value in summaries['idle'].items() if value}, {'version'})
+        self.assertEqual(list(summaries['idle'])[-2:], ['reasons', 'origins'])
+        self.assertEqual(summaries['ping']['origins']['may_diverge']['call_chain'], ['ping'])
+        self.assertEqual(summaries['pong']['origins']['may_diverge']['call_chain'], ['pong', 'ping'])
+        self.assertEqual(summaries['pong']['reasons'], ['callee:ping', 'recursive-call-cycle'])
+
+    def test_roots_and_origin_switches_keep_the_flags_and_chains_of_the_full_report(self):
+        ir = self.chain_ir(12)
+        full = compute_function_effects(ir)
+        rooted = compute_function_effects(ir, roots={'f7', 'pong', 'idle'})
+        bare = compute_function_effects(ir, origins=False)
+        for name, summary in full.items():
+            flags = {key: value for key, value in summary.items() if key != 'origins'}
+            self.assertEqual(bare[name], flags)
+            self.assertEqual(rooted[name], {**flags, 'origins': summary['origins'] if name in {'f7', 'pong', 'idle'} else {}})
+
+    def test_shared_and_unknown_nodes_are_reported_at_their_first_use(self):
+        first = type('Token', (), {'line': 3, 'col': 5, 'file': 'test'})()
+        later = type('Token', (), {'line': 9, 'col': 2, 'file': 'test'})()
+        shared = Node('index', first, children=[Node('name', first, 'items'), Node('literal', first, 0)])
+        loop = Node('while', later, children=[Node('literal', later, True)],
+                    attrs={'body': [Node('expr_stmt', later, children=[shared])], 'else': [Node('mystery', later)]})
+        ir = self.chain_ir(1)
+        ir.functions = {'walk': Node('fn', first, 'walk', children=[Node('expr_stmt', first, children=[shared]), loop, 7],
+                                     attrs={'params': []})}
+        summary = compute_function_effects(ir)['walk']
+        self.assertEqual(summary['reasons'], ['loop-may-diverge', 'operation-may-trap:index', 'unknown-node-value', 'unknown-node:mystery'])
+        self.assertEqual(summary['origins']['may_trap'], {'operation': 'operation-may-trap:index', 'call_chain': ['walk'],
+                                                          'file': 'test', 'line': 3, 'column': 5})
+        self.assertEqual(summary['origins']['may_diverge']['line'], 9)
+        self.assertEqual(summary['origins']['may_unknown'], {'operation': 'unknown-node:mystery', 'call_chain': ['walk'],
+                                                             'file': 'test', 'line': 9, 'column': 2})
+
 
 if __name__ == '__main__':
     unittest.main()

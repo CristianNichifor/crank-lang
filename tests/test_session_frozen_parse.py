@@ -1,0 +1,204 @@
+"""The session parse cache retains each tree as bytes, not as a second live graph.
+
+A hit must still be the tree a fresh parse gives, private to its request, and
+invalidation and diagnostics must stay those of a fresh compilation.
+"""
+import copy
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SOURCE = '''
+type Pair(comptime T: Type) { left: T, right: T }
+error Bad { Empty = "empty input" }
+
+fn total(values: []i32) -> Bad!i32 {
+    if values.len == 0 { fail Bad.Empty }
+    mut sum: i32 = 0
+    for value in values { sum += value }
+    return sum
+}
+
+test "sum" {
+    let pair = Pair(i32) { left: 1, right: 2 }
+    assert_equal(pair.left + pair.right, 3)
+}
+'''
+
+SCRIPT = '''
+from pathlib import Path
+import sys
+sys.path.insert(0, ROOT)
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.emitted_c import CEmissionSession
+from crank_lang.frontend.frontend import Fault
+from crank_lang.incremental.incremental_functions import _FrozenTree
+from tools.bench.benchmark_semantic_session import (
+    _emitted_bundle_sha256, canonical_ir_sha256, compile_fresh_stable)
+
+work = Path(__file__).parent / 'work'
+work.mkdir()
+main, leaf = work / 'main.crk', work / 'leaf.crk'
+LEAF = 'module work.leaf\\nexport fn score(x: i32) -> i32 {\\n    let y: i32 = x + 1\\n    return y\\n}\\n'
+MAIN = 'module work.main\\nimport leaf.{score}\\n\\nfn main() {\\n    print(score(41))\\n}\\n'
+leaf.write_text(LEAF)
+main.write_text(MAIN)
+session = CEmissionSession(reuse_unchanged_bundle=False)
+
+def fresh():
+    try:
+        ir = compile_fresh_stable(main)
+    except Fault as fault:
+        return 'fault', fault.diagnostic.issue(), fault.diagnostic.token.file
+    backend = CBackend(ir, profile='hosted')
+    source, manifest = backend.generate()
+    return 'ok', canonical_ir_sha256(ir), _emitted_bundle_sha256(
+        source, manifest, backend.native_header, backend.native_modules, backend.native_entry)
+
+def retained():
+    try:
+        e = session.compile(main, profile='hosted')
+    except Fault as fault:
+        return 'fault', fault.diagnostic.issue(), fault.diagnostic.token.file
+    return 'ok', canonical_ir_sha256(e.ir), _emitted_bundle_sha256(
+        e.source, e.manifest, e.native_header, e.native_modules, e.native_entry)
+
+def request(expected, hits, misses):
+    cache = session._functions._parse_cache
+    before = cache.hits, cache.misses
+    found, wanted = retained(), fresh()
+    assert found == wanted, (found, wanted)
+    assert found[0] == expected, found
+    assert (cache.hits - before[0], cache.misses - before[1]) == (hits, misses), (cache.hits, cache.misses, before)
+    assert cache._entries and all(type(tree) is _FrozenTree for tree in cache._entries.values())
+    return found
+
+cold = request('ok', 0, 2)
+assert request('ok', 2, 0) == cold
+# A body edit that does not type check: the diagnostic is the fresh one, at the fresh place.
+leaf.write_text(LEAF.replace('x + 1', 'x + true'))
+broken = request('fault', 1, 1)
+assert broken[2] == str(leaf) and broken[1]['line'] == 3, broken
+# The failed request is asked again: its parse is reused and it fails the same way.
+assert request('fault', 2, 0) == broken
+# An interface edit is reported in the importer, whose own tree was a parse hit.
+leaf.write_text(LEAF.replace('x: i32', 'x: i32, extra: i32'))
+caller = request('fault', 1, 1)
+assert caller[2] == str(main) and caller != broken, caller
+# The importer is repaired, then the original text returns: each state matches fresh.
+main.write_text(MAIN.replace('score(41)', 'score(41, 1)'))
+repaired = request('ok', 1, 1)
+assert repaired != cold
+leaf.write_text(LEAF)
+main.write_text(MAIN)
+assert request('ok', 0, 2) == cold
+session.close()
+print('ok')
+'''
+
+
+def _types(value, found):
+    from crank_lang.frontend.frontend import Node, Ty
+    if type(value) is Ty:
+        found.append(value)
+    elif type(value) is Node:
+        _types([value.value, value.children, value.attrs], found)
+    elif type(value) in (list, tuple):
+        for item in value:
+            _types(item, found)
+    elif type(value) is dict:
+        _types(list(value.values()), found)
+    return found
+
+
+class FrozenParseTreeTests(unittest.TestCase):
+    def test_hit_is_the_fresh_tree_and_private_to_its_request(self):
+        from crank_lang.frontend.modules import ParseCache, _parse_module
+        from crank_lang.incremental.incremental_functions import _FrozenTree, _ProgramParseCache
+        cache, plain = _ProgramParseCache(collect_identities=True), ParseCache(collect_identities=True)
+        cache.begin_request()
+        missed, identity = cache.parse_with_identity('m.crk', SOURCE)
+        entry, = cache._entries.values()
+        self.assertIs(type(entry), _FrozenTree)
+        self.assertIs(type(entry.data), bytes)
+        plain.parse_with_identity('m.crk', SOURCE)
+        expected, expected_identity = plain.parse_with_identity('m.crk', SOURCE)
+        self.assertEqual(missed, expected)
+        first, first_identity = cache.parse_with_identity('m.crk', SOURCE)
+        self.assertEqual((cache.hits, cache.misses), (1, 1))
+        self.assertEqual(first, expected)
+        self.assertEqual(first.dump(), _parse_module('m.crk', SOURCE).dump())
+        self.assertEqual(first_identity, expected_identity)
+        self.assertIs(first_identity, identity)
+        # Immutable types are the same objects a deepcopy of the fresh tree keeps.
+        self.assertEqual(len(_types(first, [])), len(_types(expected, [])))
+        self.assertTrue(all(ty is kept for ty, kept in zip(_types(first, []), _types(copy.deepcopy(first), []))))
+        # A request may rewrite its tree: the next hit is unaffected.
+        first.children.clear()
+        first.token.line = -1
+        second = cache.parse('m.crk', SOURCE)
+        self.assertIsNot(second, first)
+        self.assertEqual(second, expected)
+        self.assertIs(cache._entries[next(iter(cache._entries))], entry)
+
+    def test_shared_immutable_records_keep_their_identity(self):
+        from crank_lang.frontend.frontend import Node, StaticTable, Token, Ty
+        from crank_lang.incremental.incremental_functions import _FrozenTree
+        from crank_lang.semantics.affine import Affine
+        ty, length = Ty('array', Ty('i32'), 4), Affine(2, (('n', 1),))
+        table = StaticTable('t', Ty('i32'), (1, 2))
+        token = Token('name', 'x', 0, 1, 1, 1, 'm.crk')
+        leaf = Node('name', token, 'x', [], {'type': ty, 'length': length, 'table': table})
+        tree = Node('block', token, None, [leaf, leaf], {'again': [leaf], 'types': (ty, ty)})
+        frozen = _FrozenTree.freeze(tree)
+        thawed, expected = copy.deepcopy(frozen), copy.deepcopy(tree)
+        self.assertEqual(thawed, expected)
+        self.assertIsNot(thawed, tree)
+        self.assertIsNot(thawed.children[0], leaf)
+        # Sharing inside the tree is kept as deepcopy keeps it.
+        self.assertIs(thawed.children[0], thawed.children[1])
+        self.assertIs(thawed.children[0], thawed.attrs['again'][0])
+        self.assertIs(thawed.token, thawed.children[0].token)
+        for name, value in (('type', ty), ('length', length), ('table', table)):
+            self.assertIs(thawed.children[0].attrs[name], value)
+            self.assertIs(expected.children[0].attrs[name], value)
+
+    def test_tree_that_cannot_be_frozen_stays_a_private_live_copy(self):
+        from crank_lang.frontend.frontend import Node
+        from crank_lang.incremental import incremental_functions
+        from crank_lang.incremental.incremental_functions import _FrozenTree, _ProgramParseCache
+        self.assertIsNone(_FrozenTree.freeze(Node('x', None, lambda: None)))
+        cache = _ProgramParseCache()
+        with patch.object(incremental_functions.pickle, 'Pickler', side_effect=RecursionError):
+            missed = cache.parse('m.crk', SOURCE)
+        entry, = cache._entries.values()
+        self.assertIs(type(entry), Node)
+        self.assertIsNot(entry, missed)
+        hit = cache.parse('m.crk', SOURCE)
+        self.assertEqual((cache.hits, cache.misses), (1, 1))
+        self.assertEqual(hit, missed)
+        self.assertIsNot(hit, entry)
+        # A changed text replaces the live entry by a frozen one.
+        cache.parse('m.crk', SOURCE + '\n')
+        entry, = cache._entries.values()
+        self.assertIs(type(entry), _FrozenTree)
+
+    def test_invalidation_and_diagnostics_match_fresh_compilation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / 'client.py'
+            script.write_text(textwrap.dedent(SCRIPT).replace('ROOT', repr(str(ROOT))))
+            done = subprocess.run(
+                [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(script)],
+                capture_output=True, text=True, timeout=600)
+            self.assertEqual(done.returncode, 0, done.stderr[-4000:])
+            self.assertEqual(done.stdout.strip(), 'ok')
+
+
+if __name__ == '__main__':
+    unittest.main()

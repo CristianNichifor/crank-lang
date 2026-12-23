@@ -85,6 +85,7 @@ static void crank_team_detail_check(int code) {
 static void crank_team_detail_lock(crank_team *t) { AcquireSRWLockExclusive(&t->lock); }
 static void crank_team_detail_unlock(crank_team *t) { ReleaseSRWLockExclusive(&t->lock); }
 static void crank_team_detail_notify(crank_team *t) { WakeAllConditionVariable(&t->ready); }
+static void crank_team_detail_wake(crank_team *t) { WakeConditionVariable(&t->ready); }
 static void crank_team_detail_complete(crank_team *t) { WakeConditionVariable(&t->done); }
 static void crank_team_detail_wait(crank_team *t, CONDITION_VARIABLE *condition) {
     crank_team_detail_check(!SleepConditionVariableSRW(condition, &t->lock, INFINITE, 0));
@@ -99,6 +100,9 @@ static void crank_team_detail_unlock(crank_team *t) {
 static void crank_team_detail_notify(crank_team *t) {
     crank_team_detail_check(pthread_cond_broadcast(&t->ready));
 }
+static void crank_team_detail_wake(crank_team *t) {
+    crank_team_detail_check(pthread_cond_signal(&t->ready));
+}
 static void crank_team_detail_complete(crank_team *t) {
     crank_team_detail_check(pthread_cond_signal(&t->done));
 }
@@ -106,6 +110,16 @@ static void crank_team_detail_wait(crank_team *t, pthread_cond_t *condition) {
     crank_team_detail_check(pthread_cond_wait(condition, &t->lock));
 }
 #endif
+
+/* Offer a published batch while holding the mutex. One job wakes one idle
+   peer and a larger batch wakes them all. A serial team has nobody to wake.
+   A peer that is not yet waiting checks for work under the mutex first.
+   Join never depends on a wake. */
+static void crank_team_detail_offer(crank_team *t, unsigned n) {
+    if (!t->peers) return;
+    if (n == 1) crank_team_detail_wake(t);
+    else crank_team_detail_notify(t);
+}
 
 /* Claim in input order under the mutex. A claimed call owns its output
    until it publishes completion under the same mutex. */
@@ -226,7 +240,7 @@ int crank_team_submit(crank_team *t, const int32_t *inputs, unsigned n, crank_te
     t->remaining = n;
     t->generation = generation;
     *ticket = (crank_team_ticket){t->generation};
-    crank_team_detail_notify(t);
+    crank_team_detail_offer(t, n);
     crank_team_detail_unlock(t);
     return 1;
 }
