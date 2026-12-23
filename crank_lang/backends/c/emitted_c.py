@@ -75,11 +75,37 @@ class _ContentDigest:
         return len(data)
 
 
-def _token_content(token):
-    # The emitter reads a token's position only for trap sites and debug
-    # lines, and _program_facts refuses both, so text that only moved in its
-    # file keeps its digest.
-    return tuple, ((token.kind, token.text, token.file),)
+def _token_content():
+    """A reducer for the tokens of one digest.
+
+    The emitter reads a token's position only for trap sites and debug lines,
+    and _program_facts refuses both, so text that only moved in its file keeps
+    its digest. A token of the same file as the token before it leaves the
+    file out: the walk has one order, so the shorter form names one file.
+    """
+    file = None
+
+    def reduce(token):
+        nonlocal file
+        if token.file == file:
+            return type(token), (token.kind, token.text)
+        file = token.file
+        return type(token), (token.kind, token.text, file)
+    return reduce
+
+
+def _node_content(node):
+    # By position, without a field name for each value. A node that carries
+    # any other state keeps the complete form.
+    if len(vars(node)) != 5:
+        return node.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
+    return type(node), (node.kind, node.token, node.value, node.children, node.attrs)
+
+
+def _type_content(ty):
+    if len(vars(ty)) != 4:
+        return ty.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
+    return type(ty), (ty.name, ty.elem, ty.size, ty.args)
 
 
 def _declaration_content(node):
@@ -96,15 +122,17 @@ def _declaration_content(node):
 def _content(value):
     """(digest, mentions a task) of checked IR, or None if it has no canonical form.
 
-    Without a pickle memo the bytes depend on values alone, never on which
-    equal objects are shared. A cycle or an unknown object has no digest.
+    The pickle memo holds the three classes of the IR under fixed numbers and
+    nothing else, so the bytes depend on values alone, never on which equal
+    objects are shared. A cycle or an unknown object has no digest.
     """
-    from crank_lang.frontend.frontend import Token
+    from crank_lang.frontend.frontend import Node, Token, Ty
     sink = _ContentDigest()
     try:
         pickler = pickle.Pickler(sink, protocol=pickle.HIGHEST_PROTOCOL)
         pickler.fast = True
-        pickler.dispatch_table = {Token: _token_content}
+        pickler.memo = {id(kind): (index, kind) for index, kind in enumerate((Node, Token, Ty))}
+        pickler.dispatch_table = {Node: _node_content, Token: _token_content(), Ty: _type_content}
         pickler.dump(value)
     except (RecursionError, pickle.PickleError, TypeError, AttributeError, ValueError):
         return None

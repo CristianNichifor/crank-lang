@@ -41,6 +41,7 @@ class Origins:
         self.ir = ir
         self.info = ir.binding_info
         self.views_held = {}  # holds_view's answer per type
+        self.parameters_known = {}  # parameter_facts per function
         # Names of scalar types that no declaration of this program takes: a value of one
         # holds no view, borrows nothing and owns nothing, so no type predicate is asked of it.
         self.scalar_names = frozenset((NUMBERS | {"bool"}) - ir.records.keys())
@@ -50,6 +51,7 @@ class Origins:
                           or self.view_result(fn.attrs["return"]) or self.view_value(fn.attrs["return"])}
         for name in self.summaries.keys() & ir.imported.keys(): self.summaries[name] = set(ir.imported[name].origins)
         self.enforce = False
+        self.refused = set()  # functions whose checks failed while summaries were read (read_once)
         # Lent roots the argument being checked may read (Checker.mark_settled_read).
         self.settled = frozenset()
         self.drops = {}  # drops_view's answer per type
@@ -591,6 +593,24 @@ class Origins:
                       "Finish using the view or argument before changing or moving its storage.", notes=notes)
 
     def expression(self, node, borrowed=frozenset(), exclusive=frozenset()):
+        kind = node.kind
+        if kind == "name":  # not a call's own result, so views_temporary has nothing to add
+            identity = node.attrs.get("binding")
+            if identity is None:
+                roots = {CONTEXT} if node.value == "context" else set()
+            elif identity in self.redirects:
+                roots, _ = self.redirects[identity]
+                if self.enforce and not roots <= self.active:
+                    self.fail("E171", "A redirected slice must still refer to live backing storage", node)
+            else:
+                roots = set(self.views.get(identity, {identity}))
+            # check_read finds nothing to compare without one of these.
+            if self.task_loans or self.enforce and (exclusive or self.locks or self.iterations):
+                self.check_read(roots, exclusive, node)
+            return roots
+        if kind == "literal" and not node.children:
+            resolved = node.attrs.get("resolved")
+            if resolved is None or resolved.elem is None: return set()
         roots = self.origins_of(node, borrowed, exclusive)
         if roots or not self.enforce: return roots
         # Only a slice can be a view of a call's own result: leave every other type out first.
@@ -626,18 +646,6 @@ class Origins:
     def origins_of(self, node, borrowed, exclusive):
         kind = node.kind
         if kind == "static_table": return {STATIC}
-        if kind == "name":
-            identity = node.attrs.get("binding")
-            if identity is None:
-                roots = {CONTEXT} if node.value == "context" else set()
-            elif identity in self.redirects:
-                roots, _ = self.redirects[identity]
-                if self.enforce and not roots <= self.active:
-                    self.fail("E171", "A redirected slice must still refer to live backing storage", node)
-            else:
-                roots = set(self.views.get(identity, {identity}))
-            self.check_read(roots, exclusive, node)
-            return roots
         if kind in {"member", "index", "slice", "enum_borrow", "deref"}:
             place = self.access_path(node)
             if place is not None and id(place[0]) not in self.access_paths:
@@ -806,6 +814,20 @@ class Origins:
             elif spans.get(root) != base:
                 spans.pop(root, None)
 
+    def parameter_facts(self, name, function):
+        """For each parameter: itself, whether it is mutable, whether its argument stays borrowed for the
+        call, and whether it takes a trait view. Declarations do not change during the pass, so each
+        function is asked once, whatever the number of its calls."""
+        facts = self.parameters_known.get(name)
+        if facts is None:
+            facts = self.parameters_known[name] = [(
+                parameter, parameter.attrs["mutable"],
+                bool(parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"])
+                     or self.view_value(parameter.attrs["type"]) or parameter.attrs.get("readonly")),
+                parameter.attrs["type"].name.startswith("mutdyn$"), bool(parameter.attrs.get("dyn_trait")))
+                for parameter in function.attrs["params"]]
+        return facts
+
     def call(self, node, borrowed, exclusive):
         name, arguments = self.ir.call_parts(node)
         if name == "native_allocator": return set()
@@ -821,15 +843,15 @@ class Origins:
         outer_settled, outer_waiting = self.settled, self.waiting
         actual_origins = []
         type_operand = TYPE_OPERAND_POSITIONS.get(name)
-        parameters = function.attrs["params"] if function else None
+        parameters = self.parameter_facts(name, function) if function else None
         changes_first = name in FIRST_ARGUMENT_MUTATORS
         inspected = not function and name in INSPECTING_INTRINSICS
         for index, argument in enumerate(arguments):
             if index == type_operand:
                 actual_origins.append(set())
                 continue
-            parameter = parameters[index] if function else None
-            mutable = (parameter is not None and parameter.attrs["mutable"]) or (changes_first and index == 0)
+            parameter, mutable, is_view, writes_trait, takes_trait = parameters[index] if function else (None, False, False, False, False)
+            mutable = mutable or changes_first and index == 0
             actual = argument.children[0] if mutable else argument
             base = self.place_identity(actual) if argument.attrs.get("subslice_span") else None
             if base is not None and argument.attrs.get("disjoint_subslice"):
@@ -844,7 +866,7 @@ class Origins:
             roots = self.expression(actual, seen_held, seen_writes)
             self.settled = outer_settled
             actual_origins.append(roots)
-            if parameter and parameter.attrs["type"].name.startswith("mutdyn$"):
+            if writes_trait:
                 # Pin the descriptor as well as its backing storage. A loan
                 # through a child view also suspends each forwarding parent.
                 holder = self.place_identity(actual)
@@ -853,8 +875,7 @@ class Origins:
                 elif self.enforce and (parameter.attrs.get("dyn_write") or parameter.attrs.get("dyn_mut")):
                     if holder in self.loans(actual) | held | self.kept_temporaries | self.waiting:
                         self.fail("E172", "Cannot mutate or forward a trait view while a method result is live", actual)
-            if parameter and (parameter.attrs.get("dyn_trait") or
-                              index == 0 and function.attrs.get("dyn_loan") == "caller"):
+            if parameter and (takes_trait or index == 0 and function.attrs.get("dyn_loan") == "caller"):
                 # The erased descriptor travels by value, but its lender
                 # stays borrowed until every argument has been consumed.
                 if parameter.attrs.get("dyn_mut"):
@@ -880,7 +901,6 @@ class Origins:
             else:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
-                is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or self.view_value(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
                 if is_view or inspected:
                     if base is not None or span_held: self.track_spans(span_held, roots, held, base)
                     place = self.node_path(actual) if self.field_argument(actual) else None
@@ -890,7 +910,7 @@ class Origins:
                         else:
                             self.held_partial.pop(root, None)
                     held.update(roots)
-                self.wait(actual, roots)
+                if self.ir_drops: self.wait(actual, roots)
         self.partial, self.held_partial, self.waiting = outer_partial, outer_held_partial, outer_waiting
         if self.enforce and "task_spawn" in node.attrs: lend_to_task(self, node, function, arguments, actual_origins)
         if function and function.attrs.get("using"):
@@ -1074,6 +1094,7 @@ class Origins:
         # live: what the code reached after cleanup still uses. Each defer's
         # deferred_live includes itself and the calls still to run in LIFO order.
         # undropped: the values whose Cleanup runs after the defers of their scope.
+        if not any(scope[3] for scope in self.scopes[start:]): return
         if undropped is None: undropped = (self.live & self.guards | self.pinned) - self.given
         saved = self.active, self.forced_loans, self.iterations, self.live, self.assigned, self.task_loans
         self.assigned = None  # an exit leaves the statement before it stores
@@ -1195,9 +1216,10 @@ class Origins:
         falls_through = True
         for node in body:
             # A value moved on one path through a statement is moved on every path that goes on (E332).
-            given |= self.given
-            self.pinned = self.pinned - given
-            self.given, self.kept_temporaries = set(), outer_temporaries.copy()
+            if self.ir_drops:  # these sets hold only values with a Cleanup
+                given |= self.given
+                self.pinned = self.pinned - given
+                self.given, self.kept_temporaries = set(), outer_temporaries.copy()
             self.live, self.statement = self.live_at(node), node
             if node.kind == "bind" and node.attrs.get("alias_mutable"):
                 self.bind_mutable_alias(node)
@@ -1440,10 +1462,29 @@ class Origins:
                 result.add(STATIC if root == STATIC else -1)
         return result
 
+    def read_once(self, name):
+        """The summary of a function, and whether it also passed every check. An error found here is
+        not reported: run checks the function again in its fixed order, so the first error stays the
+        same. Such a function is read for its summary alone, now and in any later round."""
+        function = self.ir.functions[name]
+        outer = self.settled, self.waiting, self.calling, self.rebinding, self.statement
+        self.enforce = True
+        try:
+            return self.analyze_function(function), True
+        except Fault:
+            self.settled, self.waiting, self.calling, self.rebinding, self.statement = outer
+            self.refused.add(name)
+        finally:
+            self.enforce = False
+        return self.analyze_function(function), False
+
     def run(self):
         """Summaries first, then every check. A summary starts as nothing known and only grows. The
         functions of a recursive group are read together against the summaries of the round before,
-        callees before callers, so the order of declarations cannot change a result."""
+        callees before callers, so the order of declarations cannot change a result.
+
+        One reading gives both the summary and the checks where the summaries it used are the final
+        ones (read_once). A later round reads only the functions that call one whose summary grew."""
         callees = {name: set() for name in self.summaries}
 
         def find_calls(node, caller):
@@ -1459,25 +1500,32 @@ class Origins:
             for node in self.ir.functions[name].children:
                 find_calls(node, name)
         iterations = 0
+        checked = set()  # functions that passed every check against final summaries
         for group in scc_order(self.summaries, callees):
             if group[0] in self.ir.imported: continue
-            recursive, grown = any(callees[name] & set(group) for name in group), True
-            while grown:
-                found = {name: self.analyze_function(self.ir.functions[name]) for name in group}
-                iterations += len(group)
-                grown = recursive and any(not found[name] <= self.summaries[name] for name in group)
-                for name in group: self.summaries[name] |= found[name]
+            waiting = group
+            while waiting:
+                found = {}
+                for name in waiting:
+                    # While a callee has no known return, its result is UNKNOWN: too early to check.
+                    ready = name not in self.refused and all(self.summaries[callee] for callee in callees[name])
+                    found[name], passed = self.read_once(name) if ready else (self.analyze_function(self.ir.functions[name]), False)
+                    (checked.add if passed else checked.discard)(name)
+                iterations += len(waiting)
+                grown = {name for name in waiting if not found[name] <= self.summaries[name]}
+                for name in waiting: self.summaries[name] |= found[name]
+                waiting = [name for name in group if callees[name] & grown]
         self.enforce = True
         # An escaping local appears as a temporary in the caller's summary.
         # Diagnose its return before a caller reports a secondary E171.
         for name, roots in self.summaries.items():
-            if TEMPORARY in roots and name not in self.ir.imported:
+            if TEMPORARY in roots and name not in self.ir.imported and name not in checked:
                 self.analyze_function(self.ir.functions[name])
         for name, function in self.ir.functions.items():
             if (name not in self.summaries and self._analysis_reuse is not None
                     and self._analysis_reuse.skip_origins(function, self.ir)):
                 continue
-            if name not in self.ir.imported: self.analyze_function(function)
+            if name not in self.ir.imported and name not in checked: self.analyze_function(function)
             if name in self.summaries:
                 function.attrs["return_origins"] = sorted(self.summaries[name])
         self.ir.analysis_stats["origin_summary_iterations"] = iterations

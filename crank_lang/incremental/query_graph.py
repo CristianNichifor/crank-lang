@@ -20,8 +20,12 @@ that safe, but computing one took longer than extracting the facts again.
 A graph holds immutable facts only, never an IR, checker or session. It is
 staged with the function entries of its request and published or dropped with
 them. It has no serialized form.
+
+DeclarationEnvironments answers the other query of a request: which modules'
+declarations a function's carried per-function checks may have read.
 """
 from dataclasses import dataclass
+import re
 
 from crank_lang.incremental.checked_dependencies import (
     ExternalCallDependency, FunctionDependencyRef, FunctionDependencySummary,
@@ -208,3 +212,75 @@ def query_function_dependencies(ir, *, select, previous=None):
         unchanged=len(local) - len(changed), changed=len(changed), dirty=len(dirty),
         dropped=sum(name not in nodes for name in retained),
         summaries_reused=len(selected) - len(build), summaries_built=len(build)))
+
+
+# Declarations that act on functions which never import them: an impl decides
+# dispatch, destruction and must-consume for its type everywhere, and foreign or
+# unsafe features are properties of the program. The word alone counts, also in
+# a comment or string, which only causes conservative misses.
+_AMBIENT_WORDS = re.compile(r'\b(?:impl|trait|extern|unsafe|NativeAllocator|native_allocator)\b')
+
+
+class DeclarationEnvironments:
+    """The declarations each module's functions can depend on, for one request.
+
+    revision is the program's interface revision: one (module, digest) row per
+    module in load order, each covering all its source except the bodies of
+    concrete functions. A function sees its own module, the modules that one
+    imports, directly or not, and the ambient modules with all they import.
+    Ambient are bundled modules, modules no import names (the prelude, the
+    error enums of builtins) and modules with one of _AMBIENT_WORDS.
+
+    Rows keep the load position, which numbers the declarations of a module,
+    and the files its imports resolved to. Environments are only worked out for
+    a request whose revision differs from the retained one.
+    """
+    __slots__ = ('revision', '_rows', '_positions', '_edges', '_ambient', '_known')
+
+    def __init__(self, revision, imports, sources, entry, *, bundled):
+        self.revision = revision
+        self._positions = {name: index for index, (name, _) in enumerate(revision)}
+        edges = {name: set() for name in self._positions}
+        for importer, target in imports:
+            edges[importer].add(target)
+        self._edges = edges
+        self._rows = tuple((index, name, digest, tuple(sorted(edges[name])))
+                           for index, (name, digest) in enumerate(revision))
+        named = self._reached({entry})
+        self._ambient = self._reached({
+            name for name in edges
+            if name not in named or name in bundled or _AMBIENT_WORDS.search(sources[name])})
+        self._known = {}
+
+    def _reached(self, roots):
+        found, pending = set(roots), list(roots)
+        while pending:
+            for target in self._edges[pending.pop()]:
+                if target not in found:
+                    found.add(target)
+                    pending.append(target)
+        return found
+
+    def of(self, key):
+        """Everything outside the body of the function with this reuse key that its checks can read."""
+        (source_id, _), name = key[0], key[1]
+        module, _, _, declared = source_id
+        position = self._positions.get(module)
+        if position is None or name not in (declared, f'm{position}__{declared}'):
+            # A copy the compiler made of a declaration, or an impl method: its
+            # body can name declarations of the module that asked for it.
+            return self._rows
+        known = self._known.get(module)
+        if known is None:
+            known = self._known[module] = tuple(self._rows[index] for index in sorted(
+                self._positions[name] for name in self._ambient | self._reached({module})))
+        return known
+
+    def carried(self, retained):
+        """The retained keys whose environment is unchanged; retained is (environments, keys) or None."""
+        if retained is None:
+            return frozenset()
+        previous, keys = retained
+        if previous.revision == self.revision and previous._rows == self._rows:
+            return keys
+        return frozenset(key for key in keys if previous.of(key) == self.of(key))

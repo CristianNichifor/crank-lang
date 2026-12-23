@@ -1,0 +1,691 @@
+"""Differential edit stress for ``CEmissionSession`` on the edit-reuse workload.
+
+A seed gives one schedule of edits: private bodies, interface changes, invalid
+programs with their recovery, unchanged requests and random token edits. The
+schedule holds complete file contents, so ``schedule.json`` replays a run.
+
+Each worker process applies that schedule to the same source path, one worker
+at a time:
+
+* ``fresh`` compiles every state without a session. It is the reference.
+* ``session`` and ``session+bundle`` keep one session for the whole schedule.
+* ``cold`` starts a process for one state and makes one session request.
+
+A request must give the reference C bundle, or the reference diagnostic. A
+failed request must leave everything the session published in place. A bundle
+may be reused exactly when the sources equal the last successful request.
+Workers never see each other's results, so a latency or memory reading holds
+one compiler only. Latency covers compile plus C emission inside a warmed
+process; it excludes process start, native compilation and linking.
+
+    python3 tools/bench/edit_stress.py --output-dir outputs/edit-stress --seed 1 --steps 80
+    python3 tools/bench/edit_stress.py --output-dir outputs/again --replay outputs/edit-stress/schedule.json
+
+The exit status is 1 when a check fails. The bundles of a mismatch are kept.
+``--plant-stale STEP`` hides one edit from the sessions to show such a failure.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import sys
+import time
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from tools.bench import benchmark_edit_reuse as reuse
+
+ROOT = Path(__file__).resolve().parents[2]
+FORMAT = "crank.edit-stress.v1"
+ARMS = reuse.ARMS
+FRESH = "fresh"
+WRITE_MODES = ("in-place", "replace", "keep-times")
+# name -> (kind, ((file, old, new), ...)). Every edit is a switch: any set of
+# them is a valid program, so old texts are unique and never overlap. An old
+# text of None creates the file.
+EDITS = {
+    "scalar-swap": ("private", (
+        ("graph/parser.crk", "{ return byte == 32 or byte == 9 }",
+         "{ return byte == 9 or byte == 32 }"),)),
+    "aggregate-body": ("private", (
+        ("report.crk", "Outcome.Scalar(value) { return value + 2 }",
+         "Outcome.Scalar(value) { return value + 3 }"),)),
+    "loop-constant": ("private", (
+        ("pipeline/evaluator.crk", "mut digest: u64 = 17", "mut digest: u64 = 19"),)),
+    "local-rename": ("private", (
+        ("graph/analysis.crk", "let discarded = try buffer.pop(mut frames)",
+         "let removed = try buffer.pop(mut frames)"),)),
+    "fallible-body": ("private", (
+        ("pipeline/driver.crk", "return (try evaluate(nodes)) + 4", "return (try evaluate(nodes)) + 5"),)),
+    "extra-statement": ("private", (
+        ("syntax/run.crk", "if result.ok { digest += 500000 }",
+         "if result.ok { digest += 500000 }\n    digest += 0"),)),
+    "moved-lines": ("private", (
+        ("report.crk", "// Aggregate leaf module:", "//\n//\n// Aggregate leaf module:"),)),
+    "comment-only": ("private", (
+        ("syntax/lexer.crk", "// Scan bounded ASCII source", "// Scan  limited ASCII source"),)),
+    "new-helper": ("private", (
+        ("report.crk", "fn boxed(value: u64) -> u64 {",
+         "fn wrapped(value: u64) -> u64 { return value % 1021 }\n\nfn boxed(value: u64) -> u64 {"),
+        ("report.crk", "Outcome.Pair(sample) { return sample.id + sample",
+         "Outcome.Pair(sample) { return wrapped(sample.id) + sample"))),
+    "parameter": ("interface", (
+        ("report.crk", "export fn weigh(outcome: Outcome) -> u64 {",
+         "export fn weigh(outcome: Outcome, bias: u64) -> u64 {"),
+        ("report.crk", "Outcome.Empty { return 1 }", "Outcome.Empty { return 1 + bias }"),
+        ("report.crk", "weigh(move outcome)", "weigh(move outcome, 7)"),
+        ("main.crk", "weigh(move first)", "weigh(move first, 7)"))),
+    "record-field": ("interface", (
+        ("report.crk", "pub type Sample { id: u64, weight: u64 }",
+         "pub type Sample { id: u64, weight: u64, scale: u64 }"),
+        ("report.crk", "Sample { id: value, weight: value % 7 }",
+         "Sample { id: value, weight: value % 7, scale: 2 }"),
+        ("report.crk", ".weight * 3", ".weight * 3 * sample.scale"))),
+    "enum-variant": ("interface", (
+        ("report.crk", "Bytes(Buffer(u8)) }", "Bytes(Buffer(u8)), Twice(u64) }"),
+        ("report.crk", "Outcome.Bytes(bytes) { return bytes.len as u64 + 5 }",
+         "Outcome.Bytes(bytes) { return bytes.len as u64 + 5 }\n"
+         "        Outcome.Twice(value) { return value * 2 }"))),
+    "generic-body": ("interface", (
+        ("report.crk", "export fn identity(comptime T: Type, value: T) -> T { return value }",
+         "export fn identity(comptime T: Type, value: T) -> T {\n"
+         "    let copy = value\n    return copy\n}"),)),
+    "error-text": ("interface", (
+        ("pipeline/evaluator.crk", '"duplicate symbol"', '"symbol declared twice"'),)),
+    "error-variant": ("interface", (
+        ("report.crk", "pub error ReportError { include mem.Error }",
+         'pub error ReportError { include mem.Error, Unused = "unused" }'),)),
+    "renamed-export": ("interface", (
+        ("graph/model.crk", "export fn node_count(", "export fn vertex_count("),
+        ("graph/run.crk", "import model.{node_count,", "import model.{vertex_count,"),
+        ("graph/run.crk", "= node_count(graph)", "= vertex_count(graph)"))),
+    "new-module": ("interface", (
+        ("extra.crk", None,
+         "module workload.extra\nexport fn extra_digest(seed: u64) -> u64 { return seed % 97 }\n"),
+        ("main.crk", "module workload.main\n",
+         "module workload.main\nimport extra.{extra_digest}\n"),
+        ("main.crk", "fixture(0)", "fixture(0) + extra_digest(graph)"))),
+}
+# name -> (expected code, edits). They apply on top of any set of EDITS. A new
+# text of None deletes the file. No code means a source that is not UTF-8.
+INVALID = {
+    "syntax": ("E002", (("main.crk", "fn main() -> void {", "fn main( -> void {"),)),
+    "initializer-type": ("E103", (("report.crk", "mut total: u64 = 0", "mut total: u64 = true"),)),
+    "unknown-name": ("E101", (("main.crk", "(graph + syntax", "(graph + sintax"),)),
+    "arity": ("E108", (("main.crk", "summarize(64)", "summarize()"),)),
+    "missing-file": ("E202", (("graph/analysis.crk", "", None),)),
+    "missing-export": ("E204", (("graph/run.crk", "{has_cycle,", "{has_loop,"),)),
+    "moved-twice": ("E160", (
+        ("pipeline/driver.crk", "    let nodes = try parse_owned(move tokens)\n",
+         "    let nodes = try parse_owned(move tokens)\n"
+         "    let again = try parse_owned(move tokens)\n"),)),
+    "live-borrow": ("E172", (
+        ("report.crk", "export fn summarize(",
+         "fn conflicted() -> u64 {\n    mut table = [2]u64 { 1, 2 }\n"
+         "    let part: []u64 = table[0..1]\n    table[0] = 9\n    return part[0]\n}\n\n"
+         "export fn summarize("),)),
+    "missing-arm": ("E192", (
+        ("report.crk", "        Outcome.Empty { return 1", "        // { return 1"),)),
+    "ignored-error": ("E103", (("main.crk", "= try graph_digest()", "= graph_digest()"),)),
+    "duplicate": ("E104", (
+        ("graph/analysis.crk", "fn none() -> usize {", "fn none() -> usize { return 0 }\nfn none() -> usize {"),)),
+    "missing-method": ("E222", (
+        ("report.crk", "export fn summarize(",
+         "trait Weighted { fn weight(self: ref Self) -> u64 }\nimpl Weighted for Sample {}\n\n"
+         "export fn summarize("),)),
+    # The checker collects this one with its note; the other notes come from parsing and lowering.
+    "rebound-view": ("E245", (
+        ("report.crk", "export fn summarize(",
+         "type Window { items: []u64 }\nfn rebound() -> u64 {\n    let one = [1]u64 { 1 }\n"
+         "    let two = [1]u64 { 2 }\n    mut window = Window { items: one[0..] }\n"
+         "    window = Window { items: two[0..] }\n    return window.items[0]\n}\n\n"
+         "export fn summarize("),)),
+    "not-utf8": (None, (("syntax/run.crk", "module workload.syntax.run", "// \udcff\nmodule workload.syntax.run"),)),
+}
+TOKEN = re.compile(r'"[^"\n]*"|//[^\n]*|[A-Za-z_]\w*|\d+|[-=!<>+*/]=|->|\S')
+
+
+def _encoded(text):
+    return text.encode("utf-8", "surrogateescape")
+
+
+def base_tree():
+    if reuse.workload_sha256() != reuse.WORKLOAD_SHA256:
+        raise ValueError("Edit-reuse workload differs from its pinned inventory")
+    return {name: (reuse.WORKLOAD / name).read_text(encoding="utf-8")
+            for name in reuse.inventory(reuse.WORKLOAD)}
+
+
+def apply(tree, edits):
+    tree = dict(tree)
+    for name, old, new in edits:
+        if old is None:
+            if name in tree:
+                raise ValueError(f"edit creates an existing file: {name}")
+            tree[name] = new
+        elif new is None:
+            del tree[name]
+        else:
+            if tree[name].count(old) != 1:
+                raise ValueError(f"edit anchor is not unique in {name}: {old!r}")
+            tree[name] = tree[name].replace(old, new)
+    return tree
+
+
+def render(base, chosen):
+    """The valid program with exactly the chosen EDITS applied."""
+    for name in EDITS:
+        if name in chosen:
+            base = apply(base, EDITS[name][1])
+    return base
+
+
+def token_edit(rng, tree):
+    """One random edit of a token; the reference decides whether it is valid."""
+    name = rng.choice(sorted(tree))
+    text = tree[name]
+    tokens = [match for match in TOKEN.finditer(text) if not match.group().startswith("//")]
+    at = rng.randrange(len(tokens) - 1)
+    first, second = tokens[at], tokens[at + 1]
+    start, end, old = first.start(), first.end(), first.group()
+    action = rng.choice(("delete", "repeat", "swap", "number", "name", "name"))
+    if action == "number":
+        numbers = [token for token in tokens if token.group().isdigit()]
+        action = "number" if numbers else "delete"
+        if numbers:
+            first = rng.choice(numbers)
+            start, end, old = first.start(), first.end(), first.group()
+            new = str(rng.choice((0, 1, int(old) + 1, int(old) * 2, 2 ** 64)))
+    if action == "name":
+        names = [token for token in tokens if re.match(r"[A-Za-z_]", token.group())]
+        first = rng.choice(names)
+        start, end, old = first.start(), first.end(), first.group()
+        new = rng.choice(names).group()
+    elif action == "delete":
+        new = ""
+    elif action == "repeat":
+        new = f"{old} {old}"
+    elif action == "swap":
+        end = second.end()
+        new = second.group() + text[first.end():second.start()] + old
+    line = text.count("\n", 0, start) + 1
+    return {**tree, name: text[:start] + new + text[end:]}, f"{action} {name}:{line} {old!r}"
+
+
+def plan(seed, steps):
+    """Every edit and every invalid program once in a random order, then a random mix."""
+    if type(steps) is not int or steps < 1:
+        raise ValueError("steps must be a positive integer")
+    rng = random.Random(seed)
+    base = base_tree()
+    chosen, records, previous = set(), [], {}
+
+    def step(kind, name, tree, expect="ok", code=None):
+        nonlocal previous
+        writes = {path: tree.get(path) for path in sorted({*tree, *previous})
+                  if tree.get(path) != previous.get(path)}
+        if kind == "rewritten":
+            path = rng.choice(sorted(tree))
+            writes = {path: tree[path]}
+        records.append({"kind": kind, "name": name, "expect": expect, "code": code,
+                        "write": rng.choice(WRITE_MODES), "files": writes})
+        previous = tree
+
+    def toggle(name, prefix=""):
+        chosen.symmetric_difference_update({name})
+        step(prefix or EDITS[name][0], f"{name} {'on' if name in chosen else 'off'}",
+             render(base, chosen))
+
+    def invalid(name):
+        code, edits = INVALID[name]
+        step("invalid", name, apply(render(base, chosen), edits), "fault", code)
+
+    def recover():
+        # Half of the recoveries undo the edit; the others also change the program.
+        if rng.random() < 0.5:
+            step("recovery", "undo", render(base, chosen))
+        else:
+            toggle(rng.choice(sorted(EDITS)), "recovery")
+
+    step("cold", "first request", base)
+    step("unchanged", "same sources", base)
+    queue = [("edit", name) for name in EDITS] + [("invalid", name) for name in INVALID]
+    rng.shuffle(queue)
+    while len(records) < steps:
+        if queue:
+            action, name = queue.pop()
+        else:
+            action = rng.choices(("edit", "invalid", "token", "unchanged", "rewritten"),
+                                 (40, 15, 30, 8, 7))[0]
+            name = rng.choice(sorted(EDITS if action == "edit" else INVALID))
+        if action == "edit":
+            toggle(name)
+        elif action == "invalid":
+            invalid(name)
+            while rng.random() < 0.25:
+                invalid(rng.choice(sorted(INVALID)))
+            recover()
+        elif action == "token":
+            tree, name = token_edit(rng, render(base, chosen))
+            step("token", name, tree, "any")
+            recover()
+        else:
+            step(action, "same sources", previous)
+    return {"format": FORMAT, "seed": seed, "steps": records[:steps]}
+
+
+def write_step(root, step):
+    """Apply one step as an editor could: in place, by rename, or with old times."""
+    for name, text in step["files"].items():
+        path = Path(root) / name
+        if text is None:
+            path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        times = path.stat() if path.exists() else None
+        if step["write"] == "replace":
+            staged = path.with_name(path.name + ".new")
+            staged.write_bytes(_encoded(text))
+            os.replace(staged, path)
+        else:
+            path.write_bytes(_encoded(text))
+            if step["write"] == "keep-times" and times is not None:
+                os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+
+
+def _resident_kib():
+    try:
+        pages = int(Path("/proc/self/statm").read_text().split()[1])
+    except OSError:
+        return None  # Only Linux reports the current size this way.
+    return pages * os.sysconf("SC_PAGE_SIZE") // 1024
+
+
+def _diagnostic(fault):
+    diagnostic = fault.diagnostic
+    return {"file": diagnostic.token.file, **diagnostic.issue()}
+
+
+def run_worker(config):
+    from crank_lang.incremental import semantic_session
+    if not semantic_session._BOOTSTRAPPED:
+        raise RuntimeError("Worker requires the strict semantic source bootstrap")
+    from crank_lang.backends.c.backend import CBackend
+    from crank_lang.backends.c.emitted_c import CEmissionSession
+    from crank_lang.frontend.frontend import Fault
+    from crank_lang.frontend.modules import ModuleLoader
+    from crank_lang.ir.ir import lower
+    from tools.bench.benchmark_semantic_session import _emitted_bundle_sha256, _worker_peak_rss
+
+    root, bundles = Path(config["tree"]), Path(config["bundles"])
+    entry = root / "main.crk"
+    session = (None if config["arm"] == FRESH else
+               CEmissionSession(reuse_unchanged_bundle=ARMS[config["arm"]]))
+
+    def fresh():
+        # The public loader keeps the notes of a diagnostic; so does this.
+        _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(entry)
+        if diagnostics:
+            first = diagnostics[0]
+            raise Fault(first.code, first.message, first.token, first.hint, notes=first.notes)
+        backend = CBackend(lower(checker, stable_bindings=True), profile="hosted")
+        source, manifest = backend.generate()
+        return (source, manifest, backend.native_header, backend.native_modules,
+                backend.native_entry), False
+
+    def reused():
+        emission = session.emit(entry, profile="hosted")
+        return (emission.source, emission.manifest, emission.native_header,
+                emission.native_modules, emission.native_entry), emission.bundle_reused
+
+    def published():
+        # Compared by identity: a failed request may not replace any of these.
+        return (session._functions._entries, session._bodies, session._environment,
+                session._fragments, session._fragment_environment, session._bundle)
+
+    request = fresh if session is None else reused
+    records, final, planted = [], len(config["steps"]) - 1, config["plant_stale"]
+    try:
+        for index, step in enumerate(config["steps"]):
+            stale = session is not None and index == planted
+            if not stale:
+                write_step(root, step)
+            if config["only_last"] and index != final:
+                continue
+            before = None if session is None else published()
+            record = {"bundle_reused": False}
+            parts = None
+            started = time.perf_counter_ns()
+            try:
+                parts, record["bundle_reused"] = request()
+                record["latency_ns"] = time.perf_counter_ns() - started
+            except Fault as fault:
+                record["latency_ns"] = time.perf_counter_ns() - started
+                record.update(outcome="fault", diagnostic=_diagnostic(fault))
+            except Exception as error:
+                record["latency_ns"] = time.perf_counter_ns() - started
+                record.update(outcome="error", diagnostic={
+                    "code": type(error).__name__, "message": str(error)})
+            record["resident_kib"] = _resident_kib()
+            if parts is None:
+                record["published_kept"] = before is None or all(
+                    old is new for old, new in zip(before, published()))
+            else:
+                digest = _emitted_bundle_sha256(*parts)
+                record.update(outcome="ok", bundle=digest)
+                saved = bundles / f"{digest}.json.gz"
+                if not saved.exists():
+                    with gzip.open(saved, "wt", encoding="utf-8", compresslevel=1) as stream:
+                        json.dump(parts, stream)
+                # The caller owns its result: spoiling it must not reach the session.
+                parts[1].clear()
+                parts[3].clear()
+            parts = before = None
+            if stale:
+                write_step(root, step)
+            records.append(record)
+    finally:
+        if session is not None:
+            session.close()
+    return {"arm": config["arm"], "records": records,
+            "peak_kib": _worker_peak_rss("whole worker process")["value"]}
+
+
+def _launch(destination, label, arm, steps, *, only_last=False, plant_stale=None):
+    tree = destination / "tree" / "workload"  # Bundles hold source paths, so all share one.
+    shutil.rmtree(tree, ignore_errors=True)
+    tree.mkdir(parents=True)
+    work = destination / "workers"
+    work.mkdir(exist_ok=True)
+    (destination / "bundles").mkdir(exist_ok=True)
+    config, result = work / f"{label}.config.json", work / f"{label}.result.json"
+    config.write_text(json.dumps({
+        "tree": str(tree), "bundles": str(destination / "bundles"), "arm": arm, "steps": steps,
+        "only_last": only_last, "plant_stale": plant_stale, "result": str(result)}))
+    started = time.perf_counter_ns()
+    subprocess.run([sys.executable, "-I", "-S",
+                    str(ROOT / "crank_lang/incremental/semantic_session.py"),
+                    str(Path(__file__).resolve()), "--worker", str(config)], cwd=ROOT, check=True)
+    elapsed = time.perf_counter_ns() - started
+    config.unlink()  # The schedule already holds these sources.
+    return {**json.loads(result.read_text()), "process_ns": elapsed}
+
+
+def _summary(record):
+    if record["outcome"] == "ok":
+        return f"bundle {record['bundle'][:12]}"
+    diagnostic = record["diagnostic"]
+    where = f" at {Path(diagnostic['file']).name}:{diagnostic['line']}" if diagnostic.get("file") else ""
+    return f"{record['outcome']} {diagnostic['code']}{where}: {diagnostic['message']}"
+
+
+def check_reference(steps, records):
+    """The schedule must do what it says, and the compiler must not crash."""
+    failures = []
+    for index, (step, record) in enumerate(zip(steps, records, strict=True)):
+        outcome = record["outcome"]
+        if step["expect"] == "any":
+            wrong = outcome == "error"
+        elif step["expect"] == "fault" and step["code"] is None:
+            wrong = outcome == "ok"
+        elif step["expect"] == "fault":
+            wrong = outcome != "fault" or record["diagnostic"]["code"] != step["code"]
+        else:
+            wrong = outcome != "ok"
+        if wrong:
+            check = "compiler-crash" if outcome == "error" else "schedule"
+            expected = step["code"] or step["expect"]
+            failures.append({"check": check, "arm": FRESH, "step": index,
+                             "detail": f"expected {expected}, got {_summary(record)}"})
+    return failures
+
+
+def compare(expected, actual):
+    """(check, detail) of the first difference between two results, or None."""
+    if expected["outcome"] != actual["outcome"] or expected.get("bundle") != actual.get("bundle"):
+        return "result", f"expected {_summary(expected)}, got {_summary(actual)}"
+    if expected["outcome"] == "ok":
+        return None
+    left, right = dict(expected["diagnostic"]), dict(actual["diagnostic"])
+    notes = left.pop("notes", []), right.pop("notes", [])
+    if left != right:
+        return "diagnostic", f"expected {json.dumps(left)}, got {json.dumps(right)}"
+    if notes[0] != notes[1]:
+        return "diagnostic-notes", (f"{left['code']}: expected {json.dumps(notes[0])}, "
+                                    f"got {json.dumps(notes[1])}")
+    return None
+
+
+def check_session(arm, steps, reference, records):
+    """Compare one arm with the reference, step by step."""
+    failures, tree, served = [], {}, None
+
+    def fail(check, detail):
+        failures.append({"check": check, "arm": arm, "step": index, "detail": detail})
+
+    for index, (step, expected, actual) in enumerate(zip(steps, reference, records, strict=True)):
+        for name, text in step["files"].items():
+            if text is None:
+                tree.pop(name)
+            else:
+                tree[name] = text
+        difference = compare(expected, actual)
+        if difference is not None:
+            fail(*difference)
+        if not actual.get("published_kept", True):
+            fail("transaction", "a failed request changed the published session state")
+        may_reuse = ARMS[arm] and served == tree
+        if actual["bundle_reused"] != may_reuse:
+            fail("bundle-reuse", f"bundle_reused is {actual['bundle_reused']}, "
+                                 f"but the sources {'equal' if may_reuse else 'differ from'} "
+                                 "the last successful request")
+        if actual["outcome"] == "ok":
+            served = dict(tree)
+    return failures
+
+
+def distribution(values):
+    """Nearest-rank percentiles, so every figure is one that was measured."""
+    ordered = sorted(values)
+
+    def rank(percent):
+        return ordered[max(0, -(-len(ordered) * percent // 100) - 1)]
+    return {"count": len(ordered), "min": ordered[0], "p50": rank(50), "p90": rank(90),
+            "p99": rank(99), "max": ordered[-1]}
+
+
+def _latencies(steps, workers):
+    groups = {}
+    for worker in workers:
+        for step, record in zip(steps, worker["records"], strict=True):
+            kind = step["kind"]
+            if kind == "token":
+                kind = "token, valid" if record["outcome"] == "ok" else "token, rejected"
+            groups.setdefault(kind, []).append(record["latency_ns"])
+            if kind != "cold":
+                groups.setdefault("all warm", []).append(record["latency_ns"])
+    return {kind: distribution(values) for kind, values in groups.items()}
+
+
+def _memory(workers):
+    rows = []
+    for worker in workers:
+        sizes = [record["resident_kib"] for record in worker["records"]]
+        row = {"peak_kib": worker["peak_kib"]}
+        if None not in sizes:
+            half = len(sizes) // 2
+            row.update(first_kib=sizes[0], last_kib=sizes[-1], resident=distribution(sizes),
+                       # Growth that continues over the second half suggests a leak.
+                       second_half_growth_kib=max(sizes[half:]) - max(sizes[:half] or sizes))
+        rows.append(row)
+    return rows
+
+
+def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_stale=None):
+    destination = Path(destination).resolve()
+    if destination.exists() and any(destination.iterdir()):
+        raise ValueError(f"Output directory must be absent or empty: {destination}")
+    schedule = plan(seed, steps) if replay is None else json.loads(Path(replay).read_text())
+    if schedule.get("format") != FORMAT:
+        raise ValueError(f"Not an edit-stress schedule: {replay}")
+    destination.mkdir(parents=True, exist_ok=True)
+    encoded = json.dumps(schedule, sort_keys=True) + "\n"
+    (destination / "schedule.json").write_text(encoded)
+    planned = schedule["steps"]
+    if plant_stale is not None and not 0 <= plant_stale < len(planned):
+        raise ValueError("--plant-stale names no step")
+
+    def git(*arguments):
+        return subprocess.run(["git", *arguments], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+    failures, workers, reference = [], {arm: [] for arm in (FRESH, *ARMS)}, None
+    for index in range(rounds):
+        # Rounds alternate the arm order so no arm always runs on a warmer host.
+        for arm in (tuple(workers) if index % 2 == 0 else tuple(reversed(workers))):
+            workers[arm].append(_launch(destination, f"{arm}-{index}", arm, planned,
+                                        plant_stale=plant_stale))
+        if reference is None:
+            reference = workers[FRESH][0]["records"]
+            failures += check_reference(planned, reference)
+        else:
+            # Hash seeds differ between processes, so this also checks determinism.
+            for number, (one, two) in enumerate(zip(reference, workers[FRESH][-1]["records"], strict=True)):
+                difference = compare(one, two)
+                if difference is not None:
+                    failures.append({"check": "determinism", "arm": FRESH, "step": number,
+                                     "detail": difference[1]})
+        for arm in ARMS:
+            failures += [{**failure, "round": index} for failure in check_session(
+                arm, planned, reference, workers[arm][-1]["records"])]
+    # Evenly spaced states, each compiled by the first request of its own process.
+    count = min(cold, len(planned))
+    samples = sorted({len(planned) * (2 * n + 1) // (2 * count) for n in range(count)}) if count else []
+    cold_rows = []
+    for number in samples:
+        worker = _launch(destination, f"cold-{number}", "session+bundle", planned[:number + 1],
+                         only_last=True)
+        record = worker["records"][0]
+        difference = compare(reference[number], record)
+        if difference is not None:
+            failures.append({"check": difference[0], "arm": "cold", "step": number,
+                             "detail": difference[1]})
+        cold_rows.append({"step": number, "outcome": record["outcome"],
+                          "latency_ns": record["latency_ns"], "process_ns": worker["process_ns"],
+                          "peak_kib": worker["peak_kib"]})
+    failing = {failure["step"] for failure in failures if failure["check"] in ("result", "determinism")}
+    kept = {record.get("bundle") for group in workers.values() for worker in group
+            for step, record in enumerate(worker["records"]) if step in failing}
+    for path in (destination / "bundles").iterdir():
+        if path.name.split(".")[0] not in kept:
+            path.unlink()
+    shutil.rmtree(destination / "tree")
+    outcomes = {}
+    for step, record in zip(planned, reference, strict=True):
+        row = outcomes.setdefault(step["kind"], {"ok": 0, "fault": 0, "error": 0})
+        row[record["outcome"]] += 1
+    report = {
+        "format": FORMAT, "revision": git("rev-parse", "HEAD"),
+        "git_status": git("status", "--porcelain=v1"), "python": sys.version.split()[0],
+        "platform": sys.platform, "workload_sha256": reuse.WORKLOAD_SHA256,
+        "schedule_sha256": hashlib.sha256(encoded.encode()).hexdigest(),
+        "seed": schedule["seed"], "steps": len(planned), "rounds": rounds,
+        "plant_stale": plant_stale, "outcomes": outcomes,
+        "distinct_bundles": len({record["bundle"] for record in reference if "bundle" in record}),
+        "codes": sorted({record["diagnostic"]["code"] for record in reference
+                         if "diagnostic" in record}),
+        "bundles_reused": {arm: sum(record["bundle_reused"] for record in workers[arm][0]["records"])
+                           for arm in ARMS},
+        "not_covered": sorted({*EDITS, *INVALID} - {step["name"].split()[0] for step in planned}),
+        "latency_ns": {arm: _latencies(planned, group) for arm, group in workers.items()},
+        "memory": {arm: _memory(group) for arm, group in workers.items()},
+        "cold_processes": cold_rows,
+        "failures": [{"name": planned[failure["step"]]["name"], **failure} for failure in failures]}
+    (destination / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    (destination / "report.md").write_text(describe(report))
+    return report
+
+
+def describe(report):
+    def ms(value):
+        return f"{value / 1e6:.1f}"
+
+    def mib(value):
+        return "n/a" if value is None else f"{value / 1024:.1f}"
+
+    lines = ["# Edit stress", "",
+             f"Revision `{report['revision']}`{' (dirty checkout)' if report['git_status'] else ''}, "
+             f"seed {report['seed']}, {report['steps']} steps, {report['rounds']} rounds, schedule "
+             f"`{report['schedule_sha256'][:12]}`.",
+             f"The reference gave {report['distinct_bundles']} distinct bundles and the codes "
+             f"{', '.join(report['codes']) or 'none'}.", ""]
+    if report["plant_stale"] is not None:
+        lines += [f"The sessions did not see the edit of step {report['plant_stale']}: "
+                  "this run must fail.", ""]
+    if report["not_covered"]:
+        lines += [f"Not reached in this many steps: {', '.join(report['not_covered'])}.", ""]
+    lines += [f"## Failures: {len(report['failures'])}", ""]
+    for failure in report["failures"]:
+        lines.append(f"- step {failure['step']} ({failure['name']}), {failure['arm']}, "
+                     f"{failure['check']}: {failure['detail']}")
+    lines += ["", "## Requests", "", "| Kind | Bundles | Diagnostics | Other exceptions |",
+              "| --- | ---: | ---: | ---: |"]
+    lines += [f"| {kind} | {row['ok']} | {row['fault']} | {row['error']} |"
+              for kind, row in report["outcomes"].items()]
+    lines += ["", "## Latency, ms", "", "| Arm | Kind | Requests | Min | p50 | p90 | p99 | Max |",
+              "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for arm, kinds in report["latency_ns"].items():
+        for kind, row in kinds.items():
+            cells = " | ".join(ms(row[name]) for name in ("min", "p50", "p90", "p99", "max"))
+            lines.append(f"| {arm} | {kind} | {row['count']} | {cells} |")
+    lines += ["", "## Memory of the worker process, MiB", "",
+              "| Arm | After first | p50 | Max after a request | Last | Second-half growth | Peak |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for arm, rows in report["memory"].items():
+        for row in rows:
+            resident = row.get("resident", {})
+            cells = " | ".join(mib(value) for value in (
+                row.get("first_kib"), resident.get("p50"), resident.get("max"), row.get("last_kib"),
+                row.get("second_half_growth_kib"), row["peak_kib"]))
+            lines.append(f"| {arm} | {cells} |")
+    lines += ["", "## Cold processes", "",
+              "| Step | Outcome | Request ms | Whole process ms | Peak MiB |",
+              "| ---: | --- | ---: | ---: | ---: |"]
+    lines += [f"| {row['step']} | {row['outcome']} | {ms(row['latency_ns'])} | "
+              f"{ms(row['process_ns'])} | {mib(row['peak_kib'])} |" for row in report["cold_processes"]]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--steps", type=int, default=80)
+    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--cold", type=int, default=5, help="states to compile in their own process")
+    parser.add_argument("--replay", type=Path, help="a schedule.json; it replaces --seed and --steps")
+    parser.add_argument("--plant-stale", type=int, metavar="STEP",
+                        help="hide the edit of one step from the sessions")
+    parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.worker is not None:
+        config = json.loads(args.worker.read_text())
+        Path(config["result"]).write_text(json.dumps(run_worker(config)) + "\n")
+        return 0
+    if args.output_dir is None or args.steps < 1 or args.rounds < 1 or args.cold < 0:
+        parser.error("--output-dir is required, --steps and --rounds must be positive "
+                     "and --cold must not be negative")
+    report = run(args.output_dir, seed=args.seed, steps=args.steps, rounds=args.rounds,
+                 cold=args.cold, replay=args.replay, plant_stale=args.plant_stale)
+    print(describe(report))
+    return 1 if report["failures"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
