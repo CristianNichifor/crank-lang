@@ -1536,6 +1536,9 @@ def _evaluate_table(declaration, ty, values, evaluate):
     return StaticTable(declaration.value, ty, [_evaluate_constant(item, ty.elem, values, evaluate) for item in init.children])
 
 
+_STATEMENT_BINDERS = frozenset({"bind", "param", "destructure"})  # the kinds _statement_bindings answers for
+
+
 def _statement_bindings(node):
     """Names a statement binds for the rest of its block."""
     if node.kind in {"bind", "param"}: return {node.value}
@@ -1601,10 +1604,16 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
         scope = shadowed
         out = []
         for item in value:
-            out.append(replace_constant_names(item, constants, substitute_type, scope))
-            if isinstance(item, Node):
-                bound = constants.keys() & _statement_bindings(item)
-                if bound: scope = scope | bound
+            if type(item) is Node:
+                kind = item.kind
+                if (kind == "literal" or kind == "name" and item.value not in constants) and not item.children and not item.attrs:
+                    out.append(item)  # it names no constant, holds nothing and binds nothing
+                    continue
+                out.append(replace_constant_names(item, constants, substitute_type, scope))
+                if kind in _STATEMENT_BINDERS:
+                    bound = constants.keys() & _statement_bindings(item)
+                    if bound: scope = scope | bound
+            else: out.append(replace_constant_names(item, constants, substitute_type, scope))
         return out
     if isinstance(value, tuple): return tuple(replace_constant_names(v, constants, substitute_type, shadowed) for v in value)
     if isinstance(value, dict): return {k: replace_constant_names(v, constants, substitute_type, shadowed) for k, v in value.items()}

@@ -49,13 +49,15 @@ def _scalar(ty):
 def _closed_scalar_node(node):
     """Shared grammar for loader certification and in-decoder shape validation."""
     kind, attrs = node.kind, node.attrs
-    if (kind not in _SOURCE_KINDS or attrs.get('fields')
-            or attrs.get('borrow_alias') or attrs.get('alias_mutable')):
+    if kind not in _SOURCE_KINDS:
         return False
-    for field in ('type', 'return', 'resolved'):
-        ty = attrs.get(field)
-        if ty is not None and not _scalar(ty):
+    if attrs:  # few parsed expressions have any
+        if attrs.get('fields') or attrs.get('borrow_alias') or attrs.get('alias_mutable'):
             return False
+        for field in ('type', 'return', 'resolved'):
+            ty = attrs.get(field)
+            if ty is not None and not _scalar(ty):
+                return False
     if kind == 'call':
         callee = node.children[0] if node.children else None
         return callee is not None and callee.kind == 'name' and callee.value in _SCALAR_INT_CALLS
