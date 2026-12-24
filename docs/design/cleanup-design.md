@@ -24,7 +24,7 @@ Everything below follows from that sentence:
 | Can a user type define destruction? | Yes: `impl Cleanup for T`, infallible, no `try`, no contexts, static dispatch |
 | What if cleanup can fail? | It is a consuming function returning `E!void`; the type is marked `MustConsume` and a normal exit that drops it implicitly is E331 |
 | Arenas? | The arena's destruction is one bulk release; children are still owners, and their per-object release is elided when proven dead with the arena |
-| Moved-from values? | Never destroyed. All-path moves cost nothing; a `Cleanup` type may not be conditionally moved (E332) |
+| Moved-from values? | Never destroyed. All-path moves cost nothing; a `Cleanup` type may not be moved on only some of the paths that meet (E332) |
 | Traps? | Bypass all cleanup (unchanged) |
 
 ## 2. Goals
@@ -347,7 +347,8 @@ The concurrency design fixes the order
    `else` asymmetry by restructuring.
 5. Partial moves out of a record with a `Cleanup` impl are rejected (E332);
    records without one keep today's behaviour.
-6. Moving out of a loop-outer owner stays rejected (crank_lang/semantics/ownership.py:49).
+6. An owner from outside a loop may be moved in it only on a path that leaves
+   the loop; one with a `Cleanup` impl only before a `return`.
 
 ### R9. Traps
 

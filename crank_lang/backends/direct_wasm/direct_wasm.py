@@ -14,7 +14,7 @@ from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.frontend import expression_children, HOST_NETWORK_GRANT_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_COUNT_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
-from crank_lang.backends.shared.backend_cleanup import join_owners
+from crank_lang.backends.shared.backend_cleanup import owners_after
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from crank_lang.backends.shared.backend_arena import direct_heap_calls, uses_arena, uses_fixed_regions, reached_program
@@ -1762,6 +1762,9 @@ class FunctionEmitter:
     def leave_branch(self, state):
         """Hook after a branch entered with enter_branch."""
 
+    def repeated_block(self, body):
+        return self.block(body)
+
     def loop_body_end(self, n):
         """Called when the body of the while `n` has been emitted to its end."""
 
@@ -1926,7 +1929,7 @@ class FunctionEmitter:
                 facts = self.enter_branch(n, False)
                 code += OP["else"] + self.block(n.attrs["else"])
                 self.leave_branch(facts)
-            if scheduler is not None: scheduler.restore(join_owners(after_body, scheduler.snapshot()))
+            if scheduler is not None: scheduler.restore(owners_after(n, after_body, scheduler.snapshot()))
             self.labels.pop()
             return code + OP["end"]
         if k == "while":
@@ -1937,7 +1940,7 @@ class FunctionEmitter:
             # A constant true condition never exits: leave only break and return.
             if condition != const(1, "i32"):
                 code += condition + OP["i32.eqz"] + OP["br_if"] + uleb(1)
-            code += self.block(n.attrs["body"])
+            code += self.repeated_block(n.attrs["body"])
             self.loop_body_end(n)
             code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
             self.labels.pop(); self.labels.pop()

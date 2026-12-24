@@ -151,6 +151,7 @@ DIRECT_REQUIRED = {
     "tests/pass/record-destructure.crk", "tests/exit/record-destructure-order.crk",
     "tests/exit/record-destructure-once.crk", "tests/pass/qualified-patterns.crk",
     "tests/pass/drop.crk", "tests/pass/drop-fallible-return.crk", "tests/pass/must-consume.crk", "tests/pass/cleanup-exit-order.crk",
+    "tests/pass/leaving-branch-moves.crk",
     "tests/pass/drop-field-replace.crk", "tests/pass/drop-exactly-once.crk",
     "tests/pass/match-omitted-arguments.crk",
     "tests/pass/variant-fields.crk", "tests/pass/variant-fields-drop.crk", "tests/trap/variant-fields-index.crk",

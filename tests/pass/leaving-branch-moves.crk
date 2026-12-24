@@ -1,0 +1,158 @@
+// A branch that leaves takes what it moved along: the owner stays usable on the path that goes on.
+import "base:cleanup"
+import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError, Refused = "refused" }
+
+type Handle { id: i32 }
+impl cleanup.Cleanup for Handle { fn cleanup(self: mut Handle) { print("drop", self.id) } }
+type Lease { data: Buffer(u8), id: i32 }
+impl cleanup.MustConsume for Lease {}
+enum Step { Stop, Skip, Go }
+
+fn made(value: u8) -> Error!Buffer(u8) {
+    mut heap = system_allocator()
+    return try buffer.fill(mut heap, 3, value)
+}
+fn eat(data: Buffer(u8)) -> usize { return data.len }
+fn close(handle: Handle) { print("close", handle.id) }
+fn end(lease: Lease) {
+    let Lease { data, id } = move lease
+    print("end", id, data.len)
+}
+fn risky(fails: bool) -> Error!void { if fails { fail Error.Refused } }
+
+fn early(data: Buffer(u8), leave: bool) -> Buffer(u8) {
+    if leave { return move data }
+    print(data.len)
+    return move data
+}
+fn other_side(data: Buffer(u8), stay: bool) -> usize {
+    if stay { print("stay") } else { return eat(move data) + 100 }
+    return data.len
+}
+fn arms(data: Buffer(u8), step: Step) -> Error!usize {
+    match step {
+        Step.Stop { return eat(move data) }
+        Step.Skip {
+            if eat(move data) == 3 { fail Error.Refused }
+            return 0
+        }
+        Step.Go { print("go") }
+    }
+    return data.len + 10
+}
+fn view_beside(data: Buffer(u8), leave: bool) -> u8 {
+    let bytes = view(data)
+    if leave { return eat(move data) as u8 }
+    return bytes[0]
+}
+fn generic(comptime T: Type, first: T, second: T, leave: bool) -> T {
+    if leave { return move first }
+    return move second
+}
+fn captured(leave: bool) -> Error!i32 {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    let table = try made(6)
+    if leave {
+        let read = try closure_in(mut space, fn [move table](i: i32) -> i32 { return table[i as usize] as i32 })
+        return read(1)
+    }
+    return table.len as i32
+}
+
+// Each Handle prints once, after the deferred calls of the scope that ends it.
+fn dropped_once(handle: Handle, leave: bool) -> Error!i32 {
+    defer print("deferred")
+    if leave {
+        close(move handle)
+        fail Error.Refused
+    }
+    print("kept", handle.id)
+    return 1
+}
+fn handler(handle: Handle, fails: bool) -> i32 {
+    risky(fails) catch |_| {
+        close(move handle)
+        return 0
+    }
+    return handle.id
+}
+fn leased(leave: bool) -> Error!void {
+    let lease = Lease { data: try made(1), id: 7 }
+    if leave {
+        end(move lease)
+        return
+    }
+    print("lease", lease.id)
+    end(move lease)
+}
+
+// In a loop the path that moves must leave it: no later round may find the owner gone.
+fn search(data: Buffer(u8), wanted: usize) -> usize {
+    for i in 0..3 {
+        if i == wanted { return eat(move data) + i }
+        print(data.len, i)
+    }
+    return eat(move data) + 50
+}
+fn broken_off(data: Buffer(u8), wanted: usize) -> Error!usize {
+    mut heap = system_allocator()
+    mut rows = try buffer.reserve(Buffer(u8), mut heap, 1)
+    outer: for i in 0..2 {
+        for j in 0..2 {
+            if i + j == wanted {
+                try buffer.push(mut rows, move data)
+                break outer
+            }
+        }
+        print("row", i)
+    }
+    return rows.len
+}
+fn only_breaks(lease: Lease) {
+    mut rounds = 0
+    while true {
+        rounds += 1
+        if rounds == 3 {
+            end(move lease)
+            break
+        }
+        print(lease.id)
+    }
+}
+fn from_loop(handle: Handle, wanted: usize) -> Handle {
+    for i in 0..2 {
+        let round = Handle { id: 80 + i as i32 }
+        if i == wanted { return move handle }
+        print("round", round.id, handle.id)
+    }
+    return move handle
+}
+
+fn main() -> Error!void {
+    for i in 0..2 {
+        let leave = i == 1
+        print(early(try made(1), leave).len, other_side(try made(1), leave), view_beside(try made(9), leave))
+        print(eat(generic(Buffer(u8), try made(1), try made(2), leave)), try captured(leave))
+        print(generic(Handle, Handle { id: 1 }, Handle { id: 2 }, leave).id)
+        print(dropped_once(Handle { id: 10 + i as i32 }, leave) catch -1)
+        print(handler(Handle { id: 20 + i as i32 }, leave))
+        try leased(leave)
+    }
+    print(try arms(try made(1), Step.Stop), arms(try made(1), Step.Skip) catch 0, try arms(try made(1), Step.Go))
+    for wanted in 0..4 {
+        print(search(try made(1), wanted), try broken_off(try made(1), wanted))
+        print(from_loop(Handle { id: 30 + wanted as i32 }, wanted).id)
+    }
+    only_breaks(Lease { data: try made(1), id: 8 })
+    print("live", live_allocations())
+}
+test "an owner moved on a leaving path is gone on that path only" {
+    assert_equal(early(try made(1), false).len, 3)
+    assert_equal(search(try made(1), 1), 4)
+    assert_equal(search(try made(1), 9), 53)
+    assert_equal(try broken_off(try made(1), 1), 1)
+    assert_equal(try broken_off(try made(1), 9), 0)
+}

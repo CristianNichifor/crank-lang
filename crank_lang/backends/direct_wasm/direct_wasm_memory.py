@@ -3309,6 +3309,9 @@ class MemoryEmitter(FunctionEmitter):
     def leave_branch(self, saved):
         self.proven = saved
 
+    def repeated_block(self, body):
+        with self.cleanup.unchanged_owners(): return self.block(body)
+
     def loop_body_end(self, n):
         self.loop_end_facts = (n, self.proven)
 
@@ -3811,7 +3814,7 @@ class MemoryEmitter(FunctionEmitter):
             slot = self.slot(ty.elem)
             code += self.write(slot, self.read(address, ty.elem), ty.elem)
             self.env[n.value] = slot
-        code += self.block(n.attrs["body"])
+        code += self.repeated_block(n.attrs["body"])
         self.env = previous
         if latched:
             self.labels.pop()

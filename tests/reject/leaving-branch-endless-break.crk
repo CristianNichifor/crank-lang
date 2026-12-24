@@ -1,0 +1,11 @@
+// expect: E160
+// The break ends the endless loop, so the branch goes on.
+fn eat(data: Buffer(u8)) {}
+fn bad(data: Buffer(u8), a: bool) -> usize {
+    if a {
+        eat(move data)
+        while true { if a { break } }
+    }
+    return data.len
+}
+fn main() {}

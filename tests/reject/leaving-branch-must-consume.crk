@@ -1,0 +1,14 @@
+// expect: E331
+// The path that goes on still has to consume the lease.
+import "base:cleanup"
+type Lease { data: Buffer(u8) }
+impl cleanup.MustConsume for Lease {}
+fn end(lease: Lease) { let Lease { data } = move lease }
+fn bad(lease: Lease, a: bool) {
+    if a {
+        end(move lease)
+        return
+    }
+    print(lease.data.len)
+}
+fn main() {}

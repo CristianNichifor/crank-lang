@@ -1225,9 +1225,10 @@ class TaskAllocators:
             self.held(self.ir.functions[name].children, {}, set())
             self.block(self.ir.functions[name].children)
 
-    def held(self, body, tasks, moved):
+    def held(self, body, tasks, moved, inside=None):
         """tasks: spawn number -> (name of the handle, the arenas it allocates from, the others it reads).
         moved: the locals that are moved out on every path to here; none gets a value again.
+        inside: the owners bound since the innermost loop around body began, or None outside a loop.
 
         Returns moved after the body, or None when its end is not reached. The end of a block releases
         its owners, beside the tasks of a scope around it. The brace of a task_scope and an exit from the
@@ -1248,7 +1249,9 @@ class TaskAllocators:
                     if shared - {'provider'}: self.refuse(item, task, f"{f'task {name}' if name is not None else 'this'} uses it too", min(shared - {'provider'}))
                 if name is not None: tasks[number] = name, used, read - used; handles.add(node.attrs.get('binding'))
                 if item.kind == 'prefix' and item.value == 'move' and (binding := self.root(item)) is not None:
-                    if tasks and id(item) not in kept and binding not in handles: stray = stray or self.releases(binding, tasks) and item
+                    # A break or continue releases what the body holds, so there a new place does not keep an owner from outside.
+                    stays = id(item) in kept and (inside is None or binding in inside)
+                    if tasks and not stays and binding not in handles: stray = stray or self.releases(binding, tasks) and item
                     moved.add(binding)
             if stray is not None: self.refuse_release(stray, self.root(stray), tasks, 'this releases')
             if node.kind == 'assign' and node.attrs.get('replaces_owner') and (binding := self.root(node.children[0])) is not None:
@@ -1256,20 +1259,21 @@ class TaskAllocators:
             for owner in [node, *node.attrs.get('bindings', ())] if node.kind in {'bind', 'destructure'} else ():
                 if 'binding' in owner.attrs and not owner.attrs.get('borrow_alias') and owns(owner.attrs['resolved'], self.ir.records):
                     bound[owner.attrs['binding']] = owner
+                    if inside is not None: inside.add(owner.attrs['binding'])
                     moved.discard(owner.attrs['binding'])
-            # A loop takes no owner from outside (E160), so what break and continue release never lies in the arena of a task.
+            # No owner from outside a loop is kept in it beside a task, so what break and continue release never lies in the arena of one.
             if node.kind in {'return', 'break', 'continue'}: return None
             if tasks:
                 node.attrs['task_keeps'] = sorted(b for b in bound if b not in handles and self.releases(b, tasks))
             if node.kind == 'if':
-                ends = [self.held(node.attrs[key], tasks, set(moved)) for key in ('body', 'else')]
+                ends = [self.held(node.attrs[key], tasks, set(moved), inside) for key in ('body', 'else')]
                 ends = [end for end in ends if end is not None]
                 if not ends: return None
                 moved = set.intersection(*ends)
             elif node.kind in {'for', 'while'}:
-                self.held(node.attrs['body'], tasks, set(moved))
+                self.held(node.attrs['body'], tasks, set(moved), set())
             elif node.kind in {'with', 'unsafe'}:
-                moved = self.held(node.attrs['body'], tasks, moved)
+                moved = self.held(node.attrs['body'], tasks, moved, inside)
                 if moved is None: return None
         tasks = {number: task for number, task in tasks.items() if number in around}
         for binding, node in bound.items():

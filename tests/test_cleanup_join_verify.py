@@ -1,4 +1,4 @@
-"""Cleanup state is path-independent even when a branch exits early."""
+"""Cleanup state is the same on all paths that meet; a path that leaves meets none."""
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,6 +25,12 @@ fn early(b: Box, cond: bool) -> bool {
 fn both(b: Box, cond: bool) {
     if cond { print(take(move b)) } else { print(take(move b)) }
 }
+fn leaves(b: Box, cond: bool) {
+    while cond { if cond { print(take(move b)) return } }
+}
+fn plain(b: Buffer(u8), cond: bool) {
+    while cond { if cond { let c = move b print(c.len) break } }
+}
 fn guard(b: Box, cond: bool) -> bool { return take(move b) and cond }
 fn main() {}
 """
@@ -39,14 +45,40 @@ class CleanupJoinReplay(unittest.TestCase):
             with verification("native"):
                 cls.ir = checked(path)
 
-    def test_cleanup_moves_must_agree_even_on_early_exit(self):
-        for name in ("early", "both"):
-            with self.subTest(name=name), verification("native"):
+    def without_else(self, name):
+        ir = deepcopy(self.ir)
+        branch = ir.functions[name].children[0]
+        self.assertEqual(branch.kind, "if")
+        branch.attrs["else"].clear()
+        return ir
+
+    def test_cleanup_moves_must_agree_where_paths_meet(self):
+        with verification("native"), self.assertRaisesRegex(IRInvariantError, "Cleanup owner moved on only one path"):
+            verify_moves(self.without_else("both"), "join")
+
+    def test_an_early_exit_keeps_its_moves(self):
+        with verification("native"):
+            verify_moves(self.without_else("early"), "join")
+
+    def test_a_loop_must_be_left_after_an_outer_move(self):
+        for name in ("leaves", "plain"):
+            for ending in ("dropped", "continue"):
                 ir = deepcopy(self.ir)
-                branch = ir.functions[name].children[0]
-                branch.attrs["else"].clear()
-                with self.assertRaisesRegex(IRInvariantError, "Cleanup owner moved on only one path"):
-                    verify_moves(ir, "join")
+                loop, = (n for n in ir.functions[name].children if n.kind == "while")
+                last = loop.attrs["body"][-1].attrs["body"]
+                if ending == "dropped": del last[-1]
+                else: last[-1].kind, last[-1].children, last[-1].value = "continue", [], None
+                with self.subTest(name=name, ending=ending), verification("native"), \
+                        self.assertRaisesRegex(IRInvariantError, "before the next iteration|on only one path"):
+                    verify_moves(ir, "loop")
+
+    def test_a_cleanup_owner_may_not_reach_the_code_after_a_loop(self):
+        ir = deepcopy(self.ir)
+        loop, = (n for n in ir.functions["leaves"].children if n.kind == "while")
+        last = loop.attrs["body"][-1].attrs["body"][-1]
+        last.kind, last.children, last.value = "break", [], None
+        with verification("native"), self.assertRaisesRegex(IRInvariantError, "moved before a break"):
+            verify_moves(ir, "loop")
 
     def test_short_circuit_cannot_skip_move(self):
         ir = deepcopy(self.ir)

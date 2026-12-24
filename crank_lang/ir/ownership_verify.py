@@ -1,6 +1,6 @@
 """Read-only replay of affine transfers in bound concrete IR."""
 
-from crank_lang.frontend.error_handlers import diverges
+from crank_lang.frontend.error_handlers import diverges, endless
 from crank_lang.frontend.frontend import Ty, expression_children
 from crank_lang.ir.pass_verify import failure, nodes
 from crank_lang.semantics.ownership import affine, owns
@@ -73,6 +73,13 @@ def verify_moves(ir, stage):
                transfers).function(function)
 
 
+class Loop:
+    __slots__ = ("label", "live", "unavailable", "visible", "exits")
+
+    def __init__(self, label, live, unavailable, visible):
+        self.label, self.live, self.unavailable, self.visible, self.exits = label, live, unavailable, visible, []
+
+
 class Replay:
     def __init__(self, ir, stage, name, affine_type, affine_bindings, owners, cleanup, required, handles,
                  transfers=None):
@@ -87,6 +94,7 @@ class Replay:
         self.transferred = set()
         self.required, self.handles = required, handles
         self.live = set()
+        # (label, unconsumed owners, unavailable and visible bindings at the head, exits) of each open loop.
         self.loops = []
         self.pending = False
 
@@ -112,6 +120,10 @@ class Replay:
         # only one arm may otherwise hide a one-sided move in the other.
         if (self.transferred ^ other) & visible:
             self.reject(node, "Cleanup owner moved on only one path")
+
+    def next_iteration(self, node, loop, unavailable):
+        if (unavailable - loop.unavailable) & loop.visible:
+            self.reject(node, "an outer affine binding is consumed before the next iteration of a loop")
 
     def affine_value(self, node):
         return node.attrs.get("binding") in self.affine if node.kind == "name" else self.affine_type(node.attrs.get("resolved"))
@@ -296,29 +308,50 @@ class Replay:
                 iterator = {identity} if identity in self.affine else set()
                 if iterator and (node.attrs.get("mutable") or node.attrs.get("borrow_alias")):
                     self.borrowed.update(iterator)
-                before = self.live.copy()
-                self.loops.append((node.attrs.get("label"), before))
-                self.block(node.attrs["body"], unavailable, deferred, loop_owners, visible | iterator)
+                before, transferred = self.live.copy(), self.transferred.copy()
+                loop = Loop(node.attrs.get("label"), before, frozenset(unavailable), visible)
+                self.loops.append(loop)
+                end = self.block(node.attrs["body"], unavailable, deferred, loop_owners, visible | iterator)
                 self.loops.pop()
-                self.live = before
+                if end is not None:
+                    self.next_iteration(node, loop, end)
+                # The loop ends at its head or at a break. What a return
+                # inside it moved is gone only on that path.
+                self.transferred = transferred
+                exits = loop.exits if endless(node) else [(set(), before), *loop.exits]
+                if not exits:
+                    return None
+                self.live = exits[0][1]
+                if any(live != self.live for _, live in exits):
+                    self.reject(node, "MustConsume: loop exits leave inconsistent obligations")
+                unavailable = unavailable.union(*(moved for moved, _ in exits))
                 continue
             if kind in {"expr", "assign"} and self.obligation(node.children[0].attrs.get("resolved")):
                 self.reject(node, "MustConsume: ignored result or overwritten owner")
+            # A statement of the body may be the last one before the loop is
+            # left, so where control goes next decides (next_iteration).
             for index, child in enumerate(expression_children(node)):
                 consumes = (kind == "return" and self.affine_type(self.return_type)
                             or kind in {"expr", "with", "destructure"}
                             or kind == "bind" and not node.attrs.get("borrow_alias")
                             or kind == "assign" and index == 1 and node.attrs.get("replaces_owner"))
-                self.expression(child, unavailable, deferred, repeated, consume=consumes and self.affine_value(child))
+                self.expression(child, unavailable, deferred, frozenset(), consume=consumes and self.affine_value(child))
             if kind == "return":
                 failure = bool(node.children and node.children[0].kind == "call"
                                and self.ir.call_parts(node.children[0])[0] == "fail")
                 self.discharge(node, error=failure)
                 return None
             if kind in {"break", "continue"}:
-                for label, outside in reversed(self.loops):
-                    if node.value is None or label == node.value:
-                        self.discharge(node, outside=outside)
+                for loop in reversed(self.loops):
+                    if node.value is None or loop.label == node.value:
+                        self.discharge(node, outside=loop.live)
+                        if kind == "continue":
+                            self.next_iteration(node, loop, unavailable)
+                        else:
+                            moved = (unavailable - loop.unavailable) & loop.visible
+                            if moved & self.cleanup:
+                                self.reject(node, "Cleanup owner moved before a break")
+                            loop.exits.append((moved, self.live & loop.live))
                         break
                 return None
             if kind == "bind" and identity in self.affine:
@@ -357,9 +390,13 @@ class Replay:
                 yes_transfers = self.transferred
                 self.transferred = before
                 no = self.block(node.attrs["else"], unavailable, deferred, repeated, visible)
-                # Compare even a returning arm. The emitters track Cleanup
-                # state statically, including edges ending in early returns.
-                self.check_join(node, yes_transfers, visible)
+                # An arm that leaves has no say after the branch, here as in
+                # the emitters (backend_cleanup.owners_after): what it moved
+                # is still owned on the path that goes on.
+                if yes is not None and no is not None:
+                    self.check_join(node, yes_transfers, visible)
+                elif no is None:
+                    self.transferred = yes_transfers
                 if yes is not None and no is not None and yes_live != self.live:
                     self.reject(node, "MustConsume: branch leaves inconsistent obligations")
                 if no is None:
