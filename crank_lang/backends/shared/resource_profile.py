@@ -140,6 +140,9 @@ def hosted_intrinsics():
     return _SYSTEM_STORAGE | _HOST_INTRINSICS
 
 
+_LEAVES = frozenset({"name", "literal"})
+
+
 def check_base_modules(ir, base_modules=None):
     """E740: reject a base: function whose call graph reaches a hosted intrinsic.
 
@@ -205,9 +208,13 @@ def check_base_modules(ir, base_modules=None):
                         visit = parents[visit]
                     raise Fault("E740", f"{module} must stay freestanding but reaches hosted intrinsic "
                                 f"{callee}; call chain: {' -> '.join(reversed(chain))}", node.token)
-            nodes.extend(reversed([
-                *expression_children(node), *node.attrs.get("body", ()), *node.attrs.get("else", ()),
-            ]))
+            attrs = node.attrs
+            # Only a call leaves out operands and only a record has fields (expression_children).
+            children = expression_children(node) if node.kind == "call" or "fields" in attrs else node.children
+            if "body" in attrs or "else" in attrs:
+                children = [*children, *attrs.get("body", ()), *attrs.get("else", ())]
+            # A name or a literal calls nothing.
+            if children: nodes.extend([child for child in reversed(children) if child.kind not in _LEAVES])
 
 
 def has_wasm_evidence(output):

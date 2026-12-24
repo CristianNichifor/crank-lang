@@ -37,7 +37,7 @@ def _category(cls):
     return _SKIP
 
 
-def _signature_uses_arena(ir):
+def signature_uses_arena(ir):
     """Whether a parameter or return type reaches an arena type.
 
     Signature types are reachable from their function, so a hit here is a
@@ -66,7 +66,7 @@ def _signature_uses_arena(ir):
 
 def uses_arena(ir):
     # Arena programs usually pass an arena or allocator through a signature.
-    if _signature_uses_arena(ir):
+    if signature_uses_arena(ir):
         return True
     # Reachability is order-independent, so each type, node and container
     # is read once. A type or scalar of an attribute is read where it is
@@ -217,13 +217,13 @@ def _other_storage(callee, call):
     return callee in _OTHER_STORAGE
 
 
-def _region_and_authority(ir, region, authority):
+def _region_and_authority(functions, region, authority):
     """Walk runtime operands once for fixed-region and authority use.
 
     Each flag keeps its own walk's semantics: once found it is not tested
     again, and both walks visit the same nodes in the same order.
     """
-    pending = list(ir.functions.values())
+    pending = list(functions)
     while pending and not (region and authority):
         node = pending.pop()
         children = node.children
@@ -261,15 +261,26 @@ def _region_and_authority(ir, region, authority):
 
 def uses_fixed_regions(ir):
     """Whether a source constructor needs addressable raw byte backing."""
-    return _region_and_authority(ir, False, True)[0]
+    return _region_and_authority(ir.functions.values(), False, True)[0]
 
 
 def uses_allocator_authority(ir):
-    return _region_and_authority(ir, True, False)[1]
+    return _region_and_authority(ir.functions.values(), True, False)[1]
 
 
-def uses_regions_and_authority(ir):
-    return _region_and_authority(ir, False, False)
+def uses_regions_and_authority(ir, contents=None):
+    """(uses_fixed_regions(ir), uses_allocator_authority(ir)).
+
+    contents is emitted_c._FunctionContents of a session, which may know the answer of a function already."""
+    if contents is None: return _region_and_authority(ir.functions.values(), False, False)
+    region = authority = False
+    for function in ir.functions.values():
+        found = contents.kept("regions", function)
+        if found is None:
+            found = _region_and_authority((function,), False, False)
+            contents.keep("regions", function, found)
+        region, authority = region or found[0], authority or found[1]
+    return region, authority
 
 
 def uses_native_providers(ir):

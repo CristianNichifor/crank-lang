@@ -326,7 +326,8 @@ class EmittedCReuseTests(unittest.TestCase):
             for source, profile, expected_flags in cases:
                 path.write_text(source)
                 fresh_ir = compile_fresh_stable(path)
-                with patch.object(backend, 'uses_arena', wraps=backend.uses_arena) as broad, \\
+                with patch.object(backend._Survey, 'uses_arena', autospec=True,
+                                  side_effect=backend._Survey.uses_arena) as broad, \\
                      patch.object(backend, 'uses_regions_and_authority',
                                   wraps=backend.uses_regions_and_authority) as narrow:
                     with patch.object(backend.CBackend, 'generate', observe):
@@ -334,7 +335,7 @@ class EmittedCReuseTests(unittest.TestCase):
                     assert observed.pop() == expected_flags, (source, profile)
                     broad.assert_called_once()
                     if profile == 'freestanding' and source == parameter:
-                        assert tuple(broad.call_args.args[0].functions) == ('main',)
+                        assert tuple(broad.call_args.args[1].functions) == ('main',)
                     assert narrow.call_count == int(expected_flags[0])
                     narrow.reset_mock()
                     _, checker, diagnostics, _ = ModuleLoader().load(path)
