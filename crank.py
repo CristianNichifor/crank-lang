@@ -312,13 +312,16 @@ def bundled_module_arguments(args):
     return None
 
 
-def check_from_cache(args, source):
-    """The result of crank check --cache, or None when the ordinary check must answer."""
-    from crank_lang.incremental.module_cache import check_cached, differences
+def check_from_cache(args, source, stored=None):
+    """The result of crank check --cache, or None when the ordinary check must answer.
+
+    stored gives (Checked or None, the store) for a file; without it the files in .crank-cache do."""
+    if stored is None: from crank_lang.incremental.module_cache import check_cached as stored
     start = time.perf_counter()
-    found, store = check_cached(args.file)
+    found, store = stored(args.file)
     if found is None: return None
     if args.cache == "verify":
+        from crank_lang.incremental.module_cache import differences
         wrong = [f"{path}: {name} ({group})" for path, name, group in differences(store)]
         if wrong: raise ValueError("the check cache differs from a new check; please report this:\n" + "\n".join(wrong))
     result = {"ok": True, "output": ["Type and access checks passed."], "diagnostics": [], "issues": [],
@@ -534,13 +537,14 @@ def collection_arguments(parser):
     parser.add_argument("--unlocked", action="store_true",
                         help="Skip the crank.lock check of named roots for this one command (E802)")
 
-def main():
+def main(words=None, stored=None):
+    """Run the command in words, or in sys.argv. stored is for a round of crank check --watch: see check_from_cache."""
     try:
-        with ExitStack() as folders: return run_command(folders)
+        with ExitStack() as folders: return run_command(folders, words, stored)
     except RecursionError:
-        return main_on_deep_stack()
+        return main_on_deep_stack(words, stored)
 
-def main_on_deep_stack():
+def main_on_deep_stack(words=None, stored=None):
     """Run the command again from the start on a thread whose stack fits deep nesting.
 
     The frontend reports nesting past its own limit as E003. A pass after it may need several
@@ -551,7 +555,7 @@ def main_on_deep_stack():
     outcome = []
     def body():
         try:
-            with ExitStack() as folders: outcome.append((run_command(folders), None))
+            with ExitStack() as folders: outcome.append((run_command(folders, words, stored), None))
         except RecursionError:
             print("error[E003]: Type or expression nesting exceeds the prototype limit", file=sys.stderr)
             outcome.append((1, None))
@@ -663,6 +667,9 @@ def command_parser(only=None):
             s.add_argument("--cache", choices=["off", "on", "verify"], default="off",
                            help="Check only the modules that an edit can reach, from results in .crank-cache beside the file; "
                                 "verify also runs the ordinary check and compares. With --json, on gives null for functions")
+            s.add_argument("--watch", action="store_true",
+                           help="Stay and check again whenever a file that the check read changes, until Ctrl-C. "
+                                "With --json, one object per line, with round and changed and null for functions")
         if command=="test":
             s.add_argument("--compiled-timeout-ms", type=int, metavar="MS",
                            help="Wait 1 to 2147483647 ms for each native or Wasm test result, including host startup "
@@ -995,10 +1002,10 @@ def command_parser(only=None):
     return p, filter_parser, fuzz_parser, project_commands
 
 
-def run_command(folders):
+def run_command(folders, words=None, stored=None):
     """Parse and run one command; folders holds the output folder it uses until the end."""
     # What follows "--" belongs to the program, options included.
-    words, program_args = sys.argv[1:], []
+    words, program_args = list(sys.argv[1:] if words is None else words), []
     # Only recognize leading aliases. A guest may receive these same words after --.
     explain_checks = words[:1] == ["--explain-checks"]
     if explain_checks:
@@ -1022,6 +1029,12 @@ def run_command(folders):
     if args.command == "version":
         from crank_lang.tooling.version_info import version_command
         return version_command(ROOT, as_json=args.json)
+    if args.command == "check" and args.watch:
+        if stored is None:
+            if args.cache != "off": p.error("--watch keeps its results in memory; leave out --cache")
+            from crank_lang.tooling.check_watch import watch
+            return watch(main, words, as_json=args.json)
+        args.cache = "on"  # one round: the answer of --cache on, from the store in memory
     native_lines = None
     started = time.perf_counter()
 
@@ -1242,6 +1255,9 @@ def run_command(folders):
             linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
                       for name in getattr(args, option[2:].replace("-", "_"))]
             return sbom_command(args.path, args.format, args.target, linked)
+        if stored is not None:
+            from crank_lang.frontend.target_files import asked
+            asked(args.file)
         source = Path(args.file).read_text()
         if args.command == "run-wasm-workers":
             if args.wasm_backend == "direct":
@@ -1416,7 +1432,7 @@ def run_command(folders):
             return 0
         cached = None
         if args.command == "check" and not args.strict_unsafe and args.cache != "off" and not args.explain_generics and getattr(args, "target", None) is None:
-            cached = check_from_cache(args, source)
+            cached = check_from_cache(args, source, stored)
             if cached is not None and args.cache == "on":
                 if not args.json: return display(cached)
                 print_json(args, cached)
@@ -1547,6 +1563,7 @@ def run_command(folders):
     except (OSError, ValueError, *subprocess_errors("TimeoutExpired")) as e:
         return refused(f"error: {e}")
     except KeyboardInterrupt:
+        if stored is not None: raise  # it ends the watch, not one round
         print("\nStopped.", file=sys.stderr); return 130
 
 def open_closed_streams():
