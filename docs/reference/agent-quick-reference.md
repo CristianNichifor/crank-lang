@@ -5,6 +5,14 @@ tools. [SPEC.md](../../SPEC.md) is the authority; this page only collects the
 forms that are most often guessed wrong. Every `crk test` block below runs
 in CI through `./crank test docs --docs`.
 
+## Check after each edit
+
+`./crank check FILE --json --watch` stays and prints one JSON object per line:
+one at the start and one after each change to a file of the program. `ok`,
+`diagnostics` and `issues` are those of `crank check --json`; `round` and
+`changed` say which edit was answered. See
+[check on every save](../guides/compiler-guide.md#check-on-every-save).
+
 ## Files, modules and calls
 
 - Source files end in `.crk`. Comments are `//`; `///` comments are docs.
