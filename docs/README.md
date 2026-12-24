@@ -151,6 +151,7 @@ Decisions and proposals. A design can be ahead of the implementation.
 - [Core depth: derive, dyn, unsafe aliasing and Wasm threads](design/core-depth-design.md)
 - [Threads, Wasm threads and I/O inside tasks](design/threads-and-task-io.md)
 - [Parts of one slice for several tasks](design/parallel-parts-design.md)
+- [Several child processes at once (proposal)](design/parallel-processes-design.md)
 - [Concurrency lessons from Erlang/OTP and Go](design/concurrency-lessons.md)
 - [Design order, interface locks and diagnostic registry](design/design-order.md)
 - [Distinct types: zero-cost nominal wrappers (design)](design/distinct-types-design.md)
