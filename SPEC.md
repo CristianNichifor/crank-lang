@@ -1456,8 +1456,9 @@ stack reset on reentry does not reclaim abandoned owners.
 ### Destruction order
 
 This is the one statement of the order; `tests/test_backend_cleanup.py` checks
-each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds and
-`tests/pass/try-pending-before-defer.crk` rule 7 on the four backends.
+each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds,
+`tests/pass/try-pending-before-defer.crk` rule 7 and
+`tests/pass/temporary-exit-order.crk` rule 8 on the four backends.
 
 1. Within a statement: temporaries, in reverse creation order, at the end of the
    full statement. Those of an operand that may not run (the right side of
@@ -1472,7 +1473,11 @@ each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds and
    its backing to its original domain.
 7. Error union: the payload, only on success. A `try` that propagates destroys
    pending arguments first, then applies rule 3.
-8. Return: the value is captured first, then rule 3.
+8. Return: the value is captured first, then rule 3. When `return`, `break` or
+   `continue` leaves a statement, the temporaries it still holds are owners of
+   the block around it: they end after the deferred calls of that block and
+   before its locals. The condition of an `if` belongs to the whole `if`
+   statement, so its temporaries outlive the branch and the branch's deferred calls.
 9. `Arena`, `ByteBuilder` and `NativeAllocator` are one release action. `ref`,
    slices, scalars, `str` and `Allocator` own nothing and emit nothing.
 10. Traps: nothing runs.

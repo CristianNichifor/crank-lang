@@ -120,6 +120,17 @@ class EscapingClosureTests(unittest.TestCase):
                 lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                 self.assertEqual(lines, ['doubled 8', 'live 0'])
 
+    def test_a_fault_in_generated_code_is_at_the_closure_in_of_the_source(self):
+        from crank_lang.frontend.modules import compile_path
+        for name in ('view-result-closure.crk', 'nested-view-closure.crk'):
+            with self.subTest(name=name):
+                path = ROOT / 'tests' / 'reject' / name
+                lines = path.read_text().splitlines()
+                line = next(i for i, text in enumerate(lines, 1) if 'closure_in(' in text)
+                _, _, diagnostics, _ = compile_path(path)
+                self.assertEqual({(d.token.file, d.token.line, d.token.col) for d in diagnostics},
+                                 {(str(path), line, lines[line - 1].index('closure_in(') + 1)})
+
     def test_only_a_called_signature_gets_a_dispatcher(self):
         for body, made in (('return x(1)', ['closure_call_0']), ('return 1', [])):
             _, _, checker, diagnostics = compile_source(

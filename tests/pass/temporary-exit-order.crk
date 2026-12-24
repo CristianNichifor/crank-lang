@@ -1,0 +1,50 @@
+// SPEC.md "Destruction order" rules 1 and 8: a return leaves its statement, and the conditions
+// around it, so their temporaries end after the defers of the block that holds the statement.
+import "base:cleanup"
+
+type T { id: i32 }
+impl cleanup.Cleanup for T { fn cleanup(self: mut Self) { print("drop", self.id) } }
+fn make(id: i32) -> T { return T { id } }
+
+fn returned(flag: bool) -> i32 {
+    let kept = make(1)
+    defer print("outer defer", kept.id)
+    if flag {
+        let inner = make(2)
+        defer print("inner defer", inner.id)
+        return make(3).id + make(4).id
+    }
+    return kept.id
+}
+fn condition(leave: bool) -> i32 {
+    let kept = make(5)
+    defer print("outer defer", kept.id)
+    if make(6).id > 0 {
+        let inner = make(7)
+        defer print("inner defer", inner.id)
+        if leave { return 60 }
+        print("in the branch")
+    }
+    print("after the if")
+    return 0
+}
+fn loops() {
+    for i in 0..2 {
+        defer print("loop defer", i)
+        if make(8).id > 0 {
+            defer print("inner defer")
+            if i == 0 { continue }
+            break
+        }
+    }
+}
+fn main() {
+    print(returned(true))
+    print(condition(false))
+    print(condition(true))
+    loops()
+}
+test "the results are captured before the cleanup" {
+    assert_equal(returned(true), 7)
+    assert_equal(condition(true), 60)
+}

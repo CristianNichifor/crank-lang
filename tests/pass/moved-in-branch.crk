@@ -1,0 +1,90 @@
+// An owner that an inner block moves ends there: with the statement of a bare move,
+// and at the exit of the block for a new local that a defer keeps.
+import "base:mem"
+
+error Error { include mem.Error }
+
+type Two { a: Buffer(i32), b: Buffer(i32) }
+enum Maybe { Some(Buffer(i32)), None }
+
+fn cells() -> Error!Buffer(i32) {
+    mut heap = system_allocator()
+    return try buffer.fill(mut heap, 2, 7)
+}
+fn show(place: str) { print(place, live_allocations()) }
+fn see(b: ref Buffer(i32)) { print("sees", b.len) }
+
+fn bare(p: Buffer(i32), k: i32) {
+    if k > 0 {
+        if k > 1 {
+            move p
+            show("bare inner")
+        }
+        show("bare outer")
+    }
+    show("bare after")
+}
+fn looped(p: Buffer(i32)) {
+    while true {
+        move p
+        show("loop inside")
+        break
+    }
+    show("loop after")
+}
+fn record(p: Two, k: i32) {
+    if k > 0 {
+        move p
+        show("record inside")
+    }
+    show("record after")
+}
+fn payload(p: Maybe, k: i32) {
+    if k > 0 {
+        move p
+        show("enum inside")
+    }
+    show("enum after")
+}
+fn renamed(p: Buffer(i32), k: i32) {
+    if k > 0 {
+        let q = move p
+        defer see(q)
+        show("renamed inside")
+    }
+    show("renamed after")
+}
+fn replaced(p: Buffer(i32), k: i32) -> Error!void {
+    mut two = Two { a: try cells(), b: try cells() }
+    if k > 0 {
+        two.b = move p
+        show("replaced inside")
+    }
+    see(two.b)
+    show("replaced after")
+}
+fn pushed(p: Buffer(i32), k: i32) -> Error!void {
+    mut heap = system_allocator()
+    mut all = try buffer.reserve(Buffer(i32), mut heap, 1)
+    if k > 0 {
+        try buffer.push(mut all, move p)
+        show("pushed inside")
+    }
+    see(all[0])
+    show("pushed after")
+}
+fn work() -> Error!void {
+    bare(try cells(), 2)
+    looped(try cells())
+    record(Two { a: try cells(), b: try cells() }, 1)
+    payload(Maybe.Some(try cells()), 1)
+    renamed(try cells(), 1)
+    try replaced(try cells(), 1)
+    try pushed(try cells(), 1)
+    show("end")
+}
+fn main() { work() catch return }
+test "nothing stays allocated" {
+    try work()
+    assert_equal(live_allocations(), 0)
+}

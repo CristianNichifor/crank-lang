@@ -15,6 +15,7 @@ from crank_lang.frontend.error_handlers import _bundled_module
 from crank_lang.frontend.traits import source_name
 from crank_lang.frontend.frontend import core_module_path, BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, VOID, Fault, Node, Ty, is_host, made_token
 
+NOT_A_HANDLE = "task.join consumes a handle of the enclosing task scope: task.join(move handle)"
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
 _VARIANTS = {CANCELLED: "Cancelled", DEADLINE: "DeadlineExceeded"}  # of task.Error (compiler_enums/task.crk)
@@ -280,6 +281,7 @@ class _Rewriter:
         self.tasks = 0
         self.conditional = False
         self.helpers = {}
+        self.refused_joins = []
         self.live_deadlines = None  # whether the program arms a deadline; None until arms_deadline is asked
         # task.Error, where the module loader read it.
         self.enum = next((n.value for n in program.children if n.kind == "enum" and _bundled_module(n.token) == "compiler.task"), None)
@@ -654,7 +656,12 @@ class _Rewriter:
             operand = node.children[1]
             handle = operand.children[0] if operand.kind == "prefix" and operand.value == "move" else None
             if scope is None or handle is None or handle.kind != "name" or handle.value not in scope.handles:
-                raise Fault("E303", "task.join consumes a handle of the enclosing task scope: task.join(move handle)", node.token)
+                refused = Fault("E303", NOT_A_HANDLE, node.token)
+                if scope is None or handle is None or handle.kind != "name" or scope.owns(handle.value): raise refused
+                # The value of this name can have an error of its own: the checker knows (Checker.refuse_join).
+                node.attrs["join_of"] = handle.value
+                self.refused_joins.append(refused.diagnostic)
+                return node
             if not top:
                 raise Fault("E309", "This slice joins a task at the top level of its task_scope block", node.token)
             scope.handles[handle.value] = True
@@ -1116,7 +1123,10 @@ def rewrite(program, *, lowered=False):
     A lowered program holds none but the calls of work.submit and work.finish, which are
     ordinary functions: a call of task or time names a function by now, and the checker knows
     no spawn or task_scope. Those two calls are looked for again, because the first pass does
-    not read the blocks inside a closure."""
-    if lowered and not any(n.kind == "fn" and ("submit" in n.value or "finish" in n.value) for n in program.children): return
+    not read the blocks inside a closure.
+
+    Returns the faults of the task.join calls it left for the checker to refuse."""
+    if lowered and not any(n.kind == "fn" and ("submit" in n.value or "finish" in n.value) for n in program.children): return ()
     rewriter = _Rewriter(program)
     if not lowered or rewriter.team_operations: rewriter.run()
+    return rewriter.refused_joins

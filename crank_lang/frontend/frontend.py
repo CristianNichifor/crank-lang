@@ -307,6 +307,7 @@ class Token:
     line: int
     col: int
     file: str = ""
+    made_at = None  # of a token in text the compiler wrote: the token of the source it was written for
 
     def __deepcopy__(self, memo):
         if type(self) is not Token:
@@ -351,6 +352,11 @@ class Diagnostic:
     notes: tuple[tuple[str, Token], ...] = ()
     # Only a consequence of an error that was reported before: closures.report drops it then.
     follows: bool = False
+
+    def __post_init__(self):
+        # Text the compiler wrote is no source a user can open.
+        self.token = self.token.made_at or self.token
+        if self.notes: self.notes = tuple((message, token.made_at or token) for message, token in self.notes)
 
     def issue(self):
         def location(token):
@@ -3984,6 +3990,7 @@ class Checker(ViewTypes):
         return [re.sub(r"\bm\d+__(\w+)", with_module, str(ty)) for ty in types]
     def check(self):
         found = self.check_program()
+        if not found: found.extend(self.refused_joins)  # in a body that is not checked, such as an unused generic one
         for diagnostic in [*found, *self.warnings] if getattr(self, "data", None) is not None else ():
             diagnostic.message, diagnostic.hint = self.data.readable(diagnostic.message), self.data.readable(diagnostic.hint)
         return found
@@ -4001,7 +4008,7 @@ class Checker(ViewTypes):
         try:
             if _TASK_FORMS_PARSED[0]:
                 from crank_lang.frontend.task_forms import rewrite
-                rewrite(self.program, lowered=self._lowered)
+                self.refused_joins = rewrite(self.program, lowered=self._lowered)
             if _ERROR_INCLUDE_PARSED[0]:
                 from crank_lang.frontend.error_handlers import expand_includes
                 expand_includes(self.program, weakref.proxy(self))  # its recursive helper keeps what it is given
@@ -5967,6 +5974,15 @@ class Checker(ViewTypes):
             key = self.expr(args[1], readonly_slice=True)
             if key != Ty("str"): self.expect_type(Ty("slice", Ty("u8")), key, args[1])
         return Ty("error", Ty("buffer", Ty("u8")))
+    refused_joins = ()  # E303 of each task.join that task_forms left in the program for refuse_join
+    def refuse_join(self, n):
+        """task.join of a name that no spawn made. When the value of that local has an error, only that one is reported."""
+        from crank_lang.frontend.task_forms import NOT_A_HANDLE
+        name = n.attrs["join_of"]
+        binding = next((scope[name] for scope in reversed(self.scopes) if name in scope), None)
+        if binding is None: self.fail("E303", NOT_A_HANDLE, n)
+        binding.ty  # of a FailedBinding, this ends the statement
+        self.fail("E303", NOT_A_HANDLE, n, f"{name} holds no task: bind it with let {name} = try spawn scope, f(...).")
     def call(self, n):
         expected = n.attrs.pop("expected_result", None)
         success = n.attrs.pop("expected_success", None)
@@ -5975,6 +5991,7 @@ class Checker(ViewTypes):
             found = operation(self, n)
             if found is not None: return check_operation(self, n, *found)
         callee = n.children[0]
+        if "join_of" in n.attrs: self.refuse_join(n)
         if "open_data" in n.attrs: self.refuse_open(n)
         if n.children[-1].attrs.get("variant_payload"):
             owner = callee.children[0]

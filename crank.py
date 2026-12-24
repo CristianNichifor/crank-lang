@@ -216,6 +216,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
         except Fault as e:
             result["ok"] = False
             result["diagnostics"].append(e.diagnostic.render(source, name))
+            result["issues"].append(e.diagnostic.issue())
         except (ValueError, RecursionError, OverflowError) as e:
             result["ok"] = False
             result["diagnostics"].append(str(e))
