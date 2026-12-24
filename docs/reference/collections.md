@@ -367,4 +367,5 @@ the qualified spelling too
 E206 through it.
 
 **Slice 3.** Move files to the target layout, enforce the `base:` dependency
-rule, rewrite sources, remove the legacy forms.
+rule in the compiler, rewrite sources, remove the legacy forms. Until then
+`tests/test_library_layers.py` holds the rule for the shipped modules.
