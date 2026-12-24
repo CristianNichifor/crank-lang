@@ -1,5 +1,6 @@
 """core:process: run a child, capture its output, and E209 on both Wasm backends."""
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
@@ -546,6 +547,23 @@ int main(void) {
                 done = self.crank("run", "--unlocked", str(self.source))
                 if expected: self.assertIn(expected, done.stdout + done.stderr)
                 else: self.assertEqual((done.returncode, done.stdout.splitlines()[:1]), (0, ["0"]), done.stderr)
+
+    def test_a_library_that_shares_the_streams_needs_their_permissions(self):
+        library = self.folder / "lib"
+        library.mkdir()
+        (library / "run.crk").write_text('import "core:host"\nimport "core:process"\n'
+                                         'pub fn act(access: ref host.ProcessAccess) -> process.Error!i32 {\nmut heap = system_allocator()\n'
+                                         'let command = try process.command(mut heap, "true")\nreturn try process.run_inherit(access, command)\n}\n')
+        self.source.write_text('import "lib:run"\nimport "core:process"\nerror Error { include process.Error }\n'
+                               'fn main(host: Host) -> Error!void {\nprint(try run.act(host.process))\n}\n')
+        rights = ["process", "input", "output"]
+        for missing in (*rights, None):
+            with self.subTest(missing=missing):
+                allowed = json.dumps([right for right in rights if right != missing])
+                (self.folder / "crank.toml").write_text(f'[collections]\nlib = "lib"\n\n[permissions]\nproject = {json.dumps(rights)}\nlib = {allowed}\n')
+                done = self.crank("check", "--unlocked", str(self.source))
+                if missing: self.assertIn("E410", done.stdout + done.stderr)
+                else: self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 if __name__ == "__main__":

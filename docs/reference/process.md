@@ -24,8 +24,8 @@ be prepared, all operations return `ProcessFailed` without starting the child.
 
 `run_inherit` captures nothing, so it prepares no files: what the child writes is seen
 while it runs, in any amount. What the program itself wrote before the call comes first.
-The right to start programs is enough to let one write to these streams; no output right
-is asked for. A standard stream that Windows reports as absent is the null device for the child.
+A library that calls it needs the rights `process`, `input` and `output`, since the child
+reads and writes the streams of this program. A standard stream that Windows reports as absent is the null device for the child.
 
 The `usize` limit applies separately to the new bytes from each stream. A
 flag is true only when the child wrote more than the limit on that stream.
