@@ -158,7 +158,7 @@ def compile_text(path, text, *, imported=False):
     try:
         program, checker, diagnostics, _ = Loader().load(path)
     except Fault as fault:
-        diagnostics = [fault.diagnostic]
+        diagnostics = fault.diagnostics
     if diagnostics:
         found.fault, found.faults = diagnostics[0], [d for d in diagnostics if not d.token.file or Path(d.token.file).resolve() == path]
         return found

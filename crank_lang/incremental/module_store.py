@@ -113,7 +113,7 @@ class ModuleStore:
             program = loader.discover(self.entry)
             checker, diagnostics = loader.check(program)
             if not diagnostics: lower(checker)
-        except Fault as fault: return Checked([fault.diagnostic], [], self.rechecked, reason)
+        except Fault as fault: return Checked(fault.diagnostics, [], self.rechecked, reason)
         return Checked(diagnostics, checker.warnings, self.rechecked, reason)
 
     def _start(self):
