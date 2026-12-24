@@ -223,9 +223,19 @@ _COMPILER_ROOT = Path(__file__).resolve().parents[2]
 BUNDLED_CORE = _COMPILER_ROOT / "core"
 
 
+_CASELESS = os.path.normcase("A") != "A"  # where two spellings of one path are equal
+
+
+def is_below(path, folder):
+    """folder in path.parents, for two paths, without a new path for each parent."""
+    parts, above = path.parts, folder.parts
+    if above and parts[:len(above)] == above: return len(parts) > len(above)
+    return (_CASELESS or not above) and folder in path.parents
+
+
 def bundled_core(path):
     """Whether a resolved module path is one of the bundled core.* modules, at any depth under core/."""
-    return BUNDLED_CORE in Path(path).parents
+    return is_below(Path(path), BUNDLED_CORE)
 
 
 # Collection roots (docs/reference/collections.md). base: admits only the freestanding
@@ -238,7 +248,7 @@ BASE_MODULES = frozenset({"fixed_buffers", "mem", "pool", "views"}) | BASE_DIREC
 
 def in_bundled_folder(path):
     """Whether a module file is shipped with the compiler: in base/ or core/, at any depth."""
-    return not _BUNDLED_FOLDERS.isdisjoint(path.parents)
+    return any(is_below(path, folder) for folder in _BUNDLED_FOLDERS)
 
 
 def bundled_root(collection, module_path):
@@ -514,10 +524,10 @@ def builtin_module_name(path):
 
 def _resolved_builtin_module_name(path):
     """builtin_module_name for a path that is already resolved, with no file system work."""
+    if not is_below(path, _COMPILER_ROOT): return None
     if path.parent == COMPILER_ENUMS: return f"compiler.{path.stem}"
-    try: relative = path.relative_to(_COMPILER_ROOT)
-    except ValueError: return None
-    return ".".join([*relative.parts[:-1], module_stem(path)]) if relative.parts[0] in {"base", "core"} else None
+    relative = path.parts[len(_COMPILER_ROOT.parts):]
+    return ".".join([*relative[:-1], module_stem(path)]) if relative[0] in {"base", "core"} else None
 
 def trait_module(methods):
     """The shipped module that declares a trait, read from its dispatcher table."""
