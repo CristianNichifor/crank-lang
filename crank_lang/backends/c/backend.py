@@ -206,6 +206,74 @@ _LOCAL_WORDS, _PARAMETER_WORDS, _RUNTIME_WORDS = _NameScan("u_"), _NameScan("arg
 UNUSED_LOCAL_PROBES = 32
 LINE_MARK = "\0"  # in no C text: c_string escapes it
 
+# What a debugger shows of a debug build: see CBackend.debug_names.
+HIDDEN_LOCAL = """#ifdef __clang__
+#define UNI_HIDDEN __attribute__((nodebug))
+#else
+#define UNI_HIDDEN
+#endif
+"""
+_DECLARED_LOCAL = re.compile(r"^(\s+)(?!(?:return|goto|else|case|typedef|if|for|while|do|switch)\b)(?=[A-Za-z_][\w ]*(?:\([\w ]*\))?[ *]+(u_(\w+)_\d+)(?: = |;))", re.M)
+_C_TOKENS = re.compile(r"""/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:\.|->)\s*[A-Za-z_]\w*|[{}]|[A-Za-z_]\w*""", re.S).finditer
+# The names alone, "" for what holds none: comments, texts and members.
+_C_WORDS = re.compile(r"""/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:\.|->)\s*[A-Za-z_]\w*|([A-Za-z_]\w*)""", re.S).findall
+_MACROS = re.compile(r"^[ \t]*#[ \t]*define[ \t]+(\w+)(?:\(([^)]*)\))?((?:.*\\\n)*.*)", re.M).findall
+# Words of later C and of Clang that a name of the source may equal; _C_KEYWORDS has those of C11.
+_MORE_C_WORDS = frozenset("alignas alignof asm bool constexpr false nullptr static_assert thread_local true typeof typeof_unqual".split())
+
+
+def macro_words(text):
+    """{macro of a C text: the names it uses itself}. A local of such a name would capture them."""
+    words = {}
+    for macro, parameters, body in _MACROS(text):
+        words.setdefault(macro, set()).update(
+            set(_C_WORDS(body)) - set(IDENTIFIER.findall(parameters)))
+    return words
+
+
+def source_spellings(text, bindings, macros):
+    """The C locals and parameters of one function that can carry their source name: {C name: source name}.
+
+    A renamed local must capture no use of another: a second binding of a name may hide the first
+    only where the C text does not use the first any more."""
+    from crank_lang.frontend.frontend import _C_KEYWORDS
+    free = set(_C_WORDS(text))
+    wanted = {b["c_name"]: b["name"] for b in bindings if b["c_name"] in free}
+    free -= wanted.keys()
+    pending = list(free & macros.keys())
+    while pending:
+        inner = macros[pending.pop()] - free
+        free |= inner
+        pending.extend(inner & macros.keys())
+    named = {}
+    for c_name, name in wanted.items():
+        if (re.fullmatch(r"[A-Za-z]\w*", name, re.ASCII) and not name.startswith(("u_", "uni_", "UNI_", "arg_"))
+                and name not in _C_KEYWORDS and name not in _MORE_C_WORDS and name not in free):
+            named.setdefault(name, []).append(c_name)
+    repeated = {c_name for c_names in named.values() if len(c_names) > 1 for c_name in c_names}
+    hidden = hidden_while_used(text, wanted, repeated) if repeated else ()
+    return {c_name: name for name, c_names in named.items() for c_name in c_names if c_name not in hidden}
+
+
+def hidden_while_used(text, wanted, repeated):
+    """Those of the repeated C names that a later one would capture, were both renamed."""
+    uses, ends, blocks, declared = {}, [len(text)], [0], {}
+    for match in _C_TOKENS(text):
+        word = match[0]
+        if word == "{":
+            blocks.append(len(ends)); ends.append(len(text))
+        elif word == "}":
+            if len(blocks) == 1: return repeated
+            ends[blocks.pop()] = match.start()
+        elif word in repeated:
+            # A parameter shares its scope with the outermost block of the body.
+            declared.setdefault(word, blocks[-1] or 1)
+            uses.setdefault(word, []).append(match.start())
+    order = list(uses)  # that of their declarations
+    return {name for index, name in enumerate(order) for later in order[index + 1:]
+            if wanted[later] == wanted[name] and (declared[later] == declared[name] or any(
+                uses[later][0] <= use < ends[declared[later]] for use in uses[name]))}
+
 
 def mark_unused_names(body):
     """Mark locals and parameters the body never reads (-Wunused-*).
@@ -632,6 +700,26 @@ class CBackend(NativeBoundsFacts):
                 file = None
             lines.append(line)
         return "\n".join(lines)
+    def debug_names(self, fn, text):
+        """The definition of fn under the names of its source, for a debugger; a debug build alone.
+
+        The text keeps the generated names, which every reader of it knows. A #define renames
+        each one, and only where the C compiler has no macro of that name. Temporaries are hidden."""
+        if not self.debug_lines: return text
+        thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
+        head, newline, rest = text.partition("\n")  # the linkage in the head depends on the unit
+        renamed = self.debug_texts.get(fn.value)
+        if renamed is None or renamed[0] != rest:
+            bindings = self.debug_functions[self.function_symbols[fn.value]]["bindings"]
+            spellings = source_spellings(text, bindings, self.macro_words)
+            for binding in bindings: binding["c_alias"] = spellings.get(binding["c_name"])
+            kept, names = {b["c_name"] for b in bindings}, {b["name"] for b in bindings}
+            shown = _DECLARED_LOCAL.sub(
+                lambda m: m[1] if m[2] in kept or m[3] in names else m[1] + "UNI_HIDDEN ", rest)
+            renamed = self.debug_texts[fn.value] = (
+                rest, "".join(f"#ifndef {name}\n#define {c_name} {name}\n#endif\n" for c_name, name in spellings.items()),
+                shown + "".join(f"\n#undef {c_name}" for c_name in spellings))
+        return thunks + end + renamed[1] + head + newline + renamed[2]
     # Hosted debug builds name the code and source line of a failed
     # check (c_trap_report.h); build() turns this on before generate().
     trap_reports = False
@@ -648,6 +736,7 @@ class CBackend(NativeBoundsFacts):
         """The definition of fn for the table that names the function of a stack overflow.
 
         Only debug builds have it: the text of a release executable names no source."""
+        text = self.debug_names(fn, text)
         if not (self.watch_stack and self.trap_reports) or self.release_reports: return text
         thunks, end, text = text.rpartition(TASK_THUNK_END + "\n")
         self.trap_site = fn
@@ -4404,6 +4493,7 @@ class CBackend(NativeBoundsFacts):
         bodies = []
         native_modules = {}
         self.debug_functions = {}
+        self.debug_texts = {}  # function -> its body, and the same with names for a debugger
         emission_environment = None
         if self._function_emission_reuse is not None:
             emission_environment = (
@@ -4858,7 +4948,9 @@ void crank_run_guarded(void (*test)(void)) {
         if prints_floats and WASM_MULTI3 not in support: support = WASM_MULTI3+"\n"+support
         runtime = include_float_formatter(header, prints_floats) + "\n"
         if prints_floats: self.note_runtime("c_pow5_tables.h", "c_float_ryu.h")
+        if self.debug_lines: runtime += HIDDEN_LOCAL
         prelude = runtime + support
+        if self.debug_lines: self.macro_words = macro_words(prelude)
         # The order of a unit comes from its source alone: specialisations are
         # created in the order in which the program meets them.
         for parts in native_modules.values():
@@ -4941,9 +5033,9 @@ void crank_run_guarded(void (*test)(void)) {
                              if fn.value in shared and fn.value not in header_inline}
         needs |= {name: referenced(text) for name, text in shared_signatures.items()}
         # The declaration and the body of each function that its callers inline.
-        inline_functions = {fn.value: ("", native_linkage(fn, body)) for parts in native_modules.values()
+        inline_functions = {fn.value: ("", self.debug_names(fn, native_linkage(fn, body))) for parts in native_modules.values()
                             for fn, body, _ in parts if fn.value in header_inline}
-        inline_functions |= {fn.value: (signature + ";", body) for fn, body, signature in capability_inline}
+        inline_functions |= {fn.value: (signature + ";", self.debug_names(fn, body)) for fn, body, signature in capability_inline}
         needs |= {name: references[name] if name in references else referenced(body) for name, (_, body) in inline_functions.items()}
         def prologue(names, given=frozenset()):
             """What a text that refers to names needs before it and given does not hold.
@@ -6166,6 +6258,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         # A record may have a field named "file". Its type is never a path.
         from crank_lang.debug_inspect import describe_types
         typed["c_debug"]["types"] = describe_types(emitter.program)
+        typed["c_debug"]["c_types"] = {name: str(ty) for ty, (name, _) in emitter.types.items()} | {"uni_str": "str"}
     (output/"module.ir.json").write_text(json.dumps(typed,indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
