@@ -705,7 +705,7 @@ class GenericData(ViewTypes):
             for node in self.program.children:
                 if node.attrs.get("type_params"):
                     continue
-                transfer = (_owned and node.kind == "fn"
+                transfer = (_owned and node.kind in {"fn", "test"}
                             and node.token is not self.program.token
                             and not node.attrs.get("foreign")
                             and not node.attrs.get("constraints")

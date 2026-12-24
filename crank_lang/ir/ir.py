@@ -275,7 +275,10 @@ class Lowerer:
         with phase("native evidence"):
             # A loader's checker holds the text of every module, bodies of imported ones aside.
             sources = getattr(checker, "source_inputs", None)
-            if not sources or checker.imported or may_spell_native_only(sources.values()):
+            # The check of one module knows the texts of the others, and says so itself.
+            found = getattr(checker, "may_be_native_only", None)
+            if found is None: found = not sources or checker.imported or may_spell_native_only(sources.values())
+            if found:
                 self.ir.source_native_only_token = native_only_feature_token(checker.program)
         if self._function_reuse is not None:
             # Reuse the producer's target-restriction evidence before any body
@@ -496,7 +499,7 @@ class Lowerer:
         # mutable state, so the signature's types do not affect ownership.
         return (self._transfer_owned_functions and not mapping
                 and self.ir.source_native_only_token is None
-                and type(fn) is Node and fn.kind == "fn"
+                and type(fn) is Node and fn.kind in {"fn", "test"}
                 and fn.token is not self.checker.program.token
                 and not signature.foreign
                 and not any(param.comptime for param in signature.params)
@@ -700,9 +703,9 @@ class Lowerer:
                     self.specialize(name, {})
             for i, test in enumerate(n for n in self.checker.program.children
                                      if n.kind == "test" and include_tests):
-                fn = copy.deepcopy(test)
-                self._attach_function_instance_id(
-                    fn, test, _FunctionSignature((), False, VOID), {})
+                signature = _FunctionSignature((), False, VOID)
+                fn = test if self._can_transfer_owned_function(test, signature, {}) else copy.deepcopy(test)
+                self._attach_function_instance_id(fn, test, signature, {})
                 fn.kind = "fn"
                 fn.attrs.update({"params": [], "return": VOID, "using": None, "test_name": test.value})
                 fn.value = f"__test_{i}"

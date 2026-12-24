@@ -20,13 +20,13 @@ def module_names(files, entry, imports):
 
     A file of a collection has the collection's name. Any other file is named
     from its importer's folder, so from the entry's folder or the collection's.
-    imports holds (importer, module as written, file, token).
+    imports holds (importer, module as written, file, token). Every file is a resolved path.
     """
-    from crank_lang.frontend.modules import builtin_module_name
+    from crank_lang.frontend.modules import _resolved_builtin_module_name
     from crank_lang.frontend.target_files import module_stem
     names = {entry: ""}
     for file in files:
-        shipped = builtin_module_name(file)
+        shipped = _resolved_builtin_module_name(file)
         if file not in names and shipped: names[file] = shipped.replace(".", ":", 1).replace(".", "/")
     found = {}
     for _, module, file, _ in imports:
