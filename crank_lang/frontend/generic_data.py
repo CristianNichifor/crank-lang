@@ -689,7 +689,9 @@ class GenericData(ViewTypes):
         # Only the unexposed no-cache parser path may consume declaration
         # graphs. Parser declarations have separate mutable graphs; the loader
         # adds only immutable identity/type metadata. Preserve the root token
-        # boundary, and keep generic/foreign/capability functions on copying.
+        # boundary, and keep foreign/capability functions on copying. A generic
+        # function is consumed too: what the source declared is asked only for the
+        # kind and the name of a function, never for its parameters or its body.
         program = copy.copy(self.program)
         program.children = []
         self.storage_slots = slots = []
@@ -701,9 +703,7 @@ class GenericData(ViewTypes):
                             and node.token is not self.program.token
                             and not node.attrs.get("foreign")
                             and not node.attrs.get("constraints")
-                            and node.attrs.get("using") is None
-                            and not any(param.attrs.get("comptime")
-                                        for param in node.attrs.get("params", ())))
+                            and node.attrs.get("using") is None)
                 concrete = node if transfer else clone_ast(node)
                 self.rewrite(concrete)
                 program.children.append(concrete)

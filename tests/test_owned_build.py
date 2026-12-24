@@ -72,7 +72,11 @@ class OwnedBuildTests(unittest.TestCase):
                 backend = CBackend(checker, _owned_lowering=True)
                 self.assertNotIn('twice', copied)
                 self.assertNotIn('main', copied)
-                self.assertIn('identity', copied)
+                # A generic root is consumed as well: only its instances are copies.
+                self.assertNotIn('identity', copied)
+                instances = [fn for name, fn in backend.ir.functions.items() if name.startswith('identity__ct_')]
+                self.assertTrue(instances)
+                self.assertTrue(all(fn is not checker.functions['identity'] for fn in instances))
                 for name, node in roots.items():
                     self.assertIs(backend.ir.functions[name], node)
                 with self.assertRaisesRegex(RuntimeError, 'already consumed'):
