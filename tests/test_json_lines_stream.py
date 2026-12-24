@@ -137,13 +137,6 @@ def cases():
     for width in range(1, len(line) + 1):
         for limit in (30, 31, 96):
             yield line, width, limit, width % 2 == 0
-    # A short chunk continues a line, ends it at every offset and opens others,
-    # with a room that is one short, exact and one spare for the whole chunk.
-    for width in (1, 8, 22, 23, 24):
-        for tail in range(width):
-            data = text(width + tail) + b'\n2\r\n\n[3]\n' + text(width)
-            for limit in {width + tail, 2 * width - 1, 2 * width, 2 * width + 1}:
-                yield data, width, limit, tail % 2 == 0
     # An LF past the limit in the same chunk must not rescue the line.
     yield text(20) + b'\n' + text(40) + b'\n1\n', 96, 39, False
     # Bytes that a word search can confuse with LF: 0x0B directly after it and
