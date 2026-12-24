@@ -45,12 +45,14 @@ CALL_INDIRECT = 0x11
 
 
 class Function:
-    """One defined function: parameter and local value types, result, code."""
-    __slots__ = ("params", "result", "locals", "code")
+    """One defined function: parameter and local value types, result, code.
+
+    decoded holds the instructions of code once inline_calls() has read them."""
+    __slots__ = ("params", "result", "locals", "code", "decoded")
 
     def __init__(self, params, result, locals_, code):
         self.params, self.result = tuple(params), result
-        self.locals, self.code = list(locals_), code
+        self.locals, self.code, self.decoded = list(locals_), code, None
 
 
 class _Body:
@@ -333,4 +335,8 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
             changed = True
         if not changed:
             break
-    return expanded, set(functions) - reachable()
+    unreferenced = set(functions) - reachable()
+    for index, (code, decoded) in bodies.items():
+        if decoded is not None and code is functions[index].code:
+            functions[index].decoded = decoded.instructions
+    return expanded, unreferenced
