@@ -19,6 +19,9 @@ _DATA_DECLARATIONS = {"type", "enum"}
 _MAX_STORAGE_DEPTH = 64
 _STORAGE_TYPES = ("type", "return", "key_policy_type")
 _STORAGE_NESTED = ("params", "body", "else", "arms")
+_REWRITTEN_TYPES = frozenset({"type", "return", "key_policy_type"})
+_REWRITTEN_NESTED = frozenset({"params", "body", "else", "arms", "fields"})
+_BARE_LEAVES = frozenset({"name", "literal"})
 _STORAGE_ATTRIBUTES = frozenset((*_STORAGE_TYPES, *_STORAGE_NESTED, "fields"))
 _MAX_DISPLAY_LENGTH = 4096
 _NO_NAMES = frozenset()
@@ -342,11 +345,12 @@ class GenericData(ViewTypes):
                 if not attrs or has_no_storage_attributes(attrs):
                     continue
                 for key in _STORAGE_TYPES:
-                    ty = attrs.get(key)
-                    if ty is not None and unfit(ty):
-                        require_fit(*depth(ty), node)
+                    if key in attrs:
+                        ty = attrs[key]
+                        if ty is not None and unfit(ty):
+                            require_fit(*depth(ty), node)
                 for key in _STORAGE_NESTED:
-                    extend(attrs.get(key, ()))
+                    if key in attrs: extend(attrs[key])
                 if "fields" in attrs:
                     extend(attrs["fields"].values())
 
@@ -553,9 +557,10 @@ class GenericData(ViewTypes):
             if node.attrs.get("bounds") and self.trait_dispatch:
                 from crank_lang.frontend.traits import associated_types
                 symbolic.update(associated_types(self, node))
-        if node.attrs:  # most expression nodes carry no attributes
+        attrs = node.attrs
+        if attrs and not _REWRITTEN_TYPES.isdisjoint(attrs):  # most expression nodes carry no attributes
             for key in ("type", "return", "key_policy_type"):
-                ty = node.attrs.get(key)
+                ty = attrs.get(key)
                 if ty is not None:
                     node.attrs[key] = ty = self.resolve(ty, node, {}, symbolic)
                     if self.storage_slots is not None: self.storage_slots.append((ty, node))
@@ -578,8 +583,9 @@ class GenericData(ViewTypes):
         if node.kind == "call":
             self.rewrite_call(node, symbolic)
         for child in node.children:
-            self.rewrite(child, symbolic)
-        if not node.attrs:
+            # Nothing above applies to a bare name or literal.
+            if child.attrs or child.children or child.kind not in _BARE_LEAVES: self.rewrite(child, symbolic)
+        if not node.attrs or _REWRITTEN_NESTED.isdisjoint(node.attrs):
             return
         for key in ("params", "body", "else", "arms"):
             for child in node.attrs.get(key, ()):
@@ -689,7 +695,9 @@ class GenericData(ViewTypes):
         # Only the unexposed no-cache parser path may consume declaration
         # graphs. Parser declarations have separate mutable graphs; the loader
         # adds only immutable identity/type metadata. Preserve the root token
-        # boundary, and keep generic/foreign/capability functions on copying.
+        # boundary, and keep foreign/capability functions on copying. A generic
+        # function is consumed too: what the source declared is asked only for the
+        # kind and the name of a function, never for its parameters or its body.
         program = copy.copy(self.program)
         program.children = []
         self.storage_slots = slots = []
@@ -701,9 +709,7 @@ class GenericData(ViewTypes):
                             and node.token is not self.program.token
                             and not node.attrs.get("foreign")
                             and not node.attrs.get("constraints")
-                            and node.attrs.get("using") is None
-                            and not any(param.attrs.get("comptime")
-                                        for param in node.attrs.get("params", ())))
+                            and node.attrs.get("using") is None)
                 concrete = node if transfer else clone_ast(node)
                 self.rewrite(concrete)
                 program.children.append(concrete)

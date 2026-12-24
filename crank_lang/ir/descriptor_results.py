@@ -120,6 +120,8 @@ def projection_summary(ir, name):
             rows = found
     except Unknown:
         pass
+    finally:
+        project = None  # its own closure cell would keep the program until a full collection
     return ()
 
 

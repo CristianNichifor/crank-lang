@@ -222,6 +222,63 @@ class DependencyManifestTests(unittest.TestCase):
             with self.assertRaises(DependencyChanged):
                 self.capture(entry)
 
+    @staticmethod
+    def sources_by_path(root):
+        """What _compiler_sources returns, by the plain definition."""
+        return tuple((path.relative_to(root).as_posix(), sha256(path.read_bytes()).hexdigest())
+                     for path in sorted((root / 'crank_lang').rglob('*.py')))
+
+    def test_compiler_sources_are_those_of_a_plain_recursive_listing(self):
+        self.assertEqual(dependencies._compiler_sources(), self.sources_by_path(dependencies.ROOT))
+        root = self.root / 'compiler'
+        for name in ('a.py', 'a-b.py', 'a/b.py', 'a/c/d.py', 'B.py', 'a.b/c.py', '.hidden.py', '.kept/x.py', 'é.py',
+                     'notes.txt', 'a.pyc', '__pycache__/a.py', 'empty/none.txt'):
+            path = root / 'crank_lang' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        with patch.object(dependencies, 'ROOT', root):
+            found = dependencies._compiler_sources()
+            self.assertEqual(found, self.sources_by_path(root))
+            self.assertEqual(len(found), 10)
+            # Control: the order is that of the path components, not of the spelled paths.
+            self.assertNotEqual(found, tuple(sorted(found)))
+
+    @unittest.skipUnless(hasattr(os, 'symlink') and os.name == 'posix', 'needs symbolic links')
+    def test_compiler_sources_read_linked_files_and_skip_linked_folders(self):
+        root, outside = self.root / 'compiler', self.root / 'outside'
+        (root / 'crank_lang').mkdir(parents=True)
+        outside.mkdir()
+        (outside / 'far.py').write_text('far')
+        (root / 'crank_lang/near.py').symlink_to(outside / 'far.py')
+        (root / 'crank_lang/folder').symlink_to(outside, target_is_directory=True)
+        with patch.object(dependencies, 'ROOT', root):
+            found = dependencies._compiler_sources()
+            self.assertEqual(found, self.sources_by_path(root))
+            self.assertEqual([name for name, _ in found], ['crank_lang/near.py'])
+            # A folder with the name of a source is refused, as it was.
+            (root / 'crank_lang/odd.py').mkdir()
+            with self.assertRaises(OSError):
+                dependencies._compiler_sources()
+
+    def test_compiler_sources_see_edits_that_keep_size_and_times(self):
+        root = self.root / 'compiler'
+        (root / 'crank_lang/ir').mkdir(parents=True)
+        source = root / 'crank_lang/ir/ir.py'
+        source.write_text('limit = 1')
+        with patch.object(dependencies, 'ROOT', root):
+            before = dependencies._compiler_sources()
+            status = source.stat()
+            source.write_text('limit = 2')
+            os.utime(source, ns=(status.st_atime_ns, status.st_mtime_ns))
+            self.assertEqual((source.stat().st_size, source.stat().st_mtime_ns), (status.st_size, status.st_mtime_ns))
+            edited = dependencies._compiler_sources()
+            self.assertNotEqual(before, edited)
+            (root / 'crank_lang/new.py').write_text('')
+            self.assertNotEqual(edited, dependencies._compiler_sources())
+            (root / 'crank_lang/new.py').unlink()
+            source.write_text('limit = 1')
+            self.assertEqual(before, dependencies._compiler_sources())
+
     def test_compiler_executable_digest_matches_full_content_hash(self):
         executable = Path(sys.executable).resolve(strict=True)
         for strict in (True, False):

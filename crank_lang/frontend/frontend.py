@@ -192,6 +192,16 @@ def clone_ast(value):
     return (_copy_owned if _PRIVATE_REFERENCES else _copy_value)(value, {})
 
 
+def forget_declaration(function):
+    """Take the identity of the source declaration from a function made out of it.
+
+    A session numbers bindings by that identity, so two copies that hold it
+    collide. A copy without one is compiled again on each request."""
+    for key in ("source_declaration_id", "function_instance_id", "source_signature_sha256",
+                "source_body_sha256", "source_location_sha256", "source_spelling_sha256"):
+        function.attrs.pop(key, None)
+
+
 def _private_references():
     """What sys.getrefcount reports for a container that only its owner and one local hold.
 
@@ -1526,6 +1536,9 @@ def _evaluate_table(declaration, ty, values, evaluate):
     return StaticTable(declaration.value, ty, [_evaluate_constant(item, ty.elem, values, evaluate) for item in init.children])
 
 
+_STATEMENT_BINDERS = frozenset({"bind", "param", "destructure"})  # the kinds _statement_bindings answers for
+
+
 def _statement_bindings(node):
     """Names a statement binds for the rest of its block."""
     if node.kind in {"bind", "param"}: return {node.value}
@@ -1591,10 +1604,16 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
         scope = shadowed
         out = []
         for item in value:
-            out.append(replace_constant_names(item, constants, substitute_type, scope))
-            if isinstance(item, Node):
-                bound = constants.keys() & _statement_bindings(item)
-                if bound: scope = scope | bound
+            if type(item) is Node:
+                kind = item.kind
+                if (kind == "literal" or kind == "name" and item.value not in constants) and not item.children and not item.attrs:
+                    out.append(item)  # it names no constant, holds nothing and binds nothing
+                    continue
+                out.append(replace_constant_names(item, constants, substitute_type, scope))
+                if kind in _STATEMENT_BINDERS:
+                    bound = constants.keys() & _statement_bindings(item)
+                    if bound: scope = scope | bound
+            else: out.append(replace_constant_names(item, constants, substitute_type, scope))
         return out
     if isinstance(value, tuple): return tuple(replace_constant_names(v, constants, substitute_type, shadowed) for v in value)
     if isinstance(value, dict): return {k: replace_constant_names(v, constants, substitute_type, shadowed) for k, v in value.items()}
@@ -3052,6 +3071,8 @@ class Checker(ViewTypes):
         self.current = None
         # Functions with a call that names an allocator, for ir/allocator_lowering.py.
         self.allocating = set()
+        # The same set of the source checker, for a recheck that skips the bodies it already read.
+        self.source_allocating = None
         self.bound_allocator = None  # the allocator_of call that the binding being checked holds
         self.instances = set()
         # Names catch |e| bound in the current function, for E314 after the
@@ -4180,7 +4201,8 @@ class Checker(ViewTypes):
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))
-                    if reused: self.allocating.add(n.value)  # its body was not looked at
+                    if reused and (self.source_allocating is None or n.value in self.source_allocating):
+                        self.allocating.add(n.value)  # its body was not looked at here
                     # A generic with a for mut is checked as each concrete copy instead.
                     if not reused and not n.attrs.get("instance_checked"):
                         if self._analysis_reuse is not None:
@@ -6946,6 +6968,18 @@ def _declared_native_only_token(program):
     declarations = getattr(program, "foreign_functions", {}) or getattr(program, "native_providers", {})
     if declarations: return next(iter(declarations.values())).token
     return None
+
+
+# A program holds native-only evidence only if a source spells one of these: an extern
+# declaration sets "foreign", unsafe is a scope of its own, a C operation needs the module
+# base:c, and NativeAllocator comes from its name or from native_allocator. The loader
+# never maps another name to one of them. A comment or a string may spell one too.
+_NATIVE_ONLY_SPELLINGS = ("extern", "unsafe", "NativeAllocator", "native_allocator", '"base:c"')
+
+
+def may_spell_native_only(sources):
+    """False only if no program made of these sources has a native_only_feature_token."""
+    return any(spelling in source for source in sources for spelling in _NATIVE_ONLY_SPELLINGS)
 
 
 def native_only_feature_token(program):

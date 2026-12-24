@@ -139,6 +139,56 @@ def _content(value):
     return sink.sha256.digest(), sink.tasks
 
 
+class _FunctionContents:
+    """The digest of each function of one request, and what walks of that content found.
+
+    A fact is a flat tuple of names, numbers and flags that one walk of a
+    function read from nothing but its content, or from that and the names of
+    the program's functions; it never holds a node or a position. Content that
+    was walked for the last request is not walked again. The emitter keys text
+    by the digests of nearly the same functions, so few are extra work. The facts of a request replace those of the last one when it is
+    published, so they cover one program and end with clear() or close().
+    """
+    __slots__ = ("previous", "staged", "digests")
+
+    def __init__(self, previous):
+        self.previous = previous or {}
+        self.staged = {}
+        self.digests = {}  # id of a function -> (that function, its digest or None)
+
+    def digest(self, function):
+        known = self.digests.get(id(function))
+        if known is None or known[0] is not function:
+            known = self.digests[id(function)] = function, _content(_declaration_content(function))
+        return known[1]
+
+    def _key(self, question, function, names):
+        content = self.digest(function)
+        if content is None:
+            return None
+        if names is None:
+            return question, content[0]
+        held = self.staged.get(question)
+        if held is None:
+            # One object per request stands for the names, so keys compare it once.
+            names = frozenset(names)
+            before = self.previous.get(question)
+            held = self.staged[question] = before if before == names else names
+        return question, content[0], held
+
+    def kept(self, question, function, names=None):
+        key = self._key(question, function, names)
+        found = self.previous.get(key)
+        if found is not None:
+            self.staged[key] = found
+        return found
+
+    def keep(self, question, function, fact, names=None):
+        key = self._key(question, function, names)
+        if key is not None:
+            self.staged[key] = fact
+
+
 class _ObservedFunctions(dict):
     """The program's functions, recording each one an emission reads.
 
@@ -192,8 +242,9 @@ class _ObservedSpellings(dict):
 
 class _FragmentRecorder:
     """Content-keyed reuse for the bodies the scalar generations do not cover."""
-    def __init__(self, backend, previous, previous_environment):
+    def __init__(self, backend, previous, previous_environment, contents):
         self.backend = backend
+        self._contents = contents
         self.previous = previous
         self.previous_environment = previous_environment
         self.environment = None
@@ -246,8 +297,7 @@ class _FragmentRecorder:
     def _digest(self, name):
         if name not in self._digests:
             function = dict.get(self._functions, name)
-            self._digests[name] = (None if function is None else
-                                   _content(_declaration_content(function)))
+            self._digests[name] = None if function is None else self._contents.digest(function)
         return self._digests[name]
 
     def lookup(self, function, signature):
@@ -307,8 +357,13 @@ class _FragmentRecorder:
 
 
 class _EmissionTransaction:
-    def __init__(self, previous, generations, previous_environment):
+    def __init__(self, previous, generations, previous_environment, previous_references=None,
+                 previous_facts=None):
         self.fragments = None
+        self.contents = _FunctionContents(previous_facts)
+        # (names, {text: the names it refers to}) of the last request, and of this one.
+        self.previous_references = previous_references
+        self.staged_references = None
         self.previous = previous
         self.generations = generations
         self.previous_environment = previous_environment
@@ -316,6 +371,35 @@ class _EmissionTransaction:
         self.staged = {}
         self.body_hits = 0
         self.eligible_bodies_emitted = 0
+
+    def contents_for(self, ir):
+        """The digests for the walks of ir, or None where no text is keyed by them (_program_facts)."""
+        if ir.foreign_functions or ir.native_providers or ir.exports:
+            return None
+        return self.contents
+
+    def references(self, named, scan):
+        """scan(text), without scanning a text of the last request again.
+
+        The answer depends on the text and on named alone, so the kept ones
+        serve only a request whose names are all equal. They are keyed by the
+        whole text and replaced by those this request asked for, so they hold
+        one program and end with the session's clear() or close().
+        """
+        held = self.previous_references
+        known = held[1] if held is not None and held[0] == named else {}
+        found = {}
+        self.staged_references = (named, found)
+
+        def referenced(text):
+            names = found.get(text)
+            if names is None:
+                names = known.get(text)
+                if names is None:
+                    names = frozenset(scan(text))
+                found[text] = names
+            return names
+        return referenced
 
     @staticmethod
     def _eligible(function, generation, disabled):
@@ -476,6 +560,8 @@ class CEmissionSession:
         self._environment = None
         self._fragments = {}
         self._fragment_environment = None
+        self._references = None
+        self._facts = None
         self._reuse_unchanged_bundle = reuse_unchanged_bundle
         self._bundle = None
         self._unreclaimed_request = False
@@ -506,6 +592,8 @@ class CEmissionSession:
         self._environment = None
         self._fragments = {}
         self._fragment_environment = None
+        self._references = None
+        self._facts = None
         self._bundle = None
         self._functions.clear()
 
@@ -535,7 +623,8 @@ class CEmissionSession:
                 _defer_compiler_validation=_allow_parser_replay)
             generations = {entry.emission_identity.name: entry.emission_identity
                            for entry in stage.entries.values()}
-            transaction = _EmissionTransaction(self._bodies, generations, self._environment)
+            transaction = _EmissionTransaction(self._bodies, generations, self._environment,
+                                               self._references, self._facts)
             try:
                 # The Lowerer verified this request's exact IR, including any
                 # replayed bodies. Staging reads it without publishing it, so
@@ -546,7 +635,7 @@ class CEmissionSession:
                                         _function_emission_reuse=transaction,
                                         _producer_owned=True)
                     transaction.fragments = _FragmentRecorder(
-                        backend, self._fragments, self._fragment_environment)
+                        backend, self._fragments, self._fragment_environment, transaction.contents)
                 with phase("C emission"):
                     source, manifest = backend.generate()
                 from crank_lang.tooling.compiler_profile import active
@@ -570,7 +659,16 @@ class CEmissionSession:
         self._environment = transaction.environment
         self._fragments = transaction.fragments.staged
         self._fragment_environment = transaction.fragments.environment
+        self._references = transaction.staged_references
+        self._facts = transaction.contents.staged
         self._bundle = bundle
+        # The recorder and the emitter refer to each other, and so do the emitter
+        # and its callback. The request is over: without these two references its
+        # whole program is freed as the request returns, where a cycle would hold
+        # it until the collection before the next request.
+        backend = transaction.fragments.backend
+        transaction.fragments = None
+        vars(backend).pop("declare_shared_for", None)
 
     def _reuse_bundle(self, entry, profile):
         from crank_lang.tooling.compiler_profile import active, phase

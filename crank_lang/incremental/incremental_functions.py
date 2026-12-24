@@ -17,7 +17,7 @@ import pickle
 import re
 
 from crank_lang.tooling.compiler_profile import phase
-from crank_lang.frontend.frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, INT_BINARY_INTRINSICS,
+from crank_lang.frontend.frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, may_spell_native_only, INT_BINARY_INTRINSICS,
                       INT_UNARY_INTRINSICS, INT_CHECKED_INTRINSICS)
 from crank_lang.frontend.modules import ParseCache, _NotRestored
 from crank_lang.ir.immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
@@ -41,18 +41,6 @@ _SOURCE_KINDS = frozenset({'fn', 'param', 'bind', 'name', 'literal', 'binary',
 _SCALAR_INT_CALLS = (INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS) - INT_CHECKED_INTRINSICS
 
 
-# Raw parsed evidence comes only from these spellings: an extern declaration
-# sets "foreign", an unsafe scope is its own node, and module rewriting never
-# maps another name to NativeAllocator. Absence from every source proves that
-# native_only_feature_token(raw program) is None without walking the AST.
-_RAW_NATIVE_ONLY_SPELLINGS = ('extern', 'unsafe', 'NativeAllocator')
-
-
-def _may_have_raw_native_only(sources):
-    return any(spelling in source for source in sources
-               for spelling in _RAW_NATIVE_ONLY_SPELLINGS)
-
-
 def _scalar(ty):
     return (type(ty) is Ty and ty.name in _SCALARS and ty.elem is None
             and ty.size is None and not ty.args)
@@ -61,13 +49,15 @@ def _scalar(ty):
 def _closed_scalar_node(node):
     """Shared grammar for loader certification and in-decoder shape validation."""
     kind, attrs = node.kind, node.attrs
-    if (kind not in _SOURCE_KINDS or attrs.get('fields')
-            or attrs.get('borrow_alias') or attrs.get('alias_mutable')):
+    if kind not in _SOURCE_KINDS:
         return False
-    for field in ('type', 'return', 'resolved'):
-        ty = attrs.get(field)
-        if ty is not None and not _scalar(ty):
+    if attrs:  # few parsed expressions have any
+        if attrs.get('fields') or attrs.get('borrow_alias') or attrs.get('alias_mutable'):
             return False
+        for field in ('type', 'return', 'resolved'):
+            ty = attrs.get(field)
+            if ty is not None and not _scalar(ty):
+                return False
     if kind == 'call':
         callee = node.children[0] if node.children else None
         return callee is not None and callee.kind == 'name' and callee.value in _SCALAR_INT_CALLS
@@ -368,8 +358,7 @@ class _Transaction:
         # These spellings cover raw native-only declarations, scopes and type
         # operands, including the only intrinsic that produces NativeAllocator.
         # Overreject even comments/strings to avoid a second AST or token walk.
-        if any(spelling in source for source in sources for spelling in (
-                *_RAW_NATIVE_ONLY_SPELLINGS, 'native_allocator')):
+        if may_spell_native_only(sources):
             return False
         self._source_program = program
         self._source_candidates = candidates
@@ -993,7 +982,7 @@ class FunctionReuseSession:
             # Generic data checking can remove source declarations. Detect
             # native-only features before those templates can disappear.
             disabled = _without_reuse or ('type_spellings' in program.attrs
-                                          and _may_have_raw_native_only(loader.sources.values())
+                                          and may_spell_native_only(loader.sources.values())
                                           and native_only_feature_token(program) is not None)
             with phase("interface revision"):
                 environments = _declaration_environments(loader, program)

@@ -8,11 +8,10 @@ the allocator operation, allocator_buffer(mut a, T, n), and an Arena that of its
 direct one where the IR has it (ARENA_FORMS). The checker names the
 functions that have such a call, so the others are not read again.
 """
-from copy import deepcopy
 from dataclasses import replace
 
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_NAMES, ALLOCATOR_POSITIONS, ARENA_FORMS, Node, Ty
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_NAMES, ALLOCATOR_POSITIONS, ARENA_FORMS, Node, Ty, clone_ast
 
 
 # The calls that name an allocator in the source and can lose it here.
@@ -67,13 +66,15 @@ def system_heap_only(ir, holders):
     """
     functions = dict(ir.functions)
     for name in holders:
-        function = functions[name] = deepcopy(ir.functions[name])
+        function = functions[name] = clone_ast(ir.functions[name])
         for parameter in function.attrs["params"]:
             if parameter.attrs["type"].name in BORROWED: parameter.attrs.update(type=Ty("usize"), mutable=False)
         for node in list(nodes_of(function)):
-            for body in (node.children, *(part for part in node.attrs.values() if type(part) is list)):
-                if any(_makes_authority(statement) for statement in body):
-                    body[:] = [statement for statement in body if not _makes_authority(statement)]
+            # The operands of these are expressions, so most nodes have no statement list to search.
+            if node.kind not in _WITHOUT_STATEMENTS:
+                for body in (node.children, *[part for part in node.attrs.values() if type(part) is list]):
+                    if any([_makes_authority(statement) for statement in body]):
+                        body[:] = [statement for statement in body if not _makes_authority(statement)]
             if node.kind != "call": continue
             callee = node.children[0]
             node.attrs.pop("allocator_injections", None)
@@ -85,6 +86,9 @@ def system_heap_only(ir, holders):
                 callee.value = node.attrs["callee"] = ALLOCATOR_NAMES.get(callee.value, "read_stdin")
                 del node.children[1]
     return replace(ir, functions=functions)
+
+
+_WITHOUT_STATEMENTS = frozenset({"literal", "name", "call", "member", "prefix", "index", "cast"})
 
 
 def _makes_authority(node):

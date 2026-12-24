@@ -189,6 +189,10 @@ class _Parent:
 
     def mark(self, name): self.report.marks[name] = time.perf_counter()
 
+    def references(self, named, scan):
+        """One emission has no last request whose answers could serve."""
+        return scan
+
     def set_environment(self, environment):
         emitter, report = self.emitter, self.report
         functions = list(emitter.ir.functions)
