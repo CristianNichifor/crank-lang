@@ -135,7 +135,11 @@ class Watch:
             if self.closed(): raise Closed
             looks += 1
             read = looks % SWEEP == 0
-            if self.files.changed(read) and (found := self.settle(read)): return found
+            if not (moved := self.files.changed(read)): continue
+            # Renaming crank.toml to Crank.toml changes its folder. Where case does not matter, the file
+            # keeps its stamp, and only reading it shows the new name in the same answer.
+            read = read or any(seen is not None and S_ISDIR(seen[0]) for seen, _ in moved.values())
+            if found := self.settle(read): return found
 
     def round(self, number, changed):
         with session_request():

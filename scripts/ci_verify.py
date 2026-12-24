@@ -219,12 +219,12 @@ def phase(name, shard_index=None, shard_count=None):
 
 
 def phases(name, shard_indices, shard_count):
-    """Run several shards of one phase at once; a unit shard uses about one core."""
+    """Run several shards of one phase, one per core at a time; each shard keeps about one core busy."""
     if not shard_indices:
         return phase(name, None, shard_count)
     if len(set(shard_indices)) != len(shard_indices):
         raise ValueError('shard indices must differ')
-    with ThreadPoolExecutor(max_workers=len(shard_indices)) as pool:
+    with ThreadPoolExecutor(max_workers=min(len(shard_indices), os.cpu_count() or 1)) as pool:
         codes=list(pool.map(lambda index: phase(name, index, shard_count), shard_indices))
     return max(codes)
 
@@ -233,7 +233,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase',choices=['metadata',*COMMANDS])
     parser.add_argument('--shard-index',type=int,nargs='+',default=[],
-                        help='One or more shards, run concurrently')
+                        help='One or more shards, run concurrently on the available cores')
     parser.add_argument('--shard-count',type=int)
     args=parser.parse_args()
     OUTPUT.mkdir(parents=True,exist_ok=True)
