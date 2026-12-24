@@ -17,6 +17,16 @@ test "float casts accept representable values adjacent to 64 bit limits" {
     assert((signed_high as i64) == 9223372036854774784)
     assert((unsigned_high as u64) == 18446744073709549568)
     assert((unsigned_high as usize) == 18446744073709549568)
+    // Native code converts below 2**63 as signed, so check both sides of it.
+    let middle: f64 = 9223372036854775808.0
+    let above: f64 = 9223372036854777856.0
+    assert((signed_high as u64) == 9223372036854774784)
+    assert((middle as u64) == 9223372036854775808)
+    assert((above as usize) == 9223372036854777856)
+    let narrow: f32 = 9223372036854775808.0
+    assert((narrow as u64) == 9223372036854775808)
+    let small: f64 = 41.875
+    assert((small as u64) == 41)
     let fractional: f64 = -0.75
     assert((fractional as u64) == 0)
     assert((fractional as usize) == 0)
