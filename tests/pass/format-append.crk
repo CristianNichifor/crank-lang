@@ -1,0 +1,61 @@
+import "base:mem"
+import "core:format"
+
+error Failure { include mem.Error, include mem.ArenaError }
+
+fn add(line: mut Buffer(u8), value: u64) -> mem.Error!void {
+    try format.append_u64(mut line, value)
+    try buffer.push(mut line, ' ')
+}
+
+// 0, every number of digits on both sides, and the largest value of each width.
+fn edges() -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut line = try buffer.reserve(u8, mut heap, 0)
+    try add(mut line, 0)
+    mut power: u64 = 1
+    for i in 0..19 {
+        power = power * 10
+        try add(mut line, power - 1)
+        try add(mut line, power)
+    }
+    let byte: u8 = 255
+    let short: u16 = 65535
+    let word: u32 = 4294967295
+    let size: usize = 18446744073709551615
+    try add(mut line, byte as u64)
+    try add(mut line, short as u64)
+    try add(mut line, word as u64)
+    try add(mut line, size as u64)
+    try add(mut line, 18446744073709551615)
+    return move line
+}
+
+fn main() -> mem.Error!void {
+    let line = try edges()
+    print(line.len)
+    print(line)
+}
+
+test "the digits follow what the buffer held" {
+    mut heap = system_allocator()
+    mut line = try buffer.reserve(u8, mut heap, 1)
+    try buffer.append(mut line, "line ")
+    try format.append_u64(mut line, 18446744073709551615)
+    try buffer.push(mut line, ':')
+    try format.append_u64(mut line, 0)
+    assert_equal(view(line), "line 18446744073709551615:0")
+}
+
+test "a failed append leaves the buffer as it was" {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 32)
+    mut line = try buffer.reserve(u8, mut space, 16)
+    try buffer.append(mut line, "123456789012")
+    mut failed = false
+    format.append_u64(mut line, 98765) catch |why| { failed = why == mem.Error.OutOfMemory }
+    assert(failed)
+    assert_equal(view(line), "123456789012")
+    try format.append_u64(mut line, 9876)
+    assert_equal(view(line), "1234567890129876")
+}

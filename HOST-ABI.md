@@ -127,7 +127,8 @@ the guest asks again, and a length still changing after three attempts is `host 
 instead sizes the WASI string vector, takes one block of exactly that size from the
 caller's allocator and compacts the payload into it. An unset
 variable is `environment variable not set`. Programs that do not call them import
-neither function and their artifacts are unchanged. JavaScript hosts supply
+neither function and their artifacts are unchanged. `bytes.until(arguments, 0, start)`
+of `core:bytes` gives the argument that begins at `start`. JavaScript hosts supply
 `io.args` (strings) and `io.env` (an object). Native POSIX builds read
 `argv` and `environ`. On the Windows MSVC ABI, the executable reads the
 wide arguments and environment supplied to `wmain`, encoding them as UTF-8
