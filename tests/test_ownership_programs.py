@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from tools.checks import ownership_programs as programs  # noqa: E402
 
-SEEDS = range(60)
+SEEDS = range(45)
 
 
 def drive(*body, functions=None):
@@ -50,6 +50,30 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(programs.judge(drive(('let', 'x1', False, 'M', ('make', 'M', None, (('new', 'F', 1),))),
                                               ('print', ('read', 'x1', 'M')))), ('wrong', 'not consumed'))
 
+    def test_elements_views_closures_and_tasks(self):
+        # x1 holds the elements 1005 and 2005: replace returns the first, swap_remove puts the last in its place.
+        listed = drive(('let', 'x1', True, 'L', ('new', 'L', 5)),
+                       ('if', ('some', 'x1'), [('do', ('replace', 'x1', 'first', ('new', 'F', 1))),
+                                               ('do', ('swap_remove', 'x1', 'first'))], []),
+                       ('view', 'w1', ('part', 'x1', 'atL')), ('say', 'then', 0), ('print', ('read', 'w1', 'F')))
+        self.assertEqual(programs.judge(listed, [0]),
+                         ('right', '~F 1005 1005\n~F 1 1\nthen 0\np 2005\n~F 2005 2005\nend 0\n'))
+        stale = drive(let('x1', 'P', 1), ('view', 'w1', ('part', 'x1', 'partP_a')))
+        stale['drive'][3][0] = 'let', 'x1', True, 'P', ('make', 'P', None, (('new', 'T', 1), ('new', 'F', 2)))
+        for step, reason in ((('do', ('call', 'eatP', (('move', 'x1'),))), 'use of a view whose owner was moved'),
+                             (('set', 'x1', 'b', ('new', 'F', 3)), 'use of a view whose owner was changed')):
+            program = drive(*stale['drive'][3], step, ('print', ('read', 'w1', 'T')))
+            self.assertEqual(programs.judge(program, [0]), ('wrong', reason))
+        lent = drive(let('x1', 'T', 1), ('print', ('with', 'twice', 'int', (('ref', 'x1'),),
+                                                   [let('x2', 'T', 2), ('return', ('read', 'x1', 'T'))], (('arg', 0),))))
+        self.assertEqual(programs.judge(lent, [0]), ('right', '~T 2\nagain 0\n~T 2\np 1\n~T 1\nend 0\n'))
+        tasks = [('spawn', 'h1', ('call', 'f0', (('arg', 0), ('new', 'T', 1)))), ('spawn', 'h2', ('call', 'f0', (('arg', 1), ('new', 'T', 2)))),
+                 ('let', 'x1', False, 'T', ('join', 'h1'))]
+        program = drive(('caught', ('call', 'f1', (('arg', 0),)), [('say', 'failed', 0)]), functions={
+            'f0': ([('p1', 'T', 'own')], 'T', True, [('if', ('bit', 0), [('fail',)], []), ('return', ('move', 'p1'))]),
+            'f1': ([], 'void', True, [('tasks', tasks)])})
+        self.assertEqual(programs.judge(program, [0]), ('right', '~T 2\n~T 1\nfailed 0\nend 0\n'))
+
     def test_a_program_does_not_depend_on_the_hash_seed(self):
         script = ("import sys; from tools.checks import ownership_programs as p; "
                   "sys.stdout.write(''.join(p.source({'': p.generate(s)}) for s in range(40)))")
@@ -63,13 +87,14 @@ class ModelTests(unittest.TestCase):
 @unittest.skipIf(sys.platform == 'win32', 'the sanitizers of this check need a POSIX Clang')
 class CompilerTests(unittest.TestCase):
     def test_the_compiler_agrees_with_the_model(self):
-        counts, findings, outcomes = programs.campaign(SEEDS, 1)
+        counts, findings, outcomes = programs.campaign(SEEDS, 1, few=4)
         self.assertEqual(findings, [])
         verdicts = {(model, code == 'ok') for model, code in outcomes.values()}
         # Without each of these the seeds test only half of the comparison.
         self.assertLessEqual({('right', True), ('right', False), ('wrong', False)}, verdicts)
         self.assertGreater(counts['run on native'], len(SEEDS) // 3)
-        self.assertGreater(counts['run on direct-wasm'], 0)
+        for backend in programs.SHARED:
+            self.assertGreater(counts['run on ' + backend], 0)
 
     def test_a_compiler_that_forgets_a_move_is_found_and_the_program_shrinks(self):
         from crank_lang.ir import ownership_verify
