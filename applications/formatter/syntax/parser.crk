@@ -1,0 +1,1076 @@
+module syntax.parser
+
+import "base:mem"
+import "syntax:catches"
+import "syntax:lexer"
+import "syntax:linear"
+import "syntax:numbers"
+import "syntax:refusal"
+import "syntax:strings"
+import "syntax:tree" as trees
+import "syntax:types"
+import "syntax:words"
+
+// Reads types, expressions and statements. declarations.crk reads the rest.
+// Reading stops at the first mistake: at_fault is then the token to blame.
+
+// The interpreter allows 1000 active calls and one level of nesting takes up to
+// five of them.
+const DEEPEST: usize = 180
+// The binding power of the operand of a prefix operator, and of a cast.
+const PREFIX: u32 = 13
+const CAST: u32 = 12
+
+pub type Parser {
+    at: usize,
+    tree: trees.Tree,
+    at_fault: usize,
+    // The names of the loops around the current statement.
+    labels: Buffer(usize),
+    depth: usize,
+}
+
+pub fn new(code: lexer.Code) -> mem.Error!Parser {
+    mut heap = system_allocator()
+    return Parser {
+        at: 0, tree: try trees.new(code), at_fault: 0,
+        labels: try buffer.reserve(usize, mut heap, 0), depth: 0,
+    }
+}
+
+// The word and the kind of the token that is ahead tokens further on.
+pub fn word(p: ref Parser, ahead: usize) -> words.Word {
+    if p.at + ahead >= p.tree.code.tokens.len { return words.Word.Other }
+    return p.tree.code.tokens[p.at + ahead].word
+}
+
+fn kind(p: ref Parser, ahead: usize) -> lexer.Kind {
+    if p.at + ahead >= p.tree.code.tokens.len { return lexer.Kind.End }
+    return p.tree.code.tokens[p.at + ahead].kind
+}
+
+pub fn at_end(p: ref Parser) -> bool { return kind(p, 0) == lexer.Kind.End }
+
+pub fn is_name(p: ref Parser, ahead: usize) -> bool { return kind(p, ahead) == lexer.Kind.Name }
+
+pub fn text(p: ref Parser, token: usize) -> []u8 { return trees.text(p.tree, token) }
+
+fn line(p: ref Parser, token: usize) -> usize { return p.tree.code.tokens[token].line }
+
+// Record names and variants begin with a capital letter.
+fn capital(p: ref Parser, token: usize) -> bool {
+    let first = p.tree.code.source[p.tree.code.tokens[token].start]
+    return p.tree.code.tokens[token].kind == lexer.Kind.Name and first >= 'A' and first <= 'Z'
+}
+
+// Remembers the token to blame: fail blame(mut p, token, Refusal.X).
+pub fn blame(p: mut Parser, token: usize, why: refusal.Refusal) -> refusal.Refusal {
+    p.at_fault = token
+    return why
+}
+
+pub fn take(p: mut Parser) -> usize {
+    let token = p.at
+    if !at_end(p) { p.at += 1 }
+    return token
+}
+
+pub fn accept(p: mut Parser, wanted: words.Word) -> bool {
+    if word(p, 0) != wanted { return false }
+    p.at += 1
+    return true
+}
+
+pub fn expect(p: mut Parser, wanted: words.Word) -> refusal.Refusal!usize {
+    if word(p, 0) != wanted { fail blame(mut p, p.at, refusal.Refusal.Expected) }
+    p.at += 1
+    return p.at - 1
+}
+
+pub fn name(p: mut Parser) -> refusal.Refusal!usize {
+    if !is_name(p, 0) { fail blame(mut p, p.at, refusal.Refusal.Expected) }
+    if word(p, 0) == words.Word.Error or word(p, 0) == words.Word.Fail { fail blame(mut p, p.at, refusal.Refusal.Reserved) }
+    p.at += 1
+    return p.at - 1
+}
+
+fn deeper(p: mut Parser) -> refusal.Refusal!void {
+    p.depth += 1
+    if p.depth > DEEPEST { fail blame(mut p, p.at, refusal.Refusal.TooDeep) }
+}
+
+pub fn node(p: mut Parser, kind_of: trees.Kind, token: usize) -> refusal.Refusal!usize {
+    return try trees.add(mut p.tree, kind_of, token)
+}
+
+fn over(p: mut Parser, kind_of: trees.Kind, token: usize, child: usize) -> refusal.Refusal!usize {
+    let parent = try trees.add(mut p.tree, kind_of, token)
+    trees.append(mut p.tree, parent, child)
+    return parent
+}
+
+pub fn append(p: mut Parser, parent: usize, child: usize) { trees.append(mut p.tree, parent, child) }
+
+pub fn add_type(p: mut Parser, parent: usize) -> refusal.Refusal!void {
+    let child = try type_name(mut p)
+    append(mut p, parent, child)
+}
+
+pub fn add_block(p: mut Parser, parent: usize) -> refusal.Refusal!void {
+    let child = try block(mut p)
+    append(mut p, parent, child)
+}
+
+fn add_expression(p: mut Parser, parent: usize) -> refusal.Refusal!void {
+    let child = try expression(mut p, true)
+    append(mut p, parent, child)
+}
+
+fn add_condition(p: mut Parser, parent: usize) -> refusal.Refusal!void {
+    let child = try expression(mut p, false)
+    append(mut p, parent, child)
+}
+
+fn is(p: ref Parser, of: usize, wanted: trees.Kind) -> bool { return trees.kind_of(p.tree, of) == wanted }
+
+// The first child of parent, from child on, whose token has the text of token.
+pub fn named(p: ref Parser, child: usize, token: usize) -> bool {
+    mut other = child
+    while other != trees.NONE {
+        if text(p, trees.token_of(p.tree, other)) == text(p, token) { return true }
+        other = trees.next_of(p.tree, other)
+    }
+    return false
+}
+
+// Types.
+
+pub fn type_name(p: mut Parser) -> refusal.Refusal!usize { return typ(mut p, true, false) }
+
+pub fn result_type(p: mut Parser) -> refusal.Refusal!usize { return typ(mut p, true, true) }
+
+// Name, or namespace.Name.
+pub fn path(p: mut Parser) -> refusal.Refusal!usize {
+    let first = try name(mut p)
+    if !accept(mut p, words.Word.Dot) { return node(mut p, trees.Kind.TypeName, first) }
+    let last = try name(mut p)
+    return node(mut p, trees.Kind.TypeMember, last)
+}
+
+// With qualified, a dot after the first name belongs to the type. Only the type of
+// a result may hold a writable one, as in E!mut T.
+fn typ(p: mut Parser, qualified: bool, result: bool) -> refusal.Refusal!usize {
+    try deeper(mut p)
+    let read = try type_inside(mut p, qualified, result)
+    p.depth -= 1
+    return read
+}
+
+fn type_inside(p: mut Parser, qualified: bool, result: bool) -> refusal.Refusal!usize {
+    let head = p.at
+    match word(p, 0) {
+        words.Word.Not { fail blame(mut p, head, refusal.Refusal.ErrorName) }
+        words.Word.Ref {
+            p.at += 1
+            let inner = try type_name(mut p)
+            return over(mut p, trees.Kind.TypeRef, head, inner)
+        }
+        words.Word.Own {
+            if word(p, 1) == words.Word.Fn {
+                p.at += 1
+                let inner = try type_name(mut p)
+                return over(mut p, trees.Kind.TypeOwn, head, inner)
+            }
+        }
+        words.Word.Fn { return function_type(mut p) }
+        words.Word.OpenBracket { return sequence_type(mut p) }
+        _ {}
+    }
+    let first = try name(mut p)
+    if word(p, 0) == words.Word.Dot {
+        if text(p, first) == "task" or text(p, first) == "time" { return clock_type(mut p, first) }
+        if text(p, first) == "int" {
+            p.at += 1
+            let record = try name(mut p)
+            let applied = try node(mut p, trees.Kind.TypeApplied, record)
+            let made = try node(mut p, trees.Kind.TypeMember, record)
+            append(mut p, applied, made)
+            try single_argument(mut p, applied)
+            return applied
+        }
+    }
+    mut last = first
+    mut head_kind = trees.Kind.TypeName
+    if qualified and word(p, 0) == words.Word.Dot and text(p, first) != "Buffer" {
+        p.at += 1
+        last = try name(mut p)
+        head_kind = trees.Kind.TypeMember
+    }
+    let base = try node(mut p, head_kind, last)
+    if last == first and (text(p, first) == "Buffer" or text(p, first) == "Slab" or text(p, first) == "Id") {
+        let applied = try over(mut p, trees.Kind.TypeApplied, last, base)
+        try single_argument(mut p, applied)
+        return applied
+    }
+    if accept(mut p, words.Word.OpenParen) {
+        let applied = try over(mut p, trees.Kind.TypeApplied, last, base)
+        try add_type(mut p, applied)
+        let lanes = last != first and text(p, last) == "Vector"
+        mut place: usize = 2
+        while accept(mut p, words.Word.Comma) {
+            if lanes and place == 2 {
+                let lanes_read = try lane_count(mut p)
+                append(mut p, applied, lanes_read)
+            } else { try add_type(mut p, applied) }
+            place += 1
+        }
+        try expect(mut p, words.Word.CloseParen)
+        return applied
+    }
+    if accept(mut p, words.Word.Not) { return error_union(mut p, base, result) }
+    return base
+}
+
+fn error_union(p: mut Parser, errors: usize, result: bool) -> refusal.Refusal!usize {
+    let union_type = try over(mut p, trees.Kind.TypeError, trees.token_of(p.tree, errors), errors)
+    if result and accept(mut p, words.Word.Mut) {
+        let writable = try type_name(mut p)
+        let made = try over(mut p, trees.Kind.TypeRef, p.at, writable)
+        append(mut p, union_type, made)
+    } else { try add_type(mut p, union_type) }
+    return union_type
+}
+
+fn single_argument(p: mut Parser, applied: usize) -> refusal.Refusal!void {
+    try expect(mut p, words.Word.OpenParen)
+    try add_type(mut p, applied)
+    try expect(mut p, words.Word.CloseParen)
+}
+
+fn clock_type(p: mut Parser, module_name: usize) -> refusal.Refusal!usize {
+    p.at += 1
+    let last = try name(mut p)
+    let base = try node(mut p, trees.Kind.TypeMember, last)
+    let found = text(p, last)
+    if text(p, module_name) == "task" {
+        if found == "Error" {
+            if accept(mut p, words.Word.Not) { return error_union(mut p, base, false) }
+            return base
+        }
+        if found == "Cancel" or found == "Executor" { return base }
+    } else if found == "Clock" or found == "Instant" or found == "Duration" { return base }
+    fail blame(mut p, last, refusal.Refusal.TaskType)
+}
+
+// The second argument of a vector is a type or the count of its lanes. Only the
+// module that declares it knows, so first a type is tried.
+fn lane_count(p: mut Parser) -> refusal.Refusal!usize {
+    let start = p.at
+    let depth = p.depth
+    let operand = type_name(mut p) catch |why| {
+        if why == refusal.Refusal.OutOfMemory { fail why }
+        return lane_sum(mut p, start, depth)
+    }
+    if word(p, 0) == words.Word.CloseParen or word(p, 0) == words.Word.Comma { return operand }
+    return lane_sum(mut p, start, depth)
+}
+
+fn lane_sum(p: mut Parser, start: usize, depth: usize) -> refusal.Refusal!usize {
+    p.at = start
+    p.depth = depth
+    let count = try length(mut p)
+    return over(mut p, trees.Kind.TypeCount, start, count)
+}
+
+fn function_type(p: mut Parser) -> refusal.Refusal!usize {
+    let start = try take_word(mut p)
+    let function = try node(mut p, trees.Kind.TypeFunction, start)
+    try expect(mut p, words.Word.OpenParen)
+    if !accept(mut p, words.Word.CloseParen) {
+        try add_type(mut p, function)
+        while accept(mut p, words.Word.Comma) { try add_type(mut p, function) }
+        try expect(mut p, words.Word.CloseParen)
+    }
+    let result = try node(mut p, trees.Kind.Result, p.at)
+    if accept(mut p, words.Word.Arrow) { try add_type(mut p, result) }
+    append(mut p, function, result)
+    return function
+}
+
+fn take_word(p: mut Parser) -> refusal.Refusal!usize {
+    p.at += 1
+    return p.at - 1
+}
+
+fn sequence_type(p: mut Parser) -> refusal.Refusal!usize {
+    let open = take(mut p)
+    if accept(mut p, words.Word.CloseBracket) {
+        let element = try type_name(mut p)
+        return over(mut p, trees.Kind.TypeSlice, open, element)
+    }
+    let count = try length(mut p)
+    try expect(mut p, words.Word.CloseBracket)
+    let sequence = try over(mut p, trees.Kind.TypeArray, open, count)
+    try add_type(mut p, sequence)
+    return sequence
+}
+
+fn length(p: mut Parser) -> refusal.Refusal!usize {
+    let count = try expression(mut p, false)
+    mut blamed: usize = 0
+    linear.check(p.tree, count, mut blamed) catch |why| {
+        fail blame(mut p, blamed, why)
+    }
+    return count
+}
+
+// Expressions.
+
+// With record, a name before "{" is a record. It is not where a block may follow.
+pub fn expression(p: mut Parser, record: bool) -> refusal.Refusal!usize { return operation(mut p, 0, record, true) }
+
+// applied: whether Name(T) before "{" is a record too.
+fn operation(p: mut Parser, minimum: u32, record: bool, applied: bool) -> refusal.Refusal!usize {
+    try deeper(mut p)
+    let start = p.at
+    let operand = try primary(mut p, record)
+    p.depth -= 1
+    // These two take the rest of their line themselves.
+    if is(p, operand, trees.Kind.TaskScope) or is(p, operand, trees.Kind.Spawn) { return operand }
+    if is(p, operand, trees.Kind.SliceOperand) { return operand }
+    p.depth += 1
+    let whole = try continued(mut p, operand, minimum, record, applied)
+    p.depth -= 1
+    return whole
+}
+
+fn primary(p: mut Parser, record: bool) -> refusal.Refusal!usize {
+    let token = take(mut p)
+    match p.tree.code.tokens[token].kind {
+        lexer.Kind.Number {
+            match numbers.value_of(text(p, token)) {
+                numbers.Value.Malformed { fail blame(mut p, token, refusal.Refusal.Number) }
+                _ {}
+            }
+            return node(mut p, trees.Kind.Number, token)
+        }
+        lexer.Kind.Text {
+            strings.check(text(p, token)) catch |why| { fail blame(mut p, token, why) }
+            return node(mut p, trees.Kind.Text, token)
+        }
+        lexer.Kind.End { fail blame(mut p, token, refusal.Refusal.Expression) }
+        _ {}
+    }
+    match p.tree.code.tokens[token].word {
+        words.Word.True, words.Word.False { return node(mut p, trees.Kind.Bool, token) }
+        words.Word.Minus, words.Word.Not, words.Word.Tilde, words.Word.Try, words.Word.Mut, words.Word.Move {
+            let operand = try operation(mut p, PREFIX, record, true)
+            return over(mut p, trees.Kind.Prefix, token, operand)
+        }
+        words.Word.Ref {
+            if is_name(p, 0) and !infix_name(word(p, 0)) {
+                let operand = try operation(mut p, PREFIX, record, true)
+                return over(mut p, trees.Kind.Prefix, token, operand)
+            }
+        }
+        words.Word.OpenParen {
+            let inside = try expression(mut p, true)
+            try expect(mut p, words.Word.CloseParen)
+            return inside
+        }
+        words.Word.OpenBracket { return array(mut p, token) }
+        words.Word.Fn { if word(p, 0) == words.Word.OpenBracket or word(p, 0) == words.Word.OpenParen { return closure(mut p, token) } }
+        words.Word.Own {
+            if word(p, 0) == words.Word.Fn and line(p, p.at) == line(p, token) { fail blame(mut p, token, refusal.Refusal.TypeOperand) }
+        }
+        words.Word.TaskScope {
+            if is_name(p, 0) and word(p, 1) == words.Word.Assign {
+                p.at += 2
+                let start = try expression(mut p, false)
+                let scope = try over(mut p, trees.Kind.TaskScope, token, start)
+                try add_block(mut p, scope)
+                return scope
+            }
+        }
+        words.Word.Spawn {
+            if is_name(p, 0) and word(p, 1) == words.Word.Comma {
+                p.at += 2
+                let started = try operation(mut p, PREFIX, record, true)
+                return over(mut p, trees.Kind.Spawn, token, started)
+            }
+        }
+        _ {}
+    }
+    if p.tree.code.tokens[token].kind != lexer.Kind.Name { fail blame(mut p, token, refusal.Refusal.Expression) }
+    if record and word(p, 0) == words.Word.OpenBrace and capital(p, token) { return record_value(mut p, token) }
+    return node(mut p, trees.Kind.Name, token)
+}
+
+fn infix_name(found: words.Word) -> bool {
+    return found == words.Word.And or found == words.Word.Or or found == words.Word.Catch or found == words.Word.As
+}
+
+fn continued(p: mut Parser, operand: usize, minimum: u32, record: bool, applied: bool) -> refusal.Refusal!usize {
+    mut left = operand
+    while true {
+        let token = p.at
+        let found = word(p, 0)
+        match found {
+            words.Word.OpenParen {
+                left = try call(mut p, left)
+                continue
+            }
+            words.Word.Dot {
+                left = try member(mut p, left, record)
+                continue
+            }
+            words.Word.OpenBracket {
+                left = try subscript(mut p, left)
+                continue
+            }
+            words.Word.OpenBrace {
+                if !record or !applied or !is_application(p, left) { return left }
+                try type_operand(mut p, left)
+                left = try record_value(mut p, trees.token_of(p.tree, trees.first_of(p.tree, left)))
+                continue
+            }
+            words.Word.As {
+                if CAST < minimum { return left }
+                p.at += 1
+                left = try over(mut p, trees.Kind.Cast, token, left)
+                try add_type(mut p, left)
+                continue
+            }
+            _ {}
+        }
+        let power = words.precedence(found)
+        if power == 0 or power < minimum { return left }
+        p.at += 1
+        if found == words.Word.Catch and (word(p, 0) == words.Word.Bar or word(p, 0) == words.Word.OpenBrace or words.leaves(word(p, 0))) {
+            left = try handler(mut p, token, left, record)
+            continue
+        }
+        left = try over(mut p, trees.Kind.Binary, token, left)
+        let operand = try operation(mut p, power + 1, record, true)
+        append(mut p, left, operand)
+    }
+}
+
+fn call(p: mut Parser, callee: usize) -> refusal.Refusal!usize {
+    let token_at = take(mut p)
+    let called = try over(mut p, trees.Kind.Call, token_at, callee)
+    while word(p, 0) != words.Word.CloseParen {
+        try add_expression(mut p, called)
+        if !accept(mut p, words.Word.Comma) { break }
+    }
+    try expect(mut p, words.Word.CloseParen)
+    return called
+}
+
+fn member(p: mut Parser, base: usize, record: bool) -> refusal.Refusal!usize {
+    p.at += 1
+    let field = try name(mut p)
+    // buffer.push and its like are names of functions, not fields of a variable.
+    if word(p, 0) == words.Word.OpenParen and is(p, base, trees.Kind.Name) and is_builtin(text(p, trees.token_of(p.tree, base))) {
+        return node(mut p, trees.Kind.Name, field)
+    }
+    if word(p, 0) == words.Word.OpenBrace and record and capital(p, field) {
+        if is_enum(p, base) {
+            // Enum.Variant { ... } calls the constructor with a record.
+            let made = try over(mut p, trees.Kind.Member, field, base)
+            let built = try over(mut p, trees.Kind.Call, field, made)
+            let value = try record_value(mut p, field)
+            append(mut p, built, value)
+            return built
+        }
+        if is(p, base, trees.Kind.Name) { return record_value(mut p, field) }
+    }
+    return over(mut p, trees.Kind.Member, field, base)
+}
+
+fn is_builtin(module_name: []u8) -> bool {
+    return module_name == "buffer" or module_name == "int" or module_name == "byte_builder" or module_name == "float"
+}
+
+// Name, namespace.Name, or either applied to types.
+fn is_enum(p: ref Parser, of: usize) -> bool {
+    mut head = of
+    if is(p, head, trees.Kind.Call) and trees.second_of(p.tree, head) != trees.NONE { head = trees.first_of(p.tree, head) }
+    if is(p, head, trees.Kind.Member) and !is(p, trees.first_of(p.tree, head), trees.Kind.Name) { return false }
+    return (is(p, head, trees.Kind.Member) or is(p, head, trees.Kind.Name)) and capital(p, trees.token_of(p.tree, head))
+}
+
+fn subscript(p: mut Parser, base: usize) -> refusal.Refusal!usize {
+    let open = take(mut p)
+    let index = try expression(mut p, true)
+    if !accept(mut p, words.Word.Range) {
+        try expect(mut p, words.Word.CloseBracket)
+        let element = try over(mut p, trees.Kind.Index, open, base)
+        append(mut p, element, index)
+        return element
+    }
+    let slice = try over(mut p, trees.Kind.Slice, open, base)
+    append(mut p, slice, index)
+    if accept(mut p, words.Word.CloseBracket) {
+        // The base is read twice, so it may do nothing else.
+        if !is_steady(p, base) { fail blame(mut p, open, refusal.Refusal.OpenRange) }
+        return slice
+    }
+    try add_expression(mut p, slice)
+    try expect(mut p, words.Word.CloseBracket)
+    return slice
+}
+
+fn is_steady(p: ref Parser, base: usize) -> bool {
+    mut place = base
+    while !is(p, place, trees.Kind.Name) {
+        if is(p, place, trees.Kind.Index) {
+            if !is(p, trees.second_of(p.tree, place), trees.Kind.Name) { return false }
+        } else if !is(p, place, trees.Kind.Member) { return false }
+        place = trees.first_of(p.tree, place)
+    }
+    return true
+}
+
+// Whether left is Name(...) or namespace.Name(...) with arguments.
+fn is_application(p: ref Parser, left: usize) -> bool {
+    if !is(p, left, trees.Kind.Call) or trees.second_of(p.tree, left) == trees.NONE { return false }
+    return is_path(p, trees.first_of(p.tree, left))
+}
+
+fn is_path(p: ref Parser, of: usize) -> bool {
+    return is(p, of, trees.Kind.Name) or (is(p, of, trees.Kind.Member) and is(p, trees.first_of(p.tree, of), trees.Kind.Name))
+}
+
+// Refuses a call that does not spell a type.
+fn type_operand(p: mut Parser, operand: usize) -> refusal.Refusal!void {
+    if is_path(p, operand) or is(p, operand, trees.Kind.SliceOperand) { return }
+    if !is_application(p, operand) { fail blame(mut p, trees.token_of(p.tree, operand), refusal.Refusal.TypeOperand) }
+    mut argument = trees.second_of(p.tree, operand)
+    while argument != trees.NONE {
+        try type_operand(mut p, argument)
+        argument = trees.next_of(p.tree, argument)
+    }
+}
+
+fn record_value(p: mut Parser, token: usize) -> refusal.Refusal!usize {
+    try expect(mut p, words.Word.OpenBrace)
+    let record = try node(mut p, trees.Kind.Record, token)
+    while word(p, 0) != words.Word.CloseBrace {
+        let label = try name(mut p)
+        if p.tree.code.tokens[label].word == words.Word.Move and is_name(p, 0) { fail blame(mut p, label, refusal.Refusal.MovedField) }
+        let short = word(p, 0) == words.Word.Comma or word(p, 0) == words.Word.CloseBrace
+        if !short { try expect(mut p, words.Word.Colon) }
+        if named(p, trees.first_of(p.tree, record), label) { fail blame(mut p, label, refusal.Refusal.FieldTwice) }
+        let field = try node(mut p, trees.Kind.Field, label)
+        if !short { try add_expression(mut p, field) }
+        append(mut p, record, field)
+        if !accept(mut p, words.Word.Comma) { break }
+    }
+    try expect(mut p, words.Word.CloseBrace)
+    return record
+}
+
+fn array(p: mut Parser, open: usize) -> refusal.Refusal!usize {
+    p.at = open
+    let array_type = try type_name(mut p)
+    if is(p, array_type, trees.Kind.TypeSlice) and (word(p, 0) == words.Word.CloseParen or word(p, 0) == words.Word.Comma) {
+        if !is_operand_type(p, trees.first_of(p.tree, array_type)) { fail blame(mut p, open, refusal.Refusal.TypeOperand) }
+        return over(mut p, trees.Kind.SliceOperand, open, array_type)
+    }
+    try expect(mut p, words.Word.OpenBrace)
+    let elements = try over(mut p, trees.Kind.Array, open, array_type)
+    // repeat( calls a function of that name.
+    if word(p, 0) == words.Word.Repeat and word(p, 1) != words.Word.OpenParen {
+        let repeat_word = take(mut p)
+        if word(p, 0) == words.Word.Comma or word(p, 0) == words.Word.CloseBrace { fail blame(mut p, repeat_word, refusal.Refusal.RepeatValue) }
+        let value = try expression(mut p, true)
+        if !is_repeatable(p, value) { fail blame(mut p, trees.token_of(p.tree, value), refusal.Refusal.RepeatCopy) }
+        append(mut p, elements, value)
+        trees.mark(mut p.tree, elements, trees.REPEATED)
+        accept(mut p, words.Word.Comma)
+        if word(p, 0) != words.Word.CloseBrace { fail blame(mut p, p.at, refusal.Refusal.RepeatOne) }
+    }
+    while word(p, 0) != words.Word.CloseBrace {
+        try add_expression(mut p, elements)
+        if !accept(mut p, words.Word.Comma) { break }
+    }
+    try expect(mut p, words.Word.CloseBrace)
+    return elements
+}
+
+// Whether []T with this T can be written as an argument.
+fn is_operand_type(p: ref Parser, of: usize) -> bool {
+    match trees.kind_of(p.tree, of) {
+        trees.Kind.TypeName { return true }
+        trees.Kind.TypeMember {
+            let space = text(p, trees.token_of(p.tree, of) - 2)
+            return (space != "task" and space != "time") or text(p, trees.token_of(p.tree, of)) == "Error"
+        }
+        trees.Kind.TypeSlice { return is_operand_type(p, trees.first_of(p.tree, of)) }
+        trees.Kind.TypeApplied {
+            mut argument = trees.second_of(p.tree, of)
+            while argument != trees.NONE {
+                if !is_operand_type(p, argument) { return false }
+                argument = trees.next_of(p.tree, argument)
+            }
+            return true
+        }
+        _ { return false }
+    }
+}
+
+// Whether computing the value again gives the same and does nothing else.
+fn is_repeatable(p: ref Parser, value: usize) -> bool {
+    let found = p.tree.code.tokens[trees.token_of(p.tree, value)].word
+    match trees.kind_of(p.tree, value) {
+        trees.Kind.Name, trees.Kind.Number, trees.Kind.Text, trees.Kind.Bool { return true }
+        trees.Kind.Prefix { if found != words.Word.Minus and found != words.Word.Not and found != words.Word.Tilde { return false } }
+        trees.Kind.Binary { if found == words.Word.Catch { return false } }
+        trees.Kind.Cast, trees.Kind.Member, trees.Kind.Index, trees.Kind.Record, trees.Kind.Field, trees.Kind.Array, trees.Kind.Call {}
+        trees.Kind.SliceOperand { return true }
+        _ { return false }
+    }
+    mut child = trees.first_of(p.tree, value)
+    while child != trees.NONE {
+        if !trees.is_type(trees.kind_of(p.tree, child)) and !is_repeatable(p, child) { return false }
+        child = trees.next_of(p.tree, child)
+    }
+    return true
+}
+
+fn closure(p: mut Parser, token: usize) -> refusal.Refusal!usize {
+    let literal = try node(mut p, trees.Kind.Closure, token)
+    if accept(mut p, words.Word.OpenBracket) {
+        while word(p, 0) != words.Word.CloseBracket {
+            let mode = take(mut p)
+            let found = p.tree.code.tokens[mode].word
+            let known = found == words.Word.Ref or found == words.Word.Mut or found == words.Word.Move or text(p, mode) == "copy"
+            if !known or !is_name(p, 0) { fail blame(mut p, mode, refusal.Refusal.Capture) }
+            let named_at = try name(mut p)
+            let made = try node(mut p, trees.Kind.Capture, named_at)
+            append(mut p, literal, made)
+            if !accept(mut p, words.Word.Comma) { break }
+        }
+        try expect(mut p, words.Word.CloseBracket)
+    }
+    try expect(mut p, words.Word.OpenParen)
+    mut parameters: usize = 0
+    mut untyped: usize = 0
+    mut bare: usize = 0
+    while word(p, 0) != words.Word.CloseParen {
+        let parameter = try name(mut p)
+        let child = try node(mut p, trees.Kind.Parameter, parameter)
+        parameters += 1
+        if accept(mut p, words.Word.Colon) { try add_type(mut p, child) } else {
+            if untyped == 0 { bare = parameter }
+            untyped += 1
+        }
+        if untyped != 0 and untyped != parameters { fail blame(mut p, bare, refusal.Refusal.ClosureTypes) }
+        append(mut p, literal, child)
+        if !accept(mut p, words.Word.Comma) { break }
+    }
+    try expect(mut p, words.Word.CloseParen)
+    if accept(mut p, words.Word.Arrow) { try add_type(mut p, literal) }
+    try add_block(mut p, literal)
+    return literal
+}
+
+// What follows a catch that names the error, runs a block or leaves at once.
+fn handler(p: mut Parser, token: usize, operand: usize, record: bool) -> refusal.Refusal!usize {
+    mut caught: usize = 0
+    if accept(mut p, words.Word.Bar) {
+        caught = try name(mut p)
+        try expect(mut p, words.Word.Bar)
+    }
+    mut kind_of = trees.Kind.Handler
+    mut then = trees.NONE
+    if words.leaves(word(p, 0)) {
+        let outer = p.tree.waiting.len
+        let way_out = try leave(mut p, record, true)
+        try settle(mut p, way_out, outer)
+        then = try over(mut p, trees.Kind.Block, token, way_out)
+    } else if word(p, 0) == words.Word.OpenBrace { then = try block(mut p) } else {
+        kind_of = trees.Kind.Bound
+        then = try operation(mut p, words.precedence(words.Word.Catch) + 1, record, true)
+        let holder = try catches.captured(p.tree, then, caught)
+        if holder != trees.NONE { fail blame(mut p, trees.token_of(p.tree, holder), refusal.Refusal.CatchCapture) }
+    }
+    let catching = try over(mut p, kind_of, token, operand)
+    append(mut p, catching, then)
+    trees.mark(mut p.tree, catching, trees.WAITING)
+    try buffer.push(mut p.tree.waiting, catching)
+    return catching
+}
+
+// Statements.
+
+pub fn block(p: mut Parser) -> refusal.Refusal!usize {
+    let open = try expect(mut p, words.Word.OpenBrace)
+    let body = try node(mut p, trees.Kind.Block, open)
+    while !at_end(p) and word(p, 0) != words.Word.CloseBrace {
+        let outer = p.tree.waiting.len
+        let next = try statement(mut p)
+        try settle(mut p, next, outer)
+        append(mut p, body, next)
+    }
+    try expect(mut p, words.Word.CloseBrace)
+    return body
+}
+
+// Gives the catches since outer their place before the statement.
+fn settle(p: mut Parser, next: usize, outer: usize) -> refusal.Refusal!void {
+    if p.tree.waiting.len == outer { return }
+    let lost = try catches.settle(mut p.tree, next, outer)
+    if lost != trees.NONE { fail blame(mut p, trees.token_of(p.tree, lost), refusal.Refusal.CatchPlace) }
+    buffer.truncate(mut p.tree.waiting, outer)
+}
+
+fn statement(p: mut Parser) -> refusal.Refusal!usize {
+    try deeper(mut p)
+    let read = try statement_inside(mut p)
+    accept(mut p, words.Word.Semicolon)
+    p.depth -= 1
+    return read
+}
+
+fn statement_inside(p: mut Parser) -> refusal.Refusal!usize {
+    let token = p.at
+    if is_name(p, 0) and word(p, 1) == words.Word.Colon { return labelled(mut p) }
+    match word(p, 0) {
+        words.Word.Let, words.Word.Mut { return binding(mut p) }
+        words.Word.Fail, words.Word.Return, words.Word.Break, words.Word.Continue { return leave(mut p, true, false) }
+        words.Word.Match { return choice(mut p) }
+        words.Word.If {
+            p.at += 1
+            let value = try expression(mut p, false)
+            let branch = try over(mut p, trees.Kind.If, token, value)
+            try add_block(mut p, branch)
+            if accept(mut p, words.Word.Else) {
+                if word(p, 0) == words.Word.If {
+                    let branch_of = try statement(mut p)
+                    append(mut p, branch, branch_of)
+                } else { try add_block(mut p, branch) }
+            }
+            return branch
+        }
+        words.Word.While {
+            p.at += 1
+            let value = try expression(mut p, false)
+            let loop = try over(mut p, trees.Kind.While, token, value)
+            try add_block(mut p, loop)
+            return loop
+        }
+        words.Word.For { return for_loop(mut p) }
+        words.Word.Unsafe {
+            if word(p, 1) == words.Word.OpenBrace {
+                p.at += 1
+                let body_of = try block(mut p)
+                return over(mut p, trees.Kind.Unsafe, token, body_of)
+            }
+        }
+        words.Word.With {
+            p.at += 1
+            try name(mut p)
+            try expect(mut p, words.Word.Assign)
+            let operand = try operation(mut p, 0, true, false)
+            let scope = try over(mut p, trees.Kind.With, token, operand)
+            try add_block(mut p, scope)
+            return scope
+        }
+        words.Word.Defer {
+            p.at += 1
+            let value = try expression(mut p, true)
+            return over(mut p, trees.Kind.Defer, token, value)
+        }
+        _ {}
+    }
+    let place = try expression(mut p, true)
+    if !words.assigns(word(p, 0)) { return over(mut p, trees.Kind.Evaluate, token, place) }
+    let token_at = take(mut p)
+    let assignment = try over(mut p, trees.Kind.Assign, token_at, place)
+    try add_expression(mut p, assignment)
+    return assignment
+}
+
+fn labelled(p: mut Parser) -> refusal.Refusal!usize {
+    let label = try name(mut p)
+    p.at += 1
+    if word(p, 0) != words.Word.While and word(p, 0) != words.Word.For { fail blame(mut p, label, refusal.Refusal.LabelPlace) }
+    try buffer.push(mut p.labels, label)
+    let loop = try statement(mut p)
+    buffer.truncate(mut p.labels, p.labels.len - 1)
+    return loop
+}
+
+fn for_loop(p: mut Parser) -> refusal.Refusal!usize {
+    let token = take(mut p)
+    let writable = accept(mut p, words.Word.Mut)
+    let item = try name(mut p)
+    try expect(mut p, words.Word.In)
+    let start = try expression(mut p, false)
+    if !accept(mut p, words.Word.Range) {
+        let loop = try over(mut p, trees.Kind.For, token, start)
+        try add_block(mut p, loop)
+        return loop
+    }
+    accept(mut p, words.Word.Assign)
+    if writable { fail blame(mut p, item, refusal.Refusal.RangeIndex) }
+    let loop = try over(mut p, trees.Kind.ForRange, item, start)
+    try add_condition(mut p, loop)
+    try add_block(mut p, loop)
+    return loop
+}
+
+fn binding(p: mut Parser) -> refusal.Refusal!usize {
+    let token = p.at
+    let constant = word(p, 0) == words.Word.Let
+    if pattern_head(p) {
+        if !constant { fail blame(mut p, token, refusal.Refusal.MutPattern) }
+        p.at += 1
+        let type_of = try type_name(mut p)
+        let taken = try over(mut p, trees.Kind.Destructure, p.at, type_of)
+        try field_pattern(mut p, false)
+        try expect(mut p, words.Word.Assign)
+        try add_expression(mut p, taken)
+        return taken
+    }
+    p.at += 1
+    let named_at = try name(mut p)
+    let bound = try node(mut p, trees.Kind.Bind, named_at)
+    if accept(mut p, words.Word.Colon) {
+        if (word(p, 0) == words.Word.Ref or word(p, 0) == words.Word.Mut) and word(p, 1) == words.Word.Dyn and is_name(p, 2) {
+            if !constant { fail blame(mut p, p.at, refusal.Refusal.TraitLocal) }
+            p.at += 2
+            let trait_of = try path(mut p)
+            append(mut p, bound, trait_of)
+        } else { try add_type(mut p, bound) }
+    }
+    try expect(mut p, words.Word.Assign)
+    try add_expression(mut p, bound)
+    return bound
+}
+
+// Whether let or mut starts Type {, Type(, namespace.Type { or namespace.Type(.
+fn pattern_head(p: ref Parser) -> bool {
+    if !is_name(p, 1) { return false }
+    mut after: usize = 2
+    if word(p, 2) == words.Word.Dot and is_name(p, 3) { after = 4 }
+    return word(p, after) == words.Word.OpenBrace or word(p, after) == words.Word.OpenParen
+}
+
+fn is_blank(p: ref Parser, token: usize) -> bool { return text(p, token) == "_" }
+
+// {field: name, field, ...}; in an arm, field: _ leaves one out.
+fn field_pattern(p: mut Parser, arm: bool) -> refusal.Refusal!void {
+    let open = try expect(mut p, words.Word.OpenBrace)
+    while word(p, 0) != words.Word.CloseBrace {
+        let field = try name(mut p)
+        mut bound = field
+        if accept(mut p, words.Word.Colon) { bound = try name(mut p) }
+        if taken_before(p, open, field) { fail blame(mut p, field, refusal.Refusal.BoundTwice) }
+        if is_blank(p, bound) and (!arm or bound == field) { fail blame(mut p, bound, refusal.Refusal.PatternWildcard) }
+        if arm and (word(p, 0) == words.Word.Dot or word(p, 0) == words.Word.OpenParen or word(p, 0) == words.Word.OpenBrace) {
+            fail blame(mut p, p.at, refusal.Refusal.PatternNested)
+        }
+        if !accept(mut p, words.Word.Comma) { break }
+    }
+    try expect(mut p, words.Word.CloseBrace)
+}
+
+// Whether the pattern that opens at open names the field before the token at field.
+fn taken_before(p: ref Parser, open: usize, field: usize) -> bool {
+    for at in open + 1..field {
+        if p.tree.code.tokens[at - 1].word != words.Word.Colon and p.tree.code.tokens[at].kind == lexer.Kind.Name and text(p, at) == text(p, field) { return true }
+    }
+    return false
+}
+
+// Whether "{" after a variant opens a field pattern and not the body: no statement
+// starts with "name ,", and "name :" is only the label of a loop.
+fn field_pattern_follows(p: ref Parser) -> bool {
+    if word(p, 0) != words.Word.OpenBrace { return false }
+    if word(p, 1) == words.Word.CloseBrace { return word(p, 2) == words.Word.OpenBrace }
+    if !is_name(p, 1) { return false }
+    match word(p, 2) {
+        words.Word.Colon { return word(p, 3) != words.Word.While and word(p, 3) != words.Word.For }
+        words.Word.Comma { return true }
+        words.Word.CloseBrace { return word(p, 3) == words.Word.OpenBrace }
+        _ { return false }
+    }
+}
+
+// fail X, return [x], break [label] or continue [label]. After catch more tokens
+// can end it.
+fn leave(p: mut Parser, record: bool, after_catch: bool) -> refusal.Refusal!usize {
+    let token = take(mut p)
+    let found = p.tree.code.tokens[token].word
+    let bare = at_end(p) or ends_leave(word(p, 0), after_catch) or line(p, p.at) > line(p, token)
+    if found == words.Word.Fail {
+        if bare { fail blame(mut p, token, refusal.Refusal.FailValue) }
+        let value = try expression(mut p, record)
+        return over(mut p, trees.Kind.Fail, token, value)
+    }
+    if found == words.Word.Return {
+        if bare { return node(mut p, trees.Kind.Return, token) }
+        if word(p, 0) == words.Word.Fail { fail blame(mut p, token, refusal.Refusal.ReturnFail) }
+        let value_ = try expression(mut p, record)
+        return over(mut p, trees.Kind.Return, token, value_)
+    }
+    if is_name(p, 0) and line(p, p.at) == line(p, token) and !words.is_fixed(word(p, 0)) {
+        let label = try name(mut p)
+        mut known = false
+        for at in 0..p.labels.len { if text(p, p.labels[at]) == text(p, label) { known = true } }
+        let ended = at_end(p) or line(p, p.at) != line(p, token) or ends_leave(word(p, 0), after_catch)
+        if !known and !ended { fail blame(mut p, token, refusal.Refusal.LabelUnknown) }
+    }
+    return node(mut p, trees.Kind.Leave, token)
+}
+
+fn ends_leave(found: words.Word, after_catch: bool) -> bool {
+    match found {
+        words.Word.CloseBrace, words.Word.Semicolon { return true }
+        words.Word.CloseParen, words.Word.CloseBracket, words.Word.Comma, words.Word.OpenBrace { return after_catch }
+        _ { return false }
+    }
+}
+
+fn is_literal_head(p: ref Parser) -> bool {
+    return kind(p, 0) == lexer.Kind.Number or word(p, 0) == words.Word.Minus or word(p, 0) == words.Word.True or word(p, 0) == words.Word.False
+}
+
+fn is_wildcard(p: ref Parser) -> bool { return is_name(p, 0) and is_blank(p, p.at) and word(p, 1) == words.Word.OpenBrace }
+
+fn choice(p: mut Parser) -> refusal.Refusal!usize {
+    let token = take(mut p)
+    mut kind_of = trees.Kind.Match
+    if word(p, 0) == words.Word.Borrow and is_name(p, 1) {
+        p.at += 1
+        kind_of = trees.Kind.MatchBorrow
+    }
+    let value = try expression(mut p, false)
+    try expect(mut p, words.Word.OpenBrace)
+    let literal = is_literal_head(p) or is_wildcard(p)
+    if literal {
+        if kind_of == trees.Kind.MatchBorrow { fail blame(mut p, token, refusal.Refusal.BorrowLiteral) }
+        kind_of = trees.Kind.MatchLiteral
+    }
+    let chosen = try over(mut p, kind_of, token, value)
+    while !at_end(p) and word(p, 0) != words.Word.CloseBrace {
+        let owner = p.at
+        let arm = try node(mut p, trees.Kind.Arm, owner)
+        append(mut p, chosen, arm)
+        if is_wildcard(p) {
+            p.at += 1
+            try add_block(mut p, arm)
+            accept(mut p, words.Word.Comma)
+            if word(p, 0) != words.Word.CloseBrace { fail blame(mut p, owner, refusal.Refusal.WildcardArm) }
+            break
+        }
+        if literal { try literals(mut p, arm) } else { try variants(mut p) }
+        try add_block(mut p, arm)
+        accept(mut p, words.Word.Comma)
+    }
+    try expect(mut p, words.Word.CloseBrace)
+    return chosen
+}
+
+// 1, 3..=5 before the body of an arm.
+fn literals(p: mut Parser, arm: usize) -> refusal.Refusal!void {
+    mut first = true
+    while true {
+        let part = p.at
+        if word(p, 0) == words.Word.True or word(p, 0) == words.Word.False { p.at += 1 } else if is_literal_head(p) {
+            let literal = try bound_literal(mut p)
+            append(mut p, arm, literal)
+            if accept(mut p, words.Word.Range) {
+                try expect(mut p, words.Word.Assign)
+                let literal_ = try bound_literal(mut p)
+                append(mut p, arm, literal_)
+            }
+        } else if !first and is_name(p, 0) and is_blank(p, part) { fail blame(mut p, part, refusal.Refusal.WildcardArm) }
+        else { fail blame(mut p, part, refusal.Refusal.LiteralArm) }
+        first = false
+        if !accept(mut p, words.Word.Comma) { return }
+    }
+}
+
+fn bound_literal(p: mut Parser) -> refusal.Refusal!usize {
+    let sign = p.at
+    let negative = accept(mut p, words.Word.Minus)
+    let number = take(mut p)
+    if p.tree.code.tokens[number].kind != lexer.Kind.Number { fail blame(mut p, number, refusal.Refusal.LiteralArm) }
+    match numbers.value_of(text(p, number)) {
+        numbers.Value.Fraction { fail blame(mut p, number, refusal.Refusal.LiteralArm) }
+        numbers.Value.Malformed { fail blame(mut p, number, refusal.Refusal.Number) }
+        _ {}
+    }
+    let literal = try node(mut p, trees.Kind.Number, number)
+    if !negative { return literal }
+    return over(mut p, trees.Kind.Prefix, sign, literal)
+}
+
+// Enum.Variant with its payload or fields, or several variants without any.
+fn variants(p: mut Parser) -> refusal.Refusal!void {
+    if is_literal_head(p) { fail blame(mut p, p.at, refusal.Refusal.LiteralArm) }
+    let enum_type = try typ(mut p, enum_is_qualified(p), false)
+    let payload = try variant(mut p)
+    while accept(mut p, words.Word.Comma) {
+        let token = p.at
+        if payload { fail blame(mut p, token, refusal.Refusal.ArmForm) }
+        if is_name(p, 0) and is_blank(p, token) { fail blame(mut p, token, refusal.Refusal.WildcardArm) }
+        let other = try typ(mut p, enum_is_qualified(p), false)
+        if !types.same(p.tree, enum_type, other) { fail blame(mut p, token, refusal.Refusal.ArmForm) }
+        try expect(mut p, words.Word.Dot)
+        try name(mut p)
+        if word(p, 0) == words.Word.OpenParen or field_pattern_follows(p) { fail blame(mut p, p.at, refusal.Refusal.ArmForm) }
+    }
+}
+
+// .Variant and what it binds; true when it binds something.
+fn variant(p: mut Parser) -> refusal.Refusal!bool {
+    try expect(mut p, words.Word.Dot)
+    try name(mut p)
+    if field_pattern_follows(p) {
+        try field_pattern(mut p, true)
+        return true
+    }
+    if !accept(mut p, words.Word.OpenParen) { return false }
+    try payload_pattern(mut p)
+    try expect(mut p, words.Word.CloseParen)
+    return true
+}
+
+fn payload_pattern(p: mut Parser) -> refusal.Refusal!void {
+    if !(is_name(p, 0) and (word(p, 1) == words.Word.Dot or word(p, 1) == words.Word.OpenParen)) {
+        try name(mut p)
+        return
+    }
+    try deeper(mut p)
+    try typ(mut p, enum_is_qualified(p), false)
+    try expect(mut p, words.Word.Dot)
+    try name(mut p)
+    if word(p, 0) == words.Word.OpenBrace { try field_pattern(mut p, true) } else if accept(mut p, words.Word.OpenParen) {
+        try payload_pattern(mut p)
+        try expect(mut p, words.Word.CloseParen)
+    }
+    p.depth -= 1
+}
+
+// Whether an arm starts namespace.Enum.Variant or namespace.Enum(...).Variant.
+fn enum_is_qualified(p: ref Parser) -> bool {
+    if word(p, 1) != words.Word.Dot or !is_name(p, 2) { return false }
+    if word(p, 3) == words.Word.Dot { return true }
+    if word(p, 3) != words.Word.OpenParen { return false }
+    mut depth: usize = 0
+    mut ahead: usize = 3
+    while kind(p, ahead) != lexer.Kind.End {
+        if word(p, ahead) == words.Word.OpenParen { depth += 1 }
+        if word(p, ahead) == words.Word.CloseParen {
+            depth -= 1
+            if depth == 0 { return word(p, ahead + 1) == words.Word.Dot }
+        }
+        ahead += 1
+    }
+    return false
+}

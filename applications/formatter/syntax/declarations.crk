@@ -1,0 +1,544 @@
+module syntax.declarations
+
+import "syntax:lexer"
+import "syntax:numbers"
+import "syntax:parser" as reader
+import "syntax:refusal"
+import "syntax:tree" as trees
+import "syntax:types"
+import "syntax:words"
+
+// Reads the declarations of a file. A later pass looks at them together.
+
+const MOST_VARIANTS: usize = 65535
+const LARGEST_ALIGNMENT: u64 = 4096
+
+// Reads all of the file into p.tree and returns its root.
+pub fn file(p: mut reader.Parser) -> refusal.Refusal!usize {
+    for at in 0..p.tree.code.tokens.len {
+        if is_internal(reader.text(p, at)) { fail reader.blame(mut p, at, refusal.Refusal.Internal) }
+    }
+    let root = try reader.node(mut p, trees.Kind.Block, 0)
+    while !reader.at_end(p) {
+        let found = try declaration(mut p, false)
+        // What is outside a block has no statement to go before.
+        if p.tree.waiting.len > 0 { fail reader.blame(mut p, trees.token_of(p.tree, p.tree.waiting[0]), refusal.Refusal.CatchPlace) }
+        reader.append(mut p, root, found)
+    }
+    return root
+}
+
+fn is_internal(name: []u8) -> bool {
+    return name == "EnvPtr" or name == "closure_env_address" or name == "closure_env_read"
+}
+
+fn declaration(p: mut reader.Parser, in_trait: bool) -> refusal.Refusal!usize {
+    let token = reader.take(mut p)
+    if p.tree.code.tokens[token].kind != lexer.Kind.Name { fail reader.blame(mut p, token, refusal.Refusal.Declaration) }
+    match p.tree.code.tokens[token].word {
+        words.Word.Fn { return function(mut p, false, in_trait) }
+        words.Word.Pub, words.Word.Export { return exported(mut p, token) }
+        words.Word.Module, words.Word.Import {
+            while !reader.at_end(p) and p.tree.code.tokens[p.at].line == p.tree.code.tokens[token].line { p.at += 1 }
+            return reader.node(mut p, trees.Kind.Import, token)
+        }
+        words.Word.Type { return record(mut p, token) }
+        words.Word.Context { return context_type(mut p, token) }
+        words.Word.Enum { return enumeration(mut p, token) }
+        words.Word.Error { return errors(mut p, token) }
+        words.Word.Const { return constant(mut p) }
+        words.Word.Distinct { if reader.word(p, 0) == words.Word.Type { return distinct_type(mut p) } }
+        words.Word.Extern { return foreign(mut p, token) }
+        words.Word.Test { return test_block(mut p, token) }
+        words.Word.Trait { return trait_declaration(mut p) }
+        words.Word.Impl { return impl_declaration(mut p, token) }
+        words.Word.Keypolicy { return key_policy(mut p, token) }
+        _ {}
+    }
+    fail reader.blame(mut p, token, refusal.Refusal.Declaration)
+}
+
+fn exported(p: mut reader.Parser, token: usize) -> refusal.Refusal!usize {
+    let public = p.tree.code.tokens[token].word == words.Word.Pub
+    mut scoped = false
+    if reader.word(p, 0) == words.Word.OpenParen {
+        if !public { fail reader.blame(mut p, token, refusal.Refusal.ExportScope) }
+        p.at += 1
+        let scope = try reader.name(mut p)
+        if p.tree.code.tokens[scope].word != words.Word.Package { fail reader.blame(mut p, scope, refusal.Refusal.ExportScope) }
+        try reader.expect(mut p, words.Word.CloseParen)
+        scoped = true
+    }
+    let shown = try declaration(mut p, false)
+    let kind = trees.kind_of(p.tree, shown)
+    let callback = trees.marked(p.tree, shown, trees.CALLBACK)
+    match kind {
+        trees.Kind.Function, trees.Kind.ForeignAllocator {}
+        trees.Kind.RecordType, trees.Kind.EnumType, trees.Kind.ErrorType, trees.Kind.Context, trees.Kind.Constant, trees.Kind.Alias,
+        trees.Kind.Distinct, trees.Kind.ForeignType, trees.Kind.KeyPolicy, trees.Kind.Trait {
+            if !public { fail reader.blame(mut p, token, refusal.Refusal.Export) }
+        }
+        _ { fail reader.blame(mut p, token, refusal.Refusal.Export) }
+    }
+    if callback and public { fail reader.blame(mut p, token, refusal.Refusal.ExportForeign) }
+    trees.unmark(mut p.tree, shown, trees.CALLBACK)
+    trees.mark(mut p.tree, shown, trees.EXPORTED)
+    return shown
+}
+
+fn separator(p: mut reader.Parser) {
+    reader.accept(mut p, words.Word.Comma)
+    reader.accept(mut p, words.Word.Semicolon)
+}
+
+fn more(p: ref reader.Parser) -> bool { return !reader.at_end(p) and reader.word(p, 0) != words.Word.CloseBrace }
+
+fn add(p: mut reader.Parser, parent: usize, kind: trees.Kind, token: usize) -> refusal.Refusal!usize {
+    let child = try reader.node(mut p, kind, token)
+    reader.append(mut p, parent, child)
+    return child
+}
+
+fn is_dyn(p: ref reader.Parser, ahead: usize) -> bool { return reader.word(p, ahead) == words.Word.Dyn and reader.is_name(p, ahead + 1) }
+
+// (comptime T: Type, ...) and the bounds behind it.
+fn type_parameters(p: mut reader.Parser, parent: usize) -> refusal.Refusal!void {
+    mut found = false
+    if reader.accept(mut p, words.Word.OpenParen) {
+        found = true
+        while true {
+            try type_parameter(mut p, parent)
+            if !reader.accept(mut p, words.Word.Comma) { break }
+        }
+        try reader.expect(mut p, words.Word.CloseParen)
+    }
+    if !reader.accept(mut p, words.Word.Where) { return }
+    while true {
+        let bounded = p.at
+        try bound(mut p, trees.NONE)
+        if !found or !reader.named(p, trees.first_of(p.tree, parent), bounded) { fail reader.blame(mut p, bounded, refusal.Refusal.TraitForm) }
+        if !reader.accept(mut p, words.Word.Comma) { return }
+    }
+}
+
+fn type_parameter(p: mut reader.Parser, parent: usize) -> refusal.Refusal!usize {
+    try reader.expect(mut p, words.Word.Comptime)
+    let given = try reader.name(mut p)
+    try reader.expect(mut p, words.Word.Colon)
+    let made = try add(mut p, parent, trees.Kind.TypeParameter, given)
+    try reader.add_type(mut p, made)
+    return made
+}
+
+// T: Trait + namespace.Trait
+fn bound(p: mut reader.Parser, parent: usize) -> refusal.Refusal!void {
+    let bounded = try reader.name(mut p)
+    try reader.expect(mut p, words.Word.Colon)
+    let made = try add(mut p, parent, trees.Kind.TypeBound, bounded)
+    while true {
+        let trait_name = try reader.path(mut p)
+        reader.append(mut p, made, trait_name)
+        if !reader.accept(mut p, words.Word.Plus) { return }
+    }
+}
+
+fn alignment(p: mut reader.Parser, in_record: bool) -> refusal.Refusal!void {
+    if reader.word(p, 0) != words.Word.Align or reader.word(p, 1) != words.Word.OpenParen { return }
+    let keyword = reader.take(mut p)
+    if !in_record { fail reader.blame(mut p, keyword, refusal.Refusal.Alignment) }
+    p.at += 1
+    let token = reader.take(mut p)
+    if p.tree.code.tokens[token].kind != lexer.Kind.Number { fail reader.blame(mut p, token, refusal.Refusal.Alignment) }
+    match numbers.value_of(reader.text(p, token)) {
+        numbers.Value.Whole(size) {
+            if size == 0 or size & (size - 1) != 0 or size > LARGEST_ALIGNMENT or reader.text(p, token)[0] == '\'' {
+                fail reader.blame(mut p, token, refusal.Refusal.Alignment)
+            }
+        }
+        _ { fail reader.blame(mut p, token, refusal.Refusal.Alignment) }
+    }
+    try reader.expect(mut p, words.Word.CloseParen)
+}
+
+fn record(p: mut reader.Parser, token: usize) -> refusal.Refusal!usize {
+    let named_at = try reader.name(mut p)
+    if reader.accept(mut p, words.Word.Assign) {
+        let alias = try reader.node(mut p, trees.Kind.Alias, named_at)
+        try reader.add_type(mut p, alias)
+        reader.accept(mut p, words.Word.Semicolon)
+        return alias
+    }
+    let made = try reader.node(mut p, trees.Kind.RecordType, named_at)
+    try type_parameters(mut p, made)
+    try fields(mut p, made, true)
+    return made
+}
+
+fn context_type(p: mut reader.Parser, token: usize) -> refusal.Refusal!usize {
+    let named_at = try reader.name(mut p)
+    let made = try reader.node(mut p, trees.Kind.Context, named_at)
+    try fields(mut p, made, false)
+    return made
+}
+
+fn fields(p: mut reader.Parser, parent: usize, in_record: bool) -> refusal.Refusal!void {
+    try reader.expect(mut p, words.Word.OpenBrace)
+    while more(p) {
+        if reader.word(p, 0) == words.Word.Private and reader.is_name(p, 1) {
+            if !in_record { fail reader.blame(mut p, p.at, refusal.Refusal.PrivateField) }
+            p.at += 1
+        }
+        try alignment(mut p, in_record)
+        let label = try reader.name(mut p)
+        let field = try add(mut p, parent, trees.Kind.Field, label)
+        try reader.expect(mut p, words.Word.Colon)
+        let writable = reader.accept(mut p, words.Word.Mut)
+        let shared = reader.word(p, 0) == words.Word.Ref and reader.word(p, 1) == words.Word.Dyn
+        if shared or (writable and is_dyn(p, 0)) {
+            if !in_record or (writable and shared) { fail reader.blame(mut p, label, refusal.Refusal.TraitField) }
+            p.at += 1
+            if shared { p.at += 1 }
+            try view_type(mut p, field)
+        } else { try reader.add_type(mut p, field) }
+        separator(mut p)
+    }
+    try reader.expect(mut p, words.Word.CloseBrace)
+}
+
+// The trait of a borrowed view, after dyn.
+fn view_type(p: mut reader.Parser, parent: usize) -> refusal.Refusal!void {
+    let made = try add(mut p, parent, trees.Kind.TypeDyn, p.at)
+    let trait_name = try reader.path(mut p)
+    reader.append(mut p, made, trait_name)
+}
+
+fn enumeration(p: mut reader.Parser, token: usize) -> refusal.Refusal!usize {
+    let named_at = try reader.name(mut p)
+    let made = try reader.node(mut p, trees.Kind.EnumType, named_at)
+    try type_parameters(mut p, made)
+    try reader.expect(mut p, words.Word.OpenBrace)
+    while more(p) {
+        let label = try reader.name(mut p)
+        if p.tree.code.tokens[label].word == words.Word.Private and reader.is_name(p, 0) { fail reader.blame(mut p, label, refusal.Refusal.PrivateField) }
+        let variant = try add(mut p, made, trees.Kind.Variant, label)
+        if reader.accept(mut p, words.Word.OpenParen) {
+            try reader.add_type(mut p, variant)
+            try reader.expect(mut p, words.Word.CloseParen)
+            if types.is_named(p.tree, trees.first_of(p.tree, variant), "void") { fail reader.blame(mut p, label, refusal.Refusal.VariantForm) }
+        } else if reader.accept(mut p, words.Word.OpenBrace) { try variant_fields(mut p, variant) }
+        separator(mut p)
+    }
+    try reader.expect(mut p, words.Word.CloseBrace)
+    return made
+}
+
+fn variant_fields(p: mut reader.Parser, variant: usize) -> refusal.Refusal!void {
+    while more(p) {
+        let label = try reader.name(mut p)
+        if p.tree.code.tokens[label].word == words.Word.Private and reader.is_name(p, 0) { fail reader.blame(mut p, label, refusal.Refusal.PrivateField) }
+        try reader.expect(mut p, words.Word.Colon)
+        let field = try add(mut p, variant, trees.Kind.Field, label)
+        try reader.add_type(mut p, field)
+        separator(mut p)
+    }
+    try reader.expect(mut p, words.Word.CloseBrace)
+    if trees.first_of(p.tree, variant) == trees.NONE { fail reader.blame(mut p, trees.token_of(p.tree, variant), refusal.Refusal.VariantForm) }
+}
+
+// An error enum: variants without payload, each with a message if it wants one.
+fn errors(p: mut reader.Parser, token: usize) -> refusal.Refusal!usize {
+    let named_at = try reader.name(mut p)
+    let made = try reader.node(mut p, trees.Kind.ErrorType, named_at)
+    try reader.expect(mut p, words.Word.OpenBrace)
+    mut variants: usize = 0
+    while more(p) {
+        let label = try reader.name(mut p)
+        variants += 1
+        if p.tree.code.tokens[label].word == words.Word.Include and includes(p, label) {
+            try reader.type_name(mut p)
+            separator(mut p)
+            continue
+        }
+        if reader.word(p, 0) == words.Word.OpenParen { fail reader.blame(mut p, label, refusal.Refusal.ErrorVariant) }
+        if reader.named(p, trees.first_of(p.tree, made), label) { fail reader.blame(mut p, label, refusal.Refusal.ErrorVariant) }
+        let variant = try reader.node(mut p, trees.Kind.Variant, label)
+        if reader.accept(mut p, words.Word.Assign) {
+            let message = try reader.expression(mut p, false)
+            if trees.kind_of(p.tree, message) != trees.Kind.Text or says(p, made, message) {
+                fail reader.blame(mut p, label, refusal.Refusal.ErrorVariant)
+            }
+            reader.append(mut p, variant, message)
+        }
+        reader.append(mut p, made, variant)
+        separator(mut p)
+    }
+    try reader.expect(mut p, words.Word.CloseBrace)
+    if variants == 0 or variants > MOST_VARIANTS { fail reader.blame(mut p, token, refusal.Refusal.ErrorVariant) }
+    return made
+}
+
+// Whether include takes in another enum here and is not the name of a variant.
+fn includes(p: ref reader.Parser, label: usize) -> bool {
+    if p.tree.code.tokens[p.at].line != p.tree.code.tokens[label].line { return false }
+    match reader.word(p, 0) {
+        words.Word.Assign, words.Word.Comma, words.Word.Semicolon, words.Word.CloseBrace, words.Word.OpenParen { return false }
+        _ { return true }
+    }
+}
+
+fn says(p: ref reader.Parser, enum_type: usize, message: usize) -> bool {
+    mut variant = trees.first_of(p.tree, enum_type)
+    while variant != trees.NONE {
+        let other = trees.first_of(p.tree, variant)
+        if other != trees.NONE and trees.text_of(p.tree, other) == trees.text_of(p.tree, message) { return true }
+        variant = trees.next_of(p.tree, variant)
+    }
+    return false
+}
+
+fn constant(p: mut reader.Parser) -> refusal.Refusal!usize {
+    let named_at = try reader.name(mut p)
+    let made = try reader.node(mut p, trees.Kind.Constant, named_at)
+    try reader.expect(mut p, words.Word.Colon)
+    try reader.add_type(mut p, made)
+    try reader.expect(mut p, words.Word.Assign)
+    let value = try reader.expression(mut p, true)
+    reader.append(mut p, made, value)
+    reader.accept(mut p, words.Word.Semicolon)
+    return made
+}
+
+fn distinct_type(p: mut reader.Parser) -> refusal.Refusal!usize {
+    p.at += 1
+    let named_at = try reader.name(mut p)
+    if reader.word(p, 0) == words.Word.OpenParen { fail reader.blame(mut p, p.at, refusal.Refusal.DistinctGeneric) }
+    try reader.expect(mut p, words.Word.Assign)
+    let made = try reader.node(mut p, trees.Kind.Distinct, named_at)
+    try reader.add_type(mut p, made)
+    if reader.accept(mut p, words.Word.OpenBrace) {
+        let listed = try reader.node(mut p, trees.Kind.Block, p.at)
+        while more(p) {
+            let operation = try reader.name(mut p)
+            let spelled = reader.text(p, operation)
+            if spelled != "wrap" and spelled != "unwrap" and spelled != "base" { fail reader.blame(mut p, operation, refusal.Refusal.DistinctList) }
+            if reader.named(p, trees.first_of(p.tree, listed), operation) { fail reader.blame(mut p, operation, refusal.Refusal.DistinctList) }
+            let made_name = try add(mut p, listed, trees.Kind.Name, operation)
+            if !reader.accept(mut p, words.Word.Comma) { break }
+        }
+        try reader.expect(mut p, words.Word.CloseBrace)
+        trees.mark(mut p.tree, made, trees.LISTED)
+    }
+    reader.accept(mut p, words.Word.Semicolon)
+    return made
+}
+
+fn foreign(p: mut reader.Parser, token: usize) -> refusal.Refusal!usize {
+    let abi = reader.take(mut p)
+    if p.tree.code.tokens[abi].kind != lexer.Kind.Text or reader.text(p, abi) != "\"C\"" { fail reader.blame(mut p, abi, refusal.Refusal.Foreign) }
+    if reader.accept(mut p, words.Word.Type) {
+        let named_at = try reader.name(mut p)
+        let made = try reader.node(mut p, trees.Kind.ForeignType, named_at)
+        if reader.accept(mut p, words.Word.Semicolon) { return made }
+        try reader.expect(mut p, words.Word.OpenBrace)
+        while !reader.accept(mut p, words.Word.CloseBrace) {
+            try alignment(mut p, true)
+            let label = try reader.name(mut p)
+            let field = try add(mut p, made, trees.Kind.Field, label)
+            try reader.expect(mut p, words.Word.Colon)
+            reader.accept(mut p, words.Word.Mut)
+            try reader.add_type(mut p, field)
+            separator(mut p)
+        }
+        return made
+    }
+    if reader.accept(mut p, words.Word.Allocator) {
+        let named_at = try reader.name(mut p)
+        try reader.expect(mut p, words.Word.Semicolon)
+        return reader.node(mut p, trees.Kind.ForeignAllocator, named_at)
+    }
+    try reader.expect(mut p, words.Word.Fn)
+    return function(mut p, true, false)
+}
+
+fn function(p: mut reader.Parser, is_foreign: bool, in_trait: bool) -> refusal.Refusal!usize {
+    let named_at = try reader.name(mut p)
+    let made = try reader.node(mut p, trees.Kind.Function, named_at)
+    try reader.expect(mut p, words.Word.OpenParen)
+    while reader.word(p, 0) != words.Word.CloseParen {
+        if is_foreign and reader.word(p, 0) == words.Word.Range { fail reader.blame(mut p, p.at, refusal.Refusal.Foreign) }
+        try parameter(mut p, made, is_foreign or in_trait)
+        if !reader.accept(mut p, words.Word.Comma) { break }
+    }
+    try reader.expect(mut p, words.Word.CloseParen)
+    let result = try add(mut p, made, trees.Kind.Result, p.at)
+    if reader.accept(mut p, words.Word.Arrow) { try result_of(mut p, result, is_foreign or in_trait) }
+    if reader.accept(mut p, words.Word.Using) {
+        let capability = try reader.name(mut p)
+        try add(mut p, made, trees.Kind.Using, capability)
+    }
+    if reader.accept(mut p, words.Word.Where) { try constraints(mut p, made) }
+    if reader.word(p, 0) != words.Word.OpenBrace and is_foreign {
+        try reader.expect(mut p, words.Word.Semicolon)
+        return made
+    }
+    if reader.word(p, 0) != words.Word.OpenBrace and in_trait { return made }
+    try reader.add_block(mut p, made)
+    if is_foreign { trees.mark(mut p.tree, made, trees.CALLBACK) }
+    return made
+}
+
+fn parameter(p: mut reader.Parser, parent: usize, plain: bool) -> refusal.Refusal!void {
+    let comptime_known = reader.accept(mut p, words.Word.Comptime)
+    let label = try reader.name(mut p)
+    let made = try add(mut p, parent, trees.Kind.Parameter, label)
+    if comptime_known { trees.mark(mut p.tree, made, trees.COMPTIME) }
+    try reader.expect(mut p, words.Word.Colon)
+    let writable = reader.accept(mut p, words.Word.Mut)
+    let shared = !writable and reader.accept(mut p, words.Word.Ref)
+    if writable { trees.mark(mut p.tree, made, trees.MUT) }
+    if shared { trees.mark(mut p.tree, made, trees.REF) }
+    if !is_dyn(p, 0) { return try reader.add_type(mut p, made) }
+    if plain or comptime_known or !(writable or shared) { fail reader.blame(mut p, p.at, refusal.Refusal.TraitObject) }
+    p.at += 1
+    try view_type(mut p, made)
+}
+
+fn result_of(p: mut reader.Parser, result: usize, plain: bool) -> refusal.Refusal!void {
+    let writable = reader.accept(mut p, words.Word.Mut)
+    let shared = !writable and reader.word(p, 0) == words.Word.Ref and is_dyn(p, 1)
+    if shared or (writable and is_dyn(p, 0)) {
+        if plain { fail reader.blame(mut p, p.at, refusal.Refusal.TraitObject) }
+        if shared { p.at += 1 }
+        p.at += 1
+        return try view_type(mut p, result)
+    }
+    mut found = trees.NONE
+    if writable { found = try reader.type_name(mut p) } else { found = try reader.result_type(mut p) }
+    reader.append(mut p, result, found)
+}
+
+fn constraints(p: mut reader.Parser, parent: usize) -> refusal.Refusal!void {
+    let made = try add(mut p, parent, trees.Kind.Where, p.at)
+    while true {
+        if reader.is_name(p, 0) and reader.word(p, 1) == words.Word.Colon { try bound(mut p, made) } else {
+            let condition = try reader.expression(mut p, false)
+            reader.append(mut p, made, condition)
+        }
+        if !reader.accept(mut p, words.Word.Comma) { return }
+    }
+}
+
+fn is_trap(name: []u8) -> bool {
+    return name == "integer_overflow" or name == "index_out_of_bounds" or name == "division_by_zero" or name == "wrong_variant" or
+    name == "invalid_shift" or name == "negative_square_root" or name == "identities_exhausted" or name == "assertion_failed" or
+    name == "stack_overflow" or name == "invalid_pointer" or name == "pointer_out_of_bounds"
+}
+
+fn test_block(p: mut reader.Parser, token: usize) -> refusal.Refusal!usize {
+    let label = reader.take(mut p)
+    if p.tree.code.tokens[label].kind != lexer.Kind.Text { fail reader.blame(mut p, label, refusal.Refusal.TestName) }
+    let made = try reader.node(mut p, trees.Kind.Test, token)
+    if reader.accept(mut p, words.Word.OpenParen) {
+        while reader.word(p, 0) != words.Word.CloseParen {
+            let parameter_at = try reader.name(mut p)
+            try reader.expect(mut p, words.Word.Colon)
+            let given = try add(mut p, made, trees.Kind.Parameter, parameter_at)
+            try reader.add_type(mut p, given)
+            if !reader.accept(mut p, words.Word.Comma) { break }
+        }
+        try reader.expect(mut p, words.Word.CloseParen)
+    }
+    if reader.accept(mut p, words.Word.Traps) {
+        if !is_trap(reader.text(p, p.at)) { fail reader.blame(mut p, p.at, refusal.Refusal.TrapName) }
+        p.at += 1
+    }
+    try reader.add_block(mut p, made)
+    return made
+}
+
+fn trait_declaration(p: mut reader.Parser) -> refusal.Refusal!usize {
+    let named_at = try reader.name(mut p)
+    let made = try reader.node(mut p, trees.Kind.Trait, named_at)
+    if reader.accept(mut p, words.Word.Colon) {
+        while true {
+            let super_trait = try reader.path(mut p)
+            reader.append(mut p, made, super_trait)
+            if !reader.accept(mut p, words.Word.Plus) { break }
+        }
+    }
+    if reader.word(p, 0) != words.Word.OpenBrace { fail reader.blame(mut p, p.at, refusal.Refusal.TraitForm) }
+    p.at += 1
+    while more(p) {
+        if reader.accept(mut p, words.Word.Type) {
+            let associated = try reader.name(mut p)
+            try add(mut p, made, trees.Kind.TypeParameter, associated)
+        } else {
+            if reader.word(p, 0) != words.Word.Fn { fail reader.blame(mut p, p.at, refusal.Refusal.TraitForm) }
+            let method = try declaration(mut p, true)
+            reader.append(mut p, made, method)
+        }
+        reader.accept(mut p, words.Word.Semicolon)
+    }
+    try reader.expect(mut p, words.Word.CloseBrace)
+    return made
+}
+
+fn impl_declaration(p: mut reader.Parser, token: usize) -> refusal.Refusal!usize {
+    let made = try reader.node(mut p, trees.Kind.Impl, token)
+    let parameters = try reader.node(mut p, trees.Kind.Block, token)
+    if reader.accept(mut p, words.Word.OpenParen) {
+        while true {
+            let given = try type_parameter(mut p, parameters)
+            if !types.is_named(p.tree, trees.first_of(p.tree, given), "Type") { fail reader.blame(mut p, trees.token_of(p.tree, given), refusal.Refusal.TraitForm) }
+            if !reader.accept(mut p, words.Word.Comma) { break }
+        }
+        try reader.expect(mut p, words.Word.CloseParen)
+    }
+    let trait_name = try reader.path(mut p)
+    reader.append(mut p, made, trait_name)
+    try reader.expect(mut p, words.Word.For)
+    try reader.add_type(mut p, made)
+    reader.append(mut p, made, parameters)
+    if reader.accept(mut p, words.Word.Where) {
+        while true {
+            try bound(mut p, parameters)
+            if !reader.accept(mut p, words.Word.Comma) { break }
+        }
+    }
+    if reader.accept(mut p, words.Word.From) {
+        if !reader.accept(mut p, words.Word.Fields) { fail reader.blame(mut p, p.at, refusal.Refusal.TraitForm) }
+        reader.accept(mut p, words.Word.Semicolon)
+        trees.mark(mut p.tree, made, trees.FROM_FIELDS)
+        return made
+    }
+    if reader.word(p, 0) != words.Word.OpenBrace { fail reader.blame(mut p, p.at, refusal.Refusal.TraitForm) }
+    p.at += 1
+    while more(p) {
+        if reader.word(p, 0) != words.Word.Fn { fail reader.blame(mut p, p.at, refusal.Refusal.TraitForm) }
+        let method = try declaration(mut p, false)
+        reader.append(mut p, made, method)
+    }
+    try reader.expect(mut p, words.Word.CloseBrace)
+    return made
+}
+
+fn key_policy(p: mut reader.Parser, token: usize) -> refusal.Refusal!usize {
+    let named_at = try reader.name(mut p)
+    try reader.expect(mut p, words.Word.OpenParen)
+    let made = try reader.node(mut p, trees.Kind.KeyPolicy, named_at)
+    try reader.type_name(mut p)
+    try reader.expect(mut p, words.Word.CloseParen)
+    try reader.expect(mut p, words.Word.OpenBrace)
+    while more(p) {
+        let label = try reader.name(mut p)
+        let known = p.tree.code.tokens[label].word == words.Word.Hash or p.tree.code.tokens[label].word == words.Word.EqualWord
+        if !known or reader.named(p, trees.first_of(p.tree, made), label) { fail reader.blame(mut p, label, refusal.Refusal.KeyPolicy) }
+        try add(mut p, made, trees.Kind.Name, label)
+        try reader.expect(mut p, words.Word.Colon)
+        try reader.path(mut p)
+        separator(mut p)
+    }
+    try reader.expect(mut p, words.Word.CloseBrace)
+    if trees.second_of(p.tree, made) == trees.NONE { fail reader.blame(mut p, named_at, refusal.Refusal.KeyPolicy) }
+    return made
+}

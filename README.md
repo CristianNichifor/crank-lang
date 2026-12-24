@@ -271,6 +271,7 @@ workload does not establish general performance or safety.
 - [Link check application](applications/link_check/README.md), native and as a WASI module with one folder
 - [File search application](applications/search/README.md), native and as a WASI module with one folder
 - [Key-value store application](applications/kv/README.md), a store in one file that survives a crash
+- [Formatter application](applications/formatter/README.md), `crank fmt` as a program in Crank
 - [Self-hosted lexer slice](docs/internals/selfhost-lexer.md)
 - [Bounded self-hosted parser](docs/internals/selfhost-parser.md)
 - [Contributing](CONTRIBUTING.md)

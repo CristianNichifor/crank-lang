@@ -1,0 +1,80 @@
+module syntax.strings
+
+import "base:mem"
+import "core:utf8"
+import "syntax:refusal"
+
+// The escapes of a string: those of JSON, \0, and \xNN for one byte of its UTF-8.
+
+fn hex_value(byte: u8) -> u32 {
+    match byte {
+        '0'..='9' { return (byte - '0') as u32 }
+        'a'..='f' { return (byte - 'a') as u32 + 10 }
+        'A'..='F' { return (byte - 'A') as u32 + 10 }
+        _ { return 16 }
+    }
+}
+
+// The value of the count hexadecimal digits at from.
+fn hex_at(text: []u8, from: usize, count: usize) -> refusal.Refusal!u32 {
+    if text.len < count or from > text.len - count { fail refusal.Refusal.Escape }
+    mut value: u32 = 0
+    for byte in text[from..from + count] {
+        let digit = hex_value(byte)
+        if digit == 16 { fail refusal.Refusal.Escape }
+        value = value * 16 + digit
+    }
+    return value
+}
+
+fn is_high(unit: u32) -> bool { return unit >= 0xd800 and unit < 0xdc00 }
+
+fn is_low(unit: u32) -> bool { return unit >= 0xdc00 and unit < 0xe000 }
+
+// Checks a string token, its quotes included.
+pub fn check(token: []u8) -> refusal.Refusal!void {
+    let text = token[1..token.len - 1]
+    mut heap = system_allocator()
+    // Only \xNN can make text that is not UTF-8. Those strings are written out.
+    mut bytes = try buffer.reserve(u8, mut heap, 0)
+    mut by_byte = false
+    mut lone = false
+    mut at: usize = 0
+    while at < text.len {
+        let byte = text[at]
+        if byte < ' ' { fail refusal.Refusal.Escape }
+        if byte != '\\' {
+            try buffer.push(mut bytes, byte)
+            at += 1
+            continue
+        }
+        match text[at + 1] {
+            '"', '\\', '/', 'b', 'f', 'n', 'r', 't', '0' {
+                try buffer.push(mut bytes, '.')
+                at += 2
+            }
+            'x' {
+                try buffer.push(mut bytes, (try hex_at(text, at + 2, 2)) as u8)
+                by_byte = true
+                at += 4
+            }
+            'u' {
+                let unit = try hex_at(text, at + 2, 4)
+                at += 6
+                mut paired = false
+                if is_high(unit) and at + 1 < text.len and text[at] == '\\' and text[at + 1] == 'u' {
+                    paired = is_low(try hex_at(text, at + 2, 4))
+                    if paired { at += 6 }
+                }
+                if !paired and (is_high(unit) or is_low(unit)) { lone = true }
+                try buffer.push(mut bytes, '.')
+            }
+            _ { fail refusal.Refusal.Escape }
+        }
+    }
+    if by_byte {
+        if lone { fail refusal.Refusal.StringEncoding }
+        utf8.validate(bytes) catch fail refusal.Refusal.StringEncoding
+    }
+    if lone { fail refusal.Refusal.Surrogate }
+}

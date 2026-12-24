@@ -1,0 +1,9 @@
+[collections]
+syntax = "syntax"
+
+# The source text is untrusted, so the code that takes it apart may use nothing of
+# the host. Only main.crk opens files. "anywhere" is for the files and folders that
+# the user names.
+[permissions]
+project = ["files", "anywhere", "output", "args"]
+syntax = []

@@ -1,0 +1,28 @@
+module syntax.types
+
+import "syntax:tree" as trees
+
+// Whether two types, or two lengths of arrays, are spelled the same.
+pub fn same(tree: ref trees.Tree, a: usize, b: usize) -> bool {
+    if a == trees.NONE or b == trees.NONE { return a == b }
+    let kind = trees.kind_of(tree, a)
+    if kind != trees.kind_of(tree, b) { return false }
+    if kind != trees.Kind.Result and trees.text_of(tree, a) != trees.text_of(tree, b) { return false }
+    if kind == trees.Kind.TypeMember and space_of(tree, a) != space_of(tree, b) { return false }
+    mut one = trees.first_of(tree, a)
+    mut other = trees.first_of(tree, b)
+    while one != trees.NONE and other != trees.NONE {
+        if !same(tree, one, other) { return false }
+        one = trees.next_of(tree, one)
+        other = trees.next_of(tree, other)
+    }
+    return one == other
+}
+
+// The namespace of a TypeMember.
+pub fn space_of(tree: ref trees.Tree, member: usize) -> []u8 { return trees.text(tree, trees.token_of(tree, member) - 2) }
+
+// Whether the type is the plain name wanted.
+pub fn is_named(tree: ref trees.Tree, of: usize, wanted: []u8) -> bool {
+    return trees.kind_of(tree, of) == trees.Kind.TypeName and trees.text_of(tree, of) == wanted
+}

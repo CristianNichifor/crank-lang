@@ -1,0 +1,177 @@
+module applications.formatter.main
+
+import "base:mem"
+import "core:bytes"
+import "core:dir"
+import "core:format"
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+import "core:path"
+import "project:options"
+import "syntax:source" as sources
+
+// Formats Crank source as ./crank fmt does. A file is written only when its text
+// changes, and then by replacing it whole.
+
+// Why the program stops. What is wrong with one file is told, and the rest goes on.
+error Failure {
+    include mem.Error,
+    include core_host.Error,
+    include fs.Error,
+    include io.Error,
+    include format.Error,
+    include options.Error,
+}
+
+// What happened to the files. unread also counts what could not be written.
+type Totals { changed: u64, refused: u64, unread: u64 }
+
+fn say(host: ref core_host.Host, folder: []u8, file: []u8, what: []u8) -> Failure!void {
+    mut heap = system_allocator()
+    mut line = try buffer.reserve(u8, mut heap, 128)
+    try append_place(mut line, folder, file)
+    try buffer.append(mut line, what)
+    try buffer.append(mut line, "\n")
+    return try io.write_stream(host.stderr, line)
+}
+
+fn append_place(line: mut Buffer(u8), folder: []u8, file: []u8) -> mem.Error!void {
+    if folder.len > 0 and folder != "." {
+        try buffer.append(mut line, folder)
+        if folder[folder.len - 1] != '/' { try buffer.push(mut line, '/') }
+    }
+    try buffer.append(mut line, file)
+}
+
+fn append_number(line: mut Buffer(u8), value: usize) -> Failure!void {
+    mut digits = [20]u8 { repeat 0 }
+    let used = try digits_of(mut digits, value as u64)
+    try buffer.append(mut line, digits[0..used])
+}
+
+fn digits_of(digits: mut []u8, value: u64) -> format.Error!usize {
+    mut out = format.Writer { out: digits, used: 0 }
+    try format.decimal_u64(mut out, value)
+    return out.used
+}
+
+fn say_refused(host: ref core_host.Host, folder: []u8, file: []u8, place: sources.Place, why: str) -> Failure!void {
+    mut heap = system_allocator()
+    mut what = try buffer.reserve(u8, mut heap, 128)
+    try buffer.push(mut what, ':')
+    try append_number(mut what, place.line)
+    try buffer.push(mut what, ':')
+    try append_number(mut what, place.column)
+    try buffer.append(mut what, ": ")
+    try buffer.append(mut what, view(why))
+    return try say(host, folder, file, what)
+}
+
+error Reading { include fs.Error, include path.Error }
+
+fn read(root: ref core_host.DirectoryAccess, file: []u8) -> Reading!Buffer(u8) {
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, file)
+    return try dir.read_file(root, mut heap, at)
+}
+
+fn replace(root: ref core_host.DirectoryAccess, file: []u8, text: []u8) -> Reading!void {
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, file)
+    try dir.replace_file(root, at, text)
+}
+
+// Formats the file at a path beneath root. folder is how the user reached root.
+fn format_file(host: ref core_host.Host, root: ref core_host.DirectoryAccess, folder: []u8, file: []u8, wanted: options.Options, totals: mut Totals) -> Failure!void {
+    let text = read(root, file) catch |why| {
+        totals.unread += 1
+        try say_reason(host, folder, file, error_message(why))
+        return
+    }
+    mut place = sources.Place { line: 1, column: 1 }
+    let formatted = sources.format(text, mut place) catch |why| {
+        if why == sources.Failure.OutOfMemory { fail Failure.OutOfMemory }
+        if wanted.skip { return }
+        totals.refused += 1
+        return try say_refused(host, folder, file, place, error_message(why))
+    }
+    if view(formatted) == view(text) { return }
+    totals.changed += 1
+    if wanted.check { return try say(host, folder, file, ": needs formatting") }
+    replace(root, file, formatted) catch |why| {
+        totals.unread += 1
+        try say_reason(host, folder, file, error_message(why))
+    }
+}
+
+fn say_reason(host: ref core_host.Host, folder: []u8, file: []u8, why: str) -> Failure!void {
+    mut heap = system_allocator()
+    mut what = try buffer.reserve(u8, mut heap, 64)
+    try buffer.append(mut what, ": ")
+    try buffer.append(mut what, view(why))
+    return try say(host, folder, file, what)
+}
+
+fn format_folder(host: ref core_host.Host, root: ref core_host.DirectoryAccess, folder: []u8, wanted: options.Options, totals: mut Totals) -> Failure!void {
+    mut heap = system_allocator()
+    mut walk = try dir.walk(mut heap, dir.Hidden.Skip)
+    while true {
+        match try dir.next_file(root, mut heap, mut walk) {
+            dir.Found.File { file } { if bytes.ends_with(file, ".crk") { try format_file(host, root, folder, file, wanted, mut totals) } }
+            dir.Found.Unread { folder: inner, why } {
+                totals.unread += 1
+                try say_reason(host, folder, inner, error_message(why))
+            }
+            dir.Found.End { return }
+        }
+    }
+}
+
+// The user names a folder, or a file in one.
+fn format_place(host: ref core_host.Host, place: []u8, wanted: options.Options, totals: mut Totals) -> Failure!void {
+    let root = dir.open_path(host.anywhere, place) catch |why| {
+        if why == fs.Error.NotDirectory { return try format_single(host, place, wanted, mut totals) }
+        totals.unread += 1
+        return try say_reason(host, "", place, error_message(why))
+    }
+    defer dir.discard(move root)
+    try format_folder(host, root, place, wanted, mut totals)
+}
+
+fn format_single(host: ref core_host.Host, place: []u8, wanted: options.Options, totals: mut Totals) -> Failure!void {
+    let folder = path.folder(place)
+    let root = dir.open_path(host.anywhere, folder) catch |why| {
+        totals.unread += 1
+        return try say_reason(host, "", place, error_message(why))
+    }
+    defer dir.discard(move root)
+    try format_file(host, root, folder, path.last(place), wanted, mut totals)
+}
+
+fn run(host: ref core_host.Host) -> Failure!i32 {
+    mut heap = system_allocator()
+    let arguments = try os.args(host, mut heap)
+    let wanted = try options.parse(arguments)
+    mut totals = Totals { changed: 0, refused: 0, unread: 0 }
+    mut start = wanted.places
+    while start < arguments.len {
+        let end = options.end_of(arguments, start)
+        try format_place(host, arguments[start..end], wanted, mut totals)
+        start = end + 1
+    }
+    if totals.unread > 0 { return 2 }
+    if totals.refused > 0 or (wanted.check and totals.changed > 0) { return 1 }
+    return 0
+}
+
+// 0 when all files are formatted, 1 when one is refused or --check finds one that is
+// not, 2 when the program stopped or could not read or write a file.
+fn main(host: core_host.Host) -> Failure!i32 {
+    return run(host) catch |why| {
+        try io.write_stream(host.stderr, "formatter: ")
+        try io.write_stream(host.stderr, view(error_message(why)))
+        try io.write_stream(host.stderr, "\n")
+        return 2
+    }
+}
