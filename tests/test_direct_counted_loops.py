@@ -6,7 +6,9 @@ from pathlib import Path
 import json
 import tempfile
 import unittest
+from unittest import mock
 
+from crank_lang.backends.direct_wasm import direct_wasm
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
@@ -104,7 +106,9 @@ class CountedLoopTests(unittest.TestCase):
     def test_only_dominated_indexes_lose_their_guard(self):
         # Inlining would fold these functions into their callers.
         backend = DirectWasmBackend(self.ir, inline_calls=False)
-        binary, _ = backend.generate()
+        # Count what the typed proofs leave, before Wasm intervals drop more.
+        with mock.patch.object(direct_wasm, 'drop_decided_checks', lambda code, arity: code):
+            binary, _ = backend.generate()
         _, blocks, _ = profile.instrument(binary, backend.stack_global)
         expected = {'skip': 0, 'total': 1, 'late': 1, 'reversed': 1, 'moved': 1, 'header': 2, 'ahead': 2, 'beyond': 4,
                     'twice': 1, 'either': 2}

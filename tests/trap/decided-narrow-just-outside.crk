@@ -1,0 +1,12 @@
+// expect: R002
+// 6 + seed % 251 reaches 256, one past the largest byte.
+fn folded(start: u32, rounds: u32) -> u32 {
+    mut sum: u32 = 0
+    mut seed = start
+    while seed < start + rounds {
+        sum += ((6 + seed % 251) as u8) as u32
+        seed += 1
+    }
+    return sum
+}
+fn main() { print(folded(1, 249), folded(1, 250)) }

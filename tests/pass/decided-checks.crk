@@ -1,0 +1,62 @@
+// Checks a value's own range decides, next to checks that must still run.
+
+fn decimal(seed: u32) -> u64 {
+    mut rest = seed
+    mut folded: u64 = 0
+    while rest > 0 {
+        folded = folded * 31 % 1000003 + ((48 + rest % 10) as u8) as u64
+        rest = rest / 10
+    }
+    return folded
+}
+
+fn weighted(bytes: []u8) -> usize {
+    mut total: usize = 0
+    for i in 0..bytes.len { total += (bytes[i] as usize) * (i % 7 + 1) }
+    return total
+}
+
+// A signed step up to the largest value, by an exclusive and an inclusive end.
+fn last_rounds(start: i64) -> i64 {
+    mut sum: i64 = 0
+    for i in start..9223372036854775807 { sum += i % 10 }
+    for i in start..=9223372036854775807 { sum += i % 10 }
+    return sum
+}
+
+fn classes(bytes: []u8) -> u32 {
+    mut found: u32 = 0
+    for byte in bytes {
+        if byte < '0' or byte > '9' {
+            found += 100
+            continue
+        }
+        let digit = byte - '0'
+        if digit > 9 { found += 10000 } else { found += digit as u32 }
+    }
+    return found
+}
+
+// The bound of one loop says nothing once the loop has moved the value.
+fn moved(limit: u32) -> u32 {
+    mut at: u32 = 3
+    mut seen: u32 = 0
+    while at < limit {
+        if at > 9 { seen += 1 }
+        at = at * 2
+    }
+    return seen
+}
+
+test "decided and undecided checks" {
+    assert_equal(decimal(0), 0)
+    assert_equal(decimal(90), 1545)
+    assert_equal(weighted(view("\x01\x02\x03\x04\x05\x06\x07\x7f")), 267)
+    assert_equal(last_rounds(9223372036854775805), 29)
+    assert_equal(last_rounds(9223372036854775807), 7)
+    assert_equal(classes(view("0a9/:5")), 314)
+    assert_equal(moved(3), 0)
+    assert_equal(moved(100), 4)
+}
+
+fn main() { print(decimal(4294967295), weighted(view("decided")), moved(1000)) }
