@@ -196,6 +196,21 @@ and the ordinary diagnostics for any fault.
 | 2 | Only if an edit still misses 200 ms after slice 4: keep instances inside a module (layer 2), closure copies included | the kv `store.crk` recheck falls by 40% or more; verify mode and random edits pass | an instance reads something outside `take`, or the gain is under 20% |
 
 The table gives the order. Slice 2 was second until its prototype gave 21.8% where 40% was asked (section 4).
+
+Slices 1, 1b, 3 and 4 are built (#315, #316, #322 and `crank_lang/incremental/module_c.py`). They are off by
+default and no command uses them yet. From the edit to the C text, with garbage collection after the answer:
+
+| Edit | Before slice 4, ms | With slice 4, ms |
+| --- | ---: | ---: |
+| kv, `store.crk` | 685 | 295 |
+| kv, `main.crk` | 637 | 212 |
+| kv, `commands.crk` | 454 | 109 |
+| edit-reuse, three edits | 352-399 | 90-164 |
+| generated project | 384 | 136 |
+
+The right column was measured before the kept texts were compressed, which adds 20 to 56 M instructions to an
+edit. The goal is met on edit-reuse and the generated project and missed on two edits of kv, where the
+check of the edited module alone takes 127 and 206 ms. That check is the next thing to reduce.
 Each slice is one pull request that can be reverted alone.
 
 Limits for every slice: no instruction count of a compiled program rises, a cold build costs at most 1% more,
