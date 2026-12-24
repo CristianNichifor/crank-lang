@@ -1,11 +1,11 @@
 # Errors that carry data (design)
 
-Status: **proposal**, 2026-12-24. Nothing is built. It answers TE-3 of [typed errors](typed-errors-design.md),
+Status: **agreed**, 2026-12-24: step 1 is to be built after the borrow fixes. Nothing is built yet. It answers TE-3 of [typed errors](typed-errors-design.md),
 which postponed this until there was a measured consumer. Costs are estimates unless marked as seen in the output.
 
-**Recommendation.** Let a variant of an error enum have named fields of plain data, at most 8 bytes in total.
-A failed call already leaves the place of its result unused, so the data can travel there. Enums without
-such a variant keep their form and their code.
+**Design.** A variant of an error enum may have named fields of plain data. A failed call already leaves
+the place of its result unused, so up to 8 bytes can travel there. Step 1 stops at that size; step 2 lifts the limit, and
+no program changes its meaning by that. Enums without such a variant keep their form and their code.
 
 ## 1. Why now
 
@@ -50,8 +50,9 @@ field or writes `field: _`.
 
 - **Fields** are integers, floats, `bool`, or enums without payload. No text, view, buffer, record or owner: an error
   then never needs cleanup, borrows nothing and is freely copied.
-- **Size** is at most 8 bytes for each variant, on every target. `usize` counts as 8 everywhere, so a program is not accepted
-  for Wasm and refused for native. A position beside another field is therefore a `u32`.
+- **Size** is no part of the language rule. Step 1 accepts at most 8 bytes for each variant and says so in its message.
+  `usize` counts as 8 on every target, so a program is not accepted for Wasm and refused for native. Until step 2, a position
+  beside another field is therefore a `u32`.
 - **`fail`** without the fields is E190, as for any enum. That is the gain: the place cannot be forgotten.
 - **Message.** It stays static. `error_message(e)` and `error_name(e)` ignore the data. An error that leaves
   `main` prints the message only.
@@ -76,6 +77,10 @@ A result is a value or an error, never both, so the two share their place.
 - **Failure** writes one register more.
 - **A stored `E!T`** grows only when T is smaller than the data.
 - **A caught `e`** grows from 4 to at most 16 bytes, for these enums only.
+- **Step 2, more than 8 bytes:** the caller passes the address of a place for the data, and only `fail` writes it. That is the
+  detail record of today, but the compiler passes it and it cannot be forgotten. A call that succeeds pays for
+  one more argument, for these enums only. A value shared by all calls would cost nothing, but a deferred call
+  that fails on the way out would overwrite it.
 - **Including** an enum with data makes the outer enum one with data. The API listing should show that.
 
 ## 4. Alternatives
@@ -85,23 +90,25 @@ A result is a value or an error, never both, so the two share their place.
 | Keep the detail record | Works, and stays right for large details. Can be forgotten, and each function on the way needs the parameter |
 | A guide and a helper in `core` | No language change, but it still cannot be enforced |
 | Any payload, as in Rust | Results grow on the success path, and an error can own memory that `try` must free |
-| Fields up to 16 bytes | Room for two `usize`, but native then returns every result of such an enum through memory |
+| A permanent limit of 8 bytes | Simple to build, but the programmer meets a limit that only the compiler explains |
+| A list of problems in `core` | Not instead of this but beside it: a compiler reports many mistakes with full text. The second program of the plan tries it |
 
 ## 5. Slices and limits
 
 1. Parser, checker, interpreter and `match`, with reject tests. Behind an error on the other backends.
 2. Native and both Wasm backends, equal to the interpreter in the corpus.
-3. The formatter moves to it and compares message texts with `crank fmt`.
+3. The formatter moves to it and compares message texts with `crank fmt`. This ends step 1.
+4. Step 2: larger data through a hidden argument, once a program needs it.
 
 Bars: programs without such an enum give identical C and Wasm; no budget is raised; a parser that succeeds takes no more
 instructions on native than with the detail record. If the third fails, stop after slice 1 and report.
 
 The library keeps its enums. Adding data to a variant there breaks every `match` on it, so each case is a decision of its own.
 
-## 6. Decisions for the owner
+## 6. Decisions
 
-| Id | Question | Recommendation |
-| --- | --- | --- |
-| ED-1 | Build this? | Yes, after the borrow fixes, which hurt more |
-| ED-2 | Limit of 8 bytes | Yes. It is what makes the success path free |
-| ED-3 | Print the data when an error leaves `main`? | No. The message stays static and the program decides what to show |
+| Id | Decided 2026-12-24 |
+| --- | --- |
+| ED-1 | Build step 1, after the borrow fixes are merged |
+| ED-2 | 8 bytes is the limit of step 1 and not of the language |
+| ED-3 | Still open. Recommended: an error that leaves `main` prints its static message only |
