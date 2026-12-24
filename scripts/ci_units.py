@@ -2,12 +2,75 @@
 """Run unittest discovery once and record each discovered test occurrence."""
 import argparse
 from collections import defaultdict, deque
+import heapq
 import json
 from pathlib import Path
 import time
 import traceback
 import sys
 import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+TIMES = 'scripts/unit_times.json'
+# What a module that unit_times.json does not list is taken to cost.
+ASSUMED_SECONDS = 1.5
+
+
+def load_times(root=ROOT):
+    """Seconds of the slow test modules, and of the slow tests by their full name; empty when the file is unusable."""
+    try:
+        data = json.loads((Path(root) / TIMES).read_text(encoding='utf-8'))
+        return {str(name): float(seconds) for name, seconds in data.items() if 0 < seconds < 86400}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def costs(names, times):
+    """Each test's milliseconds: its own time, or an equal part of what its module's other tests leave."""
+    members = defaultdict(list)
+    for index, name in enumerate(names):
+        members[name.split('.')[0]].append(index)
+    result = [0] * len(names)
+    for module, indices in members.items():
+        rest = [index for index in indices if names[index] not in times]
+        known = sum(times[names[index]] for index in indices if names[index] in times)
+        share = max(times.get(module, ASSUMED_SECONDS) - known, 0) / max(len(rest), 1)
+        for index in indices:
+            result[index] = round(1000 * times.get(names[index], share))
+    return result
+
+
+def divide(names, shard_count, times):
+    """The shard of each discovered test, by time. The same names, count and times always give the same answer.
+
+    A module stays whole, since its tests share fixtures and programs that a second process would build again. One of
+    more than a quarter of a shard is divided into its classes, and such a class into its tests. The parts go, longest
+    first, to the shard with the least time so far. Wrong or missing times make the shards uneven, never incomplete.
+    """
+    cost = costs(names, times)
+    limit = sum(cost) / shard_count / 4
+
+    def parts(indices, depth):
+        groups = defaultdict(list)
+        for index in indices:
+            groups['.'.join(names[index].split('.')[:depth])].append(index)
+        for group in groups.values():
+            if len(group) == 1 or sum(cost[index] for index in group) <= limit:
+                yield group
+            elif depth <= max(names[index].count('.') for index in group):
+                yield from parts(group, depth + 1)
+            else:
+                yield from ([index] for index in group)
+    loads = [(0, shard) for shard in range(shard_count)]
+    owner = [0] * len(names)
+    # The number of tests breaks ties, so tests without any time are spread as well.
+    for total, group in sorted(((sum(cost[index] for index in group), group) for group in parts(range(len(names)), 1)),
+                               key=lambda part: (-part[0], part[1][0])):
+        load, shard = heapq.heappop(loads)
+        heapq.heappush(loads, (load + total + len(group), shard))
+        for index in group:
+            owner[index] = shard
+    return owner
 
 
 def flatten(suite):
@@ -39,8 +102,8 @@ def validate_receipt(receipt):
         if (type(shard_index) is not int or type(shard_count) is not int
                 or shard_count < 1 or not 0 <= shard_index < shard_count):
             raise ValueError('invalid unit shard identity')
-        wanted = [{'raw_id': raw, 'occurrence_id': i} for i, raw in enumerate(expected)
-                  if i % shard_count == shard_index]
+        owner = divide(expected, shard_count, load_times())
+        wanted = [{'raw_id': raw, 'occurrence_id': i} for i, raw in enumerate(expected) if owner[i] == shard_index]
     if occurrences != wanted or not isinstance(outcomes, list) or len(outcomes) != len(wanted):
         raise ValueError('unit occurrence inventory does not match discovery')
     selected_ids = {item['occurrence_id'] for item in wanted}
@@ -190,8 +253,9 @@ def run(tests_path, receipt_path, shard_index=None, shard_count=None):
         suite = loader.discover(str(tests_path), pattern='test_*.py')
         tests = list(flatten(suite))
         all_tests = tests
-        occurrence_ids = [i for i in range(len(all_tests))
-                          if shard_index is None or i % shard_count == shard_index]
+        owner = [None] * len(all_tests) if shard_index is None else divide([test.id() for test in all_tests], shard_count,
+                                                                           load_times())
+        occurrence_ids = [i for i in range(len(all_tests)) if owner[i] == shard_index]
         tests = [all_tests[i] for i in occurrence_ids]
         if not tests:
             raise ValueError('unit shard has no discovered test occurrences')

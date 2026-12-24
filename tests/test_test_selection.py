@@ -70,16 +70,17 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual((picked, left), (['tests/test_a.py'], []))
 
     def test_refresh_takes_times_from_receipts_and_drops_fast_and_deleted_modules(self):
-        self.files(**{selection.TIMES: json.dumps({'test_kept': 9, 'test_deleted': 50, 'test_faster': 40}),
+        self.files(**{selection.TIMES: json.dumps({'test_kept': 9, 'test_deleted': 50, 'test_faster': 40,
+                                                           'test_faster.A.one': 30}),
                       'tests/test_kept.py': '', 'tests/test_faster.py': '', 'tests/test_slow.py': ''})
         for shard, outcomes in enumerate(([('test_slow.A.one', 4), ('test_faster.A.one', 1)],
-                                          [('test_slow.A.two', 5), ('test_slow.A.old', None)])):
+                                          [('test_slow.A.two', 25), ('test_slow.A.old', None)])):
             path = self.root / f'receipts/{shard}/unit.receipt.json'
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({'outcomes': [
                 {'raw_id': name} | ({} if seconds is None else {'seconds': seconds}) for name, seconds in outcomes]}))
-        self.assertEqual(selection.refresh(self.root, self.root / 'receipts'), {'test_kept': 9, 'test_slow': 9})
-        self.assertEqual(selection.load_times(self.root), {'test_kept': 9, 'test_slow': 9})
+        self.assertEqual(selection.refresh(self.root, self.root / 'receipts'), {'test_kept': 9, 'test_slow': 29, 'test_slow.A.two': 25})
+        self.assertEqual(selection.load_times(self.root), {'test_kept': 9, 'test_slow': 29, 'test_slow.A.two': 25})
         with self.assertRaises(SystemExit):
             selection.refresh(self.root, self.root / 'tests')
 
