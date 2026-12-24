@@ -99,15 +99,20 @@ def not_givable(types, ty, found):
 
 
 
-def mark_shareable(checker, records):
-    """Mark the types a shipped module declares task.Shareable (host tokens, core/host.crk) or task.Givable."""
+def task_marks(checker, records):
+    """(type, "shareable" or "givable") for the types a shipped module declares task.Shareable (host tokens, core/host.crk) or task.Givable."""
     from crank_lang.frontend.traits import impl_self_type, task_property
     for fn in getattr(checker, "trait_methods", {}).get("", []):
         trait, head = fn.attrs["trait_impl"][0], impl_self_type(fn)
         property = task_property(checker, trait)
         if property == "Shareable" and head.name in records and records[head.name].attrs.get("capability"):
-            records[head.name].attrs["shareable"] = True
-        if property == "Givable" and head.name in records: records[head.name].attrs["givable"] = True
+            yield head.name, "shareable"
+        if property == "Givable" and head.name in records: yield head.name, "givable"
+
+
+def mark_shareable(checker, records):
+    """Mark those types."""
+    for name, mark in task_marks(checker, records): records[name].attrs[mark] = True
 
 
 def spawned_calls(roots):

@@ -45,7 +45,7 @@ def collect_templates(checker):
     """Pristine copies of every function with a `ref fn` parameter, and of
     generic functions that pass a closure literal on."""
     checker.closure_templates = {}
-    checker.closure_count = 0
+    checker.closure_count = checker.program.attrs.get("first_closure", 0)  # modules that are joined later number apart
     functions = [n for n in checker.program.children if n.kind == "fn" and not n.attrs.get("foreign")]
     templates = {n.value for n in functions if any(is_ref_fn_param(p) for p in n.attrs["params"])}
     # A generic function whose body passes a literal on or calls a template is

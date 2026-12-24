@@ -131,13 +131,23 @@ def measure(config):
     read, unavailable = counter()
     requests, answers, failures = {}, {}, []  # answers: state of the files -> [(request, warnings), ...]
 
+    # --collection off: a request runs as the `crank` command does, without cyclic collection.
+    # --keep-lowered: the candidate keeps the lowered modules (incremental/program_join.py); the join is not in a request.
+    collects, keeping = config.get("collection", "on") == "on", config.get("keep_lowered", False)
+    if keeping: from crank_lang.incremental import program_join
+
+    def new(): return program_join.keep(ModuleStore(entry)) if keeping else ModuleStore(entry)
+    def request(store): return program_join.check_program(store) if keeping else store.check_modules()
     def write(edit, text): (entry.parent / edit["file"]).write_text(edit[text], encoding="utf-8")
 
     def ask(store, label, state, edited=None):
         gc.collect()
-        before, began = read and read(), time.perf_counter_ns()
-        found = store.check_modules()
-        ended, after = time.perf_counter_ns(), read and read()
+        if not collects: gc.disable()
+        try:
+            before, began = read and read(), time.perf_counter_ns()
+            found = request(store)
+            ended, after = time.perf_counter_ns(), read and read()
+        finally: gc.enable()
         row = requests.setdefault(label, {"instructions": [], "ms": [], "rechecked": [], "modules": len(store.modules)})
         if read: row["instructions"].append(after - before)
         row["ms"].append((ended - began) / 1e6)
@@ -150,7 +160,7 @@ def measure(config):
         if edited is not None and edited not in names: failures.append(f"{label}: {edited} was not checked again")
 
     for _ in range(samples):
-        store = ModuleStore(entry)
+        store = new()
         ask(store, COLD, "original")
     for _ in range(samples): ask(store, NO_CHANGE, "original")
     for edit in edits:
@@ -161,24 +171,26 @@ def measure(config):
 
     gc.collect()
     tracemalloc.start()
-    held = ModuleStore(entry)
-    held.check_modules()
+    held = new()
+    request(held)
     gc.collect()
     memory = {"after_cold_bytes": tracemalloc.get_traced_memory()[0]}
     for text in ("new", "old"):  # one edit: tracing makes a check several times slower
         write(edits[0], text)
-        held.check_modules()
+        request(held)
     gc.collect()
     memory["after_edit_bytes"] = tracemalloc.get_traced_memory()[0]
     tracemalloc.stop()
 
     def verify(state):
-        answers.setdefault(state, []).append(("answers", shown(store.check_modules().warnings)))
+        answers.setdefault(state, []).append(("answers", shown(request(store).warnings)))
         diagnostics, warnings = ordinary(entry)
         if diagnostics: failures.append(f"{state}: the ordinary check finds {diagnostics[0][:2]}")
         for label in sorted({label for label, found in answers[state] if found != warnings}):
             failures.append(f"{state}: the warnings of request {label} are not those of the ordinary check")
-        failures.extend(f"{state}: {Path(path).name}, {name}: {part} differs from a new store" for path, name, part in differences(store))
+        # A new store keeps nothing, and numbers the copies of generic functions in its table of calls otherwise.
+        failures.extend(f"{state}: {Path(path).name}, {name}: {part} differs from a new store" for path, name, part in differences(store)
+                        if not (keeping and name == "calls"))
 
     verify("original")
     for edit in edits:
@@ -199,9 +211,9 @@ def worker(config):
     return measure(config)
 
 
-def _launch(tree, prepared, samples, scratch):
+def _launch(tree, prepared, samples, scratch, options=None):
     config, result = scratch / "config.json", scratch / "result.json"
-    config.write_text(json.dumps({**prepared, "tree": str(tree), "samples": samples, "result": str(result)}))
+    config.write_text(json.dumps({**prepared, **(options or {}), "tree": str(tree), "samples": samples, "result": str(result)}))
     environment = {name: value for name, value in os.environ.items() if not name.startswith("PYTHON")}
     # Nothing is written into the trees.
     environment |= {"PYTHONHASHSEED": "0", "PYTHONPYCACHEPREFIX": str(scratch / "pyc")}
@@ -216,10 +228,10 @@ def _commit(tree):
     return done.stdout.strip() or None
 
 
-def run(trees, projects, samples, rounds):
-    """trees: {arm: folder}. Every arm sees the same files at the same path."""
+def run(trees, projects, samples, rounds, collection="on", keep_lowered=False):
+    """trees: {arm: folder}. Every arm sees the same files at the same path. keep_lowered holds for the candidate alone."""
     report = {"format": FORMAT, "trees": {arm: {"path": str(tree), "commit": _commit(tree)} for arm, tree in trees.items()},
-              "samples": samples, "rounds": rounds, "python": platform.python_version(), "machine": platform.machine(),
+              "samples": samples, "rounds": rounds, "collection": collection, "keep_lowered": keep_lowered, "python": platform.python_version(), "machine": platform.machine(),
               "load_at_start": os.getloadavg() if hasattr(os, "getloadavg") else None, "projects": {}, "failures": []}
     with tempfile.TemporaryDirectory(prefix="private-edits-") as folder:
         folder = Path(folder).resolve()
@@ -229,7 +241,8 @@ def run(trees, projects, samples, rounds):
             found = report["projects"][name] = {arm: [] for arm in trees}
             for turn in range(rounds):
                 for arm in list(trees)[::-1 if turn % 2 else 1]:
-                    result = _launch(trees[arm], prepared[name], samples, folder)
+                    result = _launch(trees[arm], prepared[name], samples, folder,
+                                     {"collection": collection, "keep_lowered": keep_lowered and arm == "candidate"})
                     found[arm].append(result)
                     report["failures"] += [f"{name}, {arm}, round {turn + 1}: {failure}" for failure in result["failures"]]
     return report
@@ -294,6 +307,9 @@ def main(argv=None):
     parser.add_argument("--candidate", type=Path, default=ROOT, help="the compiler tree to measure (default: this one)")
     parser.add_argument("--rounds", type=int, help="processes for each tree and project (default 1, with --base 2)")
     parser.add_argument("--json", type=Path, help="write every sample to this file")
+    parser.add_argument("--collection", choices=("on", "off"), default="on",
+                        help="off: no cyclic collection inside a request, as the crank command checks and builds (default on)")
+    parser.add_argument("--keep-lowered", action="store_true", help="the candidate keeps the lowered modules (program_join.py)")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.worker is not None:
@@ -305,7 +321,7 @@ def main(argv=None):
     trees = {**({"base": args.base.resolve()} if args.base else {}), "candidate": args.candidate.resolve()}
     for tree in trees.values():
         if not (tree / "crank_lang/incremental/module_store.py").is_file(): parser.error(f"{tree} has no module store")
-    try: report = run(trees, list(dict.fromkeys(args.projects)), args.samples, rounds)
+    try: report = run(trees, list(dict.fromkeys(args.projects)), args.samples, rounds, args.collection, args.keep_lowered)
     except (RuntimeError, ValueError) as error:
         print(f"benchmark_private_edits: {error}", file=sys.stderr)
         return 1
