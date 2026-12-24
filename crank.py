@@ -48,6 +48,12 @@ def memory_limit_argument(text):
     except ValueError as error: raise argparse.ArgumentTypeError(str(error))
 
 
+def compiler_jobs_argument(text):
+    if not (text.isascii() and text.isdigit() and text.strip("0")):
+        raise argparse.ArgumentTypeError(f"expected a whole number of at least 1, not {text!r}")
+    return int(text)
+
+
 # Commands that enter only main and the tests; crank build gives the root module's exports a symbol.
 PROGRAM_ACTIONS = {"check", "test", "run"}
 
@@ -750,6 +756,10 @@ def command_parser(only=None):
                    help="Write build.json and repeat the build in a fresh folder. Report E817 if facts or artifacts differ")
     s.add_argument("--threads", type=int, metavar="N", default=0,
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
+    # An experiment without a promise: the compiler's own processes, this one included. The output is the same.
+    s.add_argument("--compiler-jobs", type=compiler_jobs_argument, default=1, metavar="N", help=argparse.SUPPRESS)
+    # These shortened --component before the option above made them ambiguous.
+    s.add_argument("--com", "--comp", dest="component", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--borrowed-dispatch", action="append", metavar="TRAIT=RECORD[,RECORD...]",
                    help="Use indirect borrowed trait calls for the selected plain records (repeat for another trait)")
     s.add_argument("--file-read-deadlines", action="store_true",
@@ -1256,7 +1266,7 @@ def run_command(folders):
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
 
-        def build_once(args, *, quiet=False):
+        def build_once(args, *, quiet=False, compiler_jobs=1):
             # The build never reads the AST and lowers the checker once.
             from crank_lang.frontend.modules import _compile_path_owned
             if args.library_name is not None:
@@ -1264,7 +1274,8 @@ def run_command(folders):
                 validate_library_name(args.library_name)
             from crank_lang.frontend.target_files import require_target
             target = None if args.target == "both" else args.target
-            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target, platform=platform)
+            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target, platform=platform,
+                                                                       compiler_jobs=compiler_jobs)
             diagnostics = unsafe_policy(args, checker, diagnostics)
             checker.include_tests = False
             if not quiet: report_warnings(checker, source, args.file)
@@ -1357,12 +1368,12 @@ def run_command(folders):
                                      foreign_headers=args.foreign_header, no_trap=args.no_trap,
                                      foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
                                      memory_limit=getattr(args, "memory_limit", None), component=args.component,
-                                     build_facts=args.release or args.build_facts)
+                                     build_facts=args.release or args.build_facts, compiler_jobs=compiler_jobs)
             return artifacts
 
-        def verified_build(args, *, quiet=False):
+        def verified_build(args, *, quiet=False, compiler_jobs=1):
             if not args.verify_ir:
-                return build_once(args, quiet=quiet)
+                return build_once(args, quiet=quiet, compiler_jobs=compiler_jobs)
             from crank_lang.ir.pass_verify import verification
             target = args.target
             if args.wasm_backend == "direct":
@@ -1370,15 +1381,18 @@ def run_command(folders):
             elif args.emit or args.native_artifact == "static":
                 target = "native"
             with verification(target):
-                return build_once(args, quiet=quiet)
+                return build_once(args, quiet=quiet, compiler_jobs=compiler_jobs)
 
         if args.command == "build":
+            # Taken out of the options: it does not name another result, so no reuse key may hold it. The repeat
+            # of --reproduce-check is serial, and so also compares both ways to compile.
+            compiler_jobs = vars(args).pop("compiler_jobs")
             if args.reproduce_check:
                 args.build_facts = True
                 # build_once resolves the target and output in place. Start both
                 # checks from the same user options, including implicit targets.
                 repeat = argparse.Namespace(**vars(args))
-            artifacts = verified_build(args)
+            artifacts = verified_build(args, compiler_jobs=compiler_jobs)
             if artifacts is None: return 1
             if args.reproduce_check:
                 from tempfile import TemporaryDirectory
