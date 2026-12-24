@@ -1,0 +1,5 @@
+// expect: E752
+// A pattern names every field.
+error Bad { At { line: u32, wanted: u8 } }
+fn f() -> Bad!void { fail Bad.At { line: 3, wanted: 1 } }
+fn main() { f() catch |e| { match e { Bad.At { line } { print(line) } } } }

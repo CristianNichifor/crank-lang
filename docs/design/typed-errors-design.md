@@ -395,7 +395,7 @@ status to their own enum inside the wrapper (D5 `!give`).
 | --- | --- | --- |
 | TE-1 | Binding syntax | `catch |e|`, the Zig spelling. Alternative: `catch as e`, which reuses a keyword but gives `as` a second meaning |
 | TE-2 | Is `include` explicit enough for "no hidden conversion"? | Yes: it is declared once in the receiving type, runs no user code and costs one add on the failure path. Without it every allocating call in every module needs `via`. If rejected, drop slice T4; nothing else depends on it |
-| TE-3 | Payload-carrying variants | Not now. A 16-bit detail packed above the code would still fit the i64 return, but the detail record covers errno and positions without widening anything. Revisit with a measured consumer |
+| TE-3 | Payload-carrying variants | Not now. A 16-bit detail packed above the code would still fit the i64 return, but the detail record covers errno and positions without widening anything. Revisit with a measured consumer. **Built 2026-12-24** for named fields of plain data, at most 8 bytes: SPEC.md, "Errors that carry data" |
 | TE-4 | Wildcard arm for error enums from other modules | No. A new failure in a dependency should stop the build at each `match`; `via` functions keep the arms in one place per module pair |
 | TE-5 | End state of `!T` | **Decided 2026-12-13: remove it from the language** (section 10, step 4). The recommendation was to keep it outside `base:` and `core:` exports |
 | TE-6 | Keep the bridge (W311) permanently | No. Remove it in T8 so that only `include` lets `try` change a type |

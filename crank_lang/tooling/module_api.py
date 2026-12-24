@@ -125,6 +125,7 @@ def _type_notes(item):
     notes = ["owns memory"] if facts["owns"] else []
     if facts["must_consume"]: notes.append("must be consumed")
     if facts["holds"]: notes.append(f"holds: {', '.join(facts['holds'])}")
+    if "included_data" in facts: notes.append(f"data through include: {', '.join(facts['included_data'])}")
     return notes + ([f"its Cleanup: {UNKNOWN}"] if item[EFFECTS] == UNKNOWN else _host_notes(item[EFFECTS], "its Cleanup "))
 
 

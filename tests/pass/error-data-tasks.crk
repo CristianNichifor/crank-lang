@@ -1,0 +1,47 @@
+// The data of an error on its way through the handle of a task.
+error Low { include task.Error, First { at: u32, on: bool } = "first", Second = "second", Third { at: i64 } }
+
+fn low(n: i32) -> Low!i32 {
+    if n == 1 { fail Low.First { at: 11, on: true } }
+    if n == 2 { fail Low.Second }
+    if n == 3 { fail Low.Third { at: -33 } }
+    return n
+}
+
+fn nothing(n: i32) -> Low!void { let _n = try low(n) }
+
+fn joined(n: i32) -> Low!i32 {
+    mut sum = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, low(0)
+        let b = try spawn tasks, nothing(n)
+        let c = try spawn tasks, low(n)
+        sum += try task.join(move a)
+        try task.join(move b)
+        sum += try task.join(move c)
+    }
+    return sum
+}
+
+fn closed(n: i32) -> Low!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let _a = try spawn tasks, nothing(n)
+        let _b = try spawn tasks, low(3)
+    }
+}
+
+fn show(e: Low) -> void {
+    match e {
+        Low.First { at, on } { print("first", at, on) }
+        Low.Third { at } { print("third", at) }
+        Low.Second { print("second") }
+        Low.Cancelled, Low.DeadlineExceeded { print(error_message(e)) }
+    }
+}
+
+fn main() {
+    for n in 0 as i32..5 {
+        print(joined(n) catch |e| { show(e) continue })
+        closed(n) catch |e| show(e)
+    }
+}

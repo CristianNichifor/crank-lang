@@ -81,6 +81,7 @@ class ExportError(namedtuple("ExportError", (
     "variants",
     "file",
     "line",
+    "with_data",  # the names of the variants with fields, which C does not get
 ))):
     __slots__ = ()
 
@@ -128,7 +129,8 @@ def export_surface(ir, *, checked=True, trap_hook=False, source_name=None):
                                     opaque, size, alignment, tuple(offsets), tuple(lines), *place(record)))
     tags = {id(node): tag for tag, node in ir.records.items()}
     errors = [ExportError(c_name, tags[id(enum)], declared_c_name(enum.value),
-                          tuple(ExportVariant(v.value, code, v.attrs["message"]) for code, v in enumerate(enum.children, 1)), *place(enum))
+                          tuple(ExportVariant(v.value, code, v.attrs["message"]) for code, v in enumerate(enum.children, 1)), *place(enum),
+                          tuple(v.value for v in enum.children if v.attrs["type"] != VOID))
               for c_name, enum in enums.items()]
     return ExportSurface(ir.c_library, tuple(functions), tuple(records), tuple(errors), checked, trap_hook)
 
@@ -147,6 +149,7 @@ def c_header(surface):
         declarations.append("/* Threads may call these functions at the same time. Memory that one call can write must not be in use by another. */")
         for error in surface.errors:
             codes = ", ".join(f"{error.c_name}_{name} = {code}" for code, name in enumerate(("success", *(v.name for v in error.variants))))
+            if error.with_data: declarations.append(f"/* C gets the code alone: the data of {', '.join(error.with_data)} does not leave the library. */")
             declarations += [f"enum {error.c_name} {{ {codes} }};", f"const char *{error.c_name}_message(int32_t code);"]
         declarations += [export_prototype(function) for function in surface.functions]
         if surface.trap_hook:

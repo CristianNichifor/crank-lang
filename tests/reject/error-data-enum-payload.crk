@@ -1,0 +1,5 @@
+// expect: E310
+// An enum that is a field has no payload itself.
+enum Word { Colon, Number(i32) }
+error Bad { At { wanted: Word } }
+fn main() {}

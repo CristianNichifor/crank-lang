@@ -71,6 +71,9 @@ test "typed errors" {
 - A function returning `E!void` succeeds at its closing brace.
 - `error Load { include mem.Error, include fs.Error, BadHeader = "bad header" }`
   combines enums, so `try` of either kind is accepted in a `Load!T` function.
+- A variant may carry named fields of plain data, at most 8 bytes together:
+  `error Bad { At { line: u32 } = "bad line", Empty }`, `fail Bad.At { line: n }`,
+  and in `match why { Bad.At { line } { ... } Bad.Empty { ... } }`. The message stays static.
 - Running out of memory is `mem.Error.OutOfMemory` of `base:mem`; every
   allocating call is fallible and needs `try`.
 

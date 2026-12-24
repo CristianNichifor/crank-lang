@@ -1,0 +1,5 @@
+// expect: E190
+// The place cannot be forgotten.
+error Bad { At { line: u32 } }
+fn f() -> Bad!void { fail Bad.At }
+fn main() {}

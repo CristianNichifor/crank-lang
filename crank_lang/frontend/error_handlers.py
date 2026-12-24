@@ -528,7 +528,7 @@ def declare_hint(name, declaration):
     """The help where an error enum is expected and name is something else."""
     if declaration is None or declaration.kind not in {"enum", "type", "record"}: return "Declare it with error Name { ... }."
     if declaration.kind != "enum": return f"{name} is a record type. Declare the errors under a free name, with error Name {{ ... }}."
-    return f"{name} is an ordinary enum. Write error {name} {{ ... }} in place of enum {name} {{ ... }}; its variants have no payload."
+    return f"{name} is an ordinary enum. Write error {name} {{ ... }} in place of enum {name} {{ ... }}; its variants carry nothing, or named fields of plain data."
 
 
 def text_hint(checker, want, got):

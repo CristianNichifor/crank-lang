@@ -1,0 +1,12 @@
+// exit: 1
+// output: "unexpected text\n"
+
+// An error that leaves main prints its static message, never its data.
+error Refusal { TooDeep, Expected { token: u32, wanted: u8 } = "unexpected text" }
+
+fn expect(n: u32) -> Refusal!u32 {
+    if n > 2 { fail Refusal.Expected { token: n, wanted: 58 } }
+    return n
+}
+
+fn main() -> Refusal!i32 { return try expect(3) as i32 }

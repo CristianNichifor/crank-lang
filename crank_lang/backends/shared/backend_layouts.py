@@ -10,6 +10,7 @@ Void has a representation but deliberately has no object layout.
 from dataclasses import dataclass
 from typing import TypeAlias
 from crank_lang.backends.shared.backend_cleanup import DestructionPlans
+from crank_lang.frontend.error_data import result_carries_data, word_type
 from crank_lang.frontend.frontend import Ty, VOID, niche_tag, NICHE_EMPTY
 from crank_lang.integer_types import INTEGER_TYPES
 
@@ -105,7 +106,11 @@ class Layout:
             else:
                 member = next((f for f in current.fields if f.name == component), None)
                 if member is None:
-                    raise KeyError(component)
+                    # A member of an unnamed union belongs to the struct around it, as in C.
+                    unnamed = next((f for f in current.fields if not f.name), None)
+                    if unnamed is None: raise KeyError(component)
+                    result, member = result + unnamed.offset, next((f for f in unnamed.layout.fields if f.name == component), None)
+                    if member is None: raise KeyError(component)
                 result += member.offset
                 current = member.layout
         return result
@@ -279,8 +284,11 @@ class BackendLayouts:
             return Struct(fields)
         if ty.name == 'error':
             # The flag word holds the error code, 0 for success.
-            return Struct((Field('failed', SCALARS['u32']),
-                           Field('value', Reference(ty.elem if ty.elem != VOID else Ty('u8')))))
+            value = Field('value', Reference(ty.elem if ty.elem != VOID else Ty('u8')))
+            if result_carries_data(self.records, ty):
+                # A failure keeps the data of its error where a success keeps the value.
+                value = Field('', Union((value, Field('data', Reference(word_type(self.records, ty.size))))))
+            return Struct((Field('failed', SCALARS['u32']), value))
         if ty.name in self.records:
             record = self.records[ty.name]
             if record.kind == 'enum':

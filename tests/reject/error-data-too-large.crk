@@ -1,0 +1,4 @@
+// expect: E310
+// A usize counts as 8 bytes on every target.
+error Bad { At { offset: usize, wanted: u8 } }
+fn main() {}

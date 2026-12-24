@@ -96,6 +96,43 @@ input only on failure. No parser allocation, message formatting, hidden
 error chain or source stack is involved. Programs needing only the type's
 own bounds and a code can continue to call `parse.value`.
 
+## Carrying the place in the error
+
+A parser of your own can put a small place into the error itself. Then no
+caller needs a record, and a `fail` without the place does not compile:
+
+```crk test
+enum Word { Colon, Comma }
+error Refusal {
+    Expected { token: u32, wanted: Word } = "unexpected text",
+    TooDeep = "nesting is too deep",
+}
+
+fn expect(found: u8, wanted: Word, token: u32) -> Refusal!void {
+    if found == ':' { return }
+    fail Refusal.Expected { token, wanted }
+}
+
+fn main() {
+    expect('x', Word.Colon, 7) catch |why| {
+        match why {
+            Refusal.Expected { token, wanted } { print(error_message(why), "at", token, "wanted", wanted) }
+            Refusal.TooDeep { print(error_message(why)) }
+        }
+    }
+}
+```
+
+```text
+unexpected text at 7 wanted Word.Colon
+```
+
+The fields are integers, floats, `bool` or enums without payload, at most 8
+bytes for a variant. `usize` counts as 8, so a position beside another field is
+a `u32`. `try` and `include` carry the data along. Use the caller-owned record
+above for more, such as a line and a column of 64 bits each or a list of
+mistakes. SPEC.md, "Errors that carry data", has the rules.
+
 ## Locating errors in a configuration file
 
 Use [the configuration validator](../../examples/config-location.crk) when

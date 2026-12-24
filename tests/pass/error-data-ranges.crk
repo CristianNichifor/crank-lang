@@ -1,0 +1,71 @@
+// The full range of each kind of field, the bits of floats, and == by the rule of each type.
+enum Word { A, B, C }
+error E {
+    F { v: f32, i: i32 } = "f",
+    D { v: f64 },
+    I { a: i8, b: bool, c: i16, d: i32 },
+    U { a: u8, b: u16, c: u32, on: bool },
+    S { a: i64 },
+    W { w: Word, v: Word },
+    H { v: usize },
+}
+error Tiny { P { a: i16, b: bool, c: i8 }, Q { v: f32 }, R { v: i32 }, T { w: Word } }
+error Both { include Tiny, include E }
+fn f(e: E) -> E!u8 { fail e }
+fn nothing(e: E) -> E!void { fail e }
+fn t(e: Tiny) -> Tiny!i64 { fail e }
+fn wide(e: Tiny) -> Both!str {
+    let _n = try t(e)
+    return ""
+}
+fn show(e: Both) {
+    match e {
+        Both.F { v, i } { print("F", f32_to_bits(v), i) }
+        Both.D { v } { print("D", f64_to_bits(v)) }
+        Both.I { a, b, c, d } { print("I", a, b, c, d) }
+        Both.U { a, b, c, on } { print("U", a, b, c, on) }
+        Both.S { a } { print("S", a) }
+        Both.W { w, v } { print("W", w, v) }
+        Both.H { v } { print("H", v) }
+        Both.P { a, b, c } { print("P", a, b, c) }
+        Both.Q { v } { print("Q", f32_to_bits(v)) }
+        Both.R { v } { print("R", v) }
+        Both.T { w } { print("T", w) }
+    }
+}
+fn both(e: E) -> Both!void { try nothing(e) }
+fn go(e: E) {
+    both(e) catch |b| show(b)
+    let held = f(e)
+    print(held == f(e), nothing(e) == nothing(e))
+    let _x = f(e) catch |c| { print(c == e) return }
+}
+fn tiny(e: Tiny) {
+    let _s = wide(e) catch |b| { show(b) print(t(e) == t(e)) return }
+}
+fn main() {
+    for n in [4]i32 {-2147483648, -1, 0, 2147483647} {
+        go(E.F { v: f32_from_bits(2143294004), i: n })
+        go(E.F { v: f32_from_bits(4290777700), i: n })
+        go(E.F { v: -0.0, i: n })
+        go(E.I { a: -128, b: n == 0, c: -32768, d: n })
+        go(E.I { a: 127, b: true, c: 32767, d: n })
+        tiny(Tiny.R { v: n })
+    }
+    go(E.D { v: f64_from_bits(18444492273895866487) })
+    go(E.D { v: f64_from_bits(1) })
+    go(E.D { v: -0.0 })
+    go(E.D { v: 1.0 / 0.0 })
+    go(E.U { a: 255, b: 65535, c: 4294967295, on: true })
+    go(E.U { a: 0, b: 32768, c: 2147483649, on: false })
+    go(E.S { a: -9223372036854775807 - 1 })
+    go(E.W { w: Word.C, v: Word.B })
+    go(E.H { v: 18446744073709551615 })
+    tiny(Tiny.P { a: -1, b: false, c: -1 })
+    tiny(Tiny.P { a: 1, b: true, c: -128 })
+    tiny(Tiny.Q { v: f32_from_bits(4290777700) })
+    tiny(Tiny.T { w: Word.C })
+    print(f(E.D { v: 0.0 }) == f(E.D { v: -0.0 }), nothing(E.F { v: -0.0, i: 1 }) == nothing(E.F { v: 0.0, i: 1 }))
+    print(nothing(E.F { v: -0.0, i: 1 }) == nothing(E.F { v: 0.0, i: 2 }), E.D { v: 0.0 } == E.D { v: -0.0 })
+    print(t(Tiny.Q { v: 0.0 }) == t(Tiny.Q { v: -0.0 }), t(Tiny.Q { v: 0.0 }) == t(Tiny.R { v: 0 }))
+}

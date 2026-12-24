@@ -1,0 +1,6 @@
+// expect: E192
+// An included variant with data needs its arm too.
+error Inner { At { line: u32 } }
+error Outer { include Inner, Own }
+fn f() -> Outer!void { fail Outer.At { line: 3 } }
+fn main() { f() catch |e| { match e { Outer.Own {} } } }
