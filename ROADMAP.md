@@ -34,7 +34,9 @@ The [general-purpose plan](docs/design/general-purpose.md) extends the
 See the [principles review](docs/design/full-language-spec.md#fit-with-the-language-principles) for syntax decisions.
 The [#290 qualification record](docs/status/qualification-290.md) closes G0
 and F23, the final entry on the [original checklist](docs/status/completeness.md).
-Phase A compares each workload against the measured baseline. Self-hosting follows Phase A.
+Phase A compares each workload against the measured baseline. It is paused since
+2026-12-24 for the [language work from real programs](#language-work-from-real-programs).
+Self-hosting follows both.
 
 | Order | Batch | Evidence required to move on |
 | --- | --- | --- |
@@ -44,8 +46,9 @@ Phase A compares each workload against the measured baseline. Self-hosting follo
 | 3 | Compiler and developer tools (D) | Verified documentation, checked contracts, IR diagnostics and reproducible code generation budgets. |
 | 4 | Cross-platform release checks (E) | A single candidate passes the release matrix, all required examples and regression budgets. Record exclusions and close F23 with evidence. |
 | 5 | General-purpose development (G1–G5) | Complete the four [integrated batches](docs/design/general-purpose.md#delivery-order) and repeat G0 qualification on the final tree. |
-| 6 | Dedicated optimization (A) | Compare every pinned workload with C on retired instructions and elapsed time. Publish Wasm and competitor results separately. |
-| 7 | Incremental self-hosting (F) | Begin only after the release and performance gates pass. Keep Python as the comparison oracle during migration. |
+| 6 | Language work from real programs | Approved changes are merged with tests on all four backends, and a second real program written in Crank confirms what is still missing. |
+| 7 | Dedicated optimization (A), paused | Compare every pinned workload with C on retired instructions and elapsed time. Publish Wasm and competitor results separately. |
+| 8 | Incremental self-hosting (F) | Begin only after the release and performance gates pass. Keep Python as the comparison oracle during migration. |
 
 A2 supplied vector types and four-engine tests. Further packed lowering is
 performance work unless it fixes incorrect behavior. Ongoing count checks
@@ -270,13 +273,29 @@ include the following.
 What is left before self-hosting: [docs/status/completeness.md](docs/status/completeness.md)
 and the phases below.
 
+## Language work from real programs
+
+Owner decision, 2026-12-24: speed work is paused, and approved language features
+come before self-hosting. This replaces the rule to keep the language surface
+steady until after bootstrapping.
+
+Programs written in Crank show what to change. The first is a source
+formatter, the second a small build tool. Each records what the language, the
+library and the tools lacked, ranked by how much it hurt.
+
+1. Accept safe programs that the ownership rules refuse, without new syntax.
+2. One mistake gives one error, and faster answers in the editor and in `crank check --watch`.
+3. [Errors that carry data](docs/design/error-data-design.md), up to 8 bytes first.
+4. Decide on [enum variants with a text](docs/design/enum-text-design.md) after the second program.
+
+New syntax needs a design and the owner's approval. Every change keeps the standing
+rule below: tests on all four backends and no cost when unused.
+
 ## Performance
 
-Phase A is active. Keep the language surface steady while improving real
-applications and the Python compiler. Use the same workloads to judge the
-self-hosted compiler later. Revisit language expansion after bootstrapping,
-using measured application needs such as higher-throughput multithreading.
-We can profile and optimize the existing worker runtime throughout Phase A.
+Phase A is paused. The correctness and performance gates still apply to every
+change, and no budget is raised. When it resumes, use the same workloads to
+judge the self-hosted compiler later.
 
 ### Application performance
 
@@ -389,8 +408,8 @@ phases 3 to 5 became C, B and D, and phase 6 became F.
 | A. Performance | 1.0x C on every workload, instructions and wall time (see the [current baseline](#performance)); win back perf-debt rows; Direct Wasm against Clang Wasm lane; competitor run; SIMD measurement |
 | F. Self-hosting | starts after phase A and only after concurrency, threads, SIMD and the three platforms are done and tested on all four backends (owner, 2026-12-17), and only once we are confident it benefits the language: adding features is easier in the Python compiler now; the switch is incremental; CrankOS after (kernel step K5, [kernel suitability](docs/status/kernel-suitability.md)) |
 
-Owner-approved order (revised 2026-12-22): A2, B, C, D, E, G0–G5, A, F.
-The [#290 qualification](docs/status/qualification-290.md) opened Phase A. The standing performance and correctness gates apply throughout.
+Owner-approved order (revised 2026-12-24): A2, B, C, D, E, G0–G5, language work from real programs, A, F.
+The [#290 qualification](docs/status/qualification-290.md) opened Phase A, which is now paused. The standing performance and correctness gates apply throughout.
 Starting points for F: [lexer](docs/internals/selfhost-lexer.md),
 [parser](docs/internals/selfhost-parser.md).
 
