@@ -1,6 +1,6 @@
 # A private edit in 200 ms (design)
 
-Status: agreed, 2026-12-24. Nothing here is built. A prototype of slice 2 missed its bar the same day, so
+Status: agreed, 2026-12-24. Only the benchmark of slice 1 is built, `tools/bench/benchmark_private_edits.py`. A prototype of slice 2 missed its bar the same day, so
 layer 2 waits and the order in section 8 changed. This continues slices F and G of
 [module interfaces](module-interfaces-design.md). Measurements are for commit 6ef25560. Those of the prototype
 came after #311, which made the check cheaper.

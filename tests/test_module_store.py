@@ -1,4 +1,5 @@
 """Each module is checked against the interfaces of its imports, with the diagnostics of the whole program."""
+import os
 import random
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import sys
@@ -222,6 +223,144 @@ class ModuleStoreTests(unittest.TestCase):
         (self.folder / "other.crk").rename(self.folder / "deep.crk")
         self.write("deep.crk", DEEP + "import middle.{choose}\n")
         self.check()
+
+    def test_an_edit_that_keeps_the_length_and_the_time_is_seen(self):
+        path = self.folder / "deep.crk"
+        self.check()
+        held = path.stat()
+        self.vary("deep.crk", ("return a }", "return b }"))
+        os.utime(path, ns=(held.st_atime_ns, held.st_mtime_ns))
+        self.assertEqual((path.stat().st_size, path.stat().st_mtime_ns), (held.st_size, held.st_mtime_ns))
+        self.check()
+        self.assertEqual(self.store.check().diagnostics[0].code, "E171")
+
+    def test_a_link_that_moves_names_another_module(self):
+        for name, body in (("one", "return 1"), ("two", "print(2) return 2")):
+            (self.folder / name).mkdir()
+            self.write(f"{name}/value.crk", f"pub fn value() -> i32 {{ {body} }}\n")
+        self.write("main.crk", "import link.value.{value}\nfn main() { print(value()) }\n")
+        link = self.folder / "link"
+        try: link.symlink_to("one", target_is_directory=True)
+        except OSError: self.skipTest("no links here")
+        self.assertEqual(self.check(), ["value", "main"])
+        link.unlink(); link.symlink_to("two", target_is_directory=True)
+        self.assertEqual(self.check(), ["value", "main"])
+        # The same for a link to the file alone.
+        link.unlink(); link.mkdir()
+        (link / "value.crk").symlink_to("../one/value.crk")
+        self.check()
+        self.assertEqual(self.check(), [])
+        (link / "value.crk").unlink(); (link / "value.crk").symlink_to("../missing.crk")
+        self.check()
+
+    def test_a_file_resolves_as_the_library_resolves_it(self):
+        (self.folder / "real/deep").mkdir(parents=True)
+        self.write("real/deep/a.crk", "")
+        links = {"folder": "real", "folder/deep/file.crk": "a.crk", "chain": "folder/deep", "dangling.crk": "nothing.crk", "loop": "loop"}
+        try:
+            for name, target in links.items(): (self.folder / name).symlink_to(target)
+        except OSError: self.skipTest("no links here")
+        store = ModuleStore(self.folder / "main.crk")
+        store.check_modules()
+        for path in (*(self.folder / spelled for spelled in (
+                "real/deep/a.crk", "folder/deep/a.crk", "chain/a.crk", "chain/file.crk", "chain/../a.crk", "chain/..", "chain", "main.crk",
+                "dangling.crk", "missing/b.crk", "real/deep/b.crk", "loop", "loop/a.crk")), Path("a.crk"), Path("/")):
+            with self.subTest(str(path)): self.assertEqual(store._file(path), path.resolve())
+
+    def test_a_file_that_comes_or_goes_changes_what_an_import_names(self):
+        self.check()
+        for target in ("native", "wasm"):
+            self.write(f"deep.{target}.crk", DEEP)
+            found = self.store.check()
+            self.assertEqual([d.code for d in found.diagnostics], ["E298"], target)
+            self.assertEqual(shown(found.diagnostics), whole(self.folder / "main.crk"))
+            (self.folder / f"deep.{target}.crk").unlink()
+            self.check()
+        (self.folder / "middle.crk").unlink()
+        self.assertEqual([d.code for d in self.store.check().diagnostics], ["E202"])
+        self.write("middle.crk", MIDDLE)
+        self.check()
+
+    def test_the_lock_and_the_settings_are_read_for_every_request(self):
+        def settings(folder="lib", permissions=""):
+            self.write("crank.toml", f'[collections]\nlib = "{folder}"\n{permissions}')
+
+        def lock(): self.assertEqual(lock_command(self.folder, out=lambda line: None), 0)
+
+        def code():
+            self.check()
+            found = [d.code for d in self.store.check().diagnostics]
+            return found[0] if found else None
+        for folder, body in (("lib", "print(1)"), ("other", "")):
+            (self.folder / folder).mkdir()
+            self.write(f"{folder}/loud.crk", f"pub fn act() {{ {body} }}\n")
+        self.write("main.crk", 'import "lib:loud"\nfn main() { loud.act() }\n')
+        settings(); lock()
+        self.assertIsNone(code())
+        # The lock alone changes, then goes, then comes back.
+        path = self.folder / "crank.lock"
+        held = path.read_text()
+        self.assertIn("loud.crk", held)
+        path.write_text(held.replace("loud.crk", "calm.crk")); self.assertEqual(code(), "E802")
+        path.unlink(); self.assertEqual(code(), "E802")
+        path.write_text(held); self.assertIsNone(code())
+        # A file of the root changes behind its lock.
+        self.write("lib/loud.crk", "pub fn act() { print(2) }\n"); self.assertEqual(code(), "E802")
+        self.write("lib/loud.crk", "pub fn act() { print(1) }\n"); self.assertIsNone(code())
+        # A table of permissions comes, changes and goes.
+        settings(permissions="[permissions]\nproject = []\nlib = []\n"); lock(); self.assertEqual(code(), "E410")
+        settings(permissions='[permissions]\nproject = ["output"]\nlib = ["output"]\n'); lock(); self.assertIsNone(code())
+        settings(permissions="[permissions]\nproject = []\nlib = []\n"); lock(); self.assertEqual(code(), "E410")
+        # The same import names a file of another folder.
+        settings("other", "[permissions]\nproject = []\nlib = []\n"); lock(); self.assertIsNone(code())
+        self.assertIn(self.folder / "other/loud.crk", self.store_modules())
+        settings(); lock(); self.assertIsNone(code())
+        self.assertIn(self.folder / "lib/loud.crk", self.store_modules())
+
+    def test_a_copied_body_brings_its_forms_along(self):
+        # main.crk spells none of them: the copies that it makes hold a form of time.*, or a type of the native target.
+        self.write("deep.crk", "pub fn span(comptime T: Type, value: T) -> T { print(time.as_nanos(time.from_nanos(5))) return value }\n")
+        self.write("main.crk", "import deep.{span}\nfn main() { print(span(i32, 2)) }\n")
+        self.assertEqual(self.check()[-1:], ["main"])
+        self.write("main.crk", "import deep.{span}\nfn main() { print(span(i32, 3)) }\n")
+        self.assertEqual(self.check(), ["main"])
+
+    def test_a_type_of_the_native_target_below_needs_the_whole_program(self):
+        self.write("deep.crk", "pub fn kept(comptime T: Type, heap: mut NativeAllocator, value: T) -> T { return value }\n")
+        self.write("main.crk", "import deep.{kept}\nfn main() { }\nfn idle(heap: mut NativeAllocator) -> i32 { return kept(i32, mut heap, 1) }\n")
+        found = self.store.check()
+        self.assertEqual((found.whole, shown(found.diagnostics)), ("native only", whole(self.folder / "main.crk")))
+
+    def test_another_spelling_of_an_import_gives_the_module_another_name(self):
+        self.write("crank.toml", '[collections]\nlib = "lib"\n')
+        (self.folder / "lib").mkdir()
+        self.write("lib/loud.crk", "pub fn act() { print(1) }\n")
+        self.assertEqual(lock_command(self.folder, out=lambda line: None), 0)
+        for text in ('import "lib:loud"\nfn main() { loud.act() }\n', "import lib.loud.{act}\nfn main() { act() }\n") * 2:
+            self.write("main.crk", text)
+            self.assertEqual(self.check(), ["loud", "main"])  # its interface holds the name
+            self.assertEqual(self.check(), [])
+
+    def store_modules(self):
+        store = ModuleStore(self.folder / "main.crk") if not isinstance(self.store, ModuleStore) else self.store
+        store.check_modules()
+        return store.modules
+
+    def test_a_module_runs_the_passes_of_its_own_forms_and_of_those_below(self):
+        self.write("deep.crk", 'import "base:mem"\npub error Fault { include mem.Error, Odd = "odd" }\n'
+                   "pub fn told(comptime T: Type, value: T, why: Fault) -> str { return error_message(why) }\n"
+                   "pub fn act(x: i32) -> Fault!i32 { if x > 3 { fail Fault.Odd } return x }\n")
+        self.write("middle.crk", "pub fn wait(cancel: task.Cancel) -> bool { return true }\n")
+        main = ("import deep.{act, told, Fault}\nimport middle.{wait}\nfn kind(why: Fault) -> i32 { match why { Fault.Odd { return 1 } _ { return 2 } } }\n"
+                "fn main() {\n    let r = act(2) catch |why| { print(told(i32, 1, why), kind(why)) return }\n    print(r)\n}\n")
+        self.write("main.crk", main)
+        self.assertEqual(self.check()[-1:], ["main"])
+        for old, new, code in (("return 1 }", "return 3 }", None), (" _ { return 2 }", "", "E192"), ("told(i32, 1, why)", "error_name(why)", None)):
+            with self.subTest(new):
+                for text in (main.replace(old, new), main):
+                    self.write("main.crk", text)
+                    self.assertEqual(self.check(), ["main"] if text is main or code is None else [])
+                    self.assertEqual([d.code for d in self.store.check().diagnostics][:1], [code] if code and text is not main else [])
 
     def test_many_copies_need_no_whole_program(self):
         for name, sizes in (("left", range(1, 140)), ("right", range(130, 270))):

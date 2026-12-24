@@ -13,7 +13,7 @@ from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.closures import is_ref_fn_param
 from crank_lang.frontend.error_handlers import _bundled_module
 from crank_lang.frontend.traits import source_name
-from crank_lang.frontend.frontend import core_module_path, BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, VOID, Fault, Node, Ty, is_host
+from crank_lang.frontend.frontend import core_module_path, BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, VOID, Fault, Node, Ty, is_host, made_token
 
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
@@ -289,6 +289,7 @@ class _Rewriter:
             if _opens_scope(declaration): self.written[declaration.value] = deepcopy(declaration)
         for declaration in list(self.program.children):
             if declaration.kind in {"fn", "test"} and declaration.children:
+                self.count = 0  # the locals of a scope have its number, and only one function sees them
                 self.statements(declaration.children, None, True)
         self.program.children.extend(self.wrappers.values())
         self.program.children.extend(self.helpers.values())
@@ -469,7 +470,7 @@ class _Rewriter:
 
     def helper(self, name, params, result, body):
         if name not in self.helpers:
-            token = self.program.token
+            token = made_token(self.program)
             self.helpers[name] = Node("fn", token, name, body(token),
                                       {"params": [Node("param", token, p, attrs={"type": t, "mutable": False, "comptime": False}) for p, t in params],
                                        "return": result, "using": None, "constraints": [],

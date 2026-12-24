@@ -16,7 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
-from crank_lang.frontend.frontend import _TASK_FORMS_PARSED  # noqa: E402
+from crank_lang.frontend.frontend import _ERROR_INCLUDE_PARSED, _ERROR_TEXT_PARSED, _TASK_FORMS_PARSED  # noqa: E402
 from crank_lang.incremental import module_cache, module_store  # noqa: E402
 from crank_lang.incremental.module_cache import CachedStore, differences  # noqa: E402
 import test_module_store  # noqa: E402
@@ -38,8 +38,12 @@ class NewProcess:
     def __init__(self, entry, compare=True):
         self.entry, self.compare = entry, compare
 
+    @staticmethod
+    def forget():
+        for flag in (_TASK_FORMS_PARSED, _ERROR_TEXT_PARSED, _ERROR_INCLUDE_PARSED): flag[0] = False
+
     def check(self):
-        _TASK_FORMS_PARSED[0] = False
+        self.forget()
         store = CachedStore(self.entry)
         found = store.check()
         store.save()
@@ -50,7 +54,7 @@ class NewProcess:
 
     def check_modules(self):
         """Check edits against the saved modules without whole-program fallback."""
-        _TASK_FORMS_PARSED[0] = False
+        self.forget()
         return CachedStore(self.entry).check_modules()
 
     def opened(self):

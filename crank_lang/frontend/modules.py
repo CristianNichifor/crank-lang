@@ -17,7 +17,7 @@ from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX
 from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_MODULE_TYPES, C_OPERATIONS
 from crank_lang.frontend.target_files import TARGET_RESTRICTED_MODULES, PLATFORMS, TARGETS, require_platform_module, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
 from crank_lang.semantics.affine import Affine
-from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
+from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, entry_place, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 # The namespace pass of ModuleLoader.visit tests a node's kind against these sets once.
@@ -1136,13 +1136,14 @@ class ModuleLoader:
                 for name, symbol in symbols.items() if name not in package_only
             }}
             self.item_docs["aliases"].update(alias_imports)
-        trait_ids = tuple(sorted(trait_scope.values()))
+        # In the order of their spellings here: the names of traits hold the numbers of modules.
+        trait_ids = tuple(dict.fromkeys(trait_scope[name] for name in sorted(trait_scope)))
         # for-in over a user type resolves the Iterable trait this module can see.
         iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iterable", "MutableIterable"})
         # Importing MutableIterable alone must not hide Iterable from read-only for loops,
         # which resolved it with no import before MutableIterable existed.
-        siblings = {trait[:-len("MutableIterable")] + "Iterable" for trait in iter_ids if trait.endswith("__MutableIterable")}
-        iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
+        siblings = [trait[:-len("MutableIterable")] + "Iterable" for trait in iter_ids if trait.endswith("__MutableIterable")]
+        iter_ids = tuple(dict.fromkeys((*iter_ids, *(trait for trait in siblings if trait in self.trait_table))))
         projections = {}
         builtin_types = TYPES | {"IO"}
         def ty(t, context, parameters, strict=False, argument=False):
@@ -1547,6 +1548,7 @@ class ModuleLoader:
             from crank_lang.frontend.c_interop import c_library_name
             program.attrs["c_library"] = self.library_name or c_library_name(self._entry)
         from crank_lang.ir.stable_names import module_names
+        program.attrs["made_at"] = entry_place(str(self.real(self._entry)), self.units)
         program.attrs["module_names"] = module_names(tuple(self.modules), self.real(self._entry), self.imports)
         return program
     def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None):

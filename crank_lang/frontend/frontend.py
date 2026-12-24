@@ -330,6 +330,17 @@ class Token:
         _keep_alive(state, memo)
         return result
 
+def made_token(program):
+    """A new token for what the compiler makes once for a whole program: the first declaration of the entry.
+
+    The token of the program is that of its first module, which another import can change. Without
+    a loader there is one source, and its token serves."""
+    return copy.copy(program.attrs.get("made_at", program.token))
+
+def entry_place(entry, declarations):
+    """The token of the first of declarations in the file entry, else its start."""
+    return next((node.token for node in declarations if node.token.file == entry), None) or Token("id", "", 0, 0, 1, 1, entry)
+
 @dataclass
 class Diagnostic:
     code: str
@@ -1592,6 +1603,9 @@ def expand_repeat(node):
     node.attrs["repeat"] = True
 
 
+_NAMES_NO_CONSTANT = frozenset({str, int, bool, float, type(None)})
+
+
 def replace_constant_names(value, constants, substitute_type, shadowed=frozenset()):
     """Rewrite constant references into typed literals under ordinary scoping.
 
@@ -1616,7 +1630,8 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
             else: out.append(replace_constant_names(item, constants, substitute_type, scope))
         return out
     if isinstance(value, tuple): return tuple(replace_constant_names(v, constants, substitute_type, shadowed) for v in value)
-    if isinstance(value, dict): return {k: replace_constant_names(v, constants, substitute_type, shadowed) for k, v in value.items()}
+    if isinstance(value, dict):
+        return {k: v if v.__class__ in _NAMES_NO_CONSTANT else replace_constant_names(v, constants, substitute_type, shadowed) for k, v in value.items()}
     if not isinstance(value, Node): return value
     node = value
     # namespace.NAME has a dotted key; nothing shadows a namespace (E293).
@@ -1634,6 +1649,10 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
         if ty != BOOL: node.attrs["constant_type"] = ty
         return node
     inner = shadowed
+    if not node.attrs and node.kind != "for" and node.kind != "array":
+        # Most expressions: without attributes there is no type to rewrite and no name to bind.
+        if node.children: node.children = replace_constant_names(node.children, constants, substitute_type, shadowed)
+        return node
     if node.kind in {"fn", "type", "enum"}:
         inner = shadowed | (constants.keys() & {p.value for p in [*node.attrs.get("params", ()), *node.attrs.get("type_params", ())]})
     if node.attrs.get("payload_name") in constants: inner = inner | {node.attrs["payload_name"]}
@@ -1649,7 +1668,7 @@ def replace_constant_names(value, constants, substitute_type, shadowed=frozenset
 
 def substitute_constant_sizes(ty, constants, token, shadowed=frozenset()):
     """Replace integer constants named in array lengths, recursively."""
-    if not isinstance(ty, Ty): return ty
+    if not isinstance(ty, Ty) or ty.elem is None and ty.size is None and not ty.args: return ty
     elem = substitute_constant_sizes(ty.elem, constants, token, shadowed) if ty.elem is not None else None
     args = tuple(substitute_constant_sizes(a, constants, token, shadowed) for a in ty.args)
     size = ty.size
@@ -1733,6 +1752,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
         if not isinstance(ty, Ty): return ty
         if ty.name in aliases and ty.elem is None and ty.size is None and not ty.args:
             return alias(ty.name, token)
+        if ty.elem is None and ty.size is None and not ty.args: return ty
         elem = substitute_type(ty.elem, token, shadowed) if ty.elem is not None else None
         args = tuple(substitute_type(a, token, shadowed) for a in ty.args)
         size = ty.size
@@ -3256,7 +3276,7 @@ class Checker(ViewTypes):
 
         A program that does not load core.host cannot bind it, so there it has no fields.
         """
-        token = self.program.token
+        token = made_token(self.program)
         stream = next((d for d in self.program.children
                        if d.kind == "type" and d.attrs.get("capability") and self.display(d) == "Stream"), None)
         fields = [Node("field", token, name, attrs={"type": Ty(stream.value), "mutable": False, "private": True})
@@ -3531,7 +3551,7 @@ class Checker(ViewTypes):
         """Inject int.Carry(T) or int.Wide(T) the first time it is used, so other programs are unchanged."""
         name = f"int.{kind}({element})"
         if name not in self.records:
-            token = self.program.token
+            token = made_token(self.program)
             fields = [Node("field", token, field, attrs={"type": Ty(ty) if ty else element, "mutable": False, "private": False})
                       for field, ty in INT_WIDE_RECORDS[kind]]
             self.records[name] = Node("type", token, name, fields, {"display_name": name, "module_id": 0})

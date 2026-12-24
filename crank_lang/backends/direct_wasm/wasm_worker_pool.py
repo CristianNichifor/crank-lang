@@ -23,6 +23,7 @@ from crank_lang.backends.shared.wasm_work import check_io_workers, work_batch, w
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import FLOAT_BITS_INTRINSICS, NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
 from crank_lang.integer_types import INTEGER_TYPES
+from crank_lang.ir.stable_names import in_name_order
 from crank_lang.semantics.function_effects import check_compute_worker_effects, check_worker_host_effects
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.ownership import affine
@@ -111,7 +112,7 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
     if sum(widths.values()) != len(tasks):
         raise ValueError('all spawned file operations require independent loans and implicit joins')
     if io or network:
-        return {name: index for index, name in enumerate(sorted(set(spawned)), 1)}, widths, groups
+        return {name: index for index, name in enumerate(in_name_order(ir, spawned), 1)}, widths, groups
 
     def check_type(ty, worker):
         if ty is None or ty.name in NUMBERS or ty.name in {'bool', 'void'}:
@@ -172,7 +173,7 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
             pending.extend(expression_children(node))
             for key in ('body', 'else'):
                 pending.extend(node.attrs.get(key, ()))
-    return {name: index for index, name in enumerate(sorted(set(spawned)), 1)}, widths, groups
+    return {name: index for index, name in enumerate(in_name_order(ir, spawned), 1)}, widths, groups
 
 
 def invoke(backend, name, frame):

@@ -32,6 +32,8 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               write_profile_evidence)
 from crank_lang.backends.direct_wasm import wasm_numeric
 from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
+from crank_lang.backends.direct_wasm.wasm_bulk import expand_small_bulk, repeated_functions
+from crank_lang.backends.direct_wasm.wasm_cells import reuse_cells
 from crank_lang.backends.direct_wasm.wasm_code import (_remember, branch_and_exits, complement_tests, drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        remove_local_copies, reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm.wasm_ranges import drop_decided_checks
@@ -42,6 +44,7 @@ from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import module_monotone_offsets
+from crank_lang.ir.stable_names import function_order
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_file_modified_ns", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns", "__time_wall_ns", "__time_sleep_ns",
                  "host_net_take", "host_net_read", "host_net_write", "host_net_close",
@@ -91,26 +94,35 @@ TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
 from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL, LOCATION_MARK_BIT
 
 
-def _rewritten(code, local_count, function_arity, debug_frames=(), *, verify=None):
-    """Apply the Wasm instruction passes in order, returning code and added locals."""
+def _rewritten(code, local_count, function_arity, debug_frames=(), *, verify=None, repeated=None):
+    """Apply the Wasm instruction passes in order, returning code and added locals.
+
+    repeated says whether the function may run many times, which decides where
+    small copies and fills are expanded; None expands none."""
     code = fold_offsets(code)
     if verify:
         verify("fold_offsets", code, 0)
+    added = ()
+    if repeated is not None:
+        code, added = expand_small_bulk(code, local_count, repeated, function_arity)
+        if verify:
+            verify("expand_small_bulk", code, len(added))
+        local_count += len(added)
     code = forward_frame_cells(code)
     if verify:
-        verify("forward_frame_cells", code, 0)
+        verify("forward_frame_cells", code, len(added))
     code, cells = promote_frame_cells(code, local_count, function_arity, debug_frames)
     if verify:
-        verify("promote_frame_cells", code, len(cells))
+        verify("promote_frame_cells", code, len(added) + len(cells))
     for rewrite in (merge_frames, forward_loads, flatten_or, mask_tests, drop_masked_range_checks,
                     tee_pairs, reuse_checked_byte_loads, thread_width_chains, branch_and_exits,
                     complement_tests):
         before = code
         code = rewrite(code)
         if verify:
-            verify(rewrite.__name__, code, len(cells),
+            verify(rewrite.__name__, code, len(added) + len(cells),
                    masked_before=before if rewrite is drop_masked_range_checks else None)
-    return code, cells
+    return code, added + cells
 
 
 def _line_mark_id(code, at=0):
@@ -273,6 +285,8 @@ class DirectWasmBackend:
             self.ir, self.arena_enabled = direct_heap_calls(reached)
             if self.audit_ir:
                 pruned_functions(reached, self.ir, "Wasm heap specialization", target="direct-wasm")
+        self.checked_ir = self.ir  # in the order of the check, for the first fault
+        self.ir = replace(self.ir, functions={name: self.ir.functions[name] for name in function_order(self.ir)})
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = self.profile == "freestanding" and self.region_enabled
         self.module = Module()
@@ -665,8 +679,12 @@ class DirectWasmBackend:
         self.checked = checker.ir.functions.keys()
 
     def generate(self):
-        if self.ir is not self.program: self.check_left_out()
-        self.validate()
+        if self.checked_ir is not self.program: self.check_left_out()
+        try: self.validate()
+        except Fault:
+            self.ir = self.checked_ir
+            self.validate()
+            raise
         if self.wasi:
             from crank_lang.backends.shared.wasi_target import install_wasi_imports
             if "main" not in self.ir.functions:
@@ -811,6 +829,9 @@ class DirectWasmBackend:
                     name = names[index]
                     pass_verify.wasm_body("Wasm call inlining", name, self.ir.functions[name], function.code,
                                           len(function.params) + len(function.locals), self.module, dead=unreferenced)
+        plain = not (self.trap_reports or self.line_table or self.dwarf_slots is not None)
+        repeated = repeated_functions({index: function for index, function in emitted.items()
+                                       if index not in unreferenced}, self.module.table_functions()) if plain else ()
         for index, function in emitted.items():
             retained = self.debug_frame_slots(function.code, names[index], debug_frames) if debug_frames else ()
             local_count = len(function.params) + len(function.locals)
@@ -825,13 +846,17 @@ class DirectWasmBackend:
                                           local_count + added, self.module)
             if function.decoded is not None:
                 _remember(function.code, function.decoded)
-            code, cells = _rewritten(function.code, local_count, self.module.function_arity, retained, verify=verify)
+            code, cells = _rewritten(function.code, local_count, self.module.function_arity, retained, verify=verify,
+                                     repeated=index in repeated if plain else None)
             # Debuggers can read source locals even when guest code never does.
             # Keep line-table builds compatible with the standalone DWARF probe.
             locals_ = tuple(function.locals) + cells
-            if not (self.trap_reports or self.line_table or self.dwarf_slots is not None):
+            if plain:
+                code, held = reuse_cells(code, len(function.params) + len(locals_), self.module.function_arity)
+                locals_ += held
                 code = drop_decided_checks(code, self.module.function_arity)
-                code, locals_ = tidy(remove_local_copies(code), len(function.params),
+                # A copy that goes can bring a field's offset next to the access it belongs to.
+                code, locals_ = tidy(fold_offsets(remove_local_copies(code)), len(function.params),
                                      int(function.result is not None), locals_, self.module.function_arity)
             lines = ()
             if self.line_ids or self.location_marks:
