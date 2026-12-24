@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from crank_lang.backends.direct_wasm import direct_wasm, wasm_code
+from crank_lang.backends.direct_wasm import direct_wasm, wasm_bulk, wasm_code
 from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LOCATION_MARK_BIT, const
 from crank_lang.backends.direct_wasm.wasm_code import (
     _decode, decode, drop_masked_range_checks, flatten_or, fold_offsets, mask_tests, tee_pairs, thread_width_chains)
@@ -23,7 +23,8 @@ def unguarded():
     stack = contextlib.ExitStack()
     for name, value in GUARDS.items():
         stack.enter_context(mock.patch.object(wasm_code, name, value))
-    stack.enter_context(mock.patch.object(wasm_code, "_remember", lambda code, instructions: None))
+    for module in (wasm_code, wasm_bulk):
+        stack.enter_context(mock.patch.object(module, "_remember", lambda code, instructions: None))
     return stack
 
 
@@ -125,14 +126,14 @@ class WholeProgram(unittest.TestCase):
     def test_every_function_body_matches_the_unguarded_passes(self):
         real, bodies, changed = direct_wasm._rewritten, [], {}
 
-        def both(code, local_count, function_arity, debug_frames=(), *, verify=None):
+        def both(code, local_count, function_arity, debug_frames=(), *, verify=None, repeated=None):
             with unguarded():
                 wasm_code._DECODED.clear()
-                expected = real(code, local_count, function_arity, debug_frames)
+                expected = real(code, local_count, function_arity, debug_frames, repeated=repeated)
                 for rewrite in PASSES + (fold_offsets, tee_pairs):
                     changed[rewrite.__name__] = changed.get(rewrite.__name__, 0) + (rewrite(code) != code)
             wasm_code._DECODED.clear()
-            result = real(code, local_count, function_arity, debug_frames, verify=verify)
+            result = real(code, local_count, function_arity, debug_frames, verify=verify, repeated=repeated)
             self.assertEqual(result, expected)
             for stage in (result[0], fold_offsets(code), tee_pairs(code)):
                 self.assertEqual(decode(stage), _decode(stage))
