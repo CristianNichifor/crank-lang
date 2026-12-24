@@ -7,6 +7,7 @@ from bisect import bisect_left, insort
 import hashlib
 import json
 
+from crank_lang.frontend.error_handlers import diverges
 from crank_lang.frontend.frontend import Node, expression_children
 from crank_lang.semantics.ownership import owns
 
@@ -383,6 +384,8 @@ def insert_last_use_drops(ir, *, record=None):
                 # Existing structured cleanup handles these exits, including owners
                 # whose last use occurs in the return expression.
                 continue
+            if ("step_proof" in node.attrs or "range_exit" in node.attrs) and candidates - retained and diverges(output[:-1]):
+                continue  # The end of a range loop whose body always leaves never runs, and stays last.
             for identity in sorted(candidates - retained, reverse=True):
                 if record is not None:
                     record(node, identity)
