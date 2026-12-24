@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from crank_lang.frontend import modules
 from crank_lang.frontend.frontend import Fault
@@ -88,7 +89,9 @@ class SerialRewriteTest(unittest.TestCase):
 
     def test_module_with_a_namespace_is_walked_twice_not_three_times(self):
         entry = self.entry(CLEAN)
-        counts, _ = walk_calls(lambda: ModuleLoader().discover(entry), entry)
+        # Both walks settle a bare name or literal without a call: with a call for each, the calls are the nodes.
+        with patch.object(modules, "_PLAIN_LEAVES", frozenset()):
+            counts, _ = walk_calls(lambda: ModuleLoader().discover(entry), entry)
         self.assertNotIn("verify_local", counts)
         self.assertGreater(counts["bind_namespace_members"], 0)
         # Binding drops the namespace names it replaces, so it never visits more nodes than the rewrite.

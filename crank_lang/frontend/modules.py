@@ -1044,7 +1044,8 @@ class ModuleLoader:
             if (node.kind in local_binders and (node.value in mapping or node.value in namespaces)
                     or attrs and ("pattern" in attrs or node.kind == "arm")):
                 check_local(node)
-            for c in node.children: verify_local(c)
+            for c in node.children:
+                if c.children or c.attrs or c.kind not in _PLAIN_LEAVES: verify_local(c)
             if attrs:
                 for key in ("params", "body", "else", "arms"):
                     for c in attrs.get(key, ()): verify_local(c)
@@ -1368,15 +1369,23 @@ class ModuleLoader:
                 # A direct callee is resolved as a function name, not a local
                 # expression. Rewrite it normally without the lexical test.
                 rewrite(children[0], parameters, strict, _call_head=True, _callee=True)
-                for c in children[1:]: rewrite(c, parameters, strict)
+                callee, children = None, children[1:]
             else:
                 if certifying and not _call_head and not certify_node(n):
                     certifying = False
-                if kind == "call":
-                    callee = children[0]
-                    for c in children: rewrite(c, parameters, strict, _callee=c is callee)
-                else:
-                    for c in children: rewrite(c, parameters, strict)
+                callee = children[0] if kind == "call" else None
+            for c in children:
+                # Half of all nodes are names and literals without children or attributes:
+                # a call would do for them only what stands here.
+                if c.kind in _PLAIN_LEAVES and not c.attrs and not c.children:
+                    if c.kind == "name":
+                        value = c.value
+                        if value in namespaces:
+                            rewrite(c, parameters, strict)
+                            continue
+                        c.value = mapping.get(value, value)
+                    if certifying and not certify_node(c): certifying = False
+                else: rewrite(c, parameters, strict, _callee=c is callee)
             if attrs and not _WALKED_ATTRIBUTES.isdisjoint(attrs):
                 for key in ("params", "type_params", "body", "else", "arms"):
                     for c in attrs.get(key, ()): rewrite(c, parameters, strict)

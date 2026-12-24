@@ -19,6 +19,9 @@ _DATA_DECLARATIONS = {"type", "enum"}
 _MAX_STORAGE_DEPTH = 64
 _STORAGE_TYPES = ("type", "return", "key_policy_type")
 _STORAGE_NESTED = ("params", "body", "else", "arms")
+_REWRITTEN_TYPES = frozenset({"type", "return", "key_policy_type"})
+_REWRITTEN_NESTED = frozenset({"params", "body", "else", "arms", "fields"})
+_BARE_LEAVES = frozenset({"name", "literal"})
 _STORAGE_ATTRIBUTES = frozenset((*_STORAGE_TYPES, *_STORAGE_NESTED, "fields"))
 _MAX_DISPLAY_LENGTH = 4096
 _NO_NAMES = frozenset()
@@ -553,9 +556,10 @@ class GenericData(ViewTypes):
             if node.attrs.get("bounds") and self.trait_dispatch:
                 from crank_lang.frontend.traits import associated_types
                 symbolic.update(associated_types(self, node))
-        if node.attrs:  # most expression nodes carry no attributes
+        attrs = node.attrs
+        if attrs and not _REWRITTEN_TYPES.isdisjoint(attrs):  # most expression nodes carry no attributes
             for key in ("type", "return", "key_policy_type"):
-                ty = node.attrs.get(key)
+                ty = attrs.get(key)
                 if ty is not None:
                     node.attrs[key] = ty = self.resolve(ty, node, {}, symbolic)
                     if self.storage_slots is not None: self.storage_slots.append((ty, node))
@@ -578,8 +582,9 @@ class GenericData(ViewTypes):
         if node.kind == "call":
             self.rewrite_call(node, symbolic)
         for child in node.children:
-            self.rewrite(child, symbolic)
-        if not node.attrs:
+            # Nothing above applies to a bare name or literal.
+            if child.attrs or child.children or child.kind not in _BARE_LEAVES: self.rewrite(child, symbolic)
+        if not node.attrs or _REWRITTEN_NESTED.isdisjoint(node.attrs):
             return
         for key in ("params", "body", "else", "arms"):
             for child in node.attrs.get(key, ()):
