@@ -236,7 +236,7 @@ def check(path, *, target=None, platform=None, collect_examples=True, parse_cach
     try:
         program, checker, diagnostics, _ = loader.load(path)
     except Fault as fault:
-        diagnostics = [fault.diagnostic]
+        diagnostics = fault.diagnostics
     faults = []
     sources = {"": source, str(path): source}
     for diagnostic in diagnostics:
