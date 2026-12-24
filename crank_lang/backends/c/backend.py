@@ -26,7 +26,7 @@ from crank_lang.ir.call_count_sums import call_count_additions
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import monotone_offsets
 from crank_lang.ir.stable_names import StableNames
-from crank_lang.backends.shared.backend_arena import uses_arena, uses_regions_and_authority, uses_native_providers, reached_program
+from crank_lang.backends.shared.backend_arena import uses_regions_and_authority, uses_native_providers, reached_program
 from crank_lang.backends.shared import backend_arena
 from crank_lang.backends.shared.backend_arena import (_ARENA_CALLS, _DICT, _LEAVES, _NODE, _SEQUENCE, _TYPE, _arena_type, _category,
                                                       _other_storage)
@@ -342,6 +342,12 @@ class _Survey:
             known[name] = function, arena, holds, elsewhere, random, tables
             if contents is not None: contents.keep("survey", function, known[name][1:])
 
+    def uses_arena(self, ir):
+        """backend_arena.uses_arena(ir), judged from the survey unless a signature answers it."""
+        if backend_arena.signature_uses_arena(ir): return True
+        self.add(ir.functions)
+        return any(self.functions[name][1] for name in ir.functions)
+
     def without_unused_arena(self, ir):
         """backend_arena.without_unused_arena(ir), judged from the survey."""
         reached = reached_program(ir)
@@ -496,7 +502,7 @@ class CBackend(NativeBoundsFacts):
         # The digests of a session, whose last request may have walked a function already.
         self._contents = None if _function_emission_reuse is None else _function_emission_reuse.contents_for(ir)
         self._survey = _Survey(self._contents)
-        self.arena_enabled = uses_arena(self.ir) or self.provider_enabled
+        self.arena_enabled = self._survey.uses_arena(self.ir) or self.provider_enabled
         if self.arena_enabled and not self.provider_enabled and not whole:
             used = self._survey.without_unused_arena(self.ir)
             if used is not self.ir: self.ir, self.arena_enabled = used, False
@@ -509,7 +515,7 @@ class CBackend(NativeBoundsFacts):
             # authority/fixed-region call the narrower walks would recognize.
             self.authority_enabled = self.region_enabled = False
         else:
-            self.region_enabled, self.authority_enabled = uses_regions_and_authority(self.ir)
+            self.region_enabled, self.authority_enabled = uses_regions_and_authority(self.ir, self._contents)
         self.region_only = profile == "freestanding" and self.region_enabled
         external = {fn.value for fn in self.ir.tests}
         self.external_functions = external

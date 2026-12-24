@@ -9,9 +9,10 @@ from unittest import mock
 
 from crank_lang.backends.c import backend
 from crank_lang.backends.c.backend import CBackend, _NameScan, _Survey, referenced_names
+from crank_lang.backends.c.emitted_c import _FunctionContents
 from crank_lang.backends.shared import backend_arena
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.frontend.frontend import static_tables
+from crank_lang.frontend.frontend import clone_ast, static_tables
 from crank_lang.frontend.modules import ModuleLoader
 from crank_lang.ir.ir import lower
 
@@ -57,6 +58,7 @@ class SeparateWalks(CBackend):
     """The backend with the walks that the survey replaced."""
     def _initialize(self, ir, **options):
         survey = mock.Mock()
+        survey.uses_arena = backend_arena.uses_arena
         survey.without_unused_arena = backend_arena.without_unused_arena
         survey.without_unused_random = backend.without_unused_random
         survey.with_tables = lambda functions: functions
@@ -118,6 +120,58 @@ class SetupSurvey(unittest.TestCase):
             self.assertEqual([t.symbol for t in static_tables(kept)],
                              [t.symbol for t in static_tables(ir.functions.values())])
             if name == "heap": self.assertEqual([fn.value for fn in kept], ["weight"])
+
+    def test_the_arena_flag_is_that_of_the_whole_walk(self):
+        answers = set()
+        for name, ir in self.programs.items():
+            for key in (None, *ir.functions):
+                # Each function alone too, without a signature that settles the question.
+                program = ir if key is None else replace(ir, functions={key: ir.functions[key]})
+                found = _Survey().uses_arena(program)
+                self.assertEqual(found, backend_arena.uses_arena(program), (name, key))
+                if not backend_arena.signature_uses_arena(program): answers.add(found)
+        self.assertEqual(answers, {True, False})
+
+    def test_a_session_asks_a_function_for_regions_again_only_when_it_changed(self):
+        fixed = lowered('''import "base:mem"
+error Error { include mem.ArenaError }
+fn main() -> Error!void {
+    mut raw = [8]u8 { 0, 0, 0, 0, 0, 0, 0, 0 }
+    mut space = try arena_from_slice(mut raw)
+    return
+}
+''')
+        programs = {**self.programs, "fixed": fixed}
+        flags = {name: backend_arena.uses_regions_and_authority(ir) for name, ir in programs.items()}
+        self.assertEqual(flags["fixed"], (True, False))
+        self.assertEqual(flags["heap"], (False, True))
+        self.assertEqual(flags["plain"], (False, False))
+        walk, walked = backend_arena._region_and_authority, []
+
+        def counted(functions, *known):
+            functions = list(functions)
+            walked.extend(functions)
+            return walk(functions, *known)
+        with mock.patch.object(backend_arena, "_region_and_authority", counted):
+            kept = {}
+            for name, ir in programs.items():
+                first = _FunctionContents(kept)
+                self.assertEqual(backend_arena.uses_regions_and_authority(ir, first), flags[name])
+                walked.clear()
+                second = _FunctionContents(first.staged)
+                self.assertEqual(backend_arena.uses_regions_and_authority(ir, second), flags[name])
+                self.assertEqual(walked, [])
+                self.assertEqual(second.staged, first.staged)  # only the functions of the last request stay
+                kept = second.staged
+            # The control: a function that starts to use a region is another function, though its name stays.
+            main = clone_ast(programs["plain"].functions["main"])
+            plain = replace(programs["plain"], functions={**programs["plain"].functions, "main": main})
+            first = _FunctionContents(None)
+            self.assertEqual(backend_arena.uses_regions_and_authority(plain, first), (False, False))
+            main.children = clone_ast(fixed.functions["main"].children)
+            walked.clear()
+            self.assertEqual(backend_arena.uses_regions_and_authority(plain, _FunctionContents(first.staged)), (True, False))
+            self.assertEqual(walked, [main])
 
     def test_a_node_the_survey_does_not_know_is_searched(self):
         ir, survey = self.programs["heap"], _Survey()
