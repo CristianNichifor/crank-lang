@@ -1,6 +1,6 @@
 # A private edit in 200 ms (design)
 
-Status: proposal, 2026-12-24. Nothing here is built. It continues slices F and G of
+Status: agreed, 2026-12-24. Nothing here is built. It continues slices F and G of
 [module interfaces](module-interfaces-design.md). Measurements are for commit 6ef25560.
 
 **Recommendation.** Build the compiler session on the module store that `crank check --cache on`
@@ -171,10 +171,12 @@ riskiest assumption at the lowest cost. Each slice is one pull request that can 
 Limits for every slice: no instruction count of a compiled program rises, a cold build costs at most 1% more,
 and memory held after an edit on kv stays under 20 MB (today the session holds 10.3 MB and the store 4.3 MB).
 
-## 9. Questions for the owner
+## 9. Decisions
 
-| # | Question | Recommended answer |
+Agreed by the owner on 2026-12-24.
+
+| # | Question | Decision |
 | --- | --- | --- |
 | Q1 | Is the goal 200 ms to the C text, or to a finished binary? | To the C text. Clang's time for the edited unit comes on top and has not been measured here |
 | Q2 | May an edit with an error stay slower at first? | Yes; it needs its own design |
-| Q3 | Remove the old sessions in slice 5? | Yes. Two reuse systems double the risk (module interfaces, Q4) |
+| Q3 | Remove the old sessions in slice 5? | Yes, once the new session replaces them. Two reuse systems double the risk (module interfaces, Q4) |
