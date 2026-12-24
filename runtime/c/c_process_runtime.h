@@ -5,15 +5,31 @@
 #include <spawn.h>
 #include <sys/wait.h>
 extern char **environ;
+#if defined(__linux__) || defined(__APPLE__)
+/* Close-on-exec from the start: a child that another thread starts between two
+   calls would inherit the file. Generated C may select POSIX feature macros
+   that hide the declaration. */
+extern int mkostemp(char *, int);
+#define uni_process_temporary(name) mkostemp(name,O_CLOEXEC)
+#else
+static int uni_process_temporary(char *name) {
+    int handle=mkstemp(name);
+    if (handle>=0 && fcntl(handle,F_SETFD,FD_CLOEXEC)<0) {
+        unlink(name); close(handle);
+        return -1;
+    }
+    return handle;
+}
+#endif
 static int uni_process_capture(void) {
     const char *folder=getenv("TMPDIR");
     char name[4096];
     if (!folder || !*folder) folder="/tmp";
     if (snprintf(name,sizeof name,"%s/crank-process-XXXXXX",folder)>=(int)sizeof name) return -1;
-    int handle=mkstemp(name);
+    int handle=uni_process_temporary(name);
     if (handle<0) return -1;
-    /* Do not let a child write to a named file or inherit a capture handle. */
-    if (unlink(name)<0 || fcntl(handle,F_SETFD,FD_CLOEXEC)<0) {
+    /* Do not let a child write to a named file. */
+    if (unlink(name)<0) {
         close(handle);
         return -1;
     }

@@ -344,11 +344,11 @@ for offset, expected in ((0, b"out"), (4, b"err")):
 """], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=10)
 
     def test_native_capture_setup_failure_prevents_spawn(self):
-        # Fail either safety step on the second file. Both descriptors must
-        # close, and a child must never write to a still-named output file.
+        # Fail to create or to unlink the second file. Every descriptor must close, and a child
+        # must never write to a still-named output file or see one that is not close-on-exec yet.
         source = self.folder / "capture.c"
         source.write_text(WINDOWS_CAPTURE if WINDOWS else r"""
-#define _DEFAULT_SOURCE 1
+#define _GNU_SOURCE 1
 #define _DARWIN_C_SOURCE 1
 #include <assert.h>
 #include <errno.h>
@@ -364,17 +364,15 @@ for offset, expected in ((0, b"out"), (4, b"err")):
 #include "c_files_runtime.h"
 #pragma clang diagnostic pop
 static int files[2], count, refuse_unlink;
-static int capture(char *name) {
+static int capture(char *name, int flags) {
     assert(count < 2);
-    return files[count++] = mkstemp(name);
+    if (count == 1 && refuse_unlink == 0) { errno = EMFILE; return files[count++] = -1; }
+    return files[count++] = mkostemp(name, flags);
 }
 static int remove_name(const char *name) {
+    assert(fcntl(files[count-1], F_GETFD) & FD_CLOEXEC);
     if (count == 2 && refuse_unlink == 1) { errno = EACCES; return -1; }
     return unlink(name);
-}
-static int set_flags(int fd, int op, int flags) {
-    if (count == 2 && refuse_unlink == 0) { errno = EIO; return -1; }
-    return fcntl(fd, op, flags);
 }
 #include <sys/wait.h>
 #include <sys/resource.h>
@@ -398,11 +396,9 @@ static ssize_t store(int fd, const void *data, size_t size) {
 #endif
 #define waitpid check_wait
 #define clock_gettime(id, ts) (wait_fault == 1 ? -1 : clock_gettime(id, ts))
-#define mkstemp capture
+#define mkostemp capture
 #define unlink remove_name
-#define fcntl set_flags
 #include "c_process_runtime.h"
-#undef fcntl
 #undef waitpid
 #undef clock_gettime
 int main(void) {
@@ -415,7 +411,7 @@ int main(void) {
         assert(!memcmp(handles, "????????", 8));
         assert(count == 2 && access("marker", F_OK) == -1);
         for (int i = 0; i < count; ++i)
-            assert(files[i] >= 0 && fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
+            assert(fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
     }
 
     /* A zero budget still launches. Before returning the timeout, the
@@ -498,7 +494,7 @@ int main(void) {
     assert(unlink("log") == 0);
 #endif
 
-    /* The two captures must stay separate even if mkstemp can take fd 0
+    /* The two captures must stay separate even if mkostemp can take fd 0
        and fd 1, and the parent must not acquire new standard streams. */
     count = 0;
     refuse_unlink = -1;
