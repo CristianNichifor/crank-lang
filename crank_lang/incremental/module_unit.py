@@ -10,7 +10,7 @@ import re
 from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty, is_host, _TASK_FORMS_PARSED
 from crank_lang.frontend.modules import ModuleLoader, trait_module, _BUNDLED_FOLDERS
 from crank_lang.frontend.traits import impl_self_type, source_name
-from crank_lang.ir.ir import lower
+from crank_lang.ir.ir import _lower_owned_fresh
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.semantics.affine import Affine
 from crank_lang.semantics.arena_provenance import summaries_without_allocators
@@ -103,7 +103,8 @@ class CheckedModule(PlainData):
             raise Fault(first.code, first.message, first.token, first.hint)
         checker.include_tests = not unit.number
         self.analysed = [name for name, form in self.forms.items() if form.kind == "fn" and not compiled_by_importers(form) and not form.attrs.get("trait_dispatch")]
-        ir = lower(checker, _observe=self._observe)
+        # The forms kept for importers are copies, so lowering may consume the trees of this unit.
+        ir = _lower_owned_fresh(checker, _observe=self._observe)
         self._infer(ir, permissions)
         self.warnings = checker.warnings
         # The interpreter, which crank check asks last, refuses these programs by their whole tree.
@@ -309,4 +310,4 @@ class ModuleUnit(ModuleLoader):
     def check(self, program, **options):
         # Only what has facts stands without a body.
         imported = {name: module.imported[name] for module in self.adopted.values() for name in module.imported if name in self.taken}
-        return super().check(program, imported=imported, **options)
+        return super().check(program, imported=imported, _owned_generic_data=True, **options)
