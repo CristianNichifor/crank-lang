@@ -153,7 +153,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.assertIn("invalid status success", "\n".join(self.check()["issues"]))
 
     def test_green_summaries_do_not_cover_missing_or_skipped_linux_jobs(self):
-        missing = {"units (x64 shards 3 7 11) / phase", "corpus (arm64 shards 1 3) / phase",
+        missing = {evidence.shard_jobs("x64")["units", 3][0], evidence.shard_jobs("arm64")["corpus", 1][0],
                    "Wasmtime (x64) / phase", "tools (arm64) / tool versions", "kernel K0 checks (x64)"}
         checks = self.pr["statusCheckRollup"]
         checks[:] = [row for row in checks if row["name"] not in missing]
@@ -449,5 +449,5 @@ class ReleaseEvidenceTests(unittest.TestCase):
             evidence.check_linux(report, Path(tmp), self.pr, self.checkouts)
         self.assertFalse(report["ok"])
         self.assertEqual(report["linux_reports"], {})
-        for job in ("Wasmtime (arm64)", "units (x64 shards 0 4 8)", "corpus (arm64 shards 1 3)"):
+        for job in ("Wasmtime (arm64)", evidence.shard_jobs("x64")["units", 0][0], evidence.shard_jobs("arm64")["corpus", 1][0]):
             self.assertIn(job, str(report["issues"]))
