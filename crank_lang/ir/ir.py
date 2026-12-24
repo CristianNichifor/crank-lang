@@ -11,7 +11,7 @@ import math
 from crank_lang.semantics import affine
 from collections import deque
 from weakref import proxy
-from crank_lang.frontend.frontend import Node, Token, Ty, VOID, Fault, Checker, clone_ast, _TASK_FORMS_PARSED, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
+from crank_lang.frontend.frontend import Node, Token, Ty, VOID, Fault, Checker, clone_ast, _TASK_FORMS_PARSED, TYPE_OPERAND_POSITIONS, native_only_feature_token, may_spell_native_only, RAW_POINTER_TYPES
 from crank_lang.frontend.instance_chains import InstanceChains, release_owner
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
@@ -271,7 +271,10 @@ class Lowerer:
         # target restrictions before erasing source declarations and bodies.
         from crank_lang.tooling.compiler_profile import phase
         with phase("native evidence"):
-            self.ir.source_native_only_token = native_only_feature_token(checker.program)
+            # A loader's checker holds the text of every module, bodies of imported ones aside.
+            sources = getattr(checker, "source_inputs", None)
+            if not sources or checker.imported or may_spell_native_only(sources.values()):
+                self.ir.source_native_only_token = native_only_feature_token(checker.program)
         if self._function_reuse is not None:
             # Reuse the producer's target-restriction evidence before any body
             # lookup or capture. Do not memoize a negative fact on mutable IR.
