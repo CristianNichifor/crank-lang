@@ -75,3 +75,69 @@ def bounded_updates(function, loop, decisions):
         for n in body:
             if n.kind == "name" and n.attrs.get("binding") == binding and id(n) not in writes:
                 _reject(function, n, "unaccounted use of a guarded accumulator")
+
+
+def _largest(function, node, index):
+    """Largest value of an unsigned round amount; rejects what could wrap or call."""
+    row = INTEGER_TYPES.get(node.attrs["resolved"].name)
+    if row is None or row.signed:
+        _reject(function, node, "round amount is not unsigned")
+    if node.kind == "literal" and type(node.value) is int and 0 <= node.value <= row.high:
+        return node.value
+    if node.kind == "name":
+        return row.high - (node.attrs.get("binding") == index)
+    if node.kind == "index" and node.children[0].kind == "name":
+        _largest(function, node.children[1], index)
+        return row.high
+    if node.kind == "cast":
+        return min(row.high, _largest(function, node.children[0], index))
+    if node.kind == "binary":
+        left, right = (_largest(function, child, index) for child in node.children)
+        if node.value == "&":
+            return min(left, right)
+        if node.value == "%" and node.children[1].kind == "literal" and right:
+            return min(left, right - 1)
+        if node.value in {"+", "*"}:
+            value = left + right if node.value == "+" else left * right
+            if value <= row.high:
+                return value
+    _reject(function, node, "unbounded round amount")
+
+
+def range_updates(function, loop, decisions):
+    """Every round adds each charged step once, and nothing else in the loop writes or reads a sum."""
+    guard, body = loop.children[0], loop.attrs["body"]
+    index, end = guard.children
+    counter = INTEGER_TYPES.get(index.attrs["resolved"].name)
+    root = index.attrs.get("binding")
+    step = body[-1]
+    if end.kind == "member" and end.value == "len" and end.children[0].kind == "name":
+        measured = end.children[0].attrs.get("binding")
+    else:
+        measured = end.attrs.get("binding") if end.kind == "name" else None
+    if (guard.value != "<" or counter is None or counter.signed or index.kind != "name" or root is None
+            or measured is None and end.kind != "literal" or step.kind != "assign" or step.value != "+="
+            or step.children[0].attrs.get("binding") != root or step.children[1].value != 1):
+        _reject(function, loop, "missing unsigned unit-step range")
+    charged, targets = {}, {}
+    for update in body[:-1]:
+        if update.kind != "assign" or update.value != "+=" or update.children[0].kind != "name":
+            _reject(function, update, "range sum body must only add")
+        target, amount = update.children
+        row = INTEGER_TYPES.get(target.attrs["resolved"].name)
+        binding = target.attrs.get("binding")
+        limit, _, sites = decisions.get(target.value, (None, 0, ()))
+        if (row is None or row.signed or limit != row.high or amount.attrs["resolved"] != target.attrs["resolved"]
+                or sites.count(id(update)) != 1):
+            _reject(function, update, "wrong range accumulator")
+        if (binding is None or binding in (root, measured)
+                or targets.setdefault(target.value, binding) != binding):
+            _reject(function, update, "unstable accumulator binding")
+        charged.setdefault(target.value, []).append(_largest(function, amount, root))
+    if (set(charged) != set(decisions)
+            or any(len(charged[name]) != len(sites) or sum(charged[name]) != step or not 0 < step <= limit
+                   for name, (limit, step, sites) in decisions.items())):
+        _reject(function, loop, "entry guard does not cover the accumulated step")
+    for update in body[:-1]:
+        if any(n.kind == "name" and n.attrs.get("binding") in targets.values() for n in nodes([update.children[1]])):
+            _reject(function, update, "unaccounted use of a guarded accumulator")

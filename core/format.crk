@@ -259,7 +259,13 @@ fn scalar_count(data: []u8) -> usize {
 // against the room left first, so a failure writes nothing.
 export fn padded_text(w: mut Writer, data: []u8, padding: Padding) -> Error!void {
     if padding.fill >= 128 { return fill_not_ascii() }
-    let scalars = scalar_count(data)
+    return padded(mut w, data, scalar_count(data), padding)
+}
+
+// data holds that many scalar values, and padding.fill is ASCII. Digits are one
+// byte each, so numbers skip the count: reading digits back in wide loads right
+// after they were stored in pairs stalled every padded number.
+fn padded(w: mut Writer, data: []u8, scalars: usize, padding: Padding) -> Error!void {
     mut pad: usize = 0
     if padding.width > scalars { pad = padding.width - scalars }
     if pad > room(mut w) or data.len > room(mut w) - pad { return buffer_full() }
@@ -277,15 +283,17 @@ export fn padded_text(w: mut Writer, data: []u8, padding: Padding) -> Error!void
 }
 
 export fn padded_u64(w: mut Writer, value: u64, padding: Padding) -> Error!void {
+    if padding.fill >= 128 { return fill_not_ascii() }
     mut digits = [20]u8 { repeat 0 }
     let count = try format_digits.decimal_u64(mut digits, 0, value)
-    return padded_text(mut w, digits[0..count], padding)
+    return padded(mut w, digits[0..count], count, padding)
 }
 
 export fn padded_i64(w: mut Writer, value: i64, padding: Padding) -> Error!void {
+    if padding.fill >= 128 { return fill_not_ascii() }
     mut digits = [20]u8 { repeat 0 }
     let count = try format_digits.decimal_i64(mut digits, 0, value)
-    return padded_text(mut w, digits[0..count], padding)
+    return padded(mut w, digits[0..count], count, padding)
 }
 
 // At least digits decimal digits, with leading zeros; a minus sign comes
