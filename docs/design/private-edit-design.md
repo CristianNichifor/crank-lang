@@ -162,13 +162,13 @@ not walk function bodies, or it becomes today's session again.
 
 | Case | Behaviour |
 | --- | --- |
-| An edit with an error | the store only answers "no fault", so the ordinary check writes the message: about the cost of today |
+| An edit with an error | a session (`--watch`, the language server) answers for one faulty module from its store (`module_faults.py`); elsewhere the store only answers "no fault", and the ordinary check writes the message |
 | `own fn`, `closure_in`, C declarations, files per target, an arena held by a task | the whole program is compiled, as with `--cache on` |
 | An edit of an exported signature or generic body | the module and every module that used it |
 | The first request | about today's cold cost, plus keeping the records |
 
-The 200 ms goal is for private edits without an error. A fast answer for errors needs proof that the
-store's own diagnostics equal the ordinary ones; that is a separate design.
+The 200 ms goal is for private edits without an error. `tests/test_module_faults.py` compares the
+store's own diagnostics with the ordinary ones over random edits.
 
 ## 7. Correctness
 

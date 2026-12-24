@@ -4,7 +4,7 @@ Run: python3 crank lsp
 
 Each edit rechecks the document and its open importers as entry modules with
 the real ModuleLoader and Checker. An entry under edit also has a ModuleStore,
-which checks only the modules that the edit can reach. When it finds no fault,
+which checks only the modules that the edit can reach. When it knows the answer,
 that is published, and the symbol index is made when the client is idle or
 asks for something that needs it (lsp_store). Open buffers overlay the files on disk, and
 one process-local ParseCache reuses parse trees of modules whose text did not
@@ -627,8 +627,8 @@ class Server:
 
     def _finish(self, later):
         """The Analysis of the texts that a store checked."""
-        analysis = self._analyse(later.path, later.sources, digests=later.digests, stop=self.superseded)
-        if any(analysis.grouped.values()) and self.analyses.unfinished(later.path) is later:
+        analysis = self._analyse(later.path, later.texts, digests=later.digests, stop=self.superseded, check_ownership=later.ownership)
+        if analysis.grouped != later.grouped and self.analyses.unfinished(later.path) is later:
             # The store was wrong. That is a fault of the compiler, and must not hide one of the program.
             targets = {}
             self._remember_diagnostics(later.path, analysis, targets)
@@ -762,14 +762,18 @@ class Server:
             item["data"] = {"replacement": issue["replacement"]}
         return item
 
-    def _update_diagnostics(self, path, targets, *, saved=False, typed=False, unparsed=False):
+    def _update_diagnostics(self, path, targets, *, saved=False, typed=False, edited=()):
         # The documentation of items is checked with the symbols of the full analysis.
-        store = None if self.check_item_docs or unparsed else self.stores.check(path, self.documents, typed)
-        if store is not None:
+        checked = None
+        if not self.check_item_docs:
+            # Half a word is the usual state of a text under edit. A store that has only this to say is not worth its start.
+            make = typed and (path in self.stores.held or all(map(self._parses, edited)))
+            checked = self.stores.check(path, self.documents, make, saved)
+        if checked is not None:
             self.count_garbage()
-            self.analyses[path] = self.last_good[path] = Later(path, store, self._finish)
-            targets.update(dict.fromkeys((path, *self.published.get(path, ()))))
-            self.published[path] = {path: []}
+            later = self.analyses[path] = Later(path, *checked, self._finish, saved)
+            if later.loaded: self.last_good[path] = later
+            self._remember_diagnostics(path, Analysis(later.sources, None, None, later.grouped), targets)
             return
         self._remember_diagnostics(path, self.analyse(path, check_ownership=True) if saved else self.analyse(path), targets)
 
@@ -816,8 +820,31 @@ class Server:
         offset = self.lines_of(analysis, path).offset(params["position"], self.encoding)
         return path, analysis, offset, analysis.index.at(path, offset)
 
+    def _before_the_fault(self, path, offset):
+        """(the last analysis of path that had a program, what stood there at offset, a function from places in its text to
+        places in the buffer), or None. Only places before and after everything that was edited since are known."""
+        good = self.last_good.get(path)
+        if good is None or path not in good.sources: return None
+        old, new = good.sources[path], self.text_of(path)
+        same = len(os.path.commonprefix((old, new)))
+        after = len(os.path.commonprefix((old[same:][::-1], new[same:][::-1])))
+        def moved(place, source, target):
+            if place <= same: return place
+            return place + len(target) - len(source) if place >= len(source) - after else None
+        place = moved(offset, new, old)
+        found = None if place is None else good.index.at(path, place)
+        if found is None: return None
+        # An edit inside the name makes it another one.
+        if moved(found[0], old, new) is None or moved(found[1], old, new) != moved(found[0], old, new) + found[1] - found[0]: return None
+        return good, found, lambda place: moved(place, old, new)
+
     def definition(self, params):
         path, analysis, offset, found = self._occurrence(params)
+        if analysis.program is None:
+            if (before := self._before_the_fault(path, offset)) is None or before[1][3] is None: return None
+            good, (*_, (file, start, end)), moved = before
+            if file != path: return [self._location(good, file, start, end)]
+            return None if moved(start) is None or moved(end) is None else [self._location(analysis, path, moved(start), moved(end))]
         if found is not None and found[3] is not None:
             return [self._location(analysis, *found[3])]
         return self._declaration_fallback(path, analysis, offset)
@@ -1272,6 +1299,10 @@ class Server:
     def hover(self, params):
         path, analysis, offset, found = self._occurrence(params)
         lines = self.lines_of(analysis, path)
+        if analysis.program is None:
+            if (before := self._before_the_fault(path, offset)) is None: return None
+            _, (start, end, text, _), moved = before
+            return {"contents": {"kind": "markdown", "value": f"```crank\n{text}\n```"}, "range": self._range(lines, moved(start), moved(end))}
         if lines.source[offset:offset + 1] == "[":
             line = _bisect(lines.starts, offset)
             check = analysis.retained_check(path, line + 1, offset - lines.starts[line] + 1)
@@ -1426,7 +1457,9 @@ class Server:
         """Make the analyses that wait, that of the last edit first, until enough() or a text changes."""
         for entry in sorted(self.analyses, key=lambda entry: entry != self.last_edited):
             if enough(): return
-            try: self.analyses[entry]
+            try:
+                # Without a program, hover, definition and completion ask the last analysis that had one.
+                if self.analyses[entry].program is None: self.last_good.get(entry)
             except Superseded: return
             except Exception: pass  # the request that needs it reports this
 
@@ -1441,8 +1474,6 @@ class Server:
 
         typed: after an edit in a buffer, which will not be the last one, so the entries get stores."""
         self.stores.refresh += 1
-        # Half a word is the usual state of a text under edit. No store has to find that out for each entry.
-        unparsed = typed and not all(map(self._parses, edited))
         # A newly created target variant or a changed manifest can change
         # resolution without modifying any previously loaded source.
         if rediscover:
@@ -1457,7 +1488,7 @@ class Server:
             if entry in self.documents:
                 others = changed - {entry}
                 if others and reads(entry, others): self.last_good.pop(entry, None)
-                self._update_diagnostics(entry, targets, saved=saved, typed=typed, unparsed=unparsed)
+                self._update_diagnostics(entry, targets, saved=saved, typed=typed, edited=edited)
             else:
                 targets.update(dict.fromkeys(self.published.pop(entry, ())))
         for entry in self.documents:
@@ -1467,7 +1498,7 @@ class Server:
                 # Completion may retain a broken document's previous index,
                 # but it must never retain a superseded imported interface.
                 self.last_good.pop(entry, None)
-                self._update_diagnostics(entry, targets, saved=saved, typed=typed, unparsed=unparsed)
+                self._update_diagnostics(entry, targets, saved=saved, typed=typed, edited=edited)
         self._publish_targets(targets)
 
     def handle(self, message):

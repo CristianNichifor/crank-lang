@@ -21,7 +21,8 @@ import sys
 import time
 
 from crank_lang.frontend import frontend, target_files
-from crank_lang.incremental.module_store import ModuleStore, WholeProgram
+from crank_lang.incremental.module_faults import FaultStore
+from crank_lang.incremental.module_store import WholeProgram
 from crank_lang.incremental.program_join import session_request
 
 POLL = 0.05      # seconds between two looks at the files after a change
@@ -108,12 +109,13 @@ class Watch:
         self.files, self.store = Files(), None
 
     def stored(self, file):
-        """(Checked, the store) of a program without a fault; (None, the store) when the ordinary check must answer."""
+        """(Checked, the store) of a program; (None, the store) when the ordinary check must answer."""
         entry, store = Path(file).resolve(), self.store
         if store is None or store.entry != entry or store.crowded():
-            store = self.store = ModuleStore(entry)
-        try: return store.check_resident(), store
+            store = self.store = FaultStore(entry)
+        try: found = store.check_resident()
         except WholeProgram: return None, store
+        return None if found.warnings is None else found, store
 
     def settle(self, read=False):
         """Wait until the changed files stay as they are; the paths that then differ from what was checked."""

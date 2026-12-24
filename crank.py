@@ -316,10 +316,15 @@ def bundled_module_arguments(args):
 def check_from_cache(args, source, stored=None):
     """The result of crank check --cache, or None when the ordinary check must answer.
 
-    stored gives (Checked or None, the store) for a file; without it the files in .crank-cache do."""
+    stored gives (Checked or None, the store) for a file; without it the files in .crank-cache do.
+    A Refused among them is reported as the ordinary check does."""
     if stored is None: from crank_lang.incremental.module_cache import check_cached as stored
     found, store = stored(args.file)
     if found is None: return None
+    if found.diagnostics:
+        if not found.loaded: raise found.fault()
+        from types import SimpleNamespace
+        return evaluate(source, "check", args.file, args.steps, (None, SimpleNamespace(functions=()), found.diagnostics))
     if args.cache == "verify":
         from crank_lang.incremental.module_cache import differences
         wrong = [f"{path}: {name} ({group})" for path, name, group in differences(store)]
