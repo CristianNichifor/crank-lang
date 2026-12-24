@@ -122,11 +122,11 @@ def quick(base, budget, jobs, only_list=False):
     picked, left, times = choice['picked'], choice['left'], choice['times']
     stem = {test: Path(test).stem for test in picked + left}
     print(f"{len(choice['changed'])} files changed since {base}: running {len(picked)} of {len(choice['tests'])} unit "
-          f'test modules on {jobs} processes')
+          f'test modules on {jobs} processes', flush=True)
     related = [test for test in left if test in choice['scores']]
     if left:
         print(f'Left to CI: {len(left)} slow modules, {len(related)} of them related to the change, first '
-              + ', '.join(f'{stem[test]} ({times[stem[test]]:.0f} s)' for test in related[:8]))
+              + ', '.join(f'{stem[test]} ({times[stem[test]]:.0f} s)' for test in related[:8]), flush=True)
     if only_list:
         print('\n'.join(picked))
         return 0
