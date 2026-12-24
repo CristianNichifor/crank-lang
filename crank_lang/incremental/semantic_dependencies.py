@@ -323,7 +323,7 @@ class _RecordingLoader(ModuleLoader):
     def visit(self, path, entry=False, import_token=None):
         if import_token is not None:
             self.import_edges.append(ImportIdentity(
-                import_token.file, str(Path(path).absolute()), str(Path(path).resolve()),
+                import_token.file, str(Path(path).absolute()), str(self.real(path)),
                 import_token.start, import_token.end, import_token.line, import_token.col))
         return super().visit(path, entry=entry, import_token=import_token)
 
@@ -367,8 +367,9 @@ def _permissions_identity(entry, loaded=False, table=None):
     so a reused result has passed the lock check (E802, E805) with exactly these."""
     from crank_lang.frontend.lockfile import config_identity
     from crank_lang.frontend.modules import ConfigError
-    if not loaded: table = load_permissions(entry)
-    try: extra = config_identity(entry)
+    folders = {}  # one observation lists each folder above entry once
+    if not loaded: table = load_permissions(entry, seen=folders)
+    try: extra = config_identity(entry, folders)
     except ConfigError as error: raise ValueError(str(error)) from None
     return ("" if table is None else table.identity) + extra
 
@@ -417,9 +418,10 @@ def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
         identities.append(SourceIdentity(path, _digest(raw), _digest(source.encode("utf-8"))))
     if str(Path(entry_path).resolve()) != resolved_entry:
         raise DependencyChanged("Entry path changed during checking")
-    for edge in loader.import_edges:
-        if str(Path(edge.requested_path).resolve()) != edge.resolved_path:
-            raise DependencyChanged(f"Import path changed during checking: {edge.requested_path}")
+    # A module that many others import is one path to resolve.
+    for requested, resolved in dict.fromkeys((edge.requested_path, edge.resolved_path) for edge in loader.import_edges):
+        if str(Path(requested).resolve()) != resolved:
+            raise DependencyChanged(f"Import path changed during checking: {requested}")
     if (_check_compiler and
             _compiler_identity(verify_executable_hash=_verify_executable_hash) != compiler):
         raise DependencyChanged("Compiler implementation changed during checking")

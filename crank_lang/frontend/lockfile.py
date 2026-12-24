@@ -73,8 +73,9 @@ def pinned_owner(path, pinned, project):
     """(name, path below the root) of the innermost pinned root that holds path, or None.
 
     A root that holds the project directory does not pin the files of the project."""
+    from crank_lang.frontend.modules import is_below
     for name, root in sorted(pinned.items(), key=lambda item: -len(item[1].parts)):
-        if root in path.parents:
+        if is_below(path, root):
             if project is not None and root in project.parents and (project == path.parent or project in path.parents): return None
             return name, path.relative_to(root).as_posix()
     return None
@@ -231,10 +232,12 @@ def _parse_lock(path, text):
     return document.get("compiler"), roots
 
 
-def lock_place(entry):
-    """(project directory, path of crank.lock, crank.toml or None) for the build that compiles entry."""
+def lock_place(entry, seen=None):
+    """(project directory, path of crank.lock, crank.toml or None) for the build that compiles entry.
+
+    seen is the caller's table of nearest_config."""
     from crank_lang.frontend.modules import nearest_config
-    config = nearest_config(entry)
+    config = nearest_config(entry, seen)
     project = (config.parent if config is not None else Path(entry).absolute().parent).resolve()
     return project, project / LOCK_FILE, config
 
@@ -343,11 +346,12 @@ def read_package(config, roots=None, loaded=None):
     return Package(str(config), name, tuple(sorted(allowed)))
 
 
-def config_identity(entry):
+def config_identity(entry, seen=None):
     """What a cached result depends on besides [permissions]: [package], the bytes of crank.lock and --unlocked.
 
-    "" for a program with neither, so its cached results stay as they were."""
-    project, lock, config = lock_place(entry)
+    "" for a program with neither, so its cached results stay as they were.
+    seen is the caller's table of nearest_config."""
+    project, lock, config = lock_place(entry, seen)
     package = read_package(config) if config is not None else None
     locked = ""
     if lock.is_file():
