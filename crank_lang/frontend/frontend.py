@@ -355,8 +355,9 @@ class Diagnostic:
 
     def __post_init__(self):
         # Text the compiler wrote is no source a user can open.
-        self.token = self.token.made_at or self.token
-        if self.notes: self.notes = tuple((message, token.made_at or token) for message, token in self.notes)
+        def written(token): return token.made_at or token if token is not None else None  # some faults have no place
+        self.token = written(self.token)
+        if self.notes: self.notes = tuple((message, written(token)) for message, token in self.notes)
 
     def issue(self):
         def location(token):

@@ -209,5 +209,11 @@ class EscapingClosureTests(unittest.TestCase):
         self.assertFalse(getattr(checker, 'escaping_done', False))
 
 
+class DiagnosticPlaceTests(unittest.TestCase):
+    def test_a_fault_without_a_place_stays_without_one(self):
+        from crank_lang.frontend.frontend import Diagnostic
+        self.assertIsNone(Diagnostic("E100", "no place", None, notes=(("nor here", None),)).token)
+
+
 if __name__ == '__main__':
     unittest.main()
