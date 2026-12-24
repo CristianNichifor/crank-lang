@@ -271,6 +271,34 @@ class Replay:
             for label, child in node.attrs["fields"].items():
                 yield child, fields[label]
 
+    def left_payloads(self, scrutinee, chain):
+        """After the arms of a match, an arm that took the payload meets one that left an owner.
+
+        The emitters stop tracking a Cleanup owner where it is taken, so the take must say
+        that the scrutinee still holds an owner on another path.
+        """
+        def reads(node, kind):
+            return node.kind == kind and node.children[0].value == scrutinee.value
+
+        variants = self.ir.records[scrutinee.attrs["resolved"].name].children
+        rest, takes, left = set(range(1, len(variants) + 1)), [], False
+        while chain is not None:
+            chain = [node for node in chain if node.kind != "drop"]  # the last-use drop of the scrutinee itself
+            test = chain[0].children[0] if len(chain) == 1 and chain[0].kind == "if" else None
+            tags = {n.attrs["tag"] for n in nodes([test]) if reads(n, "enum_is")} if test is not None else ()
+            arm, chain = (chain[0].attrs["body"], chain[0].attrs["else"]) if tags else (chain, None)
+            if not diverges(arm):
+                first = arm[0].children[0] if arm and arm[0].children else None
+                if first is not None and reads(first, "enum_take"):
+                    takes.append(first)
+                else:
+                    payloads = (variants[tag - 1].attrs.get("type") for tag in tags or rest)
+                    left = left or any(ty is not None and owns(ty, self.ir.records) for ty in payloads)
+            rest.difference_update(tags)
+        for take in takes:
+            if left and not take.attrs.get("payload_left"):
+                self.reject(take, "a match arm leaves an owned payload that nothing destroys")
+
     def block(self, body, unavailable, deferred, repeated, outer):
         unavailable, deferred = set(unavailable), set(deferred)
         declared, deferred_transfers = set(), set()
@@ -359,6 +387,7 @@ class Replay:
                 if node.attrs.get("borrow_alias"):
                     self.borrowed.add(identity)
                 elif str(node.value).startswith("@match_"):
+                    if identity in self.cleanup: self.left_payloads(node, body[1:])
                     if any(self.obligation(ty) for ty in node.attrs.get("unbound_payloads", ())):
                         self.reject(node, "MustConsume: unbound match payload")
                 elif identity in self.required:

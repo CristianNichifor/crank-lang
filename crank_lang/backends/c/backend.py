@@ -2114,7 +2114,8 @@ class CBackend(NativeBoundsFacts):
             if k == "enum_is": return self.temporary(BOOL,test)
             self.line(f"if (!({test})) {self.trap('R006', 'Invalid enum payload access')};")
             result = self.temporary(ty,f"({source}).payload.v_{tag}")
-            self.clear(source,self.ty(n.children[0]))
+            if n.attrs.get("payload_left"): self.zero(source,self.ty(n.children[0]))  # still tracked (enum_lowering)
+            else: self.clear(source,self.ty(n.children[0]))
             return result
         if k == "record":
             fields = list(n.attrs["fields"])

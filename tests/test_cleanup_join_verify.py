@@ -8,7 +8,7 @@ from crank_lang.backends.shared.backend_cleanup import CleanupScheduler
 from crank_lang.ir.exit_verify import exit_actions
 from crank_lang.ir.ir_verify import IRInvariantError
 from crank_lang.ir.ownership_verify import verify_moves
-from crank_lang.ir.pass_verify import verification
+from crank_lang.ir.pass_verify import nodes, verification
 from tools.checks.conformance import checked
 
 
@@ -32,6 +32,18 @@ fn plain(b: Buffer(u8), cond: bool) {
     while cond { if cond { let c = move b print(c.len) break } }
 }
 fn guard(b: Box, cond: bool) -> bool { return take(move b) and cond }
+enum Part { One(Item), Two { a: Item, b: i32 } }
+enum Slot { Empty, One(Item), Two(Item), Bytes(Buffer(u8)), Count(i32) }
+fn left(s: Slot) { match move s { Slot.One(i) { print(i.value) } _ { print("rest") } } }
+fn left_buffer(s: Slot) {
+    match move s { Slot.One(i) { print(i.value) } Slot.Bytes(_) {} Slot.Two(i) { print(i.value) } Slot.Empty {} Slot.Count(_) {} }
+}
+fn left_fields(p: Part) { match move p { Part.One(i) { print(i.value) } Part.Two { a: _, b: _ } {} } }
+fn none_left(s: Slot) {
+    match move s { Slot.One(i) { print(i.value) } Slot.Two(i) { print(i.value) } Slot.Bytes(b) { print(b.len) } _ { print("rest") } }
+}
+fn left_early(s: Slot) { match move s { Slot.One(i) { print(i.value) } _ { return } } }
+fn taken_early(s: Slot) { match move s { Slot.One(i) { print(i.value) return } _ { print("rest") } } }
 fn main() {}
 """
 
@@ -79,6 +91,22 @@ class CleanupJoinReplay(unittest.TestCase):
         last.kind, last.children, last.value = "break", [], None
         with verification("native"), self.assertRaisesRegex(IRInvariantError, "moved before a break"):
             verify_moves(ir, "loop")
+
+    def takes(self, ir, name):
+        return [n for n in nodes(ir.functions[name].children) if n.kind == "enum_take"]
+
+    def test_a_take_says_when_another_arm_leaves_an_owner(self):
+        # Without the mark the emitters stop tracking the scrutinee, and the payload left there leaks.
+        for name, marks in (("left", 1), ("left_buffer", 2), ("left_fields", 1), ("none_left", 0), ("left_early", 0), ("taken_early", 0)):
+            ir = deepcopy(self.ir)
+            marked = [take for take in self.takes(ir, name) if take.attrs.pop("payload_left", False)]
+            with self.subTest(name=name), verification("native"):
+                self.assertEqual(len(marked), marks)
+                if marks:
+                    with self.assertRaisesRegex(IRInvariantError, "leaves an owned payload that nothing destroys"):
+                        verify_moves(ir, "match")
+                else:
+                    verify_moves(ir, "match")
 
     def test_short_circuit_cannot_skip_move(self):
         ir = deepcopy(self.ir)

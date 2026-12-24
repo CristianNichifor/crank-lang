@@ -1,0 +1,291 @@
+// A payload that a match arm leaves unbound ends once, after that arm, also when another arm takes its own.
+import "base:cleanup"
+import "base:mem"
+import "core:option"
+
+error Error { include mem.Error, include task.Error, Refused = "refused" }
+
+type Handle { id: i32 }
+impl cleanup.Cleanup for Handle { fn cleanup(self: mut Handle) { print("drop", self.id) } }
+type Pair { first: Handle, second: Handle, n: i32 }
+
+enum Slot {
+    Empty
+    One(Handle)
+    Two(Handle)
+    Count(i32)
+    Bytes(Buffer(u8))
+    Both { left: Handle, right: Handle, n: i32 }
+}
+enum Deep { Plain(Handle), Record(Pair), Fixed([2]Handle), List(Buffer(Handle)), Maybe(Slot) }
+enum Either(comptime A: Type, comptime B: Type) { Left(A), Right(B) }
+
+fn bytes() -> Error!Buffer(u8) {
+    mut heap = system_allocator()
+    return try buffer.fill(mut heap, 3, 7 as u8)
+}
+fn handle(id: i32) -> Handle { return Handle { id: id } }
+fn pair(id: i32) -> Pair { return Pair { first: handle(id), second: handle(id + 1), n: id } }
+fn list(id: i32) -> Error!Buffer(Handle) {
+    mut heap = system_allocator()
+    mut all = try buffer.reserve(Handle, mut heap, 2)
+    try buffer.push(mut all, handle(id))
+    try buffer.push(mut all, handle(id + 1))
+    return move all
+}
+fn slot(kind: i32, id: i32) -> Error!Slot {
+    match kind {
+        0 { return Slot.Empty }
+        1 { return Slot.One(handle(id)) }
+        2 { return Slot.Two(handle(id)) }
+        3 { return Slot.Count(id) }
+        4 { return Slot.Bytes(try bytes()) }
+        _ { return Slot.Both { left: handle(id), right: handle(id + 1), n: id } }
+    }
+}
+fn deep(kind: i32, id: i32) -> Error!Deep {
+    match kind {
+        0 { return Deep.Plain(handle(id)) }
+        1 { return Deep.Record(pair(id)) }
+        2 { return Deep.Fixed([2]Handle {handle(id), handle(id + 1)}) }
+        3 { return Deep.List(try list(id)) }
+        _ { return Deep.Maybe(Slot.Two(handle(id))) }
+    }
+}
+fn check(fails: bool) -> Error!void { if fails { fail Error.Refused } }
+fn refused() -> Error!Slot { fail Error.Refused }
+
+fn wildcard(s: Slot) {
+    match move s {
+        Slot.One(h) { print("one", h.id) }
+        _ { print("rest") }
+    }
+    print("after")
+}
+fn ignored(s: Slot) {
+    match move s {
+        Slot.Empty {}
+        Slot.One(h) { print("one", h.id) }
+        Slot.Two(_) {}
+        Slot.Count(_) { print("count") }
+        Slot.Bytes(_) { print("bytes") }
+        Slot.Both { left: _, right: _, n: _ } { print("both") }
+    }
+    print("after")
+}
+fn ignored_fields(s: Slot) {
+    match move s {
+        Slot.One(h) { print("one", h.id) }
+        Slot.Two(h) { print("two", h.id) }
+        Slot.Bytes(data) { print("bytes", data.len) }
+        Slot.Both { left: _, right: _, n: _ } {}
+        Slot.Count(_) {}
+        Slot.Empty {}
+    }
+    print("after")
+}
+// The arm that takes holds no owner itself, and stands after those that leave one.
+fn takes_a_number(s: Slot) {
+    match move s {
+        Slot.One(_) { print("one") }
+        Slot.Both { left, right: _, n } { print("left", left.id, n) }
+        Slot.Count(n) { print("count", n) }
+        _ { print("rest") }
+    }
+    print("after")
+}
+fn deferred(s: Slot) {
+    match move s {
+        Slot.One(h) {
+            defer print("deferred", h.id)
+            print("one")
+        }
+        _ {
+            let own = handle(90)
+            defer print("deferred", own.id)
+            print("rest")
+        }
+    }
+    print("after")
+}
+fn nested(d: Deep) {
+    match move d {
+        Deep.Maybe(Slot.One(h)) { print("one", h.id) }
+        Deep.Maybe(Slot.Two(_)) { print("two") }
+        Deep.Plain(h) { print("plain", h.id) }
+        _ { print("rest") }
+    }
+    print("after")
+}
+fn deeper(d: Deep) {
+    match move d {
+        Deep.Plain(h) { print("plain", h.id) }
+        Deep.Record(_) { print("record") }
+        Deep.Fixed(_) { print("fixed") }
+        Deep.List(_) { print("list") }
+        Deep.Maybe(_) { print("maybe") }
+    }
+    print("after")
+}
+// The payload is itself an enum that another match takes apart.
+fn passed_on(d: Deep) {
+    match move d {
+        Deep.Maybe(s) {
+            print("maybe")
+            wildcard(move s)
+        }
+        Deep.Plain(_) { print("plain") }
+        _ { print("rest") }
+    }
+    print("after")
+}
+fn generic(comptime A: Type, comptime B: Type, e: Either(A, B)) {
+    match move e {
+        Either.Left(a) {
+            let held = [1]A {move a}
+            print("left", held.len)
+        }
+        Either.Right(_) { print("right") }
+    }
+    print("after")
+}
+fn optional(o: option.Option(Handle)) {
+    match move o {
+        option.Option.Some(_) { print("some") }
+        option.Option.None { print("none") }
+    }
+    print("after")
+}
+
+// 0 falls through, the others leave the arm early.
+fn leaves(s: Slot, how: i32) -> Error!i32 {
+    match move s {
+        Slot.One(h) {
+            if how == 1 { return h.id }
+            if how == 2 { fail Error.Refused }
+            try check(how == 3)
+            print("one")
+        }
+        _ {
+            if how == 1 { return 1 }
+            if how == 2 { fail Error.Refused }
+            try check(how == 3)
+            print("rest")
+        }
+    }
+    print("after")
+    return 0
+}
+fn one_side_leaves(s: Slot) -> i32 {
+    match move s {
+        Slot.One(h) { return h.id }
+        Slot.Two(h) { print("two", h.id) }
+        Slot.Empty { return 0 }
+        _ { print("rest") }
+    }
+    print("after")
+    return 1
+}
+fn rounds() -> Error!void {
+    outer: for kind in 0 as i32..6 {
+        for i in 0 as i32..3 {
+            match try slot(kind, kind * 10 + i) {
+                Slot.One(h) {
+                    if i == 1 { continue }
+                    if i == 2 { continue outer }
+                    print("one", h.id)
+                }
+                Slot.Count(n) { print("count", n) }
+                _ {
+                    if i == 0 { continue }
+                    if i == 2 { break }
+                    print("rest")
+                }
+            }
+            print("round", kind, i)
+        }
+    }
+}
+fn in_defer(kind: i32) -> Error!void {
+    let id = 60 + kind
+    defer print("last")
+    defer wildcard(slot(kind, id) catch Slot.Empty)
+    print("body")
+}
+fn from_catch(s: Error!Slot) {
+    match move s catch |_| { print("failed") return } {
+        Slot.One(h) { print("one", h.id) }
+        _ { print("rest") }
+    }
+    print("after")
+}
+fn caught(fails: bool) -> Error!Handle {
+    if fails { fail Error.Refused }
+    return handle(70)
+}
+fn caught_value(fails: bool) {
+    let h = caught(fails) catch |e| {
+        print("failed", e)
+        return
+    }
+    print("held", h.id)
+}
+fn caught_result(fails: bool) {
+    let h = caught(fails) catch |_| handle(71)
+    caught(fails) catch |_| handle(72)
+    print("held", h.id)
+}
+
+fn quiet_work(kind: i32) -> i32 {
+    match slot(kind, 80) catch Slot.Empty {
+        Slot.One(h) { return h.id }
+        Slot.Two(h) { print("two", h.id) }
+        _ { print("rest") }
+    }
+    return kind
+}
+fn tasks(executor: task.Executor) -> Error!i32 {
+    mut total: i32 = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn group, quiet_work(1)
+        let b = try spawn group, quiet_work(5)
+        total = try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+
+fn main(host: Host) -> Error!void {
+    for kind in 0 as i32..6 {
+        print("kind", kind)
+        wildcard(try slot(kind, 10))
+        ignored(try slot(kind, 20))
+        ignored_fields(try slot(kind, 25))
+        takes_a_number(try slot(kind, 30))
+        deferred(try slot(kind, 40))
+        for how in 0 as i32..4 { print(leaves(try slot(kind, 50), how) catch -1) }
+        print(one_side_leaves(try slot(kind, 55)))
+        try in_defer(kind)
+        from_catch(slot(kind, 65))
+    }
+    for kind in 0 as i32..5 {
+        print("deep", kind)
+        nested(try deep(kind, 10))
+        deeper(try deep(kind, 20))
+        passed_on(try deep(kind, 40))
+    }
+    nested(Deep.Maybe(Slot.One(handle(30))))
+    generic(Handle, Pair, Either.Left(handle(1)))
+    generic(Handle, Pair, Either.Right(pair(2)))
+    generic(i32, Buffer(Handle), Either.Left(3))
+    generic(i32, Buffer(Handle), Either.Right(try list(4)))
+    optional(option.Option.Some(handle(5)))
+    optional(option.Option.None)
+    try rounds()
+    caught_value(false)
+    caught_value(true)
+    caught_result(false)
+    caught_result(true)
+    from_catch(refused())
+    print("tasks", try tasks(task.parallel(host)))
+    print("live", live_allocations())
+}
