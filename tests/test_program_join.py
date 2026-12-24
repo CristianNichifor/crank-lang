@@ -1,8 +1,10 @@
 """The lowered modules of a store, joined, are the program of a clean build (private-edit-design.md, slice 3)."""
+import gc
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -177,6 +179,56 @@ class JoinedProgramTests(unittest.TestCase):
         try: Interpreter(program_join.join(store), lambda line: None, 20000, lambda count: b"", lambda data: None).run()
         except Fault: pass
         self.assertEqual(frozen(store), before, "interpreter")
+
+
+class RequestBoundaryTests(unittest.TestCase):
+    """session_request(): no collection while a request is answered, and the state from before on every way out."""
+
+    def setUp(self):
+        self.addCleanup(gc.enable if gc.isenabled() else gc.disable)
+
+    def test_collection_is_off_inside_and_as_before_afterwards(self):
+        for before in (True, False):
+            with self.subTest(before=before):
+                gc.enable() if before else gc.disable()
+                with program_join.session_request():
+                    self.assertFalse(gc.isenabled())
+                    with program_join.session_request(): self.assertFalse(gc.isenabled())
+                    self.assertFalse(gc.isenabled(), "the inner block must not turn it on")
+                self.assertEqual(gc.isenabled(), before)
+
+    def test_a_failed_request_restores_it(self):
+        gc.enable()
+        with self.assertRaises(WholeProgram):
+            with program_join.session_request():
+                with program_join.session_request(): raise WholeProgram("a fault")
+        self.assertTrue(gc.isenabled())
+
+    def test_nothing_changes_for_who_does_not_use_it(self):
+        gc.enable()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, text in PLAIN.items(): (Path(folder.name) / name).write_text(text)
+        store = program_join.keep(ModuleStore(Path(folder.name) / "main.crk"))
+        with patch.object(gc, "disable") as disable, patch.object(gc, "collect") as collect, patch.object(gc, "freeze") as freeze:
+            program_join.check_program(store)
+            program_join.verify(store)
+        self.assertEqual((disable.call_count, collect.call_count, freeze.call_count), (0, 0, 0))
+        self.assertTrue(gc.isenabled())
+
+    def test_a_session_collects_when_idle_and_at_the_latest_after_some_requests(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, text in PLAIN.items(): (Path(folder.name) / name).write_text(text)
+        store = program_join.keep(ModuleStore(Path(folder.name) / "main.crk"))
+        with program_join.session_request():
+            program_join.check_program(store)
+            self.assertIsNotNone(program_join.lowered_program(store, verified=True))
+        with patch.object(gc, "collect") as collect:
+            self.assertTrue(program_join.collect_after_request(store))
+            busy = [program_join.collect_after_request(store, idle=False) for _ in range(2 * program_join.COLLECT_AFTER)]
+        self.assertEqual(busy, ([False] * (program_join.COLLECT_AFTER - 1) + [True]) * 2)
+        self.assertEqual(collect.call_count, 3)
 
 
 class ControlTests(unittest.TestCase):

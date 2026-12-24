@@ -19,10 +19,15 @@ lowered again. Before the first check of a store the texts give a first answer a
 A module that holds a copy of a generic declaration of another file holds the places of that text, which
 no interface has: it is lowered again when that declaration moves (Keeping.started).
 
+A session that stays alive answers each request inside session_request(), which keeps cyclic collection
+out of the answer as the `crank` command does for a check, and collects afterwards (collect_after_request).
+
 difference() is the check: the joined program against a clean one, after renaming numbered names.
 verify() raises a compiler error that names the module and the part.
 """
 from collections import Counter, deque
+from contextlib import contextmanager
+import gc
 import re
 
 from crank_lang.frontend import generic_data
@@ -88,6 +93,7 @@ class Keeping:
         self.made_at = None      # the place of what the compiler makes once for the program
         self.under = {}          # file -> the facts of the program that its module was lowered under
         self.spans = {}          # file parsed in this request -> _spans() of it, until its module is checked
+        self.uncollected = 0     # requests since the last collection of collect_after_request()
 
     def facts(self): return self.provenance, self.made_at
 
@@ -176,6 +182,44 @@ def _places(ir, path, store):
             places[file] = None
         elif places.setdefault(file, {}) is not None: places[file][place] = declared[place]
     return places
+
+
+_REQUESTS = [0, False]  # session_request() blocks that are open, and whether collection was on before the first
+COLLECT_AFTER = 2       # requests that a session may answer without a collection (collect_after_request)
+
+
+@contextmanager
+def session_request():
+    """Answer one request of a session that stays alive, without cyclic collection while it is answered.
+
+    The `crank` command checks and builds with collection off, since its objects live until exit. A session
+    holds kept modules instead, and every collection inside a request would walk all of them. So a request
+    runs as the command does, and the session collects when the answer was given: collect_after_request().
+    The answer is to be given inside the block: when collection is on again, the next allocation starts one.
+    The state from before is restored on every way out, by the outermost block. Nothing else changes it:
+    who does not use this keeps the collector as it is."""
+    if not _REQUESTS[0]:
+        _REQUESTS[1] = gc.isenabled()
+        gc.disable()
+    _REQUESTS[0] += 1
+    try: yield
+    finally:
+        _REQUESTS[0] -= 1
+        if not _REQUESTS[0] and _REQUESTS[1]: gc.enable()
+
+
+def collect_after_request(store, idle=True):
+    """Collect what the last requests left in cycles; whether it did. For the session, after the answer was given.
+
+    With time to spare (idle) it collects each time. Without, at the latest after COLLECT_AFTER requests:
+    a request on applications/kv leaves about 1.1 MB in cycles, and what a session holds has a limit of 20 MB
+    (private-edit-design.md, section 8): 17.7 MB were held at most with 2, and 21.3 MB with 4."""
+    keeping = store.keep_lowered
+    keeping.uncollected += 1
+    if not idle and keeping.uncollected < COLLECT_AFTER: return False
+    keeping.uncollected = 0
+    gc.collect()
+    return True
 
 
 def keep(store):
