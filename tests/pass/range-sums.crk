@@ -1,0 +1,59 @@
+// A range loop that only sums may run without overflow checks behind one test
+// before the loop. Sums that end at the type's maximum fail that test and still
+// have to be right, and a reversed or empty range adds nothing.
+fn weighted(data: []u8, start: usize, end: usize, initial: u64) -> u64 {
+    mut sum = initial
+    for index in start..end { sum += (data[index] as u64) * ((index % 7) as u64 + 1) }
+    return sum
+}
+
+fn weighted_slowly(data: []u8, start: usize, end: usize, initial: u64) -> u64 {
+    mut sum = initial
+    mut index = start
+    while index < end {
+        let step = (data[index] as u64) * ((index % 7) as u64 + 1)
+        assert(sum <= 18446744073709551615 - step)
+        sum += step
+        index += 1
+    }
+    return sum
+}
+
+fn two_sums(data: []u8, initial: u32) -> [2]u32 {
+    mut low: u32 = 0
+    mut high = initial
+    for index in 0..data.len {
+        low += (data[index] & 15) as u32
+        high += data[index] as u32
+        high += 1
+    }
+    return [2]u32 {low, high}
+}
+
+fn grows(count: u32, initial: u32) -> u32 {
+    mut sum = initial
+    for index in 0..count { sum += index % 10 }
+    return sum
+}
+
+fn main() {
+    let data = [9]u8 {255, 0, 1, 254, 127, 128, 255, 255, 3}
+    let total = weighted(data, 0, 9, 0)
+    assert_equal(total, 4723)
+    for start in 0..10 {
+        for end in 0..10 {
+            assert_equal(weighted(data, start, end, 0), weighted_slowly(data, start, end, 0))
+        }
+    }
+    // The last round reaches the maximum.
+    assert_equal(weighted(data, 0, 9, 18446744073709551615 - total), 18446744073709551615)
+    assert_equal(weighted(data, 5, 5, 18446744073709551615), 18446744073709551615)
+    assert_equal(weighted(data, 9, 2, 18446744073709551615), 18446744073709551615)
+
+    let sums = two_sums(data, 7)
+    assert_equal(sums[0], 78)
+    assert_equal(sums[1], 1294)
+    assert_equal(two_sums(data, 4294967295 - 1287)[1], 4294967295)
+    assert_equal(grows(1000, 0), 4500)
+    assert_equal(grows(1000, 4294967295 - 4500), 4294967295)
+}

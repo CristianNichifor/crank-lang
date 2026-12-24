@@ -8,7 +8,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c import backend  # noqa: E402
 from crank_lang.backends.c.native_build import host_target  # noqa: E402
+from tools.checks.conformance import checked  # noqa: E402
 
 SOURCE = """module tests.bounded_sums
 import "core:host" as core_host
@@ -113,6 +115,33 @@ fn main() {
             run = subprocess.run([str(out / host_target().program_name)], capture_output=True, timeout=30)
             self.assertEqual(run.stdout, b'263 263\n18446744073709551615\n')
             self.assertEqual(run.returncode, 0)
+
+    def test_range_loop_sums_run_unchecked_behind_an_entry_proof(self):
+        def emitted(body, params='data: []u8, end: usize'):
+            source = f'module probe\nexport fn probe({params}) -> u64 {{\n    mut sum: u64 = 0\n    {body}\n    return sum\n}}\n'
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp, 'probe.crk')
+                path.write_text(source)
+                return backend.CBackend(checked(path)).generate()[0]
+
+        for body, step in (
+                ('for i in 0..end { sum += (data[i] as u64) * ((i % 7) as u64 + 1) }', 1785),
+                ('for i in 3..end { sum += (data[i] & 15) as u64  sum += 2 }', 17),
+                ('for i in 0..data.len { sum += data[i] as u64 }', 255),
+                ('for i in 0..9 { sum += data[i] as u64 }', 255)):
+            with self.subTest(body=body):
+                self.assertIn('<= (18446744073709551615ULL - (uni_u64)u_sum_', emitted(body))
+                self.assertIn(f') / {step}ULL) {{', emitted(body))
+        for body in (
+                'for i in 0..end { sum += i as u64 }',                       # no useful bound
+                'for i in 0..end { sum += (i as u64) / 2 }',                 # an operator without a bound
+                'for i in 0..end { sum += sum % 7 }',                        # reads the sum
+                'for i in 0..end { sum += data[i] as u64  sum = 1 }',        # another write
+                'for i in 0..end { if sum > 9 { break }  sum += 1 }',        # another statement
+                'for i in 0..=end { sum += data[i] as u64 }',                # one round more than end
+                'for i in 0..end { sum += data[i + end] as u64 }'):          # an addition that may wrap
+            with self.subTest(body=body):
+                self.assertNotIn('ULL - (uni_u64)', emitted(body))
 
 
 if __name__ == '__main__':

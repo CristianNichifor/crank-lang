@@ -1,0 +1,8 @@
+// expect: R002
+// The sum overflows at index 1, before index 2 leaves the array.
+fn weighted(data: []u8, end: usize, initial: u64) -> u64 {
+    mut sum = initial
+    for index in 0..end { sum += (data[index] as u64) * ((index % 7) as u64 + 1) }
+    return sum
+}
+fn main() { print(weighted([2]u8 {255, 255}, 5, 18446744073709551615 - 256)) }

@@ -79,3 +79,23 @@ class NativeSumAuditTests(TestCase):
         with verification("native"), patch.object(C, "magnitude_sum", forged):
             with self.assertRaisesRegex(IRInvariantError, "slice sum validation"):
                 C(checked(FIXTURE)).generate()
+
+    def test_range_sum_guard_must_cover_each_update(self):
+        source = Path("tests/pass/range-sums.crk")
+        plain = C(checked(source)).generate()[0]
+        with verification("native"):
+            self.assertEqual(C(checked(source)).generate()[0], plain)
+        original = backend.range_sums
+
+        def forged(loop):
+            result = original(loop)
+            return {name: corrupt(*decision) for name, decision in result.items()}
+
+        for corrupt in (
+                lambda limit, step, sites: (limit, step - 1, sites),
+                lambda limit, step, sites: (limit, step, sites + sites),
+                lambda limit, step, sites: (limit, step, sites[1:]),
+                lambda limit, step, sites: (limit >> 1, step, sites)):
+            with self.subTest(corrupt=corrupt), verification("native"), patch.object(backend, "range_sums", forged):
+                with self.assertRaisesRegex(IRInvariantError, "slice sum validation"):
+                    C(checked(source)).generate()
