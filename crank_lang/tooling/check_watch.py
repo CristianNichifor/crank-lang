@@ -32,7 +32,6 @@ SETTLE = 0.02    # seconds in which a changed file must stay as it is before it 
 GONE = 10        # so many times SETTLE for a file that is gone or empty: a save may be between two steps
 SETTLES = 150    # looks after which files that keep changing are checked as they are
 RETRIES = 3      # checks of one round whose files changed meanwhile, before an answer is given all the same
-SPARE_FILES = 64  # files that a store may remember besides twice those of the program
 
 
 class Closed(Exception):
@@ -111,13 +110,10 @@ class Watch:
     def stored(self, file):
         """(Checked, the store) of a program without a fault; (None, the store) when the ordinary check must answer."""
         entry, store = Path(file).resolve(), self.store
-        if store is None or store.entry != entry or len(store.files) > 2 * len(store.modules) + SPARE_FILES:
+        if store is None or store.entry != entry or store.crowded():
             store = self.store = ModuleStore(entry)
-        try: found = store.check_modules()
+        try: return store.check_resident(), store
         except WholeProgram: return None, store
-        # Only what the program imports now: the rest would stay for as long as the session does.
-        store.modules = {path: store.modules[path] for path in (*store.modules[store.entry].reach, store.entry)}
-        return found, store
 
     def settle(self, read=False):
         """Wait until the changed files stay as they are; the paths that then differ from what was checked."""

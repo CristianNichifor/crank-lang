@@ -27,8 +27,9 @@ from crank_lang.ir.stable_names import module_names
 from crank_lang.semantics.host_uses import Libraries, join_library_uses
 
 # Without one of these in the text of a module or of one below it, some passes over its unit have nothing to find.
-_WORDS = (*_NATIVE_ONLY_SPELLINGS, *TEXT_INTRINSICS)
+WORDS = (*_NATIVE_ONLY_SPELLINGS, *TEXT_INTRINSICS)
 _COMMENT = re.compile(r"//[^\n]*")
+SPARE_FILES = 64  # files that a store of a session may remember besides twice those of the program
 # own fn: which closures a call reaches follows from the whole program.
 _WHOLE = re.compile(r"\b(own\s+fn|closure_in)\b")
 # C: symbols must agree across modules, and a pointer has another form in the whole program.
@@ -59,7 +60,11 @@ class ModuleStore:
         self.keeps_calls = False  # whether the modules were checked under a table of permissions
         self._names, self.checked_names = None, ()  # now, and those that the modules were checked with
         self._named_from = None, None  # the files and imports of the last start, and the names made from them
-        self.held = {}  # file -> (digest of its bytes, its text, digest of the text, the words of _WORDS in it), as last read
+        self.held = {}  # file -> (digest of its bytes, its text, digest of the text, the words of WORDS in it), as last read
+
+    def exists(self, path):
+        """Whether there is a source of this name. An editor also has buffers."""
+        return path.is_file()
 
     def number(self, path):
         """A module keeps its number, so the names in an interface stay the same when imports change."""
@@ -92,6 +97,16 @@ class ModuleStore:
         except Fault as fault: raise WholeProgram(fault.diagnostic.code) from fault
         except RecursionError: raise WholeProgram("nesting") from None
 
+    def crowded(self):
+        """Whether a session should start another store: this one remembers too many files that are not in the program."""
+        return len(self.files) > 2 * len(self.modules) + SPARE_FILES
+
+    def check_resident(self):
+        """check_modules() for a store that a session keeps: what the program does not import any more goes."""
+        found = self.check_modules()
+        self.modules = {path: self.modules[path] for path in (*self.modules[self.entry].reach, self.entry)}
+        return found
+
     def _check_whole(self, reason):
         loader = ModuleLoader()
         try:
@@ -105,7 +120,7 @@ class ModuleStore:
         """Find every import below the entry before the first check: the names of modules follow from all of them."""
         loader = ModuleLoader()
         loader._entry = self.entry
-        if not self.entry.is_file(): raise WholeProgram("no entry")
+        if not self.exists(self.entry): raise WholeProgram("no entry")
         permissions = loader.load_permissions(None)
         # Only a check under a table keeps who calls what.
         if permissions is not None and not self.keeps_calls: self.modules.clear()
@@ -135,7 +150,7 @@ class ModuleStore:
 
     def _read(self, path, loader):
         asked(path)
-        if not path.is_file(): raise WholeProgram("missing module")
+        if not self.exists(path): raise WholeProgram("missing module")
         # The files of one module are compared with each other (E299), and a unit sees one of them.
         if file_target(path): raise WholeProgram("file for one target")
         source, text = self._text(path)
@@ -153,16 +168,21 @@ class ModuleStore:
         return targets.values()
 
     def _text(self, path):
-        """(text, its digest) of a file, which is always read. Bytes read before need no second decoding."""
+        """(text, its digest) of a file, which is always read."""
+        held = self.held[path] = self.read_file(path)
+        self.digests[str(path)] = "sha256:" + held[0]
+        self.sources[path], self.texts[path] = held[1:3]
+        return held[1:3]
+
+    def read_file(self, path):
+        """What held keeps of a file as it is now. Bytes read before need no second decoding."""
         raw = path.read_bytes()
         digest = sha256(raw).hexdigest()
         held = self.held.get(path)
         if held is None or held[0] != digest:
             with TextIOWrapper(BytesIO(raw)) as stream: source = stream.read()
-            held = self.held[path] = digest, source, sha256(source.encode()).hexdigest(), frozenset(word for word in _WORDS if word in source)
-        self.digests[str(path)] = "sha256:" + digest
-        self.sources[path], self.texts[path] = held[1:3]
-        return held[1:3]
+            held = digest, source, sha256(source.encode()).hexdigest(), frozenset(word for word in WORDS if word in source)
+        return held
 
     def _file(self, path):
         """path.resolve(), with one search for links per folder and request, as the object that stands for it here."""
@@ -213,7 +233,7 @@ class ModuleStore:
     def _current(self, known):
         if known.source != self.texts[known.path] or known.targets != self.targets[known.path][1]: return False
         for path in known.reach:
-            if path not in self.modules and path not in self.texts and not path.is_file(): return False
+            if path not in self.modules and path not in self.texts and not self.exists(path): return False
             self.module(path)
         reach = tuple(dict.fromkeys(below for path in known.direct for below in (*self.modules[path].reach, path)))
         # A warning in a copy of a generic function has its place in the file of that function.

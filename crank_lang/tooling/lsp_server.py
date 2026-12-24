@@ -3,7 +3,10 @@
 Run: python3 crank lsp
 
 Each edit rechecks the document and its open importers as entry modules with
-the real ModuleLoader and Checker. Open buffers overlay the files on disk, and
+the real ModuleLoader and Checker. An entry under edit also has a ModuleStore,
+which checks only the modules that the edit can reach. When it finds no fault,
+that is published, and the symbol index is made when the client is idle or
+asks for something that needs it (lsp_store). Open buffers overlay the files on disk, and
 one process-local ParseCache reuses parse trees of modules whose text did not
 change, so an edit re-parses only the edited module.
 
@@ -16,6 +19,10 @@ as the checker's index sink and records, for every name the checker resolves,
 the binding or function declaration it resolved to and its type. Nothing is
 matched by spelling across the file except the top-level type fallback below.
 
+Messages are read ahead by a thread. An edit that another edit or a save
+already follows is not checked by itself, so only the newest text is. A request
+between two edits is answered in its place, from the text it was sent for.
+
 SemanticSession is not used here: it stores only successful lowered IR and
 reports only the first diagnostic, while an editor needs every checker
 diagnostic. Function hover and signature help request lowered effects lazily.
@@ -26,16 +33,20 @@ default) unless the client offers UTF-32 or UTF-8.
 """
 from __future__ import annotations
 
+from collections import deque
+import gc
 import json
 import os
 from pathlib import Path
 import re
 import sys
+import threading
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache
+from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, Later, Stores, Superseded
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SUGGESTION = re.compile(r"Did you mean '?([A-Za-z_][A-Za-z0-9_]*)'?\?")
@@ -266,6 +277,8 @@ def _collection_module(importer, collection, module_path):
 class SymbolIndex:
     """Checker index sink: every resolved name with its declaration site and type."""
 
+    stop = None  # says whether the analysis is not needed any more
+
     def __init__(self, sources):
         self.sources = sources
         self.occurrences = {}        # resolved path -> [(start, end, hover, target)]
@@ -297,6 +310,7 @@ class SymbolIndex:
         self.incomplete_matches[self._file(node.token), node.token.start] = anchor, short_name(declaration.value), variants
 
     def site(self, token, name):
+        if self.stop is not None and self.stop(): raise Superseded
         file = self._file(token)
         source = self.sources.get(file) if file else None
         if source is None:
@@ -473,18 +487,33 @@ def _same_resolution(before, index, edits, target, new_length):
     return kept == {use for use in others(index.occurrences, lambda file, start, end, _=True: (file, start, end)) if use[:3] not in expected}
 
 
+# These need the text of a document at most, or check it themselves.
+_WITHOUT_A_CHECK = frozenset({"textDocument/didChange", "textDocument/didSave", "textDocument/formatting",
+                              "textDocument/foldingRange"})
+_CHANGES = frozenset({"textDocument/didOpen", "textDocument/didChange", "textDocument/didClose",
+                      "workspace/didChangeWatchedFiles", "shutdown", "exit"})
+_REQUEST_CANCELLED = -32800
+_COLLECT_AFTER = 4  # checks and analyses that a busy session may do without a collection
+_REST = 0.3         # seconds without a message
+_COLLECT_LATEST = 16  # and that one message may take
+
+
 class OverlayLoader(ModuleLoader):
-    def __init__(self, overlay, parse_cache, *, item_docs=False):
+    def __init__(self, overlay, parse_cache, *, item_docs=False, digests=None, stop=None):
         super().__init__(parse_cache=parse_cache, item_docs=item_docs)
-        self.overlay = overlay
+        self.overlay, self.digests, self.stop = overlay, digests, stop
 
     def source_exists(self, path):
         return str(path) in self.overlay or super().source_exists(path)
 
     def read_source(self, path):
+        if self.stop is not None and self.stop(): raise Superseded
         text = self.overlay.get(str(path))
         if text is None:
             return super().read_source(path)
+        if self.digests is not None:
+            self.byte_digests[str(path)] = self.digests[str(path)]
+            return text
         # A pinned import must match the bytes we analyse. Without this
         # digest the lock checker falls back to the saved file on disk.
         from crank_lang.frontend.lockfile import bytes_digest
@@ -554,19 +583,25 @@ class Analysis:
 
 
 class Server:
-    def __init__(self, output):
+    def __init__(self, output, *, stores=MAX_STORES):
         self.output = output
         self.documents = {}          # resolved path -> buffer text
         self.parse_cache = ParseCache()
         self.published = {}          # entry path -> diagnostics by target path
-        self.analyses = {}           # entry path -> Analysis
-        self.last_good = {}          # entry path -> last Analysis that parsed
+        self.analyses = Analyses()   # entry path -> Analysis
+        self.last_good = Analyses()  # entry path -> last Analysis that parsed
+        self.stores = Stores(stores)
+        self.superseded = None       # says whether the analysis under way is not needed any more
+        self.uncollected = 0         # checks and analyses since the last collection of a session, see run
         self.encoding = "utf-16"
         self.check_item_docs = False
         self.related_information = False
         self.shutdown_requested = False
         self.workspace_roots = []    # resolved folders the client opened, from initialize
         self.scanned = {}            # path of an unopened workspace file -> Analysis of it as an entry
+        self.unchecked = {}          # edited paths whose check waits for the edit or the save that follows
+        self.last_edited = None
+        self.edit_waiting = lambda: False  # whether the client has sent another edit or save already
 
     def send(self, message):
         data = json.dumps(message, separators=(",", ":")).encode("utf-8")
@@ -574,9 +609,36 @@ class Server:
         self.output.flush()
 
     def analyse(self, path, *, remember=True, check_ownership=False):
-        loader = OverlayLoader(self.documents, self.parse_cache, item_docs=remember and self.check_item_docs)
+        analysis = self._analyse(path, self.documents, remember=remember, check_ownership=check_ownership)
+        if remember:
+            self.analyses[path] = analysis
+            if analysis.program is not None:
+                self.last_good[path] = analysis
+        return analysis
+
+    def count_garbage(self):
+        """A session collects between its messages (run), but one that analyses a whole workspace may not wait for that."""
+        self.uncollected += 1
+        if self.uncollected > _COLLECT_LATEST and not gc.isenabled():
+            self.uncollected = 1
+            gc.collect()
+
+    def _finish(self, later):
+        """The Analysis of the texts that a store checked."""
+        analysis = self._analyse(later.path, later.sources, digests=later.digests, stop=self.superseded)
+        if any(analysis.grouped.values()) and self.analyses.unfinished(later.path) is later:
+            # The store was wrong. That is a fault of the compiler, and must not hide one of the program.
+            targets = {}
+            self._remember_diagnostics(later.path, analysis, targets)
+            self._publish_targets(targets)
+        return analysis
+
+    def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None):
+        self.count_garbage()
+        loader = OverlayLoader(texts, self.parse_cache, item_docs=remember and self.check_item_docs, digests=digests, stop=stop)
         sources = {}
         index = SymbolIndex(sources)
+        index.stop = stop
         program, found = None, []
         checker = ir = None
         try:
@@ -609,13 +671,9 @@ class Server:
             doc_issues = overlay_diagnostics(path, sources[path], loader, program, checker)
         if found or not remember:
             checker = ir = None
-        analysis = Analysis(sources, program, index, grouped, checker=checker if ir is None else None,
-                            ir=ir, doc_issues=doc_issues)
-        if remember:
-            self.analyses[path] = analysis
-            if program is not None:
-                self.last_good[path] = analysis
-        return analysis
+        index.stop = None
+        return Analysis(sources, program, index, grouped, checker=checker if ir is None else None,
+                        ir=ir, doc_issues=doc_issues)
 
     @staticmethod
     def _index_declarations(program, index):
@@ -702,8 +760,25 @@ class Server:
             item["data"] = {"replacement": issue["replacement"]}
         return item
 
-    def _update_diagnostics(self, path, targets, *, saved=False):
-        analysis = self.analyse(path, check_ownership=True) if saved else self.analyse(path)
+    def _update_diagnostics(self, path, targets, *, saved=False, typed=False, unparsed=False):
+        # The documentation of items is checked with the symbols of the full analysis.
+        store = None if self.check_item_docs or unparsed else self.stores.check(path, self.documents, typed)
+        if store is not None:
+            self.count_garbage()
+            self.analyses[path] = self.last_good[path] = Later(path, store, self._finish)
+            targets.update(dict.fromkeys((path, *self.published.get(path, ()))))
+            self.published[path] = {path: []}
+            return
+        self._remember_diagnostics(path, self.analyse(path, check_ownership=True) if saved else self.analyse(path), targets)
+
+    def _parses(self, path):
+        """Whether the buffer of path has no fault that its own text shows. The tree stays in the cache for the analysis."""
+        if path not in self.documents: return True
+        try: self.parse_cache.parse(Path(path), self.documents[path])
+        except (Fault, RecursionError): return False
+        return True
+
+    def _remember_diagnostics(self, path, analysis, targets):
         grouped = {target: [self._diagnostic(self.lines_of(analysis, target), d, analysis) for d in items]
                    for target, items in analysis.grouped.items()}
         if analysis.doc_issues:
@@ -793,10 +868,16 @@ class Server:
         Opening a module that others import makes it its own entry; its
         importers' analyses hold the uses outside it.
         """
-        text = analysis.sources.get(declaring_file)
-        others = [other for other in self.analyses.values()
-                  if other.program is not None and other is not analysis and other.sources.get(declaring_file) == text]
-        return [analysis, *others]
+        return [analysis, *(other for _, other in self._other_entries(analysis, declaring_file))]
+
+    def _other_entries(self, analysis, declaring_file):
+        text, found = analysis.sources.get(declaring_file), []
+        for entry in self.analyses:
+            # The texts are known before the analysis is finished, and most entries have nothing to add.
+            if self.analyses.unfinished(entry).sources.get(declaring_file) != text: continue
+            other = self.analyses[entry]
+            if other.program is not None and other is not analysis: found.append((entry, other))
+        return found
 
     def _workspace_root(self, file):
         """The client folder holding file, else the nearest crank.toml directory, else file's folder."""
@@ -881,9 +962,7 @@ class Server:
             return None
         target = found[3]
         declaring_text = analysis.sources.get(target[0])
-        entries = [(path, analysis)] + [(entry, other) for entry, other in self.analyses.items()
-                                        if other.program is not None and other is not analysis
-                                        and other.sources.get(target[0]) == declaring_text]
+        entries = [(path, analysis), *self._other_entries(analysis, target[0])]
         name = (declaring_text or "")[target[1]:target[2]]
         entries += self._workspace_analyses(analysis, target[0], name)
         owners = {}
@@ -1341,34 +1420,60 @@ class Server:
             capabilities["documentFormattingProvider"] = True
         return {"capabilities": capabilities, "serverInfo": {"name": "crank-lsp", "version": "0.2"}}
 
-    def _refresh_entries(self, changed, *, edited=None, rediscover=False, saved=False):
-        """Refresh each affected open entry once, including transitive users."""
+    def finish_analyses(self, enough):
+        """Make the analyses that wait, that of the last edit first, until enough() or a text changes."""
+        for entry in sorted(self.analyses, key=lambda entry: entry != self.last_edited):
+            if enough(): return
+            try: self.analyses[entry]
+            except Superseded: return
+            except Exception: pass  # the request that needs it reports this
+
+    def _check_edits(self):
+        """Check the edited files whose check waited."""
+        edited, self.unchecked = tuple(self.unchecked), {}
+        if edited: self.last_edited = edited[-1]
+        if edited: self._refresh_entries(set(edited), edited=edited, typed=True)
+
+    def _refresh_entries(self, changed, *, edited=(), rediscover=False, saved=False, typed=False):
+        """Refresh each affected open entry once, including transitive users.
+
+        typed: after an edit in a buffer, which will not be the last one, so the entries get stores."""
+        self.stores.refresh += 1
+        # Half a word is the usual state of a text under edit. No store has to find that out for each entry.
+        unparsed = typed and not all(map(self._parses, edited))
         # A newly created target variant or a changed manifest can change
         # resolution without modifying any previously loaded source.
         if rediscover:
             self.scanned.clear()
-        targets = {}  # Preserve notification order, edited document first.
-        if edited is not None:
-            if edited in self.documents:
-                self._update_diagnostics(edited, targets, saved=saved)
+        targets = {}  # Preserve notification order, edited documents first.
+
+        def reads(entry, paths):
+            analysis, good = self.analyses.unfinished(entry), self.last_good.unfinished(entry)
+            return (analysis is None or not paths.isdisjoint(analysis.sources)
+                    or (good is not None and good is not analysis and not paths.isdisjoint(good.sources)))
+        for entry in edited:
+            if entry in self.documents:
+                others = changed - {entry}
+                if others and reads(entry, others): self.last_good.pop(entry, None)
+                self._update_diagnostics(entry, targets, saved=saved, typed=typed, unparsed=unparsed)
             else:
-                targets.update(dict.fromkeys(self.published.pop(edited, ())))
+                targets.update(dict.fromkeys(self.published.pop(entry, ())))
         for entry in self.documents:
-            if entry == edited:
+            if entry in edited:
                 continue
-            analysis = self.analyses.get(entry)
-            good = self.last_good.get(entry)
-            if (rediscover or analysis is None or not changed.isdisjoint(analysis.sources)
-                    or (good is not None and good is not analysis and not changed.isdisjoint(good.sources))):
+            if rediscover or reads(entry, changed):
                 # Completion may retain a broken document's previous index,
                 # but it must never retain a superseded imported interface.
                 self.last_good.pop(entry, None)
-                self._update_diagnostics(entry, targets, saved=saved)
+                self._update_diagnostics(entry, targets, saved=saved, typed=typed, unparsed=unparsed)
         self._publish_targets(targets)
 
     def handle(self, message):
         method = message.get("method")
         params = message.get("params") or {}
+        if self.unchecked and method not in _WITHOUT_A_CHECK:
+            try: self._check_edits()
+            except Exception: pass  # as after a failed notification, the message itself is still answered
         if method == "initialize":
             return self.initialize(params)
         if method == "shutdown":
@@ -1394,6 +1499,10 @@ class Server:
                       "textDocument/didSave", "textDocument/didClose"}:
             document = params["textDocument"]
             path = path_from_uri(document["uri"])
+            if method == "textDocument/didSave":
+                # The check of the save is also the one of the edits before it, unless they are in another file.
+                if self.unchecked.keys() <= {path}: self.unchecked.clear()
+                else: self._check_edits()
             if Path(path).name.lower() in {"crank.toml", "crank.lock"}:
                 # The CLI consumes saved configuration. Unsaved config text
                 # is neither Crank source nor authority to change policy.
@@ -1404,13 +1513,17 @@ class Server:
                 self.documents[path] = document["text"]
             elif method == "textDocument/didChange":
                 self.documents[path] = self.apply_changes(self.text_of(path), params["contentChanges"])
+                self.unchecked[path] = None
+                if not self.edit_waiting(): self._check_edits()
+                return None
             elif method == "textDocument/didClose":
                 self.documents.pop(path, None)
                 self.analyses.pop(path, None)
                 self.last_good.pop(path, None)
+                self.stores.held.pop(path, None)
             # A missing import has no source dependency until its buffer opens.
             created = method == "textDocument/didOpen" and not Path(path).is_file()
-            self._refresh_entries({path}, edited=path, rediscover=created, saved=method == "textDocument/didSave")
+            self._refresh_entries({path}, edited=(path,), rediscover=created, saved=method == "textDocument/didSave")
         elif method == "workspace/didChangeWatchedFiles":
             changed = set()
             rediscover = False
@@ -1454,17 +1567,102 @@ def read_message(stream):
     return json.loads(stream.read(length).decode("utf-8"))
 
 
+class Inbox:
+    """What the client sent and the server has not handled yet, in order."""
+
+    def __init__(self):
+        self.messages = deque()
+        self.current = None  # the message under way
+        self.arrived = threading.Condition()
+
+    def put(self, message):
+        """Take in a message, None for the end of the stream or the exception that ended it."""
+        with self.arrived:
+            if isinstance(message, dict) and message.get("method") == "$/cancelRequest":
+                # A request that nobody waits for would only make the edits around it be checked one by one.
+                cancelled = (message.get("params") or {}).get("id")
+                for held in (self.current, *self.messages):
+                    if isinstance(held, dict) and "id" in held and held["id"] == cancelled: held["cancelled"] = True
+                return
+            self.messages.append(message)
+            self.arrived.notify()
+
+    def take(self):
+        with self.arrived:
+            self.current = None
+            while not self.messages: self.arrived.wait()
+            self.current = self.messages.popleft()
+            return self.current
+
+    def quiet(self, seconds):
+        """Whether no message arrives for so long."""
+        with self.arrived: return not self.arrived.wait_for(lambda: self.messages, seconds)
+
+    def superseded(self):
+        """Whether the analysis under way is not needed: its request is cancelled, or in idle time the text changes."""
+        if self.current is not None: return isinstance(self.current, dict) and "cancelled" in self.current
+        try: first = self.messages[0]
+        except IndexError: return False
+        return not isinstance(first, dict) or first.get("method") in _CHANGES
+
+    def edit_waiting(self):
+        with self.arrived:
+            return any(isinstance(message, dict) and message.get("method") in {"textDocument/didChange", "textDocument/didSave"}
+                       for message in self.messages)
+
+    def fill(self, stream):
+        """Read messages until the client says exit, so that nothing reads the stream when the process ends."""
+        while True:
+            try: message = read_message(stream)
+            except Exception as error: message = error
+            self.put(message)
+            if not isinstance(message, dict) or message.get("method") == "exit": return
+
+
 def serve(input_stream=None, output_stream=None):
-    input_stream = input_stream or sys.stdin.buffer
-    server = Server(output_stream or sys.stdout.buffer)
+    # Not sys.stdin.buffer: Python closes that one at exit, and cannot while a thread reads it.
+    inbox = Inbox()
+    threading.Thread(target=inbox.fill, args=(input_stream or open(0, "rb", closefd=False),), daemon=True).start()
+    return run(Server(output_stream or sys.stdout.buffer), inbox)
+
+
+def run(server, inbox):
+    """Handle the messages of inbox until the client ends the session; the exit status.
+
+    Collections happen between the messages, and not while the client waits for an answer."""
+    from crank_lang.incremental.program_join import session_request
+    server.edit_waiting, server.superseded = inbox.edit_waiting, inbox.superseded
+    with session_request():
+        return _run(server, inbox)
+
+
+def _idle(server, inbox):
+    """Finish what the next request may need, until a message arrives that makes it useless."""
+    inbox.current = None
+    if not inbox.messages: server.finish_analyses(lambda: bool(inbox.messages))
+    # A collection cannot be stopped, so it waits until the client seems to rest.
+    if server.uncollected >= _COLLECT_AFTER or server.uncollected and inbox.quiet(_REST):
+        server.uncollected = 0
+        gc.collect()
+
+
+def _run(server, inbox):
     while True:
-        message = read_message(input_stream)
+        _idle(server, inbox)
+        message = inbox.take()
         if message is None:
             return 1
+        if isinstance(message, Exception):
+            raise message
         if message.get("method") == "exit":
             return 0 if server.shutdown_requested else 1
         try:
+            if "cancelled" in message: raise Superseded
             result = server.handle(message)
+        except Superseded:
+            server.send({"jsonrpc": "2.0", "id": message["id"],
+                         "error": {"code": _REQUEST_CANCELLED, "message": "cancelled by the client"}})
+            continue
         except Exception as error:   # A failed request must not end the session.
             if "id" in message:
                 server.send({"jsonrpc": "2.0", "id": message["id"],
