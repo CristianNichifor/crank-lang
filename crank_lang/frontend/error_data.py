@@ -6,9 +6,10 @@ way of the data beside the code of a failed result: there the fields of the
 variant are packed into one word of 32 or 64 bits, in declaration order from the
 low bits up, without padding. The backends read the packing from here.
 """
-from crank_lang.frontend.frontend import TYPES, Diagnostic, Ty, VOID
+from crank_lang.frontend.frontend import RAW_POINTER_TYPES, TYPES, Diagnostic, Ty, VOID
 from crank_lang.integer_types import INTEGER_TYPES
 
+_KNOWN = TYPES | RAW_POINTER_TYPES | {"CFn"}
 LIMIT = 8  # bytes of one variant; the limit of the first step, not of the language
 ENUM_SIZE = 4  # an enum without payload travels as its tag
 _SIZES = {**{name: row.bits // 8 for name, row in INTEGER_TYPES.items()}, "bool": 1, "f32": 4, "f64": 8}
@@ -33,7 +34,7 @@ def check_declaration(checker, enum):
             found = field_size(checker.records, field.attrs["type"])
             if found is None:
                 refused = True
-                if field.attrs["type"].name not in checker.records and field.attrs["type"].name not in TYPES and field.attrs["type"].elem is None:
+                if field.attrs["type"].name not in checker.records and field.attrs["type"].name not in _KNOWN and field.attrs["type"].elem is None:
                     continue  # E102: unknown
                 checker.diagnostics.append(Diagnostic(
                     "E310", f"An error cannot carry {field.value} of type {checker.type_name(field.attrs['type'])}", field.token,

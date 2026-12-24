@@ -1,0 +1,4 @@
+// expect: E310
+// An error borrows nothing, and a raw pointer would dangle unseen.
+error Bad { At { place: Ptr(u8) } }
+fn main() {}

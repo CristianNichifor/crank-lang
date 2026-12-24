@@ -1,7 +1,9 @@
 # Errors that carry data (design)
 
-Status: **agreed**, 2026-12-24: step 1 is to be built after the borrow fixes. Nothing is built yet. It answers TE-3 of [typed errors](typed-errors-design.md),
-which postponed this until there was a measured consumer. Costs are estimates unless marked as seen in the output.
+Status: **agreed** and step 1 **built**, 2026-12-24, on all four backends; only its consumer is open: the formatter does not
+use it yet. Step 2 (more than 8 bytes) is not started. The rules are in SPEC.md, "Errors that carry data". It answers TE-3 of
+[typed errors](typed-errors-design.md), which postponed this until there was a measured consumer. Costs are estimates unless
+marked as measured or as seen in the output.
 
 **Design.** A variant of an error enum may have named fields of plain data. A failed call already leaves
 the place of its result unused, so up to 8 bytes can travel there. Step 1 stops at that size; step 2 lifts the limit, and
@@ -115,4 +117,4 @@ The library keeps its enums. Adding data to a variant there breaks every `match`
 | --- | --- |
 | ED-1 | Build step 1, after the borrow fixes are merged |
 | ED-2 | 8 bytes is the limit of step 1 and not of the language |
-| ED-3 | Still open. Recommended: an error that leaves `main` prints its static message only |
+| ED-3 | Built as recommended: an error that leaves `main` prints its static message only. The owner has not confirmed it |

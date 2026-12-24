@@ -2766,8 +2766,8 @@ fn expect(p: mut Parser, wanted: Word) -> Refusal!void {
 - The forms are those of enums: the literal gives every field once, and an arm
   names every field or writes `field: _`. A variant named without its fields is E190.
 - A field is an integer, a float, a `bool` or an enum without payload, also an
-  error enum. Text, views, buffers, records, arrays, distinct types and enums
-  with a payload are E310. An error therefore owns and borrows nothing and is
+  error enum. Text, views, raw pointers, buffers, records, arrays, distinct
+  types and enums with a payload are E310. An error therefore owns and borrows nothing and is
   copied freely. A payload in parentheses is E310 too.
 - The fields of one variant take at most 8 bytes together. A field counts the
   same on every target: `bool`, `i8` and `u8` 1 byte; `i16` and `u16` 2; `i32`,
