@@ -97,6 +97,34 @@ export fn index_of_from(data: []u8, byte: u8, from: usize) -> option.Option(usiz
     return option.Option(usize).Some(at)
 }
 
+/// The bytes from from up to the next byte, or to the end of data when there is
+/// none; empty when from is past the end. The byte itself is left out, so the
+/// next piece starts at from + piece.len + 1.
+///
+/// ```crk test
+/// import "core:bytes"
+///
+/// fn main() {
+///     // As os.args gives them: each argument ends with a NUL.
+///     let arguments: []u8 = "copy\x00\x00notes.txt\x00"
+///     mut start: usize = 0
+///     while start < arguments.len {
+///         let argument = bytes.until(arguments, 0, start)
+///         print(start, argument.len)
+///         start += argument.len + 1
+///     }
+/// }
+/// ```
+/// ```text
+/// 0 4
+/// 5 0
+/// 6 9
+/// ```
+export fn until(data: []u8, byte: u8, from: usize) -> []u8 {
+    if from >= data.len { return data[data.len..data.len] }
+    return data[from..bytes_find(data, byte, from)]
+}
+
 // The two parts of a byte slice around its first separator, as borrowed views.
 pub type SplitPair { left: []u8, right: []u8 }
 

@@ -3,7 +3,7 @@ module applications.link_check.main
 import "base:mem"
 import "core:bytes"
 import "core:dir"
-import "core:format"
+import "core:format_digits"
 import "core:fs"
 import "core:host" as core_host
 import "core:io"
@@ -22,21 +22,15 @@ error Failure {
     include mem.Error,
     include fs.Error,
     include io.Error,
-    include format.Error,
+    include format_digits.Error,
 }
 
 type Totals { pages: u64, links: u64, problems: u64 }
 
 fn say_number(output: ref core_host.Stream, value: u64) -> Failure!void {
     mut digits = [20]u8 { repeat 0 }
-    let used = try digits_of(mut digits, value)
+    let used = try format_digits.decimal_u64(mut digits, 0, value)
     return try io.write_stream(output, digits[0..used])
-}
-
-fn digits_of(digits: mut []u8, value: u64) -> format.Error!usize {
-    mut out = format.Writer { out: digits, used: 0 }
-    try format.decimal_u64(mut out, value)
-    return out.used
 }
 
 fn say_reason(output: ref core_host.Stream, why: str) -> Failure!void {

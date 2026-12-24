@@ -30,37 +30,34 @@ fn check_key(key: []u8) -> Error!void {
     utf8.validate(key) catch fail Error.BadKey
 }
 
-// The end of the argument that starts at start; each one ends with a NUL.
-fn argument_end(arguments: []u8, start: usize) -> usize {
-    return option.unwrap_or(bytes.index_of_from(arguments, 0, start), arguments.len)
-}
-
-// The first argument, the store, for path.parse.
+// The first argument, the store, for path.parse. Each argument ends with a NUL.
 pub fn store_name(arguments: []u8) -> Error![]u8 {
     if arguments.len == 0 { fail Error.Usage }
-    return arguments[0..argument_end(arguments, 0)]
+    return bytes.until(arguments, 0, 0)
 }
 
 // The command in the arguments after the first one.
 pub fn from_arguments(arguments: []u8) -> Error!Command {
-    let start = argument_end(arguments, 0) + 1
-    if start >= arguments.len { fail Error.Usage }
-    let verb = argument_end(arguments, start)
-    if verb + 1 == arguments.len {
-        if arguments[start..verb] == "list" { return Command.List }
-        if arguments[start..verb] == "compact" { return Command.Compact }
-        if arguments[start..verb] == "batch" { return Command.Batch }
+    let verb_at = bytes.until(arguments, 0, 0).len + 1
+    if verb_at >= arguments.len { fail Error.Usage }
+    let verb = bytes.until(arguments, 0, verb_at)
+    let key_at = verb_at + verb.len + 1
+    if key_at == arguments.len {
+        if verb == "list" { return Command.List }
+        if verb == "compact" { return Command.Compact }
+        if verb == "batch" { return Command.Batch }
         fail Error.Usage
     }
-    let key = argument_end(arguments, verb + 1)
-    if key + 1 == arguments.len {
-        if arguments[start..verb] == "get" { return get(arguments[verb + 1..key]) }
-        if arguments[start..verb] == "delete" { return delete(arguments[verb + 1..key]) }
+    let key = bytes.until(arguments, 0, key_at)
+    let value_at = key_at + key.len + 1
+    if value_at == arguments.len {
+        if verb == "get" { return get(key) }
+        if verb == "delete" { return delete(key) }
         fail Error.Usage
     }
-    let value = argument_end(arguments, key + 1)
-    if arguments[start..verb] != "set" or value + 1 != arguments.len { fail Error.Usage }
-    return set(arguments[verb + 1..key], arguments[key + 1..value])
+    let value = bytes.until(arguments, 0, value_at)
+    if verb != "set" or value_at + value.len + 1 != arguments.len { fail Error.Usage }
+    return set(key, value)
 }
 
 // The command in one line of a batch. A value is all that follows the key and one
