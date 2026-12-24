@@ -1494,7 +1494,7 @@ class Generator:
         r, kind = self.rng, self.rng.random()
         ty = r.choice(self.types)
         if self.halves and self.chance(0.4):  # often wrong: it was moved if the right side ran
-            found = [v for v in self.halved if self.state.get(v.name) == 'maybe' and v.ty in READS]
+            found = [v for v in self.halved if self.state.get(v.name) == 'maybe' and v.ty in READS and not v.hidden]
             if found:
                 v = r.choice(found)
                 return [('print', ('read', v.name, v.ty))]
