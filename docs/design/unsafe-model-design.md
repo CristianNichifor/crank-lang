@@ -3,6 +3,11 @@
 Status: design, 2026-12-10. Docs only; nothing here is implemented. Branch
 `docs/unsafe-model-design` from `origin/dev` at 3db5a65.
 
+Status note (2026-12-24): parts are now implemented, among them `unsafe` blocks, `base:ptr` (with
+`ptr.read_volatile` and `ptr.write_volatile`), `base:c` pointers and the interpreter's raw access
+traps R030-R035. `base:mmio` and `--check-unsafe` as described here do not exist. SPEC.md states
+current behaviour.
+
 This document fixes what `unsafe` means for memory: which operations it
 unlocks, what the author must guarantee, what the compiler keeps assuming, and
 how the four backends lower and check it. It is the model under D5
