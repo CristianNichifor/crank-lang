@@ -1,0 +1,208 @@
+"""The C text of a store with kept modules is that of a clean build (private-edit-design.md, slice 4)."""
+from pathlib import Path
+import random
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from crank_lang.incremental import module_c, program_join  # noqa: E402
+from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
+
+LIB = ("type Pair { first: i32, second: i32 }\npub fn twice(x: i32) -> i32 { return x + x }\n"
+       "pub fn same(comptime T: Type, value: T) -> T { return value }\n"
+       "pub fn total(x: i32) -> i32 { let pair = Pair { first: x, second: 2 } let cells = [3]i32 { x, 2, 3 } return pair.first + pair.second + cells[1] }\n")
+MAIN = "import lib.{twice, same, total}\nfn local(x: i32) -> i32 { return x + 3 }\nfn main() { print(twice(same(i32, 2)) + total(1) + local(4)) }\n"
+# Each file in several states: a body, a signature, a generic body, an import, a fault.
+STATES = {
+    "lib.crk": [LIB, LIB.replace("return x + x", "return x * 2"), LIB.replace("return value }", "let held = value return held }"),
+                LIB.replace("total(x: i32)", "total(x: i32, y: i32)"),
+                LIB.replace("second: 2", "second: 7")],
+    "main.crk": [MAIN, MAIN.replace("x + 3", "x + 5"), MAIN.replace("x + 3", "x + true"),
+                 MAIN.replace(", total}", "}").replace(" + total(1)", ""), MAIN.replace("same(i32, 2)", "same(i32, 9)"),
+                 "\n\n" + MAIN],
+}
+
+
+class ModuleCTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(module_c.FORGET.clear)
+        self.folder = Path(folder.name).resolve()
+        for name, states in STATES.items(): self.write(name, states[0])
+        self.store = module_c.keep(program_join.keep(ModuleStore(self.folder / "main.crk")))
+
+    def write(self, name, text): (self.folder / name).write_text(text)
+
+    def request(self, verified=False):
+        """The bundle of one request, or None when the check found a fault."""
+        try: program_join.check_program(self.store)
+        except WholeProgram: return None
+        result = module_c.emit(self.store, verified=verified)
+        return result
+
+    def emitted(self): return [name for _, name in self.store.keep_lowered.c.emitted]
+
+    def wrong(self, result): return module_c.difference(result, module_c.clean(self.store))
+
+    def test_a_store_keeps_no_text_unless_asked(self):
+        store = program_join.keep(ModuleStore(self.folder / "main.crk"))
+        program_join.check_program(store)
+        self.assertIsNone(module_c.difference(module_c.emit(store), module_c.clean(store)))
+        self.assertFalse(hasattr(store.keep_lowered, "c"))
+
+    def test_a_body_edit_emits_that_function_and_what_read_it(self):
+        self.assertIsNone(self.wrong(self.request(verified=True)))
+        self.assertEqual(len(self.emitted()), 5)
+        self.write("main.crk", STATES["main.crk"][1])
+        result = self.request(verified=True)
+        self.assertIsNone(self.wrong(result))
+        self.assertIn("local", self.emitted())
+        self.assertFalse(any("twice" in name or "total" in name or "same" in name for name in self.emitted()), self.emitted())
+        self.write("main.crk", MAIN)
+        self.assertIsNone(self.wrong(self.request(verified=True)))
+        self.assertEqual(self.request().body_hits, 5)
+        self.assertEqual(self.emitted(), [])
+
+    def test_text_that_only_moved_is_kept(self):
+        self.request()
+        self.write("main.crk", STATES["main.crk"][5])
+        result = self.request(verified=True)
+        self.assertEqual(self.emitted(), [])
+        self.assertIsNone(self.wrong(result))
+
+    def test_a_changed_signature_emits_that_function_and_its_callers_and_keeps_others(self):
+        self.request()
+        self.write("lib.crk", STATES["lib.crk"][3])
+        self.write("main.crk", MAIN.replace("total(1)", "total(1, 2)"))
+        result = self.request(verified=True)
+        self.assertIsNone(self.wrong(result))
+        # The bindings of a module are numbered in one row, so the functions after the changed call are other content.
+        self.assertLessEqual({"main", "total"}, {name.rpartition("__")[2] for name in self.emitted()})
+        self.assertFalse(any("twice" in name for name in self.emitted()))
+
+    def test_one_function_more_emits_only_itself(self):
+        self.request()
+        self.write("lib.crk", LIB + "fn added(x: i32) -> i32 { return x + 41 }\n")
+        result = self.request(verified=True)
+        self.assertIsNone(self.wrong(result))
+        self.assertEqual([name.rpartition("__")[2] for name in self.emitted()], ["added"])
+        self.write("lib.crk", LIB)
+        self.assertEqual(self.request(verified=True).body_hits, 5)
+
+    def test_random_edits_with_faults_and_reverts(self):
+        choose = random.Random(304)
+        answered = faults = 0
+        for _ in range(16):
+            name = choose.choice(sorted(STATES))
+            self.write(name, choose.choice(STATES[name]))
+            result = self.request(verified=True)
+            if result is None: faults += 1
+            else:
+                answered += 1
+                self.assertIsNone(self.wrong(result))
+        self.assertGreater(answered, 5)
+        self.assertGreater(faults, 0)
+
+    def test_a_fault_leaves_what_was_kept(self):
+        self.request()
+        held = self.store.keep_lowered.c
+        self.write("main.crk", STATES["main.crk"][2])
+        self.assertIsNone(self.request())
+        self.assertIs(self.store.keep_lowered.c, held)
+        self.write("main.crk", MAIN)
+        self.assertEqual(self.request(verified=True).body_hits, 5)
+
+    def test_verify_names_the_module_of_a_stale_text(self):
+        self.request()
+        fragments = self.store.keep_lowered.c.fragments
+        key = next(key for key in fragments if "total" in key[0])
+        stale = fragments[key]
+        text = module_c.packed(module_c.unpacked(stale.body.text).replace("return", "return  ", 1))
+        fragments[key] = type(stale)(type(stale.body)(text, stale.body.helpers), *[stale.dependencies, stale.types, stale.selections])
+        self.write("main.crk", STATES["main.crk"][1])
+        program_join.check_program(self.store)
+        with self.assertRaises(RuntimeError) as raised: module_c.emit(self.store, verified=True)
+        self.assertIn("lib.crk", str(raised.exception))
+        self.assertIn("C text", str(raised.exception))
+
+    def test_verify_finds_a_kept_function_that_was_written_into(self):
+        self.request(verified=True)
+        held = program_join.join(self.store).functions
+        function = next(function for name, function in held.items() if "total" in name)
+        function.children.pop()
+        with self.assertRaises(RuntimeError) as raised: module_c.verify(self.store, module_c.emit(self.store))
+        self.assertIn("was written into", str(raised.exception))
+
+    def test_every_read_of_a_recording_table_is_recorded_or_whole_or_refused(self):
+        class Observed:
+            def __init__(self): self.read, self.whole = {}, False
+        def tables():
+            seen = Observed()
+            table = module_c._Table({"f": "u_f"}); table.observed, table.kind = (lambda: seen), "symbol"
+            names = module_c._Names(); names.names, names.observed, names.kind = {"f"}, (lambda: seen), "external"
+            memo = module_c._Memo({"f": 1}); memo.observed, memo.reads, memo.open = (lambda: seen), {"f": (("g",), False)}, []
+            functions = module_c._Functions({"f": 1})
+            return seen, table, names, memo, functions
+        seen, table, names, memo, functions = tables()
+        self.assertEqual((table["f"], table.get("g"), "h" in table, "f" in names, memo["f"]), ("u_f", None, False, True, 1))
+        self.assertEqual(list(seen.read), [("symbol", "f"), ("symbol", "g"), ("symbol", "h"), ("external", "f"), "g"])
+        self.assertEqual(("x" in functions, functions.get("y"), functions["f"]), (False, None, 1))
+        self.assertEqual(list(functions.read), ["x", "y", "f"])
+        self.assertFalse(seen.whole or functions.whole)
+        whole = [lambda t: dict(t), lambda t: sorted(t), lambda t: len(t), lambda t: t == {}, lambda t: t != {}, lambda t: t | {}, lambda t: {} | t,
+                 lambda t: t.copy(), lambda t: list(t.items()), lambda t: list(t.values()), lambda t: t.keys(), lambda t: {**t}, lambda t: repr(t)]
+        refused = [lambda t: t.pop("f"), lambda t: t.setdefault("g", 1), lambda t: t.update({}), lambda t: t.clear(), lambda t: t.popitem(),
+                   lambda t: t.__delitem__("f"), lambda t: t.__ior__({})]
+        for at, read in enumerate(whole):
+            for which in (1, 3, 4):
+                with self.subTest(read=at, table=which):
+                    made = tables()
+                    read(made[which])
+                    self.assertTrue(made[4].whole if which == 4 else made[0].whole)
+        for at, write in enumerate(refused + [lambda t: t.__setitem__("g", 1)]):
+            for which in (1, 3, 4):
+                if which == 3 and at == len(refused): continue  # a memo is filled
+                with self.subTest(write=at, table=which), self.assertRaises(TypeError): write(tables()[which])
+        with self.assertRaises(TypeError): tables()[3].get("f")
+        for at, read in enumerate([lambda n: sorted(n), lambda n: len(n), lambda n: n == {"f"}, lambda n: set(n)]):
+            with self.subTest(names=at):
+                made = tables()
+                read(made[2])
+                self.assertTrue(made[0].whole)
+        for at, read in enumerate([lambda n: n | set(), lambda n: set() | n, lambda n: n - set(), lambda n: n & set(), lambda n: n.union(()), lambda n: n.isdisjoint(()), lambda n: hash(n)]):
+            with self.subTest(names_refused=at), self.assertRaises((TypeError, AttributeError)): read(tables()[2])
+
+    # Controls: each of these must give a text that is not the clean one.
+
+    def control(self, forget, name, state):
+        self.request()
+        module_c.FORGET.add(forget)
+        self.write(name, STATES[name][state])
+        program_join.check_program(self.store)
+        return module_c.emit(self.store)
+
+    def test_control_a_changed_content_that_is_ignored(self):
+        self.assertIsNotNone(self.wrong(self.control("content", "lib.crk", 4)))
+
+    def test_control_a_missing_side_output(self):
+        # Only the kept text of total() spells its array. Forgotten from the first request on: a kept text is made there.
+        module_c.FORGET.add("types")
+        self.assertIsNotNone(self.wrong(self.control("types", "main.crk", 1)))
+
+    def test_what_an_emission_read_is_recorded_and_can_be_forgotten(self):
+        # No edit of this size changes the text of a reader, so this is not a control: it shows that the record exists.
+        self.request()
+        kept = self.store.keep_lowered.c.fragments
+        self.assertTrue(any(fragment.dependencies for fragment in kept.values()))
+        module_c.FORGET.add("dependencies")
+        self.write("main.crk", STATES["main.crk"][4])
+        self.request()
+        self.assertEqual([fragment.dependencies for key, fragment in self.store.keep_lowered.c.fragments.items() if key[0] == "main"], [()])
+
+
+if __name__ == "__main__":
+    unittest.main()
