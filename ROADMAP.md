@@ -286,7 +286,9 @@ library and the tools lacked, ranked by how much it hurt.
 1. Accept safe programs that the ownership rules refuse, without new syntax.
 2. One mistake gives one error, and faster answers in the editor and in `crank check --watch`.
 3. [Errors that carry data](docs/design/error-data-design.md), up to 8 bytes first.
-4. Decide on [enum variants with a text](docs/design/enum-text-design.md) after the second program.
+4. [Several child processes at once](docs/design/parallel-processes-design.md), which the build tool needs for `--jobs`.
+
+[Enum variants with a text](docs/design/enum-text-design.md) are parked: the second program had one small table for them.
 
 New syntax needs a design and the owner's approval. Every change keeps the standing
 rule below: tests on all four backends and no cost when unused.

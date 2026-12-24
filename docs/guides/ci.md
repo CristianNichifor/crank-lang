@@ -4,22 +4,33 @@ Pull requests and pushes to `dev` run correctness checks on native GitHub-hosted
 x64 and ARM64 runners. A feature-branch push does not start a second copy of the
 pull-request workflow. Manual dispatch remains available.
 
-Each architecture runs seven phase jobs in isolated checkouts: four unit jobs
-with four of 16 unittest shards each, two corpus jobs with eight of 16 corpus
-shards each, and one complete Wasmtime phase. A shard keeps about one core
-busy, so a job runs as many shards at once as its runner has cores and starts
-the next when one ends. Both architectures run in parallel, for fourteen phase
-jobs total, followed by one same-architecture aggregate job per architecture.
-Each shard writes its own receipt and detail directory, so the aggregate checks
-exactly what it would if every shard had its own job.
+The units run as 48 shards and the corpus as 24, in isolated checkouts. x64
+divides them over six and three jobs, ARM64 over four and two, and each
+architecture runs one complete Wasmtime phase: sixteen phase jobs in total,
+followed by one same-architecture aggregate job per architecture. x64 has more
+jobs because its hosted runners are slower and uneven: the same tests took 1.1
+to 1.8 times as long as on ARM64, depending on the machine a job got. A shard
+keeps about one core busy, so a job runs as many shards at once as its runner
+has cores and starts the next when one ends. Each shard writes its own receipt
+and detail directory, so the aggregate checks exactly what it would if every
+shard had its own job.
 
-- **Units:** all 16 shards independently perform full unittest discovery, then
-  run selected flattened discovery occurrences by global index modulo 16.
+The account appears to run at most 20 jobs at once. `kernel reproducible C` and
+`kernel check cache` therefore wait for a short Wasmtime job, so that the unit
+jobs do not queue behind them.
+
+- **Units:** all 48 shards independently perform full unittest discovery, then
+  run the tests `divide` in `scripts/ci_units.py` gives them. It works by the
+  times in `scripts/unit_times.json`. A module stays on one shard, since every
+  further shard builds the module's fixtures again; only one longer than a
+  quarter of a shard is divided into its classes, and those into their tests.
+  Every job and the aggregate compute the same division from the same checkout,
+  and stale or missing times make shards uneven, never incomplete.
   Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest
   IDs remain distinguishable and the aggregate can prove every discovered
   occurrence appears exactly once. Existing conditional skips and integration
   tests remain included.
-- **Corpus:** fixture labels are sorted and assigned by ordinal modulo 16.
+- **Corpus:** fixture labels are sorted and assigned by ordinal modulo 24.
   Each fixture and all of its compile/runtime operations stay on one shard. The
   native sanitizer task and required Direct Wasm coverage task run on shard zero.
   The aggregate checks the exact task and operation unions and requires all
@@ -28,7 +39,7 @@ exactly what it would if every shard had its own job.
   allocation failure and same-instance recovery checks, runs once per architecture.
 
 The required checks remain `correctness (x64)` and `correctness (arm64)`. Each
-aggregate requires all 16 unit receipts, all 16 corpus receipts and the one
+aggregate requires all 48 unit receipts, all 24 corpus receipts and the one
 Wasmtime receipt to succeed. It validates shard identity and coverage,
 checkout/source identity, architecture and workflow run/attempt across every
 receipt. Missing, duplicate, stale, failed, cancelled or skipped phase evidence
@@ -105,7 +116,7 @@ A key hashes the group name, a version and:
 | `units-x64`, `units-arm64` | unit shards of one architecture | that architecture |
 | `corpus-x64`, `corpus-arm64` | corpus shards | that architecture |
 | `wasmtime-x64`, `wasmtime-arm64` | Wasmtime | that architecture |
-| `kernel` | `kernel K0 checks (x64)`, `kernel check cache (x64)` | x64 |
+| `kernel` | `kernel K0 checks (x64)`, `kernel reproducible C (x64)`, `kernel check cache (x64)` | x64 |
 | `cachegrind` | `cachegrind and paired timing (x64)` | x64 |
 
 So a documentation change can skip only `cachegrind`; any other change
@@ -433,13 +444,14 @@ they changed, 22 of the 26 slow ones among them. Of the 11 modules that failed
 in ten failed CI runs it picked 8. The weights were chosen on the same data, so
 expect somewhat less.
 
-`scripts/unit_times.json` lists only the slow modules. A new module counts as
+`scripts/unit_times.json` lists only the slow modules, and the single tests of more
+than 20 seconds. CI divides its unit shards by the same file. A new module counts as
 fast until measured, and a stale entry can only waste time or leave a slow
-module to CI. Refresh the file from the unit receipts of a CI run, which record
+module to CI. The ARM64 runners are the more even ones, so take the times there. Refresh the file from the unit receipts of a CI run, which record
 the time of each test:
 
 ```sh
-gh run download RUN --pattern 'correctness-units-*-x64-*' --dir DIR
+gh run download RUN --pattern 'correctness-units-*-arm64-*' --dir DIR
 python3 scripts/test_selection.py --refresh DIR
 ```
 
@@ -461,17 +473,17 @@ To reproduce an individual shard locally, pass its zero-based index and fixed
 shard count:
 
 ```sh
-./crank verify --phase units --shard-index 0 --shard-count 16
-./crank verify --phase corpus --shard-index 0 --shard-count 16
+./crank verify --phase units --shard-index 0 --shard-count 48
+./crank verify --phase corpus --shard-index 0 --shard-count 24
 ```
 
 The default commands above still run the complete unsharded local phase.
 
 Each partial phase or shard writes its evidence to its own directory, such as
-`outputs/conformance/units-shard-0-of-16/`, so phases and shards can run
+`outputs/conformance/units-shard-0-of-48/`, so phases and shards can run
 concurrently in one checkout. The complete serial gate keeps
-`outputs/conformance/`; CI runs `scripts/ci_verify.py units --shard-index 0 4 8
-12 --shard-count 16`, which writes the same per-shard directories. To run all unit and corpus
+`outputs/conformance/`; CI runs `scripts/ci_verify.py units --shard-index 0 6 12 18
+24 30 36 42 --shard-count 48`, which writes the same per-shard directories. To run all unit and corpus
 shards at once and validate their union with the aggregate's inventory checks:
 
 ```sh

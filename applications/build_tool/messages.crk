@@ -1,0 +1,125 @@
+module applications.build_tool.messages
+
+import "base:mem"
+import "core:format"
+import "plan:model"
+
+// All text that the tool prints is made here, in a buffer.
+
+pub fn add(out: mut Buffer(u8), text: []u8) -> mem.Error!void { try buffer.append(mut out, text) }
+
+fn quoted(out: mut Buffer(u8), name: []u8) -> mem.Error!void {
+    try add(mut out, "'")
+    try add(mut out, name)
+    try add(mut out, "'")
+}
+
+// "file:line:column: message"
+pub fn problem(out: mut Buffer(u8), file: []u8, found: ref model.Problem) -> mem.Error!void {
+    try add(mut out, file)
+    try add(mut out, ":")
+    try format.append_u64(mut out, found.place.line)
+    try add(mut out, ":")
+    try format.append_u64(mut out, found.place.column)
+    try add(mut out, ": ")
+    try what(mut out, found.what)
+    try add(mut out, "\n")
+}
+
+fn what(out: mut Buffer(u8), found: ref model.What) -> mem.Error!void {
+    match borrow found {
+        model.What.NotText { try add(mut out, "the rest of the line is not UTF-8") }
+        model.What.ControlByte { try add(mut out, "a control character") }
+        model.What.OpenQuote { try add(mut out, "the quote is not closed on this line") }
+        model.What.BadEscape { try add(mut out, "only \\\" and \\\\ may stand here") }
+        model.What.UnknownKey(key) {
+            try add(mut out, "unknown key ")
+            try quoted(mut out, key)
+            try add(mut out, "; there are target, needs, inputs, outputs and run")
+        }
+        model.What.OutsideTarget(key) {
+            try quoted(mut out, key)
+            try add(mut out, " before the first target")
+        }
+        model.What.NoValue(key) {
+            try quoted(mut out, key)
+            try add(mut out, " needs a value")
+        }
+        model.What.ManyNames { try add(mut out, "a target has one name") }
+        model.What.SecondCommand { first } {
+            try add(mut out, "a second command; the first is on line ")
+            try format.append_u64(mut out, first)
+        }
+        model.What.RepeatedTarget { name, first } {
+            try add(mut out, "target ")
+            try quoted(mut out, name)
+            try add(mut out, " is already on line ")
+            try format.append_u64(mut out, first)
+        }
+        model.What.UnknownTarget(name) {
+            try add(mut out, "there is no target ")
+            try quoted(mut out, name)
+        }
+        model.What.Cycle(way) {
+            try add(mut out, "targets need each other: ")
+            try add(mut out, way)
+        }
+        model.What.NoCommand(name) {
+            try add(mut out, "target ")
+            try quoted(mut out, name)
+            try add(mut out, " has files but no command")
+        }
+        model.What.BadPath(name) {
+            try quoted(mut out, name)
+            try add(mut out, " is not a plain path beneath the working directory")
+        }
+        model.What.MadeTwice { file, first } {
+            try quoted(mut out, file)
+            try add(mut out, " is already made on line ")
+            try format.append_u64(mut out, first)
+        }
+        model.What.OwnOutput(name) {
+            try quoted(mut out, name)
+            try add(mut out, " is an output of the same target")
+        }
+        model.What.NotNeeded { file, maker } {
+            try quoted(mut out, file)
+            try add(mut out, " is made by target ")
+            try quoted(mut out, maker)
+            try add(mut out, ", which is not needed here")
+        }
+        model.What.NoInput { file, why } {
+            try add(mut out, "input ")
+            try quoted(mut out, file)
+            try add(mut out, ": ")
+            try add(mut out, view(why))
+        }
+    }
+}
+
+// "target: command", with quotes where the target file would need them.
+pub fn command(out: mut Buffer(u8), target: ref model.Target) -> mem.Error!void {
+    try add(mut out, target.name.text)
+    try add(mut out, ":")
+    for word in target.command {
+        try add(mut out, " ")
+        if is_plain(word.text) {
+            try add(mut out, word.text)
+            continue
+        }
+        try add(mut out, "\"")
+        for byte in word.text {
+            if byte == '"' or byte == '\\' { try add(mut out, "\\") }
+            try buffer.push(mut out, byte)
+        }
+        try add(mut out, "\"")
+    }
+    try add(mut out, "\n")
+}
+
+fn is_plain(word: []u8) -> bool {
+    for byte in word {
+        if byte == ' ' or byte == '\t' or byte == '#' or byte == '"' or byte == '\\' { return false }
+    }
+    return word.len > 0
+}

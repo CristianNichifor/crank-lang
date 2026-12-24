@@ -1,0 +1,203 @@
+module syntax.catches
+
+import "base:mem"
+import "syntax:tree" as trees
+import "syntax:words"
+
+// A catch that binds the error or leaves runs before the rest of its statement.
+// So it must be the first thing that the statement evaluates, and nothing that
+// comes before it may be a variable that its operand can write.
+
+// The children of node, or of what is left of it once its operand has moved away.
+fn push_children(tree: ref trees.Tree, node: usize, stack: mut Buffer(usize)) -> mem.Error!void {
+    mut child = trees.first_of(tree, node)
+    let kind = trees.kind_of(tree, node)
+    if kind == trees.Kind.Handler and !trees.marked(tree, node, trees.WAITING) { return }
+    if kind == trees.Kind.Bound and !trees.marked(tree, node, trees.WAITING) { child = trees.next_of(tree, child) }
+    while child != trees.NONE {
+        try buffer.push(mut stack, child)
+        child = trees.next_of(tree, child)
+    }
+}
+
+fn holds_waiting(tree: ref trees.Tree, root: usize) -> mem.Error!bool {
+    mut heap = system_allocator()
+    mut stack = try buffer.reserve(usize, mut heap, 32)
+    try buffer.push(mut stack, root)
+    while stack.len > 0 {
+        let node = trees.pop(mut stack)
+        if trees.marked(tree, node, trees.WAITING) { return true }
+        try push_children(tree, node, mut stack)
+    }
+    return false
+}
+
+// The variable that a name or a chain of fields starts from, else NONE.
+fn place_root(tree: ref trees.Tree, place: usize) -> usize {
+    mut node = place
+    while trees.kind_of(tree, node) == trees.Kind.Member { node = trees.first_of(tree, node) }
+    if trees.kind_of(tree, node) != trees.Kind.Name { return trees.NONE }
+    if trees.word_of(tree, node) == words.Word.Context { return trees.NONE }
+    return node
+}
+
+fn same_name(tree: ref trees.Tree, a: usize, b: usize) -> bool {
+    return a != trees.NONE and b != trees.NONE and trees.text_of(tree, a) == trees.text_of(tree, b)
+}
+
+// Whether evaluating source could write the variable root.
+fn may_write(tree: ref trees.Tree, source: usize, root: usize) -> mem.Error!bool {
+    mut heap = system_allocator()
+    mut stack = try buffer.reserve(usize, mut heap, 32)
+    try buffer.push(mut stack, source)
+    while stack.len > 0 {
+        let node = trees.pop(mut stack)
+        let child = trees.first_of(tree, node)
+        match trees.kind_of(tree, node) {
+            trees.Kind.Prefix {
+                if trees.word_of(tree, node) == words.Word.Mut {
+                    mut place = child
+                    while is_projection(trees.kind_of(tree, place)) { place = trees.first_of(tree, place) }
+                    if trees.kind_of(tree, place) == trees.Kind.Name and same_name(tree, place, root) { return true }
+                }
+            }
+            trees.Kind.Call {
+                if trees.kind_of(tree, child) == trees.Kind.Member and same_name(tree, place_root(tree, child), root) { return true }
+            }
+            _ {}
+        }
+        try push_children(tree, node, mut stack)
+    }
+    return false
+}
+
+fn is_projection(kind: trees.Kind) -> bool {
+    return kind == trees.Kind.Member or kind == trees.Kind.Index or kind == trees.Kind.Slice
+}
+
+// The operands that node always evaluates, in order.
+fn operands(tree: ref trees.Tree, node: usize) -> mem.Error!Buffer(usize) {
+    mut heap = system_allocator()
+    mut found = try buffer.reserve(usize, mut heap, 4)
+    let child = trees.first_of(tree, node)
+    let word = trees.word_of(tree, node)
+    match trees.kind_of(tree, node) {
+        trees.Kind.Binary {
+            try buffer.push(mut found, child)
+            if word != words.Word.And and word != words.Word.Or and word != words.Word.Catch { try buffer.push(mut found, trees.next_of(tree, child)) }
+        }
+        trees.Kind.Bound { try buffer.push(mut found, child) }
+        trees.Kind.Handler { if trees.marked(tree, node, trees.WAITING) { try buffer.push(mut found, child) } }
+        trees.Kind.Prefix {
+            if word != words.Word.Mut and word != words.Word.Move and word != words.Word.Ref { try buffer.push(mut found, child) }
+        }
+        trees.Kind.Member, trees.Kind.Index, trees.Kind.Slice { try push_from(tree, child, mut found) }
+        trees.Kind.Cast { try buffer.push(mut found, child) }
+        trees.Kind.Array { try push_from(tree, trees.next_of(tree, child), mut found) }
+        trees.Kind.Record {
+            mut field = child
+            while field != trees.NONE {
+                let value = trees.first_of(tree, field)
+                // A field alone reads the variable of its name.
+                if value == trees.NONE { try buffer.push(mut found, field) } else { try buffer.push(mut found, value) }
+                field = trees.next_of(tree, field)
+            }
+        }
+        trees.Kind.Call {
+            let callee = trees.kind_of(tree, child)
+            if callee == trees.Kind.Member { try buffer.push(mut found, trees.first_of(tree, child)) }
+            if callee == trees.Kind.Member or callee == trees.Kind.Name { try push_from(tree, trees.next_of(tree, child), mut found) }
+        }
+        _ {}
+    }
+    return move found
+}
+
+fn push_from(tree: ref trees.Tree, from: usize, found: mut Buffer(usize)) -> mem.Error!void {
+    mut child = from
+    while child != trees.NONE {
+        try buffer.push(mut found, child)
+        child = trees.next_of(tree, child)
+    }
+}
+
+// Moves the first waiting catch below node before the statement. before holds the
+// variables read so far.
+fn lift(tree: mut trees.Tree, node: usize, before: mut Buffer(usize)) -> mem.Error!void {
+    let parts = try operands(tree, node)
+    let waits = trees.marked(tree, node, trees.WAITING)
+    for part in parts {
+        if try holds_waiting(tree, part) {
+            let outside = before.len
+            try lift(mut tree, part, mut before)
+            buffer.truncate(mut before, outside)
+            break
+        }
+        if waits { break }
+        mut place = part
+        let word = trees.word_of(tree, part)
+        if trees.kind_of(tree, part) == trees.Kind.Prefix and (word == words.Word.Mut or word == words.Word.Ref) { place = trees.first_of(tree, part) }
+        mut root = place_root(tree, place)
+        if trees.kind_of(tree, part) == trees.Kind.Field { root = part }
+        if root != trees.NONE { try buffer.push(mut before, root) } else if !is_literal(trees.kind_of(tree, part)) { return }
+    }
+    if !waits { return }
+    for root in before { if try may_write(tree, trees.first_of(tree, node), root) { return } }
+    trees.unmark(mut tree, node, trees.WAITING)
+}
+
+fn is_literal(kind: trees.Kind) -> bool {
+    return kind == trees.Kind.Number or kind == trees.Kind.Text or kind == trees.Kind.Bool
+}
+
+// Finds a place for the catches of one statement: those that wait from outer on.
+// Returns the first that has none, or NONE.
+pub fn settle(tree: mut trees.Tree, statement: usize, outer: usize) -> mem.Error!usize {
+    mut heap = system_allocator()
+    mut before = try buffer.reserve(usize, mut heap, 8)
+    let child = trees.first_of(tree, statement)
+    mut root = child
+    match trees.kind_of(tree, statement) {
+        trees.Kind.Assign {
+            let target = place_root(tree, child)
+            root = trees.next_of(tree, child)
+            // The old value is read first.
+            if trees.word_of(tree, statement) != words.Word.Assign { try buffer.push(mut before, target) }
+            if target == trees.NONE { root = trees.NONE }
+        }
+        trees.Kind.While, trees.Kind.Defer, trees.Kind.MatchBorrow, trees.Kind.Unsafe, trees.Kind.Leave { root = trees.NONE }
+        trees.Kind.ForRange { if is_literal(trees.kind_of(tree, child)) { root = trees.next_of(tree, child) } }
+        trees.Kind.Bind, trees.Kind.Destructure { root = trees.last_of(tree, statement) }
+        _ {}
+    }
+    if root != trees.NONE { try lift(mut tree, root, mut before) }
+    for at in outer..tree.waiting.len {
+        let node = tree.waiting[at]
+        if trees.marked(tree, node, trees.WAITING) { return node } }
+    return trees.NONE
+}
+
+// The closure in a fallback that uses the caught name, or NONE: the name has no
+// variable that a closure could hold.
+pub fn captured(tree: ref trees.Tree, fallback: usize, name: usize) -> mem.Error!usize {
+    mut heap = system_allocator()
+    mut stack = try buffer.reserve(usize, mut heap, 32)
+    mut inside = try buffer.reserve(usize, mut heap, 8)
+    try buffer.push(mut stack, fallback)
+    // The closures come off the stack first, then what is in each.
+    while stack.len > 0 {
+        let node = trees.pop(mut stack)
+        if trees.kind_of(tree, node) == trees.Kind.Closure { try buffer.push(mut inside, node) }
+        try push_children(tree, node, mut stack)
+    }
+    for closure in inside {
+        try buffer.push(mut stack, closure)
+        while stack.len > 0 {
+            let node = trees.pop(mut stack)
+            let kind = trees.kind_of(tree, node)
+            if (kind == trees.Kind.Name or kind == trees.Kind.Capture) and trees.text_of(tree, node) == trees.text(tree, name) { return closure }
+            try push_children(tree, node, mut stack)
+        }
+    }
+    return trees.NONE
+}

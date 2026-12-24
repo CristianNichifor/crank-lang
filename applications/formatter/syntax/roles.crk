@@ -1,0 +1,60 @@
+module syntax.roles
+
+import "base:mem"
+import "syntax:lexer"
+import "syntax:tree" as trees
+import "syntax:words"
+
+// What an operator token does, where its spelling alone does not say it.
+pub enum Role {
+    None,
+    Binary,
+    // A symbol before its operand: - ! or ~.
+    Prefix,
+    // The fn of a closure literal.
+    Closure,
+    // Both tokens of ..= in a range that includes its end.
+    Range,
+    // The bars around the name in catch |name|.
+    BarOpen, BarClose,
+}
+
+impl Equal for Role from fields
+
+// One role for each token.
+pub fn of_tokens(tree: ref trees.Tree, root: usize) -> mem.Error!Buffer(Role) {
+    mut heap = system_allocator()
+    let tokens = view(tree.code.tokens)
+    mut found = try buffer.fill(mut heap, tokens.len, Role.None)
+    mut stack = try buffer.reserve(usize, mut heap, 64)
+    try buffer.push(mut stack, root)
+    while stack.len > 0 {
+        let node = trees.pop(mut stack)
+        let kind = trees.kind_of(tree, node)
+        let token = trees.token_of(tree, node)
+        match kind {
+            trees.Kind.Binary, trees.Kind.Bound { found[token] = Role.Binary }
+            trees.Kind.Prefix { if tokens[token].kind == lexer.Kind.Operator { found[token] = Role.Prefix } }
+            trees.Kind.Closure { found[token] = Role.Closure }
+            _ {}
+        }
+        mut child = trees.first_of(tree, node)
+        while child != trees.NONE {
+            try buffer.push(mut stack, child)
+            child = trees.next_of(tree, child)
+        }
+    }
+    for at in 1..tokens.len {
+        if tokens[at].word == words.Word.Assign and tokens[at - 1].word == words.Word.Range and tokens[at - 1].end == tokens[at].start {
+            found[at - 1] = Role.Range
+            found[at] = Role.Range
+        }
+    }
+    for at in 3..tokens.len {
+        if tokens[at - 3].word == words.Word.Catch and tokens[at - 2].word == words.Word.Bar and tokens[at - 1].kind == lexer.Kind.Name and tokens[at].word == words.Word.Bar {
+            found[at - 2] = Role.BarOpen
+            found[at] = Role.BarClose
+        }
+    }
+    return move found
+}

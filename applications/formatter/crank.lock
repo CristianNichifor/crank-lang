@@ -1,0 +1,26 @@
+# crank.lock: written by "crank lock"; do not edit
+lock = 1
+compiler = "crank sha256:0d80b7b937c5e38061b1017ded50939be40e545cda3fe7f832bfb437a98d5a4c"
+
+[[root]]
+name = "syntax"
+path = "syntax"
+tree = "sha256:cf503886f1927ae708cd4e101abcfd295c94310ce4ef263ad17bf0984974bf1a"
+files = [
+  ["catches.crk", "sha256:f2ba7c6e9b0e3db18e01f176dee5a548dcd62af51d8a83b315921cf50bba31c8"],
+  ["constants.crk", "sha256:5180a24360fac1fc6c0512ac8c2fbc0e0b3c9e4cd0128f8f0dc389f131f1cc28"],
+  ["declarations.crk", "sha256:4d5f7d67b28baaeeb4cd77053cfd8b0199e700e5877e3f00cd53d59ab8f6716e"],
+  ["layout.crk", "sha256:4dadd469cfa775959247582122bf812f5e9d682d68036899ee45338c95ae51c1"],
+  ["lexer.crk", "sha256:d30919a7291bc8e85bee4476d0e1f50eebac8e3c65d75b015eefed6ce356d51a"],
+  ["linear.crk", "sha256:ff5772ceda37852276fd39eca055b86c9117ad09d553bfcfbe69ef616dccba92"],
+  ["numbers.crk", "sha256:52414a84522e9f78b17b790d742df4549bc98d2edb8d67a80198a94004c020f3"],
+  ["parser.crk", "sha256:89cd0fa9e4833a30080273c5bc3aeeb053f1deb599535d164765317440d234e6"],
+  ["refusal.crk", "sha256:aa98a7f092fb6781e2b0441f440dea1f53d95321ef5a3284899ef0b245dd95b4"],
+  ["roles.crk", "sha256:c2a323af519cd3330008ed93aee3040912b211b71c803d78019ea32ede7b957e"],
+  ["source.crk", "sha256:f0ba15cefeb4fab63df6666a436f1560dbd4b99c36455cc3b593ef134b8602c2"],
+  ["strings.crk", "sha256:822e6712c144404fee3844d2310b13a53836dd908e36fabd6f463505175887c8"],
+  ["traits.crk", "sha256:aec55fe3bcbad944cd796c82a29047e3e8d4e37fa5252b7e177a8d15abc18b7f"],
+  ["tree.crk", "sha256:b7550467f82f28b973d4bd7a40a78992769c0d5cc52b283bf4477c21aa406721"],
+  ["types.crk", "sha256:b4e8ec2f18b3dee536e2011bd0b01ee4a0e18c077b741c68681ec5f4c926f364"],
+  ["words.crk", "sha256:c1d2dd69d275198f04716e08f27b8f6f21800b5d900f34142455eefb5f9e765d"],
+]

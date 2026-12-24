@@ -21,7 +21,7 @@
   }
  },
  "jobs": {
-  "total_count": 23,
+  "total_count": 24,
   "jobs": [
    {
     "id": 700,
@@ -180,6 +180,14 @@
     "run_id": 7,
     "run_attempt": 1,
     "name": "kernel K0 checks (x64)",
+    "status": "completed",
+    "conclusion": "success"
+   },
+   {
+    "id": 723,
+    "run_id": 7,
+    "run_attempt": 1,
+    "name": "kernel reproducible C (x64)",
     "status": "completed",
     "conclusion": "success"
    },

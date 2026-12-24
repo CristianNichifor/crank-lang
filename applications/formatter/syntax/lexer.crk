@@ -1,0 +1,197 @@
+module syntax.lexer
+
+import "core:utf8"
+import "syntax:refusal"
+import "syntax:words"
+
+// The tokens of a source text without its whitespace. Line breaks are "\n" only.
+
+pub enum Kind { Name, Operator, Number, Text, End }
+
+impl Equal for Kind from fields
+
+// source[start..end], and whether blanks come before it on its line.
+pub type Token {
+    kind: Kind,
+    word: words.Word,
+    spaced: bool,
+    start: usize,
+    end: usize,
+    line: usize,
+}
+
+// Comments are apart: the grammar never looks at them. Both lists follow the
+// source, and tokens ends with one End.
+pub type Tokens {
+    tokens: Buffer(Token),
+    comments: Buffer(Token),
+}
+
+// A text with its tokens, for the passes after this one.
+pub type Code { source: []u8, tokens: []Token, comments: []Token }
+
+fn digit(byte: u8) -> bool { return byte >= '0' and byte <= '9' }
+
+fn name_start(byte: u8) -> bool {
+    return (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z') or byte == '_'
+}
+
+fn name_part(byte: u8) -> bool { return name_start(byte) or digit(byte) }
+
+pub fn hexadecimal(byte: u8) -> bool {
+    return digit(byte) or (byte >= 'a' and byte <= 'f') or (byte >= 'A' and byte <= 'F')
+}
+
+fn digits_end(source: []u8, from: usize) -> usize {
+    mut at = from
+    while at < source.len and digit(source[at]) { at += 1 }
+    return at
+}
+
+// A prefixed number takes every letter behind it, so that 0b102 is one bad number.
+// The parser refuses it where it reads a number.
+fn prefixed_end(source: []u8, from: usize) -> usize {
+    mut at = from + 2
+    while at < source.len and (name_part(source[at]) or source[at] >= 128) { at += 1 }
+    return at
+}
+
+fn number_end(source: []u8, from: usize) -> usize {
+    if source[from] == '0' and from + 1 < source.len {
+        match source[from + 1] {
+            'x', 'X', 'b', 'B' { return prefixed_end(source, from) }
+            _ {}
+        }
+    }
+    mut at = digits_end(source, from)
+    if at + 1 < source.len and source[at] == '.' and digit(source[at + 1]) { at = digits_end(source, at + 1) }
+    if at < source.len and (source[at] == 'e' or source[at] == 'E') {
+        mut power = at + 1
+        if power < source.len and (source[power] == '+' or source[power] == '-') { power += 1 }
+        if power < source.len and digit(source[power]) { at = digits_end(source, power) }
+    }
+    return at
+}
+
+// Leaves out the blanks at the end of a comment, but not of a /// line, where they can
+// be part of the documentation: input of an example, or a line break in Markdown.
+fn comment_end(source: []u8, start: usize) -> usize {
+    mut end = source.len
+    if start + 2 < end and source[start + 2] == '/' { return end }
+    while source[end - 1] == ' ' or source[end - 1] == '\t' { end -= 1 }
+    return end
+}
+
+// '\x1b' and its shorter forms.
+fn byte_literal_end(source: []u8, from: usize) -> refusal.Refusal!usize {
+    mut at = from + 1
+    if at >= source.len { fail refusal.Refusal.ByteLiteral }
+    let byte = source[at]
+    if byte == '\\' {
+        at += 1
+        if at >= source.len { fail refusal.Refusal.ByteLiteral }
+        match source[at] {
+            'n', 'r', 't', '0', '\\', '\'' {}
+            'x' {
+                if at + 2 >= source.len or !hexadecimal(source[at + 1]) or !hexadecimal(source[at + 2]) {
+                    fail refusal.Refusal.ByteLiteral
+                }
+                at += 2
+            }
+            _ { fail refusal.Refusal.ByteLiteral }
+        }
+    } else if byte < ' ' or byte > '~' or byte == '\'' { fail refusal.Refusal.ByteLiteral }
+    at += 1
+    if at >= source.len or source[at] != '\'' { fail refusal.Refusal.ByteLiteral }
+    return at + 1
+}
+
+fn string_end(source: []u8, from: usize) -> refusal.Refusal!usize {
+    mut at = from + 1
+    while at < source.len and source[at] != '\n' {
+        if source[at] == '"' { return at + 1 }
+        if source[at] == '\\' and at + 1 < source.len and source[at + 1] != '\n' { at += 1 }
+        at += 1
+    }
+    fail refusal.Refusal.Character
+}
+
+// The size of the character at the start of text, or 0 when there is none.
+fn character_size(text: []u8) -> usize {
+    for size in 1..=4 {
+        if size > text.len { break }
+        if is_utf8(text[0..size]) { return size }
+    }
+    return 0
+}
+
+fn is_utf8(text: []u8) -> bool {
+    utf8.validate(text) catch return false
+    return true
+}
+
+// Where the first token that is none stands.
+pub type Place { at: usize, line: usize }
+
+pub fn scan(source: []u8, place: mut Place) -> refusal.Refusal!Tokens {
+    mut heap = system_allocator()
+    if !is_utf8(source) {
+        mut size: usize = 1
+        while size > 0 {
+            size = character_size(source[place.at..source.len])
+            place.at += size
+        }
+        fail refusal.Refusal.Encoding
+    }
+    mut tokens = try buffer.reserve(Token, mut heap, source.len / 4 + 1)
+    mut comments = try buffer.reserve(Token, mut heap, 16)
+    mut at: usize = 0
+    mut line: usize = 1
+    mut spaced = false
+    while at < source.len {
+        let byte = source[at]
+        if byte == ' ' or byte == '\t' {
+            spaced = true
+            at += 1
+            continue
+        }
+        if byte == '\n' {
+            spaced = false
+            line += 1
+            at += 1
+            continue
+        }
+        let start = at
+        place.at = start
+        place.line = line
+        mut kind = Kind.Operator
+        mut word = words.Word.Other
+        if name_start(byte) {
+            kind = Kind.Name
+            while at < source.len and name_part(source[at]) { at += 1 }
+            word = words.of_name(source[start..at])
+        } else if digit(byte) {
+            kind = Kind.Number
+            at = number_end(source, start)
+        } else if byte == '"' {
+            kind = Kind.Text
+            at = try string_end(source, start)
+        } else if byte == '\'' {
+            kind = Kind.Number
+            at = try byte_literal_end(source, start)
+        } else if byte == '/' and at + 1 < source.len and source[at + 1] == '/' {
+            while at < source.len and source[at] != '\n' { at += 1 }
+            try buffer.push(mut comments, Token { kind, word, spaced, start, end: comment_end(source[0..at], start), line })
+            continue
+        } else {
+            let found = words.operator_at(source[start..source.len])
+            if found.word == words.Word.Other { fail refusal.Refusal.Character }
+            word = found.word
+            at += found.size
+        }
+        try buffer.push(mut tokens, Token { kind, word, spaced, start, end: at, line })
+        spaced = false
+    }
+    try buffer.push(mut tokens, Token { kind: Kind.End, word: words.Word.Other, spaced, start: at, end: at, line })
+    return Tokens { tokens: move tokens, comments: move comments }
+}

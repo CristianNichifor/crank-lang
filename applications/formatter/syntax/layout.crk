@@ -1,0 +1,97 @@
+module syntax.layout
+
+import "base:mem"
+import "syntax:lexer"
+import "syntax:roles"
+import "syntax:words"
+
+// Prints the tokens again with the one layout: every line stays, four spaces for
+// each open bracket, and one space or none between two tokens.
+
+// Where printing stands.
+type Page {
+    crlf: bool,
+    // Open brackets, the line of the token before, and whether there was one.
+    open: usize,
+    line: usize,
+    started: bool,
+}
+
+fn new_line(out: mut Buffer(u8), crlf: bool) -> mem.Error!void {
+    if crlf { try buffer.push(mut out, '\r') }
+    try buffer.push(mut out, '\n')
+}
+
+// Begins the line of a token, with at most one blank line before it.
+fn begin(out: mut Buffer(u8), page: mut Page, line: usize, closers: usize) -> mem.Error!void {
+    if page.started {
+        try new_line(mut out, page.crlf)
+        if line > page.line + 1 { try new_line(mut out, page.crlf) }
+    }
+    page.started = true
+    page.line = line
+    mut depth: usize = 0
+    if page.open > closers { depth = page.open - closers }
+    for level in 0..depth { try buffer.append(mut out, "    ") }
+}
+
+fn one_if(wanted: bool) -> usize {
+    if wanted { return 1 }
+    return 0
+}
+
+fn spaced(word: words.Word) -> bool {
+    return word == words.Word.Arrow or word == words.Word.Equal or word == words.Word.NotEqual or words.assigns(word)
+}
+
+// The spaces between two tokens of a line.
+fn gap(before: lexer.Token, token: lexer.Token, before_role: roles.Role, role: roles.Role) -> usize {
+    let a = before.word
+    let b = token.word
+    if before_role == roles.Role.BarOpen or role == roles.Role.BarClose { return 0 }
+    if before_role == roles.Role.BarClose or role == roles.Role.BarOpen { return 1 }
+    if before_role == roles.Role.Range or role == roles.Role.Range { return 0 }
+    if before_role == roles.Role.Binary or role == roles.Role.Binary { return 1 }
+    // Two operators keep their space, so that they never read as one.
+    if before_role == roles.Role.Prefix and token.kind != lexer.Kind.Operator { return 0 }
+    if before_role == roles.Role.Closure and b == words.Word.OpenParen { return 1 }
+    if spaced(a) or spaced(b) { return 1 }
+    if a == words.Word.Comma or a == words.Word.Colon { return one_if(!words.closes(b)) }
+    if a == words.Word.Dot and b == words.Word.OpenBrace { return 0 }
+    if b == words.Word.OpenBrace and !words.opens(a) { return 1 }
+    return one_if(token.spaced)
+}
+
+// The brackets that close at the start of a line.
+fn closers_at(tokens: []lexer.Token, from: usize) -> usize {
+    mut at = from
+    while at < tokens.len and tokens[at].line == tokens[from].line and words.closes(tokens[at].word) { at += 1 }
+    return at - from
+}
+
+fn write_comment(out: mut Buffer(u8), page: mut Page, source: []u8, comment: lexer.Token) -> mem.Error!void {
+    if page.started and page.line == comment.line { try buffer.push(mut out, ' ') } else { try begin(mut out, mut page, comment.line, 0) }
+    try buffer.append(mut out, source[comment.start..comment.end])
+}
+
+pub fn print_all(code: lexer.Code, marks: []roles.Role, crlf: bool) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, code.source.len + code.source.len / 8 + 16)
+    mut page = Page { crlf, open: 0, line: 0, started: false }
+    mut comment: usize = 0
+    for at in 0..code.tokens.len {
+        let token = code.tokens[at]
+        while comment < code.comments.len and code.comments[comment].start < token.start {
+            try write_comment(mut out, mut page, code.source, code.comments[comment])
+            comment += 1
+        }
+        if token.kind == lexer.Kind.End { break }
+        if !page.started or page.line != token.line { try begin(mut out, mut page, token.line, closers_at(code.tokens, at)) }
+        else if gap(code.tokens[at - 1], token, marks[at - 1], marks[at]) == 1 { try buffer.push(mut out, ' ') }
+        try buffer.append(mut out, code.source[token.start..token.end])
+        if words.opens(token.word) { page.open += 1 }
+        if words.closes(token.word) and page.open > 0 { page.open -= 1 }
+    }
+    if page.started { try new_line(mut out, page.crlf) }
+    return move out
+}

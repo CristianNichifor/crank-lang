@@ -1,0 +1,24 @@
+module applications.formatter.options
+
+import "core:bytes"
+
+pub error Error { Usage = "usage: formatter [--check] [--skip-invalid] FILE or FOLDER ..." }
+
+// skip leaves files alone that are refused, as rejection tests are on purpose.
+// places starts at the first file or folder.
+pub type Options { check: bool, skip: bool, places: usize }
+
+pub fn parse(arguments: []u8) -> Error!Options {
+    mut options = Options { check: false, skip: false, places: 0 }
+    while options.places < arguments.len {
+        let word = bytes.until(arguments, 0, options.places)
+        if word == "--check" { options.check = true } else if word == "--skip-invalid" { options.skip = true }
+        else if word == "--" {
+            options.places += word.len + 1
+            break
+        } else if word.len > 0 and word[0] == '-' { fail Error.Usage } else { break }
+        options.places += word.len + 1
+    }
+    if options.places >= arguments.len { fail Error.Usage }
+    return options
+}

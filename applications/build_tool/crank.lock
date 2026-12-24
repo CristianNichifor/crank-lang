@@ -1,0 +1,15 @@
+# crank.lock: written by "crank lock"; do not edit
+lock = 1
+compiler = "crank sha256:0d80b7b937c5e38061b1017ded50939be40e545cda3fe7f832bfb437a98d5a4c"
+
+[[root]]
+name = "plan"
+path = "plan"
+tree = "sha256:53afbe6f7943affb142db8084bfac3a650de038b8c487fc94814f5b84d3e8185"
+files = [
+  ["digest.crk", "sha256:6f9b2efdbf0138ea6f6472c9589a4ff7b6338e84fde4ec1a1d45b7a7e9bac0fc"],
+  ["graph.crk", "sha256:827f628f813ab9f52c1274e247ec72809137a0a3a04b9b02c54bf61383d23410"],
+  ["model.crk", "sha256:d2281e182c7890428b2fb7eefffa87f7d400d6b0e70957b1fca3a4e4628a0954"],
+  ["read.crk", "sha256:7573b54b2185ae531d595d4cbcdb3c073befaaaeec594c36ecb5c47f530ebd9a"],
+  ["words.crk", "sha256:aa2d97fec733cf79153c4aaec09715fcf967c5ed188a2356bd7bfe2081a4ed04"],
+]

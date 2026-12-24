@@ -12,7 +12,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 PHASES=('units','corpus','wasmtime')
-SHARD_COUNTS={'units':16,'corpus':16}
+SHARD_COUNTS={'units':48,'corpus':24}
 REQUIRED=('format','commit','source_hash','arch','machine','run_id','attempt',
           'phase','command','timeout_seconds','status','completed','sources')
 

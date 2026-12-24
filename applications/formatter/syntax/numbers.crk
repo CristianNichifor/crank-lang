@@ -1,0 +1,57 @@
+module syntax.numbers
+
+import "syntax:lexer"
+
+// What a number token says.
+pub enum Value { Whole(u64), TooLarge, Fraction, Malformed }
+
+fn digit_value(byte: u8) -> u64 {
+    match byte {
+        '0'..='9' { return (byte - '0') as u64 }
+        'a'..='f' { return (byte - 'a') as u64 + 10 }
+        _ { return (byte - 'A') as u64 + 10 }
+    }
+}
+
+fn whole(digits: []u8, base: u64) -> Value {
+    mut value: u64 = 0
+    for byte in digits {
+        let shifted = int.checked_mul(value, base) catch return Value.TooLarge
+        value = int.checked_add(shifted, digit_value(byte)) catch return Value.TooLarge
+    }
+    return Value.Whole(value)
+}
+
+// The digits after 0x or 0b. There are no separators.
+fn prefixed(digits: []u8, base: u64) -> Value {
+    if digits.len == 0 { return Value.Malformed }
+    for byte in digits { if !lexer.hexadecimal(byte) or digit_value(byte) >= base { return Value.Malformed } }
+    return whole(digits, base)
+}
+
+fn of_byte(text: []u8) -> u64 {
+    if text[1] != '\\' { return text[1] as u64 }
+    match text[2] {
+        'n' { return 10 }
+        'r' { return 13 }
+        't' { return 9 }
+        '0' { return 0 }
+        'x' { return digit_value(text[3]) * 16 + digit_value(text[4]) }
+        _ { return text[2] as u64 }
+    }
+}
+
+// The value of a token that the lexer took for a number.
+pub fn value_of(text: []u8) -> Value {
+    if text[0] == '\'' { return Value.Whole(of_byte(text)) }
+    if text.len > 1 and text[0] == '0' {
+        match text[1] {
+            'x' { return prefixed(text[2..text.len], 16) }
+            'b' { return prefixed(text[2..text.len], 2) }
+            'X', 'B' { return Value.Malformed }
+            _ {}
+        }
+    }
+    for byte in text { if byte < '0' or byte > '9' { return Value.Fraction } }
+    return whole(text, 10)
+}

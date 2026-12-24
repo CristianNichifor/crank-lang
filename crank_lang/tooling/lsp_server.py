@@ -194,7 +194,9 @@ def _outline(declaration):
     if declaration.kind == "type":
         members = [f"{field.value}: {spell(field.attrs.get('type'))}" for field in declaration.children]
     elif declaration.kind == "enum":
-        members = [f"{variant.value} {{ {variant.attrs['named_fields']} }}" if "named_fields" in variant.attrs
+        # An include keeps its place until the check copies the variants, which a fault can prevent.
+        members = [f"include {spell(variant.attrs['type'])}" if variant.kind == "include"
+                   else f"{variant.value} {{ {variant.attrs['named_fields']} }}" if "named_fields" in variant.attrs
                    else variant.value + ("" if str(variant.attrs.get("type", "void")) == "void"
                                          else f"({spell(variant.attrs.get('type'))})") for variant in declaration.children]
     else:
