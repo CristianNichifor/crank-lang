@@ -54,9 +54,16 @@ found before types are checked, so those checks are here as well.
 A refusal has the code, the line and the column of the compiler, and a shorter message: an
 error value has no room for the name of what was found.
 
-The formatter follows `crank fmt` also where that leaves something out: operators in the
-value of a constant that is a plain number, and in the length of an array type, keep the
-blanks that the source has.
+The output matches `crank fmt` exactly, and `tests/test_formatter_application.py` compares
+the two over every `.crk` file of the repository. That includes two places where `crank fmt`
+leaves something out, which are copied on purpose:
+
+- operators in the value of a constant that is a plain number keep the blanks of the source:
+  `const A: u32 = 1+2`;
+- so do operators in the length of an array type: `[N+1]u8`.
+
+A change of `crank fmt`, or new syntax in a file of the repository, needs the same change
+here, or that test fails.
 
 ## What it may do
 

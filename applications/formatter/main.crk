@@ -20,7 +20,6 @@ error Failure {
     include core_host.Error,
     include fs.Error,
     include io.Error,
-    include format.Error,
     include options.Error,
 }
 
@@ -44,25 +43,13 @@ fn append_place(line: mut Buffer(u8), folder: []u8, file: []u8) -> mem.Error!voi
     try buffer.append(mut line, file)
 }
 
-fn append_number(line: mut Buffer(u8), value: usize) -> Failure!void {
-    mut digits = [20]u8 { repeat 0 }
-    let used = try digits_of(mut digits, value as u64)
-    try buffer.append(mut line, digits[0..used])
-}
-
-fn digits_of(digits: mut []u8, value: u64) -> format.Error!usize {
-    mut out = format.Writer { out: digits, used: 0 }
-    try format.decimal_u64(mut out, value)
-    return out.used
-}
-
 fn say_refused(host: ref core_host.Host, folder: []u8, file: []u8, place: sources.Place, why: str) -> Failure!void {
     mut heap = system_allocator()
     mut what = try buffer.reserve(u8, mut heap, 128)
     try buffer.push(mut what, ':')
-    try append_number(mut what, place.line)
+    try format.append_u64(mut what, place.line as u64)
     try buffer.push(mut what, ':')
-    try append_number(mut what, place.column)
+    try format.append_u64(mut what, place.column as u64)
     try buffer.append(mut what, ": ")
     try buffer.append(mut what, view(why))
     return try say(host, folder, file, what)
@@ -156,9 +143,9 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
     mut totals = Totals { changed: 0, refused: 0, unread: 0 }
     mut start = wanted.places
     while start < arguments.len {
-        let end = options.end_of(arguments, start)
-        try format_place(host, arguments[start..end], wanted, mut totals)
-        start = end + 1
+        let place = bytes.until(arguments, 0, start)
+        try format_place(host, place, wanted, mut totals)
+        start += place.len + 1
     }
     if totals.unread > 0 { return 2 }
     if totals.refused > 0 or (wanted.check and totals.changed > 0) { return 1 }

@@ -1,4 +1,5 @@
 """applications/formatter: the same bytes and the same refusals as crank fmt."""
+import functools
 import os
 from pathlib import Path
 import random
@@ -61,6 +62,8 @@ def refusal(source):
 
 @unittest.skipUnless(shutil.which("clang"), "needs clang")
 class FormatterApplicationTests(unittest.TestCase):
+    wanted = staticmethod(functools.cache(format_source))
+
     @classmethod
     def setUpClass(cls):
         scratch = tempfile.TemporaryDirectory()
@@ -69,6 +72,7 @@ class FormatterApplicationTests(unittest.TestCase):
         cls.build("native", "--target", "native")
         listed = subprocess.run(["git", "ls-files", "*.crk"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
         cls.sources = {name: (ROOT / name).read_bytes().decode() for name in listed}
+        cls.some_damaged = {name: damaged(cls.sources[name], random.Random(name)) for name in listed[::8]}
 
     @classmethod
     def build(cls, name, *options):
@@ -82,12 +86,13 @@ class FormatterApplicationTests(unittest.TestCase):
         return run.returncode, said
 
     def assert_agrees(self, sources, command=None):
+        """command gives, for a folder, the program that runs in it; without it that is the native one."""
         with tempfile.TemporaryDirectory() as folder:
             for name, source in sources.items():
                 (Path(folder) / name).parent.mkdir(parents=True, exist_ok=True)
                 (Path(folder) / name).write_bytes(source.encode())
-            wanted = {name: format_source(source) for name, source in sources.items()}
-            status, said = self.run_in(folder, ".", command=command)
+            wanted = {name: self.wanted(source) for name, source in sources.items()}
+            status, said = self.run_in(folder, command=[*(command(folder) if command else [self.folder / "native" / PROGRAM]), "."])
             refused = {name: refusal(sources[name]) for name, text in wanted.items() if text is None}
             matches = [REFUSED.fullmatch(line) for line in said]
             self.assertNotIn(None, matches, said[:5])
@@ -97,26 +102,18 @@ class FormatterApplicationTests(unittest.TestCase):
                 written = (Path(folder) / name).read_bytes().decode()
                 if written != (sources[name] if text is None else text): self.fail(f"{name} differs from crank fmt")
 
-    def some_damaged(self):
-        return {name: damaged(self.sources[name], random.Random(name)) for name in sorted(self.sources)[::8]}
-
     def test_every_file_of_the_repository(self):
         self.assert_agrees(self.sources)
 
     def test_damaged_files(self):
-        self.assert_agrees(self.some_damaged())
+        self.assert_agrees(self.some_damaged)
 
-    @unittest.skipUnless(sys.platform == "linux" and shutil.which("node"), "needs node with folders")
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("node"), "needs a WASI host with folders")
     def test_damaged_files_on_direct_wasm(self):
-        self.build("direct", "--target", "wasm", "--wasm-backend", "direct")
+        # crank test runs the checks as a module of the Node host, so this one build is for WASI.
         self.build("wasi", "--target", "wasm", "--wasm-backend", "direct", "--wasi")
-        some = self.some_damaged()
-        self.assert_agrees(some, ["node", ROOT / "runtime/js/wasm-call.mjs", self.folder / "direct", "__run"])
-        with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "a.crk").write_text(UNTIDY)
-            command = wasi_command(self.folder / "wasi/module.wasm", ["."], folder=folder)
-            self.assertEqual(subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode, 0)
-            self.assertEqual((Path(folder) / "a.crk").read_text(), format_source(UNTIDY))
+        module = self.folder / "wasi/module.wasm"
+        self.assert_agrees(self.some_damaged, lambda folder: wasi_command(module, folder=folder))
 
     def test_check_writes_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -155,8 +152,10 @@ class FormatterApplicationTests(unittest.TestCase):
             self.assertEqual(self.run_in(root, "a.crk"), (0, []))
             self.assertEqual((root / "a.crk").stat().st_mode & 0o777, 0o755)
 
+
+@unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
+class FormatterUnitTests(unittest.TestCase):
     def test_unit_tests_pass_on_every_backend(self):
-        if not shutil.which("node"): self.skipTest("needs node")
         run = crank("test", "--backend", "all", APPLICATION / "checks.crk")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.count("8/8 tests passed"), 4)
