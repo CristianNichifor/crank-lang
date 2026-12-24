@@ -1162,7 +1162,11 @@ def branch_and_exits(code):
         _branch_unless(arm)
         instructions[index - base:otherwise + 4] = head + [exit_branch] + arm
         changed = True
-    return b''.join(item[2] for item in instructions) if changed else code
+    if not changed:
+        return code
+    rewritten = b''.join([item[2] for item in instructions])
+    _remember(rewritten, instructions)
+    return rewritten
 
 
 def complement_tests(code):
@@ -1204,4 +1208,8 @@ def complement_tests(code):
                 changed = True
                 continue
         out.append(item)
-    return b''.join(item[2] for item in out) if changed else code
+    if not changed:
+        return code
+    rewritten = b''.join([item[2] for item in out])
+    _remember(rewritten, out)
+    return rewritten

@@ -32,7 +32,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               write_profile_evidence)
 from crank_lang.backends.direct_wasm import wasm_numeric
 from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
-from crank_lang.backends.direct_wasm.wasm_code import (branch_and_exits, complement_tests, drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
+from crank_lang.backends.direct_wasm.wasm_code import (_remember, branch_and_exits, complement_tests, drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        remove_local_copies, reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm.wasm_tidy import tidy
 from crank_lang.backends.direct_wasm import wasm_inline
@@ -822,6 +822,8 @@ class DirectWasmBackend:
                         bounds_audit.wasm_mask_rewrite(name, self.ir.functions[name], masked_before, body)
                     pass_verify.wasm_body(f"Wasm {stage}", name, self.ir.functions[name], body,
                                           local_count + added, self.module)
+            if function.decoded is not None:
+                _remember(function.code, function.decoded)
             code, cells = _rewritten(function.code, local_count, self.module.function_arity, retained, verify=verify)
             # Debuggers can read source locals even when guest code never does.
             # Keep line-table builds compatible with the standalone DWARF probe.
