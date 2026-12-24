@@ -883,7 +883,7 @@ class Lowerer:
                 enforce(self.ir, permissions, source_libraries(self.checker), testing=getattr(self.checker, "testing", False))
         return self.ir
 
-def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None):
+def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None, _observe=None):
     """Lower a fresh compiler-owned checker once, consuming its function ASTs.
 
     This is an internal entry for trusted producers. Callers must discard
@@ -898,12 +898,12 @@ def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None):
         # Lowering may have to start again, so it copies instead.
         try:
             with phase("lower"), _readable_faults(checker):
-                return _lower_unified(checker, stable_bindings=stable_bindings, _function_reuse=_function_reuse)[1]
+                return _lower_unified(checker, stable_bindings=stable_bindings, _function_reuse=_function_reuse, _observe=_observe)[1]
         finally: checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
     checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
     with phase("lower"), _readable_faults(checker):
         return Lowerer(checker, stable_bindings=stable_bindings,
-                       _function_reuse=_function_reuse, _owned_entry=True).lower()
+                       _function_reuse=_function_reuse, _owned_entry=True, _observe=_observe).lower()
 
 
 def _lower_unified(checker, **options):

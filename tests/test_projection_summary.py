@@ -9,7 +9,7 @@ from unittest.mock import patch
 from crank_lang.incremental import module_unit
 from crank_lang.incremental.module_store import ModuleStore
 from crank_lang.ir.descriptor_results import projection_summary
-from crank_lang.ir.ir import lower
+from crank_lang.ir.ir import _lower_owned_fresh
 from crank_lang.ir.ir_verify import IRInvariantError
 from crank_lang.ir.pass_verify import nodes, structural, verification
 from tools.checks.conformance import checked
@@ -73,12 +73,12 @@ class ProjectionSummaryTests(unittest.TestCase):
         captures = []
 
         def observe(checker, **options):
-            ir = lower(checker, **options)
+            ir = _lower_owned_fresh(checker, **options)
             if ir.imported:
                 captures.append(ir)
             return ir
 
-        with verification("native"), patch.object(module_unit, "lower", observe):
+        with verification("native"), patch.object(module_unit, "_lower_owned_fresh", observe):
             store.check_modules()
             self.check_calls(captures[-1])
             lib.write_text(LIB.replace("3..5", "2..6"))
