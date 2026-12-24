@@ -43,6 +43,7 @@ def damaged(source, random):
                 out.append(random.choice(["", " ", "\t ", "   "] if apart else [" ", "\t ", "   "]))
         elif token.kind == "nl" and before is not None and before.kind != "comment":
             out.append(random.choice(["", "", " ", "\t"]) + "\n" + random.choice([""] * 8 + ["\n", "\n  \n\n"]))
+        elif token.kind == "comment": out.append(token.text + random.choice(["", "", " ", "\t "]))
         else: out.append(token.text)
         before = token
     text = "".join(out)
@@ -158,7 +159,7 @@ class FormatterUnitTests(unittest.TestCase):
     def test_unit_tests_pass_on_every_backend(self):
         run = crank("test", "--backend", "all", APPLICATION / "checks.crk")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(run.stdout.count("8/8 tests passed"), 4)
+        self.assertEqual(run.stdout.count("10/10 tests passed"), 4)
 
 
 if __name__ == "__main__":

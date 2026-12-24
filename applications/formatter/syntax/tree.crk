@@ -89,9 +89,8 @@ pub const WAITING: u32 = 32
 // A foreign function with a body, and a distinct type with a list of operations.
 pub const CALLBACK: u32 = 64
 pub const LISTED: u32 = 128
-// A constant of which only the value is left, and an array { repeat value }.
-pub const FOLDED: u32 = 256
-pub const REPEATED: u32 = 512
+// An array { repeat value }.
+pub const REPEATED: u32 = 256
 
 pub type Node {
     kind: Kind,

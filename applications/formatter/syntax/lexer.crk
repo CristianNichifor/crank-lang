@@ -73,6 +73,15 @@ fn number_end(source: []u8, from: usize) -> usize {
     return at
 }
 
+// Leaves out the blanks at the end of a comment, but not of a /// line, where they can
+// be part of the documentation: input of an example, or a line break in Markdown.
+fn comment_end(source: []u8, start: usize) -> usize {
+    mut end = source.len
+    if start + 2 < end and source[start + 2] == '/' { return end }
+    while source[end - 1] == ' ' or source[end - 1] == '\t' { end -= 1 }
+    return end
+}
+
 // '\x1b' and its shorter forms.
 fn byte_literal_end(source: []u8, from: usize) -> refusal.Refusal!usize {
     mut at = from + 1
@@ -172,7 +181,7 @@ pub fn scan(source: []u8, place: mut Place) -> refusal.Refusal!Tokens {
             at = try byte_literal_end(source, start)
         } else if byte == '/' and at + 1 < source.len and source[at + 1] == '/' {
             while at < source.len and source[at] != '\n' { at += 1 }
-            try buffer.push(mut comments, Token { kind, word, spaced, start, end: at, line })
+            try buffer.push(mut comments, Token { kind, word, spaced, start, end: comment_end(source[0..at], start), line })
             continue
         } else {
             let found = words.operator_at(source[start..source.len])

@@ -32,13 +32,10 @@ pub fn of_tokens(tree: ref trees.Tree, root: usize) -> mem.Error!Buffer(Role) {
         let node = trees.pop(mut stack)
         let kind = trees.kind_of(tree, node)
         let token = trees.token_of(tree, node)
-        if trees.is_type(kind) { continue }
         match kind {
             trees.Kind.Binary, trees.Kind.Bound { found[token] = Role.Binary }
             trees.Kind.Prefix { if tokens[token].kind == lexer.Kind.Operator { found[token] = Role.Prefix } }
             trees.Kind.Closure { found[token] = Role.Closure }
-            // ./crank fmt leaves the operators of a folded constant as they are.
-            trees.Kind.Constant { if trees.marked(tree, node, trees.FOLDED) { continue } }
             _ {}
         }
         mut child = trees.first_of(tree, node)

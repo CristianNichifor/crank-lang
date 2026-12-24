@@ -6,7 +6,7 @@ kept (the parser reads some line breaks), each line is indented four spaces
 per open bracket, runs of spaces collapse to one, a space follows `,` and
 `:` and surrounds `->`, assignments and binary operators (found in the
 syntax tree, so unary `-` is told from binary), none follows unary `-`,
-`!` or `~`, trailing whitespace goes, blank lines collapse to at most one and
+`!` or `~`, trailing whitespace goes, also from a `//` comment, blank lines collapse to at most one and
 the file ends with one newline.
 """
 from crank_lang.frontend.frontend import ASSIGNMENTS, Fault, Node, Parser, lex
@@ -54,6 +54,37 @@ def _operator_roles(root):
     return binary, prefix, closures
 
 
+class _RoleParser(Parser):
+    """The parser, also recording the operators that its tree does not keep: the length of an array type becomes
+    a number or a sum of names, and program() replaces most constants by their values."""
+
+    def __init__(self, source):
+        self.roles = (set(), set(), set())
+        self.in_type = False
+        super().__init__(source)
+
+    def record(self, node):
+        for kept, found in zip(self.roles, _operator_roles(node)): kept |= found
+
+    def typ(self, *args, **kwargs):
+        outer, self.in_type = self.in_type, True
+        try: return super().typ(*args, **kwargs)
+        finally: self.in_type = outer
+
+    def expr(self, *args, **kwargs):
+        # Only the outermost expression inside a type; the tree has every other one.
+        outer, self.in_type = self.in_type, False
+        try: node = super().expr(*args, **kwargs)
+        finally: self.in_type = outer
+        if outer: self.record(node)
+        return node
+
+    def decl(self):
+        node = super().decl()
+        if node.kind == "const": self.record(node)
+        return node
+
+
 def _range_marks(tokens):
     """Return the start offsets of the ".." and "=" tokens that spell an inclusive range "..="."""
     marks, previous = set(), None
@@ -99,6 +130,12 @@ def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset(), ranges=fr
     return " " if had_space else ""
 
 
+def _text(token):
+    """The text to print. Blanks at the end of a /// line stay: they can be part of the input of a documentation
+    example, and two of them are a line break in Markdown."""
+    return token.text.rstrip(" \t") if token.kind == "comment" and not token.text.startswith("///") else token.text
+
+
 def format_source(source):
     """Return the formatted text, or None when the source does not lex or parse."""
     # The lexer otherwise includes the CR in comment tokens, making editor
@@ -113,11 +150,11 @@ def format_source(source):
     if diagnostics: return None
     if any("\n" in t.text for t in tokens if t.kind != "nl"): return None
     try:
-        parser = Parser(source)
+        parser = _RoleParser(source)
     except Fault: return None
     try:
-        tree = parser.program()
-        binary, prefix, closures = _operator_roles(tree)
+        parser.record(parser.program())
+        binary, prefix, closures = parser.roles
     except RecursionError: return None
     if parser.diagnostics: return None
     ranges, bars = _range_marks(tokens), _catch_bars(tokens)
@@ -134,7 +171,7 @@ def format_source(source):
         prev = None
         for t, had_space in line:
             if prev is not None: parts.append(_gap(prev, t, had_space, binary, prefix, ranges, bars, closures))
-            parts.append(t.text)
+            parts.append(_text(t))
             if t.text in OPENERS: depth += 1
             elif t.text in CLOSERS: depth = max(depth - 1, 0)
             prev = t
@@ -170,4 +207,4 @@ def format_file(path, *, check=False, skip_invalid=False):
 
 def significant(source):
     """Contract (a): the token stream without whitespace."""
-    return [(t.kind, t.text) for t in lex(source)[0] if t.kind not in {"space", "nl"}]
+    return [(t.kind, _text(t)) for t in lex(source)[0] if t.kind not in {"space", "nl"}]

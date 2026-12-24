@@ -36,6 +36,14 @@ test "a minus is spaced by what it does" {
     assert(try becomes("fn f(a:i32)->i32{return -a-1}", "fn f(a: i32) -> i32 {return -a - 1}\n"))
 }
 
+test "operators in constants and array lengths" {
+    assert(try becomes("const A: u32 = 1+2\nfn f(a: [A*2]u8) {}", "const A: u32 = 1 + 2\nfn f(a: [A * 2]u8) {}\n"))
+}
+
+test "blanks after a comment go, but not in documentation" {
+    assert(try becomes("// one \t\n/// two  \nfn f() {}", "// one\n/// two  \nfn f() {}\n"))
+}
+
 test "comments stay where they are" {
     assert(try becomes("// one\nfn f(){ // two\n// three\n}\n", "// one\nfn f() { // two\n    // three\n}\n"))
 }
@@ -59,6 +67,7 @@ fn refusal_at(text: []u8, line: usize, column: usize) -> str {
 test "what is no token is refused" {
     assert_equal(refusal_at("fn f() {\n    let a = 'ab'\n}", 2, 13), "E001: not a byte literal")
     assert_equal(refusal_at("fn f() {\n    let é = 1\n}", 2, 9), "E001: unexpected character")
+    assert_equal(refusal_at("fn f() {\n    let a = 1٣\n}", 2, 14), "E001: unexpected character")
     assert_equal(refusal_at("fn f() {\n    let a = 0b102\n}", 2, 13), "E001: not a number")
 }
 

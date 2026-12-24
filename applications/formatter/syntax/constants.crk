@@ -215,29 +215,24 @@ fn check_aliases(tree: ref trees.Tree, names: mut Names, root: usize) -> Failure
     }
 }
 
-// Checks the constants and aliases of a file, and marks the constants of which only
-// the value is left.
-pub fn check(tree: mut trees.Tree, root: usize, blamed: mut usize) -> Failure!void {
+// Checks the constants and aliases of a file.
+pub fn check(tree: ref trees.Tree, root: usize, blamed: mut usize) -> Failure!void {
     mut imports = false
     mut names = try collect(tree, root, mut imports)
-    check_all(mut tree, mut names, root, imports) catch |why| {
+    check_all(tree, mut names, root, imports) catch |why| {
         blamed = names.blamed
         fail why
     }
 }
 
-fn check_all(tree: mut trees.Tree, names: mut Names, root: usize, imports: bool) -> Failure!void {
+fn check_all(tree: ref trees.Tree, names: mut Names, root: usize, imports: bool) -> Failure!void {
     try check_aliases(tree, mut names, root)
     if imports { mark_waiting(tree, mut names) }
     for at in 0..names.nodes.len {
         let node = names.nodes[at]
         let declared = trees.first_of(tree, node)
         // A second constant of the same name takes the place of the first.
-        if place_of(names, trees.text_of(tree, node)) != at {
-            trees.mark(mut tree, node, trees.FOLDED)
-            continue
-        }
-        if names.waits[at] { continue }
+        if place_of(names, trees.text_of(tree, node)) != at or names.waits[at] { continue }
         let held = element(tree, names, declared)
         let kind = trees.kind_of(tree, held)
         let owner = kind == trees.Kind.TypeName and is_owner(trees.text_of(tree, held))
@@ -249,7 +244,6 @@ fn check_all(tree: mut trees.Tree, names: mut Names, root: usize, imports: bool)
             if !is_scalar(tree, names, resolved(tree, names, declared)) { fail blame(mut names, trees.token_of(tree, node), refusal.Refusal.ConstantForm) }
             let value = try value_at(tree, mut names, at, trees.token_of(tree, node))
         }
-        trees.mark(mut tree, node, trees.FOLDED)
     }
 }
 

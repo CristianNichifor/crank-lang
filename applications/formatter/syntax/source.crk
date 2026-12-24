@@ -76,8 +76,8 @@ fn format_plain(source: []u8, crlf: bool, place: mut Place) -> Failure!Buffer(u8
     return try layout.print_all(p.tree.code, marks, crlf)
 }
 
-fn check(tree: mut trees.Tree, root: usize, blamed: mut usize) -> Failure!void {
-    try constants.check(mut tree, root, mut blamed)
+fn check(tree: ref trees.Tree, root: usize, blamed: mut usize) -> Failure!void {
+    try constants.check(tree, root, mut blamed)
     try traits.check(tree, root, mut blamed)
 }
 
@@ -92,7 +92,7 @@ fn read(p: mut parser.Parser) -> Failure!usize {
         node = trees.next_of(p.tree, node)
     }
     mut blamed: usize = 0
-    check(mut p.tree, root, mut blamed) catch |why| {
+    check(p.tree, root, mut blamed) catch |why| {
         p.at_fault = blamed
         fail why
     }
