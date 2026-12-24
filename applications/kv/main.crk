@@ -4,12 +4,11 @@ import "base:mem"
 import "core:bytes"
 import "core:dir"
 import "core:file_lock"
-import "core:format"
+import "core:format_digits"
 import "core:fs"
 import "core:host" as core_host
 import "core:io"
 import "core:map"
-import "core:option"
 import "core:path"
 import "log:checksum"
 import "log:record"
@@ -22,7 +21,7 @@ import "project:store" as stores
 error Failure {
     include mem.Error,
     include core_host.Error,
-    include format.Error,
+    include format_digits.Error,
     include io.Error,
     include path.Error,
     include commands.Error,
@@ -44,17 +43,11 @@ fn flush(host: ref core_host.Host, output: mut Output) -> Failure!void {
     return
 }
 
-fn digits_of(digits: mut []u8, value: u64) -> format.Error!usize {
-    mut out = format.Writer { out: digits, used: 0 }
-    try format.decimal_u64(mut out, value)
-    return out.used
-}
-
 fn complain(host: ref core_host.Host, line: u64, why: str) -> Failure!void {
     try io.write_stream(host.stderr, "kv: ")
     if line > 0 {
         mut digits = [20]u8 { repeat 0 }
-        let used = try digits_of(mut digits, line)
+        let used = try format_digits.decimal_u64(mut digits, 0, line)
         try io.write_stream(host.stderr, "line ")
         try io.write_stream(host.stderr, digits[0..used])
         try io.write_stream(host.stderr, ": ")
@@ -207,9 +200,9 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
     mut number: u64 = 0
     mut start: usize = 0
     while start < input.len {
-        let stop = option.unwrap_or(bytes.index_of_from(input, 10, start), input.len)
+        let line = bytes.until(input, '\n', start)
         number += 1
-        let found = run_line(input[start..stop], mut store, mut file, mut end, tables, mut output) catch |why| {
+        let found = run_line(line, mut store, mut file, mut end, tables, mut output) catch |why| {
             try finish(mut store, mut end)
             try flush(host, mut output)
             try complain(host, number, error_message(why))
@@ -220,7 +213,7 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
             try complain(host, number, error_message(Failure.NoSuchKey))
         }
         if output.held.len >= OUTPUT_BYTES { try flush(host, mut output) }
-        start = stop + 1
+        start += line.len + 1
     }
     try finish(mut store, mut end)
     try flush(host, mut output)

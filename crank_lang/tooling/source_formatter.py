@@ -152,7 +152,14 @@ def format_file(path, *, check=False, skip_invalid=False):
     from pathlib import Path
     from crank_lang.frontend.frontend import compile_source
     p = Path(path)
-    source = p.read_bytes().decode("utf-8")
+    raw = p.read_bytes()
+    try: source = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        before = raw[:error.start].decode("utf-8")
+        line = before.count("\n") + 1
+        print(f"{path}:{line}:{len(before) - before.rfind(chr(10))}: error[E001]: The file is not valid UTF-8: "
+              f"byte {error.start} is \\x{raw[error.start]:02x}\n  help: Save the file as UTF-8.", file=sys.stderr)
+        return 1
     formatted = format_source(source)
     if formatted is None:
         if skip_invalid: return 0

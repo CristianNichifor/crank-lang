@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict, deque
 import json
 from pathlib import Path
+import time
 import traceback
 import sys
 import unittest
@@ -81,6 +82,7 @@ class ReceiptResult(unittest.TextTestResult):
         self.current = None
         self.pending = defaultdict(deque)
         self.metadata = {}
+        self.mark = time.monotonic()
         for i, test in zip(occurrence_ids, tests):
             self.pending[test.id()].append(i)
             cls = type(test)
@@ -96,6 +98,10 @@ class ReceiptResult(unittest.TextTestResult):
     def stopTest(self, test):
         if self.current and self.current['outcome'] == 'running':
             self.current['outcome'] = 'ok'
+        if self.current:
+            # From the end of the test before it, so class and module set-up counts. test_selection.py reads it.
+            now = time.monotonic()
+            self.current['seconds'], self.mark = round(now - self.mark, 3), now
         self.current = None
         super().stopTest(test)
 

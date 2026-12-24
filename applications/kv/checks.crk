@@ -1,7 +1,6 @@
 module applications.kv.checks
 
 import "core:bytes"
-import "core:option"
 import "log:checksum"
 import "log:record"
 import "project:commands"
@@ -103,9 +102,9 @@ fn refusal(words: []u8, line: bool) -> str {
 fn all_refused(parts: []u8, line: bool, why: str) {
     mut start: usize = 0
     while start <= parts.len {
-        let end = option.unwrap_or(bytes.index_of_from(parts, '|', start), parts.len)
-        assert_equal(refusal(parts[start..end], line), why)
-        start = end + 1
+        let part = bytes.until(parts, '|', start)
+        assert_equal(refusal(part, line), why)
+        start += part.len + 1
     }
 }
 

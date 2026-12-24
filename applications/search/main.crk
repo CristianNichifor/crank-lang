@@ -25,7 +25,6 @@ error Failure {
     include mem.Error,
     include fs.Error,
     include io.Error,
-    include format.Error,
     include options.Error,
     include core_host.Error,
 }
@@ -52,25 +51,13 @@ fn add(output: mut Output, text: []u8) -> mem.Error!void {
     return try buffer.append(mut output.held, text)
 }
 
-fn say_number(output: mut Output, value: u64) -> Failure!void {
-    mut digits = [20]u8 { repeat 0 }
-    let used = try digits_of(mut digits, value)
-    return try add(mut output, digits[0..used])
-}
-
-fn digits_of(digits: mut []u8, value: u64) -> format.Error!usize {
-    mut out = format.Writer { out: digits, used: 0 }
-    try format.decimal_u64(mut out, value)
-    return out.used
-}
-
 // "file:line:column: " and the line.
 fn say_line(output: mut Output, folder: []u8, file: []u8, number: u64, column: u64, line: []u8) -> Failure!void {
     try say_file(mut output, folder, file)
     try add(mut output, ":")
-    try say_number(mut output, number)
+    try format.append_u64(mut output.held, number)
     try add(mut output, ":")
-    try say_number(mut output, column)
+    try format.append_u64(mut output.held, column)
     try add(mut output, ": ")
     try add(mut output, line)
     return try add(mut output, "\n")
@@ -122,7 +109,7 @@ fn search_text(host: ref core_host.Host, output: mut Output, wanted: options.Opt
     if wanted.count and lines > 0 {
         try say_file(mut output, folder, file)
         try add(mut output, ":")
-        try say_number(mut output, lines)
+        try format.append_u64(mut output.held, lines)
         try add(mut output, "\n")
     }
     return lines

@@ -617,6 +617,11 @@ declared `const uint8_t *`.
   agrees with the byte loop at every length and alignment. It is the intrinsic
   `bytes_find`: `memchr` natively and eight bytes at a time on both Wasm
   backends.
+- `until(data, byte, from)` is the view of `data` from `from` up to the next
+  `byte`, without it, or to the end when there is none; it is empty when `from`
+  is past the end. It walks `os.args`, where each argument ends with a NUL:
+  read `bytes.until(arguments, 0, start)` while `start < arguments.len`, then
+  add the length of the argument and 1 to `start`.
 - `less(left, right)`: whether `left` comes before `right` in the order of their
   bytes. A prefix of the other comes first.
 - `starts_with(data, prefix)` and `ends_with(data, suffix)`; an empty prefix or
@@ -2624,7 +2629,7 @@ The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:byte_builder`, `core:text_builder`, `core:config`, `format.drain_to_byte_builder`, `path.join`, `pool.new` |
+| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:byte_builder`, `core:text_builder`, `core:config`, `format.drain_to_byte_builder`, `format.append_u64`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
 | `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `utf8_stream.finish`, `text.from_bytes`, `text_builder.finish` |
 | `utf8_stream.Error` | `utf8.Error`, `StreamTooLong` | `utf8_stream.feed` |
@@ -4001,8 +4006,10 @@ are not `10xxxxxx`), aligns `Left`, `Right` or `Center` (extra fill on the
 right), writes wider values whole, and fails with `FillNotAscii`
 (`format: fill is not ASCII`) for a fill byte of 128 or above. `drain_to_byte_builder` appends the accepted bytes
 to a `ByteBuilder` and empties the scratch; growth fails with `mem.Error`
-and leaves the scratch unchanged. A program that does not import the
-module emits no code from it.
+and leaves the scratch unchanged. `append_u64(mut out, value)` needs no `Writer`:
+it appends the decimal digits to a `Buffer(u8)`, which grows in its own
+allocator; growth fails with `mem.Error` and leaves the buffer unchanged. A
+program that does not import the module emits no code from it.
 
 ## Text parsing library
 
