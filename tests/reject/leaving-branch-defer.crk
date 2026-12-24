@@ -1,0 +1,11 @@
+// expect: E160
+fn eat(data: Buffer(u8)) {}
+fn note(size: usize) {}
+fn bad(data: Buffer(u8), a: bool) {
+    defer note(data.len)
+    if a {
+        eat(move data)
+        return
+    }
+}
+fn main() {}

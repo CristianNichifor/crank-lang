@@ -70,6 +70,13 @@ CONTAINERS = {
 }
 PER = '''type B_X { v: T, n: i32 }
 enum E_X { None, Some(T) }
+enum F_X { None, One(T), Two(T), Count(i32), Both { a: T, b: T } }
+fn four_X(k: i32) -> Error!F_X {
+    if k == 1 { return F_X.One(try mk_X(1)) }
+    if k == 2 { return F_X.Two(try mk_X(11)) }
+    if k == 3 { return F_X.Count(3) }
+    return F_X.Both { a: try mk_X(21), b: try mk_X(31) }
+}
 fn touch_X(x: ref T) { print("touch") }
 fn take_X(x: T) { print("take") touch_X(x) print("taken") }
 fn two_X(x: T, y: T) { print("two") touch_X(x) touch_X(y) }
@@ -108,6 +115,9 @@ EVENTS = {
     'enum_take': 'let e = E_X.Some(try mk_X(1)) print("mid") match move e { E_X.Some(p) { print("got") touch_X(p) print("arm") } E_X.None { print("none") } } print("end") return',
     'enum_take_ignored': 'let e = E_X.Some(try mk_X(1)) match move e { E_X.Some(_) { print("arm") } E_X.None { print("none") } } print("end") return',
     'enum_temp_ignored': 'match E_X.Some(try mk_X(1)) { E_X.None { print("none") } _ { print("arm") } } print("end") return',
+    'enum_left': 'for k in 1..5 { match try four_X(k as i32) { F_X.One(p) { print("one") touch_X(p) } _ { defer print("deferred") print("rest") } } print("mid") } return',
+    'enum_left_named': 'for k in 1..5 { match try four_X(k as i32) { F_X.One(_) { print("one") } F_X.Two(_) {} F_X.Count(n) { print(n) } F_X.Both { a, b: _ } { print("both") touch_X(a) } F_X.None {} } print("mid") } return',
+    'enum_left_exit': 'for k in 1..5 { match try four_X(k as i32) { F_X.One(p) { if c { continue } touch_X(p) } F_X.Count(_) { if c { break } } _ { if c { continue } print(try bad(k as i32)) } } print("mid") } return',
     'enum_take_return': 'let e = E_X.Some(try mk_X(1)) let y = try mk_X(11) match move e { E_X.Some(p) { if c { return } touch_X(p) } E_X.None { print("none") } } touch_X(y) return',
     'enum_temp': 'match E_X.Some(try mk_X(1)) { E_X.Some(p) { touch_X(p) print("arm") } E_X.None { print("none") } } print("end") return',
     'enum_take_fail': 'match E_X.Some(try mk_X(1)) { E_X.Some(p) { let n = try bad(1) touch_X(p) print(n) } E_X.None { print("none") } } print("end") return',

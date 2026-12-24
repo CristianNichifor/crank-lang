@@ -1,4 +1,4 @@
-"""Cleanup state is path-independent even when a branch exits early."""
+"""Cleanup state is the same on all paths that meet; a path that leaves meets none."""
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,7 +8,7 @@ from crank_lang.backends.shared.backend_cleanup import CleanupScheduler
 from crank_lang.ir.exit_verify import exit_actions
 from crank_lang.ir.ir_verify import IRInvariantError
 from crank_lang.ir.ownership_verify import verify_moves
-from crank_lang.ir.pass_verify import verification
+from crank_lang.ir.pass_verify import nodes, verification
 from tools.checks.conformance import checked
 
 
@@ -25,7 +25,25 @@ fn early(b: Box, cond: bool) -> bool {
 fn both(b: Box, cond: bool) {
     if cond { print(take(move b)) } else { print(take(move b)) }
 }
+fn leaves(b: Box, cond: bool) {
+    while cond { if cond { print(take(move b)) return } }
+}
+fn plain(b: Buffer(u8), cond: bool) {
+    while cond { if cond { let c = move b print(c.len) break } }
+}
 fn guard(b: Box, cond: bool) -> bool { return take(move b) and cond }
+enum Part { One(Item), Two { a: Item, b: i32 } }
+enum Slot { Empty, One(Item), Two(Item), Bytes(Buffer(u8)), Count(i32) }
+fn left(s: Slot) { match move s { Slot.One(i) { print(i.value) } _ { print("rest") } } }
+fn left_buffer(s: Slot) {
+    match move s { Slot.One(i) { print(i.value) } Slot.Bytes(_) {} Slot.Two(i) { print(i.value) } Slot.Empty {} Slot.Count(_) {} }
+}
+fn left_fields(p: Part) { match move p { Part.One(i) { print(i.value) } Part.Two { a: _, b: _ } {} } }
+fn none_left(s: Slot) {
+    match move s { Slot.One(i) { print(i.value) } Slot.Two(i) { print(i.value) } Slot.Bytes(b) { print(b.len) } _ { print("rest") } }
+}
+fn left_early(s: Slot) { match move s { Slot.One(i) { print(i.value) } _ { return } } }
+fn taken_early(s: Slot) { match move s { Slot.One(i) { print(i.value) return } _ { print("rest") } } }
 fn main() {}
 """
 
@@ -39,14 +57,56 @@ class CleanupJoinReplay(unittest.TestCase):
             with verification("native"):
                 cls.ir = checked(path)
 
-    def test_cleanup_moves_must_agree_even_on_early_exit(self):
-        for name in ("early", "both"):
-            with self.subTest(name=name), verification("native"):
+    def without_else(self, name):
+        ir = deepcopy(self.ir)
+        branch = ir.functions[name].children[0]
+        self.assertEqual(branch.kind, "if")
+        branch.attrs["else"].clear()
+        return ir
+
+    def test_cleanup_moves_must_agree_where_paths_meet(self):
+        with verification("native"), self.assertRaisesRegex(IRInvariantError, "Cleanup owner moved on only one path"):
+            verify_moves(self.without_else("both"), "join")
+
+    def test_an_early_exit_keeps_its_moves(self):
+        with verification("native"):
+            verify_moves(self.without_else("early"), "join")
+
+    def test_a_loop_must_be_left_after_an_outer_move(self):
+        for name in ("leaves", "plain"):
+            for ending in ("dropped", "continue"):
                 ir = deepcopy(self.ir)
-                branch = ir.functions[name].children[0]
-                branch.attrs["else"].clear()
-                with self.assertRaisesRegex(IRInvariantError, "Cleanup owner moved on only one path"):
-                    verify_moves(ir, "join")
+                loop, = (n for n in ir.functions[name].children if n.kind == "while")
+                last = loop.attrs["body"][-1].attrs["body"]
+                if ending == "dropped": del last[-1]
+                else: last[-1].kind, last[-1].children, last[-1].value = "continue", [], None
+                with self.subTest(name=name, ending=ending), verification("native"), \
+                        self.assertRaisesRegex(IRInvariantError, "before the next iteration|on only one path"):
+                    verify_moves(ir, "loop")
+
+    def test_a_cleanup_owner_may_not_reach_the_code_after_a_loop(self):
+        ir = deepcopy(self.ir)
+        loop, = (n for n in ir.functions["leaves"].children if n.kind == "while")
+        last = loop.attrs["body"][-1].attrs["body"][-1]
+        last.kind, last.children, last.value = "break", [], None
+        with verification("native"), self.assertRaisesRegex(IRInvariantError, "moved before a break"):
+            verify_moves(ir, "loop")
+
+    def takes(self, ir, name):
+        return [n for n in nodes(ir.functions[name].children) if n.kind == "enum_take"]
+
+    def test_a_take_says_when_another_arm_leaves_an_owner(self):
+        # Without the mark the emitters stop tracking the scrutinee, and the payload left there leaks.
+        for name, marks in (("left", 1), ("left_buffer", 2), ("left_fields", 1), ("none_left", 0), ("left_early", 0), ("taken_early", 0)):
+            ir = deepcopy(self.ir)
+            marked = [take for take in self.takes(ir, name) if take.attrs.pop("payload_left", False)]
+            with self.subTest(name=name), verification("native"):
+                self.assertEqual(len(marked), marks)
+                if marks:
+                    with self.assertRaisesRegex(IRInvariantError, "leaves an owned payload that nothing destroys"):
+                        verify_moves(ir, "match")
+                else:
+                    verify_moves(ir, "match")
 
     def test_short_circuit_cannot_skip_move(self):
         ir = deepcopy(self.ir)

@@ -3,10 +3,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from crank_lang.backends.c import backend as c_backend
 from crank_lang.backends.c.backend import CBackend
-from crank_lang.backends.direct_wasm import direct_wasm
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.backends.shared import backend_cleanup
 from crank_lang.backends.shared.backend_cleanup import (CleanupScheduler, DestructionPlan, DestructionPlans, Owner, Scope,
                                                         join_owners)
 from crank_lang.frontend.frontend import Ty
@@ -242,8 +241,7 @@ class EmittedCode(unittest.TestCase):
                 found = self.emit(name)
                 with mock.patch.object(CleanupScheduler, 'unwind', plain_unwind), \
                         mock.patch.object(Scope, 'release_temporaries', plain_release), \
-                        mock.patch.object(c_backend, 'join_owners', plain_join), \
-                        mock.patch.object(direct_wasm, 'join_owners', plain_join):
+                        mock.patch.object(backend_cleanup, 'join_owners', plain_join):
                     expected = self.emit(name)
                 self.assertEqual(found[0], expected[0])
                 self.assertEqual(found[1], expected[1])

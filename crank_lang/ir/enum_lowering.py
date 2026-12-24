@@ -6,7 +6,7 @@ An arm with named fields reads them from the payload record: as aliases when
 borrowed, as plain copies when nothing is owned, and otherwise through one
 destructure operation, which transfers every owner at once.
 """
-from crank_lang.frontend.frontend import Node, Ty, BOOL, NUMBERS, mentions_ref
+from crank_lang.frontend.frontend import Node, Ty, BOOL, NUMBERS, VOID, mentions_ref
 from crank_lang.semantics.ownership import affine
 
 
@@ -40,6 +40,20 @@ def _field_reads(arm, access, borrowed, owning, drop_impls, returns_ref):
             scalar = read.attrs["type"].elem is None and (read.attrs["type"].name in NUMBERS or read.attrs["type"] == BOOL)
             if returns_ref or not scalar: read.attrs["borrow_alias"] = True
     return reads
+
+
+def _keep_left_payloads(variants, taken, left, records):
+    """Mark the takes of a match in which another arm leaves an owner in the scrutinee.
+
+    A take empties the scrutinee, and an owner with a Cleanup impl inside is then no longer
+    tracked. Where a take meets an arm that left its payload, the scrutinee stays tracked
+    instead: its tag tells at run time whether anything is left to destroy.
+    """
+    from crank_lang.frontend.error_handlers import diverges
+    from crank_lang.semantics.ownership import owns
+    if any(owns(variants[tag - 1].attrs["type"], records) for tags, body in left if not diverges(body) for tag in tags):
+        for access, body in taken:
+            if not diverges(body): access.attrs["payload_left"] = True
 
 
 def lower_matches(ir, checker=None):
@@ -88,12 +102,16 @@ def lower_matches(ir, checker=None):
                     # The ownership pass reports a borrowed owner here as a pattern error.
                     if any("bindings" in arm.attrs for arm in node.attrs["arms"]): binding.attrs["field_pattern"] = True
                 branches = []
+                taken, left = [], []  # (access, arm body) and (tags with a payload, arm body)
+                carrying = {tag for tag, variant in enumerate(ir.records[ty.name].children, 1)
+                            if variant.attrs["type"] != VOID} if drop_impls and not borrowed else set()
                 # The file and line of the arm without a test of its own (the last one, or the wildcard), for
                 # crank test --coverage: the test before it carries them as rest_arm.
                 rest_arm = node.attrs.get("wildcard_arm")
                 if node.attrs.get("wildcard"):
                     # The wildcard arm is the rest branch; every variant arm keeps its test.
                     branches = block(node.attrs["else"]) or [Node("if",node.token,children=[Node("literal",node.token,True,attrs={"resolved":BOOL})],attrs={"body":[],"else":[]})]
+                    left.append((carrying.difference(*(arm.attrs.get("tags") or (arm.attrs["tag"],) for arm in node.attrs["arms"])), branches))
                 for arm in reversed(node.attrs["arms"]):
                     arm_body = block(arm.children)
                     payload_name = arm.attrs["payload_name"]
@@ -115,6 +133,9 @@ def lower_matches(ir, checker=None):
                         # The arm's own test proves the tag; the last arm has
                         # only the failed tests of the arms before it.
                         access.attrs["tag_known"] = "tested" if branches else "rest"
+                    # Variant { field: _ } reads nothing, so its payload stays where it is.
+                    if access is not None and any(child is access for first in arm_body[:1] for child in first.children): taken.append((access, arm_body))
+                    else: left.append((carrying.intersection(arm.attrs.get("tags") or (arm.attrs["tag"],)), arm_body))
                     if not branches:
                         rest_arm = (arm.token.file, arm.token.line)
                         branches = arm_body
@@ -129,6 +150,9 @@ def lower_matches(ir, checker=None):
                             condition = test if condition is None else Node("binary",arm.token,"or",[condition,test],{"resolved":BOOL})
                         branches = [Node("if",arm.token,children=[condition],attrs={"body":arm_body,"else":branches})]
                         if rest_arm is not None: branches[0].attrs["rest_arm"] = rest_arm; rest_arm = None
+                if taken and any(tags for tags, _ in left):
+                    mark_drops()
+                    _keep_left_payloads(ir.records[ty.name].children, taken, left, ir.records)
                 # A scope represented by if(true) keeps hidden bindings inaccessible
                 # to source and lets existing return/break/continue cleanup work.
                 lowered = Node("if",node.token,children=[Node("literal",node.token,True,attrs={"resolved":BOOL})],attrs={"body":[binding,*branches],"else":[],"match_scope":True})

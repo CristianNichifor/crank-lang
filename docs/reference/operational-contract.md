@@ -39,7 +39,7 @@ Scoped mutable aliases that outlive a call, replace and extract, `for mut` over 
 
 ### States
 
-Each owning slot is in exactly one state: **Uninit** (no value, no obligation), **Init** (one complete value, exactly one destruction obligation), or **MovedFrom** (statically consumed, no obligation). The ownership checker models local bindings as `(type, live, borrowed)` and joins branches conservatively: a binding is live only when it is live on both paths. Collection slots are tracked at run time by the initialized prefix `[0, len)`. Slots at or beyond `len` are Uninit regardless of their bytes. A tag of zero is not proof of initialization. [existing]
+Each owning slot is in exactly one state: **Uninit** (no value, no obligation), **Init** (one complete value, exactly one destruction obligation), or **MovedFrom** (statically consumed, no obligation). The ownership checker models local bindings as `(type, live, borrowed)` and joins branches conservatively: a binding is live only when it is live on every path that reaches the join. A branch that leaves on every path does not reach it. Collection slots are tracked at run time by the initialized prefix `[0, len)`. Slots at or beyond `len` are Uninit regardless of their bytes. A tag of zero is not proof of initialization. [existing]
 
 ### Transitions
 
@@ -65,7 +65,7 @@ A named owner moves only with `move name`. A fresh owning expression transfers d
 
 ### Copyable move (decision B)
 
-`move x` on a complete local of a concrete copyable type is a by-value copy. The source binding stays live and unchanged. A copyable aggregate (record, fixed array, copyable enum) is copied deeply, so later mutation of either side is invisible to the other in every engine. The interpreter must not share Python `dict` or `list` objects. Owners still consume their source. The existing rejections stay: partial moves, moves while protected or deferred, moves of borrowed bindings, and outer moves in loops for owners. No backend may clear, zero or retag the source of a non-owner move. [slice 1]
+`move x` on a complete local of a concrete copyable type is a by-value copy. The source binding stays live and unchanged. A copyable aggregate (record, fixed array, copyable enum) is copied deeply, so later mutation of either side is invisible to the other in every engine. The interpreter must not share Python `dict` or `list` objects. Owners still consume their source. The existing rejections stay: partial moves, moves while protected or deferred, moves of borrowed bindings, and moves of outer owners that a later iteration of the loop could follow. No backend may clear, zero or retag the source of a non-owner move. [slice 1]
 
 ### Storage admission (decision C)
 

@@ -33,7 +33,7 @@ from crank_lang.backends.shared.backend_arena import (_ARENA_CALLS, _DICT, _LEAV
 from crank_lang.ir.allocator_lowering import BORROWED, MAKING, system_heap_only
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
 from crank_lang.backends.shared.backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
-                             DestroyField, OnVariant, ClearTag, CallDrop, CleanupScheduler, Deferred, join_owners)
+                             DestroyField, OnVariant, ClearTag, CallDrop, CleanupScheduler, Deferred, owners_after)
 from crank_lang.backends.shared.backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
@@ -2114,7 +2114,8 @@ class CBackend(NativeBoundsFacts):
             if k == "enum_is": return self.temporary(BOOL,test)
             self.line(f"if (!({test})) {self.trap('R006', 'Invalid enum payload access')};")
             result = self.temporary(ty,f"({source}).payload.v_{tag}")
-            self.clear(source,self.ty(n.children[0]))
+            if n.attrs.get("payload_left"): self.zero(source,self.ty(n.children[0]))  # still tracked (enum_lowering)
+            else: self.clear(source,self.ty(n.children[0]))
             return result
         if k == "record":
             fields = list(n.attrs["fields"])
@@ -4056,7 +4057,7 @@ class CBackend(NativeBoundsFacts):
                                | self.refuted_facts(n.children[0], n))
                 self.line("else"); self.block(n.attrs["else"])
             self.proven = outer
-            self.scopes.restore(join_owners(after_body, self.scopes.snapshot()))
+            self.scopes.restore(owners_after(n, after_body, self.scopes.snapshot()))
         elif k == "while":
             if len(n.attrs["body"]) == 1: self.only_step = n.attrs["body"][0]
             def rounds():
@@ -4214,7 +4215,7 @@ class CBackend(NativeBoundsFacts):
         label placed here; a loop nobody leaves that way gets no label."""
         frame = LoopFrame(len(self.scopes), n.attrs.get("label"))
         self.loops.append(frame)
-        self.block(body, bindings)
+        with self.scopes.unchanged_owners(): self.block(body, bindings)
         self.loops.pop()
         if "continue" in frame.targets: self.line(f"{frame.targets['continue']}: ;")
         self.indent -= 1; self.line("}")

@@ -1322,11 +1322,13 @@ class MemoryEmitter(FunctionEmitter):
     def owns(self, ty):
         return self.backend.destruction.plan(ty).owns
 
-    def clear(self, address, ty, source=None):
-        """Zero a moved-from owner; source is the IR node whose value moved."""
+    def clear(self, address, ty, source=None, *, tracked=False):
+        """Zero a moved-from owner; source is the IR node whose value moved.
+
+        It stays tracked where another match arm leaves its payload (enum_lowering)."""
         if not self.owns(ty):
             return b""
-        self.forget_moved(address, ty, source)
+        if not tracked: self.forget_moved(address, ty, source)
         # A moved-from place is not read again before it is rewritten whole,
         # except by its scope's destroy: clear only the words that destroy
         # reads when they are known without a tag.
@@ -2323,7 +2325,8 @@ class MemoryEmitter(FunctionEmitter):
             if not self.tag_known(n):
                 code += trap_if(test + OP["i32.eqz"], self.payload_trap(n))
             payload = add_offset(local_get(base), self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"])))
-            return code + self.read(payload, ty) + self.clear(local_get(base), source_type, source)
+            return code + self.read(payload, ty) + self.clear(local_get(base), source_type, source,
+                                                              tracked=n.attrs.get("payload_left", False))
         if k == "binary" and n.value in {"==", "!="} and is_aggregate(n.children[0].attrs["resolved"]):
             code = self.byte_equality(*n.children)
             if code is None:
@@ -3309,6 +3312,9 @@ class MemoryEmitter(FunctionEmitter):
     def leave_branch(self, saved):
         self.proven = saved
 
+    def repeated_block(self, body):
+        with self.cleanup.unchanged_owners(): return self.block(body)
+
     def loop_body_end(self, n):
         self.loop_end_facts = (n, self.proven)
 
@@ -3811,7 +3817,7 @@ class MemoryEmitter(FunctionEmitter):
             slot = self.slot(ty.elem)
             code += self.write(slot, self.read(address, ty.elem), ty.elem)
             self.env[n.value] = slot
-        code += self.block(n.attrs["body"])
+        code += self.repeated_block(n.attrs["body"])
         self.env = previous
         if latched:
             self.labels.pop()

@@ -1010,7 +1010,13 @@ copies a copyable item. If growth ultimately fails, the list survives and the ca
 destroys an offered owner.
 
 The ownership checker tracks live/moved states and conservatively joins branches.
-Outer owners cannot move inside loops. Moves cannot invalidate a pending deferred
+Only a branch whose end can be reached takes part in the join: what a branch moves
+before it leaves on every path (`return`, `fail`, `break`, `continue`, or an endless
+loop without a reachable `break`) stays usable after the branch. A loop may move an
+owner declared outside it only on a path that leaves the loop. A move that a later
+iteration could follow, in the condition, or before a `continue` or the end of the
+body, is E160. After the loop, an owner moved before one of its `break`s is possibly
+moved. Moves cannot invalidate a pending deferred
 use, an earlier operand/argument, or an active assignment destination. The analysis
 may reject valid programs whose safety requires path-sensitive reasoning.
 
@@ -1524,8 +1530,9 @@ declares the type is E330, as is an impl for anything but a named record or
 enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
 catches its own failures. Calling `Cleanup.cleanup` from source is E333. A value
 whose type has a `Cleanup` impl, or that contains one, moved on only some paths
-to a join is E332, as is destructuring a value whose own type has a `Cleanup`
-impl, or binding its payload in a consuming match (it is destroyed whole, so
+to a join is E332, as is moving one from outside a loop before a `break` (move it
+before a `return`, or after the loop), destructuring a value whose own type has a
+`Cleanup` impl, or binding its payload in a consuming match (it is destroyed whole, so
 use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
 a `Cleanup` impl owns, even with no owning field, so `buffer.fill`,

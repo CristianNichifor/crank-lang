@@ -1162,7 +1162,7 @@ class Origins:
                     self.loan_paths = {**self.loan_paths, place[1]: self.loan_paths.get(place[1], ()) + (place[2],)}
                 else:
                     self.forced_loans.update(roots)
-        head = entry
+        head, given = entry, self.given.copy()
         while True:
             rebound = self.rebound_task_loans
             self.redirects, static, lent, locks = head.copy(), self.static_views(), self.lent_by.copy(), self.locks.copy()
@@ -1202,6 +1202,7 @@ class Origins:
             head = next_head
         self.forced_loans, self.iterations = outer_loans, outer_iterations
         self.loan_paths = outer_loan_paths
+        self.given = given  # what the body moved from outside it (E332: before a return) is still owned here
 
     def block(self, body, initial=(), *, live_out=()):
         outer_active, outer_loans, outer_iterations = self.active, self.forced_loans, self.iterations
@@ -1344,7 +1345,7 @@ class Origins:
                 break
             elif node.kind == "if":
                 self.expression(node.children[0])
-                before, given_before = self.redirects.copy(), self.given
+                before, given_before = self.redirects.copy(), self.given.copy()
                 rebound_before = self.rebound_task_loans
                 lenders_before = self.lent_by.copy() if self.redirects and self.lent_by else None
                 test = node.children[0]
@@ -1363,7 +1364,9 @@ class Origins:
                 elif yes is not None: self.rebound_task_loans |= rebound_yes
                 if lenders_before is not None and yes is not None:
                     self.lent_by = lenders_yes if no is None else self.common_lenders(lenders_yes, self.lent_by)
-                self.given = self.given | given_then
+                # A branch that leaves keeps what it moved to itself: the other path still destroys it.
+                if no is None: self.given = given_before
+                if yes is not None: self.given = self.given | given_then
                 joined = self.join_redirects(yes, no)
                 if joined is None:
                     falls_through = False

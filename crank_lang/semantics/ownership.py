@@ -1,10 +1,12 @@
 """Conservative affine ownership analysis for process-allocator-owned buffers.
 
-No partial moves: a move consumes a complete local/parameter binding. Loops may
-borrow owners but may not transfer an owner declared outside the loop. Branches
-join with 'possibly moved'; later use requires a definitely live binding.
+No partial moves: a move consumes a complete local/parameter binding. A loop may
+transfer an owner declared outside it only on a path that leaves the loop, so no
+later iteration finds it gone. Branches join with 'possibly moved'; later use
+requires a definitely live binding. A branch whose end is never reached takes no
+part in the join: what it moved is gone only on the path that left.
 """
-from crank_lang.frontend.error_handlers import diverges
+from crank_lang.frontend.error_handlers import diverges, endless
 from crank_lang.frontend.frontend import Diagnostic, Node, Ty, Fault, VOID, BUFFER_MUTATION_INTRINSICS, BYTE_BUILDER_MUTATION_INTRINSICS, expression_children, is_host
 
 def owns(ty, records):
@@ -158,6 +160,11 @@ def names_used(node):
         if isinstance(n.attrs.get("fields"),dict): stack.extend(n.attrs["fields"].values())
     return found
 
+class Loop:
+    """An open loop: the state at its head, how many bindings had ended there, and what was moved before each break."""
+    __slots__=("outer","mark","exits")
+    def __init__(self,outer,mark): self.outer,self.mark,self.exits=outer,mark,[]
+
 class Ownership:
     def __init__(self, ir, analysis_reuse=None, must_consume=None, has_drop=None):
         self.must_consume=must_consume
@@ -168,6 +175,10 @@ class Ownership:
         self.env={}
         self.loops=[]
         self.labels=[]
+        # Set in a loop condition, which runs before every iteration, and in a deferred call, which
+        # runs after the jump: a move there is never the last thing a loop does with an outer owner.
+        self.repeats=False
+        self.hidden={}  # Owners whose name a loop variable has for now: name -> (entry, place of the move).
         self.deferred=set()
         self.discharged=set()
         self.pending=[]
@@ -269,7 +280,7 @@ class Ownership:
             if not consume: self.fail(n,"move is only valid where ownership is transferred")
             if not live: self.fail(n,f"Value {name!r} was already moved",name)
             if borrowed: self.fail(n,f"Cannot move borrowed binding {name!r}")
-            if any(name in roots for roots in self.loops): self.fail(n,f"Cannot move outer owner {name!r} inside a loop")
+            if self.repeats and any(name in loop.outer for loop in self.loops): self.fail(n,f"Cannot move outer owner {name!r} inside a loop")
             if self.protecting and self.protects(name): self.fail(n,f"Cannot move {name!r} while an earlier operand or destination still accesses it")
             if name in self.deferred: self.fail(n,f"Cannot move {name!r}; a deferred call still needs it")
             self.end(name,(ty,False,borrowed)); self.moved[name]=(n.token,"moved")
@@ -318,7 +329,7 @@ class Ownership:
                     for root in self.roots(n):
                         ty,_,borrowed=self.env[root]
                         if borrowed: self.fail(n,f"Cannot close the borrowed handle {root!r}")
-                        if root in self.deferred or any(root in roots for roots in self.loops): self.fail(n,f"Cannot close {root!r} here")
+                        if root in self.deferred or any(root in loop.outer for loop in self.loops): self.fail(n,f"Cannot close {root!r} here")
                         self.end(root,(ty,False,borrowed)); self.moved[root]=(n.token,"closed")
             del self.protecting[previous:]; del self.pending[pending:]
             return
@@ -357,6 +368,45 @@ class Ownership:
                     raise Fault("E332",f"{name!r} has a Cleanup impl and is moved on only one path; move it on every path or on none",
                                 self.declared.get(name,next(iter(self.declared.values()))).token)
         self.env={name:(ty,live and b.get(name,(ty,False,borrowed))[1],borrowed) for name,(ty,live,borrowed) in a.items()}
+    def after_branches(self,yes,no,body,other):
+        """The state after an if: that of the branches whose end is reached."""
+        if yes==no: self.env=yes; return  # The usual case: neither branch ended an outer binding.
+        leaves=diverges(body)
+        if leaves!=diverges(other): self.env=no if leaves else yes
+        elif leaves: self.env={name:(ty,live and no[name][1],borrowed) for name,(ty,live,borrowed) in yes.items()}
+        else: self.join(yes,no)
+    def spent(self,loop):
+        """The owners from outside a loop that its body has moved by now, each with the place of the move."""
+        if len(self.ended)==loop.mark: return {}
+        found={}
+        for name,(ty,live,_) in loop.outer.items():
+            if live and self.affine(ty):
+                now,site=self.hidden[name] if name in self.hidden else (self.env[name],self.moved.get(name))
+                if not now[1]: found[name]=site
+        return found
+    def next_iteration(self,loop):
+        for name,site in self.spent(loop).items():
+            raise Fault("E160",f"Cannot move outer owner {name!r} inside a loop",site[0],
+                        "The next iteration would find it gone. Leave the loop on the path that moves it, with return or break.")
+    def leave_loop(self,loop):
+        spent=self.spent(loop)
+        for name,site in spent.items():
+            if self.has_drop is not None and self.has_drop(loop.outer[name][0]):
+                raise Fault("E332",f"{name!r} has a Cleanup impl and is moved before a break; move it after the loop or before a return",
+                            site[0])
+        loop.exits.append(spent)
+    def after_loop(self,loop,node):
+        """The state after a loop: at its head, unless only a break ends it, joined with that at each break."""
+        if len(self.ended)==loop.mark: return
+        self.env=loop.outer
+        if not endless(node): loop.exits.append({})
+        sites={name:site for spent in reversed(loop.exits) for name,site in spent.items()}
+        for name in sorted(sites):
+            ty,_,borrowed=self.env[name]
+            if self.must_consume is not None and self.must_consume(ty) and not all(name in spent for spent in loop.exits):
+                raise Fault("E331",f"{name!r} must be consumed, but only one path moves it; the other destroys it implicitly",
+                            self.declared[name].token)
+            self.env[name]=(ty,False,borrowed); self.moved[name]=sites[name]
     def block(self,body):
         before=set(self.env); old_deferred=set(self.deferred); old_discharged=set(self.discharged)
         # Only a name bound by this block's own statements is restored, so the entry state is
@@ -422,14 +472,17 @@ class Ownership:
                     # The checker places the return that an E!void body omits at its closing brace.
                     else: self.implicit(n,set(self.env),"the end of the function" if n.token.text=="}" else "this return")
             elif n.kind in {"break","continue"}:
-                if self.must_consume is not None and self.loops:
-                    outer=self.loops[self.labels.index(n.value) if n.value is not None else -1]
-                    self.implicit(n,set(self.env)-outer,f"this {n.kind}")
+                if self.loops:
+                    loop=self.loops[self.labels.index(n.value) if n.value is not None else -1]
+                    if self.must_consume is not None: self.implicit(n,set(self.env)-loop.outer.keys(),f"this {n.kind}")
+                    if n.kind=="break": self.leave_loop(loop)
+                    else: self.next_iteration(loop)
             elif n.kind=="expr":
                 self.unconsumed(n.children[0],"an ignored result")
                 self.expr(n.children[0],self.owned(n.children[0]))
             elif n.kind=="defer":
-                old=dict(self.env); self.expr(n.children[0])
+                old=dict(self.env); repeats,self.repeats=self.repeats,True
+                self.expr(n.children[0]); self.repeats=repeats
                 # A host token has no storage for the exit to free after the defers, so a deferred
                 # call may consume it: it stays usable, but not movable, until this block ends.
                 taken={name for name in old if old[name]!=self.env[name]}
@@ -448,24 +501,23 @@ class Ownership:
                 held=n.attrs.get("catch_handler")
                 if held is not None:
                     # The handler runs only on failure, where the result holds no payload.
-                    # One that never falls through keeps its moves from what follows.
                     ty,live,borrowed=self.env[held]
                     self.env[held]=(ty,live,True)
                     self.block(n.attrs["body"]); self.env[held]=(ty,live,borrowed)
-                    if not diverges(n.attrs["body"]): self.join(self.env,branch_initial); continue
-                    if self.has_drop is not None: self.join(self.env,branch_initial)
-                    self.env=branch_initial
+                    self.after_branches(self.env,branch_initial,n.attrs["body"],())
                     continue
                 # Neither saved state is written again: the else branch takes the copy made above.
                 self.block(n.attrs["body"]); yes=self.env; first=dict(self.moved)
                 self.env=branch_initial; self.block(n.attrs["else"])
-                self.join(yes,self.env)
+                no=self.env; self.after_branches(yes,no,n.attrs["body"],n.attrs["else"])
                 # Both branches may move a binding: report the first move in source order.
-                for name,site in first.items():
-                    if name in yes and not yes[name][1]: self.moved[name]=site
+                if self.env is not no:
+                    for name,site in first.items():
+                        if name in yes and not yes[name][1]: self.moved[name]=site
             elif n.kind in {"for","while"}:
-                # A condition/body may run repeatedly; neither may consume an outer owner.
-                self.loops.append(set(self.env)); self.labels.append(n.attrs.get("label")); self.expr(n.children[0])
+                # The body may run again after its end or a continue, so an outer owner must be live there.
+                loop=Loop(dict(self.env),len(self.ended)); repeats,self.repeats=self.repeats,True
+                self.loops.append(loop); self.labels.append(n.attrs.get("label")); self.expr(n.children[0]); self.repeats=repeats
                 if n.kind=="for":
                     element = n.children[0].attrs["resolved"].elem
                     borrowed = n.attrs.get("borrow_alias", False)
@@ -474,12 +526,16 @@ class Ownership:
                     if borrowed and previous is not None and self.affine(previous[0]):
                         self.fail(n,"Shadowing an owning binding is not supported")
                     self.env[n.value]=(element,True,borrowed or n.attrs["mutable"]); site=self.moved.pop(n.value,None)
+                    hides=previous is not None and self.affine(previous[0])
+                    if hides: self.hidden[n.value]=(previous,site)
                 self.block(n.attrs["body"])
                 if n.kind=="for":
                     if previous is None: self.env.pop(n.value,None)
                     else: self.env[n.value] = previous
+                    if hides: del self.hidden[n.value]
                     if site is not None: self.moved[n.value]=site
-                self.loops.pop(); self.labels.pop()
+                if len(self.ended)!=loop.mark and not diverges(n.attrs["body"]): self.next_iteration(loop)
+                self.loops.pop(); self.labels.pop(); self.after_loop(loop,n)
             elif n.kind=="unsafe": self.block(n.attrs["body"])
             elif n.kind=="with": self.expr(n.children[0],self.owned(n.children[0])); self.block(n.attrs["body"])
         if len(self.env)!=len(before):  # Names are only added inside a block, so equal sizes mean none is new.
@@ -501,11 +557,11 @@ class Ownership:
             if self.analysis_reuse is not None:
                 self.analysis_reuse.ownership_checks += 1
             self.env={p.value:(p.attrs["type"],True,p.attrs["mutable"] or p.attrs.get("readonly", False)) for p in fn.attrs["params"]}
-            self.loops=[]; self.labels=[]; self.deferred=set(); self.discharged=set(); self.pending=[]; self.protecting=[]; self.ended=[]
+            self.loops=[]; self.labels=[]; self.deferred=set(); self.discharged=set(); self.pending=[]; self.protecting=[]; self.ended=[]; self.repeats=False; self.hidden={}
             self.moved={}
             self.declared={p.value:p for p in fn.attrs["params"]}
             self.block(fn.children)
-            if self.must_consume is not None and not (fn.children and fn.children[-1].kind=="return"):
+            if self.must_consume is not None and not diverges(fn.children):
                 self.implicit(fn,set(self.env),"the end of the function")
 
 def check_ownership(ir, *, _analysis_reuse=None, must_consume=None, has_drop=None):
