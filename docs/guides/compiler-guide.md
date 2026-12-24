@@ -91,6 +91,11 @@ This checksum is a simple byte sum, not a cryptographic checksum.
 ./crank fmt --check examples/telemetry.crk
 ```
 
+An editor or a coding agent that checks after each edit can add `--cache on`:
+`./crank check FILE --json --cache on` checks only the modules that an edit
+can reach. The object is the one of the ordinary check, except that
+`functions` is `null`. The results are kept in `.crank-cache/` beside the file.
+
 For statement and branch coverage on the interpreter, run
 `./crank test tests/fixtures/coverage/main.crk --coverage`. To observe
 the code that Clang runs, use the native test runner.
