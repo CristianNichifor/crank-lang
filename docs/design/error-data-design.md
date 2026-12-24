@@ -52,7 +52,8 @@ field or writes `field: _`.
   then never needs cleanup, borrows nothing and is freely copied.
 - **Size** is no part of the language rule. Step 1 accepts at most 8 bytes for each variant and says so in its message.
   `usize` counts as 8 on every target, so a program is not accepted for Wasm and refused for native. Until step 2, a position
-  beside another field is therefore a `u32`.
+  beside another field is therefore a `u32`. An enum counts as 4: a stored one takes 8 bytes, but in the error it is
+  packed to its tag. Section "Errors that carry data" of SPEC.md has the exact layout.
 - **`fail`** without the fields is E190, as for any enum. That is the gain: the place cannot be forgotten.
 - **Message.** It stays static. `error_message(e)` and `error_name(e)` ignore the data. An error that leaves
   `main` prints the message only.
@@ -73,10 +74,13 @@ A result is a value or an error, never both, so the two share their place.
 | Direct Wasm | code as result, value in a global | the global holds the data |
 | Interpreter | the enum value | the enum value with its fields |
 
-- **Success** costs the same instructions on native. `E!void` needs a second register for these enums.
+- **Success**, measured on a recursive list parser (user instructions for each parse, data against detail record): native
+  879 against 931, Direct Wasm 2928 against 2999, Clang Wasm 1453 against 1378, since these results return through memory there.
+  `E!void` needs a second register for these enums. One native case costs more: a value of three `u32` no longer fits two
+  registers, 134 instead of 96 instructions for four nested calls.
 - **Failure** writes one register more.
-- **A stored `E!T`** grows only when T is smaller than the data.
-- **A caught `e`** grows from 4 to at most 16 bytes, for these enums only.
+- **A stored `E!T`** grows only when T is smaller than the data or less strictly aligned.
+- **A caught `e`** grows from 4 to at most 16 bytes, or 20 with two enum fields, for these enums only. It is not packed.
 - **Step 2, more than 8 bytes:** the caller passes the address of a place for the data, and only `fail` writes it. That is the
   detail record of today, but the compiler passes it and it cannot be forgotten. A call that succeeds pays for
   one more argument, for these enums only. A value shared by all calls would cost nothing, but a deferred call
