@@ -348,7 +348,9 @@ def display(checker, message):
 
 def report(checker, diagnostic):
     """Record a body diagnostic under user names; a specialised copy repeats
-    its template's mistakes at the same place, which is reported once."""
+    its template's mistakes at the same place, which is reported once. What only
+    follows from an error is dropped, but never as the one error of a program."""
+    if diagnostic.follows and checker.diagnostics: return
     if getattr(checker, "display_names", None):
         diagnostic = type(diagnostic)(diagnostic.code, display(checker, diagnostic.message),
                                       diagnostic.token, display(checker, diagnostic.hint))

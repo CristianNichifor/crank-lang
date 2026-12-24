@@ -1541,7 +1541,7 @@ def run_command(folders):
         if args.json: print_json(args, result); return 0 if result["ok"] else 1
         return also_doc_examples(args, display(result))
     except Fault as e:
-        return refused(e.diagnostic.render(source, args.file), issues=[e.diagnostic.issue()])
+        return refused(*(d.render(source, args.file) for d in e.diagnostics), issues=[d.issue() for d in e.diagnostics])
     except subprocess_errors("CalledProcessError") as e:
         return refused(e.stderr or str(e))
     except (OSError, ValueError, *subprocess_errors("TimeoutExpired")) as e:

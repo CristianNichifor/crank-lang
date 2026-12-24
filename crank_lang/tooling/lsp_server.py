@@ -587,7 +587,7 @@ class Server:
                 from crank_lang.ir.ir import lower
                 ir = lower(checker)  # Ownership and permissions run on the lowered program.
         except Fault as fault:
-            found = [fault.diagnostic]
+            found = fault.diagnostics
         except RecursionError:
             if check_ownership:
                 program = None  # Decline edits when the check could not finish.

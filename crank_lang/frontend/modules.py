@@ -1023,21 +1023,37 @@ class ModuleLoader:
         # names (E207 keeps them out of source), so none is a key of mapping.
         resolved_symbols = set()
         local_binders = frozenset({"bind", "param", "for"})
+        shadowing = None  # the faults of check_local, once there is a first one
+        def shadows(code, message, token, hint="", name=None):
+            """Raise the first fault of check_local with every other one of this file."""
+            nonlocal shadowing
+            declared = decls.get(name)
+            if declared is None and name in mapping: declared = next((n for n in self.units if n.value == mapping[name]), None)
+            notes = () if declared is None else ((f"{name} is declared here", declared.token),)
+            fault = Fault(code, message, token, hint, notes=notes)
+            if shadowing is not None:
+                shadowing.setdefault(token.start, fault.diagnostic)
+                return
+            shadowing = {token.start: fault.diagnostic}
+            for n in program.children: verify_declaration(n)
+            fault.more = tuple(shadowing.values())[1:]
+            try: raise fault
+            finally: fault = None  # its traceback holds this frame
         def check_local(node):
             """Refuse a local name that shadows a module symbol (E205) or a namespace (E293)."""
             if node.kind in local_binders:
                 if node.value in mapping:
-                    self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
+                    shadows("E205", f"Local name {node.value} shadows a module symbol", node.token, name=node.value)
                 if node.value in namespaces and not (task_enum and node.value == "task"):
                     spelled = namespaces[node.value][0]
-                    self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token,
-                               f'Rename the local, or the namespace: import "{spelled}" as {spelled.split(":")[0]}_{node.value}')
+                    shadows("E293", f"Local name {node.value} shadows an imported namespace", node.token,
+                            f'Rename the local, or the namespace: import "{spelled}" as {spelled.split(":")[0]}_{node.value}')
             if node.attrs:
                 if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
                     for binding in node.attrs["pattern"].values():
-                        if binding.value in mapping: self.error("E205", f"Local name {binding.value} shadows a module symbol", binding.token)
+                        if binding.value in mapping: shadows("E205", f"Local name {binding.value} shadows a module symbol", binding.token, name=binding.value)
                 if node.kind == "arm" and node.attrs["payload_name"] in mapping:
-                    self.error("E205", "Pattern binding shadows a module symbol",node.token)
+                    shadows("E205", "Pattern binding shadows a module symbol", node.token, name=node.attrs["payload_name"])
         def release():
             """Empty the cells of the recursive closures below.
 

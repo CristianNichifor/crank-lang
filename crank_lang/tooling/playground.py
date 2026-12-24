@@ -66,7 +66,7 @@ class Handler(BaseHTTPRequestHandler):
             input_stream = io.BytesIO(input_text.encode("utf-8"))
             result = evaluate(source, action, input_reader=input_stream.read)
             return self.respond(200, result)
-        except Fault as e: return self.respond(200,{"ok":False,"diagnostics":[e.diagnostic.render(source,"editor.crk")]})
+        except Fault as e: return self.respond(200,{"ok":False,"diagnostics":[d.render(source,"editor.crk") for d in e.diagnostics]})
         except subprocess.CalledProcessError as e: return self.respond(500,{"error":e.stderr})
         except subprocess.TimeoutExpired: return self.respond(500,{"error":"Compilation timed out"})
         except (ValueError, RecursionError) as e: return self.respond(400, {"error": str(e)})

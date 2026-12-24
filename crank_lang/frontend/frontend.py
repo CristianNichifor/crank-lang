@@ -348,6 +348,8 @@ class Diagnostic:
     token: Token
     hint: str = ""
     notes: tuple[tuple[str, Token], ...] = ()
+    # Only a consequence of an error that was reported before: closures.report drops it then.
+    follows: bool = False
 
     def issue(self):
         def location(token):
@@ -385,7 +387,10 @@ class Fault(Exception):
     def __init__(self, code, message, token, hint="", *, notes=()):
         message = message.replace("@c.", "c.")  # the symbol that the c namespace binds
         self.diagnostic = Diagnostic(code, message, token, hint, notes)
+        self.more = ()  # further diagnostics that one pass found together
         super().__init__(message)
+    @property
+    def diagnostics(self): return [self.diagnostic, *self.more]
 
 @dataclass
 class Node:
@@ -2935,6 +2940,21 @@ class Binding:
     exclusive_slot: bool = False
     view_declaration: Token | None = field(default=None, compare=False, repr=False)
 
+class FailedBinding:
+    """A local whose statement was refused, so that nothing is known of its type.
+
+    Whatever needs the type stops at its statement, without a report of its own: the
+    error that made the binding is in the diagnostics already."""
+    mutable, borrowed_alias, alias_mutable, view_sources, site = True, False, False, None, None
+    loop_index, literal_start, writable_result, raw_span = False, None, False, None
+    slice_symbol, exclusive_slot, view_declaration = None, False, None
+    def __init__(self, name, token): self.name, self.token = name, token
+    @property
+    def ty(self):
+        fault = Fault("E101", f"Unknown name {self.name!r}", self.token, "The value of its declaration has an error.")
+        fault.diagnostic.follows = True
+        raise fault
+
 # The hint of E316, the string error of !T and fail "text".
 NAME_THE_ERROR = "Declare the errors with error Error { ... } and write Error!T, or use an enum of the library such as mem.Error."
 
@@ -3101,6 +3121,7 @@ class Checker(ViewTypes):
         # handler; held catch results whose operand did not check.
         self.handler_names = set()
         self.failed_catches = set()
+        self.failed_statements = 0
         self.active_iteration = {}
         self.frozen_iteration = frozenset()
         self._disjoint_iteration_names = set()
@@ -4319,7 +4340,8 @@ class Checker(ViewTypes):
                     else: parent.attrs["else"] = last.attrs["body"]; parent.attrs["rest_arm"] = (last.token.file, last.token.line)
             for statement in body[first:]:
                 try: self.stmt(statement)
-                except Fault as e: self.diagnostics.append(e.diagnostic)
+                except Fault as e:
+                    if not (e.diagnostic.follows and self.diagnostics): self.diagnostics.append(e.diagnostic)
         finally: self.scopes.pop()
     @staticmethod
     def void_result(ty):
@@ -4345,6 +4367,7 @@ class Checker(ViewTypes):
                 if n.attrs.get("catch_follow") in self.failed_catches:
                     # Its catch operand was already reported.
                     if n.attrs.get("catch_held"): self.failed_catches.add(n.value)
+                    self.declare_failed(n)
                     index += 1; continue
                 try: self.stmt(n)
                 except Fault as e:
@@ -4356,6 +4379,9 @@ class Checker(ViewTypes):
                     if not (n.attrs.get("task_follow_up") and self.diagnostics):
                         from crank_lang.frontend import closures
                         closures.report(self, e.diagnostic)
+                    self.failed_statements += 1
+                    self.declare_failed(n, e.diagnostic.code == "E104")
+                    if e.diagnostic.follows: self.check_inside(n)
                 # A lowered for-in declares its cursor in this block, before the loop.
                 hoisted = n.attrs.pop("cursor_bind", None)
                 if hoisted is not None:
@@ -4364,6 +4390,48 @@ class Checker(ViewTypes):
         finally:
             self.scopes.pop()
             if iteration_root is not None: self.frozen_iteration = old
+    def declare_failed(self, n, duplicate=False):
+        """Declare the names of a refused let or mut all the same, so that their uses are no unknown names.
+
+        The written type holds when the value has none of its own. Where the two differ, either can be the mistake."""
+        if n.kind == "destructure":
+            for binding in n.attrs["pattern"].values():
+                if binding.value != "_": self.scopes[-1][binding.value] = FailedBinding(binding.value, binding.token)
+        if n.kind != "bind": return
+        self.scopes[-1][n.value] = FailedBinding(n.value, n.token)
+        written = n.attrs["type"]
+        if duplicate or written is None or "dyn_trait" in n.attrs or "resolved" in n.children[0].attrs: return
+        try:
+            self.valid_type(written, n)
+            if not (self.plain_value(written) or self.owns_value(written)): return
+        except Fault: return  # the type is wrong as well
+        declared = self.scopes[-1][n.value] = Binding(written, n.attrs["mutable"])
+        if self.index_sink is not None: self.index_declaration(n.value, declared, n)
+    def check_inside(self, n):
+        """Check the blocks of a statement whose head names a FailedBinding: their own errors do not depend on it."""
+        try:
+            if n.kind == "if":
+                self.guarded_block(n.children[0], True, n.attrs["body"], n.attrs.get("iteration_root"))
+                self.guarded_block(n.children[0], False, n.attrs["else"])
+            elif n.kind == "with":
+                self.caps.append(n.value)
+                try: self.block(n.attrs["body"])
+                finally: self.caps.pop()
+            elif n.kind == "match":
+                for arm in n.attrs["arms"]:
+                    names = [(arm.attrs["payload_name"], arm.token), *((b.value, b.token) for b in arm.attrs.get("pattern", {}).values())]
+                    self.scopes.append({name: FailedBinding(name, token) for name, token in names if name not in {None, "_"}})
+                    try: self.block(arm.children)
+                    finally: self.scopes.pop()
+                if n.attrs.get("wildcard"): self.block(n.attrs["else"])
+            elif n.kind in {"for", "while"}:
+                self.enter_loop(n)
+                self.scopes.append({n.value: FailedBinding(n.value, n.token)} if n.kind == "for" else {})
+                try: self.block(n.attrs["body"], n.attrs.get("iteration_root"))
+                finally: self.scopes.pop(); self.leave_loop()
+        except Fault as e:
+            from crank_lang.frontend import closures
+            closures.report(self, e.diagnostic)
     def root(self, n):
         if n.kind == "prefix" and n.value == "mut": return self.root(n.children[0])
         if n.kind in {"member", "index", "slice"}: return self.root(n.children[0])
@@ -4733,6 +4801,9 @@ class Checker(ViewTypes):
             if n.children and self.raw_derived_slice(n.children[0]):
                 self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", n.children[0],
                           "Copy the elements into owned storage inside the unsafe block.")
+            if n.children and got.name == self.ret.name == "error" and got != self.ret:
+                from crank_lang.frontend.repair_hints import return_union
+                return_union(self, got, n.children[0])
             if n.children: self.expect_type(VOID if self.in_fallible_test() else self.ret, got, n.children[0])
             elif not self.void_result(self.ret): self.fail("E103", f"Expected a return value of type {self.ret}", n)
         elif n.kind == "expr" and self.sequence_ptr_write(n):
@@ -4911,11 +4982,11 @@ class Checker(ViewTypes):
         elif n.kind == "unsafe":
             if in_core_collection(n.token):
                 self.fail("E374", "core: modules cannot contain unsafe blocks", n)
-            operations_before = self.unsafe_operations
+            operations_before, failed_before = self.unsafe_operations, self.failed_statements
             self.unsafe_depth += 1
             try: self.block(n.attrs["body"])
             finally: self.unsafe_depth -= 1
-            if self.unsafe_operations == operations_before:
+            if self.unsafe_operations == operations_before and self.failed_statements == failed_before:
                 self.warnings.append(Diagnostic("W370", "unsafe block contains no operation that needs it", n.token,
                                                 "Remove the unsafe marker so it never overstates what the block does."))
         elif n.kind == "with":
@@ -5149,7 +5220,8 @@ class Checker(ViewTypes):
                                   "The bytes of a constant or a str are read-only; copy them into an array or a buffer first.")
                     continue  # nothing to keep alive
                 if source is None:
-                    self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, "Name the storage: a []T parameter or a local slice or array.")
+                    from crank_lang.frontend.repair_hints import view_field
+                    self.fail("E714", f"View field {f.value} must borrow from a slice or array binding", value, view_field(f, value))
                 if value.kind == "name" and self.lookup(source, value).ty.name == "array":
                     # An array name is a value; a slice of it is the borrow.
                     self.fail("E714", f"View field {f.value} borrows array {source} only through a slice", value, f"Write {source}[0..].")
@@ -6938,7 +7010,7 @@ def compile_source(source):
             with phase("checking"):
                 program, checker, diagnostics, _ = loader.load(entry)
         except Fault as error:
-            return program, parser, Checker(program), [error.diagnostic]
+            return program, parser, Checker(program), error.diagnostics
         except RecursionError:
             return program, parser, Checker(program), [Diagnostic("E003", "Type or expression nesting exceeds the prototype limit", parser.t)]
         return program, parser, checker, diagnostics
