@@ -282,7 +282,7 @@ class CommandTests(unittest.TestCase):
             for module, text in (("deep", DEEP), ("middle", MIDDLE), ("main", MAIN)): (Path(name) / f"{module}.crk").write_text(text)
             entry = Path(name).resolve() / "main.crk"
             self.assertEqual(self.json_check(entry, "--cache", "on")[0], 0)
-            with patch.object(crank, "compile_path", side_effect=AssertionError("checked whole")), \
+            with patch.object(crank, "evaluate", side_effect=AssertionError("checked whole")), \
                     patch.object(sys, "argv", ["crank", "check", str(entry), "--cache", "on", "--json"]), \
                     patch("sys.stdout", new_callable=io.StringIO) as printed:
                 self.assertEqual(crank.main(), 0)
