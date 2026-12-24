@@ -19,6 +19,7 @@ that do not depend on the machine, and reports wall time only as a direction.
 | Simulated D1 and LL cache misses | same | Cachegrind simulates a fixed cache (`--I1=32768,8,64 --D1=32768,8,64 --LL=8388608,16,64`), not the host's, so the result follows the program, not the runner. |
 | Simulated branch mispredicts | same | A fixed simple predictor model (`--branch-sim=yes`). |
 | Per-function totals | `cg_annotate` and `cg_annotate --diff` files in the artifact | Derived from the same counts. |
+| Compiler instructions of a private edit | `tools/bench/benchmark_private_edits.py`, by hand | The processor counts user-space instructions of one process with a fixed hash seed. Repeated runs differ by well under 1%; other processors and Python builds differ more. |
 | Artifact bytes and hashes | `tools/bench/bench_changed.py`, `tools/bench/benchmark_programs.py` | Pure functions of the compiler and source. |
 
 These are model numbers. Fewer instructions and misses usually mean faster
@@ -84,3 +85,19 @@ python3 scripts/bench_cachegrind.py timing --base /tmp/cg/base --candidate /tmp/
 
 `build` uses the `medium` inputs by default (`--size`) and checks every
 binary's output before anything is measured; Cachegrind runs check it again.
+
+### Private edits
+
+`tools/bench/benchmark_private_edits.py` measures edits that change only function bodies, against a
+module store that stays in memory (`ModuleStore`, which `crank check --cache on` builds on). It covers
+kv, the edit-reuse workload and a generated project of 5,000 lines, and takes about a minute and a half:
+
+```sh
+python3 tools/bench/benchmark_private_edits.py --json outputs/private-edits.json
+python3 tools/bench/benchmark_private_edits.py --base /tmp/base-tree --projects kv
+```
+
+For each edit it prints instructions, ms and the modules that were checked again; for each project also
+the cold check, a request without a change and the memory held. Every answer is compared with the ordinary
+check, outside the timed part, and a difference ends it with status 1. No C is emitted, and nothing is
+gated. Where `perf_event_open` is refused only times are left.
