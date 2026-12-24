@@ -27,6 +27,7 @@ from crank_lang.tooling.lsp_server import Server  # noqa: E402
 from crank_lang.tooling.module_api import api  # noqa: E402
 from crank_lang.tooling.source_formatter import format_source, significant  # noqa: E402
 from tools.checks.conformance import checked  # noqa: E402
+from native_fixture import temporary_library  # noqa: E402
 from test_check_watch import Script  # noqa: E402
 from test_module_cache import NewProcess  # noqa: E402
 from test_module_store import shown, whole  # noqa: E402
@@ -249,10 +250,10 @@ class BackendTests(Folder):
 export fn plain"""))
         crank("build", self.folder / "lib.crk", "--target", "native", "-o", self.folder)
         self.assertIn("the data of Expected does not leave the library", (self.folder / "module.h").read_text())
-        library = ctypes.CDLL(str(next(self.folder / name for name in ("module.so", "module.dylib", "module.dll")
-                                       if (self.folder / name).exists())))
-        out = ctypes.c_uint32(5)
-        self.assertEqual([(library.parse_one(n, ctypes.byref(out)), out.value) for n in (3, 1, 2)], [(0, 6), (2, 6), (3, 6)])
+        built = next(self.folder / name for name in ("module.so", "module.dylib", "module.dll") if (self.folder / name).exists())
+        with temporary_library(built) as library:
+            out = ctypes.c_uint32(5)
+            self.assertEqual([(library.parse_one(n, ctypes.byref(out)), out.value) for n in (3, 1, 2)], [(0, 6), (2, 6), (3, 6)])
 
 
 class EditorTests(Folder):
