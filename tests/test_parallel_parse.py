@@ -23,6 +23,7 @@ _spec = importlib.util.spec_from_file_location("bench_parallel_parse", ROOT / "t
 bench = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bench)
 
+linux = unittest.skipUnless(sys.platform == "linux", "The parallel parser works on Linux only")
 forks = unittest.skipUnless(hasattr(os, "fork") and sys.platform != "darwin", "workers are forked")
 
 
@@ -80,6 +81,7 @@ class Case(FreshProcessCase):
         return expected[0], parses
 
 
+@linux
 class TransportTests(Case):
     def test_every_shipped_tree_survives_with_its_sharing_and_key_order(self):
         count = 0
@@ -117,6 +119,7 @@ class TransportTests(Case):
 
 
 @forks
+@linux
 class LoadTests(Case):
     def test_real_projects_load_the_same_program(self):
         for name in ("kv", "config_check", "crank_http"):
@@ -216,6 +219,7 @@ class LoadTests(Case):
 
 
 @forks
+@linux
 class SideEffectTests(Case):
     FORMS = {"task": "import \"core:time\"\nexport fn f(at: time.Duration) {}\n",
              "text": "error E { A = \"a\" }\nexport fn f(e: E) -> str { return error_name(e) }\n",
@@ -298,6 +302,7 @@ class SideEffectTests(Case):
 
 
 @forks
+@linux
 class ProcessTests(Case):
     ENTRY = ROOT / "applications/mini_lang/main.crk"
 

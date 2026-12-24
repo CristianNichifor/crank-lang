@@ -18,21 +18,24 @@ import json, os, runpy, signal, sys
 root, report, sabotage = sys.argv[1:4]
 sys.argv = ["crank", *sys.argv[4:]]
 sys.path.insert(0, root)
-main, fork, forks = os.getpid(), os.fork, []
-if sabotage:
+main, forks = os.getpid(), []
+if sabotage == "no fork":
+    if hasattr(os, "fork"): del os.fork
+elif sabotage:
     from crank_lang.tooling import parallel_budget
     parallel_budget.STALL_SECONDS = 0.3
+fork = getattr(os, "fork", None)
 def watched():
     pid = fork()
     if pid:
         forks.append(sys._getframe(1).f_globals["__name__"].rpartition(".")[2])
         if sabotage: os.kill(pid, getattr(signal, sabotage))
     return pid
-os.fork = watched
+if fork: os.fork = watched
 try: runpy.run_path(root + "/crank.py", run_name="__main__")
 finally:
     if os.getpid() == main:
-        try: left = os.waitpid(-1, os.WNOHANG) and True
+        try: left = bool(fork) and os.waitpid(-1, os.WNOHANG) and True
         except ChildProcessError: left = False
         parallel = [name for name in sys.modules if name.rpartition(".")[2].startswith("parallel_")]
         with open(report, "w") as out: json.dump({"forks": forks, "left": left, "parallel": sorted(parallel)}, out)
@@ -113,6 +116,13 @@ class OptionTests(Case):
             with self.subTest(option=option):
                 (_, _, errors), _ = self.crank("build", source, option, check=False)
                 self.assertIn("--component requires --target wasm", errors)
+
+    def test_a_platform_without_fork_builds_alone(self):
+        source = self.project()
+        plain = self.build(source, "--emit", "c")
+        alone = self.build(source, "--emit", "c", "--compiler-jobs", "4", sabotage="no fork")
+        self.assert_same(plain, alone)
+        self.assertEqual(alone[2]["forks"], [])
 
     def test_one_job_imports_and_forks_nothing(self):
         source = self.project()
