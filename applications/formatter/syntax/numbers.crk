@@ -5,7 +5,7 @@ import "syntax:lexer"
 // What a number token says.
 pub enum Value { Whole(u64), TooLarge, Fraction, Malformed }
 
-fn digit_value(byte: u8) -> u64 {
+pub fn digit_value(byte: u8) -> u64 {
     match byte {
         '0'..='9' { return (byte - '0') as u64 }
         'a'..='f' { return (byte - 'a') as u64 + 10 }

@@ -1,0 +1,5 @@
+// expect: E310
+// A record is no field of an error; its fields are.
+type Place { line: u32 }
+error Bad { At { place: Place } }
+fn main() {}

@@ -1,0 +1,19 @@
+// Data of an included error enum of another module, whose variants stand after one with other data.
+import support.error_data_lexer.{LexError, expect}
+error Failure { Own { at: u8 }, include LexError }
+fn go(n: u32) -> Failure!u32 {
+    if n == 3 { fail Failure.Own { at: 9 } }
+    return try expect(n) + 1
+}
+fn main() {
+    for n in 0 as u32..4 {
+        print(go(n) catch |e| {
+                match e {
+                    Failure.Expected { token, wanted } { print(token, wanted) }
+                    Failure.Own { at } { print(at) }
+                    Failure.Deep, Failure.OutOfMemory { print(error_name(e)) }
+                }
+                continue
+        })
+    }
+}

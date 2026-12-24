@@ -2160,17 +2160,18 @@ class Parser:
             if scope is not None: n.attrs["export_core"] = True
             return n
         if t.text == "error":
-            # An error enum: payload-free variants with optional static messages.
+            # An error enum: variants with optional named fields and static messages.
             name = self.ident().text
             self.expect("{"); variants = []; seen = set(); messages = set()
             while self.t.text != "}" and self.t.kind != "eof":
                 v = self.ident()
-                if v.text == "include" and self.t.line == v.line and self.t.text not in {"=", ",", ";", "}", "("}:
+                if v.text == "include" and self.t.line == v.line and self.t.text not in {"=", ",", ";", "}", "(", "{"}:
                     _ERROR_INCLUDE_PARSED[0] = True
                     variants.append(Node("include",v,attrs={"type":self.typ()}))
                     self.accept(","); self.accept(";"); continue
-                if self.t.text == "(": raise Fault("E310", "Error enum variants cannot carry a payload", v)
+                if self.t.text == "(": raise Fault("E310", "The data of an error variant has named fields", v, f"Write {v.text} {{ field: T }}.")
                 if v.text in seen: raise Fault("E310", f"Duplicate error variant {v.text}", v)
+                attrs = self.named_variant(t, name, v, {}).attrs if self.t.text == "{" else {"type": VOID}
                 seen.add(v.text); message = f"{name}.{v.text}"
                 if self.accept("="):
                     literal = self.expr(record=False)
@@ -2179,7 +2180,7 @@ class Parser:
                     message = literal.value
                 if message in messages: raise Fault("E310", f"Duplicate error message {message!r}", v)
                 messages.add(message)
-                variants.append(Node("variant_decl",v,v.text,attrs={"type":VOID,"message":message}))
+                variants.append(Node("variant_decl",v,v.text,attrs={**attrs,"message":message}))
                 self.accept(","); self.accept(";")
             self.expect("}")
             if not 1 <= len(variants) <= 65535: raise Fault("E310", "An error enum declares 1 to 65535 variants", t)
@@ -4122,6 +4123,9 @@ class Checker(ViewTypes):
                 continue
             if n.kind == "enum" and not n.children:
                 self.diagnostics.append(Diagnostic("E190", "An enum must declare at least one variant",n.token))
+            if n.attrs.get("error_enum") and any(f.attrs["type"] != VOID for f in n.children):
+                from crank_lang.frontend.error_data import check_declaration
+                check_declaration(self, n)
             for f in n.children:
                 try:
                     if f.value in seen: self.fail("E104", f"Duplicate field {f.value}", f)

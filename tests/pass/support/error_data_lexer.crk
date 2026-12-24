@@ -1,0 +1,9 @@
+// The module of tests/pass/error-data-modules.crk: an error enum whose data names an enum of its own.
+import "base:mem"
+pub enum Word { Colon, Comma }
+pub error LexError { include mem.Error, Expected { token: u32, wanted: Word } = "unexpected text", Deep }
+export fn expect(n: u32) -> LexError!u32 {
+    if n == 1 { fail LexError.Expected { token: 41, wanted: Word.Comma } }
+    if n == 2 { fail LexError.Deep }
+    return n
+}

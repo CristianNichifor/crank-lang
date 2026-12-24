@@ -26,6 +26,8 @@ from crank_lang.backends.direct_wasm.wasm_binary import (OP, BLOCK_VOID, VALTYPE
                          local_set, local_tee, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
 from crank_lang.backends.direct_wasm.direct_wasm import FunctionEmitter, IO_INTRINSICS
+from crank_lang.backends.direct_wasm import wasm_error_data
+from crank_lang.frontend.error_data import carries_data, result_carries_data
 from crank_lang.backends.shared.backend_layouts import niche_tag
 from crank_lang.backends.shared.place_addresses import address_taken_bindings, stable_view_bindings
 from crank_lang.backends.shared.backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
@@ -356,8 +358,8 @@ def niche_variant_test(tag, niche):
 def enum_payload(layout, tag):
     """Offset of a variant's payload, or of a field of a result held by catch |e|.
 
-    Its failed word is the error code, which is also the whole
-    error enum value, so that value is read in place."""
+    Its failed word is the error code, which is also the whole value of an
+    error enum without data, so that value is read in place."""
     if type(tag) is int: return layout.offset("payload", "v_" + str(tag))
     if tag == "value": return layout.offset("value")
     return layout.offset("failed")
@@ -484,8 +486,8 @@ def without_frame(code, saved_sp, frame, stack_global):
 
 
 class HeldResult:
-    """An E!T binding kept in locals: the error code, 0 for none, and the value."""
-    def __init__(self, code, value): self.code, self.value = code, value
+    """An E!T binding kept in locals: the error code, 0 for none, the value, and the word of an error with data."""
+    def __init__(self, code, value, data=None): self.code, self.value, self.data = code, value, data
 
 
 def try_only_bindings(fn):
@@ -858,14 +860,50 @@ class MemoryEmitter(FunctionEmitter):
             return self.borrow(node, target)
         return self.adapt(self.expr(node), node.attrs["resolved"], target)
 
-    def write_code(self, result, ty, code):
-        """Store a typed failure: the error code, evaluated before the result is touched."""
+    def write_code(self, result, ty, code, data=None):
+        """Store a typed failure: the error code, evaluated before the result is touched, and the local with its data."""
         part, tag = self.capture(code, Ty("u32"))
-        return part + self.zero(result, ty, stores=True) + result + local_get(tag) + store(Ty("u32"), self.layout(ty).offset("failed"))
+        part += self.zero(result, ty, stores=True) + result + local_get(tag) + store(Ty("u32"), self.layout(ty).offset("failed"))
+        return part if data is None else part + wasm_error_data.store_word(self.backend, ty.size, result, self.layout(ty), local_get(data))
+
+    def carries_data(self, ty):
+        return result_carries_data(self.backend.ir.records, ty)
+
+    def returned_data(self):
+        """Code taking the data of a failed internal result from its global, and the local that holds it."""
+        return self.capture(global_get(self.backend.result_globals["i64"]), Ty("u64"))
+
+    def publish_data(self, data):
+        return b"" if data is None else local_get(data) + global_set(self.backend.result_globals["i64"])
 
     def error_code(self, call):
-        """The u32 code that a fail leaves with; a constant for a variant constructor."""
+        """The u32 code that a fail leaves with, a constant for a variant constructor, and the local
+        that this code fills with the data of the error, or None."""
         value = self.backend.ir.call_parts(call)[1][0]
+        enum = value.attrs["resolved"]
+        if not carries_data(self.backend.ir.records, enum): return self.plain_error_code(call, value), None
+        if value.kind == "variant" and not value.children: return self.plain_error_code(call, value), None
+        tag = value.attrs["tag"] if value.kind == "variant" else None
+        if tag is not None and value.children[0].kind == "record":
+            code, data = self.capture(self.literal_word(value.children[0]), Ty("u64"))
+            return code + self.plain_error_code(call, value), data
+        code, address = self.capture(self.expr(value), enum)
+        part, data = self.capture(wasm_error_data.packed(self.backend, enum, local_get(address), tag), Ty("u64"))
+        return code + part + self.included_code(call, local_get(address) + load(Ty("u32"))), data
+
+    def literal_word(self, record):
+        """The i64 word of an error written out in a fail. No enum value is built, so no frame is needed for one."""
+        code, fields = b"", {}
+        for name, operand in record.attrs["fields"].items():  # in source order
+            ty = operand.attrs["resolved"]
+            if ty.name not in self.backend.ir.records: value = self.expr(operand)
+            elif operand.kind == "variant": value = const(operand.attrs["tag"], "i32")
+            else: value, ty = self.expr(operand) + load(Ty("u32")), Ty("u32")
+            part, fields[name] = self.capture(value, Ty("u32") if ty.name in self.backend.ir.records else ty)
+            code += part
+        return code + wasm_error_data.packed_values(self.backend, record.attrs["resolved"], {name: local_get(at) for name, at in fields.items()})
+
+    def plain_error_code(self, call, value):
         if value.kind == "variant":
             from crank_lang.frontend.error_handlers import mapped_code
             return const(mapped_code(call.attrs.get("error_runs", ((1, 0),)), value.attrs["tag"]), "i32")
@@ -892,8 +930,8 @@ class MemoryEmitter(FunctionEmitter):
         return (slot + code + store(Ty("u32"))
                 + self.expr(report_call(node, Node("name", node.token, "@failure", attrs=caught.attrs))))
 
-    def return_code(self, code, site):
-        """Leave the function with a failure of this code.
+    def return_code(self, code, site, data=None):
+        """Leave the function with a failure of this code and the data in this local.
 
         While a binding is handed over (see hand_over_binding) the value field of
         the caller's result is that binding, which the unwind still destroys, so
@@ -901,14 +939,14 @@ class MemoryEmitter(FunctionEmitter):
         target = self.fn.attrs["return"]
         if self.ires:
             part, tag = self.capture(code, Ty("u32"))
-            return part + self.ires_finish(b"", local_get(tag), site, pending_first=True)
-        if getattr(self, "handed_over", None) is None: part = self.write(local_get(0), self.code_value(target, code), target)
+            return part + self.ires_finish(self.publish_data(data), local_get(tag), site, pending_first=True)
+        if getattr(self, "handed_over", None) is None: part = self.write(local_get(0), self.code_value(target, code, data), target)
         else: part = local_get(0) + code + store(Ty("u32"), self.layout(target).offset("failed"))
         return part + self.emit_unwind(0, pending_first=True, site=site, edge="typed-error propagation") + self.epilogue() + OP["return"]
 
-    def code_value(self, ty, code):
+    def code_value(self, ty, code, data=None):
         result = self.slot(ty)
-        return self.write_code(result, ty, code) + result
+        return self.write_code(result, ty, code, data) + result
 
     def hand_over_binding(self, n, ty):
         """Whether bind `n` can live in the value field of the caller's result.
@@ -918,8 +956,9 @@ class MemoryEmitter(FunctionEmitter):
         is its last statement, `return move` of that binding: the success is
         then already in place and the return copies nothing. Every failure
         path in between writes only the error code, which lies before the
-        value field."""
+        value field. An error with data would write into that field."""
         target = self.fn.attrs["return"]
+        if self.carries_data(target): return False
         if (self.ires or target.name != "error" or target.elem != ty or not is_aggregate(ty) or not self.owns(ty)
                 or getattr(self, "handed_over", None) is not None or n.attrs.get("arena_backing_storage")
                 or not any(statement is n for statement in self.fn.children)):
@@ -1102,13 +1141,15 @@ class MemoryEmitter(FunctionEmitter):
         if node.kind == "call":
             name, args = self.backend.ir.call_parts(node)
             if name == "fail":
-                code, tag = self.capture(self.error_code(node), Ty("u32"))
-                return code + self.ires_finish(b"", local_get(tag), n)
+                code, data = self.error_code(node)
+                code, tag = self.capture(code, Ty("u32"))
+                return code + self.ires_finish(self.publish_data(data), local_get(tag), n)
             if (ty.elem == VOID and node.attrs["resolved"] == ty and not node.attrs.get("indirect")
                     and name in self.backend.internal_results):
                 # The flag of the callee is the flag of this function: no result is built to read it from.
                 code, failed = self.capture(self.raw_result(node), Ty("i32"))
-                return code + self.ires_finish(b"", local_get(failed), n)
+                part, data = self.returned_data() if self.carries_data(ty) else (b"", None)
+                return code + part + self.ires_finish(self.publish_data(data), local_get(failed), n)
         layout = self.layout(ty)
         code, result = self.capture(self.expression_as(node, ty), Ty("u32"))
         part, failed = self.capture(local_get(result) + load(Ty("i32"), layout.offset("failed")), Ty("i32"))
@@ -1118,6 +1159,11 @@ class MemoryEmitter(FunctionEmitter):
             part, value = self.capture(self.read(add_offset(local_get(result), layout.offset("value")), ty.elem), ty.elem)
             code += part
             publish = local_get(value) + global_set(self.backend.result_globals[value_type(ty.elem)])
+        if self.carries_data(ty):
+            part, data = self.capture(wasm_error_data.load_word(self.backend, ty.size, local_get(result), layout), Ty("u64"))
+            code += part
+            publish = (local_get(failed) + OP["if"] + BLOCK_VOID + self.publish_data(data)
+                       + (OP["else"] + publish if publish else b"") + OP["end"])
         return code + self.ires_finish(publish, local_get(failed), n)
 
     def internal_result(self, n, code, ty):
@@ -1129,6 +1175,8 @@ class MemoryEmitter(FunctionEmitter):
         code, failed = self.capture(code, Ty("i32"))
         code += self.zero(result, ty, stores=True) + local_get(failed) + OP["if"] + BLOCK_VOID
         code += result + local_get(failed) + store(Ty("i32"), layout.offset("failed"))
+        if self.carries_data(ty):
+            code += wasm_error_data.store_word(self.backend, ty.size, result, layout, global_get(self.backend.result_globals["i64"]))
         if ty.elem != VOID:
             code += OP["else"] + self.write(add_offset(result, layout.offset("value")),
                                             global_get(self.backend.result_globals[value_type(ty.elem)]), ty.elem)
@@ -1225,7 +1273,11 @@ class MemoryEmitter(FunctionEmitter):
         if ty.elem != VOID:
             part, value = self.capture(global_get(self.backend.result_globals[value_type(ty.elem)]), ty.elem)
             code += part
-        self.env[n.value] = HeldResult(failed, value)
+        data = None
+        if self.carries_data(ty):
+            part, data = self.returned_data()
+            code += part
+        self.env[n.value] = HeldResult(failed, value, data)
         return code
 
     def raw_result(self, source):
@@ -1917,11 +1969,20 @@ class MemoryEmitter(FunctionEmitter):
                 if not self.tag_known(n):
                     test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
                     code += trap_if(test + OP["i32.eqz"], self.payload_trap(n))
+                if n.attrs["tag"] == "error" and self.carries_data(source_type):
+                    return code + self.caught_error(destination, base, source_type)
                 offset = enum_payload(self.layout(source_type), n.attrs["tag"])
                 if n.attrs["tag"] == "error":
                     return code + self.write(destination, add_offset(local_get(base), offset), ty)
                 return code + self.write(destination, add_offset(local_get(base), offset), ty) + self.clear(local_get(base), source_type, *([source] if n.attrs["tag"] == "value" else []))
         return self.write(destination, self.expr(n), ty)
+
+    def caught_error(self, destination, base, ty):
+        """Build at destination the error enum value of the failed result at the address in local base."""
+        code, data = self.capture(wasm_error_data.load_word(self.backend, ty.size, local_get(base), self.layout(ty)), Ty("u64"))
+        part, tag = self.capture(local_get(base) + load(Ty("u32"), self.layout(ty).offset("failed")), Ty("u32"))
+        return (code + part + self.zero(destination, ty.size, stores=True)
+                + wasm_error_data.unpack(self.backend, ty.size, destination, local_get(tag), local_get(data)))
 
     def return_aggregate(self, node, ty):
         destination = local_get(0)
@@ -1945,7 +2006,8 @@ class MemoryEmitter(FunctionEmitter):
             if node.kind == "call":
                 name, args = self.backend.ir.call_parts(node)
                 if name == "fail":
-                    return self.write_code(destination, ty, self.error_code(node))
+                    code, data = self.error_code(node)
+                    return self.write_code(destination, ty, code, data)
         if ty.name == "error" and is_aggregate(ty.elem) and node.attrs["resolved"] == ty.elem:
             # Success with an aggregate value: write the value field of the
             # caller's slot directly instead of building a whole result to copy.
@@ -2099,9 +2161,13 @@ class MemoryEmitter(FunctionEmitter):
                 code, flag = (b"", held.code) if held else self.capture(self.raw_result(source), Ty("i32"))
                 code += local_get(flag) + OP["if"] + BLOCK_VOID
                 if reported: code += self.report_failure(n, local_get(flag))
+                data = held.data if held else None
+                if not held and self.carries_data(source_type):
+                    part, data = self.returned_data()
+                    code += part
                 if self.ires:
-                    code += self.emit_unwind(0, pending_first=True, site=n, edge="typed-error propagation") + self.epilogue() + self.included_code(n, local_get(flag)) + OP["return"]
-                else: code += self.return_code(self.included_code(n, local_get(flag)), n)
+                    code += self.emit_unwind(0, pending_first=True, site=n, edge="typed-error propagation") + self.epilogue() + self.publish_data(data) + self.included_code(n, local_get(flag)) + OP["return"]
+                else: code += self.return_code(self.included_code(n, local_get(flag)), n, data)
                 return code + OP["end"] + (b"" if ty == VOID else local_get(held.value) if held
                                            else global_get(self.backend.result_globals[value_type(ty)]))
             if (ty == VOID and source.kind == "call"
@@ -2128,7 +2194,11 @@ class MemoryEmitter(FunctionEmitter):
             code += OP["if"] + BLOCK_VOID
             failed = local_get(original) + load(Ty("u32"), self.layout(source_type).offset("failed"))
             if reported: code += self.report_failure(n, failed)
-            code += self.return_code(self.included_code(n, failed), n) + OP["end"]
+            data = None
+            if self.carries_data(source_type):
+                part, data = self.capture(wasm_error_data.load_word(self.backend, source_type.size, local_get(original), self.layout(source_type)), Ty("u64"))
+                code += part
+            code += self.return_code(self.included_code(n, failed), n, data) + OP["end"]
             payload = add_offset(local_get(original), self.layout(source_type).offset("value"))
             if adopted and scope is self.cleanup.current and len(scope.owners) == mark + 1:
                 del scope.owners[mark]
@@ -2316,6 +2386,9 @@ class MemoryEmitter(FunctionEmitter):
             if type(tag) is str:
                 if k == "enum_is":
                     return code + local_get(base) + load(Ty("i32"), self.layout(source_type).offset("failed")) + const(0, "i32") + OP["i32.ne"]
+                if tag == "error" and self.carries_data(source_type):
+                    result = self.slot(ty)
+                    return code + self.caught_error(result, base, source_type) + result
                 payload = add_offset(local_get(base), enum_payload(self.layout(source_type), n.attrs["tag"]))
                 code += self.read(payload, ty)
                 return code if n.attrs["tag"] == "error" else code + self.clear(local_get(base), source_type, source)
@@ -2982,7 +3055,7 @@ class MemoryEmitter(FunctionEmitter):
             code += result + local_get(value) + store(ty.elem, self.layout(ty).offset("value"))
             return code + OP["end"] + result
         if name == "fail":
-            return self.code_value(ty, self.error_code(n))
+            return self.code_value(ty, *self.error_code(n))
         if name == "arena":
             code, budget = self.capture(self.expr(args[0]), Ty("usize"))
             result = self.slot(ty)
@@ -3647,6 +3720,7 @@ class MemoryEmitter(FunctionEmitter):
                 return code
             init = n.children[0]
             if (init.kind == "enum_take" and is_aggregate(ty) and init.attrs.get("resolved") == ty
+                    and not (init.attrs["tag"] == "error" and self.carries_data(init.children[0].attrs["resolved"]))
                     and not self.owns(ty) and not n.attrs.get("mutable") and not n.attrs.get("arena_backing_storage")
                     and n.attrs.get("binding") not in self.address_taken
                     and init.children[0].kind == "name" and not self.owns(init.children[0].attrs["resolved"])
@@ -3911,6 +3985,11 @@ def equality_helper(backend, left, right, node):
         code += local_get(0) + load(Ty("i32"), failed) + local_get(1) + load(Ty("i32"), failed) + OP["i32.eq"] + local_set(result)
         code += local_get(result) + OP["if"] + BLOCK_VOID
         code += local_get(0) + load(Ty("i32"), failed) + OP["if"] + BLOCK_VOID
+        if result_carries_data(backend.ir.records, left):
+            words = [new("i64"), new("i64")]
+            for side, word in enumerate(words):
+                code += wasm_error_data.load_word(backend, left.size, local_get(side), layout(left)) + local_set(word)
+            code += wasm_error_data.equal(backend, left.size, local_get(0) + load(Ty("i32"), failed), *map(local_get, words)) + local_set(result)
         if left.elem != VOID:
             code += OP["else"]
             offset = layout(left).offset("value")

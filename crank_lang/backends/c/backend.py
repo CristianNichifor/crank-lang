@@ -22,6 +22,7 @@ from crank_lang.frontend.frontend import (Fault, Node, Ty, VOID, BOOL, NUMBERS, 
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
+from crank_lang.frontend.error_data import carries_data, result_carries_data, word_type
 from crank_lang.ir.call_count_sums import call_count_additions
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import monotone_offsets
@@ -48,7 +49,7 @@ from crank_lang.backends.c.native_freestanding import (build_freestanding_native
                                  proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.shared.build_files import release_source_name
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
-from crank_lang.backends.c import c_concurrent, compiler_process
+from crank_lang.backends.c import c_concurrent, c_error_data, compiler_process
 from crank_lang.backends.c.range_sums import range_sums
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
@@ -829,6 +830,9 @@ class CBackend(NativeBoundsFacts):
             # into anonymous aggregates and one physical array element.
             if isinstance(rep, (Struct, Union)):
                 for shape, field in zip(rep.fields, current.fields):
+                    if not field.name:  # the union of an E!T whose E carries data
+                        members(shape.representation, field.layout, prefix, base + field.offset)
+                        continue
                     path = prefix + field.name
                     offset = base + field.offset
                     lines.append(f'_Static_assert(__builtin_offsetof({ctype}, {path}) == {offset}, "offset mismatch: {ctype}.{path}");')
@@ -912,9 +916,9 @@ class CBackend(NativeBoundsFacts):
             linkage += "UNI_PRESERVE_RECURSIVE "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.typed_void_results:
-            result = f"UNI_ERES({result})"
+            result = f"{self.result_macro(fn.attrs['return'], 'RES')}({result})"
         elif fn.value in self.typed_word_results:
-            result = f"UNI_CRES({result})"
+            result = f"{self.result_macro(fn.attrs['return'], 'RES')}({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     @cached_property
     def preserved_recursive_functions(self):
@@ -1356,20 +1360,25 @@ class CBackend(NativeBoundsFacts):
                 if isinstance(value, (list, tuple)): pending.extend(value)
                 elif hasattr(value, "kind") and hasattr(value, "children"): pending.append(value)
         return True
+    def carries_data(self, ty):
+        """Whether ty is an E!T whose E carries data."""
+        return result_carries_data(self.ir.records, ty)
+    def result_macro(self, ty, action):
+        """The macro for a result that an internal function returns by the convention of its kind:
+        E for a code alone, C for a small value beside it, D for data or a value (c_error_data.py)."""
+        return f"UNI_{'D' if self.carries_data(ty) else 'E' if ty.elem == VOID else 'C'}{action}"
     def internal_call(self, name, call):
-        if name in self.typed_void_results: macro = "UNI_EUNPACK"
-        elif name in self.typed_word_results: macro = "UNI_CUNPACK"
-        else: return call
+        if name not in self.typed_void_results and name not in self.typed_word_results: return call
         ty = self.ir.functions[name].attrs["return"]
-        return f"{macro}({self.ctype(ty)}, {self.ctype(Ty('u8') if ty.elem == VOID else ty.elem)}, {call})"
+        held = word_type(self.ir.records, ty.size) if self.carries_data(ty) else Ty('u8') if ty.elem == VOID else ty.elem
+        return f"{self.result_macro(ty, 'UNPACK')}({self.ctype(ty)}, {self.ctype(held)}, {call})"
     def mark_failure_path(self):
         """Start the block that returns an error; see UNI_FAILURE_PATH."""
         self.line("UNI_NATIVE_FAILURE_PATH();" if self.return_type.elem == VOID else "UNI_FAILURE_PATH();")
 
     def returned(self, value):
         if not self.internal_result: return value
-        macro = "UNI_EPACK" if self.return_type.elem == VOID else "UNI_CPACK"
-        return f"{macro}({self.ctype(self.return_type)}, {value})"
+        return f"{self.result_macro(self.return_type, 'PACK')}({self.ctype(self.return_type)}, {value})"
     def leave_function(self, result):
         """Return result, inside a joined arm through the arm's one exit."""
         if self.joined_exit is None:
@@ -2106,6 +2115,7 @@ class CBackend(NativeBoundsFacts):
             if type(tag) is str:
                 # A result held by catch |e| (error_handlers).
                 if k == "enum_is": return self.temporary(BOOL, f"({source}).failed != 0")
+                if tag == "error" and self.carries_data(self.ty(n.children[0])): return c_error_data.caught(self, source, ty)
                 if tag == "error": return self.temporary(ty, f"({self.ctype(ty)}){{.tag=({source}).failed}}")
                 result = self.temporary(ty, f"({source}).value")
                 self.clear(source, self.ty(n.children[0]))
@@ -2187,7 +2197,8 @@ class CBackend(NativeBoundsFacts):
                     error = f".failed={self.included_code(n, f'{v}.failed')}"
                     # The value of a failure is never read. Passing it on leaves both
                     # registers as the callee set them, so success needs no jump around a reset.
-                    if self.joined_exit is not None and self.ty(n.children[0]).elem == self.return_type.elem != VOID:
+                    if self.carries_data(self.ty(n.children[0])): error += f", .data={v}.data"
+                    elif self.joined_exit is not None and self.ty(n.children[0]).elem == self.return_type.elem != VOID:
                         error += f", .value=UNI_FAILED_VALUE({v}.value)"
                 ret = self.temporary(self.return_type, f"({self.ctype(self.return_type)}){{{error}}}", track=False)
                 # Clang must see that a mapped code is still a failure: with a sum that could
@@ -2331,6 +2342,10 @@ class CBackend(NativeBoundsFacts):
             self.line(f"if (!{a}.failed) {{"); self.indent += 1
             eq = "1" if ty.elem == VOID else self.equal(f"{a}.value", f"{b}.value", ty.elem)
             self.line(f"{out} = {eq};"); self.indent -= 1; self.line("}")
+            if self.carries_data(ty):
+                self.line("else {"); self.indent += 1
+                eq = self.equal(c_error_data.caught(self, a, ty.size), c_error_data.caught(self, b, ty.size), ty.size)
+                self.line(f"{out} = {eq};"); self.indent -= 1; self.line("}")
             self.indent -= 1; self.line("}")
             return out
         if ty == BOOL and self.c_bools: return f"(!{a} == !{b})"
@@ -3075,7 +3090,10 @@ class CBackend(NativeBoundsFacts):
             if name == "fail":
                 self.mark_failure_path()
                 code = self.included_code(n, values[0] + ".tag")
-                result = self.temporary(ty, f"({self.ctype(ty)}){{.failed={code}}}")
+                data = ""
+                if carries_data(self.ir.records, self.ty(args[0])):
+                    data = f", .data={c_error_data.packed(self, values[0], self.ty(args[0]), args[0].attrs['tag'] if args[0].kind == 'variant' else None)}"
+                result = self.temporary(ty, f"({self.ctype(ty)}){{.failed={code}{data}}}")
                 if " + " in code: self.line(f"UNI_ASSUME({result}.failed != 0);")  # as a try maps it
                 return result
             if not never_negative(args[0], self.nonnegative_bindings):
@@ -4038,7 +4056,7 @@ class CBackend(NativeBoundsFacts):
             joined = self.joined is not None and self.joined[0] is n
             if joined:
                 self.joined_exit = self.fresh("joined_exit")
-                macro = "UNI_ERES" if self.return_type.elem == VOID else "UNI_CRES"
+                macro = self.result_macro(self.return_type, "RES")
                 self.line("{"); self.indent += 1
                 self.lines.append("#ifndef __wasm__")
                 self.line(f"{macro}({self.ctype(self.return_type)}) joined_result;"); self.lines.append("#endif")
@@ -4047,7 +4065,7 @@ class CBackend(NativeBoundsFacts):
             if joined:
                 self.lines.append("#ifndef __wasm__")  # Wasm has no registers to save: it goes on to the last return
                 self.stmt(self.joined[1])
-                macro = "UNI_EJOIN" if self.return_type.elem == VOID else "UNI_CJOIN"
+                macro = self.result_macro(self.return_type, "JOIN")
                 self.line(f"{self.joined_exit}: {macro}(joined_result); return joined_result;")
                 self.lines.append("#endif")
                 self.indent -= 1; self.line("}"); self.joined_exit = None
@@ -4651,6 +4669,7 @@ void crank_run_guarded(void (*test)(void)) {
         if self.no_trap:
             # The arena runtime refuses instead of trapping (c_arena_runtime.h).
             header = "#define UNI_NO_TRAP 1\n" + header
+        if any(self.carries_data(fn.attrs["return"]) for fn in self.ir.functions.values()): header += c_error_data.RUNTIME
         if self.arena_enabled and not self.region_only:
             arena_read = self.runtime_text("c_arena_read_runtime.h")
             header += "\n" + (c_concurrent.concurrent_arena_read_runtime(arena_read) if self.concurrent else arena_read)

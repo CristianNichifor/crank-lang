@@ -1,0 +1,5 @@
+// expect: E103
+// Every field is given once.
+error Bad { At { line: u32, wanted: u8 } }
+fn f() -> Bad!void { fail Bad.At { line: 3 } }
+fn main() {}

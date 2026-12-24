@@ -1,0 +1,290 @@
+// Variants of an error enum with named fields: each kind of field, each kind of result,
+// try, include, catch, fail with a held error, stored results and ==.
+import "base:mem"
+
+enum Word { Colon, Comma, End }
+
+error Reason { Short = "too short", Long = "too long" }
+
+error Small { Byte { at: u8 } = "bad byte", Flag { on: bool }, Plain = "plain" }
+
+error Full {
+    Signed { a: i8, b: i16, c: i32 } = "signed",
+    Wide { at: i64 },
+    Offset { at: usize } = "offset",
+    Single { value: f32, count: u16 },
+    Double { value: f64 },
+    Expected { token: u32, wanted: Word } = "unexpected text",
+    Because { why: Reason, line: u32 },
+    None,
+}
+
+// Codes: OutOfMemory 1, Early 2, Byte 3, Flag 4, Plain 5, then those of Full, then Last.
+error Outer { include mem.Error, include Shifted, include Small, include Full, Last { at: u64 } = "last" }
+error Shifted { Early }
+
+// Only small data arrives here, beside an enum without any.
+error Mixed { include mem.Error, include Small }
+
+fn small(n: i32) -> Small!void {
+    if n == 0 { fail Small.Byte { at: 200 } }
+    if n == 1 { fail Small.Flag { on: true } }
+    if n == 2 { fail Small.Plain }
+}
+
+fn full(n: i32) -> Full!i32 {
+    if n == 0 { fail Full.Signed { a: -3, b: -300, c: -70000 } }
+    if n == 1 { fail Full.Wide { at: -5000000000 } }
+    if n == 2 { fail Full.Offset { at: 5000000000 } }
+    if n == 3 { fail Full.Single { value: -1.5, count: 65535 } }
+    if n == 4 { fail Full.Double { value: 0.1 } }
+    if n == 5 { fail Full.Expected { token: 4000000000, wanted: Word.End } }
+    if n == 6 { fail Full.Because { why: Reason.Long, line: 12 } }
+    if n == 7 { fail Full.None }
+    return -n
+}
+
+type Triple { a: u64, b: u32, c: u8 }
+
+// One function for each way a result can travel.
+fn r_void(n: i32) -> Outer!void { let _n = try full(n) }
+fn r_bool(n: i32) -> Outer!bool { return try full(n) < 0 }
+fn r_i8(n: i32) -> Outer!i8 { return try full(n) as i8 }
+fn r_u16(n: i32) -> Outer!u16 { return (-try full(n)) as u16 }
+fn r_i32(n: i32) -> Outer!i32 { return try full(n) }
+fn r_u32(n: i32) -> Outer!u32 { return (-try full(n)) as u32 }
+fn r_i64(n: i32) -> Outer!i64 { return try full(n) as i64 * 1000000000000 }
+fn r_f32(n: i32) -> Outer!f32 { return try full(n) as f32 }
+fn r_f64(n: i32) -> Outer!f64 { return try full(n) as f64 }
+fn r_str(n: i32) -> Outer!str {
+    let _n = try full(n)
+    return "text"
+}
+fn r_record(n: i32) -> Outer!Triple { return Triple {a: 1, b: 2, c: (-try full(n)) as u8} }
+fn r_array(n: i32) -> Outer![3]i32 { return [3]i32 {1, 2, try full(n)} }
+fn r_owned(n: i32) -> Outer!Buffer(u8) {
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, 3)
+    bytes[0] = (-try full(n)) as u8
+    return move bytes
+}
+fn r_view(bytes: []u8, n: i32) -> Outer![]u8 {
+    let _n = try full(n)
+    return bytes[1..]
+}
+fn r_ref(t: ref Triple, n: i32) -> Outer!ref Triple {
+    let _n = try full(n)
+    return ref t
+}
+
+fn describe(e: Outer) -> void {
+    match e {
+        Outer.Signed { a, b, c } { print("signed", a, b, c) }
+        Outer.Wide { at } { print("wide", at) }
+        Outer.Offset { at } { print("offset", at) }
+        Outer.Single { value, count } { print("single", value, count) }
+        Outer.Double { value } { print("double", value) }
+        Outer.Expected { token, wanted } { print("expected", token, wanted) }
+        Outer.Because { why, line } { print("because", why, line) }
+        Outer.Byte { at } { print("byte", at) }
+        Outer.Flag { on } { print("flag", on) }
+        Outer.Last { at: place } { print("last", place) }
+        Outer.OutOfMemory, Outer.Early, Outer.Plain, Outer.None { print("no data", error_message(e)) }
+    }
+}
+
+// The same data in each kind of result.
+fn every(n: i32) -> Outer!void {
+    let triple = Triple {a: 9, b: 8, c: 7}
+    let bytes = [4]u8 {1, 2, 3, 4}
+    let first = full(n)
+    let expected = outer(n)
+    r_void(n) catch |e| { assert(same(e, expected)) }
+    if n < 8 {
+        let _b = r_bool(n) catch |e| { assert(same(e, expected)) return try rest(n, expected) }
+    }
+    assert_equal(try r_bool(n), true)
+    assert_equal(try r_i8(n), -8)
+    assert_equal(try r_u16(n), 8)
+    assert_equal(try r_i32(n), -8)
+    assert_equal(try r_u32(n), 8)
+    assert_equal(try r_i64(n), -8000000000000)
+    assert_equal(try r_f32(n), -8.0)
+    assert_equal(try r_f64(n), -8.0)
+    assert_equal(try r_str(n), "text")
+    let made = try r_record(n)
+    assert_equal(made.a + made.b as u64 + made.c as u64, 11)
+    let array = try r_array(n)
+    assert_equal(array[2], -8)
+    let owned = try r_owned(n)
+    assert_equal(owned[0], 8)
+    let view = try r_view(bytes[0..], n)
+    assert_equal(view.len, 3)
+    let same_triple = try r_ref(triple, n)
+    assert_equal(same_triple.a, 9)
+    assert(first == full(n))
+}
+
+fn rest(n: i32, expected: Outer) -> Outer!void {
+    let triple = Triple {a: 9, b: 8, c: 7}
+    let bytes = [4]u8 {1, 2, 3, 4}
+    let _1 = r_i8(n) catch |e| { assert(same(e, expected)) return second(n, expected, triple, bytes[0..]) }
+    assert(false)
+}
+
+fn second(n: i32, expected: Outer, triple: ref Triple, bytes: []u8) -> Outer!void {
+    assert(caught(r_u16(n) == failed(u16, expected)))
+    assert(caught(r_i32(n) == failed(i32, expected)))
+    assert(caught(r_u32(n) == failed(u32, expected)))
+    assert(caught(r_i64(n) == failed(i64, expected)))
+    assert(caught(r_f32(n) == failed(f32, expected)))
+    assert(caught(r_f64(n) == failed(f64, expected)))
+    assert(caught(r_str(n) == failed(str, expected)))
+    let _t = r_record(n) catch |e| { assert(same(e, expected)) return third(n, expected, triple, bytes) }
+    assert(false)
+}
+
+fn third(n: i32, expected: Outer, triple: ref Triple, bytes: []u8) -> Outer!void {
+    let _a = r_array(n) catch |e| {
+        assert(same(e, expected))
+        let _o = r_owned(n) catch |f| {
+            assert(same(f, expected))
+            assert_equal(live_allocations(), 0)
+            let _v = r_view(bytes, n) catch |g| {
+                assert(same(g, expected))
+                let _r = r_ref(triple, n) catch |h| {
+                    assert(same(h, expected))
+                    fail h
+                }
+                return
+            }
+            return
+        }
+        return
+    }
+}
+
+fn caught(b: bool) -> bool { return b }
+fn failed(comptime T: Type, e: Outer) -> Outer!T { fail e }
+fn same(a: Outer, b: Outer) -> bool { return a == b }
+
+fn outer(n: i32) -> Outer {
+    if n == 0 { return Outer.Signed { a: -3, b: -300, c: -70000 } }
+    if n == 1 { return Outer.Wide { at: -5000000000 } }
+    if n == 2 { return Outer.Offset { at: 5000000000 } }
+    if n == 3 { return Outer.Single { value: -1.5, count: 65535 } }
+    if n == 4 { return Outer.Double { value: 0.1 } }
+    if n == 5 { return Outer.Expected { token: 4000000000, wanted: Word.End } }
+    if n == 6 { return Outer.Because { why: Reason.Long, line: 12 } }
+    return Outer.None
+}
+
+// Data of one word of 32 bits becomes that of an enum with 64.
+fn widened(n: i32) -> Outer!void {
+    try small(n)
+    if n == 3 { fail Shifted.Early }
+    fail Outer.Last { at: 18446744073709551615 }
+}
+
+fn mixed(n: i32) -> Mixed!u8 {
+    mut heap = system_allocator()
+    let bytes = try buffer(u8, mut heap, 2)
+    try small(n)
+    return bytes[1]
+}
+
+// A deferred call that fails on the way out must not touch the data that leaves.
+type Log { failures: i32 }
+fn note(log: mut Log) -> void {
+    small(0) catch |e| {
+        match e {
+            Small.Byte { at } { log.failures += at as i32 }
+            Small.Flag { on: _ } {}
+            Small.Plain {}
+        }
+    }
+    let _n = full(1) catch 0
+}
+fn deferred(n: i32, log: mut Log) -> Outer!i64 {
+    defer note(mut log)
+    let first = try full(n)
+    if n == 9 { fail Outer.Last { at: 77 } }
+    return first as i64
+}
+
+fn show(e: Small) -> i32 {
+    match e {
+        Small.Byte { at } { return at as i32 }
+        Small.Flag { on } {
+            if on { return 1 }
+            return 0
+        }
+        Small.Plain { return -1 }
+    }
+}
+
+fn borrowed(e: ref Outer) -> u64 {
+    match borrow e {
+        Outer.Last { at } { return at }
+        Outer.Expected { token, wanted: _ } { return token as u64 }
+        _ { return 0 }
+    }
+}
+
+type Held { result: Small!u8, after: i32 }
+
+fn stored() -> void {
+    mut values = [3]Small!u16 {5, 6, 7}
+    values[1] = failed_small(1)
+    values[2] = failed_small(0)
+    assert(values[0] == failed_small(9))
+    assert(values[1] == failed_small(1))
+    assert(values[2] != failed_small(1))
+    let held = Held {result: 9, after: 4}
+    print(held.result catch 0, held.after)
+    print(values[2] catch |e| show(e) as u16)
+}
+fn failed_small(n: i32) -> Small!u16 {
+    try small(n)
+    return 5
+}
+
+fn call(f: ref fn(i32) -> Small!u16, n: i32) -> Small!u16 { return try f(n) + 1 }
+
+fn main() {
+    for n in 0 as i32..9 {
+        every(n) catch |e| describe(e)
+    }
+    for n in 0 as i32..5 {
+        widened(n) catch |e| { describe(e) print(error_name(e), borrowed(e)) }
+        print(mixed(n) catch |e| {
+                match e {
+                    Mixed.Byte { at } { print("mixed", at) }
+                    Mixed.Flag { on } { print("mixed", on) }
+                    Mixed.OutOfMemory, Mixed.Plain { print("mixed", error_message(e)) }
+                }
+                continue
+        })
+    }
+    mut log = Log {failures: 0}
+    for n in 5 as i32..10 {
+        print(deferred(n, mut log) catch |e| { describe(e) continue }, log.failures)
+    }
+    print(log.failures)
+    stored()
+    let base = 3 as i32
+    print(call(fn [copy base](n: i32) -> Small!u16 { return try failed_small(n - base) }, 3) catch |e| show(e) as u16)
+    print(call(fn (n: i32) -> Small!u16 { return try failed_small(n) }, 1) catch |e| show(e) as u16)
+    // A NaN is not equal to itself, also inside an error.
+    let nan = Full.Double { value: 0.0 / 0.0 }
+    assert(nan != nan)
+    print(Outer.Expected { token: 1, wanted: Word.Comma })
+}
+
+test "data arrives with the error" {
+    small(0) catch |e| {
+        assert_equal(show(e), 200)
+        return
+    }
+    assert(false)
+}

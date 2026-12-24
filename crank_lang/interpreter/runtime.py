@@ -954,7 +954,7 @@ class Interpreter:
                     if "error_code" in n.attrs: v = Result(None, EnumValue(n.attrs["error_code"]))
                     elif "error_runs" in n.attrs:
                         from crank_lang.frontend.error_handlers import mapped_code
-                        v = Result(None, EnumValue(mapped_code(n.attrs["error_runs"], v.error.tag)))
+                        v = Result(None, EnumValue(mapped_code(n.attrs["error_runs"], v.error.tag), v.error.value))
                     raise Propagate(v)
                 return v.value
             if n.value == "-": return -v
@@ -2009,7 +2009,7 @@ class Interpreter:
             if name == "fail":
                 if "error_runs" not in n.attrs: return Result(error=values[0])
                 from crank_lang.frontend.error_handlers import mapped_code
-                return Result(error=EnumValue(mapped_code(n.attrs["error_runs"], values[0].tag)))
+                return Result(error=EnumValue(mapped_code(n.attrs["error_runs"], values[0].tag), values[0].value))
             if name == "sqrt":
                 if values[0] < 0: raise Fault("R008", "sqrt requires a nonnegative argument", n.token)
                 return math.sqrt(values[0])

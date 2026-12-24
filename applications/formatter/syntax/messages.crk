@@ -1,0 +1,543 @@
+module syntax.messages
+
+import "base:mem"
+import "core:format"
+import "syntax:constants"
+import "syntax:lexer"
+import "syntax:linear"
+import "syntax:numbers"
+import "syntax:refusal"
+import "syntax:strings"
+import "syntax:traits"
+import "syntax:tree" as trees
+import "syntax:types"
+import "syntax:words"
+
+// The text of a refusal, as the compiler words it. An error holds a few numbers; the
+// names and values that they stand for are read from the tree here.
+
+// The message under way. text is what stands for % in it.
+type Message { out: Buffer(u8), text: Buffer(u8) }
+
+// What the program says of a refusal, and the token to blame.
+pub type Told { token: usize, text: Buffer(u8) }
+
+// The message for a text of no token at the byte at.
+pub fn of_stray(source: []u8, at: usize, why: refusal.Reason) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, 64)
+    try fill(mut out, view(error_message(why)), lexer.stray_text(source, at), "", "")
+    return move out
+}
+
+// The message for why, which must not be OutOfMemory.
+pub fn explain(tree: ref trees.Tree, names: mut constants.Names, why: constants.Failure) -> constants.Failure!Told {
+    mut heap = system_allocator()
+    mut m = Message { out: try buffer.reserve(u8, mut heap, 64), text: try buffer.reserve(u8, mut heap, 32) }
+    let form = view(error_message(why))
+    mut blamed: u32 = 0
+    // What the second field of the variant is, when that alone is the text for %.
+    mut name: u32 = 0
+    mut named_type: u32 = 0
+    match why {
+        constants.Failure.CatchCapture { token, name: second } {
+            blamed = token
+            name = second
+        }
+        constants.Failure.ForeignArguments { token, name: second } {
+            blamed = token
+            name = second
+        }
+        constants.Failure.Bound { token, parameter } {
+            blamed = token
+            name = parameter
+        }
+        constants.Failure.BoundMethod { token, parameter } {
+            blamed = token
+            name = parameter
+        }
+        constants.Failure.BoundImpl { token, parameter } {
+            blamed = token
+            name = parameter
+        }
+        constants.Failure.MethodTwice { token, owner } {
+            blamed = token
+            name = owner
+        }
+        constants.Failure.MethodUnknown { token, owner } {
+            blamed = token
+            name = owner
+        }
+        constants.Failure.Signature { token, owner } {
+            blamed = token
+            name = owner
+        }
+        constants.Failure.AliasCycle { token, name: second } {
+            blamed = token
+            name = second
+        }
+        constants.Failure.ConstantNumber { token, name: second } {
+            blamed = token
+            name = second
+        }
+        constants.Failure.TypeArgument { token, of } {
+            blamed = token
+            named_type = of
+        }
+        constants.Failure.ConstantOwner { token, of } {
+            blamed = token
+            named_type = of
+        }
+        constants.Failure.ConstantType { token, of } {
+            blamed = token
+            named_type = of
+        }
+        constants.Failure.ConstantText { token, of } {
+            blamed = token
+            named_type = of
+        }
+        constants.Failure.ConstantNoText { token, of } {
+            blamed = token
+            named_type = of
+        }
+        constants.Failure.ConstantInteger { token, of } {
+            blamed = token
+            named_type = of
+        }
+        constants.Failure.TableElement { token, of } {
+            blamed = token
+            named_type = of
+        }
+        constants.Failure.TableForm { token, of } {
+            blamed = token
+            named_type = of
+        }
+        constants.Failure.At { token, why: reason } {
+            blamed = token
+            try add_reason(tree, names, mut m, token as usize, reason)
+            try finish(tree, mut m, view(error_message(reason)), token)
+        }
+        constants.Failure.Expected { token, wanted } {
+            blamed = token
+            try buffer.append(mut m.text, view(words.spelling(wanted)))
+            try finish(tree, mut m, form, token)
+        }
+        constants.Failure.ErrorMessage { token, message } {
+            blamed = token
+            let said = try strings.read(tree, message as usize)
+            try quote(mut m.text, said.bytes)
+            try finish(tree, mut m, form, token)
+        }
+        constants.Failure.ConstantToken { token, of } {
+            blamed = token
+            try add_type(tree, names, mut m.text, of as usize)
+            try finish(tree, mut m, form, token)
+            try buffer.append(mut m.out, view(token_type(trees.text_of(tree, of as usize))))
+        }
+        constants.Failure.ConstantRange { node, of } {
+            blamed = trees.token_of(tree, node as usize) as u32
+            try add_value(tree, mut names, mut m.text, node as usize, of as usize)
+            try finish(tree, mut m, form, blamed)
+            try add_type(tree, names, mut m.out, of as usize)
+        }
+        constants.Failure.ConstantShift { node, of } {
+            blamed = trees.token_of(tree, node as usize) as u32
+            let amount = trees.next_of(tree, trees.first_of(tree, node as usize))
+            try add_value(tree, mut names, mut m.text, amount, of as usize)
+            try finish(tree, mut m, form, blamed)
+            try add_type(tree, names, mut m.out, of as usize)
+        }
+        constants.Failure.TableType { init, of } {
+            blamed = trees.token_of(tree, init as usize) as u32
+            try add_type(tree, names, mut m.text, trees.first_of(tree, init as usize))
+            try finish(tree, mut m, form, blamed)
+            try add_type(tree, names, mut m.out, of as usize)
+        }
+        constants.Failure.ArmEnum { other, first } {
+            blamed = types.start_of(tree, other as usize) as u32
+            try add_head(tree, mut m.text, other as usize)
+            try finish(tree, mut m, form, blamed)
+            try add_head(tree, mut m.out, first as usize)
+        }
+        constants.Failure.FieldEqual { part, owner } {
+            blamed = trees.token_of(tree, part as usize) as u32
+            try add_field(tree, mut m.out, part as usize, owner as usize)
+        }
+        constants.Failure.ImplTwice { token, node } {
+            blamed = token
+            try add_impl(tree, names, mut m, form, node as usize)
+        }
+        constants.Failure.DerivedType { token, node } {
+            blamed = token
+            try add_impl(tree, names, mut m, form, node as usize)
+            try buffer.append(mut m.out, " from fields needs a non-generic record or enum declared in this module")
+        }
+        constants.Failure.DerivedGeneric { token, node } {
+            blamed = token
+            let name = trees.text_of(tree, trees.first_of(tree, node as usize))
+            try buffer.append(mut m.text, name)
+            try finish(tree, mut m, form, token)
+            if name == "Describe" { try buffer.append(mut m.out, "record") } else { try buffer.append(mut m.out, "record or enum") }
+            try buffer.append(mut m.out, " declared in this module")
+        }
+        constants.Failure.ImplMethods { token, node } {
+            blamed = token
+            try add_impl(tree, names, mut m, form, node as usize)
+            try add_missing(tree, mut m.out, node as usize)
+        }
+        _ { fail why }
+    }
+    if name != 0 {
+        try buffer.append(mut m.text, trees.text(tree, name as usize))
+        try finish(tree, mut m, form, blamed)
+    }
+    if named_type != 0 {
+        try add_type(tree, names, mut m.text, named_type as usize)
+        try finish(tree, mut m, form, blamed)
+    }
+    let Message { out, text } = move m
+    return Told { token: blamed as usize, text: move out }
+}
+
+// Appends form with text for $, after for & and named for %. Between quotes a text is
+// written as Python does.
+fn fill(out: mut Buffer(u8), form: []u8, text: []u8, after: []u8, named: []u8) -> mem.Error!void {
+    for at in 0..form.len {
+        let byte = form[at]
+        if byte == '$' and at > 0 and form[at - 1] == '\'' {
+            buffer.truncate(mut out, out.len - 1)
+            try quote(mut out, text)
+        } else if byte == '\'' and at > 0 and form[at - 1] == '$' { continue }
+        else if byte == '$' { try buffer.append(mut out, text) }
+        else if byte == '&' { try buffer.append(mut out, after) }
+        else if byte == '%' { try buffer.append(mut out, named) }
+        else { try buffer.push(mut out, byte) }
+    }
+}
+
+fn finish(tree: ref trees.Tree, m: mut Message, form: []u8, token: u32) -> mem.Error!void {
+    let at = token as usize
+    try fill(mut m.out, form, shown(tree, at), shown(tree, at + 1), m.text)
+}
+
+fn shown(tree: ref trees.Tree, token: usize) -> []u8 {
+    if token + 1 >= tree.code.tokens.len { return "<eof>" }
+    return trees.text(tree, token)
+}
+
+fn quote(out: mut Buffer(u8), text: []u8) -> mem.Error!void {
+    mut single = false
+    mut double = false
+    for byte in text {
+        if byte == '\'' { single = true }
+        if byte == '"' { double = true }
+    }
+    mut mark = '\''
+    if single and !double { mark = '"' }
+    try buffer.push(mut out, mark)
+    for byte in text {
+        match byte {
+            '\n' { try buffer.append(mut out, "\\n") }
+            '\r' { try buffer.append(mut out, "\\r") }
+            '\t' { try buffer.append(mut out, "\\t") }
+            '\\' { try buffer.append(mut out, "\\\\") }
+            _ {
+                if byte < ' ' or byte == 127 { try add_byte(mut out, byte) } else {
+                    if byte == mark { try buffer.push(mut out, '\\') }
+                    try buffer.push(mut out, byte)
+                }
+            }
+        }
+    }
+    try buffer.push(mut out, mark)
+}
+
+// Appends a byte as \xNN.
+fn add_byte(out: mut Buffer(u8), byte: u8) -> mem.Error!void {
+    let digits = view("0123456789abcdef")
+    try buffer.append(mut out, "\\x")
+    try buffer.push(mut out, digits[(byte >> 4) as usize])
+    try buffer.push(mut out, digits[(byte & 15) as usize])
+}
+
+// Works out the text for % of the reasons that have one.
+fn add_reason(tree: ref trees.Tree, names: ref constants.Names, m: mut Message, token: usize, why: refusal.Reason) -> constants.Failure!void {
+    match why {
+        refusal.Reason.CatchPlace, refusal.Reason.CatchEnd {
+            // What follows catch: |name|, a block, or a word that leaves.
+            match tree.code.tokens[token + 1].word {
+                words.Word.Bar { for at in token + 1..token + 4 { try buffer.append(mut m.text, trees.text(tree, at)) } }
+                words.Word.OpenBrace { try buffer.append(mut m.text, "{ ... }") }
+                _ { try buffer.append(mut m.text, trees.text(tree, token + 1)) }
+            }
+        }
+        refusal.Reason.ConstantCycle { try constants.add_cycle(tree, names, mut m.text, trees.text(tree, token)) }
+        refusal.Reason.StringEncoding {
+            let found = try strings.read(tree, token)
+            let at = lexer.valid_size(found.bytes)
+            try format.append_u64(mut m.text, at as u64)
+            try buffer.append(mut m.text, " is ")
+            try add_byte(mut m.text, found.bytes[at])
+        }
+        _ {}
+    }
+}
+
+// What the compiler says of a type whose values only its module makes.
+fn token_type(name: []u8) -> str {
+    if name == "Cancel" { return "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled" }
+    if name == "Id" { return "An Id is not a number: use id_index to read it; only slab_push creates one" }
+    if name == "Clock" { return "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock" }
+    if name == "Executor" { return "task.Executor is not a number: an executor comes only from task.sequential() or task.parallel(host)" }
+    if name == "Instant" { return "time.Instant is not a number: an instant comes only from time.now(clock); subtract two for a time.Duration" }
+    return "time.Duration is not a number: make one with time.from_nanos, time.from_millis or time.from_seconds and read it with time.as_nanos"
+}
+
+// Appends a type as the compiler writes it, with its aliases replaced.
+fn add_type(tree: ref trees.Tree, names: ref constants.Names, out: mut Buffer(u8), of: usize) -> constants.Failure!void {
+    let node = constants.resolved(tree, names, of)
+    let first = trees.first_of(tree, node)
+    match trees.kind_of(tree, node) {
+        trees.Kind.TypeSlice {
+            try buffer.append(mut out, "[]")
+            try add_type(tree, names, mut out, first)
+        }
+        trees.Kind.TypeArray {
+            try buffer.push(mut out, '[')
+            try add_length(tree, names, mut out, first)
+            try buffer.push(mut out, ']')
+            try add_type(tree, names, mut out, trees.next_of(tree, first))
+        }
+        trees.Kind.TypeRef {
+            try buffer.append(mut out, "ref ")
+            try add_type(tree, names, mut out, first)
+        }
+        trees.Kind.TypeOwn {
+            try buffer.append(mut out, "own ")
+            try add_type(tree, names, mut out, first)
+        }
+        trees.Kind.TypeError {
+            try add_type(tree, names, mut out, first)
+            try buffer.push(mut out, '!')
+            try add_type(tree, names, mut out, trees.next_of(tree, first))
+        }
+        trees.Kind.TypeApplied {
+            try add_type(tree, names, mut out, first)
+            try add_types(tree, names, mut out, trees.next_of(tree, first))
+        }
+        trees.Kind.TypeFunction {
+            try buffer.append(mut out, "fn")
+            try add_types(tree, names, mut out, first)
+            let result = trees.first_of(tree, trees.last_of(tree, node))
+            if result != trees.NONE and !types.is_named(tree, result, "void") {
+                try buffer.append(mut out, " -> ")
+                try add_type(tree, names, mut out, result)
+            }
+        }
+        trees.Kind.TypeCount { try buffer.append(mut out, "@simd.count") }
+        _ { try add_head(tree, mut out, node) }
+    }
+}
+
+// (T, U) for the types from first on.
+fn add_types(tree: ref trees.Tree, names: ref constants.Names, out: mut Buffer(u8), first: usize) -> constants.Failure!void {
+    try buffer.push(mut out, '(')
+    mut node = first
+    while node != trees.NONE and trees.kind_of(tree, node) != trees.Kind.Result {
+        if node != first { try buffer.append(mut out, ", ") }
+        try add_type(tree, names, mut out, node)
+        node = trees.next_of(tree, node)
+    }
+    try buffer.push(mut out, ')')
+}
+
+// Appends the name of a type without its arguments.
+fn add_head(tree: ref trees.Tree, out: mut Buffer(u8), of: usize) -> mem.Error!void {
+    mut node = of
+    if trees.kind_of(tree, node) == trees.Kind.TypeApplied { node = trees.first_of(tree, node) }
+    if trees.kind_of(tree, node) == trees.Kind.TypeMember {
+        try buffer.append(mut out, types.space_of(tree, node))
+        try buffer.push(mut out, '.')
+    }
+    try buffer.append(mut out, trees.text_of(tree, node))
+}
+
+// Appends the length of an array: names with their factors, in order, then a number.
+fn add_length(tree: ref trees.Tree, names: ref constants.Names, out: mut Buffer(u8), node: usize) -> constants.Failure!void {
+    mut sum = try linear.sum_of(tree, node)
+    mut constant = sum.constant
+    mut written = false
+    while sum.terms.len > 0 {
+        mut least: usize = 0
+        for at in 1..sum.terms.len { if bytes_before(trees.text(tree, sum.terms[at].token), trees.text(tree, sum.terms[least].token)) { least = at } }
+        let term = buffer.swap_remove(mut sum.terms, least)
+        let name = trees.text(tree, term.token)
+        match constants.known(names, name) {
+            constants.Value.Whole { negative, amount } {
+                mut value = amount as i64
+                if negative { value = -value }
+                constant += value * term.factor
+                continue
+            }
+            _ {}
+        }
+        if written { try buffer.append(mut out, " + ") }
+        written = true
+        if term.factor != 1 {
+            try add_signed(mut out, term.factor)
+            try buffer.push(mut out, '*')
+        }
+        try buffer.append(mut out, name)
+    }
+    if written and constant == 0 { return }
+    if written { try buffer.append(mut out, " + ") }
+    try add_signed(mut out, constant)
+}
+
+fn bytes_before(a: []u8, b: []u8) -> bool {
+    for at in 0..a.len {
+        if at == b.len { return false }
+        if a[at] != b[at] { return a[at] < b[at] }
+    }
+    return a.len < b.len
+}
+
+fn add_signed(out: mut Buffer(u8), value: i64) -> mem.Error!void {
+    if value >= 0 { return try format.append_u64(mut out, value as u64) }
+    try buffer.push(mut out, '-')
+    try format.append_u64(mut out, -value as u64)
+}
+
+// Appends the value of a constant expression, which may be too large for every type.
+fn add_value(tree: ref trees.Tree, names: mut constants.Names, out: mut Buffer(u8), node: usize, of: usize) -> constants.Failure!void {
+    let value = constants.compute(tree, mut names, node, of) catch |why| {
+        if why == constants.Failure.OutOfMemory { fail why }
+        return try add_large(tree, mut names, mut out, node, of)
+    }
+    match value {
+        constants.Value.Whole { negative, amount } {
+            if negative { try buffer.push(mut out, '-') }
+            try format.append_u64(mut out, amount)
+        }
+        _ {}
+    }
+}
+
+fn add_large(tree: ref trees.Tree, names: mut constants.Names, out: mut Buffer(u8), node: usize, of: usize) -> constants.Failure!void {
+    mut heap = system_allocator()
+    mut digits = try buffer.reserve(u8, mut heap, 40)
+    let first = trees.first_of(tree, node)
+    if trees.kind_of(tree, node) == trees.Kind.Prefix {
+        try buffer.push(mut out, '-')
+        return try add_value(tree, mut names, mut out, first, of)
+    }
+    if trees.kind_of(tree, node) == trees.Kind.Number {
+        let spelled = trees.text_of(tree, node)
+        mut base: u64 = 10
+        mut from: usize = 0
+        if spelled.len > 2 and spelled[0] == '0' and spelled[1] > '9' {
+            if spelled[1] == 'x' { base = 16 } else { base = 2 }
+            from = 2
+        }
+        for byte in spelled[from..spelled.len] { try grow(mut digits, base, numbers.digit_value(byte)) }
+    } else {
+        let left = try constants.evaluate(tree, mut names, first, of)
+        let right = try constants.evaluate(tree, mut names, trees.next_of(tree, first), of)
+        match left {
+            constants.Value.Whole { negative, amount } {
+                match right {
+                    constants.Value.Whole { negative: other_negative, amount: other } {
+                        if negative != (other_negative and trees.word_of(tree, node) == words.Word.Star) { try buffer.push(mut out, '-') }
+                        match trees.word_of(tree, node) {
+                            words.Word.Star { for bit in 0..64 { try grow(mut digits, 2, (amount >> (63 - bit) as u64 & 1) * other) } }
+                            words.Word.ShiftLeft {
+                                try grow(mut digits, 1, amount)
+                                for step in 0..other { try grow(mut digits, 2, 0) }
+                            }
+                            _ {
+                                try grow(mut digits, 1, amount)
+                                try grow(mut digits, 1, other)
+                            }
+                        }
+                    }
+                    _ {}
+                }
+            }
+            _ {}
+        }
+    }
+    for at in 0..digits.len { try buffer.push(mut out, '0' + digits[digits.len - 1 - at]) }
+}
+
+// Makes digits, lowest first, times as much and plus more. times is at most 16.
+fn grow(digits: mut Buffer(u8), times: u64, plus: u64) -> mem.Error!void {
+    mut carry = plus
+    for at in 0..digits.len {
+        let sum = digits[at] as u64 * times + carry % 10
+        digits[at] = (sum % 10) as u8
+        carry = carry / 10 + sum / 10
+    }
+    while carry > 0 {
+        try buffer.push(mut digits, (carry % 10) as u8)
+        carry = carry / 10
+    }
+}
+
+// Appends form for an impl, with its trait for %, and then its type.
+fn add_impl(tree: ref trees.Tree, names: ref constants.Names, m: mut Message, form: []u8, node: usize) -> constants.Failure!void {
+    let trait_name = trees.first_of(tree, node)
+    try add_head(tree, mut m.text, trait_name)
+    try fill(mut m.out, form, "", "", m.text)
+    try add_type(tree, names, mut m.out, trees.next_of(tree, trait_name))
+}
+
+// Appends the methods that an impl lacks.
+fn add_missing(tree: ref trees.Tree, out: mut Buffer(u8), node: usize) -> mem.Error!void {
+    let first = trees.first_of(tree, node)
+    let declared = traits.declared_trait(tree, first)
+    mut method = trees.first_of(tree, declared)
+    mut first_missing = true
+    while method != trees.NONE {
+        if traits.is_missing(tree, first, method) {
+            if first_missing { try buffer.append(mut out, " is missing ") } else { try buffer.append(mut out, ", ") }
+            try buffer.append(mut out, trees.text_of(tree, method))
+            first_missing = false
+        }
+        method = trees.next_of(tree, method)
+    }
+}
+
+// Field a of R has type T, or Variant A of E carries T.
+fn add_field(tree: ref trees.Tree, out: mut Buffer(u8), part: usize, owner: usize) -> mem.Error!void {
+    let variant = trees.kind_of(tree, part) == trees.Kind.Variant
+    let generic = traits.is_generic(tree, owner)
+    mut parent = trees.first_of(tree, owner)
+    while parent != trees.NONE and !holds(tree, parent, part) { parent = trees.next_of(tree, parent) }
+    if variant { try buffer.append(mut out, "E237: Variant ") } else { try buffer.append(mut out, "E237: Field ") }
+    if variant and generic {
+        try buffer.append(mut out, trees.text_of(tree, owner))
+        try buffer.push(mut out, '.')
+    }
+    try buffer.append(mut out, trees.text_of(tree, part))
+    if !variant or !generic {
+        try buffer.append(mut out, " of ")
+        try buffer.append(mut out, trees.text_of(tree, owner))
+    }
+    if parent != trees.NONE {
+        try buffer.push(mut out, '.')
+        try buffer.append(mut out, trees.text_of(tree, parent))
+    }
+    if variant and !generic { try buffer.append(mut out, " carries ") } else { try buffer.append(mut out, " has type ") }
+    let held = trees.text_of(tree, traits.held_by(tree, part))
+    try buffer.append(mut out, held)
+    try buffer.append(mut out, ", which does not implement Equal; add impl Equal for ")
+    try buffer.append(mut out, held)
+    try buffer.append(mut out, " from fields, or write equal() by hand")
+}
+
+fn holds(tree: ref trees.Tree, parent: usize, child: usize) -> bool {
+    if trees.kind_of(tree, parent) != trees.Kind.Variant { return false }
+    mut node = trees.first_of(tree, parent)
+    while node != trees.NONE and node != child { node = trees.next_of(tree, node) }
+    return node != trees.NONE
+}

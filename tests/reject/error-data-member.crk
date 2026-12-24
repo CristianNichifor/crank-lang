@@ -1,0 +1,5 @@
+// expect: E190
+// The data is read through a match.
+error Bad { At { line: u32 }, Other }
+fn f() -> Bad!void { fail Bad.At { line: 3 } }
+fn main() { f() catch |e| { print(e.line) } }

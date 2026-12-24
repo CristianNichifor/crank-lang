@@ -5,22 +5,23 @@ compiler = "crank sha256:17ec2f42922ae812718335336dd34347e6c22f943a31b90aae48227
 [[root]]
 name = "syntax"
 path = "syntax"
-tree = "sha256:cf503886f1927ae708cd4e101abcfd295c94310ce4ef263ad17bf0984974bf1a"
+tree = "sha256:c54f88a40c3b57292a231314c55a47018b81db60d1da8a8ba20533e7ab562c07"
 files = [
-  ["catches.crk", "sha256:f2ba7c6e9b0e3db18e01f176dee5a548dcd62af51d8a83b315921cf50bba31c8"],
-  ["constants.crk", "sha256:5180a24360fac1fc6c0512ac8c2fbc0e0b3c9e4cd0128f8f0dc389f131f1cc28"],
-  ["declarations.crk", "sha256:4d5f7d67b28baaeeb4cd77053cfd8b0199e700e5877e3f00cd53d59ab8f6716e"],
+  ["catches.crk", "sha256:f81f261bc5fc2d8112e425ae3cb650f026f2d9caf28e2fd943016fc26ef9a039"],
+  ["constants.crk", "sha256:7a8211dedd4bbe2ea6c2ab6742d8f106e2351dd0fbb21f18bdb691f90d1234c5"],
+  ["declarations.crk", "sha256:468e32245dc8ed8f1328cd917b60ca0fcfecb1e6603e82d341c84f2c60a7290f"],
   ["layout.crk", "sha256:4dadd469cfa775959247582122bf812f5e9d682d68036899ee45338c95ae51c1"],
-  ["lexer.crk", "sha256:d30919a7291bc8e85bee4476d0e1f50eebac8e3c65d75b015eefed6ce356d51a"],
-  ["linear.crk", "sha256:ff5772ceda37852276fd39eca055b86c9117ad09d553bfcfbe69ef616dccba92"],
-  ["numbers.crk", "sha256:52414a84522e9f78b17b790d742df4549bc98d2edb8d67a80198a94004c020f3"],
-  ["parser.crk", "sha256:89cd0fa9e4833a30080273c5bc3aeeb053f1deb599535d164765317440d234e6"],
-  ["refusal.crk", "sha256:aa98a7f092fb6781e2b0441f440dea1f53d95321ef5a3284899ef0b245dd95b4"],
+  ["lexer.crk", "sha256:a575779ad5225ebd9d8ed7bd6e3ac4795c56f01519e7dc0390058da368b45289"],
+  ["linear.crk", "sha256:013be7670ba8c36f1130d97efe4f031bbef0140adcd8bbce3a9bc2e5c01fb040"],
+  ["messages.crk", "sha256:80056bfffb2c8b8f9bab5e86a558c278971643ff8ffafc6db9f455de489c7c75"],
+  ["numbers.crk", "sha256:4ba09cd7cb10ae3eaac5f6720f70752ce5b7a41576b041b753f3205d3f3c533e"],
+  ["parser.crk", "sha256:38a3f219721236efa40f51413f18d92be2f76530cabff0b6b23f075bd48613e9"],
+  ["refusal.crk", "sha256:c01e8afac6cc444de808faa6dd9cc53255830981bc1aee3bb731c1be4ed1d65d"],
   ["roles.crk", "sha256:c2a323af519cd3330008ed93aee3040912b211b71c803d78019ea32ede7b957e"],
-  ["source.crk", "sha256:f0ba15cefeb4fab63df6666a436f1560dbd4b99c36455cc3b593ef134b8602c2"],
-  ["strings.crk", "sha256:822e6712c144404fee3844d2310b13a53836dd908e36fabd6f463505175887c8"],
-  ["traits.crk", "sha256:aec55fe3bcbad944cd796c82a29047e3e8d4e37fa5252b7e177a8d15abc18b7f"],
+  ["source.crk", "sha256:af95f75809586dbd59cea6243dedfb30e8ae3d1a0c3c3ef0e111e8b65da777f5"],
+  ["strings.crk", "sha256:bf33d0b3f3cfad04870abf1b28e89ba916660147b6db0a0d2af6ad67ae0fc3d9"],
+  ["traits.crk", "sha256:94305fc8a5144aff8aa525e37ec97c7858d2f5ef15794d37f3f844b9b27c0f57"],
   ["tree.crk", "sha256:b7550467f82f28b973d4bd7a40a78992769c0d5cc52b283bf4477c21aa406721"],
-  ["types.crk", "sha256:b4e8ec2f18b3dee536e2011bd0b01ee4a0e18c077b741c68681ec5f4c926f364"],
-  ["words.crk", "sha256:c1d2dd69d275198f04716e08f27b8f6f21800b5d900f34142455eefb5f9e765d"],
+  ["types.crk", "sha256:2cbd577b2d4673fa6f1e9f34132fd3635a66e6821cf99b72644ecca3bdb17d17"],
+  ["words.crk", "sha256:ee5ae431c140c6015651ff30fb75fab8d8a2c7b28b57cbe99ff172a12dc36c38"],
 ]

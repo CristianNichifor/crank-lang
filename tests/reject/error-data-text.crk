@@ -1,0 +1,4 @@
+// expect: E310
+// An error cannot carry text: it would borrow or own memory.
+error Bad { At { line: u32, name: str } }
+fn main() {}

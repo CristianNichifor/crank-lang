@@ -30,7 +30,7 @@ What it says goes to standard error:
 
 ```text
 main.crk: needs formatting
-library/list.crk:14:9: E002: unexpected text
+library/list.crk:14:9: E002: Expected ')', found '{'
 ```
 
 A file is written only when its text changes. The new text is written beside it and then
@@ -49,14 +49,25 @@ found before types are checked, so those checks are here as well.
 | `strings`, `numbers`, `linear`, `types` | literals, array lengths and types |
 | `constants`, `traits` | what the compiler refuses in constants, aliases, traits and impls |
 | `roles`, `layout` | the tree to a role for each operator, and tokens to text |
+| `refusal`, `messages` | why a text is refused, and the text for it |
 | `source` | one text through all of them |
 
-A refusal has the code, the line and the column of the compiler, and a shorter message: an
-error value has no room for the name of what was found.
+A refusal has the code, the line, the column and the message of the compiler. It leaves the
+parser as an [error with data](../../docs/design/error-data-design.md): the token to blame,
+and one more number where the message needs it, such as the token that was expected or the
+place of a type in the tree. `messages` reads the names and values from the tree, so a file
+that is accepted pays for none of it.
 
 The output matches `crank fmt` exactly, and `tests/test_formatter_application.py` compares
-the two over every `.crk` file of the repository. A change of `crank fmt`, or new syntax in
+the two, messages included, over every `.crk` file of the repository and over
+`tests/fixtures/formatter-refusals.txt`, which has a line for nearly every message. A change of `crank fmt`, or new syntax in
 a file of the repository, needs the same change here, or that test fails.
+
+Known differences, all in files that are refused by the compiler: nesting beyond 180 levels
+and a file that is not UTF-8 have messages of their own; the signature of a trait is not
+compared with an impl `from fields`; two impls that name one type by an alias and by its own
+name are not found to conflict; `([]T)` as an operand is refused one token early; and an
+alignment of 2^64 or more is always called no power of two.
 
 ## What it may do
 

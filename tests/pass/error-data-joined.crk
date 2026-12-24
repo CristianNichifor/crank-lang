@@ -1,0 +1,57 @@
+// Errors with data leave the last if of a function through its joined exit, after their cleanup.
+import "base:mem"
+error Error { include mem.Error, Odd { at: i32, half: bool }, Deep { at: i64 } }
+type Count { drops: i32 }
+fn bump(log: mut Count) -> void { log.drops += 1 }
+fn step(depth: i32, log: mut Count) -> Error!i32 {
+    mut heap = system_allocator()
+    if depth == 13 { fail Error.Odd { at: -depth, half: true } }
+    if depth > 40 { fail Error.Deep { at: depth as i64 * -5000000000 } }
+    mut total = depth
+    if depth > 0 {
+        mut bytes = try buffer(u8, mut heap, 4)
+        defer bump(mut log)
+        bytes[0] = 7
+        let a = try step(depth - 1, mut log)
+        for i in 0..3 {
+            if i == 2 and depth == 5 { break }
+            let b = step(depth - 14, mut log) catch 1
+            total = total + b
+        }
+        total = total + a + (bytes[0] as i32)
+        if depth == 9 { return 900 }
+    }
+    return total
+}
+fn each(depth: i32, log: mut Count) -> Error!void {
+    if depth == 20 { fail Error.Deep { at: log.drops as i64 } }
+    if depth > 0 {
+        try each(depth - 1, mut log)
+        log.drops += depth
+        try each(depth - 3, mut log)
+    }
+    return
+}
+fn sign(depth: i32) -> Error!bool {
+    let even = depth % 2 == 0
+    if depth > 1 {
+        let below = try sign(depth - 1)
+        if below == even or depth == 9 { fail Error.Odd { at: depth, half: below } }
+    }
+    return even
+}
+fn shown(depth: i32, log: mut Count) {
+    print(step(depth, mut log) catch |e| { print(e, log.drops) return }, log.drops)
+}
+fn last(log: mut Count) { each(22, mut log) catch |e| { print("failed", e) return } }
+fn main() -> Error!void {
+    mut log = Count {drops: 0}
+    print(try step(4, mut log), log.drops)
+    print(try step(12, mut log), log.drops)
+    shown(20, mut log)
+    shown(50, mut log)
+    try each(9, mut log)
+    print(log.drops)
+    print(try sign(7), try sign(8))
+    let _s = sign(12) catch |e| { print(e) last(mut log) return }
+}

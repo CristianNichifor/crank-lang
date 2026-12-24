@@ -43,7 +43,7 @@ fn append_place(line: mut Buffer(u8), folder: []u8, file: []u8) -> mem.Error!voi
     try buffer.append(mut line, file)
 }
 
-fn say_refused(host: ref core_host.Host, folder: []u8, file: []u8, place: sources.Place, why: str) -> Failure!void {
+fn say_refused(host: ref core_host.Host, folder: []u8, file: []u8, place: sources.Place, message: []u8) -> Failure!void {
     mut heap = system_allocator()
     mut what = try buffer.reserve(u8, mut heap, 128)
     try buffer.push(mut what, ':')
@@ -51,7 +51,7 @@ fn say_refused(host: ref core_host.Host, folder: []u8, file: []u8, place: source
     try buffer.push(mut what, ':')
     try format.append_u64(mut what, place.column as u64)
     try buffer.append(mut what, ": ")
-    try buffer.append(mut what, view(why))
+    try buffer.append(mut what, message)
     return try say(host, folder, file, what)
 }
 
@@ -76,19 +76,21 @@ fn format_file(host: ref core_host.Host, root: ref core_host.DirectoryAccess, fo
         try say_reason(host, folder, file, error_message(why))
         return
     }
-    mut place = sources.Place { line: 1, column: 1 }
-    let formatted = sources.format(text, mut place) catch |why| {
-        if why == sources.Failure.OutOfMemory { fail Failure.OutOfMemory }
-        if wanted.skip { return }
-        totals.refused += 1
-        return try say_refused(host, folder, file, place, error_message(why))
-    }
-    if view(formatted) == view(text) { return }
-    totals.changed += 1
-    if wanted.check { return try say(host, folder, file, ": needs formatting") }
-    replace(root, file, formatted) catch |why| {
-        totals.unread += 1
-        try say_reason(host, folder, file, error_message(why))
+    match try sources.format(text) {
+        sources.Outcome.Refused { place, message } {
+            if wanted.skip { return }
+            totals.refused += 1
+            try say_refused(host, folder, file, place, message)
+        }
+        sources.Outcome.Formatted(formatted) {
+            if view(formatted) == view(text) { return }
+            totals.changed += 1
+            if wanted.check { return try say(host, folder, file, ": needs formatting") }
+            replace(root, file, formatted) catch |why| {
+                totals.unread += 1
+                try say_reason(host, folder, file, error_message(why))
+            }
+        }
     }
 }
 

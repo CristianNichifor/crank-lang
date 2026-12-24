@@ -7,6 +7,7 @@ own fn value: which closures that can be follows from the whole program.
 """
 from dataclasses import dataclass
 
+from crank_lang.frontend.error_data import carries_data
 from crank_lang.frontend.frontend import TYPES, Ty
 from crank_lang.frontend.key_policies import allowed_calls
 from crank_lang.semantics.arena_provenance import ArenaProvenance, describe, walk
@@ -162,4 +163,9 @@ class ModuleFacts:
             sizes[target] = [layout.size, layout.alignment]
         facts = {"owns": owns(ty, records), "must_consume": self.must_consume is not None and self.must_consume(ty),
                  "holds": sorted(held), "size_and_alignment": sizes}
+        if carries_data(records, ty):
+            # An include does not show in the source that it brings data.
+            included = [f"{v.value} {{ {v.attrs['named_fields']} }}" for v in records[ty.name].children
+                        if "origin" in v.attrs and "named_fields" in v.attrs]
+            if included: facts["included_data"] = included
         return facts, UNKNOWN if "function" in held else self._observable(sorted(self.drops.of_type(ty)))

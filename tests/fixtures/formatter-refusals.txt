@@ -1,0 +1,211 @@
+fn f() { let a = g() catch |e| h(fn () { use(e) }) }
+impl(comptime T: Type) Show for Box(T) where U: Show {}
+trait A { fn a() fn a() }
+const A: f64 = 1
+const A: Row(i32) = 1
+const A: ref i32 = 1
+const A: str = 1
+const A: str = true
+const A: []u8 = 1 + 2
+const A: i32 = true
+const A: bool = 1
+const A: i32 = "text"
+const A: bool = true + false
+const A: bool = true and 1
+const A: str = "a" + "b"
+const A: i32 = 1 < 2
+const A: i32 = 1 and 2
+const A: i32 = 1.5
+const A: bool = 1.5
+const A: i32 = -true
+const A: bool = -true
+const A: i32 = !1
+const A: i32 = ~1.5
+const A: [2]f64 = [2]f64 { 1.0, 2.0 }
+const A: [2]u8 = 5
+const A: [N]u8 = [N]u8 { 1 }
+const N: usize = 2 const A: [N]u8 = [3]u8 { 1, 2, 3 }
+const N: usize = 2 const A: [N + 1]u8 = [N * 2]u8 { 1, 2, 3 }
+const A: [M + 2 * B - 1]u8 = 5
+const N: str = "a" const A: [N]u8 = [N]u8 { 1 }
+type B = u8 const A: [2]B = [2]i32 { 1, 2 }
+const A: u8 = 1 << 9
+const A: u8 = 1 >> -1
+const A: u8 = 1 << (3 + 6)
+const A: u8 = 1 << 8
+const A: u64 = 18446744073709551616
+const A: u64 = 0xfffffffffffffffffffffffff
+const A: u64 = 0b11111111111111111111111111111111111111111111111111111111111111111111
+const A: i64 = -99999999999999999999
+const A: u64 = 18446744073709551615 * 18446744073709551615
+const A: u64 = 18446744073709551615 + 18446744073709551615
+const A: i64 = -9223372036854775808 - 9223372036854775807
+const A: i64 = -9223372036854775808 * 9223372036854775807
+const A: i64 = -9223372036854775808 * -9223372036854775808
+const A: u64 = 18446744073709551615 << 63
+const A: i64 = -9223372036854775808 << 3
+const A: u8 = 3 - 5
+const A: u8 = ~0 + 1
+const A: i8 = -(-128)
+const A: i32 = f(1)
+const A: i32 = 1 / 0
+const A: i32 = 1 % (2 - 2)
+const A: i32 = B const B: i32 = C + 1 const C: i32 = 2 * B
+const A: i32 = MISSING
+const A: Buffer(u8) = 1
+const A: [3]Buffer(Row) = 1
+const A: time.Instant = 1
+const A: [2]time.Duration = 1
+const A: fn(i32, u8) -> bool = 1
+const A: own fn() = 1
+const A: E!i32 = 1
+const A: [][2]u8 = 1
+const A: Slab(u8) = 1
+const A: Id(u8) = 1
+const A: u8 = 1 const B: u8 = A[0]
+type R = Q const A: [2]Q = 1 type Q = f32
+type A = u8 type A = B type B = C type C = B
+type i32 = u8
+const A: u8 = 1 type A = u8
+fn f() { let a = "\ud800" }
+fn f() { let a = "\ud800\xff" }
+fn f() { let a = "é\u00e9\ud83d\ude00\xc3" }
+fn f() { let a = "\x" }
+export type A { a: u8 }
+export const A: u8 = 1
+export(package) fn f() {}
+pub(all) fn f() {}
+pub import "a"
+fn f() { let a = A { move b } }
+fn f() { let a = [3]u8 { repeat f() } }
+fn f() { let a = [3]u8 { repeat try f() } }
+fn f() { let a = [3]u8 { repeat } }
+fn f() { let a = [3]u8 { repeat 1, 2 } }
+fn f() { mut a: ref dyn T = b }
+context C { a: ref dyn T }
+type C { a: mut ref dyn T }
+fn f(a: [1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1]u8) {}
+keypolicy K(u8) { hash: a }
+keypolicy K(u8) { hash: a, hash: b }
+enum E { A(void) }
+enum E { A {} }
+error E { A {} }
+error E { A { private x: u8 } }
+error E { A, A }
+error E { A = 1 }
+error E { A = "it's", B = "it's" }
+error E { A = "a\"'\n\t\\\u00e9\u0001", B = "a\"'\n\t\\\u00e9\u0001" }
+error E { A { x: u8 } = "a", B { y: u8 } = "a" }
+error E { A(u8) }
+error E {}
+context C { private a: u8 }
+enum E { private a }
+enum E { A { private x: u8 } }
+trait A {} trait A {}
+type T(comptime A: Type) where B: Show { a: u8 }
+impl Show for Box where U: Show {}
+impl Show for Box(u8) {}
+impl Show for Self {}
+impl(comptime T: u8) Show for Box(T) {}
+impl Show for Box from here
+impl Show for Box fn
+impl Show for Box { type A }
+trait A(comptime T: Type) {}
+trait A { let a }
+impl Show for Box { fn a() {} fn a() {} }
+trait T { fn a() fn b() fn c() {} fn d() } impl T for Box { fn b() {} }
+trait T { fn a() } impl T for Box { fn a() {} fn z() {} }
+trait T { fn a(x: ref Self) } impl T for Box { fn a(x: Self) {} }
+trait A: A {}
+trait A { fn f(comptime T: Type) where U: Show }
+fn f(comptime T: Type) where U: Show {}
+extern "C" fn f() -> ref dyn T;
+extern "C" fn f(a: ref dyn T);
+extern "C" fn f(a: u8, ..);
+extern "D" fn f();
+fn f(comptime a: ref dyn T) {}
+pub extern "C" fn f() {}
+type A { align('a') a: u8 }
+type A { align(08) a: u8 }
+type A { align(1.5) a: u8 }
+type A { align(x) a: u8 }
+type A { align(0) a: u8 }
+type A { align(6) a: u8 }
+type A { align(99999999999999999999) a: u8 }
+context A { align(8) a: u8 }
+distinct type A = u8 { wrap, wrap }
+distinct type A = u8 { make }
+distinct type A(T) = u8
+distinct type A = u8 { wrap }
+fn f() { match a { E.A, _ {} } }
+fn f() { match a { 1, _ {} } }
+fn f() { match a { 1 {} E.A {} } }
+fn f() { match a { E.A {} 1 {} } }
+fn f() { match a { 1.5 {} } }
+fn f() { match a { -x {} } }
+fn f() { match borrow a { 1 {} } }
+fn f() { match a { E.A, F.B {} } }
+fn f() { match a { x.E.A, y.F(u8).B {} } }
+fn f() { match a { Option(u8).A, Option(i8).B {} } }
+fn f() { match a { E.A(b), E.B {} } }
+fn f() { match a { E.A, E.B(b) {} } }
+fn f() { match a { E.A { x: F.B } {} } }
+fn f() { match a { _ {} E.A {} } }
+fn f() { g([]fn()) }
+fn f() { g([][]ref u8) }
+fn f() { g([]Buffer([2]u8)) }
+fn f() { g([]Pair(u8, own fn(i32) -> u8)) }
+fn f() { g([]task.Cancel) }
+fn f() { g([]E!mut) }
+fn f() { g([]E!u8) }
+fn f() { g(own fn()) }
+fn f() { let a = Box(1) { a: 1 } }
+fn f() { let a = b + c() catch { return } }
+fn f() { while a() catch |e| { return } {} }
+fn f() { while a() catch break {} }
+fn f() { for i in n..a() catch |e| 1 {} }
+fn f() { for i in a() catch |e| 1..b() catch |e| 1 {} }
+const A: u8 = a() catch |e| 1
+fn f() { a: let b = 1 }
+fn f() { return x break y z }
+fn f(a: task.What) {}
+fn f(a: time.What) {}
+fn f(a: !u8) {}
+enum A { X } type R { a: A, b: Buffer(A) } impl Equal for R from fields
+enum A { X } enum R { P(A) } impl Equal for R from fields
+enum A { X } enum R { P { a: A } } impl Equal for R from fields
+enum A { X } enum R(comptime T: Type) { P(A) } impl(comptime T: Type) Equal for R(T) from fields
+enum A { X } enum R(comptime T: Type) { P { a: A } } impl(comptime T: Type) Equal for R(T) from fields
+impl(comptime T: Type) Describe for R(T) from fields
+enum R(comptime T: Type) { A(T) } impl(comptime T: Type) format.Describe for R(T) from fields
+type R { a: u8 } impl Describe for R from fields
+impl a.Hash for R from fields
+impl Show for R from fields
+impl a.Show for b.R {} impl a.Show for b.R {}
+fn f(a: Self b) {}
+test f {}
+test "a" traps it's {}
+test "a" traps "it's" {}
+fn f() { fn [copy a](b, c: u8) {} }
+fn f() { fn [a](b) {} }
+fn f() { let A { a, a } = b }
+fn f() { let A { _ } = b }
+fn f() { mut A { a } = b }
+fn f() { let error = 1 }
+fn f() { let fail = 1 }
+fn f() { fail }
+fn f() { return fail X }
+fn f() { f()[1..] }
+fn f() { for mut i in 1..2 {} }
+fn f() { "a
+fn f() { 'it's' }
+fn f() { '\'' '\'a' }
+fn f() { ' }
+fn f() { ¤ }
+fn f() { \ }
+fn f() { EnvPtr }
+simd fn
+"it's"
+fn f(a: simd.Vector(u8, 1 / 2)) {}
+fn f(a: [A * B]u8) {}
+fn f(a: [9223372036854775807 + 1]u8) {}

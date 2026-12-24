@@ -1,5 +1,6 @@
 module syntax.lexer
 
+import "base:mem"
 import "core:utf8"
 import "syntax:refusal"
 import "syntax:words"
@@ -83,37 +84,37 @@ fn comment_end(source: []u8, start: usize) -> usize {
 }
 
 // '\x1b' and its shorter forms.
-fn byte_literal_end(source: []u8, from: usize) -> refusal.Refusal!usize {
+fn byte_literal_end(source: []u8, from: usize) -> refusal.Reason!usize {
     mut at = from + 1
-    if at >= source.len { fail refusal.Refusal.ByteLiteral }
+    if at >= source.len { fail refusal.Reason.ByteLiteral }
     let byte = source[at]
     if byte == '\\' {
         at += 1
-        if at >= source.len { fail refusal.Refusal.ByteLiteral }
+        if at >= source.len { fail refusal.Reason.ByteLiteral }
         match source[at] {
             'n', 'r', 't', '0', '\\', '\'' {}
             'x' {
                 if at + 2 >= source.len or !hexadecimal(source[at + 1]) or !hexadecimal(source[at + 2]) {
-                    fail refusal.Refusal.ByteLiteral
+                    fail refusal.Reason.ByteLiteral
                 }
                 at += 2
             }
-            _ { fail refusal.Refusal.ByteLiteral }
+            _ { fail refusal.Reason.ByteLiteral }
         }
-    } else if byte < ' ' or byte > '~' or byte == '\'' { fail refusal.Refusal.ByteLiteral }
+    } else if byte < ' ' or byte > '~' or byte == '\'' { fail refusal.Reason.ByteLiteral }
     at += 1
-    if at >= source.len or source[at] != '\'' { fail refusal.Refusal.ByteLiteral }
+    if at >= source.len or source[at] != '\'' { fail refusal.Reason.ByteLiteral }
     return at + 1
 }
 
-fn string_end(source: []u8, from: usize) -> refusal.Refusal!usize {
+fn string_end(source: []u8, from: usize) -> refusal.Reason!usize {
     mut at = from + 1
     while at < source.len and source[at] != '\n' {
         if source[at] == '"' { return at + 1 }
         if source[at] == '\\' and at + 1 < source.len and source[at + 1] != '\n' { at += 1 }
         at += 1
     }
-    fail refusal.Refusal.Character
+    fail refusal.Reason.Character
 }
 
 // The size of the character at the start of text, or 0 when there is none.
@@ -130,18 +131,41 @@ fn is_utf8(text: []u8) -> bool {
     return true
 }
 
-// Where the first token that is none stands.
-pub type Place { at: usize, line: usize }
+// How much of text, from its start, is UTF-8.
+pub fn valid_size(text: []u8) -> usize {
+    mut at: usize = 0
+    while at < text.len {
+        let size = character_size(text[at..text.len])
+        if size == 0 { break }
+        at += size
+    }
+    return at
+}
 
-pub fn scan(source: []u8, place: mut Place) -> refusal.Refusal!Tokens {
+// The text at a byte that starts no token: up to the next quote on the line after a
+// quote for a byte, else one character.
+pub fn stray_text(source: []u8, at: usize) -> []u8 {
+    let rest = source[at..source.len]
+    if rest.len > 0 and rest[0] == '\'' {
+        mut end: usize = 1
+        while end < rest.len and rest[end] != '\n' {
+            if rest[end] == '\'' { return rest[0..end + 1] }
+            if rest[end] == '\\' and end + 1 < rest.len and rest[end + 1] != '\n' { end += 1 }
+            end += 1
+        }
+    }
+    return rest[0..character_size(rest)]
+}
+
+// The first text that is no token starts at the byte at.
+pub error Error { include mem.Error, Stray { at: u32, why: refusal.Reason } }
+
+fn stray(at: usize, why: refusal.Reason) -> Error { return Error.Stray { at: at as u32, why } }
+
+pub fn scan(source: []u8) -> Error!Tokens {
     mut heap = system_allocator()
     if !is_utf8(source) {
-        mut size: usize = 1
-        while size > 0 {
-            size = character_size(source[place.at..source.len])
-            place.at += size
-        }
-        fail refusal.Refusal.Encoding
+        fail stray(valid_size(source), refusal.Reason.Encoding)
     }
     mut tokens = try buffer.reserve(Token, mut heap, source.len / 4 + 1)
     mut comments = try buffer.reserve(Token, mut heap, 16)
@@ -162,8 +186,6 @@ pub fn scan(source: []u8, place: mut Place) -> refusal.Refusal!Tokens {
             continue
         }
         let start = at
-        place.at = start
-        place.line = line
         mut kind = Kind.Operator
         mut word = words.Word.Other
         if name_start(byte) {
@@ -175,17 +197,17 @@ pub fn scan(source: []u8, place: mut Place) -> refusal.Refusal!Tokens {
             at = number_end(source, start)
         } else if byte == '"' {
             kind = Kind.Text
-            at = try string_end(source, start)
+            at = string_end(source, start) catch |why| { fail stray(start, why) }
         } else if byte == '\'' {
             kind = Kind.Number
-            at = try byte_literal_end(source, start)
+            at = byte_literal_end(source, start) catch |why| { fail stray(start, why) }
         } else if byte == '/' and at + 1 < source.len and source[at + 1] == '/' {
             while at < source.len and source[at] != '\n' { at += 1 }
             try buffer.push(mut comments, Token { kind, word, spaced, start, end: comment_end(source[0..at], start), line })
             continue
         } else {
             let found = words.operator_at(source[start..source.len])
-            if found.word == words.Word.Other { fail refusal.Refusal.Character }
+            if found.word == words.Word.Other { fail stray(start, refusal.Reason.Character) }
             word = found.word
             at += found.size
         }

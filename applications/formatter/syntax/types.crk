@@ -19,6 +19,15 @@ pub fn same(tree: ref trees.Tree, a: usize, b: usize) -> bool {
     return one == other
 }
 
+// The first token of a type.
+pub fn start_of(tree: ref trees.Tree, of: usize) -> usize {
+    match trees.kind_of(tree, of) {
+        trees.Kind.TypeMember { return trees.token_of(tree, of) - 2 }
+        trees.Kind.TypeApplied, trees.Kind.TypeError { return start_of(tree, trees.first_of(tree, of)) }
+        _ { return trees.token_of(tree, of) }
+    }
+}
+
 // The namespace of a TypeMember.
 pub fn space_of(tree: ref trees.Tree, member: usize) -> []u8 { return trees.text(tree, trees.token_of(tree, member) - 2) }
 

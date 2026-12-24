@@ -2573,8 +2573,9 @@ Fixtures: `tests/exit/host-capabilities.crk` (the corpus checks its
 
 ### Typed errors
 
-`error Name { Variant = "message", Other }` declares an error enum: payload-free
-variants, each with an optional static message (default `Name.Variant`); 1 to
+`error Name { Variant = "message", Other }` declares an error enum: variants
+without payload or with named fields ("Errors that carry data"), each with an
+optional static message (default `Name.Variant`); 1 to
 65535 variants, no duplicate variant or message (E310). `E!T` is "a T or an E"
 and E must be an error enum (E313). In a function returning `E!T`,
 `fail` takes a value of E or of an error enum that E includes, a variant
@@ -2743,6 +2744,68 @@ error enum are emitted only when `main` returns it in the hosted profile or
 the program passes it to `error_message`; no other program contains any message
 bytes. "C exports" has the form an
 error takes for a C or Wasm caller.
+
+### Errors that carry data
+
+A variant of an error enum may have named fields, so that the place and the
+reason of a failure leave with the error and cannot be forgotten:
+
+```text
+error Refusal {
+    include mem.Error,
+    TooDeep = "nesting is too deep",
+    Expected { token: u32, wanted: Word } = "unexpected text",
+}
+
+fn expect(p: mut Parser, wanted: Word) -> Refusal!void {
+    if word(p) != wanted { fail Refusal.Expected { token: p.at, wanted } }
+    p.at += 1
+}
+```
+
+- The forms are those of enums: the literal gives every field once, and an arm
+  names every field or writes `field: _`. A variant named without its fields is E190.
+- A field is an integer, a float, a `bool` or an enum without payload, also an
+  error enum. Text, views, raw pointers, buffers, records, arrays, distinct
+  types and enums with a payload are E310. An error therefore owns and borrows nothing and is
+  copied freely. A payload in parentheses is E310 too.
+- The fields of one variant take at most 8 bytes together. A field counts the
+  same on every target: `bool`, `i8` and `u8` 1 byte; `i16` and `u16` 2; `i32`,
+  `u32`, `f32` and an enum 4; `i64`, `u64`, `usize` and `f64` 8. Nothing is added
+  for alignment. More is E310. This is a limit of the
+  implementation, not of the language. Write a position beside another field as
+  `u32`, and keep larger details in a record that the caller passes as `mut`.
+- `try`, `include` and `fail` of a caught error carry the data along unchanged.
+- A field that is read back has exactly the value that was given: a negative
+  integer, a large unsigned one and each bit of a float, also of a `NaN`.
+- `==` compares the variant and then each field by the rule of its type, not the
+  packed bits: `-0.0` equals `0.0`, and a `NaN` is not equal to itself.
+- `error_message(e)` and `error_name(e)` ignore the data, and an error that
+  leaves `main` prints its message only. `print(e)` shows the fields, as for any enum.
+- Including an enum with data makes the outer enum one with data. `crank api`
+  lists under a declaration the data that an include brings.
+- A C caller gets the code only, and `module.h` says which variants have data.
+
+An error without data has the form and cost described above. For an enum with
+data, the data is packed into one word: `u32` if no variant takes more than 4
+bytes, else `u64`. The fields lie in the order of their declaration from the
+lowest bit up, with the sizes above and without padding between them. An integer
+narrower than the word keeps its bits, an enum gives its tag, a float its IEEE
+bits and a `bool` 0 or 1; the bits above the last field are zero. The word is the
+same on every target. So `Expected { token: u32, wanted: Word }` is
+`token | tag << 32`.
+
+A failed `E!T` keeps the word where a success keeps the value:
+`{ code: u32, union { value: T, data } }`. This makes `E!T` larger only when the
+word needs more room or a stricter alignment than `T`. The value `e` of
+`catch |e|` is not packed. It is stored as any enum with a payload: a tag of 4
+bytes, then the largest variant with its usual alignment, where an enum takes 8
+bytes. That is at most 16 bytes for numbers and `bool`, and at most 20 for
+two enum fields. A call returns the value of a success, or the data of a
+failure, in the same place: a register natively, the result global in Direct
+Wasm, and the stored form in Clang Wasm.
+Fixtures: `tests/pass/error-data*.crk`, `tests/exit/error-data-main.crk`,
+`tests/reject/error-data-*.crk`.
 
 ## Modules and target contract
 
@@ -3451,7 +3514,7 @@ export extern "C" fn checksum(data: []u8) -> u32 { ... }
   `out`. Code 0 is success; the others count the variants of `E` from 1, included
   ones in place, so inserting a variant renumbers those after it. `module.h` names
   them, and `LIBRARY_E_message` returns the NUL-terminated message of a code,
-  never null. LIBRARY is `--library-name NAME` of the build, else the name of the
+  never null. The data of a variant with fields does not cross; a comment in `module.h` names such variants. LIBRARY is `--library-name NAME` of the build, else the name of the
   root file without its extension, with `_` for a character that C does not allow.
   Two libraries in one program need different names. For `text.crk`:
 
