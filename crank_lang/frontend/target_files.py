@@ -30,6 +30,15 @@ def require_platform_module(module_name, platform, token, through=()):
                 f"Its runtime exists for {', '.join(supported)}. Check without --target {platform}, or leave the module out of this program.")
 
 
+# crank check --watch puts a function here. It gets each file and folder that an answer depends on,
+# before it is read or tested, and also one that does not exist.
+ASKED = [None]
+
+
+def asked(path):
+    if ASKED[0] is not None: ASKED[0](path)
+
+
 def file_target(path):
     """The target in the name of a file, or None for a file of every target."""
     word = Path(path).name.split(".")[1:-1]
@@ -48,6 +57,8 @@ def target_file(plain, target):
 
 def has_module(plain):
     """Whether a module has a file, for every target or for one."""
+    if ASKED[0] is not None:
+        for file in (plain, *(target_file(plain, name) for name in TARGETS)): asked(file)
     return plain.is_file() or any(target_file(plain, name).is_file() for name in TARGETS)
 
 
@@ -58,8 +69,10 @@ def select_file(plain, target, token=None, observe=None):
     exist: the loader reports that. observe receives each tested file for a single target
     and whether it exists."""
     found = {}
+    asked(plain)
     for name in TARGETS:
         candidate = target_file(plain, name)
+        asked(candidate)
         exists = candidate.is_file()
         if observe is not None: observe(candidate, exists)
         if exists: found[name] = candidate
@@ -79,6 +92,8 @@ def other_files(path):
     own = file_target(path)
     if own is None: return []
     plain = path.with_name(module_stem(path) + path.suffix)
+    if ASKED[0] is not None:
+        for name in TARGETS: asked(target_file(plain, name))
     return [file for name in TARGETS if name != own and (file := target_file(plain, name)).is_file()]
 
 

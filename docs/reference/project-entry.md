@@ -6,6 +6,7 @@ search path.
 
 ```sh
 crank check
+crank check --watch
 crank run -- first second
 crank test --backend all
 crank build --target native -o artifacts

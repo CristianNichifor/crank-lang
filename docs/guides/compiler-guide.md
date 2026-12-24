@@ -96,6 +96,47 @@ An editor or a coding agent that checks after each edit can add `--cache on`:
 can reach. The object is the one of the ordinary check, except that
 `functions` is `null`. The results are kept in `.crank-cache/` beside the file.
 
+### Check on every save
+
+`./crank check FILE --watch` checks once, stays, and checks again when a file
+that the answer depends on changes. It keeps the checked modules in memory, so
+an edit costs the check of the modules that it can reach, without the start of
+a process. Each answer is the one of a new `crank check`.
+
+```text
+== round 1
+Type and access checks passed.
+[1094.03 ms; 0 interpreter steps]
+== round 1: ok, watching 90 paths
+== round 2: store.crk changed
+store.crk:267:29: error[E101]: Unknown name 'missing'
+...
+== round 2: failed, watching 90 paths
+```
+
+With `--json`, each answer is one line with the object of `--json --cache on`
+and two more fields. `round` counts from 1. `changed` lists the full paths
+whose change led to this answer, and is empty in round 1. Write the file, then
+read one line:
+
+```json
+{"ok": true, "output": ["Type and access checks passed."], "...": "...", "round": 2, "changed": ["/work/kv/store.crk"]}
+```
+
+- Watched are the sources of the program, the places where a missing import was
+  looked for, `crank.toml`, `crank.lock` and the files for other targets.
+- A save that leaves the bytes as they were gives no answer, so do not wait for
+  one. Several files saved together give one answer or more; the last one holds.
+- A file that is gone or empty is checked after 0.2 seconds, because an editor
+  may be between two steps of a save. Files that change during a check are
+  checked again before the answer is given.
+- Ctrl-C ends the command with status 130. A reader that closes the pipe ends it
+  with status 0 (on Windows, at the next answer).
+- `--cache` is refused, since the results are in memory. With `--strict-unsafe`,
+  `--target` or `--explain-generics`, and for a program with a fault, each round
+  checks the whole program.
+- The compiler itself is not watched. Start the command again after an update.
+
 For statement and branch coverage on the interpreter, run
 `./crank test tests/fixtures/coverage/main.crk --coverage`. To observe
 the code that Clang runs, use the native test runner.

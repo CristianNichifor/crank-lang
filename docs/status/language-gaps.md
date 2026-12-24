@@ -3,6 +3,11 @@
 > This is a historical inventory. For current coverage, see the
 > [feature matrix](production-readiness.md) and [roadmap](../../ROADMAP.md#where-the-language-stands).
 
+Status note (2026-12-24): some rows below report as missing what now exists: `fs.resize`, file
+locks (`core:file_lock`) and file metadata; random, network and process modules; wall-clock time
+(`time.since_epoch`); `///` comments with `crank doc`; `crank.toml` with `crank.lock` (automatic
+dependency resolution is still missing); `crank fuzz --replay` and `crank bench` for user programs.
+
 Status: inventory and design index, 2026-12-10; rows of section 3 refreshed 2026-12-14
 against batch 8 (#182). Checklist and lanes: [docs/status/completeness.md](completeness.md).
 The numbered phases and priorities here record the original inventory; the
@@ -73,7 +78,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| `Option(ref T)` is rejected | `core:option` gives one `Option(T)` for copyable and owning `T` and for read-only views (`Option([]u8)`, docs/reference/stored-views.md), and `map.find` returns it; a borrowed payload is E130 | **NONE** | E3 |
+| `Option(ref T)` is rejected | `core:option` gives one `Option(T)` for copyable and owning `T` and for read-only views (`Option([]u8)`, docs/reference/stored-views.md), and `map.find` returns it; a borrowed payload is E172 | **NONE** | E3 |
 | No recursive or linked data in safe code | "Value-recursive record and enum layouts are rejected" (SPEC.md:65) | `docs/design-handles` (`Slab`/`Id`, `Pool`/`Handle`, `Box`); `feat/slab-ids`, `feat/slab-language` | X3 (binary-trees, ROADMAP.md:51-52) |
 | Views cannot be stored in arrays, buffers, contexts or closures, nor a `mut []T` inside another value | Records, enums and `Option` hold read-only views at any depth, and values that hold them may be rebound (#174, #179; SPEC.md "Read-only views and origins", docs/reference/stored-views.md) | `docs/design/views-in-values-design.md` | X3 for the remainder |
 | Enum variants with named fields | met: `Rect { w: i32, h: i32 }`, field patterns in arms (SPEC.md "Named fields", `tests/pass/variant-fields.crk`) | 4.3 rules 2-3 | X3 |

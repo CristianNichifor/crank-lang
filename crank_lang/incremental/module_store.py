@@ -20,7 +20,7 @@ import re
 from crank_lang.frontend.error_handlers import TEXT_INTRINSICS
 from crank_lang.frontend.frontend import Fault, in_source_order, _NATIVE_ONLY_SPELLINGS, _TASK_FORMS_PARSED
 from crank_lang.frontend.modules import ModuleLoader, _resolved_builtin_module_name, module_owners, parse_import, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
-from crank_lang.frontend.target_files import file_target
+from crank_lang.frontend.target_files import asked, file_target
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, WholeProgram
 from crank_lang.ir.ir import lower
 from crank_lang.ir.stable_names import module_names
@@ -134,6 +134,7 @@ class ModuleStore:
         if self.keep_lowered: self.keep_lowered.started(self)
 
     def _read(self, path, loader):
+        asked(path)
         if not path.is_file(): raise WholeProgram("missing module")
         # The files of one module are compared with each other (E299), and a unit sees one of them.
         if file_target(path): raise WholeProgram("file for one target")
