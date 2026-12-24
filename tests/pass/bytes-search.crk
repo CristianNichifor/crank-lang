@@ -105,3 +105,36 @@ test "n separators give n + 1 parts" {
     assert_equal(count_parts("a/b"), 2)
     assert_equal(count_parts("//a//"), 5)
 }
+
+// The length of each argument in the form of os.args, as one digit each.
+fn lengths(arguments: []u8) -> usize {
+    mut shown: usize = 0
+    mut start: usize = 0
+    while start < arguments.len {
+        let argument = bytes.until(arguments, 0, start)
+        shown = shown * 10 + argument.len
+        start += argument.len + 1
+    }
+    return shown
+}
+
+test "the bytes until the next separator" {
+    assert_equal(bytes.until("ab,c", ',', 0), "ab")
+    assert_equal(bytes.until("ab,c", ',', 1), "b")
+    assert_equal(bytes.until("ab,c", ',', 2), "")
+    assert_equal(bytes.until("ab,c", ',', 3), "c")
+    assert_equal(bytes.until("ab,c", ',', 4), "")
+    assert_equal(bytes.until("ab,c", ',', 5), "")
+    assert_equal(bytes.until("ab,c", ',', 18446744073709551615), "")
+    assert_equal(bytes.until("ab,c", ';', 0), "ab,c")
+    assert_equal(bytes.until("", ',', 0), "")
+    assert_equal(bytes.until([3]u8 { 128, 255, 128 }, 255, 0), [1]u8 { 128 })
+}
+
+test "until walks the arguments of a program" {
+    assert_equal(lengths(""), 0)
+    assert_equal(lengths("\x00"), 0)
+    assert_equal(lengths("a\x00\x00bcd\x00\x00"), 1030)
+    assert_equal(lengths("é\x00日本\x00"), 26)
+    assert_equal(lengths("no end"), 6)
+}

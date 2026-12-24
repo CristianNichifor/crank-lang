@@ -88,7 +88,7 @@ DIRECT_REQUIRED = {
     "examples/closures-escaping-callbacks.crk", "examples/closures-escaping-owned-callbacks.crk",
     "examples/freestanding-kernel.crk", "examples/bounded-memory.crk",
     "examples/expression-evaluator.crk", "examples/packet-report.crk",
-    "tests/pass/private-runtime-names.crk", "tests/pass/format-writer.crk",
+    "tests/pass/private-runtime-names.crk", "tests/pass/format-writer.crk", "tests/pass/format-append.crk",
     "tests/pass/unit-constructor-short.crk", "tests/pass/field-shorthand.crk",
     "tests/pass/implicit-success.crk", "tests/pass/array-repeat.crk", "tests/pass/syntax-mix.crk",
     "examples/direct-scalar.crk", "tests/pass/numeric-boundaries.crk",

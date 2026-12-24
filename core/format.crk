@@ -242,6 +242,31 @@ export fn binary_u64(w: mut Writer, value: u64) -> Error!void {
     w.used = at + try format_digits.binary_u64(mut w.out, at, value)
 }
 
+/// Appends the decimal digits of value to out, which grows in its own
+/// allocator. When that fails, out keeps what it held.
+///
+/// ```crk test
+/// import "base:mem"
+/// import "core:format"
+///
+/// fn main() -> mem.Error!void {
+///     mut heap = system_allocator()
+///     mut line = try buffer.reserve(u8, mut heap, 16)
+///     try buffer.append(mut line, "line ")
+///     try format.append_u64(mut line, 42)
+///     print(line)
+/// }
+/// ```
+/// ```text
+/// [108, 105, 110, 101, 32, 52, 50]
+/// ```
+export fn append_u64(out: mut Buffer(u8), value: u64) -> mem.Error!void {
+    mut digits = [20]u8 { repeat 0 }
+    // Never 0: 20 bytes hold every u64.
+    let count = format_digits.decimal_u64(mut digits, 0, value) catch 0
+    try buffer.append(mut out, digits[0..count])
+}
+
 fn fill_not_ascii() -> Error!void { fail Error.FillNotAscii }
 
 // Unicode scalar values in UTF-8 bytes: every byte that is not a

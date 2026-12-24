@@ -166,6 +166,21 @@ class OsHost(unittest.TestCase):
                                          capture_output=True, timeout=120)
                     self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
 
+    def test_bytes_until_gives_each_argument(self):
+        source = self.dir / "words.crk"
+        source.write_text('import "core:bytes"\nimport "core:host" as core_host\nimport "core:io"\nerror Error { include core_host.Error, include io.Error }\n'
+                          "fn main(host: core_host.Host) -> Error!void {\n    mut system = system_allocator()\n"
+                          "    let args = try os.args(host, mut system)\n    mut start: usize = 0\n    while start < args.len {\n"
+                          "        let word = bytes.until(args, 0, start)\n        start += word.len + 1\n"
+                          '        try io.write_stream(host.stdout, "<")\n        try io.write_stream(host.stdout, word)\n'
+                          '        try io.write_stream(host.stdout, ">")\n    }\n}\n')
+        for backend in ("interpreter", "native", "wasm", "direct-wasm"):
+            for words in ((), ("",), ("", ""), ("one",), ("", "a b", "", VALUE, "\U0001f34e", "")):
+                with self.subTest(backend=backend, words=words):
+                    run = subprocess.run([sys.executable, str(ROOT / "crank"), "run", str(source), "--backend", backend, "--", *words],
+                                         capture_output=True, timeout=120)
+                    self.assertEqual((run.returncode, run.stdout), (0, "".join(f"<{word}>" for word in words).encode()), run.stderr)
+
     def test_native(self):
         result = build(self.source, self.dir / "native", "--target", "native")
         self.assertEqual(result.returncode, 0, result.stderr)

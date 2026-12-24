@@ -6,6 +6,19 @@ Scheduling update (2026-12-18): the [roadmap](../../ROADMAP.md#phases-ahead)
 supersedes the performance-first recommendations below. Explicit SIMD comes
 in phase A2; dedicated optimization follows phase E and precedes self-hosting.
 
+Status note (2026-12-24): the text below describes a8dfd900. These statements no longer hold:
+
+- Exports: `export extern "C" fn` passes slices, C records and typed errors, and `export fn` only
+  lets another module import a function (SPEC.md, "C exports"). `crank build --emit c` and
+  `--native-artifact static` exist, and native library builds write `module_ctypes.py`.
+- C imports: `usize` and `u8` are accepted, `strlen` is declared with `Ptr(c.Char)`, `qsort` and
+  `strtoll` build, `--link-library` links system libraries, and `...` is refused with E210.
+  docs/reference/c-interop.md describes pointers and callbacks.
+- Writing: `\xNN` escapes exist, `catch` gives a value in an expression (`f() catch 0`), and the
+  expected type fills in enum type arguments (`return Option.Some(f)`).
+- Tools and libraries: `crank api`, `crank bindgen`, explicit SIMD and `#line` mapping in debug
+  builds exist.
+
 How to read the evidence:
 
 - **Probe**: a small program built and run for this document on that commit (Linux x86-64, Clang 22.1.8, GCC 16.2.1,
