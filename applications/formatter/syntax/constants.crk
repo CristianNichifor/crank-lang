@@ -12,7 +12,7 @@ import "syntax:words"
 // anything else, and refuses the file when it cannot.
 
 // A constant while its value is worked out, or its value.
-enum Value {
+pub enum Value {
     Unread,
     Started,
     Truth(bool),
@@ -21,7 +21,7 @@ enum Value {
     Whole { negative: bool, amount: u64 },
 }
 
-type Names {
+pub type Names {
     // The node of each alias and each constant, and the place of its value.
     aliases: map.Map(usize),
     constants: map.Map(usize),
@@ -29,22 +29,23 @@ type Names {
     values: Buffer(Value),
     // Whether it reads a name of another file.
     waits: Buffer(bool),
-    blamed: usize,
+    // The constants being worked out, each for the one before it.
+    open: Buffer(usize),
 }
 
 pub error Failure { include refusal.Refusal, include map.Error }
 
-fn blame(names: mut Names, token: usize, why: refusal.Refusal) -> refusal.Refusal {
-    names.blamed = token
-    return why
+// The names of a file before it is read.
+pub fn none() -> Failure!Names {
+    mut heap = system_allocator()
+    return Names {
+        aliases: try map.new(usize, mut heap, 8), constants: try map.new(usize, mut heap, 8), nodes: try buffer.reserve(usize, mut heap, 8),
+        values: try buffer.reserve(Value, mut heap, 8), waits: try buffer.reserve(bool, mut heap, 8),
+        open: try buffer.reserve(usize, mut heap, 0),
+    }
 }
 
-fn collect(tree: ref trees.Tree, root: usize, imports: mut bool) -> Failure!Names {
-    mut heap = system_allocator()
-    mut names = Names {
-        aliases: try map.new(usize, mut heap, 8), constants: try map.new(usize, mut heap, 8), nodes: try buffer.reserve(usize, mut heap, 8),
-        values: try buffer.reserve(Value, mut heap, 8), waits: try buffer.reserve(bool, mut heap, 8), blamed: 0,
-    }
+fn collect(tree: ref trees.Tree, root: usize, names: mut Names, imports: mut bool) -> Failure!void {
     mut node = trees.first_of(tree, root)
     while node != trees.NONE {
         match trees.kind_of(tree, node) {
@@ -60,7 +61,6 @@ fn collect(tree: ref trees.Tree, root: usize, imports: mut bool) -> Failure!Name
         }
         node = trees.next_of(tree, node)
     }
-    return move names
 }
 
 // The place of a constant, or one behind the last when there is none.
@@ -72,13 +72,31 @@ fn find(table: ref map.Map(usize), name: []u8) -> map.Error!usize {
 }
 
 // The type behind a chain of aliases; the chain has no cycle.
-fn resolved(tree: ref trees.Tree, names: ref Names, of: usize) -> usize {
+pub fn resolved(tree: ref trees.Tree, names: ref Names, of: usize) -> usize {
     mut found = of
     while trees.kind_of(tree, found) == trees.Kind.TypeName {
         let alias = find(names.aliases, trees.text_of(tree, found)) catch { return found }
         found = trees.first_of(tree, alias)
     }
     return found
+}
+
+// The value that a name was found to have.
+pub fn known(names: ref Names, name: []u8) -> Value {
+    let at = place_of(names, name)
+    if at == names.nodes.len { return Value.Unread }
+    return names.values[at]
+}
+
+// Appends the constants that wait for each other, from name on until it comes again.
+pub fn add_cycle(tree: ref trees.Tree, names: ref Names, out: mut Buffer(u8), name: []u8) -> mem.Error!void {
+    mut from: usize = 0
+    while trees.text_of(tree, names.open[from]) != name { from += 1 }
+    for at in from..names.open.len {
+        try buffer.append(mut out, trees.text_of(tree, names.open[at]))
+        try buffer.append(mut out, " -> ")
+    }
+    try buffer.append(mut out, name)
 }
 
 fn is_builtin(name: []u8) -> bool {
@@ -184,7 +202,7 @@ fn mark_waiting(tree: ref trees.Tree, names: mut Names) {
 fn follow(tree: ref trees.Tree, names: mut Names, of: usize, path: mut Buffer(usize)) -> Failure!void {
     if trees.kind_of(tree, of) == trees.Kind.TypeName {
         let alias = find(names.aliases, trees.text_of(tree, of)) catch { return }
-        for at in 0..path.len { if path[at] == alias { fail blame(mut names, trees.token_of(tree, path[path.len - 1]) - 1, refusal.Refusal.AliasCycle) } }
+        for at in 0..path.len { if path[at] == alias { fail refusal.Refusal.AliasCycle { token: trees.token_of(tree, path[path.len - 1]) as u32 - 1, name: trees.token_of(tree, alias) as u32 } } }
         try buffer.push(mut path, alias)
         try follow(tree, mut names, trees.first_of(tree, alias), mut path)
         buffer.truncate(mut path, path.len - 1)
@@ -206,7 +224,7 @@ fn check_aliases(tree: ref trees.Tree, names: mut Names, root: usize) -> Failure
     while node != trees.NONE {
         if trees.kind_of(tree, node) == trees.Kind.Alias {
             let name = trees.text_of(tree, node)
-            if is_builtin(name) or place_of(names, name) < names.nodes.len { fail blame(mut names, trees.token_of(tree, node) - 1, refusal.Refusal.AliasCycle) }
+            if is_builtin(name) or place_of(names, name) < names.nodes.len { fail refusal.at(trees.token_of(tree, node) - 1, refusal.Reason.AliasName) }
             try buffer.push(mut path, node)
             try follow(tree, mut names, trees.first_of(tree, node), mut path)
             buffer.truncate(mut path, 0)
@@ -216,16 +234,9 @@ fn check_aliases(tree: ref trees.Tree, names: mut Names, root: usize) -> Failure
 }
 
 // Checks the constants and aliases of a file.
-pub fn check(tree: ref trees.Tree, root: usize, blamed: mut usize) -> Failure!void {
+pub fn check(tree: ref trees.Tree, root: usize, names: mut Names) -> Failure!void {
     mut imports = false
-    mut names = try collect(tree, root, mut imports)
-    check_all(tree, mut names, root, imports) catch |why| {
-        blamed = names.blamed
-        fail why
-    }
-}
-
-fn check_all(tree: ref trees.Tree, names: mut Names, root: usize, imports: bool) -> Failure!void {
+    try collect(tree, root, mut names, mut imports)
     try check_aliases(tree, mut names, root)
     if imports { mark_waiting(tree, mut names) }
     for at in 0..names.nodes.len {
@@ -238,10 +249,12 @@ fn check_all(tree: ref trees.Tree, names: mut Names, root: usize, imports: bool)
         let owner = kind == trees.Kind.TypeName and is_owner(trees.text_of(tree, held))
         let owning = kind == trees.Kind.TypeApplied and (trees.text_of(tree, held) == "Buffer" or trees.text_of(tree, held) == "Slab")
         let borrowed = kind == trees.Kind.TypeRef or (kind == trees.Kind.TypeSlice and !is_bytes(tree, names, held))
-        if owner or owning or borrowed or is_token_type(tree, held) { fail blame(mut names, trees.token_of(tree, node), refusal.Refusal.ConstantOwner) }
+        let id = kind == trees.Kind.TypeApplied and trees.text_of(tree, held) == "Id"
+        if id or is_token_type(tree, held) { fail refusal.Refusal.ConstantToken { token: trees.token_of(tree, node) as u32, of: held as u32 } }
+        if owner or owning or borrowed { fail refusal.Refusal.ConstantOwner { token: trees.token_of(tree, node) as u32, of: held as u32 } }
         if is_aggregate(tree, names, declared) { continue }
         if is_array(tree, names, declared) { try check_table(tree, mut names, node) } else {
-            if !is_scalar(tree, names, resolved(tree, names, declared)) { fail blame(mut names, trees.token_of(tree, node), refusal.Refusal.ConstantForm) }
+            if !is_scalar(tree, names, resolved(tree, names, declared)) { fail refusal.Refusal.ConstantType { token: trees.token_of(tree, node) as u32, of: declared as u32 } }
             let value = try value_at(tree, mut names, at, trees.token_of(tree, node))
         }
     }
@@ -258,41 +271,50 @@ fn is_scalar(tree: ref trees.Tree, names: ref Names, of: usize) -> bool {
 fn value_at(tree: ref trees.Tree, names: mut Names, at: usize, token: usize) -> Failure!Value {
     match names.values[at] {
         Value.Unread {}
-        Value.Started { fail blame(mut names, token, refusal.Refusal.ConstantCycle) }
+        Value.Started { fail refusal.at(token, refusal.Reason.ConstantCycle) }
         _ { return names.values[at] }
     }
     let node = names.nodes[at]
     let declared = trees.first_of(tree, node)
-    if is_aggregate(tree, names, declared) or is_array(tree, names, declared) { fail blame(mut names, token, refusal.Refusal.ConstantForm) }
+    if is_aggregate(tree, names, declared) or is_array(tree, names, declared) { fail refusal.at(token, refusal.Reason.ConstantScalar) }
     names.values[at] = Value.Started
+    try buffer.push(mut names.open, node)
     let value = try evaluate(tree, mut names, trees.second_of(tree, node), resolved(tree, names, declared))
     names.values[at] = value
+    buffer.truncate(mut names.open, names.open.len - 1)
     return value
 }
 
-fn wrong(tree: ref trees.Tree, names: mut Names, node: usize) -> refusal.Refusal {
-    return blame(mut names, trees.token_of(tree, node), refusal.Refusal.ConstantForm)
+fn wrong(tree: ref trees.Tree, node: usize) -> refusal.Refusal {
+    return refusal.at(trees.token_of(tree, node), refusal.Reason.ConstantForm)
 }
 
-fn outside(tree: ref trees.Tree, names: mut Names, node: usize) -> refusal.Refusal {
-    return blame(mut names, trees.token_of(tree, node), refusal.Refusal.ConstantRange)
+fn outside(node: usize, of: usize) -> refusal.Refusal {
+    return refusal.Refusal.ConstantRange { node: node as u32, of: of as u32 }
 }
 
 // The value of an initialiser as the type of, with every step inside that type.
-fn evaluate(tree: ref trees.Tree, names: mut Names, node: usize, of: usize) -> Failure!Value {
+pub fn evaluate(tree: ref trees.Tree, names: mut Names, node: usize, of: usize) -> Failure!Value {
     let value = try compute(tree, mut names, node, of)
+    let token = trees.token_of(tree, node)
     let text_type = types.is_named(tree, of, "str") or trees.kind_of(tree, of) == trees.Kind.TypeSlice
     match value {
-        Value.Text { if !text_type { fail wrong(tree, mut names, node) } }
-        Value.Truth(_) { if !types.is_named(tree, of, "bool") { fail wrong(tree, mut names, node) } }
+        Value.Text { if !text_type { fail refusal.Refusal.ConstantNoText { token: token as u32, of: of as u32 } } }
+        Value.Truth(_) { if !types.is_named(tree, of, "bool") { fail misfit(token, of, text_type) } }
         Value.Whole { negative, amount } {
             let bits = bits_of(trees.text_of(tree, of))
-            if text_type or bits == 0 { fail wrong(tree, mut names, node) }
-            if !fits(negative, amount, bits, is_signed(tree, of)) { fail outside(tree, mut names, node) }
+            if bits == 0 and !text_type { fail refusal.at(token, refusal.Reason.ConstantBool) }
+            if text_type { fail misfit(token, of, text_type) }
+            if !fits(negative, amount, bits, is_signed(tree, of)) { fail outside(node, of) }
         }
         _ {}
     }
     return value
+}
+
+fn misfit(token: usize, of: usize, text_type: bool) -> refusal.Refusal {
+    if text_type { return refusal.Refusal.ConstantText { token: token as u32, of: of as u32 } }
+    return refusal.Refusal.ConstantInteger { token: token as u32, of: of as u32 }
 }
 
 fn is_signed(tree: ref trees.Tree, of: usize) -> bool { return trees.text_of(tree, of)[0] == 'i' }
@@ -303,39 +325,47 @@ fn fits(negative: bool, amount: u64, bits: u64, signed: bool) -> bool {
     return amount < limit or (negative and amount == limit)
 }
 
-fn compute(tree: ref trees.Tree, names: mut Names, node: usize, of: usize) -> Failure!Value {
+// The value of an initialiser before it must fit its type.
+pub fn compute(tree: ref trees.Tree, names: mut Names, node: usize, of: usize) -> Failure!Value {
     let child = trees.first_of(tree, node)
     let word = trees.word_of(tree, node)
     match trees.kind_of(tree, node) {
         trees.Kind.Number {
             match numbers.value_of(trees.text_of(tree, node)) {
                 numbers.Value.Whole(amount) { return Value.Whole { negative: false, amount } }
-                numbers.Value.TooLarge { fail outside(tree, mut names, node) }
-                _ { fail wrong(tree, mut names, node) }
+                numbers.Value.TooLarge { fail outside(node, of) }
+                _ { fail wrong(tree, node) }
             }
         }
         trees.Kind.Bool { return Value.Truth(word == words.Word.True) }
         trees.Kind.Text { return Value.Text }
         trees.Kind.Name {
             let at = place_of(names, trees.text_of(tree, node))
-            if at == names.nodes.len { fail wrong(tree, mut names, node) }
+            if at == names.nodes.len { fail wrong(tree, node) }
             return value_at(tree, mut names, at, trees.token_of(tree, node))
         }
         trees.Kind.Prefix {
             // A minus and its literal are one number: the lowest value has no positive one.
             if word == words.Word.Minus {
                 mut operand = Value.Text
-                if trees.kind_of(tree, child) == trees.Kind.Number { operand = try compute(tree, mut names, child, of) }
+                if trees.kind_of(tree, child) == trees.Kind.Number {
+                    match numbers.value_of(trees.text_of(tree, child)) {
+                        numbers.Value.TooLarge { fail outside(node, of) }
+                        _ {}
+                    }
+                    operand = try compute(tree, mut names, child, of)
+                }
                 else { operand = try evaluate(tree, mut names, child, of) }
                 match operand {
                     Value.Whole { negative, amount } { return Value.Whole { negative: !negative and amount > 0, amount } }
-                    _ { fail wrong(tree, mut names, node) }
+                    Value.Truth(_) { fail refusal.at(trees.token_of(tree, node), refusal.Reason.ConstantBool) }
+                    _ { fail wrong(tree, node) }
                 }
             }
-            if word != words.Word.Tilde or !is_whole(trees.text_of(tree, of)) { fail wrong(tree, mut names, node) }
+            if word != words.Word.Tilde or !is_whole(trees.text_of(tree, of)) { fail wrong(tree, node) }
             match try evaluate(tree, mut names, child, of) {
                 Value.Whole { negative, amount } { return complement(negative, amount, bits_of(trees.text_of(tree, of)), is_signed(tree, of)) }
-                _ { fail wrong(tree, mut names, node) }
+                _ { fail wrong(tree, node) }
             }
         }
         trees.Kind.Binary {
@@ -343,7 +373,7 @@ fn compute(tree: ref trees.Tree, names: mut Names, node: usize, of: usize) -> Fa
             let right = try evaluate(tree, mut names, trees.next_of(tree, child), of)
             return combine(tree, mut names, node, left, right, of)
         }
-        _ { fail wrong(tree, mut names, node) }
+        _ { fail wrong(tree, node) }
     }
 }
 
@@ -358,6 +388,7 @@ fn complement(negative: bool, amount: u64, bits: u64, signed: bool) -> Value {
 
 fn combine(tree: ref trees.Tree, names: mut Names, node: usize, left: Value, right: Value, of: usize) -> Failure!Value {
     let word = trees.word_of(tree, node)
+    mut why = refusal.Reason.TextOperator
     match left {
         Value.Truth(a) {
             match right {
@@ -369,17 +400,23 @@ fn combine(tree: ref trees.Tree, names: mut Names, node: usize, left: Value, rig
                         words.Word.NotEqual { return Value.Truth(a != b) }
                         _ {}
                     }
+                    why = refusal.Reason.BoolOperator
                 }
+                Value.Whole { negative: _, amount: _ } { why = refusal.Reason.BoolOperator }
                 _ {}
             }
         }
         Value.Whole { negative, amount } {
             match right {
+                Value.Truth(_) { why = refusal.Reason.BoolOperator }
                 Value.Whole { negative: other_negative, amount: other } {
                     let bits = bits_of(trees.text_of(tree, of))
                     return arithmetic(word, negative, amount, other_negative, other, bits) catch |why| {
-                        if why == refusal.Refusal.ConstantRange { fail outside(tree, mut names, node) }
-                        fail wrong(tree, mut names, node)
+                        match why {
+                            refusal.Reason.ConstantOverflow { fail outside(node, of) }
+                            refusal.Reason.ConstantShift { fail refusal.Refusal.ConstantShift { node: node as u32, of: of as u32 } }
+                            _ { fail refusal.at(trees.token_of(tree, node), why) }
+                        }
                     }
                 }
                 _ {}
@@ -387,13 +424,13 @@ fn combine(tree: ref trees.Tree, names: mut Names, node: usize, left: Value, rig
         }
         _ {}
     }
-    fail wrong(tree, mut names, node)
+    fail refusal.at(trees.token_of(tree, node), why)
 }
 
 fn whole(negative: bool, amount: u64) -> Value { return Value.Whole { negative: negative and amount > 0, amount } }
 
-fn sum(negative: bool, amount: u64, other_negative: bool, other: u64) -> refusal.Refusal!Value {
-    if negative == other_negative { return whole(negative, int.checked_add(amount, other) catch fail refusal.Refusal.ConstantRange) }
+fn sum(negative: bool, amount: u64, other_negative: bool, other: u64) -> refusal.Reason!Value {
+    if negative == other_negative { return whole(negative, int.checked_add(amount, other) catch fail refusal.Reason.ConstantOverflow) }
     if amount >= other { return whole(negative, amount - other) }
     return whole(other_negative, other - amount)
 }
@@ -406,77 +443,86 @@ fn pattern(negative: bool, amount: u64) -> u64 {
 
 fn from_pattern(bits: u64, negative: bool) -> Value { return whole(negative, pattern(negative, bits)) }
 
-fn arithmetic(word: words.Word, negative: bool, amount: u64, other_negative: bool, other: u64, bits: u64) -> refusal.Refusal!Value {
+fn arithmetic(word: words.Word, negative: bool, amount: u64, other_negative: bool, other: u64, bits: u64) -> refusal.Reason!Value {
     match word {
         words.Word.Plus { return sum(negative, amount, other_negative, other) }
         words.Word.Minus { return sum(negative, amount, !other_negative, other) }
         words.Word.Star {
-            let product = int.checked_mul(amount, other) catch fail refusal.Refusal.ConstantRange
+            let product = int.checked_mul(amount, other) catch fail refusal.Reason.ConstantOverflow
             return whole(negative != other_negative, product)
         }
         words.Word.Slash {
-            if other == 0 { fail refusal.Refusal.ConstantRange }
+            if other == 0 { fail refusal.Reason.ConstantDivide }
             return whole(negative != other_negative, amount / other)
         }
         words.Word.Percent {
-            if other == 0 { fail refusal.Refusal.ConstantRange }
+            if other == 0 { fail refusal.Reason.ConstantDivide }
             return whole(negative, amount % other)
         }
         words.Word.Ampersand { return from_pattern(pattern(negative, amount) & pattern(other_negative, other), negative and other_negative) }
         words.Word.Bar { return from_pattern(pattern(negative, amount) | pattern(other_negative, other), negative or other_negative) }
         words.Word.Caret { return from_pattern(pattern(negative, amount) ^ pattern(other_negative, other), negative != other_negative) }
         words.Word.ShiftLeft {
-            if other_negative or other >= bits { fail refusal.Refusal.ConstantRange }
+            if other_negative or other >= bits { fail refusal.Reason.ConstantShift }
             let shifted = int.wrapping_shift_left(amount, other)
-            if shifted >> other != amount { fail refusal.Refusal.ConstantRange }
+            if shifted >> other != amount { fail refusal.Reason.ConstantOverflow }
             return whole(negative, shifted)
         }
         words.Word.ShiftRight {
-            if other_negative or other >= bits { fail refusal.Refusal.ConstantRange }
+            if other_negative or other >= bits { fail refusal.Reason.ConstantShift }
             // A negative value rounds down.
             if negative { return whole(true, ((amount - 1) >> other) + 1) }
             return whole(false, amount >> other)
         }
-        _ { fail refusal.Refusal.ConstantForm }
+        words.Word.Equal, words.Word.NotEqual, words.Word.Less, words.Word.Greater, words.Word.LessEqual, words.Word.GreaterEqual {
+            fail refusal.Reason.Comparison
+        }
+        _ { fail refusal.Reason.ConstantOperator }
     }
 }
 
-// A length, when it is made of numbers and constants of this file.
-fn length_of(tree: ref trees.Tree, names: mut Names, array_type: usize) -> Failure!u64 {
-    match try length_value(tree, mut names, trees.first_of(tree, array_type)) {
+// The length of an array type, when it is made of numbers and constants of this file.
+// token is the name of the constant that has the type.
+fn length_of(tree: ref trees.Tree, names: mut Names, array_type: usize, token: usize) -> Failure!u64 {
+    match try length_value(tree, mut names, trees.first_of(tree, array_type), token) {
         Value.Whole { negative, amount } { if !negative { return amount } }
         _ {}
     }
-    fail wrong(tree, mut names, array_type)
+    fail refusal.at(token, refusal.Reason.ConstantLength)
 }
 
-fn length_value(tree: ref trees.Tree, names: mut Names, node: usize) -> Failure!Value {
+fn length_value(tree: ref trees.Tree, names: mut Names, node: usize, token: usize) -> Failure!Value {
     let child = trees.first_of(tree, node)
     match trees.kind_of(tree, node) {
         trees.Kind.Name {
             let at = place_of(names, trees.text_of(tree, node))
-            if at == names.nodes.len or names.waits[at] { fail wrong(tree, mut names, node) }
-            return value_at(tree, mut names, at, trees.token_of(tree, node))
+            if at == names.nodes.len or names.waits[at] { fail refusal.at(token, refusal.Reason.ConstantLength) }
+            let value = try value_at(tree, mut names, at, trees.token_of(tree, node))
+            match value {
+                Value.Whole { negative: _, amount: _ } { return value }
+                _ { fail refusal.Refusal.ConstantNumber { token: token as u32, name: trees.token_of(tree, node) as u32 } }
+            }
         }
         trees.Kind.Number {
             match numbers.value_of(trees.text_of(tree, node)) {
                 numbers.Value.Whole(amount) { return whole(false, amount) }
-                _ { fail wrong(tree, mut names, node) }
+                _ {}
             }
         }
         trees.Kind.Prefix {
-            match try length_value(tree, mut names, child) {
+            match try length_value(tree, mut names, child, token) {
                 Value.Whole { negative, amount } { return whole(!negative, amount) }
-                _ { fail wrong(tree, mut names, node) }
+                _ {}
             }
         }
         trees.Kind.Binary {
-            let left = try length_value(tree, mut names, child)
-            let right = try length_value(tree, mut names, trees.next_of(tree, child))
+            let left = try length_value(tree, mut names, child, token)
+            let right = try length_value(tree, mut names, trees.next_of(tree, child), token)
             return combine(tree, mut names, node, left, right, trees.NONE)
         }
-        _ { fail wrong(tree, mut names, node) }
+        _ {}
     }
+    fail refusal.at(token, refusal.Reason.ConstantLength)
 }
 
 // An array of numbers or truth values.
@@ -484,15 +530,15 @@ fn check_table(tree: ref trees.Tree, names: mut Names, node: usize) -> Failure!v
     let declared = resolved(tree, names, trees.first_of(tree, node))
     let held = resolved(tree, names, trees.second_of(tree, declared))
     let numbers_held = trees.kind_of(tree, held) == trees.Kind.TypeName and (is_whole(trees.text_of(tree, held)) or trees.text_of(tree, held) == "bool")
-    if !numbers_held { fail wrong(tree, mut names, node) }
-    let size = try length_of(tree, mut names, declared)
+    if !numbers_held { fail refusal.Refusal.TableElement { token: trees.token_of(tree, node) as u32, of: held as u32 } }
+    let size = try length_of(tree, mut names, declared, trees.token_of(tree, node))
     let init = trees.second_of(tree, node)
-    if trees.kind_of(tree, init) != trees.Kind.Array { fail wrong(tree, mut names, init) }
+    if trees.kind_of(tree, init) != trees.Kind.Array { fail refusal.Refusal.TableForm { token: trees.token_of(tree, init) as u32, of: declared as u32 } }
     let spelled = resolved(tree, names, trees.first_of(tree, init))
-    if trees.kind_of(tree, spelled) != trees.Kind.TypeArray { fail blame(mut names, trees.token_of(tree, init), refusal.Refusal.TableType) }
-    let spelled_size = try length_of(tree, mut names, spelled)
+    if trees.kind_of(tree, spelled) != trees.Kind.TypeArray { fail refusal.Refusal.TableType { init: init as u32, of: declared as u32 } }
+    let spelled_size = try length_of(tree, mut names, spelled, trees.token_of(tree, node))
     if spelled_size != size or !types.same(tree, resolved(tree, names, trees.second_of(tree, spelled)), held) {
-        fail blame(mut names, trees.token_of(tree, init), refusal.Refusal.TableType)
+        fail refusal.Refusal.TableType { init: init as u32, of: declared as u32 }
     }
     mut count: u64 = 0
     mut item = trees.second_of(tree, init)
@@ -501,7 +547,7 @@ fn check_table(tree: ref trees.Tree, names: mut Names, node: usize) -> Failure!v
         item = trees.next_of(tree, item)
     }
     if trees.marked(tree, init, trees.REPEATED) and size <= MOST_REPEATED { count = size }
-    if count != size { fail blame(mut names, trees.token_of(tree, init), refusal.Refusal.TableType) }
+    if count != size { fail refusal.at(trees.token_of(tree, init), refusal.Reason.TableLength) }
     item = trees.second_of(tree, init)
     while item != trees.NONE {
         let value = try evaluate(tree, mut names, item, held)

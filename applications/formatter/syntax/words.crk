@@ -194,6 +194,27 @@ pub fn is_fixed(word: Word) -> bool {
     }
 }
 
+// The spelling of the words that the grammar asks for, as a message quotes them.
+pub fn spelling(word: Word) -> str {
+    match word {
+        Word.Assign { return "'='" }
+        Word.Bar { return "'|'" }
+        Word.CloseBrace { return "'}'" }
+        Word.CloseBracket { return "']'" }
+        Word.CloseParen { return "')'" }
+        Word.Colon { return "':'" }
+        Word.Comptime { return "'comptime'" }
+        Word.Dot { return "'.'" }
+        Word.Fn { return "'fn'" }
+        Word.For { return "'for'" }
+        Word.In { return "'in'" }
+        Word.OpenBrace { return "'{'" }
+        Word.OpenParen { return "'('" }
+        Word.Semicolon { return "';'" }
+        _ { return "another word" }
+    }
+}
+
 // How tightly a binary operator binds; 0 when the word is none.
 pub fn precedence(word: Word) -> u32 {
     match word {

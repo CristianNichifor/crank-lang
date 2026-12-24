@@ -12,11 +12,9 @@ const MOST_NODES: usize = 128
 const MOST_TERMS: usize = 32
 
 // factor times the name at token.
-type Term { token: usize, factor: i64 }
+pub type Term { token: usize, factor: i64 }
 
-type Sum { constant: i64, terms: Buffer(Term) }
-
-type Reading { nodes: usize, token: usize }
+pub type Sum { constant: i64, terms: Buffer(Term) }
 
 fn new(constant: i64) -> refusal.Refusal!Sum {
     mut heap = system_allocator()
@@ -24,85 +22,80 @@ fn new(constant: i64) -> refusal.Refusal!Sum {
 }
 
 // The value may use every i64 but the lowest.
-fn within(value: i64) -> refusal.Refusal!i64 {
-    if value == int.min_value(i64) { fail refusal.Refusal.LinearLimit }
+fn within(value: i64, token: usize) -> refusal.Refusal!i64 {
+    if value == int.min_value(i64) { fail refusal.at(token, refusal.Reason.LinearLimit) }
     return value
 }
 
-fn plus(a: i64, b: i64, factor: i64) -> refusal.Refusal!i64 {
-    let product = int.checked_mul(b, factor) catch fail refusal.Refusal.LinearLimit
-    let sum = int.checked_add(a, product) catch fail refusal.Refusal.LinearLimit
-    return within(sum)
+fn plus(a: i64, b: i64, factor: i64, token: usize) -> refusal.Refusal!i64 {
+    let product = int.checked_mul(b, factor) catch fail refusal.at(token, refusal.Reason.LinearLimit)
+    let sum = int.checked_add(a, product) catch fail refusal.at(token, refusal.Reason.LinearLimit)
+    return within(sum, token)
 }
 
 // Adds factor times other to sum.
-fn combine(tree: ref trees.Tree, sum: mut Sum, other: ref Sum, factor: i64) -> refusal.Refusal!void {
-    sum.constant = try plus(sum.constant, other.constant, factor)
+fn combine(tree: ref trees.Tree, sum: mut Sum, other: ref Sum, factor: i64, token: usize) -> refusal.Refusal!void {
+    sum.constant = try plus(sum.constant, other.constant, factor, token)
     for term in other.terms {
         mut at: usize = 0
         while at < sum.terms.len and trees.text(tree, sum.terms[at].token) != trees.text(tree, term.token) { at += 1 }
         if at == sum.terms.len { try buffer.push(mut sum.terms, Term { token: term.token, factor: 0 }) }
-        sum.terms[at].factor = try plus(sum.terms[at].factor, term.factor, factor)
+        sum.terms[at].factor = try plus(sum.terms[at].factor, term.factor, factor, token)
         if sum.terms[at].factor == 0 {
             let gone = buffer.swap_remove(mut sum.terms, at)
         }
     }
-    if sum.terms.len > MOST_TERMS { fail refusal.Refusal.LinearLimit }
+    if sum.terms.len > MOST_TERMS { fail refusal.at(token, refusal.Reason.LinearLimit) }
 }
 
-fn read(tree: ref trees.Tree, node: usize, reading: mut Reading) -> refusal.Refusal!Sum {
+fn read(tree: ref trees.Tree, node: usize, nodes: mut usize) -> refusal.Refusal!Sum {
     let token = trees.token_of(tree, node)
-    reading.token = token
-    reading.nodes += 1
-    if reading.nodes > MOST_NODES { fail refusal.Refusal.LinearLimit }
+    nodes += 1
+    if nodes > MOST_NODES { fail refusal.at(token, refusal.Reason.LinearNodes) }
     let left = trees.first_of(tree, node)
     match trees.kind_of(tree, node) {
         trees.Kind.Number {
             match numbers.value_of(trees.text(tree, token)) {
-                numbers.Value.Whole(value) { return new(int.convert(i64, value) catch fail refusal.Refusal.LinearLimit) }
-                numbers.Value.TooLarge { fail refusal.Refusal.LinearLimit }
-                _ { fail refusal.Refusal.LinearForm }
+                numbers.Value.Whole(value) { return new(int.convert(i64, value) catch fail refusal.at(token, refusal.Reason.LinearLimit)) }
+                numbers.Value.TooLarge { fail refusal.at(token, refusal.Reason.LinearLimit) }
+                _ { fail refusal.at(token, refusal.Reason.LinearForm) }
             }
         }
         trees.Kind.Name, trees.Kind.Member {
-            if trees.kind_of(tree, node) == trees.Kind.Member and trees.kind_of(tree, left) != trees.Kind.Name { fail refusal.Refusal.LinearForm }
+            if trees.kind_of(tree, node) == trees.Kind.Member and trees.kind_of(tree, left) != trees.Kind.Name { fail refusal.at(token, refusal.Reason.LinearForm) }
             mut sum = try new(0)
             try buffer.push(mut sum.terms, Term { token, factor: 1 })
             return move sum
         }
         trees.Kind.Prefix {
-            if trees.word_of(tree, node) != words.Word.Minus { fail refusal.Refusal.LinearForm }
-            let inner = try read(tree, left, mut reading)
+            if trees.word_of(tree, node) != words.Word.Minus { fail refusal.at(token, refusal.Reason.LinearForm) }
+            let inner = try read(tree, left, mut nodes)
             mut sum = try new(0)
-            try combine(tree, mut sum, inner, -1)
+            try combine(tree, mut sum, inner, -1, token)
             return move sum
         }
         trees.Kind.Binary {
             let word = trees.word_of(tree, node)
-            if word != words.Word.Plus and word != words.Word.Minus and word != words.Word.Star { fail refusal.Refusal.LinearForm }
-            mut a = try read(tree, left, mut reading)
-            let b = try read(tree, trees.next_of(tree, left), mut reading)
-            reading.token = token
+            if word != words.Word.Plus and word != words.Word.Minus and word != words.Word.Star { fail refusal.at(token, refusal.Reason.LinearForm) }
+            mut a = try read(tree, left, mut nodes)
+            let b = try read(tree, trees.next_of(tree, left), mut nodes)
             if word == words.Word.Star {
-                if a.terms.len > 0 and b.terms.len > 0 { fail refusal.Refusal.LinearProduct }
+                if a.terms.len > 0 and b.terms.len > 0 { fail refusal.at(token, refusal.Reason.LinearProduct) }
                 mut product = try new(0)
-                if a.terms.len == 0 { try combine(tree, mut product, b, a.constant) } else { try combine(tree, mut product, a, b.constant) }
+                if a.terms.len == 0 { try combine(tree, mut product, b, a.constant, token) } else { try combine(tree, mut product, a, b.constant, token) }
                 return move product
             }
             mut factor: i64 = 1
             if word == words.Word.Minus { factor = -1 }
-            try combine(tree, mut a, b, factor)
+            try combine(tree, mut a, b, factor, token)
             return move a
         }
-        _ { fail refusal.Refusal.LinearForm }
+        _ { fail refusal.at(token, refusal.Reason.LinearForm) }
     }
 }
 
-// Refuses a length that is not such a sum; place gets the token to blame.
-pub fn check(tree: ref trees.Tree, node: usize, blamed: mut usize) -> refusal.Refusal!void {
-    mut reading = Reading { nodes: 0, token: 0 }
-    let sum = read(tree, node, mut reading) catch |why| {
-        blamed = reading.token
-        fail why
-    }
+// The sum that a length is; any other length is refused.
+pub fn sum_of(tree: ref trees.Tree, node: usize) -> refusal.Refusal!Sum {
+    mut nodes: usize = 0
+    return read(tree, node, mut nodes)
 }

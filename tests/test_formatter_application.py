@@ -20,7 +20,8 @@ from crank_lang.tooling.source_formatter import format_source  # noqa: E402
 
 APPLICATION = ROOT / "applications/formatter"
 PROGRAM = "program.exe" if sys.platform == "win32" else "program"
-REFUSED = re.compile(r"(.*\.crk):(\d+):(\d+): (E\d+): .*")
+REFUSED = re.compile(r"(.*\.crk):(\d+):(\d+): (E\d+): (.*)")
+REFUSALS = ROOT / "tests/fixtures/formatter-refusals.txt"
 UNTIDY = "fn main(){\nlet sum=1+2*3   // seven\n\n\n      print(sum)\n}"
 
 
@@ -51,14 +52,15 @@ def damaged(source, random):
 
 
 def refusal(source):
-    """The code, line and column of the first diagnostic of crank fmt."""
+    """The code, line, column and message of the first diagnostic of crank fmt."""
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     diagnostics = lex(source)[1]
     if not diagnostics:
         parser = Parser(source)
         parser.program()
         diagnostics = parser.diagnostics
-    return diagnostics[0].code, diagnostics[0].token.line, diagnostics[0].token.col
+    first = diagnostics[0]
+    return first.code, first.token.line, first.token.col, first.message
 
 
 @unittest.skipUnless(shutil.which("clang"), "needs clang")
@@ -97,7 +99,7 @@ class FormatterApplicationTests(unittest.TestCase):
             refused = {name: refusal(sources[name]) for name, text in wanted.items() if text is None}
             matches = [REFUSED.fullmatch(line) for line in said]
             self.assertNotIn(None, matches, said[:5])
-            self.assertEqual({m[1].replace("\\", "/"): (m[4], int(m[2]), int(m[3])) for m in matches}, refused)
+            self.assertEqual({m[1].replace("\\", "/"): (m[4], int(m[2]), int(m[3]), m[5]) for m in matches}, refused)
             self.assertEqual(status, 1 if refused else 0)
             for name, text in wanted.items():
                 written = (Path(folder) / name).read_bytes().decode()
@@ -105,6 +107,10 @@ class FormatterApplicationTests(unittest.TestCase):
 
     def test_every_file_of_the_repository(self):
         self.assert_agrees(self.sources)
+
+    def test_every_kind_of_refusal(self):
+        lines = REFUSALS.read_text().splitlines()
+        self.assert_agrees({f"{number}.crk": line for number, line in enumerate(lines, 1)})
 
     def test_damaged_files(self):
         self.assert_agrees(self.some_damaged)
@@ -123,7 +129,7 @@ class FormatterApplicationTests(unittest.TestCase):
             (root / "deep/a.crk").write_text(UNTIDY)
             (root / "b.crk").write_text("fn main(")
             (root / "c.txt").write_text(UNTIDY)
-            refused = "b.crk:1:9: E002: unexpected text"
+            refused = "b.crk:1:9: E002: Expected an identifier"
             self.assertEqual(self.run_in(root, "--check", "."), (1, [refused, "deep/a.crk: needs formatting"]))
             self.assertEqual((root / "deep/a.crk").read_text(), UNTIDY)
             self.assertEqual(self.run_in(root, "."), (1, [refused]))
@@ -159,7 +165,7 @@ class FormatterUnitTests(unittest.TestCase):
     def test_unit_tests_pass_on_every_backend(self):
         run = crank("test", "--backend", "all", APPLICATION / "checks.crk")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(run.stdout.count("10/10 tests passed"), 4)
+        self.assertEqual(run.stdout.count("11/11 tests passed"), 4)
 
 
 if __name__ == "__main__":

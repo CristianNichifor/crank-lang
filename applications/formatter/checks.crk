@@ -1,13 +1,13 @@
 module applications.formatter.checks
 
+import "base:mem"
 import "project:options"
 import "syntax:lexer"
 import "syntax:source" as sources
 import "syntax:words"
 
 test "tokens keep their place and the blanks before them" {
-    mut place = lexer.Place { at: 0, line: 0 }
-    let scanned = try lexer.scan("let x=1..5 // end\n<<= 'a'", mut place)
+    let scanned = try lexer.scan("let x=1..5 // end\n<<= 'a'")
     assert_equal(scanned.tokens.len, 9)
     assert_equal(scanned.comments.len, 1)
     assert(scanned.tokens[0].word == words.Word.Let)
@@ -19,11 +19,15 @@ test "tokens keep their place and the blanks before them" {
 }
 
 // Whether text becomes wanted, and wanted stays as it is.
-fn becomes(text: []u8, wanted: []u8) -> sources.Failure!bool {
-    mut place = sources.Place { line: 1, column: 1 }
-    let once = try sources.format(text, mut place)
-    let twice = try sources.format(wanted, mut place)
-    return view(once) == wanted and view(twice) == wanted
+fn becomes(text: []u8, wanted: []u8) -> mem.Error!bool {
+    return try formats_to(text, wanted) and try formats_to(wanted, wanted)
+}
+
+fn formats_to(text: []u8, wanted: []u8) -> mem.Error!bool {
+    match try sources.format(text) {
+        sources.Outcome.Formatted(out) { return view(out) == wanted }
+        sources.Outcome.Refused { place: _, message: _ } { return false }
+    }
 }
 
 test "indentation, blank lines and the spaces between tokens" {
@@ -50,31 +54,34 @@ test "comments stay where they are" {
 
 test "line ends stay when all are the same" {
     assert(try becomes("fn f(){\r\n}\r\n", "fn f() {\r\n}\r\n"))
-    mut place = sources.Place { line: 1, column: 1 }
-    assert(view(try sources.format("fn f() {\r\n}\n", mut place)) == "fn f() {\n}\n")
+    assert(try formats_to("fn f() {\r\n}\n", "fn f() {\n}\n"))
 }
 
-// The message for a text that is refused, when that is at line and column.
-fn refusal_at(text: []u8, line: usize, column: usize) -> str {
-    mut place = sources.Place { line: 1, column: 1 }
-    let out = sources.format(text, mut place) catch |why| {
-        if place.line != line or place.column != column { return "refused at another place" }
-        return error_message(why)
+// Whether text is refused at line and column with this message.
+fn refuses(text: []u8, line: usize, column: usize, wanted: []u8) -> mem.Error!bool {
+    match try sources.format(text) {
+        sources.Outcome.Formatted(_) { return false }
+        sources.Outcome.Refused { place, message } { return place.line == line and place.column == column and view(message) == wanted }
     }
-    return "accepted"
 }
 
 test "what is no token is refused" {
-    assert_equal(refusal_at("fn f() {\n    let a = 'ab'\n}", 2, 13), "E001: not a byte literal")
-    assert_equal(refusal_at("fn f() {\n    let é = 1\n}", 2, 9), "E001: unexpected character")
-    assert_equal(refusal_at("fn f() {\n    let a = 1٣\n}", 2, 14), "E001: unexpected character")
-    assert_equal(refusal_at("fn f() {\n    let a = 0b102\n}", 2, 13), "E001: not a number")
+    assert(try refuses("fn f() {\n    let a = 'ab'\n}", 2, 13, "E001: 'ab' is not a byte literal"))
+    assert(try refuses("fn f() {\n    let é = 1\n}", 2, 9, "E001: Unexpected character 'é'"))
+    assert(try refuses("fn f() {\n    let a = 1٣\n}", 2, 14, "E001: Unexpected character '٣'"))
+    assert(try refuses("fn f() {\n    let a = 0b102\n}", 2, 13, "E001: 0b102 is not a number"))
+}
+
+test "a message names what was expected and what was found" {
+    assert(try refuses("fn f(", 1, 6, "E002: Expected an identifier"))
+    assert(try refuses("fn f() { g(1 2) }", 1, 14, "E002: Expected ')', found '2'"))
+    assert(try refuses("error E { A = \"it's\", B = \"it's\" }", 1, 23, "E310: Duplicate error message \"it's\""))
 }
 
 test "what the compiler refuses before it checks types is refused" {
-    assert_equal(refusal_at("const A: u8 = 200 + 56", 1, 19), "E706: the constant is outside its type")
-    assert_equal(refusal_at("type A = B\ntype B = A", 2, 1), "E709: malformed type alias")
-    assert_equal(refusal_at("trait T { fn f(x: Self) }\nimpl T for u8 {\n    fn g(x: Self) {}\n}", 3, 5), "E222: the impl does not provide the methods of the trait")
+    assert(try refuses("const A: u8 = 200 + 56", 1, 19, "E706: Constant evaluation gives 256, outside u8"))
+    assert(try refuses("type A = B\ntype B = A", 2, 1, "E709: Type alias A refers to itself"))
+    assert(try refuses("trait T { fn f(x: Self) }\nimpl T for u8 {\n    fn g(x: Self) {}\n}", 3, 5, "E222: Trait T has no method g"))
 }
 
 test "the arguments" {

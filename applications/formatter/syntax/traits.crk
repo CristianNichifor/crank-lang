@@ -8,14 +8,16 @@ import "syntax:types"
 // The compiler turns the impls of a file into functions before it checks anything
 // else, and refuses the file when one does not fit its trait.
 
-type Found { blamed: usize }
-
-fn blame(found: mut Found, tree: ref trees.Tree, node: usize, why: refusal.Refusal) -> refusal.Refusal {
-    found.blamed = trees.token_of(tree, node)
-    // The word before the name of a function or a trait.
+// The token to blame: for a function or a trait the word before its name.
+fn blamed(tree: ref trees.Tree, node: usize) -> u32 {
+    let token = trees.token_of(tree, node) as u32
     let kind = trees.kind_of(tree, node)
-    if kind == trees.Kind.Function or kind == trees.Kind.Trait { found.blamed -= 1 }
-    return why
+    if kind == trees.Kind.Function or kind == trees.Kind.Trait { return token - 1 }
+    return token
+}
+
+fn blame(tree: ref trees.Tree, node: usize, why: refusal.Reason) -> refusal.Refusal {
+    return refusal.Refusal.At { token: blamed(tree, node), why }
 }
 
 // The next node of the kind wanted, from node on.
@@ -25,25 +27,17 @@ fn seek(tree: ref trees.Tree, node: usize, wanted: trees.Kind) -> usize {
     return at
 }
 
-fn seek_named(tree: ref trees.Tree, node: usize, wanted: trees.Kind, name: []u8) -> usize {
+pub fn seek_named(tree: ref trees.Tree, node: usize, wanted: trees.Kind, name: []u8) -> usize {
     mut at = seek(tree, node, wanted)
     while at != trees.NONE and trees.text_of(tree, at) != name { at = seek(tree, trees.next_of(tree, at), wanted) }
     return at
 }
 
-pub fn check(tree: ref trees.Tree, root: usize, blamed: mut usize) -> refusal.Refusal!void {
-    mut found = Found { blamed: 0 }
-    check_all(tree, root, mut found) catch |why| {
-        blamed = found.blamed
-        fail why
-    }
-}
-
-fn check_all(tree: ref trees.Tree, root: usize, found: mut Found) -> refusal.Refusal!void {
+pub fn check(tree: ref trees.Tree, root: usize) -> refusal.Refusal!void {
     let first = trees.first_of(tree, root)
     mut node = first
     while node != trees.NONE {
-        if trees.kind_of(tree, node) == trees.Kind.Trait { try check_trait(tree, node, first, mut found) }
+        if trees.kind_of(tree, node) == trees.Kind.Trait { try check_trait(tree, node, first) }
         node = trees.next_of(tree, node)
     }
     node = first
@@ -52,40 +46,43 @@ fn check_all(tree: ref trees.Tree, root: usize, found: mut Found) -> refusal.Ref
             trees.Kind.Trait {
                 mut method = seek(tree, trees.first_of(tree, node), trees.Kind.Function)
                 while method != trees.NONE {
-                    try check_bounds(tree, method, mut found)
+                    try check_bounds(tree, method, true)
                     method = seek(tree, trees.next_of(tree, method), trees.Kind.Function)
                 }
             }
-            trees.Kind.Function { try check_bounds(tree, node, mut found) }
-            trees.Kind.Impl { try check_impl(tree, node, first, mut found) }
+            trees.Kind.Function { try check_bounds(tree, node, false) }
+            trees.Kind.Impl { try check_impl(tree, node, first) }
             _ {}
         }
         node = trees.next_of(tree, node)
     }
 }
 
-fn check_trait(tree: ref trees.Tree, node: usize, first: usize, found: mut Found) -> refusal.Refusal!void {
+fn check_trait(tree: ref trees.Tree, node: usize, first: usize) -> refusal.Refusal!void {
     mut child = trees.first_of(tree, node)
     while child != trees.NONE {
         let kind = trees.kind_of(tree, child)
         if kind == trees.Kind.Function and seek_named(tree, trees.first_of(tree, node), kind, trees.text_of(tree, child)) != child {
-            fail blame(mut found, tree, child, refusal.Refusal.TraitForm)
+            fail refusal.Refusal.MethodTwice { token: blamed(tree, child), owner: trees.token_of(tree, node) as u32 }
         }
-        if kind == trees.Kind.TypeName and trees.text_of(tree, child) == trees.text_of(tree, node) { fail blame(mut found, tree, node, refusal.Refusal.TraitSuper) }
+        if kind == trees.Kind.TypeName and trees.text_of(tree, child) == trees.text_of(tree, node) { fail blame(tree, node, refusal.Reason.TraitSuper) }
         child = trees.next_of(tree, child)
     }
-    if seek_named(tree, first, trees.Kind.Trait, trees.text_of(tree, node)) != node { fail blame(mut found, tree, node, refusal.Refusal.TraitForm) }
+    if seek_named(tree, first, trees.Kind.Trait, trees.text_of(tree, node)) != node { fail blame(tree, node, refusal.Reason.TraitTwice) }
 }
 
 // A bound is on a compile-time type parameter of the function.
-fn check_bounds(tree: ref trees.Tree, function: usize, found: mut Found) -> refusal.Refusal!void {
+fn check_bounds(tree: ref trees.Tree, function: usize, in_trait: bool) -> refusal.Refusal!void {
     let conditions = seek(tree, trees.first_of(tree, function), trees.Kind.Where)
     if conditions == trees.NONE { return }
     mut bound = seek(tree, trees.first_of(tree, conditions), trees.Kind.TypeBound)
     while bound != trees.NONE {
         let parameter = seek_named(tree, trees.first_of(tree, function), trees.Kind.Parameter, trees.text_of(tree, bound))
         if parameter == trees.NONE or !trees.marked(tree, parameter, trees.COMPTIME) or !types.is_named(tree, trees.first_of(tree, parameter), "Type") {
-            fail blame(mut found, tree, function, refusal.Refusal.TraitForm)
+            let token = blamed(tree, function)
+            let name = trees.token_of(tree, bound) as u32
+            if in_trait { fail refusal.Refusal.BoundMethod { token, parameter: name } }
+            fail refusal.Refusal.Bound { token, parameter: name }
         }
         bound = seek(tree, trees.next_of(tree, bound), trees.Kind.TypeBound)
     }
@@ -120,57 +117,67 @@ fn same_head(tree: ref trees.Tree, a: usize, b: usize) -> bool {
     return types.same(tree, left, right)
 }
 
-fn check_impl(tree: ref trees.Tree, node: usize, first: usize, found: mut Found) -> refusal.Refusal!void {
+// The trait of this file that a name means, or NONE.
+pub fn declared_trait(tree: ref trees.Tree, trait_name: usize) -> usize {
+    if trees.kind_of(tree, trait_name) != trees.Kind.TypeName { return trees.NONE }
+    // The root is the first node of a tree.
+    return seek_named(tree, trees.first_of(tree, 1), trees.Kind.Trait, trees.text_of(tree, trait_name))
+}
+
+fn check_impl(tree: ref trees.Tree, node: usize, first: usize) -> refusal.Refusal!void {
     let trait_name = trees.first_of(tree, node)
     let head = trees.next_of(tree, trait_name)
     let parameters = trees.next_of(tree, head)
     if seek(tree, trees.first_of(tree, parameters), trees.Kind.TypeParameter) != trees.NONE {
-        if !is_generic_head(tree, head, parameters) { fail blame(mut found, tree, node, refusal.Refusal.TraitForm) }
+        if !is_generic_head(tree, head, parameters) { fail blame(tree, node, refusal.Reason.ImplGeneric) }
         mut bound = seek(tree, trees.first_of(tree, parameters), trees.Kind.TypeBound)
         while bound != trees.NONE {
             if seek_named(tree, trees.first_of(tree, parameters), trees.Kind.TypeParameter, trees.text_of(tree, bound)) == trees.NONE {
-                fail blame(mut found, tree, node, refusal.Refusal.TraitForm)
+                fail refusal.Refusal.BoundImpl { token: blamed(tree, node), parameter: trees.token_of(tree, bound) as u32 }
             }
             bound = seek(tree, trees.next_of(tree, bound), trees.Kind.TypeBound)
         }
     } else {
-        if trees.first_of(tree, parameters) != trees.NONE { fail blame(mut found, tree, node, refusal.Refusal.TraitForm) }
+        if trees.first_of(tree, parameters) != trees.NONE { fail blame(tree, node, refusal.Reason.ImplBounds) }
         let kind = trees.kind_of(tree, head)
         if (kind != trees.Kind.TypeName and kind != trees.Kind.TypeMember) or types.is_named(tree, head, "Self") {
-            fail blame(mut found, tree, node, refusal.Refusal.TraitForm)
+            fail blame(tree, node, refusal.Reason.ImplHead)
         }
     }
-    if trees.marked(tree, node, trees.FROM_FIELDS) { try check_derived(tree, node, first, mut found) }
+    if trees.marked(tree, node, trees.FROM_FIELDS) { try check_derived(tree, node, first) }
     mut other = seek(tree, first, trees.Kind.Impl)
     while other != node {
         if types.same(tree, trees.first_of(tree, other), trait_name) and same_head(tree, trees.second_of(tree, other), head) {
-            fail blame(mut found, tree, node, refusal.Refusal.ImplTwice)
+            fail refusal.Refusal.ImplTwice { token: blamed(tree, node), node: node as u32 }
         }
         other = seek(tree, trees.next_of(tree, other), trees.Kind.Impl)
     }
     if trees.marked(tree, node, trees.FROM_FIELDS) { return }
-    mut declared = trees.NONE
-    if trees.kind_of(tree, trait_name) == trees.Kind.TypeName { declared = seek_named(tree, first, trees.Kind.Trait, trees.text_of(tree, trait_name)) }
-    try check_methods(tree, node, head, declared, mut found)
+    try check_methods(tree, node, head, declared_trait(tree, trait_name))
 }
 
-fn check_methods(tree: ref trees.Tree, node: usize, head: usize, declared: usize, found: mut Found) -> refusal.Refusal!void {
+// Whether an impl with these methods lacks one that the trait has no body for.
+pub fn is_missing(tree: ref trees.Tree, methods: usize, wanted: usize) -> bool {
+    if trees.kind_of(tree, wanted) != trees.Kind.Function or trees.kind_of(tree, trees.last_of(tree, wanted)) == trees.Kind.Block { return false }
+    return seek_named(tree, methods, trees.Kind.Function, trees.text_of(tree, wanted)) == trees.NONE
+}
+
+fn check_methods(tree: ref trees.Tree, node: usize, head: usize, declared: usize) -> refusal.Refusal!void {
     let methods = trees.first_of(tree, node)
     mut method = seek(tree, methods, trees.Kind.Function)
     while method != trees.NONE {
         let name = trees.text_of(tree, method)
-        if seek_named(tree, methods, trees.Kind.Function, name) != method { fail blame(mut found, tree, method, refusal.Refusal.TraitMethods) }
+        if seek_named(tree, methods, trees.Kind.Function, name) != method { fail blame(tree, method, refusal.Reason.ImplMethodTwice) }
         if declared != trees.NONE and seek_named(tree, trees.first_of(tree, declared), trees.Kind.Function, name) == trees.NONE {
-            fail blame(mut found, tree, method, refusal.Refusal.TraitMethods)
+            fail refusal.Refusal.MethodUnknown { token: blamed(tree, method), owner: trees.token_of(tree, declared) as u32 }
         }
         method = seek(tree, trees.next_of(tree, method), trees.Kind.Function)
     }
     if declared == trees.NONE { return }
     mut wanted = seek(tree, trees.first_of(tree, declared), trees.Kind.Function)
     while wanted != trees.NONE {
-        let has_default = trees.kind_of(tree, trees.last_of(tree, wanted)) == trees.Kind.Block
-        if !has_default and seek_named(tree, methods, trees.Kind.Function, trees.text_of(tree, wanted)) == trees.NONE {
-            fail blame(mut found, tree, node, refusal.Refusal.TraitMethods)
+        if is_missing(tree, methods, wanted) {
+            fail refusal.Refusal.ImplMethods { token: blamed(tree, node), node: node as u32 }
         }
         wanted = seek(tree, trees.next_of(tree, wanted), trees.Kind.Function)
     }
@@ -179,7 +186,7 @@ fn check_methods(tree: ref trees.Tree, node: usize, head: usize, declared: usize
     method = seek(tree, methods, trees.Kind.Function)
     while method != trees.NONE {
         wanted = seek_named(tree, trees.first_of(tree, declared), trees.Kind.Function, trees.text_of(tree, method))
-        if !try conforms(tree, method, wanted, Shape { head, declared }, mut fixed) { fail blame(mut found, tree, method, refusal.Refusal.TraitSignature) }
+        if !try conforms(tree, method, wanted, Shape { head, declared }, mut fixed) { fail refusal.Refusal.Signature { token: blamed(tree, method), owner: trees.token_of(tree, declared) as u32 } }
         method = seek(tree, trees.next_of(tree, method), trees.Kind.Function)
     }
 }
@@ -258,26 +265,27 @@ fn same_actual(tree: ref trees.Tree, a: usize, b: usize, head: usize) -> bool {
 }
 
 // impl Equal for Point from fields: the compiler writes the methods.
-fn check_derived(tree: ref trees.Tree, node: usize, first: usize, found: mut Found) -> refusal.Refusal!void {
+fn check_derived(tree: ref trees.Tree, node: usize, first: usize) -> refusal.Refusal!void {
     let trait_name = trees.first_of(tree, node)
     let head = trees.next_of(tree, trait_name)
     let generic = trees.kind_of(tree, head) == trees.Kind.TypeApplied
     let name = trees.text_of(tree, trait_name)
-    if name != "Describe" and name != "Equal" and name != "Hash" and name != "Ordered" { fail blame(mut found, tree, node, refusal.Refusal.TraitForm) }
+    if name != "Describe" and name != "Equal" and name != "Hash" and name != "Ordered" { fail blame(tree, node, refusal.Reason.Derived) }
     mut declared = trees.NONE
     if trees.kind_of(tree, head) != trees.Kind.TypeMember { declared = declared_data(tree, first, trees.text_of(tree, head)) }
-    if declared == trees.NONE or is_generic(tree, declared) != generic { fail blame(mut found, tree, node, refusal.Refusal.TraitForm) }
-    if name == "Describe" {
-        let record = trees.kind_of(tree, declared) == trees.Kind.RecordType
-        if trees.kind_of(tree, trait_name) != trees.Kind.TypeMember or (generic and !record) { fail blame(mut found, tree, node, refusal.Refusal.TraitForm) }
+    let fitting = declared != trees.NONE and is_generic(tree, declared) == generic
+    if generic and (!fitting or (name == "Describe" and trees.kind_of(tree, declared) != trees.Kind.RecordType)) {
+        fail refusal.Refusal.DerivedGeneric { token: blamed(tree, node), node: node as u32 }
     }
+    if !fitting { fail refusal.Refusal.DerivedType { token: blamed(tree, node), node: node as u32 } }
+    if name == "Describe" and trees.kind_of(tree, trait_name) != trees.Kind.TypeMember { fail blame(tree, node, refusal.Reason.DerivedDescribe) }
     if name != "Equal" { return }
     mut part = trees.first_of(tree, declared)
     while part != trees.NONE {
-        try check_equal_part(tree, part, first, declared, mut found)
+        try check_equal_part(tree, part, first, declared)
         mut field = trees.first_of(tree, part)
         while trees.kind_of(tree, part) == trees.Kind.Variant and field != trees.NONE {
-            if trees.kind_of(tree, field) == trees.Kind.Field { try check_equal_part(tree, field, first, declared, mut found) }
+            if trees.kind_of(tree, field) == trees.Kind.Field { try check_equal_part(tree, field, first, declared) }
             field = trees.next_of(tree, field)
         }
         part = trees.next_of(tree, part)
@@ -300,26 +308,31 @@ fn declared_data(tree: ref trees.Tree, first: usize, name: []u8) -> usize {
     return last
 }
 
-fn is_generic(tree: ref trees.Tree, declared: usize) -> bool {
+pub fn is_generic(tree: ref trees.Tree, declared: usize) -> bool {
     return seek(tree, trees.first_of(tree, declared), trees.Kind.TypeParameter) != trees.NONE
 }
 
-// A field or a payload whose type is declared here needs an Equal of its own.
-fn check_equal_part(tree: ref trees.Tree, part: usize, first: usize, owner: usize, found: mut Found) -> refusal.Refusal!void {
-    let kind = trees.kind_of(tree, part)
-    if kind != trees.Kind.Field and kind != trees.Kind.Variant { return }
+// The type of the elements of a field or a payload, or its own type.
+pub fn held_by(tree: ref trees.Tree, part: usize) -> usize {
     mut held = trees.first_of(tree, part)
     while true {
         match trees.kind_of(tree, held) {
             trees.Kind.TypeArray { held = trees.second_of(tree, held) }
             trees.Kind.TypeSlice { held = trees.first_of(tree, held) }
             trees.Kind.TypeApplied {
-                if trees.text_of(tree, held) != "Buffer" and trees.text_of(tree, held) != "Slab" { break }
+                if trees.text_of(tree, held) != "Buffer" and trees.text_of(tree, held) != "Slab" { return held }
                 held = trees.second_of(tree, held)
             }
-            _ { break }
+            _ { return held }
         }
     }
+}
+
+// A field or a payload whose type is declared here needs an Equal of its own.
+fn check_equal_part(tree: ref trees.Tree, part: usize, first: usize, owner: usize) -> refusal.Refusal!void {
+    let kind = trees.kind_of(tree, part)
+    if kind != trees.Kind.Field and kind != trees.Kind.Variant { return }
+    let held = held_by(tree, part)
     if trees.kind_of(tree, held) != trees.Kind.TypeName and trees.kind_of(tree, held) != trees.Kind.TypeApplied { return }
     let name = trees.text_of(tree, held)
     if seek_named(tree, trees.first_of(tree, owner), trees.Kind.TypeParameter, name) != trees.NONE { return }
@@ -331,5 +344,5 @@ fn check_equal_part(tree: ref trees.Tree, part: usize, first: usize, owner: usiz
         if trees.text_of(tree, trees.first_of(tree, other)) == "Equal" and trees.kind_of(tree, head) != trees.Kind.TypeMember and trees.text_of(tree, head) == name { return }
         other = seek(tree, trees.next_of(tree, other), trees.Kind.Impl)
     }
-    fail blame(mut found, tree, part, refusal.Refusal.FieldEqual)
+    fail refusal.Refusal.FieldEqual { part: part as u32, owner: owner as u32 }
 }

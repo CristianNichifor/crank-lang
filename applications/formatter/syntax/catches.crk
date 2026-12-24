@@ -20,7 +20,7 @@ fn push_children(tree: ref trees.Tree, node: usize, stack: mut Buffer(usize)) ->
     }
 }
 
-fn holds_waiting(tree: ref trees.Tree, root: usize) -> mem.Error!bool {
+pub fn holds_waiting(tree: ref trees.Tree, root: usize) -> mem.Error!bool {
     mut heap = system_allocator()
     mut stack = try buffer.reserve(usize, mut heap, 32)
     try buffer.push(mut stack, root)

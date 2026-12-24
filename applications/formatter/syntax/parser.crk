@@ -12,7 +12,7 @@ import "syntax:types"
 import "syntax:words"
 
 // Reads types, expressions and statements. declarations.crk reads the rest.
-// Reading stops at the first mistake: at_fault is then the token to blame.
+// Reading stops at the first mistake.
 
 // The interpreter allows 1000 active calls and one level of nesting takes up to
 // five of them.
@@ -24,7 +24,6 @@ const CAST: u32 = 12
 pub type Parser {
     at: usize,
     tree: trees.Tree,
-    at_fault: usize,
     // The names of the loops around the current statement.
     labels: Buffer(usize),
     depth: usize,
@@ -33,7 +32,7 @@ pub type Parser {
 pub fn new(code: lexer.Code) -> mem.Error!Parser {
     mut heap = system_allocator()
     return Parser {
-        at: 0, tree: try trees.new(code), at_fault: 0,
+        at: 0, tree: try trees.new(code),
         labels: try buffer.reserve(usize, mut heap, 0), depth: 0,
     }
 }
@@ -63,12 +62,6 @@ fn capital(p: ref Parser, token: usize) -> bool {
     return p.tree.code.tokens[token].kind == lexer.Kind.Name and first >= 'A' and first <= 'Z'
 }
 
-// Remembers the token to blame: fail blame(mut p, token, Refusal.X).
-pub fn blame(p: mut Parser, token: usize, why: refusal.Refusal) -> refusal.Refusal {
-    p.at_fault = token
-    return why
-}
-
 pub fn take(p: mut Parser) -> usize {
     let token = p.at
     if !at_end(p) { p.at += 1 }
@@ -82,21 +75,21 @@ pub fn accept(p: mut Parser, wanted: words.Word) -> bool {
 }
 
 pub fn expect(p: mut Parser, wanted: words.Word) -> refusal.Refusal!usize {
-    if word(p, 0) != wanted { fail blame(mut p, p.at, refusal.Refusal.Expected) }
+    if word(p, 0) != wanted { fail refusal.Refusal.Expected { token: p.at as u32, wanted } }
     p.at += 1
     return p.at - 1
 }
 
 pub fn name(p: mut Parser) -> refusal.Refusal!usize {
-    if !is_name(p, 0) { fail blame(mut p, p.at, refusal.Refusal.Expected) }
-    if word(p, 0) == words.Word.Error or word(p, 0) == words.Word.Fail { fail blame(mut p, p.at, refusal.Refusal.Reserved) }
+    if !is_name(p, 0) { fail refusal.at(p.at, refusal.Reason.Identifier) }
+    if word(p, 0) == words.Word.Error or word(p, 0) == words.Word.Fail { fail refusal.at(p.at, refusal.Reason.Reserved) }
     p.at += 1
     return p.at - 1
 }
 
 fn deeper(p: mut Parser) -> refusal.Refusal!void {
     p.depth += 1
-    if p.depth > DEEPEST { fail blame(mut p, p.at, refusal.Refusal.TooDeep) }
+    if p.depth > DEEPEST { fail refusal.at(p.at, refusal.Reason.TooDeep) }
 }
 
 pub fn node(p: mut Parser, kind_of: trees.Kind, token: usize) -> refusal.Refusal!usize {
@@ -169,7 +162,7 @@ fn typ(p: mut Parser, qualified: bool, result: bool) -> refusal.Refusal!usize {
 fn type_inside(p: mut Parser, qualified: bool, result: bool) -> refusal.Refusal!usize {
     let head = p.at
     match word(p, 0) {
-        words.Word.Not { fail blame(mut p, head, refusal.Refusal.ErrorName) }
+        words.Word.Not { fail refusal.at(head, refusal.Reason.ErrorName) }
         words.Word.Ref {
             p.at += 1
             let inner = try type_name(mut p)
@@ -258,8 +251,10 @@ fn clock_type(p: mut Parser, module_name: usize) -> refusal.Refusal!usize {
             return base
         }
         if found == "Cancel" or found == "Executor" { return base }
-    } else if found == "Clock" or found == "Instant" or found == "Duration" { return base }
-    fail blame(mut p, last, refusal.Refusal.TaskType)
+        fail refusal.at(last, refusal.Reason.TaskType)
+    }
+    if found == "Clock" or found == "Instant" or found == "Duration" { return base }
+    fail refusal.at(last, refusal.Reason.TimeType)
 }
 
 // The second argument of a vector is a type or the count of its lanes. Only the
@@ -317,10 +312,7 @@ fn sequence_type(p: mut Parser) -> refusal.Refusal!usize {
 
 fn length(p: mut Parser) -> refusal.Refusal!usize {
     let count = try expression(mut p, false)
-    mut blamed: usize = 0
-    linear.check(p.tree, count, mut blamed) catch |why| {
-        fail blame(mut p, blamed, why)
-    }
+    let sum = try linear.sum_of(p.tree, count)
     return count
 }
 
@@ -349,16 +341,16 @@ fn primary(p: mut Parser, record: bool) -> refusal.Refusal!usize {
     match p.tree.code.tokens[token].kind {
         lexer.Kind.Number {
             match numbers.value_of(text(p, token)) {
-                numbers.Value.Malformed { fail blame(mut p, token, refusal.Refusal.Number) }
+                numbers.Value.Malformed { fail refusal.at(token, refusal.Reason.Number) }
                 _ {}
             }
             return node(mut p, trees.Kind.Number, token)
         }
         lexer.Kind.Text {
-            strings.check(text(p, token)) catch |why| { fail blame(mut p, token, why) }
+            try strings.check(p.tree, token)
             return node(mut p, trees.Kind.Text, token)
         }
-        lexer.Kind.End { fail blame(mut p, token, refusal.Refusal.Expression) }
+        lexer.Kind.End { fail refusal.at(token, refusal.Reason.Expression) }
         _ {}
     }
     match p.tree.code.tokens[token].word {
@@ -381,7 +373,7 @@ fn primary(p: mut Parser, record: bool) -> refusal.Refusal!usize {
         words.Word.OpenBracket { return array(mut p, token) }
         words.Word.Fn { if word(p, 0) == words.Word.OpenBracket or word(p, 0) == words.Word.OpenParen { return closure(mut p, token) } }
         words.Word.Own {
-            if word(p, 0) == words.Word.Fn and line(p, p.at) == line(p, token) { fail blame(mut p, token, refusal.Refusal.TypeOperand) }
+            if word(p, 0) == words.Word.Fn and line(p, p.at) == line(p, token) { fail refusal.at(token, refusal.Reason.FunctionOperand) }
         }
         words.Word.TaskScope {
             if is_name(p, 0) and word(p, 1) == words.Word.Assign {
@@ -401,7 +393,7 @@ fn primary(p: mut Parser, record: bool) -> refusal.Refusal!usize {
         }
         _ {}
     }
-    if p.tree.code.tokens[token].kind != lexer.Kind.Name { fail blame(mut p, token, refusal.Refusal.Expression) }
+    if p.tree.code.tokens[token].kind != lexer.Kind.Name { fail refusal.at(token, refusal.Reason.Expression) }
     if record and word(p, 0) == words.Word.OpenBrace and capital(p, token) { return record_value(mut p, token) }
     return node(mut p, trees.Kind.Name, token)
 }
@@ -513,7 +505,7 @@ fn subscript(p: mut Parser, base: usize) -> refusal.Refusal!usize {
     append(mut p, slice, index)
     if accept(mut p, words.Word.CloseBracket) {
         // The base is read twice, so it may do nothing else.
-        if !is_steady(p, base) { fail blame(mut p, open, refusal.Refusal.OpenRange) }
+        if !is_steady(p, base) { fail refusal.at(open, refusal.Reason.OpenRange) }
         return slice
     }
     try add_expression(mut p, slice)
@@ -545,7 +537,7 @@ fn is_path(p: ref Parser, of: usize) -> bool {
 // Refuses a call that does not spell a type.
 fn type_operand(p: mut Parser, operand: usize) -> refusal.Refusal!void {
     if is_path(p, operand) or is(p, operand, trees.Kind.SliceOperand) { return }
-    if !is_application(p, operand) { fail blame(mut p, trees.token_of(p.tree, operand), refusal.Refusal.TypeOperand) }
+    if !is_application(p, operand) { fail refusal.at(trees.token_of(p.tree, operand), refusal.Reason.TypeOperand) }
     mut argument = trees.second_of(p.tree, operand)
     while argument != trees.NONE {
         try type_operand(mut p, argument)
@@ -558,10 +550,10 @@ fn record_value(p: mut Parser, token: usize) -> refusal.Refusal!usize {
     let record = try node(mut p, trees.Kind.Record, token)
     while word(p, 0) != words.Word.CloseBrace {
         let label = try name(mut p)
-        if p.tree.code.tokens[label].word == words.Word.Move and is_name(p, 0) { fail blame(mut p, label, refusal.Refusal.MovedField) }
+        if p.tree.code.tokens[label].word == words.Word.Move and is_name(p, 0) { fail refusal.at(label, refusal.Reason.MovedField) }
         let short = word(p, 0) == words.Word.Comma or word(p, 0) == words.Word.CloseBrace
         if !short { try expect(mut p, words.Word.Colon) }
-        if named(p, trees.first_of(p.tree, record), label) { fail blame(mut p, label, refusal.Refusal.FieldTwice) }
+        if named(p, trees.first_of(p.tree, record), label) { fail refusal.at(label, refusal.Reason.FieldTwice) }
         let field = try node(mut p, trees.Kind.Field, label)
         if !short { try add_expression(mut p, field) }
         append(mut p, record, field)
@@ -575,7 +567,8 @@ fn array(p: mut Parser, open: usize) -> refusal.Refusal!usize {
     p.at = open
     let array_type = try type_name(mut p)
     if is(p, array_type, trees.Kind.TypeSlice) and (word(p, 0) == words.Word.CloseParen or word(p, 0) == words.Word.Comma) {
-        if !is_operand_type(p, trees.first_of(p.tree, array_type)) { fail blame(mut p, open, refusal.Refusal.TypeOperand) }
+        let odd = no_operand(p, trees.first_of(p.tree, array_type))
+        if odd != trees.NONE { fail refusal.Refusal.TypeArgument { token: open as u32, of: odd as u32 } }
         return over(mut p, trees.Kind.SliceOperand, open, array_type)
     }
     try expect(mut p, words.Word.OpenBrace)
@@ -583,13 +576,13 @@ fn array(p: mut Parser, open: usize) -> refusal.Refusal!usize {
     // repeat( calls a function of that name.
     if word(p, 0) == words.Word.Repeat and word(p, 1) != words.Word.OpenParen {
         let repeat_word = take(mut p)
-        if word(p, 0) == words.Word.Comma or word(p, 0) == words.Word.CloseBrace { fail blame(mut p, repeat_word, refusal.Refusal.RepeatValue) }
+        if word(p, 0) == words.Word.Comma or word(p, 0) == words.Word.CloseBrace { fail refusal.at(repeat_word, refusal.Reason.RepeatValue) }
         let value = try expression(mut p, true)
-        if !is_repeatable(p, value) { fail blame(mut p, trees.token_of(p.tree, value), refusal.Refusal.RepeatCopy) }
+        if !is_repeatable(p, value) { fail refusal.at(trees.token_of(p.tree, value), refusal.Reason.RepeatCopy) }
         append(mut p, elements, value)
         trees.mark(mut p.tree, elements, trees.REPEATED)
         accept(mut p, words.Word.Comma)
-        if word(p, 0) != words.Word.CloseBrace { fail blame(mut p, p.at, refusal.Refusal.RepeatOne) }
+        if word(p, 0) != words.Word.CloseBrace { fail refusal.at(p.at, refusal.Reason.RepeatOne) }
     }
     while word(p, 0) != words.Word.CloseBrace {
         try add_expression(mut p, elements)
@@ -599,24 +592,26 @@ fn array(p: mut Parser, open: usize) -> refusal.Refusal!usize {
     return elements
 }
 
-// Whether []T with this T can be written as an argument.
-fn is_operand_type(p: ref Parser, of: usize) -> bool {
+// The type inside []T that keeps it from being written as an argument, or NONE.
+fn no_operand(p: ref Parser, of: usize) -> usize {
     match trees.kind_of(p.tree, of) {
-        trees.Kind.TypeName { return true }
+        trees.Kind.TypeName { return trees.NONE }
         trees.Kind.TypeMember {
             let space = text(p, trees.token_of(p.tree, of) - 2)
-            return (space != "task" and space != "time") or text(p, trees.token_of(p.tree, of)) == "Error"
+            if (space != "task" and space != "time") or text(p, trees.token_of(p.tree, of)) == "Error" { return trees.NONE }
+            return of
         }
-        trees.Kind.TypeSlice { return is_operand_type(p, trees.first_of(p.tree, of)) }
+        trees.Kind.TypeSlice { return no_operand(p, trees.first_of(p.tree, of)) }
         trees.Kind.TypeApplied {
             mut argument = trees.second_of(p.tree, of)
             while argument != trees.NONE {
-                if !is_operand_type(p, argument) { return false }
+                let odd = no_operand(p, argument)
+                if odd != trees.NONE { return odd }
                 argument = trees.next_of(p.tree, argument)
             }
-            return true
+            return trees.NONE
         }
-        _ { return false }
+        _ { return of }
     }
 }
 
@@ -646,7 +641,7 @@ fn closure(p: mut Parser, token: usize) -> refusal.Refusal!usize {
             let mode = take(mut p)
             let found = p.tree.code.tokens[mode].word
             let known = found == words.Word.Ref or found == words.Word.Mut or found == words.Word.Move or text(p, mode) == "copy"
-            if !known or !is_name(p, 0) { fail blame(mut p, mode, refusal.Refusal.Capture) }
+            if !known or !is_name(p, 0) { fail refusal.at(mode, refusal.Reason.Capture) }
             let named_at = try name(mut p)
             let made = try node(mut p, trees.Kind.Capture, named_at)
             append(mut p, literal, made)
@@ -666,7 +661,7 @@ fn closure(p: mut Parser, token: usize) -> refusal.Refusal!usize {
             if untyped == 0 { bare = parameter }
             untyped += 1
         }
-        if untyped != 0 and untyped != parameters { fail blame(mut p, bare, refusal.Refusal.ClosureTypes) }
+        if untyped != 0 and untyped != parameters { fail refusal.at(bare, refusal.Reason.ClosureTypes) }
         append(mut p, literal, child)
         if !accept(mut p, words.Word.Comma) { break }
     }
@@ -694,7 +689,7 @@ fn handler(p: mut Parser, token: usize, operand: usize, record: bool) -> refusal
         kind_of = trees.Kind.Bound
         then = try operation(mut p, words.precedence(words.Word.Catch) + 1, record, true)
         let holder = try catches.captured(p.tree, then, caught)
-        if holder != trees.NONE { fail blame(mut p, trees.token_of(p.tree, holder), refusal.Refusal.CatchCapture) }
+        if holder != trees.NONE { fail refusal.Refusal.CatchCapture { token: trees.token_of(p.tree, holder) as u32, name: caught as u32 } }
     }
     let catching = try over(mut p, kind_of, token, operand)
     append(mut p, catching, then)
@@ -722,8 +717,17 @@ pub fn block(p: mut Parser) -> refusal.Refusal!usize {
 fn settle(p: mut Parser, next: usize, outer: usize) -> refusal.Refusal!void {
     if p.tree.waiting.len == outer { return }
     let lost = try catches.settle(mut p.tree, next, outer)
-    if lost != trees.NONE { fail blame(mut p, trees.token_of(p.tree, lost), refusal.Refusal.CatchPlace) }
+    if lost != trees.NONE { return misplaced(p, next, lost) }
     buffer.truncate(mut p.tree.waiting, outer)
+}
+
+// Refuses the catch lost, which has no place before the statement.
+fn misplaced(p: ref Parser, statement_of: usize, lost: usize) -> refusal.Refusal!void {
+    let token = trees.token_of(p.tree, lost)
+    if is(p, statement_of, trees.Kind.ForRange) and !try catches.holds_waiting(p.tree, trees.first_of(p.tree, statement_of)) {
+        fail refusal.at(token, refusal.Reason.CatchEnd)
+    }
+    fail refusal.at(token, refusal.Reason.CatchPlace)
 }
 
 fn statement(p: mut Parser) -> refusal.Refusal!usize {
@@ -796,7 +800,7 @@ fn statement_inside(p: mut Parser) -> refusal.Refusal!usize {
 fn labelled(p: mut Parser) -> refusal.Refusal!usize {
     let label = try name(mut p)
     p.at += 1
-    if word(p, 0) != words.Word.While and word(p, 0) != words.Word.For { fail blame(mut p, label, refusal.Refusal.LabelPlace) }
+    if word(p, 0) != words.Word.While and word(p, 0) != words.Word.For { fail refusal.at(label, refusal.Reason.LabelPlace) }
     try buffer.push(mut p.labels, label)
     let loop = try statement(mut p)
     buffer.truncate(mut p.labels, p.labels.len - 1)
@@ -815,7 +819,7 @@ fn for_loop(p: mut Parser) -> refusal.Refusal!usize {
         return loop
     }
     accept(mut p, words.Word.Assign)
-    if writable { fail blame(mut p, item, refusal.Refusal.RangeIndex) }
+    if writable { fail refusal.at(item, refusal.Reason.RangeIndex) }
     let loop = try over(mut p, trees.Kind.ForRange, item, start)
     try add_condition(mut p, loop)
     try add_block(mut p, loop)
@@ -826,7 +830,7 @@ fn binding(p: mut Parser) -> refusal.Refusal!usize {
     let token = p.at
     let constant = word(p, 0) == words.Word.Let
     if pattern_head(p) {
-        if !constant { fail blame(mut p, token, refusal.Refusal.MutPattern) }
+        if !constant { fail refusal.at(token, refusal.Reason.MutPattern) }
         p.at += 1
         let type_of = try type_name(mut p)
         let taken = try over(mut p, trees.Kind.Destructure, p.at, type_of)
@@ -840,7 +844,7 @@ fn binding(p: mut Parser) -> refusal.Refusal!usize {
     let bound = try node(mut p, trees.Kind.Bind, named_at)
     if accept(mut p, words.Word.Colon) {
         if (word(p, 0) == words.Word.Ref or word(p, 0) == words.Word.Mut) and word(p, 1) == words.Word.Dyn and is_name(p, 2) {
-            if !constant { fail blame(mut p, p.at, refusal.Refusal.TraitLocal) }
+            if !constant { fail refusal.at(p.at, refusal.Reason.TraitLocal) }
             p.at += 2
             let trait_of = try path(mut p)
             append(mut p, bound, trait_of)
@@ -868,10 +872,10 @@ fn field_pattern(p: mut Parser, arm: bool) -> refusal.Refusal!void {
         let field = try name(mut p)
         mut bound = field
         if accept(mut p, words.Word.Colon) { bound = try name(mut p) }
-        if taken_before(p, open, field) { fail blame(mut p, field, refusal.Refusal.BoundTwice) }
-        if is_blank(p, bound) and (!arm or bound == field) { fail blame(mut p, bound, refusal.Refusal.PatternWildcard) }
+        if taken_before(p, open, field) { fail refusal.at(field, refusal.Reason.BoundTwice) }
+        if is_blank(p, bound) and (!arm or bound == field) { fail refusal.at(bound, refusal.Reason.PatternWildcard) }
         if arm and (word(p, 0) == words.Word.Dot or word(p, 0) == words.Word.OpenParen or word(p, 0) == words.Word.OpenBrace) {
-            fail blame(mut p, p.at, refusal.Refusal.PatternNested)
+            fail refusal.at(p.at, refusal.Reason.PatternNested)
         }
         if !accept(mut p, words.Word.Comma) { break }
     }
@@ -907,13 +911,13 @@ fn leave(p: mut Parser, record: bool, after_catch: bool) -> refusal.Refusal!usiz
     let found = p.tree.code.tokens[token].word
     let bare = at_end(p) or ends_leave(word(p, 0), after_catch) or line(p, p.at) > line(p, token)
     if found == words.Word.Fail {
-        if bare { fail blame(mut p, token, refusal.Refusal.FailValue) }
+        if bare { fail refusal.at(token, refusal.Reason.FailValue) }
         let value = try expression(mut p, record)
         return over(mut p, trees.Kind.Fail, token, value)
     }
     if found == words.Word.Return {
         if bare { return node(mut p, trees.Kind.Return, token) }
-        if word(p, 0) == words.Word.Fail { fail blame(mut p, token, refusal.Refusal.ReturnFail) }
+        if word(p, 0) == words.Word.Fail { fail refusal.at(token, refusal.Reason.ReturnFail) }
         let value_ = try expression(mut p, record)
         return over(mut p, trees.Kind.Return, token, value_)
     }
@@ -922,7 +926,7 @@ fn leave(p: mut Parser, record: bool, after_catch: bool) -> refusal.Refusal!usiz
         mut known = false
         for at in 0..p.labels.len { if text(p, p.labels[at]) == text(p, label) { known = true } }
         let ended = at_end(p) or line(p, p.at) != line(p, token) or ends_leave(word(p, 0), after_catch)
-        if !known and !ended { fail blame(mut p, token, refusal.Refusal.LabelUnknown) }
+        if !known and !ended { fail refusal.at(token, refusal.Reason.LabelUnknown) }
     }
     return node(mut p, trees.Kind.Leave, token)
 }
@@ -952,7 +956,7 @@ fn choice(p: mut Parser) -> refusal.Refusal!usize {
     try expect(mut p, words.Word.OpenBrace)
     let literal = is_literal_head(p) or is_wildcard(p)
     if literal {
-        if kind_of == trees.Kind.MatchBorrow { fail blame(mut p, token, refusal.Refusal.BorrowLiteral) }
+        if kind_of == trees.Kind.MatchBorrow { fail refusal.at(token, refusal.Reason.BorrowLiteral) }
         kind_of = trees.Kind.MatchLiteral
     }
     let chosen = try over(mut p, kind_of, token, value)
@@ -964,7 +968,7 @@ fn choice(p: mut Parser) -> refusal.Refusal!usize {
             p.at += 1
             try add_block(mut p, arm)
             accept(mut p, words.Word.Comma)
-            if word(p, 0) != words.Word.CloseBrace { fail blame(mut p, owner, refusal.Refusal.WildcardArm) }
+            if word(p, 0) != words.Word.CloseBrace { fail refusal.at(owner, refusal.Reason.WildcardArm) }
             break
         }
         if literal { try literals(mut p, arm) } else { try variants(mut p) }
@@ -988,8 +992,8 @@ fn literals(p: mut Parser, arm: usize) -> refusal.Refusal!void {
                 let literal_ = try bound_literal(mut p)
                 append(mut p, arm, literal_)
             }
-        } else if !first and is_name(p, 0) and is_blank(p, part) { fail blame(mut p, part, refusal.Refusal.WildcardArm) }
-        else { fail blame(mut p, part, refusal.Refusal.LiteralArm) }
+        } else if !first and is_name(p, 0) and is_blank(p, part) { fail refusal.at(part, refusal.Reason.WildcardAlone) }
+        else { fail refusal.at(part, refusal.Reason.LiteralArm) }
         first = false
         if !accept(mut p, words.Word.Comma) { return }
     }
@@ -999,10 +1003,10 @@ fn bound_literal(p: mut Parser) -> refusal.Refusal!usize {
     let sign = p.at
     let negative = accept(mut p, words.Word.Minus)
     let number = take(mut p)
-    if p.tree.code.tokens[number].kind != lexer.Kind.Number { fail blame(mut p, number, refusal.Refusal.LiteralArm) }
+    if p.tree.code.tokens[number].kind != lexer.Kind.Number { fail refusal.at(number, refusal.Reason.LiteralValue) }
     match numbers.value_of(text(p, number)) {
-        numbers.Value.Fraction { fail blame(mut p, number, refusal.Refusal.LiteralArm) }
-        numbers.Value.Malformed { fail blame(mut p, number, refusal.Refusal.Number) }
+        numbers.Value.Fraction { fail refusal.at(number, refusal.Reason.LiteralValue) }
+        numbers.Value.Malformed { fail refusal.at(number, refusal.Reason.Number) }
         _ {}
     }
     let literal = try node(mut p, trees.Kind.Number, number)
@@ -1012,18 +1016,18 @@ fn bound_literal(p: mut Parser) -> refusal.Refusal!usize {
 
 // Enum.Variant with its payload or fields, or several variants without any.
 fn variants(p: mut Parser) -> refusal.Refusal!void {
-    if is_literal_head(p) { fail blame(mut p, p.at, refusal.Refusal.LiteralArm) }
+    if is_literal_head(p) { fail refusal.at(p.at, refusal.Reason.LiteralArm) }
     let enum_type = try typ(mut p, enum_is_qualified(p), false)
     let payload = try variant(mut p)
     while accept(mut p, words.Word.Comma) {
         let token = p.at
-        if payload { fail blame(mut p, token, refusal.Refusal.ArmForm) }
-        if is_name(p, 0) and is_blank(p, token) { fail blame(mut p, token, refusal.Refusal.WildcardArm) }
+        if payload { fail refusal.at(token, refusal.Reason.ArmPayload) }
+        if is_name(p, 0) and is_blank(p, token) { fail refusal.at(token, refusal.Reason.WildcardAlone) }
         let other = try typ(mut p, enum_is_qualified(p), false)
-        if !types.same(p.tree, enum_type, other) { fail blame(mut p, token, refusal.Refusal.ArmForm) }
+        if !types.same(p.tree, enum_type, other) { fail refusal.Refusal.ArmEnum { other: other as u32, first: enum_type as u32 } }
         try expect(mut p, words.Word.Dot)
         try name(mut p)
-        if word(p, 0) == words.Word.OpenParen or field_pattern_follows(p) { fail blame(mut p, p.at, refusal.Refusal.ArmForm) }
+        if word(p, 0) == words.Word.OpenParen or field_pattern_follows(p) { fail refusal.at(p.at, refusal.Reason.ArmPayload) }
     }
 }
 
