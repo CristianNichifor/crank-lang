@@ -1996,6 +1996,17 @@ waiting for descendants to close their ends. Later writes may fail with a
 broken pipe. Other hosts, `process.run` and the maximum limit use seekable
 temporary files with no bound on the size of the full output.
 
+[`process.Children`](docs/reference/process.md#several-programs-at-once) owns
+several running programs. `process.children(mut space)` makes one,
+`process.start(access, mut running, command, tag, limit)` launches a program and
+returns, and `process.wait_any(mut running, mut output, mut errors)` sleeps until
+one has ended. It appends the captured output and returns `None`, or an `Ended`
+with the tag, status and truncation flags. Of several that have ended, the one
+started first comes first. `process.count(running)` counts those not yet returned.
+Standard input of these children is empty. Destroying a `Children` kills and
+reaps the direct children that still run; a trap does not. Only `start` needs
+`ref ProcessAccess`. Tests: `tests/test_process_children.py`.
+
 On Linux, [two-stage pipelines](docs/reference/process-pipelines.md) use
 `process.pipeline_timeout(access, first, second, input, mut output, mut errors, limit, timeout_ms)`.
 The first stage receives the input slice and pipes stdout to the second.
@@ -3235,7 +3246,7 @@ codec = []
 | --- | --- |
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
-| `process` | `process.run`, `run_limited`, `run_timeout`, `run_env_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
+| `process` | `process.run`, `process.start`, `run_limited`, `run_timeout`, `run_env_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
 | `network` | Request, claim, read, write or release the host-granted connection (`core:net`) |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |

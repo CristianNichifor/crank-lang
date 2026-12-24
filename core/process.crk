@@ -1,9 +1,11 @@
 module core.process
 
+import "base:cleanup"
 import "base:mem"
 import "core:byte_builder"
 import "core:host"
 import "core:environment"
+import "core:option"
 
 // Child programs, behind the process right of the Host (permission `process`).
 // A Command holds the program and its arguments; run starts it, waits for it to
@@ -39,15 +41,15 @@ export fn add(program: mut Command, argument: []u8) -> Error!void {
     }
     // Keep push's geometric growth. A bulk append can reserve exactly
     // the argument bytes and force another allocation for the terminator.
-    let start = program.words.len
+    let before = program.words.len
     for byte in argument {
         buffer.push(mut program.words, byte) catch |why| {
-            buffer.truncate(mut program.words, start)
+            buffer.truncate(mut program.words, before)
             fail why
         }
     }
     buffer.push(mut program.words, 0) catch |why| {
-        buffer.truncate(mut program.words, start)
+        buffer.truncate(mut program.words, before)
         fail why
     }
 }
@@ -165,10 +167,10 @@ fn drain(handle: i32, into: mut ByteBuilder, limit: usize) -> Error!bool {
     while true {
         mut size = chunk.len
         if remaining < size { size = remaining + 1 }
-        let count = host_process_read(handle, mut chunk[0..size])
-        if count < 0 { fail Error.ProcessFailed }
-        if count == 0 { return false }
-        let received = count as usize
+        let got = host_process_read(handle, mut chunk[0..size])
+        if got < 0 { fail Error.ProcessFailed }
+        if got == 0 { return false }
+        let received = got as usize
         if received > remaining {
             if remaining > 0 { try byte_builder.append_slice(mut into, chunk[0..remaining]) }
             return true
@@ -176,6 +178,81 @@ fn drain(handle: i32, into: mut ByteBuilder, limit: usize) -> Error!bool {
         try byte_builder.append_slice(mut into, chunk[0..received])
         remaining -= received
     }
+}
+
+// Several programs at once. Each running child has one slot of bytes: 56 that belong
+// to the host, the tag at 56 and the limit at 64. An ended child leaves in its slot
+// the handles of its captured output, as run gets them, and its status at 40.
+const SLOT_BYTES: usize = 72
+
+// Owns the children that it started. When it is destroyed, which happens after its
+// last use, it kills and reaps those that still run.
+pub type Children { private slots: Buffer(u8) }
+
+impl cleanup.Cleanup for Children {
+    fn cleanup(self: mut Children) {
+        if self.slots.len > 0 { let _status = host_process_stop(mut self.slots) }
+    }
+}
+
+pub type Ended {
+    // The number given to start.
+    tag: usize,
+    // As in Capture.
+    status: i32,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
+}
+
+export fn children(space: mut Allocator) -> Error!Children {
+    return Children { slots: try buffer.reserve(u8, mut space, 4 * SLOT_BYTES) }
+}
+
+// How many children were started and not yet handed back by wait_any.
+export fn count(running: ref Children) -> usize { return running.slots.len / SLOT_BYTES }
+
+// Start the program and return at once. Its standard input is empty. tag is the
+// caller's own number for it. limit bounds each stream as in run_limited.
+export fn start(access: ref host.ProcessAccess, running: mut Children, program: ref Command, tag: usize, limit: usize) -> Error!void {
+    if !host.process_can_run(access) { fail Error.ProgramNotAllowed }
+    let at = running.slots.len
+    // Room first: a child that runs has a slot.
+    mut slot = [72]u8 { repeat 0 }
+    store_limit(mut slot[0..64], tag)
+    store_limit(mut slot, limit)
+    try buffer.append(mut running.slots, slot)
+    let status = host_process_start(program.words, mut running.slots[at..])
+    if status == 0 { return }
+    buffer.truncate(mut running.slots, at)
+    if status == -4 { fail Error.ProgramNotFound }
+    if status == -5 { fail Error.ProgramNotAllowed }
+    fail Error.ProcessFailed
+}
+
+// Sleep until a child has ended and append what it wrote. Of several that have ended,
+// the one started first comes first. None when no child runs. After an error the child
+// that it is about is reaped and no longer counted, and the others go on.
+export fn wait_any(running: mut Children, output: mut ByteBuilder, errors: mut ByteBuilder) -> Error!option.Option(Ended) {
+    if running.slots.len == 0 { return option.Option(Ended).None }
+    let found = host_process_wait_any(mut running.slots)
+    if found < 0 { fail Error.ProcessFailed }
+    let at = (found as usize) * SLOT_BYTES
+    mut slot = [72]u8 { repeat 0 }
+    for i in 0..SLOT_BYTES { slot[i] = running.slots[at + i] }
+    for i in at + SLOT_BYTES..running.slots.len { running.slots[i - SLOT_BYTES] = running.slots[i] }
+    buffer.truncate(mut running.slots, running.slots.len - SLOT_BYTES)
+    mut tag: usize = 0
+    for i in 0..8 { tag = (tag << 8) | (slot[63 - i] as usize) }
+    mut limit: usize = 0
+    for i in 0..8 { limit = (limit << 8) | (slot[71 - i] as usize) }
+    let result = try collect(word(slot, 40), slot, mut output, mut errors, limit)
+    let ended = Ended {
+        tag,
+        status: result.status,
+        stdout_truncated: result.stdout_truncated,
+        stderr_truncated: result.stderr_truncated,
+    }
+    return option.Option(Ended).Some(ended)
 }
 
 // Both statuses are observable even when one stage exits early.

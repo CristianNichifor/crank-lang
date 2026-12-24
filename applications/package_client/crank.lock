@@ -1,6 +1,6 @@
 # crank.lock: written by "crank lock"; do not edit
 lock = 1
-compiler = "crank sha256:17ec2f42922ae812718335336dd34347e6c22f943a31b90aae48227b4d552ea4"
+compiler = "crank sha256:5f86cd26b57739dbf7498014931a7eae09a04f163ab6b350a24c8474b7a864be"
 
 [[root]]
 name = "rates"
