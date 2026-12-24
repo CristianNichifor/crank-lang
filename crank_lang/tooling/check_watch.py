@@ -1,0 +1,217 @@
+"""crank check --watch: check, wait until a file that the check depends on changes, and check again.
+
+Each round is the command `crank check` itself, run in this process on the same words, so its answer cannot
+differ from the one of a new process by its form. Only the source of its results is another: a ModuleStore in
+memory in place of the files of --cache on. When the store cannot answer, the round runs the ordinary check.
+
+What to watch comes from the check: target_files.asked() is called with every file and folder that an answer
+depends on, also with one that does not exist. The files are polled, since no notification of the standard
+library works on every system. An answer is held back until the files it was made from are seen unchanged.
+"""
+from contextlib import redirect_stderr, redirect_stdout
+import gc
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import select
+from stat import S_IFMT, S_ISDIR, S_ISREG
+import sys
+import time
+
+from crank_lang.frontend import frontend, target_files
+from crank_lang.incremental.module_store import ModuleStore, WholeProgram
+from crank_lang.incremental.program_join import session_request
+
+POLL = 0.05      # seconds between two looks at the files after a change
+IDLE = 0.2       # and when nothing has changed for a while
+BUSY_POLLS = 600  # looks before the pace is that of IDLE
+SWEEP = 25       # every so many looks, files are read even when their size and times are as before
+SETTLE = 0.02    # seconds in which a changed file must stay as it is before it is checked
+GONE = 10        # so many times SETTLE for a file that is gone or empty: a save may be between two steps
+SETTLES = 150    # looks after which files that keep changing are checked as they are
+RETRIES = 3      # checks of one round whose files changed meanwhile, before an answer is given all the same
+SPARE_FILES = 64  # files that a store may remember besides twice those of the program
+
+
+class Closed(Exception):
+    """Nobody reads the output any more."""
+
+
+def stamp(path):
+    """What the file system says about a path without reading it, or None when there is nothing."""
+    try: found = os.stat(path)
+    except (OSError, ValueError): return None
+    return found.st_mode, found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
+
+
+def content(path, seen):
+    """What a check can see of a path with this stamp."""
+    if seen is None: return None
+    try:
+        if S_ISDIR(seen[0]):
+            # nearest_config refuses another spelling of crank.toml; crank.toml itself is watched as a file.
+            return "folder", tuple(sorted(name for name in os.listdir(path) if name != "crank.toml" and name.lower() == "crank.toml"))
+        if not S_ISREG(seen[0]): return "other", S_IFMT(seen[0])
+        # The place matters too: a link to an equal file elsewhere gives other imports.
+        with open(path, "rb") as stream: return "file", os.path.realpath(path), sha256(stream.read()).digest()
+    except OSError as error: return "unreadable", error.errno
+
+
+class Files:
+    """The files and folders that the last check asked for, as they were when it first asked."""
+
+    def __init__(self):
+        self.held, self.before = {}, {}  # path -> (stamp, content)
+
+    def forget(self, paths):
+        """Read these again when they are asked for, whatever their stamps say."""
+        for path in paths: self.held.pop(path, None)
+
+    def __enter__(self):
+        """Note what the check inside the block asks for."""
+        self.before, self.held = self.held, {}
+        target_files.ASKED[0] = self.note
+        return self
+
+    def __exit__(self, *_):
+        target_files.ASKED[0] = None
+        self.before = {}
+
+    def note(self, path):
+        path = str(path)
+        if path in self.held: return
+        seen, known = stamp(path), self.before.get(path)
+        self.held[path] = known if known is not None and known[0] == seen else (seen, content(path, seen))
+
+    def changed(self, read=False):
+        """{path: (stamp, content)} of what is no longer as it was. With read, equal stamps are not believed."""
+        found = {}
+        for path, held in self.held.items():
+            seen = stamp(path)
+            if seen == held[0] and (not read or seen is None): continue
+            now = seen, content(path, seen)
+            if now[1] != held[1]: found[path] = now
+            elif seen != held[0]: self.held[path] = now
+        return found
+
+
+def _unfinished(states):
+    return any(seen is None or S_ISREG(seen[0]) and seen[3] == 0 for seen, _ in states)
+
+
+class Watch:
+    """check(stored) -> (status, output, errors) is one ordinary check. sleep and closed can be replaced by a test."""
+
+    def __init__(self, check, publish, *, sleep=time.sleep, closed=lambda: False):
+        self.check, self.publish, self.sleep, self.closed = check, publish, sleep, closed
+        self.files, self.store = Files(), None
+
+    def stored(self, file):
+        """(Checked, the store) of a program without a fault; (None, the store) when the ordinary check must answer."""
+        entry, store = Path(file).resolve(), self.store
+        if store is None or store.entry != entry or len(store.files) > 2 * len(store.modules) + SPARE_FILES:
+            store = self.store = ModuleStore(entry)
+        try: found = store.check_modules()
+        except WholeProgram: return None, store
+        # Only what the program imports now: the rest would stay for as long as the session does.
+        store.modules = {path: store.modules[path] for path in (*store.modules[store.entry].reach, store.entry)}
+        return found, store
+
+    def settle(self, read=False):
+        """Wait until the changed files stay as they are; the paths that then differ from what was checked."""
+        last, quiet = self.files.changed(read), 0
+        for _ in range(SETTLES):
+            if not last: break
+            self.sleep(SETTLE)
+            now = self.files.changed(read)
+            quiet = quiet + 1 if now == last else 0
+            last = now
+            if quiet >= (GONE if _unfinished(now.values()) else 1): break
+        return set(last)
+
+    def wait(self):
+        """Return the paths that changed, once some did."""
+        looks = 0
+        while True:
+            self.sleep(POLL if looks < BUSY_POLLS else IDLE)
+            if self.closed(): raise Closed
+            looks += 1
+            read = looks % SWEEP == 0
+            if self.files.changed(read) and (found := self.settle(read)): return found
+
+    def round(self, number, changed):
+        with session_request():
+            for _ in range(RETRIES):
+                _as_a_new_process()
+                self.files.forget(changed)
+                with self.files: answer = self.check(self.stored)
+                moved = self.files.changed()
+                if not moved: break
+                # Files changed under the check, so it may have seen half of an edit.
+                changed = changed | moved.keys()
+                self.settle()
+            self.publish(number, sorted({os.path.realpath(path) for path in changed}) if number > 1 else [], len(self.files.held), *answer)
+        gc.collect()  # the answer is given, and what the check left in cycles is not to add up
+
+    def run(self):
+        number, changed = 1, set()
+        while True:
+            self.round(number, changed)
+            changed = self.wait()
+            number += 1
+
+
+def _as_a_new_process():
+    """What the parser keeps for a whole process starts again."""
+    for flag in (frontend._TASK_FORMS_PARSED, frontend._ERROR_TEXT_PARSED, frontend._ERROR_INCLUDE_PARSED, frontend._ESCAPING_PARSED): flag[0] = False
+    frontend._under_core.cache_clear()
+
+
+def captured(command, words):
+    """check for Watch: the command main of crank.py on these words, with what it prints kept."""
+    def check(stored):
+        output, errors = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors): status = command(words, stored)
+        return status, output.getvalue(), errors.getvalue()
+    return check
+
+
+def publish_json(number, changed, watched, status, output, errors):
+    sys.stderr.write(errors)
+    sys.stdout.write(json.dumps({**json.loads(output), "round": number, "changed": changed}) + "\n")
+    sys.stdout.flush()
+
+
+def publish_text(number, changed, watched, status, output, errors):
+    here = os.path.join(os.path.realpath(os.curdir), "")
+    names = ", ".join(path.removeprefix(here) for path in changed)
+    sys.stdout.write(f"== round {number}{': ' + names + ' changed' if names else ''}\n{output}")
+    sys.stdout.flush()
+    sys.stderr.write(errors)
+    sys.stderr.flush()
+    sys.stdout.write(f"== round {number}: {'failed' if status else 'ok'}, watching {watched} paths\n")
+    sys.stdout.flush()
+
+
+def output_closed():
+    """A function that says whether the reader of standard output is gone, where the system can tell."""
+    try:
+        poller = select.poll()
+        poller.register(sys.stdout.fileno(), 0)  # errors and a hangup are always reported
+    except (AttributeError, OSError, ValueError): return lambda: False
+    return lambda: bool(poller.poll(0))
+
+
+def watch(command, words, as_json):
+    """Run crank check --watch until Ctrl-C or until nobody reads the output."""
+    try: Watch(captured(command, words), publish_json if as_json else publish_text, closed=output_closed()).run()
+    except KeyboardInterrupt: return 130
+    except (Closed, BrokenPipeError):
+        # Python flushes both streams at exit, and must not find the closed pipe there.
+        null = os.open(os.devnull, os.O_WRONLY)
+        for stream in (sys.stdout, sys.stderr):
+            try: os.dup2(null, stream.fileno())
+            except (OSError, ValueError): pass
+        return 0
