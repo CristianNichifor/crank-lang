@@ -1,0 +1,66 @@
+// A task fails while its siblings hold owned results. The results the scope never read are
+// released, each once and in reverse spawn order, whichever task fails.
+import "base:cleanup"
+import "base:mem"
+
+error Error { include task.Error, include mem.Error, Refused, Stopped }
+
+// A second destruction of one value divides by zero.
+type Once { bytes: Buffer(u8), armed: i64 }
+impl cleanup.Cleanup for Once { fn cleanup(self: mut Self) { self.armed = 1 / self.armed - 1 } }
+type Loud { id: i64 }
+impl cleanup.Cleanup for Loud { fn cleanup(self: mut Self) { print("drop", self.id) } }
+
+// The loop makes a task long enough for the pool.
+fn filled(id: i64, refuse: bool) -> Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, 8)
+    for i in 0..bytes.len { bytes[i] = id as u8 }
+    if refuse { fail Error.Refused }
+    return move bytes
+}
+fn once(id: i64, refuse: bool) -> Error!Once { return Once { bytes: try filled(id, refuse), armed: 1 } }
+fn loud(id: i64) -> Error!Loud { return Loud { id } }
+fn stop(now: bool) -> Error!i64 {
+    if now { fail Error.Stopped }
+    return 1
+}
+
+fn joined(executor: task.Executor, failing: i64) -> Error!i64 {
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, filled(1, failing == 1)
+        let b = try spawn tasks, once(2, failing == 2)
+        let c = try spawn tasks, loud(3)
+        let d = try spawn tasks, filled(4, failing == 3)
+    }
+    return 0
+}
+
+fn stepped(executor: task.Executor, failing: i64) -> Error!i64 {
+    mut sum: i64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, once(1, failing == 1)
+        let b = try spawn tasks, filled(2, false)
+        sum += try stop(failing == 2)
+        let first = try task.join(move a)
+        sum += first.armed
+        try task_scope inner = task.scope(executor, task.Policy.join_all) {
+            let c = try spawn inner, filled(3, failing == 3)
+            let d = try spawn inner, once(4, false)
+        }
+        sum += (try task.join(move b)).len as i64
+    }
+    return sum
+}
+
+fn all(executor: task.Executor) {
+    for failing in 0..4 as i64 {
+        print("joined", joined(executor, failing) catch -1, live_allocations())
+        print("stepped", stepped(executor, failing) catch -1, live_allocations())
+    }
+}
+
+fn main(host: Host) {
+    all(task.sequential())
+    all(task.parallel(host))
+}

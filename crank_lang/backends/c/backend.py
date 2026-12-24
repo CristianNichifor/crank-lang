@@ -3739,6 +3739,9 @@ class CBackend(NativeBoundsFacts):
         for value, param, by_address, mutable in zip(values, params, readonly, lent):
             if not by_address and not mutable: self.clear(value, param)  # the frame or the callee owns a moved argument now
         self.env[n.value] = local
+        # Registered here, so owners end in reverse spawn order as on the interpreter. Every
+        # exit waits for the group first, so none destroys the local before it is written.
+        if owns(ty, self.ir.records): self.scopes.current.add_owner(local, ty)
         if file_executor is not None:
             return frame, local, file_executor
         self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local, executor)
