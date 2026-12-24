@@ -2738,6 +2738,10 @@ class CBackend(NativeBoundsFacts):
             into = self.place(target)
             params.extend((f"{into}.data", str(self.length(into, self.ty(target)))))
             return self.temporary(ty, f"uni_process_pipeline({','.join(params)})")
+        if name == "host_process_inherit":
+            self.uses_files = self.uses_process = self._body_uses_process = True
+            words = self.expr(args[0])
+            return self.temporary(ty, f"uni_process_inherit({words}.data,{self.length(words, self.ty(args[0]))})")
         if name == "host_process_run":
             self.uses_files = self.uses_process = self._body_uses_process = True
             words=self.expr(args[0]); into=self.place(args[1].children[0])
@@ -4782,6 +4786,8 @@ void crank_run_guarded(void (*test)(void)) {
             header += "#else\n" + self.runtime_text("c_process_runtime.h") + "\n#endif\n"
             if any("uni_process_pipeline(" in body for body in bodies):
                 header += self.runtime_text("c_process_pipeline.h") + "\n"
+            if any("uni_process_inherit(" in body for body in bodies):
+                header += self.runtime_text("c_process_inherit.h") + "\n"
         if any("uni_enlarge(" in body for body in bodies):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):

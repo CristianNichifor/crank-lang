@@ -6,8 +6,9 @@ and captures what it writes. The interpreter and hosted native builds support PO
 | Operation | Contract |
 | --- | --- |
 | `command(mut space, program) -> Error!Command` | A command that runs `program`, looked up on the `PATH` of the host when it names no folder. Its words live in `space`. |
-| `add(mut command, argument) -> Error!void` | Add one argument. An argument with a zero byte fails with `Failed`. A failed addition leaves the previous argument list intact. |
+| `add(mut command, argument) -> Error!void` | Add one argument. An argument with a zero byte fails with `ProcessFailed`. A failed addition leaves the previous argument list intact. |
 | `run(host.process, command, mut output, mut errors) -> Error!i32` | Start the program, wait for it to end, append what it wrote to stdout to `output` and what it wrote to stderr to `errors`, and return its exit status. A POSIX program ended by signal `n` gives `128 + n`. |
+| `run_inherit(host.process, command) -> Error!i32` | Start the program with the standard output and error of this one, wait for it to end and return its status as `run` does. Nothing is captured. |
 | `run_limited(host.process, command, mut output, mut errors, limit) -> Error!Capture` | Run once and append up to `limit` bytes to each builder. The result holds `status: i32`, `stdout_truncated: bool` and `stderr_truncated: bool`. |
 | `run_timeout(host.process, command, mut output, mut errors, limit, timeout_ms) -> WaitError!Capture` | Apply the same per-stream limit as `run_limited` and wait up to `timeout_ms: i32` milliseconds for the direct child. |
 | `run_group_timeout(host.process, command, mut output, mut errors, limit, timeout_ms) -> WaitError!Capture` | On Linux start a new session and signal its initial process group on timeout. |
@@ -19,7 +20,12 @@ entries. The operations in the table inherit the host environment. The host prep
 Without `TMPDIR`, POSIX uses `/tmp` and the Windows interpreter uses Python's
 temporary directory. Windows native builds use the host temporary path from
 `GetTempPathW`. If the selected directory is unusable or either capture cannot
-be prepared, all operations return `Failed` without starting the child.
+be prepared, all operations return `ProcessFailed` without starting the child.
+
+`run_inherit` captures nothing, so it prepares no files: what the child writes is seen
+while it runs, in any amount. What the program itself wrote before the call comes first.
+The right to start programs is enough to let one write to these streams; no output right
+is asked for. A standard stream that Windows reports as absent is the null device for the child.
 
 The `usize` limit applies separately to the new bytes from each stream. A
 flag is true only when the child wrote more than the limit on that stream.
@@ -45,7 +51,7 @@ counts on both pipes and reads only as much of each snapshot as needed.
 Descendants can contribute bytes before the snapshots. The host closes
 the pipes without waiting for descendants, so later writes may fail with
 a broken pipe. If capture fails while the child is running, the host requests
-termination and reaps it before returning `Failed`. There is no retry.
+termination and reaps it before returning `ProcessFailed`. There is no retry.
 
 On other hosts, and for `run` or the maximum `usize` limit on Linux, the
 child writes directly to seekable temporary files. Storage for the full
@@ -54,15 +60,15 @@ output is unbounded even when the number of bytes appended is limited.
 ## Wait budgets
 
 `run` and `run_limited` wait indefinitely. For either timed operation, a negative
-budget fails with `Failed` before launch. Zero launches the child and checks
+budget fails with `ProcessFailed` before launch. Zero launches the child and checks
 for immediate completion. The wait budget starts after launch and excludes
 setup, termination, reaping and reading the captures. The call can therefore
 take longer than the budget.
 
 When the wait expires, the host requests forced termination of the direct
 child, waits for exit and discards both captures. A successful cleanup
-returns `WaitError.TimedOut` with both builders unchanged. A cleanup failure
-returns `Failed`. Descendants can continue running. The command may already
+returns `WaitError.ProcessTimedOut` with both builders unchanged. A cleanup failure
+returns `ProcessFailed`. Descendants can continue running. The command may already
 have had effects, and the host never starts it again automatically. POSIX
 embedders must leave reaping of these children to the runtime.
 
@@ -73,7 +79,7 @@ receive the same termination request if the command times out. It has
 the same arguments, capture limits and wait budget as `run_timeout`.
 The child starts in a new session without a controlling terminal. Standard
 input is still inherited. The native runtime requires `POSIX_SPAWN_SETSID`.
-On unsupported hosts the operation returns `Failed` before launch.
+On unsupported hosts the operation returns `ProcessFailed` before launch.
 Linux embedders must leave the default `SIGCHLD` disposition in place and
 allow only the runtime to reap this child.
 
@@ -89,11 +95,13 @@ ends the wait without a group signal, even if helpers remain.
 
 | Variant | When |
 | --- | --- |
-| `NotFound` | no program of that name, also on the `PATH` |
-| `PermissionDenied` | the host refused to start it, or the token lacks the right |
-| `Failed` | the program could not be started or waited for, a capture read, write or close failed, or an argument holds a zero byte |
+| `ProgramNotFound` | no program of that name, also on the `PATH` |
+| `ProgramNotAllowed` | the host refused to start it, or the token lacks the right |
+| `ProcessFailed` | the program could not be started or waited for, a capture read, write or close failed, or an argument holds a zero byte |
 
-`process.WaitError` includes `process.Error` and adds `TimedOut`.
+`process.WaitError` includes `process.Error` and adds `ProcessTimedOut`.
+No variant shares its name with one of another error enum of `core`, so a program can
+include `process.WaitError` beside `fs.Error`, `net.Error` or `random.Error`.
 
 All operations attempt to close both captures even on error. A read or allocation
 failure takes precedence over a close error. Bytes already appended stay in
@@ -124,8 +132,8 @@ relative path such as `.\tool.exe`. The launcher passes the absolute
 executable path to Windows and uses Microsoft C runtime argument quoting.
 It does not invoke a shell or accept batch files.
 
-A malformed argument or unsupported executable name returns `Failed`.
-An exit code above 2,147,483,647 also returns `Failed` after the child has
+A malformed argument or unsupported executable name returns `ProcessFailed`.
+An exit code above 2,147,483,647 also returns `ProcessFailed` after the child has
 run. Such a status cannot fit a nonnegative `i32`. The builders remain
 unchanged in this case.
 

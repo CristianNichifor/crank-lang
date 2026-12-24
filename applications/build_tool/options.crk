@@ -18,7 +18,7 @@ pub type Options { mode: Mode, file: Buffer(u8), targets: Buffer(Buffer(u8)) }
 pub fn parse(space: mut Allocator, arguments: []u8) -> Error!Options {
     mut options = Options {
         mode: Mode.Build,
-        file: try clone(mut space, view("build.targets")),
+        file: try clone(mut space, "build.targets"),
         targets: try buffer.reserve(Buffer(u8), mut space, 0),
     }
     mut wants_file = false

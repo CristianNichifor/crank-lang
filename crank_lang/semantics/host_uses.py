@@ -21,7 +21,7 @@ UNOWNED = "(no library)"
 _KNOWN_NODES = _EFFECT_NODES | {"static_table", "c_function", "c_null"}
 # Every intrinsic that reaches the host has exactly one name here.
 HOST_FUNCTIONS = {
-    "host_process_pipeline": "process",
+    "host_process_pipeline": "process", "host_process_inherit": "process",
     "host_path_open": "anywhere", "host_process_run": "process", "host_process_read": "process", "host_process_close": "process",
     "host_file_read_cancel": "files",
     "host_file_read_at_cancel": "files",

@@ -558,6 +558,16 @@ def _string_literal(node):
     return node.kind == "literal" and type(node.value) is str
 
 
+def _place_text(node):
+    """A place as the source writes it, with ... for a part that is not a plain name or number."""
+    if node.kind == "name": return re.sub(r"\bm\d+__", "", str(node.value))
+    if node.kind == "literal" and type(node.value) is int: return str(node.value)
+    if node.kind == "deref": return _place_text(node.children[0])
+    if node.kind == "member": return f"{_place_text(node.children[0])}.{node.value}"
+    if node.kind == "index": return f"{_place_text(node.children[0])}[{_place_text(node.children[1])}]"
+    return "..."
+
+
 def _untyped_argument(parameter, arg):
     """Whether arg takes its type from the parameter: a literal, or a constructor without type arguments."""
     return _numeric_literal(arg) or "open_data" in arg.attrs or parameter.attrs["type"].name == "slice" and _string_literal(arg)
@@ -606,7 +616,7 @@ HOST_CANCELLABLE_IO = {
 HOST_NETWORK_GRANT_INTRINSICS = frozenset({'host_net_grant_claim', 'host_net_grant_read', 'host_net_grant_write', 'host_net_grant_close', 'host_net_grant_wait'})
 HOST_FILE_INTRINSICS = frozenset({"host_net_read_cancel", "host_net_write_cancel", "host_net_take", "host_net_read", "host_net_write", "host_net_close",
                                   "host_path_open", "host_file_sync", "host_file_modified_ns", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
-                                  "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_pipeline", "host_process_run", "host_process_read", "host_process_close"}) | frozenset(HOST_CANCELLABLE_IO)
+                                  "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_pipeline", "host_process_run", "host_process_inherit", "host_process_read", "host_process_close"}) | frozenset(HOST_CANCELLABLE_IO)
 HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere", "process"}
 def is_host(declaration):
     """Whether this is the Host record of core.host: the capability type with these fields."""
@@ -3864,6 +3874,31 @@ class Checker(ViewTypes):
         node.children = [Node("name", node.token, "view"), Node("literal", node.token, node.value)]
         node.kind, node.value = "call", None
         return self.expr(node)
+    def read_operand(self, node):
+        """The type of an operand that ==, assert_equal or clone only reads.
+
+        An array, Buffer or slice behind a ref or inside an owning element is read
+        in place, as view(place): neither the descriptor nor an owner is copied."""
+        ty = self.expr(node, readonly_slice=True)
+        attrs = node.attrs
+        if ty.name not in _VIEWED_NAMES or not ("borrowed_projection" in attrs or "owning_element_projection" in attrs):
+            return ty
+        fault = self.projection_fault(node, ty)
+        if fault is None: return ty
+        if self.buffer_element_kind(ty.elem, site=node) not in {"copy", "dependent"}: self.fail("E122", fault, node)
+        return self.view_place(node)
+    def view_place(self, node):
+        """Rewrite a place to view(place)."""
+        place = Node(node.kind, node.token, node.value, node.children, node.attrs)
+        node.kind, node.value, node.attrs = "call", None, {}
+        node.children = [Node("name", node.token, "view"), place]
+        return self.expr(node)
+    def match_text(self, a, at, b, bt):
+        """The types of two compared operands, where a string literal beside bytes stands for its bytes."""
+        def holds_bytes(ty): return ty.name in _VIEWED_NAMES and ty.elem == _BYTE_VIEW.elem
+        if at == STRING and holds_bytes(bt) and _string_literal(a): at = self.literal_view(a)
+        elif bt == STRING and holds_bytes(at) and _string_literal(b): bt = self.literal_view(b)
+        return at, bt
     def expect_data(self, want, node):
         """Supply a known type to a call or open constructor before checking it."""
         if want is None: return
@@ -3928,7 +3963,8 @@ class Checker(ViewTypes):
                     else text if (text := text_hint(self, want, got)) is not None
                     else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
                     else "Pass task.sequential() or task.parallel(host)." if want == TASK_EXECUTOR
-                    else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want == _BYTE_VIEW
+                    else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want.name in _VIEWED_NAMES and want.elem == _BYTE_VIEW.elem
+                    else "" if want.name in _VIEWED_NAMES or got.name in _VIEWED_NAMES
                     else "Use an explicit 'as' conversion if appropriate.")
             if node.kind == "name" and want.name in INTEGER_RANGES and want.elem is None:
                 start = next((scope[node.value].literal_start for scope in reversed(self.scopes) if node.value in scope), None)
@@ -4212,7 +4248,7 @@ class Checker(ViewTypes):
                                 if part != VOID: self.valid_type(part, p, True)
                         else: self.valid_type(p.attrs["type"], p, True)
                         if p.attrs['type'].name == 'slice' and p.attrs['mutable'] and self.owning_element(p.attrs['type'].elem):
-                            self.fail('E172', 'Views of owning elements are read-only', p)
+                            self.fail('E172', 'Views of owning elements are read-only', p, self.owning_view_help(n, p))
                         if borrowed_type(p.attrs["type"]) and p.attrs["mutable"]:
                             self.fail("E172", "Borrowed descriptors are immutable", p)
                         if p.attrs["type"].name in ALLOCATOR_TYPES and not p.attrs["mutable"]:
@@ -5012,6 +5048,12 @@ class Checker(ViewTypes):
         # as Buffer; their template name alone is not in concrete records yet.
         return self.buffer_element_kind(ty) == 'owning' or self.owns_value(ty)
 
+    def owning_view_help(self, fn, parameter):
+        """What to write where a mut []T would view owners."""
+        if re.search(r"/core/sort(_by)?\.crk$", (fn.token.file or "").replace("\\", "/")):
+            return "sort_by.unstable_owned(mut items, before) of core:sort_by sorts a Buffer whose elements own storage."
+        return f"Take {parameter.value}: mut Buffer({self.type_display(parameter.attrs['type'].elem)}); buffer.swap exchanges two of its elements."
+
     def owns_value(self, ty):
         from crank_lang.semantics.ownership import owns
         if ty.name in {'slice', 'ref'}: return False
@@ -5031,15 +5073,19 @@ class Checker(ViewTypes):
         borrowed = attrs.get("borrowed_projection")
         if not (owning or borrowed) or (readonly_slice and ty.name in _VIEWED_NAMES):
             return
-        if owning:
-            if not self.plain_value(ty):
-                self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
+        fault = self.projection_fault(n, ty, owning_ok)
+        if fault is not None:
+            self.fail("E122", fault, n, f"Write view({_place_text(n)}) to read it in place." if ty.name in _VIEWED_NAMES else "")
+    def projection_fault(self, n, ty, owning_ok=False):
+        """Why a marked projection cannot be read as a value of its own, or None."""
+        attrs = n.attrs
+        if attrs.get("owning_element_projection") and not owning_ok:
             # A plain value also passes the borrowed rule below, which asks the same question.
-            return
-        if attrs.get("alias_mut") and (owning_ok or not self.owns_value(ty)):
-            return
-        if not self.plain_value(ty) and not self.derived_equal():
-            self.fail("E122", "A borrowed aggregate requires a projection or a read-only view", n)
+            return None if self.plain_value(ty) else "Owning buffer elements expose only read-only scalar projections"
+        if not attrs.get("borrowed_projection") or attrs.get("alias_mut") and (owning_ok or not self.owns_value(ty)):
+            return None
+        if self.plain_value(ty) or self.derived_equal(): return None
+        return "A borrowed aggregate requires a projection or a read-only view"
     def derived_equal(self):
         # The generated equal() of impl Equal from fields only reads both operands of its one ==.
         return self.current is not None and bool(self.current.attrs.get("from_fields"))
@@ -5392,11 +5438,12 @@ class Checker(ViewTypes):
             def peer(ty, operators):
                 ty = ty.elem if ty.name == "ref" else ty
                 return _TIME_COUNT if ty == TIME_DURATION and n.value in operators else ty
+            read = self.read_operand if n.value in {"==", "!="} else self.expr
             if waiting: bt = self.expr(b); at = self.typed_constant(a, peer(bt, {"*"})) or self.expr(a)
             else:
-                at = self.expr(a)
+                at = read(a)
                 if n.value == "catch" or n.value in {"==", "!="} and "open_data" in b.attrs: self.expect_data(at, b)
-                bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, peer(at, {"*", "/"})) or self.expr(b)
+                bt = n.value not in {"catch", "and", "or"} and not literal_arithmetic(a) and self.typed_constant(b, peer(at, {"*", "/"})) or read(b)
             if n.value != "catch":
                 at = self.read_through(a, at); bt = self.read_through(b, bt)
                 if self.program.attrs.get("has_simd") or at.name.startswith("@data_") or bt.name.startswith("@data_") or at.name == "@simd.Vector" or bt.name == "@simd.Vector":
@@ -5428,9 +5475,7 @@ class Checker(ViewTypes):
                     self.contains_owning_buffer(ty, include_byte_builder=True) for ty in (at, bt)):
                 self.fail("E122", "Cannot compare values containing ByteBuilder or owning buffer elements", n)
             if n.value in {"==", "!="}:
-                def holds_bytes(ty): return ty.name in {"array", "slice", "buffer"} and ty.elem == _BYTE_VIEW.elem
-                if at == STRING and holds_bytes(bt) and _string_literal(a): at = self.literal_view(a)
-                elif bt == STRING and holds_bytes(at) and _string_literal(b): bt = self.literal_view(b)
+                at, bt = self.match_text(a, at, b, bt)
             if n.value in {"==", "!="} and (equal := self.user_equality(at, n)) is not None:
                 # One equality: == on a record or enum is Equal.equal, != its negation.
                 call = Node("call", n.token, children=[Node("name", n.token, equal), a, b])
@@ -5876,8 +5921,11 @@ class Checker(ViewTypes):
             self.fail("E246", "slab_reserve requires a copyable element type", args[0])
         self.allocation_authority(args[at])
         if name == "clone":
-            ty = self.expr(args[1])
-            if ty.name not in {"buffer", "slice"}: self.fail("E103", "clone requires a Buffer or a slice", n)
+            ty = self.read_operand(args[1])
+            if ty == STRING and _string_literal(args[1]): ty = self.literal_view(args[1])
+            if ty.name not in {"buffer", "slice"}:
+                self.fail("E103", "clone requires a Buffer or a slice", n,
+                          f"Write view({_place_text(args[1])}) to copy {'the bytes of a str' if ty == STRING else 'an array'}." if ty == STRING or ty.name == "array" else "")
             if is_slab(ty): self.fail("E243", "A Slab cannot be cloned: its ids would index the copy unchecked", n)
             if ty.name == "slice":
                 if self.buffer_element_kind(ty.elem, site=args[1]) not in {"copy", "dependent"}:
@@ -6372,7 +6420,7 @@ class Checker(ViewTypes):
             types = []
             for a in args:
                 if types and name == "assert_equal": self.expect_data(types[0], a)
-                types.append(self.value_expr(a))
+                types.append(self.read_through(a, self.read_operand(a) if name == "assert_equal" else self.expr(a)))
             if any(borrowed_type(t) for t in types):
                 self.fail('E172', 'Inspect a borrowed result before formatting or comparing it', n)
             if name == "assert_equal" and len(args) == 2:
@@ -6406,9 +6454,14 @@ class Checker(ViewTypes):
                 return VOID
             if name == "assert" and len(args) == 1: self.expect_type(BOOL, types[0], args[0]); return VOID
             if name == "assert_equal" and len(args) == 2:
+                types = self.match_text(args[0], types[0], args[1], types[1])
                 if any(self.contains_owning_buffer(ty, include_byte_builder=True) for ty in types):
                     self.fail("E122", "Cannot compare values containing ByteBuilder or owning buffer elements", n)
-                self.expect_type(types[0], types[1], args[1]); return VOID
+                left, right = types
+                if left.name != right.name and left.name in _VIEWED_NAMES and right.name in _VIEWED_NAMES:
+                    # As with ==, storage of different kinds compares element by element.
+                    left, right = left.elem, right.elem
+                self.expect_type(left, right, args[1]); return VOID
             if name == "fail" and len(args) == 1:
                 if self.ret.name != "error" or self.in_fallible_test():
                     self.fail("E151", "fail requires an error-returning function", n, "In a test, use assert or a try that fails." if self.current.kind == "test" else "")
@@ -6609,7 +6662,7 @@ class Checker(ViewTypes):
                 self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
             return self.read_into_view(name, args[3])
         arity = {"host_net_take": 0, "host_net_close": 1, "host_net_read": 1, "host_net_write": 1,
-                 "host_file_close": 1, "host_process_close": 1, "host_file_sync": 1, "host_file_size": 1, "host_file_kind": 1, "host_stdin_read": 1, "host_random_fill": 1, "host_dir_create": 3, "host_dir_change": 3,
+                 "host_file_close": 1, "host_process_close": 1, "host_process_inherit": 1, "host_file_sync": 1, "host_file_size": 1, "host_file_kind": 1, "host_stdin_read": 1, "host_random_fill": 1, "host_dir_create": 3, "host_dir_change": 3,
                  "host_dir_rename": 3, "host_file_read_at": 3}.get(name, 2)
         if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
         if name in {"host_net_read_cancel", "host_net_write_cancel"}:
@@ -6635,7 +6688,7 @@ class Checker(ViewTypes):
             self.check_as(Ty("u64"), args[1])
             return Ty("i32")
         # The places of the []u8 arguments; the others are i32.
-        texts = {"host_net_write": {0}, "host_path_open": {0}, "host_dir_rename": {1, 2}}.get(name, {1})
+        texts = {"host_net_write": {0}, "host_path_open": {0}, "host_process_inherit": {0}, "host_dir_rename": {1, 2}}.get(name, {1})
         for index, arg in enumerate(args):
             if index in texts: self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
             else: self.check_as(Ty("i32"), arg)

@@ -69,9 +69,9 @@ can run fewer commands than it says.
 
 ## Limits
 
-- One command runs at a time. `process.run` waits for its program, and a task that starts one runs on
+- One command runs at a time. `process.run_inherit` waits for its program, and a task that starts one runs on
   its caller, so there is no `--jobs`.
-- What a command writes comes after its end, at most 16 MiB of each stream.
+- A command writes to the standard output and error of the tool, and reads its standard input.
 - Native only: Wasm cannot start programs (E209). The tests in `checks.crk` run on all backends.
 
 The code in `plan/` takes the target file apart and may use nothing of the host. `oracle.py`

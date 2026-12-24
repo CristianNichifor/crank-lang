@@ -292,6 +292,28 @@ def run(words, handles):
             except OSError: pass
 
 
+def inherit(words):
+    """Run the program of words to its end with the standard streams of this process: its status, as run gives it."""
+    if not words or words[-1] != 0: return FAILED
+    argv = words[:-1].split(b"\0")
+    if not argv[0]: return NOT_FOUND
+    executable = None
+    try:
+        if _WINDOWS:
+            argv = [word.decode("utf-8") for word in argv]
+            if len(subprocess.list2cmdline(argv).encode("utf-16-le")) >= 2 * 32767: return FAILED
+            executable = _windows_executable(argv[0], os.environ.get("PATH", ""))
+        # What the program wrote so far comes before what the child writes.
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None: stream.flush()
+        status = subprocess.run(argv, executable=executable, check=False).returncode
+    except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
+    except PermissionError: return PERMISSION_DENIED
+    except (OSError, ValueError): return FAILED
+    if _WINDOWS and not 0 <= status <= 0x7fffffff: return FAILED
+    return 128 - status if status < 0 else status
+
+
 def pipeline(first, second, data, handles):
     """Connect two children and pump input alongside both capture streams."""
     from contextlib import ExitStack

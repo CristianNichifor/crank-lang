@@ -27,20 +27,20 @@ pub fn check(space: mut Allocator, plan: ref read.Plan, problems: mut Buffer(mod
         if target.repeated { continue }
         for need in target.needs {
             if !map.contains(plan.names, need.text) {
-                try model.report(mut problems, need.place, model.What.UnknownTarget(try clone(mut space, view(need.text))))
+                try model.report(mut problems, need.place, model.What.UnknownTarget(try clone(mut space, need.text)))
             }
         }
         for file in target.outputs {
             if !try is_path(mut space, file, mut problems) { continue }
             if map.contains(makers, file.text) {
                 let first = (try map.get(makers, file.text)).line
-                try model.report(mut problems, file.place, model.What.MadeTwice { file: try clone(mut space, view(file.text)), first })
+                try model.report(mut problems, file.place, model.What.MadeTwice { file: try clone(mut space, file.text), first })
             } else {
                 try map.add(mut makers, file.text, Maker { target: at, line: file.place.line })
             }
         }
         if target.command.len == 0 and (target.outputs.len > 0 or target.inputs.len > 0) {
-            try model.report(mut problems, target.name.place, model.What.NoCommand(try clone(mut space, view(target.name.text))))
+            try model.report(mut problems, target.name.place, model.What.NoCommand(try clone(mut space, target.name.text)))
         }
     }
     for at in 0..plan.targets.len {
@@ -50,11 +50,11 @@ pub fn check(space: mut Allocator, plan: ref read.Plan, problems: mut Buffer(mod
             if !try is_path(mut space, file, mut problems) { continue }
             let maker = map.get(makers, file.text) catch continue
             if maker.target == at {
-                try model.report(mut problems, file.place, model.What.OwnOutput(try clone(mut space, view(file.text))))
+                try model.report(mut problems, file.place, model.What.OwnOutput(try clone(mut space, file.text)))
             } else if !try reaches(mut space, plan, at, maker.target) {
                 try model.report(mut problems, file.place, model.What.NotNeeded {
-                        file: try clone(mut space, view(file.text)),
-                        maker: try clone(mut space, view(plan.targets[maker.target].name.text)),
+                        file: try clone(mut space, file.text),
+                        maker: try clone(mut space, plan.targets[maker.target].name.text),
                 })
             }
         }
@@ -66,7 +66,7 @@ pub fn check(space: mut Allocator, plan: ref read.Plan, problems: mut Buffer(mod
 
 fn is_path(space: mut Allocator, file: ref model.Word, problems: mut Buffer(model.Problem)) -> mem.Error!bool {
     let _parsed = path.parse(mut space, file.text) catch {
-        try model.report(mut problems, file.place, model.What.BadPath(try clone(mut space, view(file.text))))
+        try model.report(mut problems, file.place, model.What.BadPath(try clone(mut space, file.text)))
         return false
     }
     return true

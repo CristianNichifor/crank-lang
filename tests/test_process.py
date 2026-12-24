@@ -35,7 +35,7 @@ fn main(host: Host) -> Error!void {
     print(try process.run(host.process, killed, mut more, mut less))
     let missing = try process.command(mut heap, "crank-no-such-program-here")
     let refused = process.run(host.process, missing, mut more, mut less) catch |e| {
-        print(e == process.Error.NotFound)
+        print(e == process.Error.ProgramNotFound)
         return
     }
 }
@@ -173,6 +173,44 @@ class ProcessTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertTrue(done.stdout.startswith(EXPECTED), done.stdout)
 
+    def test_inherited_streams_carry_what_the_child_writes(self):
+        script = ("import sys; sys.stdout.write('child ' + sys.stdin.read()); sys.stderr.write('problem'); sys.exit(3)"
+                  if WINDOWS else "read line; echo child $line; printf problem >&2; exit 3")
+        self.source.write_text('''import "core:fs"
+import "core:process"
+import "core:net"
+import "core:random"
+
+// No variant of core:process shares its name with one of another module.
+error Error { include fs.Error, include process.WaitError }
+error Others { include net.Error, include random.Error, include process.WaitError }
+
+fn start(host: ref Host, name: []u8, script: []u8) -> Error!i32 {
+    mut heap = system_allocator()
+    mut command = try process.command(mut heap, name)
+    try process.add(mut command, "-c")
+    try process.add(mut command, script)
+    return try process.run_inherit(host.process, command)
+}
+
+fn main(host: Host) -> Error!void {
+    print("before")
+    print("status", try start(host, "SHELL", "SCRIPT"))
+    let status = start(host, "crank-no-such-program-here", "") catch |why| {
+        print(why == Error.ProgramNotFound)
+        return
+    }
+    print(status)
+}
+'''.replace("SHELL", "python" if WINDOWS else "sh").replace("SCRIPT", script))
+        for backend in ("interpreter", "native"):
+            with self.subTest(backend=backend):
+                done = subprocess.run([sys.executable, str(ROOT / "crank.py"), "run", "--backend", backend, str(self.source)],
+                                      cwd=self.folder, input="in\n", capture_output=True, text=True, timeout=300)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertTrue(done.stdout.startswith("before\nchild in\nstatus 3\ntrue\n"), done.stdout)
+                self.assertIn("problem", done.stderr)
+
     def test_rejected_argument_does_not_change_the_command(self):
         self.provide_true()
         program = '''import "core:byte_builder"
@@ -186,7 +224,7 @@ fn main(host: Host) -> Error!void {
     mut command = try process.command(mut heap, "printf")
     try process.add(mut command, "%s")
     process.add(mut command, [3]u8 { 'x', 0, 'y' }) catch |why| {
-        assert(why == process.Error.Failed)
+        assert(why == process.Error.ProcessFailed)
     }
     try process.add(mut command, "ok")
     mut output = try byte_builder.new(mut heap)
@@ -246,7 +284,7 @@ fn main(host: Host) -> Error!void {
     mut output = try byte_builder.new(mut heap)
     mut errors = try byte_builder.new(mut heap)
     let status = process.run(host.process, program, mut output, mut errors) catch |why| {
-        print(why == process.Error.Failed)
+        print(why == process.Error.ProcessFailed)
         return
     }
     print(status)

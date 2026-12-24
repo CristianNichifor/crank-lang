@@ -34,11 +34,11 @@ fn main(host: Host) -> process.WaitError!void {
     try process.add(mut second, "sleep")
     let missing = try process.command(mut heap, "./missing")
     let absent = process.pipeline_timeout(host.process, first, missing, "", mut out, mut err, 3, 10000) catch |why| {
-        print(why == process.WaitError.NotFound)
+        print(why == process.WaitError.ProgramNotFound)
         let late = process.pipeline_timeout(host.process, first, second, "", mut out, mut err, 3, 1500) catch |reason| {
             let output = byte_builder.into_bytes(move out)
             let errors = byte_builder.into_bytes(move err)
-            print(reason == process.WaitError.TimedOut, output.len, errors.len, output[0], output[2])
+            print(reason == process.WaitError.ProcessTimedOut, output.len, errors.len, output[0], output[2])
             return
         }
         return

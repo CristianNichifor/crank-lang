@@ -886,7 +886,14 @@ A call that names none is E108.
 `clone(mut allocator, source)` explicitly allocates an independent owner of copyable elements
 and returns `mem.Error!Buffer(T)`. The source is a `Buffer(T)` or a `[]T`, so
 `clone(mut allocator, line[2..9])` keeps a part of a longer one; its elements may not own
-storage (E122).
+storage (E122). A string literal stands for its bytes, as in `clone(mut allocator, "main")`;
+an array or a `str` variable needs `view(value)`.
+
+`clone`, `==`, `!=` and `assert_equal` only read their operands, so an operand may be a
+`Buffer(T)`, a `[]T` or an array behind a `ref` or inside an owning element:
+`clone(mut allocator, word.text)`, `words[0].text == "x"`. It is read in place, as
+`view(word.text)`. `assert_equal` compares storage of different kinds as `==` does: an
+array, a `Buffer(T)` and a `[]T` element by element, and a string literal with bytes on either side.
 
 `buffer(T, mut allocator, count)` is a numeric-only zero constructor.
 `buffer.fill(mut allocator, count: usize, value: T) -> mem.Error!Buffer(T)` infers `T`
@@ -1927,12 +1934,15 @@ grant needs neither. `process.run_env_timeout` requires `process` and launches
 an explicit path with just the supplied entries, even if the grant is empty.
 Its timeout and capture rules follow `process.run_timeout`.
 
+`process.run_inherit(access, program)` gives the child the standard output and error of
+the program itself instead of capturing them, and returns the exit status.
+
 [Process waits](docs/reference/process.md) can use
 `process.run_timeout(access, program, mut output, mut errors, limit, timeout_ms)`.
 A negative `i32` budget fails before launch. The wait budget starts after
 launch. Zero requests an immediate completion check. At expiry the host
 terminates and reaps the direct child and discards both captures.
-`WaitError.TimedOut` leaves the output builders unchanged. Termination and
+`WaitError.ProcessTimedOut` leaves the output builders unchanged. Termination and
 reaping may extend past the budget. The host never relaunches automatically.
 The time budget does not bound descendants or temporary storage.
 
@@ -1944,7 +1954,7 @@ Only the direct child is waited for. Helpers that leave the group or change
 credentials may survive. A normal direct-child exit ends the wait without a
 group signal. Embedders must leave the default `SIGCHLD` disposition in place
 and reserve reaping this child to the runtime. Native execution requires
-`POSIX_SPAWN_SETSID`. Unsupported hosts return `Failed` before launch.
+`POSIX_SPAWN_SETSID`. Unsupported hosts return `ProcessFailed` before launch.
 
 For `process.run_limited` and the timed operations, `limit` bounds the
 bytes appended from each stream separately. On Linux, with a limit below
@@ -1964,7 +1974,7 @@ stdout and combined stderr separately and returns both exit statuses and
 truncation flags. The maximum `usize` limit is invalid. One wait budget
 begins after both launches. Failure to launch the second stage or expiry
 stops and reaps remaining direct children without appending either capture.
-Other hosted systems return `Failed` before launch.
+Other hosted systems return `ProcessFailed` before launch.
 
 `core:net` supports explicitly granted connections on the interpreter,
 hosted native builds and both hosted Wasm backends with the
@@ -4182,6 +4192,9 @@ does not load the numeric parser or its floating-point tables.
 allocating and in O(n log n) at worst. `unstable(mut items)` may move equal
 elements; `stable(mut items, mut scratch)` keeps their order and needs a scratch
 slice at least as long.
+
+Its elements are copied while they move. For a `Buffer(T)` whose elements own storage use
+`sort_by.unstable_owned` below.
 
 `core:sort_by` has the same two sorts with the order as a last argument,
 `before: ref fn(ref T, ref T) -> bool`, true when the first sorts before the

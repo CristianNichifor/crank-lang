@@ -51,7 +51,7 @@ capture limits.
 
 The shared wait starts after both launches. A negative budget fails before
 either launch. Zero checks for immediate completion. Expiry stops and reaps
-both remaining direct children and returns `WaitError.TimedOut` without
+both remaining direct children and returns `WaitError.ProcessTimedOut` without
 changing the builders. Setup and cleanup can exceed the budget. A second
 launch failure also stops and reaps the first child. Its effects may already
 be visible. There is no automatic retry.
@@ -60,5 +60,5 @@ The host snapshots pending output after both direct children exit. It
 does not wait for descendants or terminate them. Embedders must leave
 reaping to the runtime. As with other [child operations](process.md),
 a builder error can leave a partial append. The interpreter and native
-runtime return `Failed` before launch outside Linux. Both Wasm backends
+runtime return `ProcessFailed` before launch outside Linux. Both Wasm backends
 reject the module import with E209.

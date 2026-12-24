@@ -19,7 +19,7 @@ fn main(host: Host) -> Error!void {
     print(result.status, result.stdout_truncated, byte_builder.len(mut out))
     let bare = try process.command(mut heap, "probe")
     let unexpected = process.run_env_timeout(host.process, bare, grant, mut heap, mut out, mut err, 4, 5000) catch |why| {
-        assert(why == process.WaitError.Failed)
+        assert(why == process.WaitError.ProcessFailed)
         return
     }
     assert(false)

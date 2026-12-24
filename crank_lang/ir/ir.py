@@ -304,6 +304,7 @@ class Lowerer:
         self.specialization_sites = {}
         self.chains = InstanceChains(self.data, self._spelled_function)
         self.active_instantiation = None
+        self._faulty_copy = None  # the function in which the recheck of the copies found its first error
         self._active_source_function = None
         # Functions that call themselves, the only ones E712 examines.
         self._self_recursive = set()
@@ -689,6 +690,39 @@ class Lowerer:
         for c in n.attrs.get("fields", {}).values(): self.node(c, mapping)
 
     def lower(self):
+        try: return self._lower()
+        except Fault as error:
+            self._name_calls(error.diagnostic, self._faulty_copy)
+            raise
+
+    def _name_calls(self, diagnostic, copy=None):
+        """Name the calls that made the copy of a generic function in which an error lies.
+
+        copy is that function where it is known. Otherwise it is found by its place, and
+        several copies of one function are all named, as the place is the same in each."""
+        token = diagnostic.token
+        if copy is None:
+            place = lambda fn: (fn.token.line, fn.token.col)
+            before = [fn for fn in self.ir.functions.values()
+                      if fn.token.file == token.file and place(fn) <= (token.line, token.col)]
+            nearest = max(map(place, before), default=None)
+            copies = [fn.value for fn in before if place(fn) == nearest]
+            # The errors found after the types are about owners: a copy for plain values has none.
+            from crank_lang.semantics.ownership import owns
+            holds = [name for name in copies if name in self.chains.links and any(
+                isinstance(value, Ty) and owns(value, self.ir.records) for value in self.chains.links[name].arguments)]
+            copies = holds or copies
+        else: copies = [copy]
+        notes = {}
+        for name in copies:
+            site, link = self.specialization_sites.get(name), self.chains.links.get(name)
+            if site is None or link is None: continue
+            types = ", ".join(str(value) for value in link.arguments)
+            text = self.data.readable(f"This call needs a copy of {self._spelled_function(link.template)} for {types}")
+            notes.setdefault((site.file, site.line, site.col), (text, site))
+        diagnostic.notes = (*diagnostic.notes, *[*notes.values()][:3])
+
+    def _lower(self):
         consumed = getattr(self.checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED, False)
         if consumed != self._transfer_owned_functions:
             raise RuntimeError("Checker lowering mode does not match its ownership state")
@@ -789,7 +823,9 @@ class Lowerer:
         if errors:
             d = errors[0]
             from crank_lang.frontend.distinct_types import clash
-            raise clash(self.data, errors) or Fault(d.code, d.message, d.token, d.hint)
+            owner = getattr(checked, "first_fault", (None, None))
+            if owner[0] is d: self._faulty_copy = owner[1]
+            raise clash(self.data, errors) or Fault(d.code, d.message, d.token, d.hint, notes=d.notes)
         if self.data.bounded: self.data.check_bounds(self.checker)
         for ty, node in self.data.checked_arguments:
             checked.valid_type(ty, node, allow_slice=True)

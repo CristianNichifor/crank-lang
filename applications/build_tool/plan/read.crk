@@ -65,7 +65,7 @@ fn take_all(space: mut Allocator, r: mut words.Reader, key: ref model.Word, prob
         }
     }
     if list.len == before {
-        try model.report(mut problems, key.place, model.What.NoValue(try clone(mut space, view(key.text))))
+        try model.report(mut problems, key.place, model.What.NoValue(try clone(mut space, key.text)))
     }
 }
 
@@ -94,10 +94,10 @@ fn read_values(space: mut Allocator, plan: mut Plan, problems: mut Buffer(model.
                     _ { return try take_all(mut space, mut r, word, mut problems, mut plan.targets[last].command) }
                 }
             }
-            try model.report(mut problems, word.place, model.What.OutsideTarget(try clone(mut space, view(word.text))))
+            try model.report(mut problems, word.place, model.What.OutsideTarget(try clone(mut space, word.text)))
         }
         option.Option.None {
-            try model.report(mut problems, word.place, model.What.UnknownKey(try clone(mut space, view(word.text))))
+            try model.report(mut problems, word.place, model.What.UnknownKey(try clone(mut space, word.text)))
         }
     }
     // The values are of no use, but what is wrong in them is said as well.
