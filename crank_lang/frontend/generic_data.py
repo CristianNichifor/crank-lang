@@ -345,11 +345,12 @@ class GenericData(ViewTypes):
                 if not attrs or has_no_storage_attributes(attrs):
                     continue
                 for key in _STORAGE_TYPES:
-                    ty = attrs.get(key)
-                    if ty is not None and unfit(ty):
-                        require_fit(*depth(ty), node)
+                    if key in attrs:
+                        ty = attrs[key]
+                        if ty is not None and unfit(ty):
+                            require_fit(*depth(ty), node)
                 for key in _STORAGE_NESTED:
-                    extend(attrs.get(key, ()))
+                    if key in attrs: extend(attrs[key])
                 if "fields" in attrs:
                     extend(attrs["fields"].values())
 

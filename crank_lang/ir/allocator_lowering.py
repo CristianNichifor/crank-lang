@@ -70,9 +70,11 @@ def system_heap_only(ir, holders):
         for parameter in function.attrs["params"]:
             if parameter.attrs["type"].name in BORROWED: parameter.attrs.update(type=Ty("usize"), mutable=False)
         for node in list(nodes_of(function)):
-            for body in (node.children, *(part for part in node.attrs.values() if type(part) is list)):
-                if any(_makes_authority(statement) for statement in body):
-                    body[:] = [statement for statement in body if not _makes_authority(statement)]
+            # The operands of these are expressions, so most nodes have no statement list to search.
+            if node.kind not in _WITHOUT_STATEMENTS:
+                for body in (node.children, *[part for part in node.attrs.values() if type(part) is list]):
+                    if any([_makes_authority(statement) for statement in body]):
+                        body[:] = [statement for statement in body if not _makes_authority(statement)]
             if node.kind != "call": continue
             callee = node.children[0]
             node.attrs.pop("allocator_injections", None)
@@ -84,6 +86,9 @@ def system_heap_only(ir, holders):
                 callee.value = node.attrs["callee"] = ALLOCATOR_NAMES.get(callee.value, "read_stdin")
                 del node.children[1]
     return replace(ir, functions=functions)
+
+
+_WITHOUT_STATEMENTS = frozenset({"literal", "name", "call", "member", "prefix", "index", "cast"})
 
 
 def _makes_authority(node):

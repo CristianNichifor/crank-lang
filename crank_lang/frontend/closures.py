@@ -15,6 +15,7 @@ from crank_lang.frontend.frontend import (Binding, FUNCTION_VALUE_SCALARS, VOID,
 from crank_lang.frontend.instance_chains import asking
 
 CAPTURE_MODES = frozenset({"ref", "copy", "mut", "move"})
+_NO_SYNTAX = frozenset({Ty, str, bool, int, type(None)})  # exact types of attributes that hold no node
 
 
 def is_ref_fn_param(param):
@@ -79,14 +80,26 @@ def must_check(checker, fn):
         return False
     if getattr(checker, "_source_body_reuse", None) is None and getattr(checker, "_analysis_reuse", None) is None:
         return False
-    for node in _nodes(fn.children):
+    # The nodes are those of _nodes, whose order does not matter here.
+    stack = list(fn.children)
+    pop, push, extend = stack.pop, stack.append, stack.extend
+    while stack:
+        node = pop()
+        if type(node) is not Node and not isinstance(node, Node): continue
         kind = node.kind
         if kind == "closure":
             return True
+        children = node.children
         if kind == "call":
-            head = node.children[0]
+            head = children[0]
             if head.kind == "name" and head.value in templates:
                 return True
+        if children: extend(children)
+        for key, value in node.attrs.items():
+            if type(value) in _NO_SYNTAX: continue
+            if key == "fields": extend(value.values())
+            elif isinstance(value, Node): push(value)
+            elif value and isinstance(value, list): extend(value)
     return False
 
 
@@ -108,11 +121,14 @@ def _nodes(roots):
         if not isinstance(node, Node):
             continue
         yield node
-        stack.extend(node.children)
-        stack.extend(node.attrs.get("fields", {}).values())
-        for value in node.attrs.values():
-            if isinstance(value, Node): stack.append(value)
-            elif isinstance(value, list): stack.extend([v for v in value if isinstance(v, Node)])
+        if node.children: stack.extend(node.children)
+        attrs = node.attrs
+        if "fields" in attrs: stack.extend(attrs["fields"].values())
+        for value in attrs.values():
+            kind = type(value)
+            if kind in _NO_SYNTAX: continue
+            if kind is Node or isinstance(value, Node): stack.append(value)
+            elif value and isinstance(value, list): stack.extend([v for v in value if isinstance(v, Node)])
 
 
 def bound_names(body):

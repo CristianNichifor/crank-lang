@@ -86,6 +86,9 @@ def endless_recursion(functions):
     return None
 
 
+_NESTED = frozenset({"body", "else", "arms", "fields"})
+
+
 def _callees(fn, known):
     found, stack = set(), list(fn.children)
     pop, push = stack.pop, stack.extend
@@ -95,9 +98,9 @@ def _callees(fn, known):
         if node.kind == "call":
             callee = attrs.get("callee")
             if callee in known: found.add(callee)
-        push(node.children)
-        # Most nodes carry none of these keys: look each up only when the node has any attribute at all.
-        if attrs:
+        if node.children: push(node.children)
+        # Most nodes carry none of these keys: one test replaces four lookups.
+        if not _NESTED.isdisjoint(attrs):
             for key in ("body", "else", "arms"):
                 if key in attrs: push(attrs[key])
             if "fields" in attrs: push(attrs["fields"].values())

@@ -131,6 +131,8 @@ def _validate_literals(function):
             signed=copy.copy(child); signed.value=-child.value; signed.attrs=dict(child.attrs); signed.attrs["resolved"]=node.attrs["resolved"]
             validate_literal(signed)
             continue
+        if kind=="name" and not node.children:
+            continue
         if kind=="literal":
             validate_literal(node)
         attrs=node.attrs

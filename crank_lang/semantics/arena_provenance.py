@@ -273,7 +273,7 @@ class ArenaProvenance:
                 if 'indirect' not in attrs and node.children[0].value in summaries: found.add(node.children[0].value)
                 extend(expression_children(node))
             else:
-                extend(node.children)
+                if node.children: extend(node.children)
                 if 'fields' in attrs: extend(attrs['fields'].values())
             if 'body' in attrs: extend(attrs['body'])
             if 'else' in attrs: extend(attrs['else'])
