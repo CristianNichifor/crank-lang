@@ -5,23 +5,21 @@ x64 and ARM64 runners. A feature-branch push does not start a second copy of the
 pull-request workflow. Manual dispatch remains available.
 
 Each architecture runs seven phase jobs in isolated checkouts: four unit jobs
-that each run three of twelve unittest shards at once, two corpus jobs that
-each run two of four corpus shards at once, and one complete Wasmtime phase. A
-unit shard keeps about one core busy and a corpus shard about 1.4 (measured
-locally: 39 s wall, 46 s CPU for one unit shard of 60; 13 s wall, 18.5 s CPU for
-one corpus shard of 60), so a 4-core runner takes several. Both architectures
-run in parallel, for fourteen phase jobs total, followed by one
-same-architecture aggregate job per architecture. Each shard still writes its
-own receipt and detail directory, so the aggregate checks exactly what it did
-when every shard had its own job.
+with four of 16 unittest shards each, two corpus jobs with eight of 16 corpus
+shards each, and one complete Wasmtime phase. A shard keeps about one core
+busy, so a job runs as many shards at once as its runner has cores and starts
+the next when one ends. Both architectures run in parallel, for fourteen phase
+jobs total, followed by one same-architecture aggregate job per architecture.
+Each shard writes its own receipt and detail directory, so the aggregate checks
+exactly what it would if every shard had its own job.
 
-- **Units:** all twelve shards independently perform full unittest discovery, then
-  run selected flattened discovery occurrences by global index modulo twelve.
+- **Units:** all 16 shards independently perform full unittest discovery, then
+  run selected flattened discovery occurrences by global index modulo 16.
   Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest
   IDs remain distinguishable and the aggregate can prove every discovered
   occurrence appears exactly once. Existing conditional skips and integration
   tests remain included.
-- **Corpus:** fixture labels are sorted and assigned by ordinal modulo four.
+- **Corpus:** fixture labels are sorted and assigned by ordinal modulo 16.
   Each fixture and all of its compile/runtime operations stay on one shard. The
   native sanitizer task and required Direct Wasm coverage task run on shard zero.
   The aggregate checks the exact task and operation unions and requires all
@@ -30,12 +28,24 @@ when every shard had its own job.
   allocation failure and same-instance recovery checks, runs once per architecture.
 
 The required checks remain `correctness (x64)` and `correctness (arm64)`. Each
-aggregate requires all twelve unit receipts, all four corpus receipts and the one
+aggregate requires all 16 unit receipts, all 16 corpus receipts and the one
 Wasmtime receipt to succeed. It validates shard identity and coverage,
 checkout/source identity, architecture and workflow run/attempt across every
 receipt. Missing, duplicate, stale, failed, cancelled or skipped phase evidence
 cannot yield a successful aggregate. Conditional individual unittest skips
 remain recorded; they are not phase skips.
+
+The shard counts are `SHARD_COUNTS` in `scripts/ci_aggregate.py`;
+`tests/test_ci_workflow_shards.py` holds the workflow matrix, the aggregate and
+the release check to them.
+
+After checkout, `scripts/compile_bytecode.py` compiles the Python code once.
+Jobs set `PYTHONDONTWRITEBYTECODE`, so without this step each of the thousands
+of `crank` processes compiles the compiler's modules again. Measured locally in
+CPU time: `crank call` 1.06 s without and 0.21 s with bytecode, one corpus shard
+of 60 83 s and 42 s, two unit shards of 60 543 s and 360 s. The bytecode carries
+the hash of its source, which Python checks at every import, so a test that
+edits a copy of the compiler never runs stale code.
 
 Every job repeats pinned tool setup. This trades more runner work for shorter
 potential elapsed time; queue time and the slowest phase can limit the benefit.
@@ -417,17 +427,17 @@ To reproduce an individual shard locally, pass its zero-based index and fixed
 shard count:
 
 ```sh
-./crank verify --phase units --shard-index 0 --shard-count 12
-./crank verify --phase corpus --shard-index 0 --shard-count 4
+./crank verify --phase units --shard-index 0 --shard-count 16
+./crank verify --phase corpus --shard-index 0 --shard-count 16
 ```
 
 The default commands above still run the complete unsharded local phase.
 
 Each partial phase or shard writes its evidence to its own directory, such as
-`outputs/conformance/units-shard-0-of-12/`, so phases and shards can run
+`outputs/conformance/units-shard-0-of-16/`, so phases and shards can run
 concurrently in one checkout. The complete serial gate keeps
 `outputs/conformance/`; CI runs `scripts/ci_verify.py units --shard-index 0 4 8
---shard-count 12`, which writes the same per-shard directories. To run all twelve unit and four corpus
+12 --shard-count 16`, which writes the same per-shard directories. To run all unit and corpus
 shards at once and validate their union with the aggregate's inventory checks:
 
 ```sh

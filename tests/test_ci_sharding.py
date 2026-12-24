@@ -1,4 +1,5 @@
 """Deterministic partition contracts for the sharded correctness phases."""
+from functools import lru_cache
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,6 +8,17 @@ from tools.checks import conformance
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@lru_cache(maxsize=None)
+def full_plan():
+    """The plan compiles every fixture (half a minute), so the tests that only read it share one."""
+    return conformance.corpus_inventory(ROOT)
+
+
+@lru_cache(maxsize=None)
+def shard_plans():
+    return tuple(conformance.corpus_shard_inventory(ROOT, index, 4) for index in range(4))
 
 
 class CorpusShardInventoryTests(unittest.TestCase):
@@ -24,9 +36,7 @@ class CorpusShardInventoryTests(unittest.TestCase):
                         plan(*args)
 
     def test_four_shards_cover_each_fixture_and_operation_once(self):
-        full = conformance.corpus_inventory(ROOT)
-        shards = [conformance.corpus_shard_inventory(ROOT, index, 4)
-                  for index in range(4)]
+        full, shards = full_plan(), shard_plans()
         for field in ('tasks', 'operations'):
             all_items = full[field]
             shard_items = [item for shard in shards for item in shard[field]]
@@ -38,8 +48,7 @@ class CorpusShardInventoryTests(unittest.TestCase):
             self.assertTrue(all(special not in shard['tasks'] for shard in shards[1:]))
 
     def test_fixture_operations_remain_with_their_fixture_task(self):
-        shards = [conformance.corpus_shard_inventory(ROOT, index, 4)
-                  for index in range(4)]
+        shards = shard_plans()
         task_owner = {}
         for index, shard in enumerate(shards):
             for task in shard['tasks']:
@@ -54,13 +63,11 @@ class CorpusShardInventoryTests(unittest.TestCase):
                 self.assertEqual(task_owner.get(label), index)
                 self.assertNotIn(operation, operation_owner)
                 operation_owner[operation] = index
-        full = conformance.corpus_inventory(ROOT)
+        full = full_plan()
         self.assertEqual(set(operation_owner), set(full['operations']))
 
     def test_shard_plan_is_repeatable_and_rejects_invalid_indices(self):
-        expected = [conformance.corpus_shard_inventory(ROOT, index, 4)
-                    for index in range(4)]
-        self.assertEqual(expected, [conformance.corpus_shard_inventory(ROOT, index, 4)
+        self.assertEqual(list(shard_plans()), [conformance.corpus_shard_inventory(ROOT, index, 4)
                                     for index in range(4)])
         for index, count in ((-1, 4), (4, 4), (0, 0), (0, 3.5)):
             with self.subTest(index=index, count=count):
