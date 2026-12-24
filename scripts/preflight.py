@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the pull-request gates of CI on this machine, side by side.
 
+    python3 scripts/preflight.py --quick         # before a push: formatting and the unit tests worth running first
     python3 scripts/preflight.py                 # every gate that runs locally
     python3 scripts/preflight.py --jobs 8        # fewer busy processes
     python3 scripts/preflight.py --only units corpus
@@ -14,10 +15,14 @@ against the merge base with origin/dev (benchmark-cachegrind.yml; needs
 Valgrind). Unit tests run under pytest-xdist; the corpus runs its four CI shards
 at once with the aggregate's union checks. ARM64 runs only in CI.
 
+--quick is a filter of about three minutes on 8 processes, not a gate: every fast unit test module and the slow ones
+most related to the files changed since --base (scripts/test_selection.py). It lists what it leaves to CI.
+
 Logs go to outputs/preflight/<gate>.log. Exit status 0 means every selected
 gate passed; skipped gates are listed, so a partial pass never reads as a full one.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
@@ -29,6 +34,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts import test_selection  # noqa: E402
+from scripts.compile_bytecode import compile_bytecode  # noqa: E402
 
 
 def check_cache_command():
@@ -106,16 +116,74 @@ def run_gate(name, commands, log_dir, results, cleanup=None):
     print(f'  {name:<12} {status:<12} {results[name][1]:7.1f}s  {log.relative_to(ROOT)}', flush=True)
 
 
+def quick(base, budget, jobs, only_list=False):
+    """Run the formatting gate and the chosen unit test modules; 1 when one fails."""
+    choice = test_selection.select(ROOT, base, budget, jobs)
+    picked, left, times = choice['picked'], choice['left'], choice['times']
+    stem = {test: Path(test).stem for test in picked + left}
+    print(f"{len(choice['changed'])} files changed since {base}: running {len(picked)} of {len(choice['tests'])} unit "
+          f'test modules on {jobs} processes')
+    related = [test for test in left if test in choice['scores']]
+    if left:
+        print(f'Left to CI: {len(left)} slow modules, {len(related)} of them related to the change, first '
+              + ', '.join(f'{stem[test]} ({times[stem[test]]:.0f} s)' for test in related[:8]))
+    if only_list:
+        print('\n'.join(picked))
+        return 0
+    logs = ROOT / 'outputs' / 'preflight' / 'quick'
+    shutil.rmtree(logs, ignore_errors=True)
+    logs.mkdir(parents=True)
+    environment = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(ROOT), str(ROOT / 'tests')])}
+    commands = [('format', gates(jobs, None)['format'][1]()[0])]
+    for group, part, parts in test_selection.batches(picked, times, jobs):
+        name = stem[group[0]] + (f'-and-{len(group) - 1}-more' if len(group) > 1 else '') + (f'-{part}' if part else '')
+        commands.append((name, [PY, 'scripts/test_selection.py', '--run', *(stem[test] for test in group),
+                                '--part', str(part), str(parts)]))
+
+    def run(item):
+        name, command = item
+        log = logs / f'{name}.log'
+        with log.open('w') as out:
+            try:
+                code = subprocess.run(command, cwd=ROOT, env=environment, stdout=out, stderr=subprocess.STDOUT,
+                                      stdin=subprocess.DEVNULL, timeout=900).returncode
+            except subprocess.TimeoutExpired:
+                code = 'timeout after 900 s'
+        return name, code, log
+    started = time.monotonic()
+    failed = 0
+    with ThreadPoolExecutor(jobs) as pool:
+        for name, code, log in pool.map(run, commands):
+            if code:
+                failed += 1
+                bad = [line for line in log.read_text(errors='replace').splitlines()
+                       if line.startswith(('FAIL: ', 'ERROR: '))]
+                print(f'  {name} FAILED ({code})  {log.relative_to(ROOT)}', *bad, sep='\n    ', flush=True)
+    print(f'Quick check {"FAILED" if failed else "passed"} in {time.monotonic() - started:.0f}s; '
+          'CI still runs every test, the corpus and ARM64.', flush=True)
+    return 1 if failed else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--jobs', type=int, default=min(14, os.cpu_count() or 4),
-                        help='Busy processes to aim for (default: 14, or the core count if fewer)')
+    parser.add_argument('--jobs', type=int,
+                        help='Busy processes to aim for (default: 14, with --quick 8, or the core count if fewer)')
     parser.add_argument('--only', nargs='+', metavar='GATE', help='Run only these gates')
     parser.add_argument('--skip', nargs='+', default=[], metavar='GATE', help='Leave out these gates')
     parser.add_argument('--cachegrind', action='store_true',
                         help='Also run the Cachegrind instruction gate against the merge base (needs Valgrind)')
+    parser.add_argument('--quick', action='store_true',
+                        help='Only formatting and the unit test modules worth running before a push')
+    parser.add_argument('--base', default='origin/dev', help='With --quick: compare with the merge base of this commit')
+    parser.add_argument('--budget', type=int, default=150, metavar='SECONDS', help='With --quick: time to aim for')
+    parser.add_argument('--list', action='store_true', help='With --quick: print the chosen modules, run nothing')
     args = parser.parse_args(argv)
     os.environ.setdefault('PYTHONDONTWRITEBYTECODE', '1')
+    # The setting above would make each of the many crank processes compile the compiler's modules again.
+    compile_bytecode(ROOT)
+    if args.quick:
+        return quick(args.base, args.budget, args.jobs or min(8, os.cpu_count() or 4), args.list)
+    args.jobs = args.jobs or min(14, os.cpu_count() or 4)
     scratch = Path(tempfile.mkdtemp(prefix='crank-preflight-'))
     table = gates(args.jobs, scratch)
     names = list(table)

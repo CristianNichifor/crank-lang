@@ -409,6 +409,40 @@ Remove an entry in the same change that makes it pass.
 
 ## Local checks
 
+Before a push, run the quick check, about three minutes on 8 processes:
+
+```sh
+python3 scripts/preflight.py --quick          # against origin/dev; --base REF, --jobs N, --budget SECONDS
+python3 scripts/preflight.py --quick --list   # print the choice, run nothing
+```
+
+It checks formatting and runs every changed unit test module, every module of
+up to 5 seconds, and the slow ones most related to the change until the budget
+is spent. It lists the related modules it leaves to CI. It is a filter: CI
+still runs every test, the corpus and ARM64, and stays the gate.
+
+`scripts/test_selection.py` makes the choice. A module is related when its
+imports, the files it names or the Crank modules of its programs lead to a
+changed file. Because every compiler test leads to nearly every compiler
+module, near uses and rarely used files count more, and fast modules run
+without any relation at all.
+
+Replayed at the default budget on 31 merged pull requests, with the tests each
+one changed hidden from the selection, it picked 54 of the 58 existing modules
+they changed, 22 of the 26 slow ones among them. Of the 11 modules that failed
+in ten failed CI runs it picked 8. The weights were chosen on the same data, so
+expect somewhat less.
+
+`scripts/unit_times.json` lists only the slow modules. A new module counts as
+fast until measured, and a stale entry can only waste time or leave a slow
+module to CI. Refresh the file from the unit receipts of a CI run, which record
+the time of each test:
+
+```sh
+gh run download RUN --pattern 'correctness-units-*-x64-*' --dir DIR
+python3 scripts/test_selection.py --refresh DIR
+```
+
 The full serial command remains:
 
 ```sh
