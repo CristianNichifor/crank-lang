@@ -99,6 +99,7 @@ class CheckedModule(PlainData):
         self.nodes = {node.value: node for node in program.children if node.kind in DECLARATIONS and node.attrs.get("module_id") == unit.number}
         # No module imports the entry. The checker writes into the nodes, so the forms are made before it runs.
         if unit.number: self._declare(unit)
+        if unit.store.keep_lowered: program.attrs["first_closure"] = (unit.number + 1) << 32  # program_join.py
         with unit.own_passes(program):
             checker, diagnostics = unit.check(program)
             if diagnostics:
@@ -107,6 +108,8 @@ class CheckedModule(PlainData):
             checker.include_tests = not unit.number
             self.analysed = [name for name, form in self.forms.items() if form.kind == "fn" and not compiled_by_importers(form) and not form.attrs.get("trait_dispatch")]
             # The forms kept for importers are copies, so lowering may consume the trees of this unit.
+            # Kept modules are joined (program_join.py), so no two of them may number a binding alike.
+            if unit.store.keep_lowered: checker.first_binding = (unit.number + 1) << 32
             ir = _lower_owned_fresh(checker, _observe=self._observe)
         self._infer(ir, permissions)
         self.warnings = checker.warnings
@@ -114,6 +117,7 @@ class CheckedModule(PlainData):
         if ir.source_native_only_token is not None: raise WholeProgram("native only")
         self.asks_arenas = bool(unit.number) and not ir.arena_parameters.isdisjoint(self.nodes)
         self._keep(unit)
+        if unit.store.keep_lowered: self.lowered, self.checker = ir, checker  # read by program_join.check_kept, never written
         del self.nodes, self.analysed, self.memory, self.brands
 
     def _declare(self, unit):
@@ -281,6 +285,7 @@ class ModuleUnit(ModuleLoader):
         if getattr(self, "has_simd", False): program.attrs["has_simd"] = True
         if any(node.attrs.get("type_params") for node in program.children): program.attrs["type_spellings"] = self.type_spellings
         program.attrs["made_at"] = entry_place(str(self.store.entry), own)
+        if self.store.keep_lowered: self.store.keep_lowered.taken(self, program, units)
         program.attrs["module_names"] = self.store.names()
         return program
 

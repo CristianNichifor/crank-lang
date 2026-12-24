@@ -51,9 +51,10 @@ def _primitive(value):
 
 
 class Bindings:
-    def __init__(self, ir, *, stable=False):
+    def __init__(self, ir, *, stable=False, first=0):
         self.ir = ir
         self.stable = stable
+        self.first = first  # the lowest number of a binding: modules that are joined later number apart
         self.info = {}
         self.env = {}
         self._function_identity = None
@@ -86,7 +87,7 @@ class Bindings:
             if identity in self.info:
                 raise RuntimeError("Stable binding identity collides with an existing binding")
         else:
-            identity = len(self.info)
+            identity = self.first + len(self.info)
             while identity in self.info:
                 identity += 1
         if self.collected is not None and node.attrs.get("binding", identity) != identity:
@@ -177,7 +178,9 @@ class Bindings:
         self.env = outer
 
     def run(self):
+        starts = self.starts = {}  # function -> the number of its first binding; they follow each other
         for function in self.ir.functions.values():
+            if self.first: starts[function.value] = self.first + len(self.info)
             self.env = {}
             self._local_ordinal = 0
             self._function_identity = None
@@ -284,12 +287,13 @@ def live_block(body, live_out=(), pending_deferred=(), loops=(), _uses=None):
     return live
 
 
-def analyze_liveness(ir, *, stable=False):
+def analyze_liveness(ir, *, stable=False, first=0):
     if type(stable) is not bool:
         raise TypeError("stable must be a boolean")
-    bindings = Bindings(ir, stable=stable)
+    bindings = Bindings(ir, stable=stable, first=first)
     bindings.collected = {}
     bindings.run()
+    if first: ir.binding_starts = bindings.starts
     current = not bindings.rebound and not any("binding" in name.attrs for name in bindings.unresolved)
     memo = bindings.collected if current else None
     for function in ir.functions.values():

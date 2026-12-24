@@ -1,0 +1,231 @@
+"""The lowered modules of a store, joined, are the program of a clean build (private-edit-design.md, slice 3)."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from crank_lang.backends.c.backend import CBackend  # noqa: E402
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend  # noqa: E402
+from crank_lang.frontend.frontend import Fault, Node  # noqa: E402
+from crank_lang.frontend.modules import ModuleLoader  # noqa: E402
+from crank_lang.incremental import program_join  # noqa: E402
+from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
+from crank_lang.interpreter.runtime import Interpreter  # noqa: E402
+from crank_lang.ir.ir import lower  # noqa: E402
+from tests.test_module_store import DEEP, MAIN, MIDDLE, PROJECT  # noqa: E402
+
+SOURCES = {"deep.crk": DEEP, "middle.crk": MIDDLE, "main.crk": MAIN}
+PLAIN = {"lib.crk": "pub fn twice(x: i32) -> i32 { return x + x }\npub fn same(comptime T: Type, value: T) -> T { return value }\n",
+         "main.crk": "import lib.{twice, same}\nfn main() { print(twice(same(i32, 2))) }\n"}
+ARENA = ("fn main()", "import \"base:mem\"\nfn room() -> mem.ArenaError!i32 { mut heap = system_allocator() mut space = try arena(mut heap, 64) return 1 }\nfn main()")
+
+
+def clean(entry):
+    loader = ModuleLoader()
+    checker, diagnostics = loader.check(loader.discover(entry))
+    assert not diagnostics, diagnostics
+    return lower(checker)
+
+
+def emitted(kind, ir):
+    """The bytes of one backend, or the fault that it ends with."""
+    try:
+        if kind == "c": return CBackend(ir, profile="hosted").generate()
+        return DirectWasmBackend(ir).generate()
+    except Fault as fault: return fault.diagnostic.code, fault.diagnostic.message
+
+
+def frozen(store):
+    """Everything that the modules keep, as plain data."""
+    held = {}
+    for path, module in store.modules.items():
+        ir = module.kept.ir
+        plain = program_join._Canonical(ir).of
+        held[path] = [(name, plain(function)) for name, function in ir.functions.items()], plain(ir.records), plain(ir.contexts), plain(ir.binding_info)
+    return held
+
+
+class JoinedProgramTests(unittest.TestCase):
+    def project(self, sources=SOURCES):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        for name, text in sources.items(): self.write(name, text)
+        self.entry = self.folder / "main.crk"
+        self.store = program_join.keep(ModuleStore(self.entry))
+        return self.store
+
+    def write(self, name, text): (self.folder / name).write_text(text)
+
+    def lowered(self):
+        """How many modules one request lowered, after the joined program passed verify()."""
+        before = program_join.COUNTS["lowered"]
+        program_join.check_program(self.store)
+        program_join.verify(self.store)  # the join settles the answer about the arena pass
+        return program_join.COUNTS["lowered"] - before
+
+    def test_a_store_keeps_nothing_unless_asked(self):
+        self.project()
+        store = ModuleStore(self.entry)
+        self.assertIsNone(store.keep_lowered)
+        store.check_modules()
+        self.assertFalse(any(hasattr(module, "lowered") or hasattr(module, "kept") for module in store.modules.values()))
+
+    def test_the_joined_program_gives_the_bytes_of_a_clean_build(self):
+        for sources in (SOURCES, PLAIN):
+            store = self.project(sources)
+            program_join.check_program(store)
+            program_join.verify(store)
+            for kind in ("c", "wasm"):
+                with self.subTest(kind=kind, modules=len(sources)):
+                    self.assertEqual(emitted(kind, program_join.join(store)), emitted(kind, clean(self.entry)))
+
+    def test_a_body_edit_lowers_one_module_and_a_request_without_a_change_none(self):
+        self.project()
+        self.assertGreater(self.lowered(), 3)
+        self.assertEqual(self.lowered(), 0)
+        self.write("middle.crk", MIDDLE.replace("p.a + p.b", "p.b + p.a"))
+        self.assertEqual(self.lowered(), 1)
+        self.write("middle.crk", MIDDLE)
+        self.assertEqual(self.lowered(), 1)
+
+    def test_every_edit_alone_and_its_way_back(self):
+        """Bodies, signatures, a generic body, a trait, imports: each answer is the clean one or the whole check is asked."""
+        self.project()
+        joined = 0
+        for name, variants in PROJECT.items():
+            for variant in variants:
+                for text in (SOURCES[name].replace(*variant) if isinstance(variant, tuple) else variant + SOURCES[name], SOURCES[name]):
+                    self.write(name, text)
+                    try: self.lowered()
+                    except WholeProgram: continue
+                    joined += 1
+        self.assertGreater(joined, 30)
+
+    def test_an_error_and_its_repair(self):
+        self.project()
+        self.lowered()
+        self.write("deep.crk", DEEP.replace("return x }", "return y }"))
+        with self.assertRaises(WholeProgram): program_join.check_program(self.store)
+        self.write("deep.crk", DEEP)
+        self.assertEqual(self.lowered(), 1)
+
+    def test_the_arena_answer_is_remembered_and_a_change_lowers_every_module_again(self):
+        store = self.project(PLAIN)
+        again = lambda: {reason: count for reason, count in program_join.COUNTS.items() if reason.startswith("lowered again: arena")}
+        before = again()
+        modules = self.lowered()
+        self.assertEqual((again(), store.keep_lowered.provenance), (before, False))  # the texts name no arena
+        self.write("main.crk", PLAIN["main.crk"].replace(*ARENA))
+        self.assertGreaterEqual(self.lowered(), modules)
+        self.assertTrue(store.keep_lowered.provenance)
+        self.assertEqual(self.lowered(), 0)  # remembered: nothing is lowered twice from here on
+        self.write("lib.crk", PLAIN["lib.crk"].replace("x + x", "x * 2"))
+        self.assertEqual(self.lowered(), 1)
+        self.write("main.crk", PLAIN["main.crk"])
+        self.assertGreaterEqual(self.lowered(), modules)
+        self.assertFalse(store.keep_lowered.provenance)
+
+    def test_a_copy_has_the_places_of_its_declaration(self):
+        """A line above a generic function changes no interface, and moves the copy that an importer holds."""
+        self.project()
+        self.lowered()
+        self.write("deep.crk", "// a line\n" + DEEP)
+        self.assertEqual(self.lowered(), 2)
+        self.write("deep.crk", "// a line\n" + DEEP.replace("return value }", "return  value }"))  # inside it: another place, the same interface
+        self.assertEqual(self.lowered(), 2)
+        self.write("deep.crk", "// a line\n" + DEEP.replace("return value }", "return  value }").replace("7 as u64", "8 as u64"))  # below it
+        self.assertEqual(self.lowered(), 1)
+        self.write("middle.crk", "// a line\n" + MIDDLE)  # main holds no copy from it
+        self.assertEqual(self.lowered(), 1)
+
+    def test_a_moved_first_declaration_of_the_entry_lowers_the_modules_again(self):
+        self.project()
+        self.lowered()
+        self.write("main.crk", "\n\n" + MAIN)
+        self.assertGreater(self.lowered(), 1)
+
+    def test_what_cannot_be_joined_is_counted_and_gives_no_program(self):
+        store = self.project()
+        program_join.check_program(store)
+        store.modules[self.entry].kept.ir.growing = {"a chain"}
+        before = program_join.COUNTS["growing chain of copies"]
+        self.assertIsNone(program_join.lowered_program(store))
+        self.assertEqual(program_join.COUNTS["growing chain of copies"], before + 1)
+
+    def test_refused_programs_give_no_joined_program(self):
+        for path in sorted((ROOT / "tests/reject").glob("*.crk"))[::97]:
+            with self.subTest(path=path.name):
+                store = program_join.keep(ModuleStore(path))
+                try: program_join.check_program(store)
+                except WholeProgram: continue
+                joined = program_join.lowered_program(store)
+                # Only a backend or the interpreter refuses it: then the lowered program is the clean one.
+                if joined is not None: program_join.verify(store, joined)
+
+    def test_emitting_and_running_leave_the_kept_code_as_it_was(self):
+        store = self.project()
+        program_join.check_program(store)
+        before = frozen(store)
+        emitted("c", program_join.join(store))
+        self.assertEqual(frozen(store), before, "C")
+        emitted("wasm", program_join.join(store))
+        self.assertEqual(frozen(store), before, "Direct Wasm")
+        try: Interpreter(program_join.join(store), lambda line: None, 20000, lambda count: b"", lambda data: None).run()
+        except Fault: pass
+        self.assertEqual(frozen(store), before, "interpreter")
+
+
+class ControlTests(unittest.TestCase):
+    """verify() must find each of these: otherwise it proves nothing."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        folder = Path(folder.name).resolve()
+        for name, text in SOURCES.items(): (folder / name).write_text(text)
+        self.store = program_join.keep(ModuleStore(folder / "main.crk"))
+        program_join.check_program(self.store)
+        program_join.verify(self.store)
+        self.kept = [module.kept for module in self.store.modules.values()]
+        self.entry = self.store.modules[self.store.entry].kept
+
+    def refused(self, *words):
+        with self.assertRaises(RuntimeError) as raised: program_join.verify(self.store)
+        for word in ("compiler error", *words): self.assertIn(word, str(raised.exception))
+
+    def test_one_statement_changed_in_one_kept_function(self):
+        held = next(held for held in self.kept if any(name.endswith("__sum") for name in held.own))
+        name = next(name for name in held.own if name.endswith("__sum"))
+        function = held.ir.functions[name]
+        held.ir.functions[name] = Node(function.kind, function.token, function.value, function.children[:-1], function.attrs)
+        self.refused("module middle", "functions", "sum")
+
+    def test_one_request_dropped(self):
+        asking, key = next((asking, key) for asking, keys in self.entry.ir.requests.items() for key in keys if "same__ct_" in key)
+        self.entry.ir.requests[asking].remove(key)
+        self.refused("module deep", "same", "only in the clean program")
+
+    def test_one_record_missing(self):
+        name = next(name for name in self.entry.ir.records if name.endswith("__Pair"))
+        for held in self.kept: held.ir.records.pop(name, None)
+        self.refused("module deep", "records", "Pair", "only in the clean program")
+
+    def test_two_identities_under_one_name(self):
+        name, function = next((name, function) for name, function in self.entry.instances.items() if "same__ct_" in name)
+        self.entry.instances[name] = self.entry.ir.functions[name] = Node(function.kind, function.token, function.value, function.children,
+                                                                         {**function.attrs, "specialization_identity": "another"})
+        other = next(held for held in self.kept if held is not self.entry)
+        other.instances[name] = function
+        other.own.append(name)
+        other.ir.functions[name] = function
+        other.ends[name] = self.entry.ends[name]
+        with self.assertRaises(RuntimeError) as raised: program_join.join(self.store)
+        self.assertIn(f"two copies are named {name}", str(raised.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

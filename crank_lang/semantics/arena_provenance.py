@@ -347,7 +347,7 @@ class ArenaProvenance:
             previous = set(self.info[identity].get('arena_roots', ()))
             self.info[identity]['arena_roots'] = sorted(previous | roots)
             node.attrs['arena_roots'] = sorted(previous | roots)
-        if value.pv:
+        if value.pv and _MARKS[0]:
             self.info[identity]['owner_provenance'] = describe(value.pv)
             node.attrs['owner_provenance'] = describe(value.pv)
 
@@ -1154,8 +1154,14 @@ def needs_arena_provenance(ir):
     return False
 
 
+# Slice F (incremental/program_join.py): whether the pass runs is a fact of the whole program, so a module
+# that is lowered alone and joined later always runs it.
+ALWAYS = [False]
+_MARKS = [True]  # whether annotate() writes owner_provenance
+
+
 def analyze_arena_provenance(ir):
-    provenance = ArenaProvenance(ir) if needs_arena_provenance(ir) else None
+    provenance = ArenaProvenance(ir) if ALWAYS[0] or needs_arena_provenance(ir) else None
     if provenance is not None: provenance.run()
     if ir.task_functions: TaskAllocators(ir, provenance).run()
     return provenance
@@ -1184,7 +1190,10 @@ def summaries_without_allocators(ir, names):
         graph[name] = set() if name in ir.imported else {callee for callee in analysis.callees(ir.functions[name]) if carries(ir.functions[callee])}
         for callee in graph[name]: callers[callee].add(name)
         pending += graph[name]
-    analysis.converge(callers, graph, {name: function for name, function in ir.functions.items() if name in graph})
+    # The program does not run the pass, so its tree gets no mark of it: a kept module is joined as it is.
+    _MARKS[0] = False
+    try: analysis.converge(callers, graph, {name: function for name, function in ir.functions.items() if name in graph})
+    finally: _MARKS[0] = True
     return analysis.summaries
 
 

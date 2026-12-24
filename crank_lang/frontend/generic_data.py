@@ -9,6 +9,18 @@ _MACHINE_WORD_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr
 from crank_lang.frontend.frontend import (Diagnostic, Fault, Node, Ty, cell_element, clone_ast, TYPES, VOID,
                                           type_operand, TYPE_OPERAND_POSITIONS, ViewTypes, mentions_ref)
 
+# Slice F (incremental/program_join.py): a module that is lowered alone and joined with others later
+# numbers the copies of generic types and functions by what they are, not by how many came before.
+# Off for every ordinary build, whose names and output stay as they are.
+CONTENT_NAMES = [False]
+
+
+def _instance_number(identity):
+    """A number for the whole identity: the declaration with its module, and every argument."""
+    from hashlib import sha256
+    return int(sha256(repr(identity).encode()).hexdigest()[:15], 16)
+
+
 
 _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuilder"}
 # Only fixed-width integer lanes participate in the 128-bit vector ABI.
@@ -456,7 +468,7 @@ class GenericData(ViewTypes):
         identity = ("@simd.Vector", shape)
         if identity in self.instances:
             return self.instances[identity]
-        instance = Ty(f"@data_{len(self.instances)}")
+        instance = Ty(f"@data_{_instance_number(identity) if CONTENT_NAMES[0] else len(self.instances)}")
         self.instances[identity] = instance
         self.levels[instance.name] = 2
         self.sites[instance.name] = node
@@ -518,7 +530,7 @@ class GenericData(ViewTypes):
             self.invalid_cells[arguments[0]] = Diagnostic(
                 "E760", f"atomic.AtomicCell({element}) is not allowed", site.token,
                 "A cell holds bool, an integer, f32 or f64.")
-        instance = Ty(f"@data_{len(self.instances)}")
+        instance = Ty(f"@data_{_instance_number(identity) if CONTENT_NAMES[0] else len(self.instances)}")
         self.instances[identity] = instance
         self.applications[instance.name] = identity
         self.levels[instance.name] = 1 + max(map(self.nesting, arguments))

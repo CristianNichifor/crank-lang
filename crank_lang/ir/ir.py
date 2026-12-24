@@ -13,6 +13,7 @@ from collections import deque
 from weakref import proxy
 from crank_lang.frontend.frontend import Node, Token, Ty, VOID, Fault, Checker, clone_ast, _TASK_FORMS_PARSED, TYPE_OPERAND_POSITIONS, native_only_feature_token, may_spell_native_only, RAW_POINTER_TYPES
 from crank_lang.frontend.instance_chains import InstanceChains, release_owner
+from crank_lang.frontend.generic_data import CONTENT_NAMES, _instance_number
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
 
@@ -367,11 +368,12 @@ class Lowerer:
                                 for param in signature.params if param.comptime))
         if identity in self.specializations:
             key = self.specializations[identity]
+            if CONTENT_NAMES[0] and mapping: self._note_request(key, False)
             self._record_reuse_recipe(original, mapping, site, key)
             return key
         key = name
         if mapping:
-            key = name + "__ct_" + str(len(self.specializations))
+            key = name + "__ct_" + str(_instance_number(identity) if CONTENT_NAMES[0] else len(self.specializations))
             while key in self.source_function_names or key in self.ir.functions: key += "_"
         self.specializations[identity] = key
         if mapping and site is not None: self.specialization_sites[key] = site
@@ -379,6 +381,7 @@ class Lowerer:
         grows = bool(mapping) and self.chains.record(
             key, name, tuple(mapping[param.value] for param in signature.params if param.comptime),
             asking.value if asking is not None else None, site if self.active_instantiation is None else self.token)
+        if CONTENT_NAMES[0] and mapping: self._note_request(key, grows)
         integer_names = {param.value for param in signature.params
                          if param.comptime and param.type == Ty("usize")}
         for condition in affine.constraints(original.attrs.get("constraints", []),integer_names):
@@ -417,6 +420,13 @@ class Lowerer:
             (fn, self._with_associated_types(original, mapping, site), replayed is not None))
         self._record_reuse_recipe(original, mapping, site, key)
         return key
+
+    def _note_request(self, key, grows):
+        """Slice F: which function asks for which copies, in the order of its body (incremental/program_join.py)."""
+        asking = self._active_source_function
+        requests = self.ir.__dict__.setdefault("requests", {})
+        requests.setdefault(None if asking is None else asking.value, []).append(key)
+        if grows: self.ir.__dict__.setdefault("growing", set()).add(key)
 
     def _copy_function(self, original, mapping, key):
         if mapping and type(original) is Node:
@@ -840,7 +850,9 @@ class Lowerer:
         from crank_lang.semantics.liveness import analyze_liveness, insert_last_use_drops
         from crank_lang.semantics.origins import analyze_origins
         with phase("liveness"):
-            analyze_liveness(self.ir, stable=self.stable_bindings)
+            # A kept module numbers its bindings from a base of its own (incremental/program_join.py).
+            first = getattr(self.checker, "first_binding", 0)
+            analyze_liveness(self.ir, stable=self.stable_bindings, **({"first": first} if first else {}))
         if audit:
             from crank_lang.ir.ownership_verify import verify_moves
             verify_moves(self.ir, "bound ownership replay")

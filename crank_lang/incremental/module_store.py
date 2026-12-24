@@ -49,6 +49,8 @@ class Checked:
 
 
 class ModuleStore:
+    keep_lowered = None  # program_join.Keeping: then each module keeps its lowered program, to be joined
+
     def __init__(self, entry):
         self.entry = Path(entry).resolve()
         self.numbers, self.files = {self.entry: 0}, [self.entry]
@@ -129,6 +131,7 @@ class ModuleStore:
         # An interface holds the names of modules, so a new name makes it another one.
         if self.names()[:len(self.checked_names)] != self.checked_names: self.modules.clear()
         self.checked_names = self.names()
+        if self.keep_lowered: self.keep_lowered.started(self)
 
     def _read(self, path, loader):
         if not path.is_file(): raise WholeProgram("missing module")
@@ -221,7 +224,8 @@ class ModuleStore:
         self.modules.pop(path, None)
         module = CheckedModule(path, self.texts[path], *self.targets[path])
         module.tasks = path in self.tasks
-        module.check(ModuleUnit(self, path, program), self.permissions is not None)
+        if self.keep_lowered: self.keep_lowered.check(module, ModuleUnit(self, path, program), self.permissions is not None)
+        else: module.check(ModuleUnit(self, path, program), self.permissions is not None)
         module.warned = {held: self.texts[held] for held in (path, *module.reach) if any(found.token.file == str(held) for found in module.warnings)}
         self.modules[path] = module
         self.rechecked.append(str(path))
