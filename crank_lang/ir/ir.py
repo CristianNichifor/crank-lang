@@ -762,7 +762,7 @@ class Lowerer:
                        attrs={"c_library": self.ir.c_library})
         if self.data.concrete:
             self.data.check_storage_depth(program)
-        checked = Checker(program, _analysis_reuse=self._function_reuse)
+        checked = Checker(program, _analysis_reuse=self._function_reuse, _lowered=True)
         checked.imported = self.ir.imported
         checked.source_allocating = self.checker.allocating
         with phase("specialization checking"):

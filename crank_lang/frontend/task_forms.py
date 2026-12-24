@@ -1109,5 +1109,13 @@ class _Rewriter:
                     {"params": params, "return": Ty("error", value_type, error), "using": None, "constraints": []})
 
 
-def rewrite(program):
-    _Rewriter(program).run()
+def rewrite(program, *, lowered=False):
+    """Rewrite the forms of program in place.
+
+    A lowered program holds none but the calls of work.submit and work.finish, which are
+    ordinary functions: a call of task or time names a function by now, and the checker knows
+    no spawn or task_scope. Those two calls are looked for again, because the first pass does
+    not read the blocks inside a closure."""
+    if lowered and not any(n.kind == "fn" and ("submit" in n.value or "finish" in n.value) for n in program.children): return
+    rewriter = _Rewriter(program)
+    if not lowered or rewriter.team_operations: rewriter.run()
