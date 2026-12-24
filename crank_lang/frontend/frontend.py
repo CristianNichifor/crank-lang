@@ -6958,6 +6958,18 @@ def _declared_native_only_token(program):
     return None
 
 
+# A program holds native-only evidence only if a source spells one of these: an extern
+# declaration sets "foreign", unsafe is a scope of its own, a C operation needs the module
+# base:c, and NativeAllocator comes from its name or from native_allocator. The loader
+# never maps another name to one of them. A comment or a string may spell one too.
+_NATIVE_ONLY_SPELLINGS = ("extern", "unsafe", "NativeAllocator", "native_allocator", '"base:c"')
+
+
+def may_spell_native_only(sources):
+    """False only if no program made of these sources has a native_only_feature_token."""
+    return any(spelling in source for source in sources for spelling in _NATIVE_ONLY_SPELLINGS)
+
+
 def native_only_feature_token(program):
     """Find native-only source evidence, including unspecialized generic bodies."""
     evidence = _declared_native_only_token(program)

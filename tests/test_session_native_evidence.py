@@ -18,7 +18,7 @@ class SessionNativeEvidenceTests(unittest.TestCase):
                                      str(script)], capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_one_checked_scan_per_request_without_data_templates(self):
+    def test_a_scan_per_request_only_where_a_source_spells_the_evidence(self):
         self.client('''
             from unittest.mock import patch
             from crank_lang.frontend.frontend import native_only_feature_token
@@ -34,8 +34,13 @@ class SessionNativeEvidenceTests(unittest.TestCase):
                     artifact = session.emit(path)
                     assert warm.body_hits == artifact.body_hits == 1
                     assert cold.source == warm.source == artifact.source
-                    assert checked.call_count == 3
+                    checked.assert_not_called()
                     raw.assert_not_called()
+                    # The word in a comment is enough to look, once a request.
+                    path.write_text(path.read_text() + '\\n// extern')
+                    for requests in (1, 2):
+                        assert session.compile(path).source == cold.source
+                        assert checked.call_count == requests
             # Generic data retains the conservative raw-source observation,
             # made by the loader during rewriting instead of a second walk.
             path.write_text('type Box(comptime T:Type) { value:T }\\nfn main()->i32 { return 7 }')
@@ -43,7 +48,7 @@ class SessionNativeEvidenceTests(unittest.TestCase):
                 with patch('crank_lang.ir.ir.native_only_feature_token', wraps=native_only_feature_token) as checked:
                     session.compile(path)
                     raw.assert_not_called()
-                    checked.assert_called_once()
+                    checked.assert_not_called()
             session.close()
         ''')
 
@@ -93,8 +98,7 @@ class SessionNativeEvidenceTests(unittest.TestCase):
         ''')
 
     def test_raw_evidence_requires_a_native_only_spelling(self):
-        from crank_lang.frontend.frontend import native_only_feature_token
-        from crank_lang.incremental.incremental_functions import _may_have_raw_native_only
+        from crank_lang.frontend.frontend import may_spell_native_only, native_only_feature_token
         from crank_lang.frontend.modules import ModuleLoader
         sources = (
             'type Box(comptime T:Type) { value:T }\nfn main()->i32 { return 7 }',
@@ -120,10 +124,50 @@ class SessionNativeEvidenceTests(unittest.TestCase):
                 evidence = native_only_feature_token(program) is not None
                 # The text filter may overapproximate but must never hide evidence.
                 if evidence:
-                    self.assertTrue(_may_have_raw_native_only(loader.sources.values()), path)
+                    self.assertTrue(may_spell_native_only(loader.sources.values()), path)
                 found.append(evidence)
         self.assertIn(True, found)
         self.assertIn(False, found)
+
+    def test_each_spelling_alone_reaches_the_lowered_program(self):
+        from unittest.mock import patch
+        from crank_lang.frontend import frontend
+        from crank_lang.frontend.modules import ModuleLoader
+        from crank_lang.ir.ir import lower
+        sources = {
+            'extern': 'extern "C" fn external(x: i32) -> i32;\nfn main() -> i32 { return 7 }',
+            'NativeAllocator': 'fn hidden(a: mut NativeAllocator) -> i32 { return 1 }\nfn main() -> i32 { return 7 }',
+            '"base:c"': 'import "base:c"\nfn known(p: NullablePtr(u8), q: Ptr(u8)) -> Ptr(u8) {\n'
+                        '    return c.non_null(p) catch q\n}\nfn main() -> i32 { return 7 }',
+        }
+        self.assertLessEqual(set(sources), set(frontend._NATIVE_ONLY_SPELLINGS))
+
+        def token(source):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'main.crk'
+                path.write_text(source)
+                _, checker, diagnostics, _ = ModuleLoader().load(path)
+                self.assertEqual(diagnostics, [])
+                self.assertIsNotNone(frontend.native_only_feature_token(checker.program))
+                return lower(checker).source_native_only_token
+        for spelling, source in sources.items():
+            with self.subTest(spelling=spelling):
+                self.assertEqual([s for s in frontend._NATIVE_ONLY_SPELLINGS if s in source], [spelling])
+                self.assertIsNotNone(token(source))
+                # The control: without its spelling the evidence is lost.
+                others = tuple(s for s in frontend._NATIVE_ONLY_SPELLINGS if s != spelling)
+                with patch.object(frontend, '_NATIVE_ONLY_SPELLINGS', others): self.assertIsNone(token(source))
+
+    def test_a_checker_without_the_text_of_its_program_is_searched(self):
+        from unittest.mock import patch
+        from crank_lang.frontend.frontend import compile_source, native_only_feature_token
+        from crank_lang.ir.ir import lower
+        _, _, checker, diagnostics = compile_source('fn main()->i32 { return 7 }')
+        self.assertEqual(diagnostics, [])
+        self.assertFalse(getattr(checker, 'source_inputs', None))
+        with patch('crank_lang.ir.ir.native_only_feature_token', wraps=native_only_feature_token) as checked:
+            lower(checker)
+        checked.assert_called_once()
 
     def test_public_mutable_source_does_not_cache_negative_feature_result(self):
         from crank_lang.frontend.frontend import Parser, native_only_feature_token
