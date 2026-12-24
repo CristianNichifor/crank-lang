@@ -3016,7 +3016,7 @@ def _function_spelling(checker):
 
 class Checker(ViewTypes):
     def __init__(self, program, *, _analysis_reuse=None, _source_body_reuse=None,
-                 _owned_generic_data=False):
+                 _owned_generic_data=False, _lowered=False):
         if _analysis_reuse is not None or _source_body_reuse is not None:
             from crank_lang.incremental.incremental_functions import _Transaction
             if any(value is not None and type(value) is not _Transaction
@@ -3041,6 +3041,8 @@ class Checker(ViewTypes):
         self._analysis_reuse = _analysis_reuse
         self._source_body_reuse = _source_body_reuse
         self._owned_generic_data = _owned_generic_data
+        # The program came out of lowering, so a checker already rewrote the forms of its source.
+        self._lowered = _lowered
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
         # Set to check, test or run a program: only main and its tests are entered, so an
@@ -3928,11 +3930,13 @@ class Checker(ViewTypes):
         try:
             if _TASK_FORMS_PARSED[0]:
                 from crank_lang.frontend.task_forms import rewrite
-                rewrite(self.program)
+                rewrite(self.program, lowered=self._lowered)
             if _ERROR_INCLUDE_PARSED[0]:
                 from crank_lang.frontend.error_handlers import expand_includes
                 expand_includes(self.program, weakref.proxy(self))  # its recursive helper keeps what it is given
-            if _ERROR_TEXT_PARSED[0]:
+            # The source check pointed each call of error_message and error_name at a declared text
+            # function. Only the body of an imported function was not looked at.
+            if _ERROR_TEXT_PARSED[0] and (not self._lowered or self.imported):
                 from crank_lang.frontend.error_handlers import add_text_functions
                 add_text_functions(self.program)
             self.data = GenericData(self.program)

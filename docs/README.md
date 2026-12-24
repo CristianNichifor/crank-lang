@@ -164,6 +164,7 @@ Decisions and proposals. A design can be ahead of the implementation.
 - [Lean 4 as an out-of-band verification oracle](design/lean-oracle.md)
 - [Memory design: allocators, bounds, profiles and failure](design/memory-design.md)
 - [Module interfaces: check a module against its imports, not their source (design)](design/module-interfaces-design.md)
+- [A private edit in 200 ms: a compiler session on the module store (design)](design/private-edit-design.md)
 - [Numerics: integers, floats, conversions and SIMD (design)](design/numerics-design.md)
 - [Explicit SIMD, first slice (proposal)](design/simd-first-slice.md)
 - [Small integers: `i8`, `i16`, `u16` (design)](design/small-integers-design.md)
