@@ -1,0 +1,11 @@
+// expect: E160
+// Neither side leaves on every path: the inner branch may fall through.
+fn eat(data: Buffer(u8)) {}
+fn bad(data: Buffer(u8), a: bool, b: bool) -> usize {
+    if a {
+        eat(move data)
+        if b { return 0 }
+    }
+    return data.len
+}
+fn main() {}

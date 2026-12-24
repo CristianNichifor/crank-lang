@@ -6,10 +6,12 @@ Scope entries hold opaque backend values. Unwind is non-consuming: code emission
 may need the same scopes for several control-flow exits. Deferred evaluation and
 restoring its captured environment/capabilities remain the caller's responsibility.
 """
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
 from typing import TypeAlias
 
+from crank_lang.frontend.error_handlers import diverges
 from crank_lang.frontend.frontend import Ty, niche_tag
 from crank_lang.integer_types import LANGUAGE_INTEGERS
 
@@ -239,6 +241,15 @@ def join_owners(first, second):
             for a, b in zip(first, second)]
 
 
+def owners_after(node, body, other):
+    """Owners still tracked after an if. A branch whose end is never reached has no say:
+    what it moved is still owned, and destroyed, on the path that goes on."""
+    if body == other: return other
+    leaves = diverges(node.attrs["body"])
+    if leaves != diverges(node.attrs["else"]): return other if leaves else body
+    return join_owners(body, other)
+
+
 class CleanupScheduler:
     def __init__(self):
         self.scopes: list[Scope] = []
@@ -262,8 +273,8 @@ class CleanupScheduler:
     def forget(self, value=None, *, identity=None) -> None:
         """Stop tracking an owner the frontend proved moved or already destroyed.
 
-        Only Cleanup owners are forgotten: E332 rules out conditional moves, so the
-        emission point of the move or last-use drop decides it statically.
+        Only Cleanup owners are forgotten: E332 rules out a move on one of two paths that
+        meet, so the emission point of the move or last-use drop decides it statically.
         """
         for scope in self.scopes:
             scope.owners = [replace(owner, forgotten=True) if owner.value == value
@@ -279,6 +290,14 @@ class CleanupScheduler:
     def restore(self, saved) -> None:
         for scope, owners in zip(self.scopes, saved):
             scope.owners = list(owners)
+
+    @contextmanager
+    def unchanged_owners(self):
+        """Around a loop body: an outer Cleanup owner is moved only on a path that returns (E332),
+        so after the loop it is owned as before."""
+        saved = self.snapshot()
+        yield
+        self.restore(saved)
 
     def unwind(self, depth: int, pending_first: bool = False):
         """Yield inner-to-outer cleanup, without popping scopes or consuming entries.

@@ -541,8 +541,9 @@ fn example() -> mem.Error!usize {
   read-only element iteration without copying owners.
 - Parameters of owning types consume their arguments. Slice parameters borrow;
   mutable parameters require an explicit `mut` call argument.
-- A moved or possibly moved binding cannot be used. Moving outer owners in loops
-  is conservatively rejected. Overlapping access is checked by binding identities and inferred view roots.
+- A moved or possibly moved binding cannot be used. A branch that leaves on every
+  path keeps its moves to itself. An outer owner may be moved in a loop only on a
+  path that leaves the loop. Overlapping access is checked by binding identities and inferred view roots.
 - A move cannot invalidate an earlier operand, a destination, a borrowed call
   argument, or a pending deferred call.
 - Owners are released after their last statically established use, at statement

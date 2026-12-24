@@ -1,0 +1,12 @@
+// expect: E172
+// The break path reaches the last read of the view.
+fn eat(data: Buffer(u8)) {}
+fn bad(data: Buffer(u8), a: bool) -> u8 {
+    let bytes = view(data)
+    while a {
+        eat(move data)
+        break
+    }
+    return bytes[0]
+}
+fn main() {}

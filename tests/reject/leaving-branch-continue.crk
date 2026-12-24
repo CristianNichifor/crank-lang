@@ -1,0 +1,12 @@
+// expect: E160
+// A continue reaches the next round, which would move the owner again.
+fn eat(data: Buffer(u8)) {}
+fn bad(data: Buffer(u8), a: bool) {
+    for i in 0..2 {
+        if a {
+            eat(move data)
+            continue
+        }
+    }
+}
+fn main() {}

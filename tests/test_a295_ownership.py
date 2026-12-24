@@ -70,6 +70,33 @@ class BranchIsolation(unittest.TestCase):
             "        if empty(data) { total += 2 }\n        consume(move inner)\n        total += 1\n    }\n"
             "    consume(move data)\n    consume(move other)"))
 
+    def test_a_branch_that_leaves_keeps_its_moves(self):
+        after = "\n    if empty(data) { total += 1 }\n    consume(move data)"
+        for body in ("    if total > 1 { consume(move data) return }",
+                     "    if total > 1 { total += 1 } else { consume(move data) fail mem.Error.OutOfMemory }",
+                     "    if total > 1 { if total > 2 { consume(move data) return } else { return } }",
+                     "    if total > 1 { consume(move data) while true { total += 1 } }",
+                     "    for i in 0..2 { if total > 1 { consume(move data) return } }"):
+            self.assertIsNone(verdict(body + after), body)
+
+    def test_the_note_names_a_move_that_reaches_the_use(self):
+        use = "\n    if empty(data) { total += 1 }"
+        self.assertEqual(verdict("    if total > 1 { consume(move data) return }\n    if total > 2 { consume(move data) }" + use),
+                         ("E160", "Use of moved or possibly moved value 'data'", 2, (("'data' moved here", 1),)))
+        self.assertEqual(verdict("    if total > 1 { consume(move data) }\n    else { consume(move data) return }" + use),
+                         ("E160", "Use of moved or possibly moved value 'data'", 2, (("'data' moved here", 0),)))
+        self.assertEqual(verdict("    for i in 0..2 {\n    if total > 1 { consume(move data) break }\n    if total > 2 { consume(move data) return } }" + use),
+                         ("E160", "Use of moved or possibly moved value 'data'", 3, (("'data' moved here", 1),)))
+
+    def test_a_loop_may_not_come_back_to_a_moved_owner(self):
+        for body in ("    for i in 0..2 { consume(move data) }",
+                     "    for i in 0..2 { if total > 1 { consume(move data) continue } return }",
+                     "    outer: for i in 0..2 { for j in 0..2 { consume(move data) break } }",
+                     "    outer: for i in 0..2 { for j in 0..2 { consume(move data) continue outer } return }",
+                     "    outer: for i in 0..2 { consume(move data) for data in [1]u8 {1} { continue outer } return }",
+                     "    while pair(other, move data) { return }"):
+            self.assertEqual(verdict(body), ("E160", "Cannot move outer owner 'data' inside a loop", 0, ()), body)
+
     def test_a_short_circuit_move_is_only_possible(self):
         for word in ("and", "or"):
             self.assertEqual(verdict(

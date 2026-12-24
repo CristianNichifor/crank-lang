@@ -1,0 +1,13 @@
+// expect: E332
+// After the loop the handle would be destroyed on one path only.
+import "base:cleanup"
+type Handle { id: i32 }
+impl cleanup.Cleanup for Handle { fn cleanup(self: mut Handle) { print(self.id) } }
+fn end(handle: Handle) {}
+fn bad(handle: Handle, a: bool) {
+    while a {
+        end(move handle)
+        break
+    }
+}
+fn main() {}

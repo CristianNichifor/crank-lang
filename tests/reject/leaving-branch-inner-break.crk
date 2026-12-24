@@ -1,0 +1,12 @@
+// expect: E160
+// The break leaves only the inner loop, and the outer one comes back.
+fn eat(data: Buffer(u8)) {}
+fn bad(data: Buffer(u8), a: bool) {
+    for i in 0..2 {
+        while a {
+            eat(move data)
+            break
+        }
+    }
+}
+fn main() {}

@@ -1,0 +1,11 @@
+// expect: E160
+// A break reaches the code after its loop.
+fn eat(data: Buffer(u8)) {}
+fn bad(data: Buffer(u8), a: bool) -> usize {
+    while a {
+        eat(move data)
+        break
+    }
+    return data.len
+}
+fn main() {}

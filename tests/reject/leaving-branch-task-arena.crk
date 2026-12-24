@@ -1,0 +1,25 @@
+// expect: E172
+// The break would release kept in the arena that the running task allocates from.
+import "base:mem"
+error Error { include task.Error, include mem.Error, include mem.ArenaError }
+fn grow(items: Buffer(u8)) -> Error!usize {
+    mut more = move items
+    try buffer.grow(mut more, 100)
+    return more.len
+}
+fn bad(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 100000)
+    let first = try buffer.reserve(u8, mut space, 4)
+    let kept = try buffer.reserve(u8, mut space, 4)
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, grow(move first)
+        while true {
+            let inner = move kept
+            print(inner.len)
+            break
+        }
+        print(try task.join(move a))
+    }
+}
+fn main() {}
