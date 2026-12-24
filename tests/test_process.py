@@ -1,5 +1,6 @@
 """core:process: run a child, capture its output, and E209 on both Wasm backends."""
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
@@ -35,7 +36,7 @@ fn main(host: Host) -> Error!void {
     print(try process.run(host.process, killed, mut more, mut less))
     let missing = try process.command(mut heap, "crank-no-such-program-here")
     let refused = process.run(host.process, missing, mut more, mut less) catch |e| {
-        print(e == process.Error.NotFound)
+        print(e == process.Error.ProgramNotFound)
         return
     }
 }
@@ -173,6 +174,44 @@ class ProcessTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertTrue(done.stdout.startswith(EXPECTED), done.stdout)
 
+    def test_inherited_streams_carry_what_the_child_writes(self):
+        script = ("import sys; sys.stdout.write('child ' + sys.stdin.read()); sys.stderr.write('problem'); sys.exit(3)"
+                  if WINDOWS else "read line; echo child $line; printf problem >&2; exit 3")
+        self.source.write_text('''import "core:fs"
+import "core:process"
+import "core:net"
+import "core:random"
+
+// No variant of core:process shares its name with one of another module.
+error Error { include fs.Error, include process.WaitError }
+error Others { include net.Error, include random.Error, include process.WaitError }
+
+fn start(host: ref Host, name: []u8, script: []u8) -> Error!i32 {
+    mut heap = system_allocator()
+    mut command = try process.command(mut heap, name)
+    try process.add(mut command, "-c")
+    try process.add(mut command, script)
+    return try process.run_inherit(host.process, command)
+}
+
+fn main(host: Host) -> Error!void {
+    print("before")
+    print("status", try start(host, "SHELL", "SCRIPT"))
+    let status = start(host, "crank-no-such-program-here", "") catch |why| {
+        print(why == Error.ProgramNotFound)
+        return
+    }
+    print(status)
+}
+'''.replace("SHELL", "python" if WINDOWS else "sh").replace("SCRIPT", script))
+        for backend in ("interpreter", "native"):
+            with self.subTest(backend=backend):
+                done = subprocess.run([sys.executable, str(ROOT / "crank.py"), "run", "--backend", backend, str(self.source)],
+                                      cwd=self.folder, input="in\n", capture_output=True, text=True, timeout=300)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertTrue(done.stdout.startswith("before\nchild in\nstatus 3\ntrue\n"), done.stdout)
+                self.assertIn("problem", done.stderr)
+
     def test_rejected_argument_does_not_change_the_command(self):
         self.provide_true()
         program = '''import "core:byte_builder"
@@ -186,7 +225,7 @@ fn main(host: Host) -> Error!void {
     mut command = try process.command(mut heap, "printf")
     try process.add(mut command, "%s")
     process.add(mut command, [3]u8 { 'x', 0, 'y' }) catch |why| {
-        assert(why == process.Error.Failed)
+        assert(why == process.Error.ProcessFailed)
     }
     try process.add(mut command, "ok")
     mut output = try byte_builder.new(mut heap)
@@ -246,7 +285,7 @@ fn main(host: Host) -> Error!void {
     mut output = try byte_builder.new(mut heap)
     mut errors = try byte_builder.new(mut heap)
     let status = process.run(host.process, program, mut output, mut errors) catch |why| {
-        print(why == process.Error.Failed)
+        print(why == process.Error.ProcessFailed)
         return
     }
     print(status)
@@ -306,11 +345,11 @@ for offset, expected in ((0, b"out"), (4, b"err")):
 """], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=10)
 
     def test_native_capture_setup_failure_prevents_spawn(self):
-        # Fail either safety step on the second file. Both descriptors must
-        # close, and a child must never write to a still-named output file.
+        # Fail to create or to unlink the second file. Every descriptor must close, and a child
+        # must never write to a still-named output file or see one that is not close-on-exec yet.
         source = self.folder / "capture.c"
         source.write_text(WINDOWS_CAPTURE if WINDOWS else r"""
-#define _DEFAULT_SOURCE 1
+#define _GNU_SOURCE 1
 #define _DARWIN_C_SOURCE 1
 #include <assert.h>
 #include <errno.h>
@@ -326,17 +365,15 @@ for offset, expected in ((0, b"out"), (4, b"err")):
 #include "c_files_runtime.h"
 #pragma clang diagnostic pop
 static int files[2], count, refuse_unlink;
-static int capture(char *name) {
+static int capture(char *name, int flags) {
     assert(count < 2);
-    return files[count++] = mkstemp(name);
+    if (count == 1 && refuse_unlink == 0) { errno = EMFILE; return files[count++] = -1; }
+    return files[count++] = mkostemp(name, flags);
 }
 static int remove_name(const char *name) {
+    assert(fcntl(files[count-1], F_GETFD) & FD_CLOEXEC);
     if (count == 2 && refuse_unlink == 1) { errno = EACCES; return -1; }
     return unlink(name);
-}
-static int set_flags(int fd, int op, int flags) {
-    if (count == 2 && refuse_unlink == 0) { errno = EIO; return -1; }
-    return fcntl(fd, op, flags);
 }
 #include <sys/wait.h>
 #include <sys/resource.h>
@@ -360,11 +397,9 @@ static ssize_t store(int fd, const void *data, size_t size) {
 #endif
 #define waitpid check_wait
 #define clock_gettime(id, ts) (wait_fault == 1 ? -1 : clock_gettime(id, ts))
-#define mkstemp capture
+#define mkostemp capture
 #define unlink remove_name
-#define fcntl set_flags
 #include "c_process_runtime.h"
-#undef fcntl
 #undef waitpid
 #undef clock_gettime
 int main(void) {
@@ -377,7 +412,7 @@ int main(void) {
         assert(!memcmp(handles, "????????", 8));
         assert(count == 2 && access("marker", F_OK) == -1);
         for (int i = 0; i < count; ++i)
-            assert(files[i] >= 0 && fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
+            assert(fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
     }
 
     /* A zero budget still launches. Before returning the timeout, the
@@ -460,7 +495,7 @@ int main(void) {
     assert(unlink("log") == 0);
 #endif
 
-    /* The two captures must stay separate even if mkstemp can take fd 0
+    /* The two captures must stay separate even if mkostemp can take fd 0
        and fd 1, and the parent must not acquire new standard streams. */
     count = 0;
     refuse_unlink = -1;
@@ -512,6 +547,23 @@ int main(void) {
                 done = self.crank("run", "--unlocked", str(self.source))
                 if expected: self.assertIn(expected, done.stdout + done.stderr)
                 else: self.assertEqual((done.returncode, done.stdout.splitlines()[:1]), (0, ["0"]), done.stderr)
+
+    def test_a_library_that_shares_the_streams_needs_their_permissions(self):
+        library = self.folder / "lib"
+        library.mkdir()
+        (library / "run.crk").write_text('import "core:host"\nimport "core:process"\n'
+                                         'pub fn act(access: ref host.ProcessAccess) -> process.Error!i32 {\nmut heap = system_allocator()\n'
+                                         'let command = try process.command(mut heap, "true")\nreturn try process.run_inherit(access, command)\n}\n')
+        self.source.write_text('import "lib:run"\nimport "core:process"\nerror Error { include process.Error }\n'
+                               'fn main(host: Host) -> Error!void {\nprint(try run.act(host.process))\n}\n')
+        rights = ["process", "input", "output"]
+        for missing in (*rights, None):
+            with self.subTest(missing=missing):
+                allowed = json.dumps([right for right in rights if right != missing])
+                (self.folder / "crank.toml").write_text(f'[collections]\nlib = "lib"\n\n[permissions]\nproject = {json.dumps(rights)}\nlib = {allowed}\n')
+                done = self.crank("check", "--unlocked", str(self.source))
+                if missing: self.assertIn("E410", done.stdout + done.stderr)
+                else: self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 if __name__ == "__main__":

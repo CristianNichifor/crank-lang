@@ -21,7 +21,7 @@ UNOWNED = "(no library)"
 _KNOWN_NODES = _EFFECT_NODES | {"static_table", "c_function", "c_null"}
 # Every intrinsic that reaches the host has exactly one name here.
 HOST_FUNCTIONS = {
-    "host_process_pipeline": "process",
+    "host_process_pipeline": "process", "host_process_inherit": "process",
     "host_path_open": "anywhere", "host_process_run": "process", "host_process_read": "process", "host_process_close": "process",
     "host_file_read_cancel": "files",
     "host_file_read_at_cancel": "files",
@@ -40,6 +40,8 @@ HOST_FUNCTIONS = {
     "os.args": "args", "os.env": "env", "__time_monotonic_ns": "clock", "__time_wall_ns": "clock", "__time_sleep_ns": "clock",
     "native_allocator": "extern",
 }
+# What such a function reaches beside that name: this child reads and writes the standard streams of the program.
+ALSO_REACHED = {"host_process_inherit": ("input", "output")}
 
 
 # How a call was chosen. Unmarked edges were chosen by the function itself, so an
@@ -99,7 +101,9 @@ class HostUses:
                         if attrs["names_function"] in functions: edges.append(_Edge(attrs["names_function"], node))
                         else: uses.setdefault(UNKNOWN, (attrs["names_function"], node))
                 elif target in foreign: uses.setdefault("extern", (target, node))
-                elif target in host_functions: uses.setdefault(host_functions[target], (target, node))
+                elif target in host_functions:
+                    uses.setdefault(host_functions[target], (target, node))
+                    for use in ALSO_REACHED.get(target, ()): uses.setdefault(use, (target, node))
                 elif target is not None and target not in known_intrinsics: uses.setdefault(UNKNOWN, (target, node))
                 # Only a call leaves out operands (expression_children).
                 operands = expression_children(node) if kind == "call" else node.children

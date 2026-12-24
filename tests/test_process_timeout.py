@@ -32,11 +32,11 @@ fn rejected(access: ref host_api.ProcessAccess, command: ref process.Command, bu
 fn main(host: Host) -> process.WaitError!void {
     mut heap = system_allocator()
     let missing = try process.command(mut heap, "crank-no-such-child")
-    print(try rejected(host.process, missing, 0, process.WaitError.NotFound))
+    print(try rejected(host.process, missing, 0, process.WaitError.ProgramNotFound))
     mut command = try process.command(mut heap, "PYTHON_EXE")
     try process.add(mut command, "probe.py")
-    print(try rejected(host.process, command, -1, process.WaitError.Failed))
-    print(try rejected(host.process, command, 1500, process.WaitError.TimedOut))
+    print(try rejected(host.process, command, -1, process.WaitError.ProcessFailed))
+    print(try rejected(host.process, command, 1500, process.WaitError.ProcessTimedOut))
     try process.add(mut command, "finish")
     mut out = try byte_builder.new(mut heap)
     mut err = try byte_builder.new(mut heap)
@@ -152,7 +152,7 @@ sys.exit(37)
             program = program[:program.index("    let missing")] + '''
     mut command = try process.command(mut heap, "PYTHON_EXE")
     try process.add(mut command, "probe.py")
-    print(try rejected(host.process, command, 1500, process.WaitError.Failed))
+    print(try rejected(host.process, command, 1500, process.WaitError.ProcessFailed))
 }
 '''.replace("PYTHON_EXE", executable.name)
             probe = 'open("groups", "a").close()'

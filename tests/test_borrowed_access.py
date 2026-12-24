@@ -160,7 +160,7 @@ class BorrowedAccessTests(unittest.TestCase):
         for statement, code in [
             ('let leaked = row', 'E122'), ('take(row)', 'E122'),
             ('take(move row)', 'E160'), ('let a = row.bytes', 'E122'),
-            ('let copy = try clone(mut heap, row.bytes)', 'E122'), ('row.bytes[0] = 9', 'E110'),
+            ('let copy = try clone(mut heap, row)', 'E122'), ('row.bytes[0] = 9', 'E110'),
             ('set(mut row.id)', 'E110'), ('let v = view(rows) let copied = v[0]', 'E122'),
             ('try buffer.push(mut rows, Row {id: 1, bytes: try buffer(u8, mut heap, 1)})', 'E172'),
             ('defer set(mut rows[0].id)', 'E172'),

@@ -107,6 +107,16 @@ class EarlyFailureTests(EarlyFailureCase):
                     self.assertEqual((plain.returncode, plain.stdout), (1, ""))
                     self.assertEqual(plain.stderr, result["diagnostics"][0] + "\n")
 
+    def test_a_fault_after_the_checker_is_an_issue_too(self):
+        """E212 comes from lowering, R010 from the run."""
+        foreign = self.write("foreign.crk", 'extern "C" fn add(a: i32) -> i32;\nfn main() { unsafe { print(add(1)) } }\n')
+        trap = self.write("trap.crk", "fn main() {\n    assert(1 > 2)\n}\n")
+        for command, path, code, line in (("check", foreign, "E212", 1), ("run", trap, "R010", 2)):
+            with self.subTest(command=command):
+                result = self.failure(command, path)
+                self.assertEqual([(issue["code"], issue["line"]) for issue in result["issues"]], [(code, line)])
+                self.assertIn(f"error[{code}]", result["diagnostics"][0])
+
     def test_project_discovery_and_missing_file_have_no_invented_code(self):
         outside = self.top / "elsewhere"
         outside.mkdir()

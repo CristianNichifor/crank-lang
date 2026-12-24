@@ -42,9 +42,9 @@ fn main(host: Host) -> Error!void {
     let err = byte_builder.into_bytes(move errors)
     print(status, out.len, err.len, out[0], out[1], out[2], err[0])
 
-    print(try rejected(host.process, "blocked.cmd", process.Error.Failed))
-    print(try rejected(host.process, "bin space/crank-child.exe", process.Error.Failed))
-    print(try rejected(host.process, "crank-no-such-child", process.Error.NotFound))
+    print(try rejected(host.process, "blocked.cmd", process.Error.ProcessFailed))
+    print(try rejected(host.process, "bin space/crank-child.exe", process.Error.ProcessFailed))
+    print(try rejected(host.process, "crank-no-such-child", process.Error.ProgramNotFound))
 }
 '''
 CHILD = r'''

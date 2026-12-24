@@ -564,6 +564,8 @@ class _Rewriter:
         self.numbers = {}         # creation escaping_id -> literal number
         self.partial = {}         # enum name -> {tuple of literal numbers}
         self.two_word = set()     # own fn Ty lowered to {code, env}
+        self.site = program.token  # the source that the next synthesised text is for
+        self.sites = {}           # enum name -> the first creation, call or type of its signature
         self.called = set()       # enum names with a call through a value
         self.stand_ins = {}       # name in synthesised text -> type it stands for
         self.made = {}            # made name -> what it was made from, for ir/stable_names.py
@@ -587,7 +589,7 @@ class _Rewriter:
         return name
 
     def parse(self, text):
-        declarations = _parse(text)
+        declarations = _parse(text, self.site)
         if self.stand_ins:
             for node in nodes(declarations):
                 for key, value in node.attrs.items():
@@ -606,6 +608,7 @@ class _Rewriter:
         if ty not in self.signatures:
             name = f"ClosureFn_{len(self.signatures)}"
             self.signatures[ty] = name
+            self.sites[name] = self.site
             self.made[name] = f"ClosureFn for {ty}"
             self.made["closure_call_" + name[len("ClosureFn_"):]] = f"closure_call for {ty}"
             self.variants[name] = []
@@ -629,6 +632,7 @@ class _Rewriter:
             if not attrs:
                 continue
             attrs.pop("escaping_id", None)
+            self.site = node.token
             for key, value in list(attrs.items()):
                 if isinstance(value, Ty):
                     attrs[key] = self.rename(value)
@@ -688,6 +692,7 @@ class _Rewriter:
     def creation(self, node, number):
         record = self.records["creations"][node.attrs["escaping_id"]]
         ty, captures = record["type"], record["captures"]
+        self.site = node.children[0].token
         enum = self.enum_for(ty)
         _, place, literal = node.children
         token = node.token
@@ -755,8 +760,9 @@ class _Rewriter:
 
     def call(self, node):
         ty = self.records["calls"][node.attrs["escaping_id"]]
-        enum = self.enum_for(ty)
         head = node.children[0]
+        self.site = head.token
+        enum = self.enum_for(ty)
         self.called.add(enum)
         index = enum[len('ClosureFn_'):]
         target = f"closure_call_{index}"
@@ -781,6 +787,7 @@ class _Rewriter:
     def emit_enums(self):
         for ty, enum in self.signatures.items():
             variants = self.variants[enum]
+            self.site = self.sites[enum]
             if not variants:
                 # A signature named but never created still needs a type; it has no values.
                 self.decls.extend(self.parse(f"enum {enum} {{\n    Unreachable\n}}\n"))
@@ -876,8 +883,9 @@ def _param_attrs(ty, readonly):
     return attrs
 
 
-def _parse(text):
+def _parse(text, site):
     parser = Parser(text, internal=True)
+    for token in parser.tokens: token.made_at = site
     program = parser.program()
     if parser.diagnostics:
         raise ValueError(f"synthesised closure declaration does not parse: {parser.diagnostics[0]}\n{text}")

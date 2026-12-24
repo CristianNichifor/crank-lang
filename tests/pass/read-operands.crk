@@ -1,0 +1,55 @@
+import "base:mem"
+
+// clone, == and assert_equal read an array, a Buffer or a slice where it stands: behind a ref,
+// inside an owning element, or as a string literal beside bytes.
+type Word { text: Buffer(u8), at: usize }
+type Marked { part: []u8, marks: [2]Mark }
+enum Mark { None, At(usize) }
+
+fn word(space: mut Allocator, text: []u8) -> mem.Error!Word {
+    return Word { text: try clone(mut space, text), at: text.len }
+}
+
+fn copy_of(space: mut Allocator, one: ref Word) -> mem.Error!Buffer(u8) {
+    return try clone(mut space, one.text)
+}
+
+fn same(one: ref Word, text: []u8) -> bool {
+    return one.text == text and text == one.text and !(one.text != text)
+}
+
+fn marked(one: ref Marked) -> bool {
+    return one.part == "ab" and one.marks == one.marks
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut words = try buffer.reserve(Word, mut heap, 2)
+    try buffer.push(mut words, try word(mut heap, "alpha"))
+    try buffer.push(mut words, try word(mut heap, ""))
+
+    let first = ref words[0]
+    mut copy = try clone(mut heap, first.text)
+    copy[0] = 'A'
+    let direct = try clone(mut heap, words[0].text)
+    let through = try copy_of(mut heap, words[0])
+    let literal = try clone(mut heap, "alpha")
+    let empty = try clone(mut heap, "")
+    let digits = [3]i32 { 7, 8, 9 }
+    mut numbers = try clone(mut heap, view(digits))
+    numbers[1] = 0
+
+    assert_equal(copy, "Alpha")
+    assert_equal("Alpha", copy)
+    assert_equal(first.text, "alpha")
+    assert_equal(words[0].text, literal)
+    assert_equal(direct, literal[0..])
+    assert_equal(literal[0..], through)
+    assert_equal(empty, "")
+    assert_equal(words[1].text, "")
+    assert_equal(digits, [3]i32 { 7, 8, 9 })
+    assert_equal(numbers, [3]i32 { 7, 0, 9 })
+    print(words[0].text == "alpha", words[1].text == "alpha", same(words[0], "alpha"), same(words[0], "alphb"))
+    print(first.text == copy, first.at == 5, numbers.len, digits[1])
+    print(marked(Marked { part: "ab", marks: [2]Mark { Mark.None, Mark.At(3) } }))
+}

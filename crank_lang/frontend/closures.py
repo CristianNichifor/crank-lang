@@ -361,6 +361,8 @@ def report(checker, diagnostic):
         if instance and diagnostic.code != "E183":  # whose message names the copies
             note = f"In the copy of {_display_name(checker, checker.current.value)} for {instance}."
             diagnostic.hint = f"{diagnostic.hint} {note}" if diagnostic.hint else note
+    if not checker.diagnostics and getattr(checker, "current", None) is not None:
+        checker.first_fault = diagnostic, checker.current.value  # the copy it lies in (Lowerer._name_calls)
     checker.diagnostics.append(diagnostic)
 
 

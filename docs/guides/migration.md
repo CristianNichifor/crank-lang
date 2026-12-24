@@ -7,6 +7,18 @@ results and expected application output before changing anything.
 
 ## Updating from #290
 
+Four variants of the errors of `core:process` have new names, so that one error enum can
+include them beside `fs.Error`, `net.Error` or `random.Error`. The messages are the same.
+
+| Before | Now |
+| --- | --- |
+| `process.Error.NotFound` | `process.Error.ProgramNotFound` |
+| `process.Error.PermissionDenied` | `process.Error.ProgramNotAllowed` |
+| `process.Error.Failed` | `process.Error.ProcessFailed` |
+| `process.WaitError.TimedOut` | `process.WaitError.ProcessTimedOut` |
+
+`process.WaitError` and any enum that includes these errors has the new names as well.
+
 Remove the explicit `mut` argument from `map.contains` and `set.has`. See
 the [migration examples](collection-operations.md#migrating-callers) for
 explicit type arguments and the operations that still need `mut`. Refresh

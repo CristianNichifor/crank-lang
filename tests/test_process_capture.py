@@ -27,7 +27,7 @@ fn main(host: Host) -> process.Error!void {
         mut err = try byte_builder.new(mut heap)
         try byte_builder.append_byte(mut out, 33)
         let captured = process.run_limited(host.process, command, mut out, mut err, limit) catch |why| {
-            assert(why == process.Error.Failed)
+            assert(why == process.Error.ProcessFailed)
             assert_equal(byte_builder.len(mut out), 1)
             assert_equal(byte_builder.len(mut err), 0)
             print("capture failed")

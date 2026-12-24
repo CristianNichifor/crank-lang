@@ -1,7 +1,6 @@
 module applications.build_tool.main
 
 import "base:mem"
-import "core:byte_builder"
 import "core:dir"
 import "core:format"
 import "core:fs"
@@ -24,8 +23,6 @@ import "project:options"
 // runs at a time: a task that starts a program runs on its caller.
 
 const CHUNK_BYTES: usize = 65536
-// What a command writes to one stream beyond this is left out.
-const KEPT_BYTES: usize = 16777216
 
 error Failure {
     include mem.Error,
@@ -121,38 +118,30 @@ fn save(host: ref core_host.Host, plan: ref read.Plan, build: ref Build) -> Fail
     try dir.replace_file(host.files, build.state, text)
 }
 
-// Failure cannot include process.Error: fs.Error has a NotFound as well.
-fn start(access: ref core_host.ProcessAccess, words: []model.Word, output: mut ByteBuilder, errors: mut ByteBuilder) -> process.Error!process.Capture {
+fn start(access: ref core_host.ProcessAccess, words: []model.Word) -> process.Error!i32 {
     mut heap = system_allocator()
     mut command = try process.command(mut heap, words[0].text)
     for word in words[1..] { try process.add(mut command, word.text) }
-    return try process.run_limited(access, command, mut output, mut errors, KEPT_BYTES)
+    return try process.run_inherit(access, command)
 }
 
-// Whether the command ended with status 0. All it wrote comes after its end.
+// Whether the command ended with status 0. What it writes is seen while it runs.
 fn run_command(host: ref core_host.Host, target: ref model.Target) -> Failure!bool {
     mut heap = system_allocator()
     mut line = try buffer.reserve(u8, mut heap, 128)
     try messages.command(mut line, target)
     try io.write_stream(host.stdout, line)
-    mut output = try byte_builder.new(mut heap)
-    mut errors = try byte_builder.new(mut heap)
-    let result = start(host.process, target.command, mut output, mut errors) catch |why| {
+    let status = start(host.process, target.command) catch |why| {
         try complain(host, target.command[0].text, view(error_message(why)))
         return false
     }
-    try io.write_stream(host.stdout, byte_builder.into_bytes(move output))
-    try io.write_stream(host.stderr, byte_builder.into_bytes(move errors))
-    if result.stdout_truncated or result.stderr_truncated {
-        try complain(host, target.name.text, "the command wrote more than 16 MiB; the rest is left out")
-    }
-    if result.status != 0 {
+    if status != 0 {
         mut text = try buffer.reserve(u8, mut heap, 32)
         try messages.add(mut text, "the command ended with status ")
-        try format.append_u64(mut text, result.status as u64)
+        try format.append_u64(mut text, status as u64)
         try complain(host, target.name.text, text)
     }
-    return result.status == 0
+    return status == 0
 }
 
 // Makes one target if it is out of date. False when that did not work.
@@ -206,7 +195,7 @@ fn check_files(host: ref core_host.Host, plan: ref read.Plan, made: ref graph.Gr
             // A name that is no path is a problem already.
             let at = path.parse(mut heap, file.text) catch continue
             let opened = dir.open_read(host.files, at) catch |why| {
-                try model.report(mut problems, file.place, model.What.NoInput { file: try clone(mut heap, view(file.text)), why: error_message(why) })
+                try model.report(mut problems, file.place, model.What.NoInput { file: try clone(mut heap, file.text), why: error_message(why) })
                 continue
             }
             fs.discard(move opened)

@@ -36,7 +36,7 @@ The grant does not restrict a caller that separately holds the host.
 Use `try process.run_env_timeout(host.process, command, settings, mut heap, mut out, mut err, limit, timeout_ms)`.
 The call needs the `process` permission. A grant built from literals needs
 no `env` permission. The allocator provides scratch space for the command
-and entries. A bare executable name fails with `Failed` before launch.
+and entries. A bare executable name fails with `ProcessFailed` before launch.
 Supply a path such as `./probe` to avoid a host PATH search.
 
 Only the grant is passed as the child's environment. An empty grant

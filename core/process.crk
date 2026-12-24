@@ -12,11 +12,11 @@ import "core:environment"
 pub error Error {
     include mem.Error,
     // No program of that name, also on the PATH of the host.
-    NotFound = "program not found",
+    ProgramNotFound = "program not found",
     // The host, or the token, refused to start it.
-    PermissionDenied = "permission denied",
+    ProgramNotAllowed = "permission denied",
     // Launch, wait, capture read or close failed.
-    Failed = "process failed",
+    ProcessFailed = "process failed",
 }
 
 // The program and its arguments, each ended by a zero byte as the host takes them.
@@ -35,7 +35,7 @@ export fn command(space: mut Allocator, program: []u8) -> Error!Command {
 // Add one argument; a zero byte cannot be in one.
 export fn add(program: mut Command, argument: []u8) -> Error!void {
     for byte in argument {
-        if byte == 0 { fail Error.Failed }
+        if byte == 0 { fail Error.ProcessFailed }
     }
     // Keep push's geometric growth. A bulk append can reserve exactly
     // the argument bytes and force another allocation for the terminator.
@@ -79,7 +79,7 @@ fn store_limit(handles: mut []u8, limit: usize) {
 
 // Append at most limit bytes from each stream.
 export fn run_limited(access: ref host.ProcessAccess, program: ref Command, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize) -> Error!Capture {
-    if !host.process_can_run(access) { fail Error.PermissionDenied }
+    if !host.process_can_run(access) { fail Error.ProgramNotAllowed }
     mut handles = [16]u8 { repeat 0 }
     store_limit(mut handles, limit)
     let status = host_process_run(program.words, mut handles)
@@ -88,7 +88,7 @@ export fn run_limited(access: ref host.ProcessAccess, program: ref Command, outp
 
 pub error WaitError {
     include Error,
-    TimedOut = "child process timed out",
+    ProcessTimedOut = "child process timed out",
 }
 
 // Like run_limited, with a wait budget starting after launch. On timeout the
@@ -100,8 +100,8 @@ export fn run_timeout(access: ref host.ProcessAccess, program: ref Command, outp
 
 // Pass only the granted entries. Require an explicit executable path.
 export fn run_env_timeout(access: ref host.ProcessAccess, program: ref Command, grant: ref environment.Grant, space: mut Allocator, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize, timeout_ms: i32) -> WaitError!Capture {
-    if !host.process_can_run(access) { fail WaitError.PermissionDenied }
-    if timeout_ms < 0 { fail WaitError.Failed }
+    if !host.process_can_run(access) { fail WaitError.ProgramNotAllowed }
+    if timeout_ms < 0 { fail WaitError.ProcessFailed }
     let entries = environment.entries(grant)
     mut words = try buffer.reserve(u8, mut space, program.words.len + entries.len)
     try buffer.append(mut words, program.words)
@@ -120,8 +120,8 @@ export fn run_group_timeout(access: ref host.ProcessAccess, program: ref Command
 }
 
 fn timed(access: ref host.ProcessAccess, program: ref Command, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize, timeout_ms: i32, handles: mut []u8) -> WaitError!Capture {
-    if !host.process_can_run(access) { fail WaitError.PermissionDenied }
-    if timeout_ms < 0 { fail WaitError.Failed }
+    if !host.process_can_run(access) { fail WaitError.ProgramNotAllowed }
+    if timeout_ms < 0 { fail WaitError.ProcessFailed }
     return try launch(program.words, mut output, mut errors, limit, timeout_ms, mut handles)
 }
 
@@ -133,14 +133,14 @@ fn launch(words: []u8, output: mut ByteBuilder, errors: mut ByteBuilder, limit: 
     handles[10] = ((budget >> 16) & 255) as u8
     handles[11] = (budget >> 24) as u8
     let status = host_process_run(words, mut handles)
-    if status == -6 { fail WaitError.TimedOut }
+    if status == -6 { fail WaitError.ProcessTimedOut }
     return try collect(status, handles, mut output, mut errors, limit)
 }
 
 fn collect(status: i32, handles: []u8, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize) -> Error!Capture {
-    if status == -4 { fail Error.NotFound }
-    if status == -5 { fail Error.PermissionDenied }
-    if status < 0 { fail Error.Failed }
+    if status == -4 { fail Error.ProgramNotFound }
+    if status == -5 { fail Error.ProgramNotAllowed }
+    if status < 0 { fail Error.ProcessFailed }
     let out = word(handles, 0)
     let err = word(handles, 4)
     let read_out = drain(out, mut output, limit)
@@ -149,7 +149,7 @@ fn collect(status: i32, handles: []u8, output: mut ByteBuilder, errors: mut Byte
     let closed_err = host_process_close(err)
     let stdout_truncated = try read_out
     let stderr_truncated = try read_err
-    if closed_out != 0 or closed_err != 0 { fail Error.Failed }
+    if closed_out != 0 or closed_err != 0 { fail Error.ProcessFailed }
     return Capture { status, stdout_truncated, stderr_truncated }
 }
 
@@ -166,7 +166,7 @@ fn drain(handle: i32, into: mut ByteBuilder, limit: usize) -> Error!bool {
         mut size = chunk.len
         if remaining < size { size = remaining + 1 }
         let count = host_process_read(handle, mut chunk[0..size])
-        if count < 0 { fail Error.Failed }
+        if count < 0 { fail Error.ProcessFailed }
         if count == 0 { return false }
         let received = count as usize
         if received > remaining {
@@ -189,8 +189,8 @@ pub type Pipeline {
 // Linux only. Feed input to first, connect its stdout to second and collect
 // second's stdout and both programs' stderr under one shared wait budget.
 export fn pipeline_timeout(access: ref host.ProcessAccess, first: ref Command, second: ref Command, input: []u8, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize, timeout_ms: i32) -> WaitError!Pipeline {
-    if !host.process_can_run(access) { fail WaitError.PermissionDenied }
-    if timeout_ms < 0 or limit == 18446744073709551615 { fail WaitError.Failed }
+    if !host.process_can_run(access) { fail WaitError.ProgramNotAllowed }
+    if timeout_ms < 0 or limit == 18446744073709551615 { fail WaitError.ProcessFailed }
     mut handles = [20]u8 { repeat 0 }
     store_limit(mut handles, limit)
     // The host replaces the budget with the first exit status on success.
@@ -199,7 +199,7 @@ export fn pipeline_timeout(access: ref host.ProcessAccess, first: ref Command, s
         handles[8 + i] = ((budget >> ((i * 8) as u32)) & 255) as u8
     }
     let status = host_process_pipeline(first.words, second.words, input, mut handles)
-    if status == -6 { fail WaitError.TimedOut }
+    if status == -6 { fail WaitError.ProcessTimedOut }
     let result = try collect(status, handles, mut output, mut errors, limit)
     return Pipeline {
         first_status: word(handles, 8),
@@ -207,4 +207,16 @@ export fn pipeline_timeout(access: ref host.ProcessAccess, first: ref Command, s
         stdout_truncated: result.stdout_truncated,
         stderr_truncated: result.stderr_truncated,
     }
+}
+
+// Run the command to its end with the standard input, output and error of this
+// program: what it writes is seen at once and is not kept. What this program wrote
+// before the call comes first. The result is that of run.
+export fn run_inherit(access: ref host.ProcessAccess, program: ref Command) -> Error!i32 {
+    if !host.process_can_run(access) { fail Error.ProgramNotAllowed }
+    let status = host_process_inherit(program.words)
+    if status == -4 { fail Error.ProgramNotFound }
+    if status == -5 { fail Error.ProgramNotAllowed }
+    if status < 0 { fail Error.ProcessFailed }
+    return status
 }

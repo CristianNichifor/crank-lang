@@ -39,6 +39,22 @@ class FailedDeclarationTests(unittest.TestCase):
         self.assertEqual(found("fn main() {\n let a: i32 = missing()\n print(a + 1)\n let b: bool = a\n a = 2\n}"),
                          [("E101", 2), ("E103", 4), ("E110", 5)])
 
+    def test_the_wrong_value_of_a_task_handle_is_the_error(self):
+        source = ("error Error { include task.Error }\nfn double(n: i64) -> i64 { return n * 2 }\n"
+                  "fn work(HEAD) -> Error!void {\n try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {\n"
+                  "  let h = VALUE\n  print(try task.join(move h))\n }\n}\n")
+        with tempfile.TemporaryDirectory() as folder:
+            entry = Path(folder).resolve() / "main.crk"
+            for head, value, places in (
+                    ("", "missing(1)", [("E101", 5)]), ("", "try missing(1)", [("E101", 5)]), ("", "try spawn double(1)", [("E101", 5)]),
+                    ("", "double(1)", [("E303", 6)]),  # nothing is wrong with the value: it is no task
+                    ("comptime T: Type, x: T", "double(1)", [("E303", 6)]),  # no instance, so the body is not checked
+                    ("", "try spawn tasks, double(1)", [])):
+                with self.subTest(head=head, value=value):
+                    entry.write_text(source.replace("HEAD", head).replace("VALUE", value))
+                    _, _, diagnostics, _ = compile_path(entry)
+                    self.assertEqual([(d.code, d.token.line) for d in diagnostics], places)
+
     def test_independent_errors_stay(self):
         self.assertEqual(found("fn main() {\n let a = missing()\n if a > 1 {\n  print(other)\n } else {\n  print(third)\n }\n"
                                " for i in 0..a {\n  print(fourth)\n }\n while a {\n  print(fifth)\n }\n print(sixth)\n}\n"

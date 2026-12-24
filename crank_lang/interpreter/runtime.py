@@ -247,7 +247,7 @@ class Buffer:
         return iter(self.data)
     def __eq__(self, other):
         if isinstance(other, (Buffer, Slice, list)):
-            return list(self) == list(other)
+            return same_value(list(self), list(other))
         return NotImplemented
 
 class ResourceScope(list):
@@ -273,8 +273,19 @@ class Slice:
         for index in range(self.length): yield self[index]
     def __eq__(self, other):
         if isinstance(other, (Buffer, Slice, list)):
-            return len(self) == len(other) and all(a == b for a,b in zip(self,other))
+            return same_value(list(self), list(other))
         return NotImplemented
+
+
+def same_value(a, b):
+    """a == b part by part: a Python container takes one NaN object as equal to itself."""
+    kind = type(a)
+    if kind is not type(b): return a == b
+    if kind is dict: return all(same_value(value, b[name]) for name, value in a.items())
+    if kind is list: return len(a) == len(b) and all(map(same_value, a, b))
+    if kind is EnumValue: return a.tag == b.tag and same_value(a.value, b.value)
+    if kind is Result: return same_value(a.error, b.error) and same_value(a.value, b.value)
+    return a == b
 
 
 def view_of(value, start=0, end=None):
@@ -415,7 +426,7 @@ class Interpreter:
         if left.name in {"array", "slice", "buffer"} and right.name in {"array", "slice", "buffer"}:
             return len(a) == len(b) and all(self.equal_values(x, left.elem, y, right.elem, n)
                                             for x, y in zip(a, b))
-        return a == b
+        return same_value(a, b)
     def ref(self, n):
         if n.kind == "deref":
             reference = self.expr(n.children[0])
@@ -927,6 +938,8 @@ class Interpreter:
                 if not owns(n.children[0].attrs["resolved"], self.checker.records):
                     return copy.deepcopy(value)  # plain data is copied; the source stays live
                 cell.set(None)
+                # The value now belongs to the statement that moves it, which can be in an inner block.
+                self.transfer(value, self.resource_scopes[-1])
                 self.mark_bound(value,False)
                 return value
             if n.value == "-" and n.children[0].kind == "literal":
@@ -1519,6 +1532,9 @@ class Interpreter:
             from crank_lang.interpreter import os_process
             first, second, data = (bytes(self.expr(arg)) for arg in args[:3])
             return os_process.pipeline(first, second, data, self.expr(args[3].children[0]))
+        if name == "host_process_inherit":
+            from crank_lang.interpreter import os_process
+            return os_process.inherit(bytes(self.expr(args[0])))
         if name == "host_process_run":
             from crank_lang.interpreter import os_process
             return os_process.run(bytes(self.expr(args[0])), self.expr(args[1].children[0]))

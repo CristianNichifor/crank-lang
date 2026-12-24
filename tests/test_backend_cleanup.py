@@ -233,6 +233,35 @@ class ExitKindOrderTests(unittest.TestCase):
         self.assertEqual(results['interpreter']['output'].decode().split(),
                          ['2', '1', '4', '3', '10', '21', '22', '5', '-1', '6', '5', '0'])
 
+    def four_backends(self, name):
+        """The output lines of a tests/pass program, which the four backends must agree on."""
+        import shutil
+        import tempfile
+        from pathlib import Path
+        if not (shutil.which('node') and shutil.which('clang')):
+            self.skipTest('Node and Clang are required')
+        from tools.checks import fuzz_differential as fuzz
+        source = (Path(__file__).resolve().parent / 'pass' / name).read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute(source, folder)
+        self.assertEqual(set(results), {'interpreter', 'native', 'clang-wasm', 'direct-wasm'})
+        self.assertFalse(fuzz.divergence(results), results)
+        return results['interpreter']['output'].decode().splitlines()
+
+    def test_temporaries_of_a_left_statement_end_after_its_defers_on_four_backends(self):
+        self.assertEqual(self.four_backends('temporary-exit-order.crk'), [
+            'inner defer 2', 'drop 4', 'drop 3', 'drop 2', 'outer defer 1', 'drop 1', '7',           # return value
+            'in the branch', 'inner defer 7', 'drop 7', 'drop 6', 'after the if', 'outer defer 5', 'drop 5', '0',
+            'inner defer 7', 'drop 7', 'outer defer 5', 'drop 6', 'drop 5', '60',                    # return in the branch
+            'inner defer', 'loop defer 0', 'drop 8', 'inner defer', 'loop defer 1', 'drop 8'])       # continue, break
+
+    def test_an_owner_moved_in_an_inner_block_ends_there_on_four_backends(self):
+        self.assertEqual(self.four_backends('moved-in-branch.crk'), [
+            'bare inner 0', 'bare outer 0', 'bare after 0', 'loop inside 0', 'loop after 0',
+            'record inside 0', 'record after 0', 'enum inside 0', 'enum after 0',
+            'renamed inside 1', 'sees 2', 'renamed after 0', 'replaced inside 2', 'sees 2', 'replaced after 0',
+            'pushed inside 2', 'sees 2', 'pushed after 0', 'end 0'])
+
 
 class CleanupSchedulerTests(unittest.TestCase):
     def test_nested_unwind_order_and_repeatability(self):

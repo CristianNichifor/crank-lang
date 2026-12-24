@@ -19,6 +19,18 @@ COMPARABLE = {name: value for name, value in SCALARS.items() if name not in {"fn
 
 
 class StructuralEqualityCodegenTests(unittest.TestCase):
+    def test_a_nan_inside_data_differs_from_itself_on_four_backends(self):
+        import shutil
+        import tempfile
+        if not (shutil.which('node') and shutil.which('clang')): self.skipTest('Node and Clang are required')
+        from tools.checks import fuzz_differential as fuzz
+        with tempfile.TemporaryDirectory() as folder:
+            results = fuzz.execute((ROOT / 'tests' / 'pass' / 'nan-inside-data.crk').read_text(), folder)
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results['interpreter']['output'].decode().splitlines(), [
+            'true true false', 'true true', 'true false true true false', 'true',
+            'false false true', 'false false', 'false true false true false', 'false', 'true'])
+
     def test_numeric_helpers_are_exact_inline_equivalent(self):
         for name, value_type in COMPARABLE.items():
             with self.subTest(name=name):

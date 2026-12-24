@@ -21,7 +21,7 @@ fn mistakes(text: []u8) -> map.Error!Buffer(u8) {
 
 fn assert_mistakes(text: []u8, expected: []u8) -> map.Error!void {
     let said = try mistakes(text)
-    assert_equal(view(said), expected)
+    assert_equal(said, expected)
 }
 
 test "a plan without mistakes" {
@@ -57,7 +57,7 @@ test "each target comes after what it needs" {
     let all = try graph.every(mut heap, plan)
     let order = try graph.order(mut heap, plan, all, mut problems)
     let expected = [4]usize { 2, 1, 0, 3 }
-    assert_equal(view(order), view(expected))
+    assert_equal(order, expected)
 }
 
 test "a command is shown as the file has it" {
@@ -66,5 +66,5 @@ test "a command is shown as the file has it" {
     let plan = try read.read(mut heap, "target a\n run echo \"a b\" \"\" \"\\\"\\\\\" x", mut problems)
     mut text = try buffer.reserve(u8, mut heap, 0)
     try messages.command(mut text, ref plan.targets[0])
-    assert_equal(view(text), "a: echo \"a b\" \"\" \"\\\"\\\\\" x\n")
+    assert_equal(text, "a: echo \"a b\" \"\" \"\\\"\\\\\" x\n")
 }
