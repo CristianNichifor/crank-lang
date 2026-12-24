@@ -3,11 +3,13 @@
 Nothing here is made for a reader before it asks: a digest is only needed when a module has been
 checked again, so the first check of a program makes none.
 """
+from contextlib import contextmanager
 from copy import deepcopy
 from functools import cached_property
 import re
 
-from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty, is_host, _TASK_FORMS_PARSED
+from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty, is_host, _ERROR_INCLUDE_PARSED, _ERROR_TEXT_PARSED, _NATIVE_ONLY_SPELLINGS, _TASK_FORMS_PARSED
+from crank_lang.frontend.error_handlers import TEXT_INTRINSICS
 from crank_lang.frontend.modules import ModuleLoader, trait_module, _BUNDLED_FOLDERS
 from crank_lang.frontend.traits import impl_self_type, source_name
 from crank_lang.ir.ir import _lower_owned_fresh
@@ -97,14 +99,15 @@ class CheckedModule(PlainData):
         self.nodes = {node.value: node for node in program.children if node.kind in DECLARATIONS and node.attrs.get("module_id") == unit.number}
         # No module imports the entry. The checker writes into the nodes, so the forms are made before it runs.
         if unit.number: self._declare(unit)
-        checker, diagnostics = unit.check(program)
-        if diagnostics:
-            first = diagnostics[0]
-            raise Fault(first.code, first.message, first.token, first.hint)
-        checker.include_tests = not unit.number
-        self.analysed = [name for name, form in self.forms.items() if form.kind == "fn" and not compiled_by_importers(form) and not form.attrs.get("trait_dispatch")]
-        # The forms kept for importers are copies, so lowering may consume the trees of this unit.
-        ir = _lower_owned_fresh(checker, _observe=self._observe)
+        with unit.own_passes(program):
+            checker, diagnostics = unit.check(program)
+            if diagnostics:
+                first = diagnostics[0]
+                raise Fault(first.code, first.message, first.token, first.hint)
+            checker.include_tests = not unit.number
+            self.analysed = [name for name, form in self.forms.items() if form.kind == "fn" and not compiled_by_importers(form) and not form.attrs.get("trait_dispatch")]
+            # The forms kept for importers are copies, so lowering may consume the trees of this unit.
+            ir = _lower_owned_fresh(checker, _observe=self._observe)
         self._infer(ir, permissions)
         self.warnings = checker.warnings
         # The interpreter, which crank check asks last, refuses these programs by their whole tree.
@@ -234,6 +237,15 @@ class ModuleUnit(ModuleLoader):
     def module_number(self, path): return self.number
     def read_source(self, path): return self.store.sources[path]
 
+    def real(self, path):
+        # A file that this request has read stands there under its resolved path.
+        return path if path in self.store.texts else super().real(path)
+
+    def resolve_import(self, importer, module_name, token=None):
+        """The file that this request already found for the import."""
+        found = self.store.targets[importer][1].get(module_name) if importer in self.store.targets else None
+        return found if found is not None else super().resolve_import(importer, module_name, token)
+
     def visit(self, path, entry=False, import_token=None):
         path = self.real(path)
         if path == self.path and path not in self.modules:
@@ -274,9 +286,7 @@ class ModuleUnit(ModuleLoader):
     def _reached(self, own):
         """The declarations of other modules that this one can reach, by name or through an implementation."""
         owner, waiting = {}, []
-        # A module from the cache was not parsed, so it did not tell the checker of its tasks.
-        tasks = self.path in self.store.tasks or any(module.tasks for module in self.adopted.values())
-        if tasks: _TASK_FORMS_PARSED[0] = True
+        self.tasks = tasks = self.path in self.store.tasks or any(module.tasks for module in self.adopted.values())
         found, pending = set(), [*names_in(own)]
         for module in self.adopted.values():
             for name in (*module.forms, *module.constant_names): owner[name] = module
@@ -307,7 +317,27 @@ class ModuleUnit(ModuleLoader):
     def _shipped(self, trait):
         return trait in self.trait_table and trait_module(self.trait_table[trait]) is not None
 
+    def _spells(self, words):
+        """Whether the text of this module or of one below it has one of words, also in a comment or a string."""
+        return any(not self.store.held[path][3].isdisjoint(words) for path in (self.path, *self.adopted))
+
+    @contextmanager
+    def own_passes(self, program):
+        """Run the passes for a form of the language if this unit can hold it, as if it were a program of its own.
+
+        Parsing sets these flags for the whole process. A module from the cache was not parsed, so its
+        forms would be missed, and a form of a module that this one does not reach asks for nothing here."""
+        includes = any(part.kind == "include" for node in program.children if node.kind == "enum" for part in node.children)
+        needed = (_TASK_FORMS_PARSED, self.tasks), (_ERROR_TEXT_PARSED, self._spells(TEXT_INTRINSICS)), (_ERROR_INCLUDE_PARSED, includes)
+        before = [flag[0] for flag, _ in needed]
+        for flag, value in needed: flag[0] = value
+        try: yield
+        finally:
+            for (flag, value), held in zip(needed, before): flag[0] = held or value
+
     def check(self, program, **options):
         # Only what has facts stands without a body.
         imported = {name: module.imported[name] for module in self.adopted.values() for name in module.imported if name in self.taken}
-        return super().check(program, imported=imported, _owned_generic_data=True, **options)
+        checker, diagnostics = super().check(program, imported=imported, _owned_generic_data=True, **options)
+        checker.may_be_native_only = self._spells(_NATIVE_ONLY_SPELLINGS)
+        return checker, diagnostics

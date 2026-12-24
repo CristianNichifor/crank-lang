@@ -391,11 +391,13 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
     pinned = pinned_roots(roots)
     if not pinned: return
     project_root = roots.get(PROJECT_COLLECTION)
-    reached = []
+    reached, seen = [], set()
     for _, _, path, token in imports:
+        if path in seen: continue  # the first import of a file answers for it
+        seen.add(path)
         path = Path(path)
         owner = pinned_owner(path, pinned, project_root)
-        if owner is not None and all(path != seen for seen, _, _ in reached): reached.append((path, owner, token))
+        if owner is not None: reached.append((path, owner, token))
     if interfaces and not _unlocked:
         for path, (_, token) in interfaces.items():
             owner = pinned_owner(path, pinned, project_root)
