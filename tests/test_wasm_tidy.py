@@ -68,6 +68,19 @@ class RewriteTests(unittest.TestCase):
         self.assertEqual(clean(local_get(0) + RETURN, results=1)[0], local_get(0))
         self.same(local_get(0) + local_get(1) + RETURN, results=1)
 
+    def test_a_dropped_branch_frees_its_block_and_what_stood_around_it(self):
+        self.assertEqual(clean(BLOCK_I32 + const(7, "i32") + br(0) + END + b"\xad", results=1)[0], const(7, "i64"))
+        # The inner block goes first, then the branch that crossed it, then the outer block.
+        self.assertEqual(clean(BLOCK + BLOCK + call(1) + br(1) + END + END + call(2))[0], call(1) + call(2))
+        # A return ends no block, and a block another branch needs stays.
+        self.assertEqual(clean(BLOCK + local_get(0) + br_if(0) + call(1) + br(0) + END + RETURN)[0],
+                         BLOCK + local_get(0) + br_if(0) + call(1) + END)
+
+    def test_an_unknown_stack_effect_keeps_later_exits(self):
+        indirect = b"\x11\x00\x00"
+        self.assertEqual(clean(BLOCK + call(1) + br(0) + END + local_get(0) + indirect + RETURN)[0],
+                         call(1) + local_get(0) + indirect + RETURN)
+
     def test_folds_keep_the_value(self):
         for code, folded in (
                 (const(-5, "i32") + b"\xac", const(-5, "i64")), (const(7, "i32") + b"\xad", const(7, "i64")),

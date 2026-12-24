@@ -1,0 +1,12 @@
+// expect: R002
+// value <= limit lets value be the largest one, so the step can overflow.
+fn count(start: u32, limit: u32) -> u32 {
+    mut value = start
+    mut rounds: u32 = 0
+    while value <= limit {
+        value += 1
+        rounds += 1
+    }
+    return rounds
+}
+fn main() { print(count(4294967290, 4294967294), count(4294967290, 4294967295)) }

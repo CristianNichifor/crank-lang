@@ -3,7 +3,9 @@ from pathlib import Path
 import json
 import tempfile
 import unittest
+from unittest import mock
 
+from crank_lang.backends.direct_wasm import direct_wasm
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
@@ -68,7 +70,9 @@ class IndexCheckTests(unittest.TestCase):
 
     def test_each_index_has_one_guard(self):
         backend = DirectWasmBackend(self.ir, inline_calls=False)
-        binary, _ = backend.generate()
+        # Count what the emitter writes: scan's step is one its loop condition decides.
+        with mock.patch.object(direct_wasm, 'drop_decided_checks', lambda code, arity: code):
+            binary, _ = backend.generate()
         _, blocks, _ = profile.instrument(binary, backend.stack_global)
         # A range has two, for its order and for its end.
         # scan also checks its two additions; store_at's literal index needs no check.
@@ -81,7 +85,9 @@ class IndexCheckTests(unittest.TestCase):
 
     def test_a_literal_loop_bound_within_a_fixed_array_needs_no_guard(self):
         backend = DirectWasmBackend(self.ir, inline_calls=False)
-        binary, _ = backend.generate()
+        # Count what the typed proofs leave, before Wasm intervals drop more.
+        with mock.patch.object(direct_wasm, 'drop_decided_checks', lambda code, arity: code):
+            binary, _ = backend.generate()
         _, blocks, _ = profile.instrument(binary, backend.stack_global)
         guards = {name: sum(block['classes']['trap_guard'] for block in blocks
                             if block['function'] == backend.functions[name])

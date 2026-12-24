@@ -1,0 +1,60 @@
+// A signed counter loses its overflow check only where its loop leaves room.
+fn up32(start: i32, end: i32) -> i32 {
+    mut rounds = 0
+    for i in start..end { rounds = rounds * 3 + (i & 7) & 65535 }
+    return rounds
+}
+fn up32_written(start: i32, end: i32) -> i32 {
+    mut rounds = 0
+    mut i = start
+    while i < end {
+        rounds = rounds * 3 + (i & 7) & 65535
+        i += 1
+    }
+    return rounds
+}
+fn closed64(start: i64, end: i64) -> i64 {
+    mut mixed: i64 = 0
+    for i in start..=end { mixed = mixed ^ i }
+    return mixed
+}
+fn down64(start: i64, end: i64) -> i64 {
+    mut mixed: i64 = 0
+    mut i = start
+    while i > end {
+        mixed = mixed ^ i
+        i -= 1
+    }
+    return mixed
+}
+fn threes(start: i32) -> i32 {
+    mut i = start
+    while i < 2147483645 { i += 3 }
+    return i
+}
+fn moved(start: i32, end: i32) -> i32 {
+    mut i = start
+    mut rounds = 0
+    while i < end {
+        if i == 2 { i = end - 2 }
+        i += 1
+        rounds += 1
+    }
+    return rounds
+}
+
+test "signed counters reach the edges of their types" {
+    let top32: i32 = 2147483647
+    let top64: i64 = 9223372036854775807
+    let low32: i32 = -top32 - 1
+    let low64: i64 = -top64 - 1
+    assert(up32(top32 - 3, top32) == up32_written(top32 - 3, top32))
+    assert(up32(low32, low32 + 3) == 5)
+    assert(up32(top32, low32) == 0 and up32_written(top32, top32) == 0)
+    assert(closed64(top64 - 1, top64) == 1 and closed64(low64, low64) == low64)
+    assert(down64(low64 + 2, low64) == 3 and down64(low64, low64) == 0)
+    assert(threes(2147483641) == 2147483647 and threes(2147483644) == 2147483647)
+    assert(moved(0, top32) == 4)
+}
+
+fn main() { print(up32(0, 3), down64(3, 0), threes(2147483600)) }
