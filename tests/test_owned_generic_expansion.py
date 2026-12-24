@@ -29,10 +29,9 @@ class OwnedGenericExpansionTests(unittest.TestCase):
                     result = original_run(data, *args, **kwargs)
                 for name, node in roots.items():
                     actual = next(n for n in result[0].children if n.value == name)
-                    if name == 'first':
-                        assert actual is node and id(node) not in copied
-                    else:
-                        assert actual is not node and id(node) in copied
+                    # A generic function is handed on as well: each instance is a copy made later.
+                    assert actual is node and id(node) not in copied, name
+                assert {'first', 'identity'} <= set(roots)
                 observations.append(True)
                 return result
             with patch.object(GenericData, 'run', observe):
