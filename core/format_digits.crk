@@ -21,20 +21,20 @@ pub error Error {
 
 fn buffer_full() -> Error!usize { fail Error.NoRoom }
 
-// Two digits per step: "low" is 10^count and value has more than count + 1
-// digits while a tenth of it reaches low. Setting the lowest bit gives 0 its
-// one digit and changes no other length.
+// Two digits per step: value has at least count digits and low is 10^count.
+// low * 10 is at most 10^19 and the step to 20 digits returns, so neither
+// product wraps. Short values return first, before the products cost anything.
 fn decimal_length(value: u64) -> usize {
-    let probe = value | 1
-    let tenth = probe / 10
-    mut count: usize = 0
-    mut low: u64 = 1
-    while tenth >= low {
+    if value < 10 { return 1 }
+    if value < 100 { return 2 }
+    mut count: usize = 2
+    mut low: u64 = 100
+    while value >= int.wrapping_mul(low, 10) {
         count += 2
         if count == 20 { return count }
-        low = low * 100
+        low = int.wrapping_mul(low, 100)
     }
-    if probe >= low { count += 1 }
+    if value >= low { count += 1 }
     return count
 }
 
