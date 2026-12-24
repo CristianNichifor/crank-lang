@@ -5,13 +5,15 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import crank
 from tools.bench.benchmark_lsp import BROKEN, CLEAN, Client, copy_workload
-from crank_lang.tooling.lsp_server import LineIndex, Server, path_from_uri, uri_from_path
+from crank_lang.tooling.lsp_server import LineIndex, Server, path_from_uri, read_message, uri_from_path
 
 
 class ProtocolTests(unittest.TestCase):
@@ -67,6 +69,63 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(TimeoutError, "diagnostics for " + uri):
             client.diagnostics_for(uri)
         self.assertIsNone(client.process.poll())
+
+
+class CorpusTests(unittest.TestCase):
+    """One server over many files, called without the loop that turns an exception into an error reply."""
+
+    def setUp(self):
+        self.output, self.shown = io.BytesIO(), {}
+        self.server = Server(self.output)
+        self.server.handle({"method": "initialize", "params": {"capabilities": {"general": {"positionEncodings": ["utf-32"]}}, "rootUri": None}})
+
+    def send(self, method, path, document=(), **more):
+        return self.server.handle({"method": "textDocument/" + method,
+                                   "params": {"textDocument": {"uri": uri_from_path(path), **dict(document)}, **more}})
+
+    def diagnostics(self):
+        """What the editor shows now, in all files."""
+        self.output.seek(0)
+        for message in iter(lambda: read_message(self.output), None):
+            self.shown[message["params"]["uri"]] = message["params"]["diagnostics"]
+        self.output.seek(0)
+        self.output.truncate()
+        return sorted((item["code"], item["range"]["start"]["line"] + 1, item["range"]["start"]["character"] + 1, item["message"])
+                      for items in self.shown.values() for item in items)
+
+    @staticmethod
+    def command(path):
+        """The diagnostics of crank check --json, as the server words them."""
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()): crank.main(["check", "--json", str(path)])
+        return sorted((issue["code"], issue["line"], issue["column"], "\n".join([
+            issue["message"], *([f"help: {issue['hint']}"] if issue["hint"] else ()),
+            *(f"{note['file']}:{note['line']}:{note['column']} {note['message']}" for note in issue.get("notes", ()))]))
+            for issue in json.loads(output.getvalue())["issues"])
+
+    def session(self, path):
+        """Open, edit, hover on each declaration, save and close; the text of the hovers."""
+        text, hovers = path.read_text(), []
+        self.send("didOpen", path, {"text": text})
+        self.send("didChange", path, contentChanges=[{"text": text + "\n// edit\n"}])
+        for symbol in self.send("documentSymbol", path):
+            for item in (symbol, *symbol.get("children", ())):
+                found = self.send("hover", path, position=item["selectionRange"]["start"])
+                if found is not None: hovers.append(found["contents"]["value"])
+        self.send("didChange", path, contentChanges=[{"text": text}])
+        self.send("didSave", path)  # ownership is checked on save
+        self.assertEqual(self.diagnostics(), self.command(path))
+        self.send("didClose", path)
+        self.assertEqual(self.diagnostics(), [])
+        return hovers
+
+    def test_sessions_over_the_corpus(self):
+        files = sorted((ROOT / "tests/reject").glob("error-include-*.crk"))
+        for folder in ("tests/pass", "tests/reject", "examples"): files += sorted((ROOT / folder).glob("*.crk"))[::60]
+        for path in files:
+            with self.subTest(path.name): self.session(path)
+
+    def test_hover_shows_an_include_that_the_check_refused(self):
+        self.assertIn("```crank\nenum E { include E, B }\n```", self.session(ROOT / "tests/reject/error-include-self.crk"))
 
 
 class LanguageServerTests(unittest.TestCase):

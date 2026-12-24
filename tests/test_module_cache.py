@@ -10,12 +10,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+import crank  # noqa: E402
 from crank_lang.frontend.frontend import _ERROR_INCLUDE_PARSED, _ERROR_TEXT_PARSED, _TASK_FORMS_PARSED  # noqa: E402
 from crank_lang.incremental import module_cache, module_store  # noqa: E402
 from crank_lang.incremental.module_cache import CachedStore, differences  # noqa: E402
@@ -255,6 +258,28 @@ class CommandTests(unittest.TestCase):
         found = json.loads(done.stdout)  # one object and nothing else
         self.assertGreaterEqual(found.pop("milliseconds"), 0)
         return done.returncode, list(found), found
+
+    def test_the_time_is_that_of_the_whole_command(self):
+        from crank_lang.frontend import modules
+
+        def late(real):
+            def call(*words, **options):
+                time.sleep(0.3)
+                return real(*words, **options)
+            return call
+        with tempfile.TemporaryDirectory() as name:
+            entry = Path(name) / "main.crk"
+            for source in ("fn main() { print(1) }\n", "fn main() { print(missing) }\n", "fn main( {\n"):
+                entry.write_text(source)
+                for options in ((), ("--strict-unsafe",), ("--cache", "on")):
+                    with self.subTest(source, options=options), patch.object(modules, "_compile_path_owned", late(modules._compile_path_owned)), \
+                            patch.object(crank, "compile_path", late(crank.compile_path)), \
+                            patch.object(module_cache, "check_cached", late(module_cache.check_cached)):
+                        with redirect_stdout(io.StringIO()) as output: crank.main(["check", *options, "--json", str(entry)])
+                        self.assertGreaterEqual(json.loads(output.getvalue())["milliseconds"], 300)
+                        if source == "fn main( {\n": continue  # refused before a result: the text form has no time
+                        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors: crank.main(["check", *options, str(entry)])
+                        self.assertGreaterEqual(float(re.search(r"\[([\d.]+) ms", errors.getvalue())[1]), 300)
 
     def test_json_answers_as_without_a_cache_but_for_functions(self):
         with tempfile.TemporaryDirectory() as name:
