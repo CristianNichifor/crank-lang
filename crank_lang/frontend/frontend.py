@@ -330,6 +330,17 @@ class Token:
         _keep_alive(state, memo)
         return result
 
+def made_token(program):
+    """A new token for what the compiler makes once for a whole program: the first declaration of the entry.
+
+    The token of the program is that of its first module, which another import can change. Without
+    a loader there is one source, and its token serves."""
+    return copy.copy(program.attrs.get("made_at", program.token))
+
+def entry_place(entry, declarations):
+    """The token of the first of declarations in the file entry, else its start."""
+    return next((node.token for node in declarations if node.token.file == entry), None) or Token("id", "", 0, 0, 1, 1, entry)
+
 @dataclass
 class Diagnostic:
     code: str
@@ -3256,7 +3267,7 @@ class Checker(ViewTypes):
 
         A program that does not load core.host cannot bind it, so there it has no fields.
         """
-        token = self.program.token
+        token = made_token(self.program)
         stream = next((d for d in self.program.children
                        if d.kind == "type" and d.attrs.get("capability") and self.display(d) == "Stream"), None)
         fields = [Node("field", token, name, attrs={"type": Ty(stream.value), "mutable": False, "private": True})
@@ -3531,7 +3542,7 @@ class Checker(ViewTypes):
         """Inject int.Carry(T) or int.Wide(T) the first time it is used, so other programs are unchanged."""
         name = f"int.{kind}({element})"
         if name not in self.records:
-            token = self.program.token
+            token = made_token(self.program)
             fields = [Node("field", token, field, attrs={"type": Ty(ty) if ty else element, "mutable": False, "private": False})
                       for field, ty in INT_WIDE_RECORDS[kind]]
             self.records[name] = Node("type", token, name, fields, {"display_name": name, "module_id": 0})

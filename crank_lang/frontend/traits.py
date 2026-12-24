@@ -8,6 +8,7 @@ import copy
 import re
 
 from crank_lang.frontend.frontend import Diagnostic, Fault, Node, Ty, VOID, forget_declaration
+from crank_lang.ir.stable_names import StableNames
 
 
 def trait_path(parser):
@@ -1162,8 +1163,9 @@ def lower_for(checker, n, ty):
     source, token = n.children[0], n.token
     scope = n.attrs.get("trait_scope")
     wanted = "MutableIterable" if n.attrs["mutable"] else "Iterable"
-    found = sorted(trait for trait, name in checker.trait_dispatch
-                   if name == "start" and source_name(trait) == wanted and (scope is None or trait in scope))
+    found = sorted((trait for trait, name in checker.trait_dispatch
+                    if name == "start" and source_name(trait) == wanted and (scope is None or trait in scope)),
+                   key=StableNames(checker.module_names).text)
     if n.attrs["mutable"] and not found:
         checker.fail("E391", f"for mut requires the MutableIterable trait in scope for {show(checker, ty)}", n)
     if n.attrs["mutable"] and ty.name in checker.generics:
