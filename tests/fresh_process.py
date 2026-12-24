@@ -10,19 +10,25 @@ ROOT = Path(__file__).resolve().parents[1]
 _ALONE = "CRANK_TEST_ALONE"
 
 
-def _threads():
-    try: return len(os.listdir("/proc/self/task"))
-    except OSError: return 1
+def _undisturbed():
+    """Whether this process has one thread and no children."""
+    try: threads = len(os.listdir("/proc/self/task"))
+    except OSError: threads = 1
+    if not hasattr(os, "waitid"): return threads == 1
+    try: os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)  # collects nothing
+    except ChildProcessError: return threads == 1
+    return False
 
 
 class FreshProcessCase(unittest.TestCase):
-    """Runs a test in a process of its own if this one has other threads.
+    """Runs a test in a process of its own if this one has other threads or children.
 
     Native libraries that earlier tests loaded can leave threads behind. The compiler then rightly refuses to
-    fork, and what a test does to a worker would happen to the whole test run."""
+    fork, and what a test does to a worker would happen to the whole test run. A child left behind, such as the
+    resource tracker of multiprocessing, looks like a worker that outlived its command."""
 
     def run(self, result=None):
-        if result is None or _threads() == 1 or os.environ.get(_ALONE): return super().run(result)
+        if result is None or _undisturbed() or os.environ.get(_ALONE): return super().run(result)
         result.startTest(self)
         try:
             environment = {**os.environ, _ALONE: "1", "PYTHONPATH": os.pathsep.join(filter(None, sys.path))}
