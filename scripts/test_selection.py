@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Choose the unit test modules worth running before a push. CI runs all of them; this is a filter, never a proof.
+
+`python3 scripts/preflight.py --quick` runs the choice:
+
+- every changed test module;
+- every fast module (FAST_SECONDS), related or not, because a name or an import does not tell which program a
+  compiler change breaks;
+- the slow modules most related to the change, as many as the time budget holds.
+
+A module is related when it reaches a changed file: through the Python imports and file names in its source, the
+tools and helpers it uses, and the Crank modules of its programs. A direct use counts more than one through another
+compiler module, and a file few modules reach counts more than one that all of them reach.
+
+`unit_times.json` lists only the slow modules. A module missing there counts as fast, and an entry of a module that no
+longer exists has no effect, so a stale file costs time or a slow module, never a wrong result. Refresh it from the
+unit receipts of a CI run (they record each test's time) or of a local run:
+
+    gh run download RUN --pattern 'correctness-units-*-x64-*' --dir DIR
+    python3 scripts/test_selection.py --refresh DIR
+"""
+import argparse
+from collections import defaultdict
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unittest
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.ci_units import flatten  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+TIMES = 'scripts/unit_times.json'
+FAST_SECONDS = 5
+# What an unlisted module is taken to cost when the plan adds up its time.
+ASSUMED_SECONDS = 1.5
+# A use with one more file in between counts this much less.
+DECAY = 0.3
+PART_SECONDS = 30
+# How much its length holds a slow module back. Of 0, 0.25, 0.5 and 0.75 this found most in a replay of 31 merged
+# pull requests and 10 failed CI runs (docs/guides/ci.md).
+COST_WEIGHT = 0.25
+FILE_NAME = re.compile(r'[\w.-]+(?:/[\w.-]+)*\.(?:py|crk|c|h|mjs|js|json|toml|yml|sh|md|txt)\b')
+PYTHON_IMPORT = re.compile(r'^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^)]*\)|.*)|import[ \t]+(.*))$', re.M)
+CRANK_IMPORT = re.compile(r'''import\s+(?:\w+\s+from\s+)?\\?["']([\w:./-]+)\\?["']''')
+
+
+def tracked_files(root):
+    names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], cwd=root)
+    return [name for name in names.decode().split('\0') if name and (root / name).is_file()]
+
+
+def changed_files(root, base):
+    """Files that differ from the merge base with base, committed or not."""
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=root, text=True).split('\n')
+    start = git('merge-base', base, 'HEAD')[0]
+    return sorted({name for name in git('diff', '--name-only', '--no-renames', start) +
+                   git('ls-files', '--others', '--exclude-standard') if name})
+
+
+class Files:
+    """Which files of a checkout each file uses directly."""
+
+    def __init__(self, root, names=None):
+        self.root = Path(root)
+        self.names = set(tracked_files(self.root) if names is None else names)
+        self.by_base = defaultdict(list)
+        for name in self.names:
+            self.by_base[name.rsplit('/', 1)[-1]].append(name)
+        self.uses = {}
+
+    def module(self, dotted):
+        """The file of an imported Python module; tests import each other without the package name."""
+        path = dotted.replace('.', '/')
+        for name in (f'{path}.py', f'{path}/__init__.py', f'tests/{path}.py'):
+            if name in self.names:
+                return name
+        return None
+
+    def named(self, text, folder):
+        """Files named in text, by a path from the root or from the folder, or by a base name only one file has."""
+        found = set()
+        for match in FILE_NAME.findall(text):
+            places = [match, f'{folder}/{match}', f'tests/{match}']
+            name = next((place for place in places if place in self.names), None)
+            if name is None:
+                same = [place for place in self.by_base.get(match.rsplit('/', 1)[-1], ()) if place.endswith(match)]
+                name = same[0] if len(same) == 1 else None
+            if name:
+                found.add(name)
+        for target in CRANK_IMPORT.findall(text):
+            library, _, rest = target.partition(':')
+            name = f'{library}/{rest}.crk' if rest else f'{folder}/{target.removeprefix("./").removesuffix(".crk")}.crk'
+            if name in self.names:
+                found.add(name)
+        return found
+
+    def imports(self, text):
+        """Imported files, also of the Python programs a test holds as text and runs."""
+        found = set()
+        for package, names, plain in PYTHON_IMPORT.findall(text):
+            if package:
+                submodules = {self.module(f'{package}.{name}') for name in re.findall(r'\w+', names)} - {None}
+                found |= submodules or {self.module(package)}
+            else:
+                found |= {self.module(name) for name in re.findall(r'[\w.]+', plain)}
+        return found
+
+    def direct(self, name):
+        if name in self.uses:
+            return self.uses[name]
+        folder = name.rsplit('/', 1)[0] if '/' in name else '.'
+        found = set()
+        if name.endswith(('.py', '.crk')):
+            text = (self.root / name).read_text(encoding='utf-8', errors='replace')
+            # The strings of a test name what it runs; those of a compiler module or a tool are mostly messages.
+            if name.startswith('tests/') or name.endswith('.crk'):
+                found = self.named(text, folder)
+            if name.endswith('.py'):
+                found |= self.imports(text)
+        self.uses[name] = found - {None, name}
+        return self.uses[name]
+
+    def distances(self, test):
+        """Each file the test reaches, with the number of files in between."""
+        seen, layer = {}, {test}
+        while layer:
+            seen |= dict.fromkeys(layer, max(seen.values(), default=-2) + 1)
+            layer = set().union(*map(self.direct, layer)) - seen.keys()
+        return seen
+
+
+def relation(files, tests, changed):
+    """How strongly each test module relates to the changed files; tests that reach none are left out."""
+    reach = {test: files.distances(test) for test in tests}
+    scores = defaultdict(float)
+    for name in changed:
+        near = {test: DECAY ** reach[test][name] for test in tests if name in reach[test]}
+        if near:
+            rarity = math.log(1 + len(tests) / sum(near.values()))
+            for test, share in near.items():
+                scores[test] += rarity * share
+    return dict(scores)
+
+
+def plan(tests, changed, times, scores, budget, jobs):
+    """Split the test modules into those to run and the slow ones left to CI, both in order of importance."""
+    def cost(test):
+        return times.get(Path(test).stem, ASSUMED_SECONDS)
+    picked = [test for test in tests if test in changed]
+    picked += [test for test in tests if test not in changed and cost(test) <= FAST_SECONDS]
+    room = budget * jobs - sum(map(cost, picked))
+    left = []
+    slow = [test for test in tests if test not in changed and cost(test) > FAST_SECONDS]
+    for test in sorted(slow, key=lambda test: (-scores.get(test, 0) / cost(test) ** COST_WEIGHT, test)):
+        # No single module may take more than a quarter of the run.
+        if scores.get(test) and cost(test) <= min(room, budget * jobs / 4):
+            picked.append(test)
+            room -= cost(test)
+        else:
+            left.append(test)
+    return picked, left
+
+
+def load_times(root):
+    try:
+        data = json.loads((Path(root) / TIMES).read_text(encoding='utf-8'))
+        return {str(name): float(seconds) for name, seconds in data.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def select(root, base, budget, jobs):
+    root = Path(root)
+    files = Files(root)
+    tests = sorted(name for name in files.names if re.fullmatch(r'tests/test_\w+\.py', name))
+    changed = changed_files(root, base)
+    times = load_times(root)
+    scores = relation(files, tests, changed)
+    picked, left = plan(tests, set(changed), times, scores, budget, jobs)
+    return {'tests': tests, 'changed': changed, 'times': times, 'scores': scores, 'picked': picked, 'left': left}
+
+
+def batches(picked, times, jobs):
+    """The processes to start, longest first, as (test modules, part, parts).
+
+    The fast modules share processes, since each process imports the compiler anew. A slow module is split into parts
+    of about PART_SECONDS, so that one long module does not decide the time of the run.
+    """
+    cost = {test: times.get(Path(test).stem, ASSUMED_SECONDS) for test in picked}
+    work = []
+    for test in picked:
+        if cost[test] > FAST_SECONDS:
+            parts = math.ceil(cost[test] / PART_SECONDS)
+            work += [(cost[test] / parts, ([test], part, parts)) for part in range(parts)]
+    fast = sorted((test for test in picked if cost[test] <= FAST_SECONDS), key=lambda test: (-cost[test], test))
+    count = min(len(fast), 4 * jobs)
+    for number in range(count):
+        group = fast[number::count]
+        work.append((sum(cost[test] for test in group), (group, 0, 1)))
+    return [item for _, item in sorted(work, key=lambda pair: -pair[0])]
+
+
+def run_part(names, part, parts):
+    """Run every parts-th test of the modules, starting with test number part; True when all pass."""
+    tests = list(flatten(unittest.defaultTestLoader.loadTestsFromNames(names)))[part::parts]
+    return unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests)).wasSuccessful()
+
+
+def refresh(root, folder):
+    """Rewrite the times from the unit receipts under folder; the modules it does not mention keep theirs."""
+    seconds = defaultdict(float)
+    for path in Path(folder).rglob('unit.receipt.json'):
+        for outcome in json.loads(path.read_text(encoding='utf-8')).get('outcomes', []):
+            if 'seconds' in outcome:
+                seconds[outcome['raw_id'].removeprefix('tests.').split('.')[0]] += outcome['seconds']
+    if not seconds:
+        raise SystemExit(f'no unit receipt with times under {folder}')
+    return write_times(root, seconds)
+
+
+def write_times(root, seconds):
+    times = {**load_times(root), **seconds}
+    slow = {name: round(times[name]) for name in sorted(times)
+            if round(times[name]) > FAST_SECONDS and (Path(root) / 'tests' / f'{name}.py').is_file()}
+    (Path(root) / TIMES).write_text(json.dumps(slow, indent=0) + '\n', encoding='utf-8')
+    return slow
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--refresh', metavar='DIR', help='Take the times from the unit receipts in DIR')
+    action.add_argument('--run', nargs='+', metavar='MODULE', help='Run these test modules (used by preflight.py)')
+    parser.add_argument('--part', type=int, nargs=2, default=(0, 1), metavar=('PART', 'PARTS'),
+                        help='With --run: only every PARTS-th test, starting with number PART')
+    args = parser.parse_args(argv)
+    if args.run:
+        return 0 if run_part(args.run, *args.part) else 1
+    print(f'{len(refresh(ROOT, args.refresh))} slow test modules in {TIMES}')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

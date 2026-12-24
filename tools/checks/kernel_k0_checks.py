@@ -132,6 +132,8 @@ def reproducible(arguments):
         checkouts = scratch / "a", scratch / "second-checkout" / "longer path"
         for checkout in checkouts:
             tracked_copy(checkout)
+            # Each fixture starts a Python process per checkout; compile the modules of both once.
+            subprocess.run([sys.executable, str(ROOT / "scripts/compile_bytecode.py"), str(checkout)], check=True)
         with ThreadPoolExecutor(arguments.jobs) as pool:
             cases = list(pool.map(lambda source: reproducible_case(source, scratch, checkouts), corpus()))
     compared = [(label, digests) for label, digests in cases if len(digests) == 2]

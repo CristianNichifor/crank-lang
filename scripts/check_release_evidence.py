@@ -20,8 +20,22 @@ import zipfile
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import ci_platform_corpus
+from scripts import ci_aggregate, ci_platform_corpus
 from scripts.ci_windows_focus import ADDON_PROBES, EXPORT_PROBES, WORKER_PROBES
+
+
+# Jobs per architecture that share the shards of a phase, as in correctness.yml.
+SHARD_JOBS = {"units": 4, "corpus": 2}
+
+
+def shard_jobs(arch):
+    """The shard indices of each sharded Linux job, as {(phase, job number): (check name, indices)}."""
+    jobs = {}
+    for phase, groups in SHARD_JOBS.items():
+        for number in range(groups):
+            indices = range(number, ci_aggregate.SHARD_COUNTS[phase], groups)
+            jobs[phase, number] = f"{phase} ({arch} shards {' '.join(map(str, indices))}) / phase", indices
+    return jobs
 
 
 ARM_JOB = ("Windows ARM64 native teams", "Scoped worker runtime (windows-11-arm)")
@@ -49,8 +63,7 @@ for arch in ("x64", "arm64"):
         f"correctness ({arch})",
         f"tools ({arch}) / tool versions",
         f"Wasmtime ({arch}) / phase",
-        *(f"units ({arch} shards {i} {i+4} {i+8}) / phase" for i in range(4)),
-        *(f"corpus ({arch} shards {i} {i+2}) / phase" for i in range(2)),
+        *(name for name, _ in shard_jobs(arch).values()),
     ))
 
 PLATFORMS = {
@@ -429,22 +442,14 @@ def linux_job(directory, target, row, checkouts, prefix, stems, machine, cases):
 def check_linux(report, directory, pr, checkouts):
     # Reuse the CI aggregator's independent discovery, deterministic corpus
     # partition and Wasmtime schedule. Run from the clean candidate checkout.
-    if __package__:
-        from . import ci_aggregate
-    else:
-        import ci_aggregate
     entries = report["linux_reports"] = {}
     jobs = {str(row.get("name")): row for row in rows(pr.get("statusCheckRollup"), "PR checks", report["issues"])
             if row.get("workflowName") == "compiler correctness"}
     linux_contexts = set()
     for arch, machine in (("x64", "x86_64"), ("arm64", "aarch64")):
         required = {f"Wasmtime ({arch}) / phase": (f"wasmtime-{arch}", ["wasmtime"])}
-        for phase, count in ci_aggregate.SHARD_COUNTS.items():
-            groups = 4 if phase == "units" else 2
-            for index in range(groups):
-                indices = range(index, count, groups)
-                name = f"{phase} ({arch} shards {' '.join(map(str, indices))}) / phase"
-                required[name] = (f"{phase}-job-{index}-{arch}", [f"{phase}-shard-{i}" for i in indices])
+        for (phase, number), (name, indices) in shard_jobs(arch).items():
+            required[name] = (f"{phase}-job-{number}-{arch}", [f"{phase}-shard-{i}" for i in indices])
         cases = Counter()
         contexts = set()
         with tempfile.TemporaryDirectory() as tmp:
@@ -461,7 +466,8 @@ def check_linux(report, directory, pr, checkouts):
                 linux_contexts.update(contexts)
                 commit, run_id, attempt = contexts.pop()
                 ci_aggregate.validate(Path(tmp), arch=arch, machine=machine, commit=commit,
-                                      run_id=run_id, attempt=attempt, unit_shards=12, corpus_shards=4)
+                                      run_id=run_id, attempt=attempt, unit_shards=ci_aggregate.SHARD_COUNTS['units'],
+                                      corpus_shards=ci_aggregate.SHARD_COUNTS['corpus'])
                 for test in sorted(LINUX_REQUIRED):
                     if cases[test] != 1:
                         raise ValueError(f"expected exactly one passing {test}")

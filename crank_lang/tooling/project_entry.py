@@ -3,6 +3,7 @@ from pathlib import Path
 
 from crank_lang.frontend.modules import nearest_config
 from crank_lang.frontend.permissions import build_tables, read_config
+from crank_lang.frontend.target_files import asked
 
 
 def _defaults(config):
@@ -23,6 +24,7 @@ def project_entry(directory):
     config = config.parent.resolve() / config.name
     defaults, _ = _defaults(config)
     entry = config.parent / defaults.get("entry", "main.crk")
+    asked(entry)
     if not entry.is_file() or entry.resolve() != entry or nearest_config(entry) != config:
         raise ValueError(f"Expected a regular file at {entry} within {config}'s project. Pass a source file explicitly.")
     return entry
