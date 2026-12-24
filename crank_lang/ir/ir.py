@@ -762,6 +762,7 @@ class Lowerer:
             self.data.check_storage_depth(program)
         checked = Checker(program, _analysis_reuse=self._function_reuse)
         checked.imported = self.ir.imported
+        checked.source_allocating = self.checker.allocating
         with phase("specialization checking"):
             try: errors = list(self.data.invalid_cells.values()) if self.data.invalid_cells else checked.check()
             finally: release_owner(checked)

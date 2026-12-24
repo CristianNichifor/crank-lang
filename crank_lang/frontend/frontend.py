@@ -3062,6 +3062,8 @@ class Checker(ViewTypes):
         self.current = None
         # Functions with a call that names an allocator, for ir/allocator_lowering.py.
         self.allocating = set()
+        # The same set of the source checker, for a recheck that skips the bodies it already read.
+        self.source_allocating = None
         self.bound_allocator = None  # the allocator_of call that the binding being checked holds
         self.instances = set()
         # Names catch |e| bound in the current function, for E314 after the
@@ -4190,7 +4192,8 @@ class Checker(ViewTypes):
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))
-                    if reused: self.allocating.add(n.value)  # its body was not looked at
+                    if reused and (self.source_allocating is None or n.value in self.source_allocating):
+                        self.allocating.add(n.value)  # its body was not looked at here
                     # A generic with a for mut is checked as each concrete copy instead.
                     if not reused and not n.attrs.get("instance_checked"):
                         if self._analysis_reuse is not None:
