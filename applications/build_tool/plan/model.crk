@@ -1,0 +1,57 @@
+module plan.model
+
+import "base:mem"
+import "core:sort"
+
+// What a target file says, and what is wrong with it.
+
+// Both count from one; a column is a character.
+pub type Place { line: u64, column: u64 }
+
+pub type Word { place: Place, text: Buffer(u8) }
+
+// A target without a command only stands for the targets that it needs.
+pub type Target {
+    name: Word,
+    needs: Buffer(Word),
+    inputs: Buffer(Word),
+    outputs: Buffer(Word),
+    command: Buffer(Word),
+    // Its name was taken. The lines are still checked, and then it is left out.
+    repeated: bool,
+}
+
+pub enum What {
+    NotText,
+    ControlByte,
+    OpenQuote,
+    BadEscape,
+    UnknownKey(Buffer(u8)),
+    OutsideTarget(Buffer(u8)),
+    NoValue(Buffer(u8)),
+    ManyNames,
+    SecondCommand { first: u64 },
+    RepeatedTarget { name: Buffer(u8), first: u64 },
+    UnknownTarget(Buffer(u8)),
+    Cycle(Buffer(u8)),
+    NoCommand(Buffer(u8)),
+    BadPath(Buffer(u8)),
+    MadeTwice { file: Buffer(u8), first: u64 },
+    OwnOutput(Buffer(u8)),
+    NotNeeded { file: Buffer(u8), maker: Buffer(u8) },
+    NoInput { file: Buffer(u8), why: str },
+}
+
+pub type Problem { place: Place, what: What }
+
+// Where a problem goes when they are said in the order of the file. core:sort does not
+// move elements that own storage, so these are sorted in their place.
+pub type Rank { place: Place, at: usize }
+impl Equal for Place from fields
+impl Equal for Rank from fields
+impl sort.Ordered for Place from fields
+impl sort.Ordered for Rank from fields
+
+pub fn report(problems: mut Buffer(Problem), place: Place, what: What) -> mem.Error!void {
+    try buffer.push(mut problems, Problem { place, what: move what })
+}

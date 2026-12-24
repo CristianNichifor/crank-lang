@@ -309,7 +309,8 @@ class TrapReportTests(unittest.TestCase):
                 offset += size
 
         sources = [*(ROOT / "tests" / "trap").glob("*.crk"), *(ROOT / "benchmarks" / "programs").glob("*/main.crk"),
-                   *(ROOT / "applications").glob("*/main.crk")]
+                   # Direct Wasm refuses core:process (E209).
+                   *(p for p in (ROOT / "applications").glob("*/main.crk") if 'import "core:process"' not in p.read_text())]
         for source in sorted(sources):
             with self.subTest(source=str(source.relative_to(ROOT))):
                 output = self.directory / "marks"
