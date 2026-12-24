@@ -126,6 +126,16 @@ class StartupTests(unittest.TestCase):
                     self.assertNotIn(name, modules)
                 if "--json" in args: self.assertTrue(json.loads(process.stdout)["ok"])
 
+    def test_only_one_shot_compiles_start_without_collections(self):
+        # The launcher decides before the compiler imports; a server or a run of a program keeps collecting.
+        probe = ("import gc, runpy, sys, types; seen = []\n"
+                 "sys.modules['crank'] = types.SimpleNamespace(run=lambda: seen.append(gc.isenabled()))\n"
+                 "runpy.run_path('crank'); print(seen)")
+        for command, collects in (("check", False), ("build", False), ("test", True), ("run", True), ("lsp", True)):
+            with self.subTest(command):
+                process = subprocess.run([sys.executable, "-c", probe, command], cwd=ROOT, capture_output=True, text=True, timeout=30)
+                self.assertEqual(process.stdout.strip(), str([collects]), process.stderr)
+
     def test_a_failed_check_reports_without_the_process_module(self):
         # The handlers of run_command name subprocess exceptions that this process cannot raise.
         with tempfile.TemporaryDirectory() as folder:
