@@ -288,7 +288,11 @@ static __attribute__((unused)) uni_u64 uni_find(const uni_u8 *data, uni_u64 leng
 #if !defined(__wasm__) && !defined(UNI_FREESTANDING)
     if (from >= length) return length;
     const uni_u8 *hit = __builtin_memchr(data + from, byte, (__SIZE_TYPE__)(length - from));
-    return hit ? (uni_u64)(hit - data) : length;
+    if (!hit) return length;
+    /* Callers compare the result with length; a hit is always below it. */
+    uni_u64 at = (uni_u64)(hit - data);
+    UNI_ASSUME(at >= from && at < length);
+    return at;
 #else
     uni_u64 at = from;
     if (length >= 8) {

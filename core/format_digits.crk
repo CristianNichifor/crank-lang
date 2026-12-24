@@ -21,14 +21,20 @@ pub error Error {
 
 fn buffer_full() -> Error!usize { fail Error.NoRoom }
 
+// Two digits per step: "low" is 10^count and value has more than count + 1
+// digits while a tenth of it reaches low. Setting the lowest bit gives 0 its
+// one digit and changes no other length.
 fn decimal_length(value: u64) -> usize {
-    mut count: usize = 1
-    mut bound: u64 = 10
-    while value >= bound {
-        count += 1
+    let probe = value | 1
+    let tenth = probe / 10
+    mut count: usize = 0
+    mut low: u64 = 1
+    while tenth >= low {
+        count += 2
         if count == 20 { return count }
-        bound = bound * 10
+        low = low * 100
     }
+    if probe >= low { count += 1 }
     return count
 }
 
@@ -42,15 +48,17 @@ export fn decimal_u64(out: mut []u8, at: usize, value: u64) -> Error!usize {
     while end > at + 1 {
         let pair = rest % 100
         rest = rest / 100
-        out[end - 1] = 48 + (pair % 10) as u8
-        out[end - 2] = 48 + (pair / 10) as u8
+        // Tens in the low byte, ones in the high byte: pair * 256 - tens * 2559
+        // is tens + (pair - tens * 10) * 256. Clang joins the two stores.
+        let word = int.wrapping_sub(int.wrapping_mul(pair, 256) + 12336, int.wrapping_mul(pair / 10, 2559))
+        out[end - 1] = int.truncate(u8, word >> 8)
+        out[end - 2] = int.truncate(u8, word)
         end -= 2
     }
     // At most one digit is left, so this is an if, not a loop: a loop with an
-    // invariant store became a memset call per number in native code. The
-    // "% 10" is a no-op on that digit that lets Clang drop the narrowing and
-    // u8 overflow checks.
-    if end > at { out[end - 1] = 48 + (rest % 10) as u8 }
+    // invariant store became a memset call per number in native code. rest is
+    // below 10 here; int.truncate drops the checks Clang cannot see are idle.
+    if end > at { out[end - 1] = int.truncate(u8, int.wrapping_add(rest, 48)) }
     return count
 }
 

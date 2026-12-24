@@ -2496,12 +2496,22 @@ class CBackend(NativeBoundsFacts):
                 # Wasm truncates in one instruction, and Clang's Wasm range
                 # guards for the conversion fold away after it.
                 value = self.temporary(Ty("f64"), f"(double){value}")
+                # x86-64 converts to a signed word in one instruction but to an
+                # unsigned one in six, so native code converts below 2**63 as signed.
+                word = self.temporary(target, "0") if high_exclusive == 2**64 else None
                 self.line("#ifdef __wasm__")
                 self.line(f"{value} = __builtin_trunc({value});")
                 self.line(f"if (!({value} >= {float(low)!r} && {value} < {float(high_exclusive)!r})) {failed};")
+                if word: self.line(f"{word} = ({self.ctype(target)}){value};")
                 self.line("#else")
-                self.line(f"if (!({float_range_test(value, low, high_exclusive)})) {failed};")
+                if word:
+                    self.line(f"if ({float_range_test(value, low, 2**63)}) {word} = ({self.ctype(target)})(uni_i64){value};")
+                    self.line(f"else if ({value} >= {float(2**63)!r} && {value} < {float(high_exclusive)!r}) {word} = ({self.ctype(target)}){value};")
+                    self.line(f"else {failed};")
+                else:
+                    self.line(f"if (!({float_range_test(value, low, high_exclusive)})) {failed};")
                 self.line("#endif")
+                if word: return word
             elif check.kind == CheckKind.CAST_RANGE:
                 self.line(f"if ({value} < ({low}LL) || {value} > {high_exclusive-1}LL) {failed};")
             elif check.kind == CheckKind.CAST_UPPER_BOUND:
