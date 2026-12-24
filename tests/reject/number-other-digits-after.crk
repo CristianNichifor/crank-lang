@@ -1,0 +1,2 @@
+// expect: E001
+fn main() { let value = 1٣ }

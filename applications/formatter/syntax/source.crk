@@ -1,0 +1,100 @@
+module syntax.source
+
+import "syntax:constants"
+import "syntax:declarations"
+import "syntax:layout"
+import "syntax:lexer"
+import "syntax:parser"
+import "syntax:refusal"
+import "syntax:roles"
+import "syntax:traits"
+import "syntax:tree" as trees
+
+// One source text from its bytes to its formatted bytes.
+
+// Where a text is refused: a line and a column in characters, both from 1.
+pub type Place { line: usize, column: usize }
+
+pub error Failure { include constants.Failure }
+
+// A copy of source in which every line ends with "\n" alone.
+fn plain_lines(source: []u8) -> Failure!Buffer(u8) {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, source.len)
+    for at in 0..source.len {
+        if source[at] != '\r' { try buffer.push(mut out, source[at]) } else if at + 1 == source.len or source[at + 1] != '\n' { try buffer.push(mut out, '\n') }
+    }
+    return move out
+}
+
+// Whether every line ends with "\r\n".
+fn all_crlf(source: []u8) -> bool {
+    for at in 0..source.len {
+        if source[at] == '\n' and (at == 0 or source[at - 1] != '\r') { return false }
+        if source[at] == '\r' and (at + 1 == source.len or source[at + 1] != '\n') { return false }
+    }
+    return true
+}
+
+fn has_return(source: []u8) -> bool {
+    for byte in source { if byte == '\r' { return true } }
+    return false
+}
+
+fn find_place(source: []u8, at: usize, place: mut Place) {
+    place.line = 1
+    place.column = 1
+    for byte in source[0..at] {
+        if byte == '\n' {
+            place.line += 1
+            place.column = 1
+        } else if (byte & 192) != 128 { place.column += 1 }
+    }
+}
+
+// The formatted text. On failure place has the token to blame.
+pub fn format(source: []u8, place: mut Place) -> Failure!Buffer(u8) {
+    if !has_return(source) { return format_plain(source, false, mut place) }
+    let plain = try plain_lines(source)
+    return format_plain(plain, all_crlf(source), mut place)
+}
+
+fn format_plain(source: []u8, crlf: bool, place: mut Place) -> Failure!Buffer(u8) {
+    mut stopped = lexer.Place { at: 0, line: 0 }
+    let scanned = lexer.scan(source, mut stopped) catch |why| {
+        find_place(source, stopped.at, mut place)
+        fail why
+    }
+    let tokens = view(scanned.tokens)
+    let comments = view(scanned.comments)
+    mut p = try parser.new(lexer.Code { source, tokens, comments })
+    let root = read(mut p) catch |why| {
+        find_place(p.tree.code.source, p.tree.code.tokens[p.at_fault].start, mut place)
+        fail why
+    }
+    let marks = try roles.of_tokens(p.tree, root)
+    return try layout.print_all(p.tree.code, marks, crlf)
+}
+
+fn check(tree: ref trees.Tree, root: usize, blamed: mut usize) -> Failure!void {
+    try constants.check(tree, root, mut blamed)
+    try traits.check(tree, root, mut blamed)
+}
+
+// Reads the whole text and refuses what the compiler would before it looks at types.
+fn read(p: mut parser.Parser) -> Failure!usize {
+    let root = try declarations.file(mut p)
+    mut node = trees.first_of(p.tree, root)
+    while node != trees.NONE {
+        if trees.marked(p.tree, node, trees.LISTED) and !trees.marked(p.tree, node, trees.EXPORTED) {
+            fail parser.blame(mut p, trees.token_of(p.tree, node), refusal.Refusal.DistinctList)
+        }
+        node = trees.next_of(p.tree, node)
+    }
+    mut blamed: usize = 0
+    check(p.tree, root, mut blamed) catch |why| {
+        p.at_fault = blamed
+        fail why
+    }
+    return root
+}

@@ -1,0 +1,213 @@
+module syntax.words
+
+// The spellings that the grammar knows. Every other token is Other.
+pub enum Word {
+    Other,
+    // Operators and brackets.
+    Arrow, Equal, NotEqual, LessEqual, GreaterEqual, PlusAssign, MinusAssign, StarAssign,
+    SlashAssign, PercentAssign, AndAssign, OrAssign, CaretAssign, LeftAssign, RightAssign,
+    ShiftLeft, ShiftRight, Range, OpenBrace, CloseBrace, OpenParen, CloseParen, OpenBracket,
+    CloseBracket, Comma, Colon, Semicolon, Dot, Plus, Assign, Star, Slash, Percent, Less, Greater,
+    Not, Ampersand, Bar, Caret, Tilde, Minus,
+    // Words that can never be a loop label.
+    And, As, Borrow, Break, Catch, Comptime, Context, Continue, Else, Enum, Export, Extern, False,
+    Fn, For, If, Import, In, Keypolicy, Let, Module, Move, Mut, Or, Private, Ref, Return, Test,
+    True, Try, Type, Unsafe, While, Allocator, Defer, Match, Using, Where, With, Trait, Impl, Traps,
+    // Words with a meaning in some places only.
+    Self, Align, Const, Distinct, Dyn, EqualWord, Error, Fail, Fields, From, Hash, Include, Own,
+    Package, Pub, Repeat, Spawn, TaskScope,
+}
+
+impl Equal for Word from fields
+
+// The word of an identifier.
+pub fn of_name(text: []u8) -> Word {
+    match text.len {
+        2 {
+            if text == "as" { return Word.As }
+            if text == "fn" { return Word.Fn }
+            if text == "if" { return Word.If }
+            if text == "in" { return Word.In }
+            if text == "or" { return Word.Or }
+        }
+        3 {
+            if text == "and" { return Word.And }
+            if text == "for" { return Word.For }
+            if text == "let" { return Word.Let }
+            if text == "mut" { return Word.Mut }
+            if text == "ref" { return Word.Ref }
+            if text == "try" { return Word.Try }
+            if text == "dyn" { return Word.Dyn }
+            if text == "own" { return Word.Own }
+            if text == "pub" { return Word.Pub }
+        }
+        4 {
+            if text == "else" { return Word.Else }
+            if text == "enum" { return Word.Enum }
+            if text == "move" { return Word.Move }
+            if text == "test" { return Word.Test }
+            if text == "true" { return Word.True }
+            if text == "type" { return Word.Type }
+            if text == "with" { return Word.With }
+            if text == "impl" { return Word.Impl }
+            if text == "Self" { return Word.Self }
+            if text == "fail" { return Word.Fail }
+            if text == "from" { return Word.From }
+            if text == "hash" { return Word.Hash }
+        }
+        5 {
+            if text == "break" { return Word.Break }
+            if text == "catch" { return Word.Catch }
+            if text == "false" { return Word.False }
+            if text == "while" { return Word.While }
+            if text == "defer" { return Word.Defer }
+            if text == "match" { return Word.Match }
+            if text == "using" { return Word.Using }
+            if text == "where" { return Word.Where }
+            if text == "trait" { return Word.Trait }
+            if text == "traps" { return Word.Traps }
+            if text == "align" { return Word.Align }
+            if text == "const" { return Word.Const }
+            if text == "equal" { return Word.EqualWord }
+            if text == "error" { return Word.Error }
+            if text == "spawn" { return Word.Spawn }
+        }
+        6 {
+            if text == "borrow" { return Word.Borrow }
+            if text == "export" { return Word.Export }
+            if text == "extern" { return Word.Extern }
+            if text == "import" { return Word.Import }
+            if text == "module" { return Word.Module }
+            if text == "return" { return Word.Return }
+            if text == "unsafe" { return Word.Unsafe }
+            if text == "fields" { return Word.Fields }
+            if text == "repeat" { return Word.Repeat }
+        }
+        7 {
+            if text == "context" { return Word.Context }
+            if text == "private" { return Word.Private }
+            if text == "include" { return Word.Include }
+            if text == "package" { return Word.Package }
+        }
+        8 {
+            if text == "comptime" { return Word.Comptime }
+            if text == "continue" { return Word.Continue }
+            if text == "distinct" { return Word.Distinct }
+        }
+        9 {
+            if text == "keypolicy" { return Word.Keypolicy }
+            if text == "allocator" { return Word.Allocator }
+        }
+        10 {
+            if text == "task_scope" { return Word.TaskScope }
+        }
+        _ {}
+    }
+    return Word.Other
+}
+
+// The operator at the start of text and its length; the longest one wins.
+pub type Operator { word: Word, size: usize }
+
+fn operator(word: Word, size: usize) -> Operator { return Operator { word, size } }
+
+pub fn operator_at(text: []u8) -> Operator {
+    if text.len >= 3 {
+        if text[0..3] == "<<=" { return operator(Word.LeftAssign, 3) }
+        if text[0..3] == ">>=" { return operator(Word.RightAssign, 3) }
+    }
+    if text.len >= 2 {
+        if text[0..2] == "->" { return operator(Word.Arrow, 2) }
+        if text[0..2] == "==" { return operator(Word.Equal, 2) }
+        if text[0..2] == "!=" { return operator(Word.NotEqual, 2) }
+        if text[0..2] == "<=" { return operator(Word.LessEqual, 2) }
+        if text[0..2] == ">=" { return operator(Word.GreaterEqual, 2) }
+        if text[0..2] == "+=" { return operator(Word.PlusAssign, 2) }
+        if text[0..2] == "-=" { return operator(Word.MinusAssign, 2) }
+        if text[0..2] == "*=" { return operator(Word.StarAssign, 2) }
+        if text[0..2] == "/=" { return operator(Word.SlashAssign, 2) }
+        if text[0..2] == "%=" { return operator(Word.PercentAssign, 2) }
+        if text[0..2] == "&=" { return operator(Word.AndAssign, 2) }
+        if text[0..2] == "|=" { return operator(Word.OrAssign, 2) }
+        if text[0..2] == "^=" { return operator(Word.CaretAssign, 2) }
+        if text[0..2] == "<<" { return operator(Word.ShiftLeft, 2) }
+        if text[0..2] == ">>" { return operator(Word.ShiftRight, 2) }
+        if text[0..2] == ".." { return operator(Word.Range, 2) }
+    }
+    return operator(of_byte(text[0]), 1)
+}
+
+fn of_byte(byte: u8) -> Word {
+    match byte {
+        '{' { return Word.OpenBrace }
+        '}' { return Word.CloseBrace }
+        '(' { return Word.OpenParen }
+        ')' { return Word.CloseParen }
+        '[' { return Word.OpenBracket }
+        ']' { return Word.CloseBracket }
+        ',' { return Word.Comma }
+        ':' { return Word.Colon }
+        ';' { return Word.Semicolon }
+        '.' { return Word.Dot }
+        '+' { return Word.Plus }
+        '=' { return Word.Assign }
+        '*' { return Word.Star }
+        '/' { return Word.Slash }
+        '%' { return Word.Percent }
+        '<' { return Word.Less }
+        '>' { return Word.Greater }
+        '!' { return Word.Not }
+        '&' { return Word.Ampersand }
+        '|' { return Word.Bar }
+        '^' { return Word.Caret }
+        '~' { return Word.Tilde }
+        '-' { return Word.Minus }
+        _ { return Word.Other }
+    }
+}
+
+pub fn opens(word: Word) -> bool {
+    return word == Word.OpenBrace or word == Word.OpenParen or word == Word.OpenBracket
+}
+
+pub fn closes(word: Word) -> bool {
+    return word == Word.CloseBrace or word == Word.CloseParen or word == Word.CloseBracket
+}
+
+pub fn assigns(word: Word) -> bool {
+    match word {
+        Word.PlusAssign, Word.MinusAssign, Word.StarAssign, Word.SlashAssign, Word.PercentAssign, Word.AndAssign, Word.OrAssign, Word.CaretAssign, Word.LeftAssign, Word.RightAssign, Word.Assign { return true }
+        _ { return false }
+    }
+}
+
+// Words that leave a block.
+pub fn leaves(word: Word) -> bool {
+    return word == Word.Fail or word == Word.Return or word == Word.Break or word == Word.Continue
+}
+
+// Whether a name after break or continue is this word and not a label.
+pub fn is_fixed(word: Word) -> bool {
+    match word {
+        Word.Other, Word.Self, Word.Align, Word.Const, Word.Distinct, Word.Dyn, Word.EqualWord, Word.Error, Word.Fail, Word.Fields, Word.From, Word.Hash, Word.Include, Word.Own, Word.Package, Word.Pub, Word.Repeat, Word.Spawn, Word.TaskScope { return false }
+        _ { return true }
+    }
+}
+
+// How tightly a binary operator binds; 0 when the word is none.
+pub fn precedence(word: Word) -> u32 {
+    match word {
+        Word.Catch { return 1 }
+        Word.Or { return 2 }
+        Word.And { return 3 }
+        Word.Equal, Word.NotEqual { return 4 }
+        Word.Less, Word.Greater, Word.LessEqual, Word.GreaterEqual { return 5 }
+        Word.Bar { return 6 }
+        Word.Caret { return 7 }
+        Word.Ampersand { return 8 }
+        Word.ShiftLeft, Word.ShiftRight { return 9 }
+        Word.Plus, Word.Minus { return 10 }
+        Word.Star, Word.Slash, Word.Percent { return 11 }
+        _ { return 0 }
+    }
+}

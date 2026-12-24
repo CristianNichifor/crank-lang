@@ -1,0 +1,171 @@
+module syntax.tree
+
+import "base:mem"
+import "syntax:lexer"
+import "syntax:words"
+
+// The syntax tree of one file. A node is named by its place in the list; place 0 is
+// no node, so NONE ends a chain of children.
+
+pub const NONE: usize = 0
+
+// The children of each kind, in order. A type in brackets may be missing.
+pub enum Kind {
+    None,
+    // Expressions.
+    Name, Number, Text, Bool,
+    Prefix, // operand; the token is the operator
+    Binary, // left, right
+    Handler, // operand, Block; a catch with a block or a leaving word
+    Bound, // operand, fallback; catch |name| with an expression
+    Call, // callee, arguments
+    Member, // base; the token is the name
+    Index, // base, index
+    Slice, // base, start, [end]
+    Cast, // operand, type
+    Array, // type, elements
+    Record, // Field...; the token is the name
+    Field, // [value]
+    SliceOperand, // type
+    Closure, // Capture..., Parameter..., [type], Block
+    Capture,
+    TaskScope, // start, Block
+    Spawn, // call
+    // Statements.
+    Block, Bind, // [type], value
+    Destructure, // type, value
+    Assign, // place, value; the token is the operator
+    Evaluate, // expression
+    Return, // [value]
+    Fail, // value
+    Leave,
+    If, // condition, Block, [Block or If]
+    While, // condition, Block
+    For, // sequence, Block
+    ForRange, // start, end, Block
+    Match, // value, Arm...
+    MatchBorrow, // value, Arm...
+    MatchLiteral, // value, Arm...
+    Arm, // [literals], Block
+    Unsafe, With, // value, Block
+    Defer, // expression
+    // Types. The token of a named type is its last name.
+    TypeName, TypeMember, // the namespace is the token two before
+    TypeApplied, // TypeName or TypeMember, arguments
+    TypeCount, // expression; the lanes of a vector
+    TypeSlice, TypeArray, // expression, type
+    TypeRef, TypeFunction, // Parameters..., [result]
+    TypeOwn, TypeError, // TypeName or TypeMember, type
+    TypeDyn, // TypeName or TypeMember
+    // Declarations. The token is the name.
+    Function, // Parameter..., [Result], [Where], [Block]
+    Parameter, // [type]
+    Result, // type
+    Using, Where, // TypeBound or expression...
+    TypeBound,
+    TypeParameter,
+    Constant, // type, value
+    Alias, // type
+    RecordType, // TypeParameter..., Field...
+    EnumType, // TypeParameter..., Variant...
+    ErrorType, Distinct,
+    Variant, // [type] or Field...
+    Trait, // TypeMember or TypeName for each supertrait, Function...
+    Impl, // trait, type, Block of TypeParameter... and TypeBound..., Function...
+    Test,
+    Context, KeyPolicy, ForeignType, ForeignAllocator, Import, // module too
+}
+
+impl Equal for Kind from fields
+
+// How a parameter or a declaration is marked.
+pub const MUT: u32 = 1
+pub const REF: u32 = 2
+pub const COMPTIME: u32 = 4
+pub const FROM_FIELDS: u32 = 8
+pub const EXPORTED: u32 = 16
+// A catch with a handler that still needs its place in a statement.
+pub const WAITING: u32 = 32
+// A foreign function with a body, and a distinct type with a list of operations.
+pub const CALLBACK: u32 = 64
+pub const LISTED: u32 = 128
+// An array { repeat value }.
+pub const REPEATED: u32 = 256
+
+pub type Node {
+    kind: Kind,
+    marks: u32,
+    token: usize,
+    first: usize,
+    last: usize,
+    next: usize,
+}
+
+// The text, its tokens and what is read of them. waiting has the catches of the
+// current statement that still need a place.
+pub type Tree {
+    code: lexer.Code,
+    nodes: Buffer(Node),
+    waiting: Buffer(usize),
+}
+
+pub fn new(code: lexer.Code) -> mem.Error!Tree {
+    mut heap = system_allocator()
+    mut nodes = try buffer.reserve(Node, mut heap, code.tokens.len + 1)
+    try buffer.push(mut nodes, Node { kind: Kind.None, marks: 0, token: 0, first: NONE, last: NONE, next: NONE })
+    return Tree { code, nodes: move nodes, waiting: try buffer.reserve(usize, mut heap, 0) }
+}
+
+pub fn add(tree: mut Tree, kind: Kind, token: usize) -> mem.Error!usize {
+    try buffer.push(mut tree.nodes, Node { kind, marks: 0, token, first: NONE, last: NONE, next: NONE })
+    return tree.nodes.len - 1
+}
+
+pub fn append(tree: mut Tree, parent: usize, child: usize) {
+    if child == NONE { return }
+    let last = tree.nodes[parent].last
+    if last == NONE { tree.nodes[parent].first = child } else { tree.nodes[last].next = child }
+    tree.nodes[parent].last = child
+}
+
+pub fn kind_of(tree: ref Tree, node: usize) -> Kind { return tree.nodes[node].kind }
+
+pub fn token_of(tree: ref Tree, node: usize) -> usize { return tree.nodes[node].token }
+
+pub fn first_of(tree: ref Tree, node: usize) -> usize { return tree.nodes[node].first }
+
+pub fn next_of(tree: ref Tree, node: usize) -> usize { return tree.nodes[node].next }
+
+pub fn last_of(tree: ref Tree, node: usize) -> usize { return tree.nodes[node].last }
+
+pub fn second_of(tree: ref Tree, node: usize) -> usize { return next_of(tree, first_of(tree, node)) }
+
+// The text of a token, and the text and the word of the token of a node.
+pub fn text(tree: ref Tree, token: usize) -> []u8 { return tree.code.source[tree.code.tokens[token].start..tree.code.tokens[token].end] }
+
+pub fn text_of(tree: ref Tree, node: usize) -> []u8 { return text(tree, tree.nodes[node].token) }
+
+pub fn word_of(tree: ref Tree, node: usize) -> words.Word { return tree.code.tokens[tree.nodes[node].token].word }
+
+pub fn marked(tree: ref Tree, node: usize, wanted: u32) -> bool { return tree.nodes[node].marks & wanted != 0 }
+
+pub fn mark(tree: mut Tree, node: usize, marks: u32) { tree.nodes[node].marks = tree.nodes[node].marks | marks }
+
+pub fn unmark(tree: mut Tree, node: usize, marks: u32) { tree.nodes[node].marks = tree.nodes[node].marks & ~marks }
+
+pub fn marks_of(tree: ref Tree, node: usize) -> u32 { return tree.nodes[node].marks }
+
+pub fn is_type(kind: Kind) -> bool {
+    match kind {
+        Kind.TypeName, Kind.TypeMember, Kind.TypeApplied, Kind.TypeCount, Kind.TypeSlice, Kind.TypeArray, Kind.TypeRef,
+        Kind.TypeFunction, Kind.TypeOwn, Kind.TypeError, Kind.TypeDyn { return true }
+        _ { return false }
+    }
+}
+
+// Takes the last node from a stack that has one.
+pub fn pop(stack: mut Buffer(usize)) -> usize {
+    let node = stack[stack.len - 1]
+    buffer.truncate(mut stack, stack.len - 1)
+    return node
+}

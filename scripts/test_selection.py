@@ -12,11 +12,11 @@ A module is related when it reaches a changed file: through the Python imports a
 tools and helpers it uses, and the Crank modules of its programs. A direct use counts more than one through another
 compiler module, and a file few modules reach counts more than one that all of them reach.
 
-`unit_times.json` lists only the slow modules. A module missing there counts as fast, and an entry of a module that no
+`unit_times.json` lists only the slow modules and the long tests; CI divides its unit shards by it. A module missing there counts as fast, and an entry of a module that no
 longer exists has no effect, so a stale file costs time or a slow module, never a wrong result. Refresh it from the
 unit receipts of a CI run (they record each test's time) or of a local run:
 
-    gh run download RUN --pattern 'correctness-units-*-x64-*' --dir DIR
+    gh run download RUN --pattern 'correctness-units-*-arm64-*' --dir DIR
     python3 scripts/test_selection.py --refresh DIR
 """
 import argparse
@@ -32,13 +32,12 @@ import unittest
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.ci_units import flatten  # noqa: E402
+from scripts.ci_units import ASSUMED_SECONDS, TIMES, flatten, load_times  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-TIMES = 'scripts/unit_times.json'
 FAST_SECONDS = 5
-# What an unlisted module is taken to cost when the plan adds up its time.
-ASSUMED_SECONDS = 1.5
+# A single test is listed from here on, so that CI can put the long ones of one module on several shards.
+LONG_TEST_SECONDS = 20
 # A use with one more file in between counts this much less.
 DECAY = 0.3
 PART_SECONDS = 30
@@ -168,14 +167,6 @@ def plan(tests, changed, times, scores, budget, jobs):
     return picked, left
 
 
-def load_times(root):
-    try:
-        data = json.loads((Path(root) / TIMES).read_text(encoding='utf-8'))
-        return {str(name): float(seconds) for name, seconds in data.items()}
-    except (OSError, ValueError, TypeError, AttributeError):
-        return {}
-
-
 def select(root, base, budget, jobs):
     root = Path(root)
     files = Files(root)
@@ -219,16 +210,22 @@ def refresh(root, folder):
     for path in Path(folder).rglob('unit.receipt.json'):
         for outcome in json.loads(path.read_text(encoding='utf-8')).get('outcomes', []):
             if 'seconds' in outcome:
-                seconds[outcome['raw_id'].removeprefix('tests.').split('.')[0]] += outcome['seconds']
+                name = outcome['raw_id'].removeprefix('tests.')
+                seconds[name.split('.')[0]] += outcome['seconds']
+                seconds[name] += outcome['seconds']
     if not seconds:
         raise SystemExit(f'no unit receipt with times under {folder}')
     return write_times(root, seconds)
 
 
 def write_times(root, seconds):
-    times = {**load_times(root), **seconds}
+    """Keep the slow modules and tests; an old entry stays only when its module was not measured again."""
+    times = {name: spent for name, spent in load_times(root).items() if name.split('.')[0] not in seconds} | dict(seconds)
+    def exists(module):
+        # The tests of an application are discovered under its folder's name.
+        return (Path(root) / 'tests' / f'{module}.py').is_file() or (Path(root) / module).is_dir()
     slow = {name: round(times[name]) for name in sorted(times)
-            if round(times[name]) > FAST_SECONDS and (Path(root) / 'tests' / f'{name}.py').is_file()}
+            if round(times[name]) > (LONG_TEST_SECONDS if '.' in name else FAST_SECONDS) and exists(name.split('.')[0])}
     (Path(root) / TIMES).write_text(json.dumps(slow, indent=0) + '\n', encoding='utf-8')
     return slow
 
@@ -243,7 +240,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.run:
         return 0 if run_part(args.run, *args.part) else 1
-    print(f'{len(refresh(ROOT, args.refresh))} slow test modules in {TIMES}')
+    print(f'{len(refresh(ROOT, args.refresh))} slow test modules and tests in {TIMES}')
     return 0
 
 

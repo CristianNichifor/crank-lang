@@ -163,5 +163,42 @@ class Fixture(unittest.TestCase):
         self.assertTrue(receipt['loader_errors'])
 
 
+class DivisionTests(unittest.TestCase):
+    NAMES = [f'test_{module}.Case{case}.test_{number}'
+             for module in 'abcdefgh' for case in range(3) for number in range(4)]
+
+    def loads(self, times, count=4):
+        from scripts.ci_units import costs, divide
+        owner = divide(self.NAMES, count, times)
+        self.assertEqual(len(owner), len(self.NAMES))
+        self.assertEqual(owner, divide(list(self.NAMES), count, dict(times)))
+        cost = costs(self.NAMES, times)
+        return owner, [sum(cost[index] for index, shard in enumerate(owner) if shard == wanted) for wanted in range(count)]
+
+    def test_time_decides_and_modules_stay_whole_unless_they_are_long(self):
+        times = {'test_a': 60, 'test_b': 20, 'test_c': 20, 'test_a.Case1.test_2': 15}
+        owner, loads = self.loads(times)
+        self.assertLess(max(loads), 1.1 * sum(loads) / 4)
+        shards = {}
+        for name, shard in zip(self.NAMES, owner):
+            shards.setdefault(name.split('.')[0], set()).add(shard)
+        self.assertEqual({module for module, used in shards.items() if len(used) > 1}, {'test_a', 'test_b', 'test_c'})
+
+    def test_stale_or_absent_times_still_give_every_shard_tests(self):
+        for times in ({}, {'test_gone': 900, 'test_gone.Case.test_x': 50}, {'test_a': 1, 'test_a.Case0.test_0': 40}):
+            with self.subTest(times):
+                self.assertEqual(set(self.loads(times)[0]), set(range(4)))
+
+    def test_an_unusable_file_counts_as_no_times(self):
+        from scripts.ci_units import TIMES, load_times
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / TIMES
+            path.parent.mkdir()
+            for text, expected in (('[1]', {}), ('{"test_a": "x"}', {}), ('{"test_a": NaN, "test_b": -1, "test_c": 7}',
+                                                                            {'test_c': 7})):
+                path.write_text(text)
+                self.assertEqual(load_times(folder), expected)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,65 @@
+module applications.build_tool.options
+
+import "base:mem"
+import "core:bytes"
+
+pub error Error {
+    include mem.Error,
+    Usage = "usage: build_tool [--list | --dry-run] [--file NAME] [TARGET...]",
+}
+
+pub enum Mode { Build, DryRun, List }
+impl Equal for Mode from fields
+
+// Without targets every one is meant.
+pub type Options { mode: Mode, file: Buffer(u8), targets: Buffer(Buffer(u8)) }
+
+// Each argument ends with a NUL.
+pub fn parse(space: mut Allocator, arguments: []u8) -> Error!Options {
+    mut options = Options {
+        mode: Mode.Build,
+        file: try clone(mut space, view("build.targets")),
+        targets: try buffer.reserve(Buffer(u8), mut space, 0),
+    }
+    mut wants_file = false
+    mut start: usize = 0
+    while start < arguments.len {
+        let word = bytes.until(arguments, 0, start)
+        start += word.len + 1
+        if wants_file {
+            options.file = try clone(mut space, word)
+            wants_file = false
+        } else if word == "--list" { options.mode = Mode.List }
+        else if word == "--dry-run" { options.mode = Mode.DryRun }
+        else if word == "--file" { wants_file = true }
+        else if bytes.starts_with(word, "-") { fail Error.Usage }
+        else { try buffer.push(mut options.targets, try clone(mut space, word)) }
+    }
+    if wants_file { fail Error.Usage }
+    return move options
+}
+
+test "options and targets come in any order" {
+    mut heap = system_allocator()
+    let all = try parse(mut heap, "app\x00--dry-run\x00--file\x00other\x00lib\x00")
+    assert(all.mode == Mode.DryRun)
+    assert_equal(view(all.file), "other")
+    assert_equal(all.targets.len, 2)
+    assert_equal(view(all.targets[1]), "lib")
+    let none = try parse(mut heap, "")
+    assert(none.mode == Mode.Build)
+    assert_equal(view(none.file), "build.targets")
+}
+
+fn is_refused(arguments: []u8) -> bool {
+    mut heap = system_allocator()
+    let _options = parse(mut heap, arguments) catch |why| return why == Error.Usage
+    return false
+}
+
+test "wrong options are refused" {
+    assert(is_refused("--file\x00"))
+    assert(is_refused("--lists\x00"))
+    assert(is_refused("-l\x00"))
+    assert(!is_refused("--list\x00"))
+}

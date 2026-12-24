@@ -1,0 +1,91 @@
+module applications.formatter.checks
+
+import "project:options"
+import "syntax:lexer"
+import "syntax:source" as sources
+import "syntax:words"
+
+test "tokens keep their place and the blanks before them" {
+    mut place = lexer.Place { at: 0, line: 0 }
+    let scanned = try lexer.scan("let x=1..5 // end\n<<= 'a'", mut place)
+    assert_equal(scanned.tokens.len, 9)
+    assert_equal(scanned.comments.len, 1)
+    assert(scanned.tokens[0].word == words.Word.Let)
+    assert(scanned.tokens[1].spaced)
+    assert(!scanned.tokens[2].spaced)
+    assert(scanned.tokens[4].word == words.Word.Range)
+    assert(scanned.tokens[6].word == words.Word.LeftAssign)
+    assert_equal(scanned.tokens[6].line, 2)
+}
+
+// Whether text becomes wanted, and wanted stays as it is.
+fn becomes(text: []u8, wanted: []u8) -> sources.Failure!bool {
+    mut place = sources.Place { line: 1, column: 1 }
+    let once = try sources.format(text, mut place)
+    let twice = try sources.format(wanted, mut place)
+    return view(once) == wanted and view(twice) == wanted
+}
+
+test "indentation, blank lines and the spaces between tokens" {
+    assert(try becomes("fn main(){\nlet x=1+2*3\n\n\n\n  print( x )\n }", "fn main() {\n    let x = 1 + 2 * 3\n\n    print( x )\n}\n"))
+    assert(try becomes("fn f(a:i32,b:i32)->i32{return a-b}", "fn f(a: i32, b: i32) -> i32 {return a - b}\n"))
+}
+
+test "a minus is spaced by what it does" {
+    assert(try becomes("fn f(a:i32)->i32{return a- -a}", "fn f(a: i32) -> i32 {return a - -a}\n"))
+    assert(try becomes("fn f(a:i32)->i32{return -a-1}", "fn f(a: i32) -> i32 {return -a - 1}\n"))
+}
+
+test "operators in constants and array lengths" {
+    assert(try becomes("const A: u32 = 1+2\nfn f(a: [A*2]u8) {}", "const A: u32 = 1 + 2\nfn f(a: [A * 2]u8) {}\n"))
+}
+
+test "blanks after a comment go, but not in documentation" {
+    assert(try becomes("// one \t\n/// two  \nfn f() {}", "// one\n/// two  \nfn f() {}\n"))
+}
+
+test "comments stay where they are" {
+    assert(try becomes("// one\nfn f(){ // two\n// three\n}\n", "// one\nfn f() { // two\n    // three\n}\n"))
+}
+
+test "line ends stay when all are the same" {
+    assert(try becomes("fn f(){\r\n}\r\n", "fn f() {\r\n}\r\n"))
+    mut place = sources.Place { line: 1, column: 1 }
+    assert(view(try sources.format("fn f() {\r\n}\n", mut place)) == "fn f() {\n}\n")
+}
+
+// The message for a text that is refused, when that is at line and column.
+fn refusal_at(text: []u8, line: usize, column: usize) -> str {
+    mut place = sources.Place { line: 1, column: 1 }
+    let out = sources.format(text, mut place) catch |why| {
+        if place.line != line or place.column != column { return "refused at another place" }
+        return error_message(why)
+    }
+    return "accepted"
+}
+
+test "what is no token is refused" {
+    assert_equal(refusal_at("fn f() {\n    let a = 'ab'\n}", 2, 13), "E001: not a byte literal")
+    assert_equal(refusal_at("fn f() {\n    let é = 1\n}", 2, 9), "E001: unexpected character")
+    assert_equal(refusal_at("fn f() {\n    let a = 1٣\n}", 2, 14), "E001: unexpected character")
+    assert_equal(refusal_at("fn f() {\n    let a = 0b102\n}", 2, 13), "E001: not a number")
+}
+
+test "what the compiler refuses before it checks types is refused" {
+    assert_equal(refusal_at("const A: u8 = 200 + 56", 1, 19), "E706: the constant is outside its type")
+    assert_equal(refusal_at("type A = B\ntype B = A", 2, 1), "E709: malformed type alias")
+    assert_equal(refusal_at("trait T { fn f(x: Self) }\nimpl T for u8 {\n    fn g(x: Self) {}\n}", 3, 5), "E222: the impl does not provide the methods of the trait")
+}
+
+test "the arguments" {
+    let both = try options.parse("--check\0--skip-invalid\0folder\0")
+    assert(both.check and both.skip)
+    assert_equal(both.places, 23)
+    let after = try options.parse("--\0--check\0")
+    assert(!after.check)
+    let wrong = options.parse("--other\0a\0") catch |why| {
+        assert(why == options.Error.Usage)
+        return
+    }
+    assert(false)
+}

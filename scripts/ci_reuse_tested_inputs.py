@@ -66,7 +66,7 @@ GROUPS = {
        for phase, name, shards in (('units', 'units', ' shards '), ('corpus', 'corpus', ' shards '),
                                    ('wasmtime', 'Wasmtime', ')'))
        for inputs in ('everything',)},
-    'kernel': Group(['kernel K0 checks (x64)', 'kernel check cache (x64)'], 'everything', 'x64'),
+    'kernel': Group(['kernel K0 checks (x64)', 'kernel reproducible C (x64)', 'kernel check cache (x64)'], 'everything', 'x64'),
     'cachegrind': Group(['cachegrind and paired timing (x64)'], 'cachegrind', 'x64', compares_base=True),
 }
 

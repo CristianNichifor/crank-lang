@@ -61,6 +61,17 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(format_source(src), "fn f(a: i32, b: i32) -> i32 {\n    let c = a - -b * 2\n    let d = -c\n"
                          "    if !(d < 0) and a >= b { return -(a % b) }\n    return c << 1\n}\n")
 
+    def test_operators_in_constants_and_array_lengths_are_spaced(self):
+        # The parser folds these away, so they are not in the syntax tree.
+        src = "const A: i32 = - 4+2*  3\nconst B: [A+1]u8 = [A+1]u8 { repeat 1 }\nfn f(comptime N: usize, a: [2*N+1]u8, g: ref fn([N-1]u8)) -> [N+1]u8 { return a }\n"
+        self.assertEqual(format_source(src), "const A: i32 = -4 + 2 * 3\nconst B: [A + 1]u8 = [A + 1]u8 { repeat 1 }\n"
+                         "fn f(comptime N: usize, a: [2 * N + 1]u8, g: ref fn([N - 1]u8)) -> [N + 1]u8 { return a }\n")
+
+    def test_blanks_after_a_comment_go_but_documentation_keeps_them(self):
+        src = "// a \t \n/// b  \nfn f() { let s = \"// c  \" //  \n}\n"
+        self.assertEqual(format_source(src), "// a\n/// b  \nfn f() { let s = \"// c  \" //\n}\n")
+        self.assertEqual(format_source(src.replace("\n", "\r\n")), format_source(src).replace("\n", "\r\n"))
+
     def test_match_range_arms_stay_tight(self):
         src = "fn f(x: i32) -> i32 {\n    match x {\n        -9 ..= -1 { return 1 }\n        0..=9 { return 2 }\n        _ { return 3 }\n    }\n}\n"
         self.assertEqual(format_source(src), "fn f(x: i32) -> i32 {\n    match x {\n        -9..=-1 { return 1 }\n"

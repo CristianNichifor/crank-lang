@@ -317,7 +317,6 @@ def check_from_cache(args, source, stored=None):
 
     stored gives (Checked or None, the store) for a file; without it the files in .crank-cache do."""
     if stored is None: from crank_lang.incremental.module_cache import check_cached as stored
-    start = time.perf_counter()
     found, store = stored(args.file)
     if found is None: return None
     if args.cache == "verify":
@@ -326,7 +325,7 @@ def check_from_cache(args, source, stored=None):
         if wrong: raise ValueError("the check cache differs from a new check; please report this:\n" + "\n".join(wrong))
     result = {"ok": True, "output": ["Type and access checks passed."], "diagnostics": [], "issues": [],
               "warnings": render_warnings(found, source, args.file), "tokens": None, "functions": None, "steps": 0,
-              "action": "check", "stdout": "", "stdout_base64": "", "milliseconds": round((time.perf_counter() - start) * 1000, 3)}
+              "action": "check", "stdout": "", "stdout_base64": "", "milliseconds": 0.0}  # run_command sets the time
     if args.check_items and args.cache == "on":
         attach_item_doc_diagnostics(result, project_item_doc_diagnostics(args.file, store.modules))
     return result
@@ -1004,6 +1003,7 @@ def command_parser(only=None):
 
 def run_command(folders, words=None, stored=None):
     """Parse and run one command; folders holds the output folder it uses until the end."""
+    started = time.perf_counter()
     # What follows "--" belongs to the program, options included.
     words, program_args = list(sys.argv[1:] if words is None else words), []
     # Only recognize leading aliases. A guest may receive these same words after --.
@@ -1036,7 +1036,13 @@ def run_command(folders, words=None, stored=None):
             return watch(main, words, as_json=args.json)
         args.cache = "on"  # one round: the answer of --cache on, from the store in memory
     native_lines = None
-    started = time.perf_counter()
+
+    def finish(result):
+        """Print the result. The time of a check is the one of the whole command, loading and type checking included."""
+        if args.command == "check": result["milliseconds"] = round((time.perf_counter() - started) * 1000, 3)
+        if not args.json: return display(result)
+        print_json(args, result)
+        return 0 if result["ok"] else 1
 
     def refused(*messages, issues=(), warnings=()):
         # A JSON client gets one object on standard output and nothing else; a failed check,
@@ -1433,10 +1439,7 @@ def run_command(folders, words=None, stored=None):
         cached = None
         if args.command == "check" and not args.strict_unsafe and args.cache != "off" and not args.explain_generics and getattr(args, "target", None) is None:
             cached = check_from_cache(args, source, stored)
-            if cached is not None and args.cache == "on":
-                if not args.json: return display(cached)
-                print_json(args, cached)
-                return 0 if cached["ok"] else 1
+            if cached is not None and args.cache == "on": return finish(cached)
         selected=getattr(args,"backend","interpreter")
         linked = {"foreign_objects": getattr(args, "foreign_object", ()), "link_libraries": getattr(args, "link_library", ())}
         if any(linked.values()) and selected != "native":
@@ -1545,7 +1548,7 @@ def run_command(folders, words=None, stored=None):
         if args.command == "check" and result["ok"] and target is None and checker.target_files:
             result = check_other_targets(args, source, checker, result, doc_sources)
         if cached is not None and any(cached[key] != result[key] for key in ("ok", "output", "diagnostics", "warnings")):
-            if not args.json: display(result)
+            if not args.json: finish(result)
             raise ValueError("the check cache gave another answer than the ordinary check; please report this")
         if args.command == "check" and args.check_items and result["ok"]:
             attach_item_doc_diagnostics(result, (
@@ -1554,8 +1557,8 @@ def run_command(folders, words=None, stored=None):
             ))
         if getattr(args, "explain_generics", False):
             result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
-        if args.json: print_json(args, result); return 0 if result["ok"] else 1
-        return also_doc_examples(args, display(result))
+        status = finish(result)
+        return status if args.json else also_doc_examples(args, status)
     except Fault as e:
         return refused(*(d.render(source, args.file) for d in e.diagnostics), issues=[d.issue() for d in e.diagnostics])
     except subprocess_errors("CalledProcessError") as e:

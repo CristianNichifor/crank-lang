@@ -24,14 +24,14 @@ from scripts import ci_aggregate, ci_platform_corpus
 from scripts.ci_windows_focus import ADDON_PROBES, EXPORT_PROBES, WORKER_PROBES
 
 
-# Jobs per architecture that share the shards of a phase, as in correctness.yml.
-SHARD_JOBS = {"units": 4, "corpus": 2}
+# Jobs of each architecture that share the shards of a phase, as in correctness.yml.
+SHARD_JOBS = {"x64": {"units": 6, "corpus": 3}, "arm64": {"units": 4, "corpus": 2}}
 
 
 def shard_jobs(arch):
     """The shard indices of each sharded Linux job, as {(phase, job number): (check name, indices)}."""
     jobs = {}
-    for phase, groups in SHARD_JOBS.items():
+    for phase, groups in SHARD_JOBS[arch].items():
         for number in range(groups):
             indices = range(number, ci_aggregate.SHARD_COUNTS[phase], groups)
             jobs[phase, number] = f"{phase} ({arch} shards {' '.join(map(str, indices))}) / phase", indices
@@ -47,6 +47,7 @@ PR_REQUIRED = {
     ("compiler correctness", "code changes"),
     ("compiler correctness", "reuse tested inputs"),
     ("compiler correctness", "kernel K0 checks (x64)"),
+    ("compiler correctness", "kernel reproducible C (x64)"),
     ("compiler correctness", "kernel check cache (x64)"),
     ("benchmark cachegrind", "tools (x64) / tool versions"),
     ("benchmark cachegrind", "reuse tested inputs"),

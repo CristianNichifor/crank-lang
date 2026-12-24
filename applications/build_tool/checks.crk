@@ -1,0 +1,70 @@
+module applications.build_tool.checks
+
+import "base:mem"
+import "core:map"
+import "plan:graph"
+import "plan:model"
+import "plan:read"
+import "project:messages"
+
+// Tests of what is said about a target file, in the order in which it is found.
+
+fn mistakes(text: []u8) -> map.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut problems = try buffer.reserve(model.Problem, mut heap, 0)
+    let plan = try read.read(mut heap, text, mut problems)
+    let _graph = try graph.check(mut heap, plan, mut problems)
+    mut said = try buffer.reserve(u8, mut heap, 0)
+    for problem in problems { try messages.problem(mut said, "f", problem) }
+    return move said
+}
+
+fn assert_mistakes(text: []u8, expected: []u8) -> map.Error!void {
+    let said = try mistakes(text)
+    assert_equal(view(said), expected)
+}
+
+test "a plan without mistakes" {
+    try assert_mistakes("", "")
+    try assert_mistakes("target a\n run x\ntarget b\n needs a\n run y\ntarget all\n needs a b\n", "")
+}
+
+test "every line is read" {
+    try assert_mistakes("inputs a\ntarget\n  file x\ntarget a b\n needs\n run x\n run y",
+        "f:1:1: 'inputs' before the first target\nf:2:1: 'target' needs a value\nf:3:3: unknown key 'file'; there are target, needs, inputs, outputs and run\nf:4:10: a target has one name\nf:5:2: 'needs' needs a value\nf:7:2: a second command; the first is on line 6\n")
+}
+
+test "names" {
+    try assert_mistakes("target a\n needs b\ntarget a\n", "f:3:8: target 'a' is already on line 1\nf:2:8: there is no target 'b'\n")
+}
+
+test "files" {
+    try assert_mistakes("target a\n outputs x ../y\n run r\ntarget b\n inputs x\n outputs x z\n run r\ntarget c\n inputs z\n",
+        "f:2:12: '../y' is not a plain path beneath the working directory\nf:6:10: 'x' is already made on line 2\nf:8:8: target 'c' has files but no command\nf:5:9: 'x' is made by target 'a', which is not needed here\nf:9:9: 'z' is made by target 'b', which is not needed here\n")
+    try assert_mistakes("target a\n inputs x\n outputs x\n run r\n", "f:2:9: 'x' is an output of the same target\n")
+}
+
+test "every cycle is said once with its way" {
+    try assert_mistakes("target a\n needs a\n", "f:2:8: targets need each other: a -> a\n")
+    try assert_mistakes("target a\n needs b\ntarget b\n needs c d\ntarget c\n needs b\ntarget d\n needs a\n",
+        "f:6:8: targets need each other: b -> c -> b\nf:8:8: targets need each other: a -> b -> d -> a\n")
+}
+
+test "each target comes after what it needs" {
+    mut heap = system_allocator()
+    mut problems = try buffer.reserve(model.Problem, mut heap, 0)
+    let plan = try read.read(mut heap, "target a\n needs b c\ntarget b\n needs c\ntarget c\n run x\ntarget d\n", mut problems)
+    let all = try graph.every(mut heap, plan)
+    let order = try graph.order(mut heap, plan, all, mut problems)
+    let expected = [4]usize { 2, 1, 0, 3 }
+    assert_equal(view(order), view(expected))
+}
+
+test "a command is shown as the file has it" {
+    mut heap = system_allocator()
+    mut problems = try buffer.reserve(model.Problem, mut heap, 0)
+    let plan = try read.read(mut heap, "target a\n run echo \"a b\" \"\" \"\\\"\\\\\" x", mut problems)
+    mut text = try buffer.reserve(u8, mut heap, 0)
+    try messages.command(mut text, ref plan.targets[0])
+    assert_equal(view(text), "a: echo \"a b\" \"\" \"\\\"\\\\\" x\n")
+}
