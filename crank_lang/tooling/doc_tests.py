@@ -269,7 +269,7 @@ def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter
                     diagnostics = _check_permissions(path, compile_path, target, allowed_stdio,
                                                      include_tests=actions != ("run",))
                 except Fault as fault:
-                    diagnostics = [fault.diagnostic]
+                    diagnostics = fault.diagnostics
                 if diagnostics:
                     detail = "\n".join(fault.render(padded, example.file) for fault in diagnostics)
                     return _in_document(f"check failed [{target}]\n{detail}", example, path.parent, checked=checked).rstrip()
@@ -278,7 +278,8 @@ def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter
         for action in actions:
             try: ast, checker, diagnostics, _ = compile_path(path)
             except Fault as fault:
-                return _in_document(f"{action} failed\n{fault.diagnostic.render(padded, example.file)}", example, path.parent,
+                shown = "\n".join(found.render(padded, example.file) for found in fault.diagnostics)
+                return _in_document(f"{action} failed\n{shown}", example, path.parent,
                                     checked=checked).rstrip()
             checker.testing = action == "test" and allowed_stdio is None
             result = evaluate(padded, action, str(path), steps, (ast, checker, diagnostics),

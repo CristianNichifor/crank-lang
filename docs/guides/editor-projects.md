@@ -32,6 +32,13 @@ Crank source as an explicit entry. An imported file can also have diagnostics
 when checked on its own. Opening the parent workspace does not give a member
 another member's collection roots, permissions or lockfile.
 
+After an edit the server checks the modules that the edit can reach and
+publishes the result. Edits that arrive faster than that are checked together,
+as the newest text. The names, types and references of a new text take longer:
+the server collects them while you pause, and a request such as hover waits for
+them. It never answers from an older text. A request that the editor cancels
+gets the error `-32800`.
+
 The editor reads `crank.toml` and `crank.lock` from disk. Save a manifest
 before expecting its policy to change. Configure the client to send
 `workspace/didChangeWatchedFiles` for `*.crk`, `crank.toml` and `crank.lock`,

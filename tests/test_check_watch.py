@@ -16,6 +16,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 import crank  # noqa: E402
 from crank_lang.frontend.frontend import _ERROR_INCLUDE_PARSED, _ERROR_TEXT_PARSED, _ESCAPING_PARSED, _TASK_FORMS_PARSED  # noqa: E402
+from crank_lang.incremental import module_store  # noqa: E402
 from crank_lang.tooling import check_watch  # noqa: E402
 from crank_lang.tooling.check_watch import GONE, SETTLES, SWEEP, Closed, Watch, captured  # noqa: E402
 from test_module_store import DEEP, MAIN, MIDDLE  # noqa: E402
@@ -252,8 +253,8 @@ class WatchTests(unittest.TestCase):
 
     def test_a_session_does_not_keep_modules_of_the_past(self):
         for number in range(5): (self.folder / f"part{number}.crk").write_text(f"pub fn part() -> i32 {{ return {number} }}\n")
-        spare, check_watch.SPARE_FILES = check_watch.SPARE_FILES, 0
-        self.addCleanup(setattr, check_watch, "SPARE_FILES", spare)
+        spare, module_store.SPARE_FILES = module_store.SPARE_FILES, 0
+        self.addCleanup(setattr, module_store, "SPARE_FILES", spare)
         self.entry.write_text("fn main() { }\n")
         sizes = []
         def seen(): sizes.append((len(watch.store.modules), len(watch.store.files)))
