@@ -179,6 +179,7 @@ class ProgramIR:
     closure_environments: dict = field(default_factory=dict)  # closure signature -> its environment records
     c_library: str = "module"  # the prefix of the C names that module.h generates
     module_names: tuple = ()  # by module number, for names in emitted C (stable_names.py)
+    module_files: dict = field(default_factory=dict)  # source file -> the name of its module
     made_names: dict = field(default_factory=dict)  # generated name -> what it was made from
     imported: dict = field(default_factory=dict)  # function checked in its own module -> ImportedFunction (interface_facts.py)
     target_restricted_imports: dict = field(default_factory=dict)  # module -> import token for E209
@@ -293,6 +294,10 @@ class Lowerer:
         folder = getattr(checker, "source_folder", None)
         self.ir.source_folder = None if folder is None else str(folder)
         self.ir.source_collections = tuple((name, str(root)) for name, root in getattr(checker, "source_collections", ()))
+        if checker.module_names:
+            for node in checker.program.children:
+                if node.token.file not in self.ir.module_files and "module_id" in node.attrs:
+                    self.ir.module_files[node.token.file] = checker.module_names[node.attrs["module_id"]]
         self.pending = deque()
         self.specializations = {}
         self.specialization_sites = {}

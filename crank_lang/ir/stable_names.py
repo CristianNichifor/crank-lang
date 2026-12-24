@@ -12,6 +12,10 @@ import re
 
 _NUMBERED = re.compile(r"@(?:template|constant)_(\d+)_|(?:(?<![A-Za-z0-9_@])|(?<=__))m(\d+)__|@data_\d+")
 _WORD = re.compile(r"[\w@]+")
+# Words the compiler puts before the name of an error enum or a function, which can itself be a numbered one.
+_PREFIXES = ("__error_name_", "__error_message_", "__test_failed_", "__borrow_thunk_", "__borrow_temp_",
+             "__task_spawn_deadline_", "__task_spawn_plain_", "__task_spawn_checked_", "__task_spawn_signalled_checked_",
+             "__task_spawn_tracked_checked_", "__task_spawn_signalled_", "__task_spawn_tracked_")
 READABLE = 48
 
 
@@ -65,7 +69,12 @@ class StableNames:
         known = self._words.get(word)
         if known is None:
             origin = self.made.get(word)
-            known = self._words[word] = self.text(origin) if origin is not None else _NUMBERED.sub(self._numbered, word)
+            if origin is not None: known = self.text(origin)
+            elif word.startswith(_PREFIXES):
+                prefix = next(prefix for prefix in _PREFIXES if word.startswith(prefix))
+                known = prefix + self._word(word[len(prefix):])
+            else: known = _NUMBERED.sub(self._numbered, word)
+            self._words[word] = known
         return known
 
     def _numbered(self, match):
@@ -88,3 +97,25 @@ class StableNames:
     @staticmethod
     def digest(text):
         return sha256(text.encode()).hexdigest()[:12]
+
+
+def in_name_order(ir, names):
+    """names of ir, without repeats, ordered by their stable names."""
+    return sorted(set(names), key=StableNames(ir.module_names, ir.made_names).text)
+
+
+def function_order(ir, symbols=None):
+    """The names of the functions in the order of the output: by module name, then by place, then by C name.
+
+    What the compiler made, such as a copy of a generic function, stands at the declaration it was
+    made from, so no function moves because of an import or because the check met another one first.
+    A function without a source file comes last. ir.functions keeps the order of the check, in which
+    the first fault is reported. symbols gives the C names, if the caller has them."""
+    places, stable = {}, StableNames(ir.module_names, ir.made_names)
+    for name, function in ir.functions.items():
+        token = function.token
+        places.setdefault((not token.file, ir.module_files.get(token.file, ""), token.line, token.col), []).append(name)
+    def symbol(name):
+        if symbols is not None: return symbols[name]
+        return stable.symbol("u_function_", name, ir.functions[name].attrs.get("specialization_identity"))
+    return [name for place in sorted(places) for name in (places[place] if len(places[place]) == 1 else sorted(places[place], key=symbol))]

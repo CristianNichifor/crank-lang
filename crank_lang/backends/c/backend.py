@@ -25,7 +25,7 @@ from crank_lang.semantics.ownership import owns
 from crank_lang.ir.call_count_sums import call_count_additions
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import monotone_offsets
-from crank_lang.ir.stable_names import StableNames
+from crank_lang.ir.stable_names import StableNames, function_order
 from crank_lang.backends.shared.backend_arena import uses_regions_and_authority, uses_native_providers, reached_program
 from crank_lang.backends.shared import backend_arena
 from crank_lang.backends.shared.backend_arena import (_ARENA_CALLS, _DICT, _LEAVES, _NODE, _SEQUENCE, _TYPE, _arena_type, _category,
@@ -708,6 +708,18 @@ class CBackend(NativeBoundsFacts):
         del self.types[ty]
         self.types[ty] = (name, decl)
         return name
+    def ordered_types(self):
+        """self.types by nesting depth and C name, so that each type follows those its definition names.
+
+        Bodies meet types in an order that a function of another module can change; this one no other type can."""
+        named, depths = {name: held for name, held in self.types.values()}, {}
+        def depth(name):
+            known = depths.get(name)
+            if known is None:
+                known = depths[name] = 1 + max((depth(used) for used in _DECLARED_TYPES(named[name]) if used != name and used in named), default=0)
+            return known
+        try: return dict(sorted(self.types.items(), key=lambda item: (depth(item[1][0]), item[1][0])))
+        finally: depth = None  # its own closure cell would keep the program until a full collection
     @property
     def c_records(self):
         from crank_lang.frontend.c_interop import c_ordered_records
@@ -4769,6 +4781,8 @@ void crank_run_guarded(void (*test)(void)) {
         if self.provider_enabled:
             header += "\n" + "\n".join(f"extern const uni_allocator_provider_v1 {n.attrs['c_symbol']};" for n in self.native_providers.values()) + "\n"
         tables = self.static_table_definitions()
+        tables = {name: tables[name] for name in sorted(tables)}
+        self.types = self.ordered_types()
         declared = "\n".join([*(v[1] for v in self.types.values()), *tables.values()]) + "\n"
         access_helpers = self.access_helpers() + "\n"
         helpers = access_helpers+self.helper_source()+"\n"
@@ -4907,10 +4921,14 @@ void crank_run_guarded(void (*test)(void)) {
         self.native_entry = self.with_debug_lines(prologue(entry_references, given)[0] + native_entry)
         # A harness that replaces the entry needs what its own text uses.
         self.declare_shared_for = lambda text: self.with_debug_lines(prologue(referenced(text), given)[0])
+        written = {name: (signature, self.placed(fn, body))
+                   for (name, fn), signature, body in zip(self.ir.functions.items(), signatures, bodies)}
+        ordered = [written[name] for name in function_order(self.ir, self.function_symbols)]
         source="/* Generated from unified.typed-ir.v2. */\n"+prelude+"\n".join(
-            signatures + list(map(self.placed, self.ir.functions.values(), bodies)) + bodies[function_body_count:])+"\n"
+            [signature for signature, _ in ordered] + [body for _, body in ordered] + bodies[function_body_count:])+"\n"
         return self.with_debug_lines(source),manifest
 
+_DECLARED_TYPES = re.compile(r"\buni_(?:type|cfn)_\w+").findall
 _GENERATED_PREFIXES = operator.methodcaller("startswith", ("u_", "uni_"))
 
 def referenced_names(text, named, generated=None):

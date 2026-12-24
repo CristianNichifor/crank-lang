@@ -8,7 +8,7 @@ from copy import deepcopy
 from functools import cached_property
 import re
 
-from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty, is_host, _ERROR_INCLUDE_PARSED, _ERROR_TEXT_PARSED, _NATIVE_ONLY_SPELLINGS, _TASK_FORMS_PARSED
+from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty, entry_place, is_host, _ERROR_INCLUDE_PARSED, _ERROR_TEXT_PARSED, _NATIVE_ONLY_SPELLINGS, _TASK_FORMS_PARSED
 from crank_lang.frontend.error_handlers import TEXT_INTRINSICS
 from crank_lang.frontend.modules import ModuleLoader, trait_module, _BUNDLED_FOLDERS
 from crank_lang.frontend.traits import impl_self_type, source_name
@@ -280,6 +280,7 @@ class ModuleUnit(ModuleLoader):
         program = Node("program", own[0].token if own else self.program.token, children=[*units, *own])
         if getattr(self, "has_simd", False): program.attrs["has_simd"] = True
         if any(node.attrs.get("type_params") for node in program.children): program.attrs["type_spellings"] = self.type_spellings
+        program.attrs["made_at"] = entry_place(str(self.store.entry), own)
         program.attrs["module_names"] = self.store.names()
         return program
 

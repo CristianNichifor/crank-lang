@@ -43,7 +43,8 @@ def _field_reads(arm, access, borrowed, owning, drop_impls, returns_ref):
 
 
 def lower_matches(ir, checker=None):
-    counter = 0; returns_ref = False
+    counter = 0  # within one function, so that no match renames those of another function
+    returns_ref = False
     drop_impls = "cleanup" in getattr(checker, "trait_methods", {})
     drops_marked = checker is None
 
@@ -140,5 +141,5 @@ def lower_matches(ir, checker=None):
         return result
 
     for fn in ir.functions.values():
-        returns_ref = mentions_ref(fn.attrs["return"])
+        counter, returns_ref = 0, mentions_ref(fn.attrs["return"])
         fn.children = block(fn.children)
