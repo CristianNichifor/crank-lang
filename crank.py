@@ -320,11 +320,20 @@ def check_from_cache(args, source):
     if args.cache == "verify":
         wrong = [f"{path}: {name} ({group})" for path, name, group in differences(store)]
         if wrong: raise ValueError("the check cache differs from a new check; please report this:\n" + "\n".join(wrong))
-    result = {"ok": True, "output": ["Type and access checks passed."], "diagnostics": [], "warnings": render_warnings(found, source, args.file),
-              "tokens": None, "steps": 0, "milliseconds": round((time.perf_counter() - start) * 1000, 3)}
+    result = {"ok": True, "output": ["Type and access checks passed."], "diagnostics": [], "issues": [],
+              "warnings": render_warnings(found, source, args.file), "tokens": None, "functions": None, "steps": 0,
+              "action": "check", "stdout": "", "stdout_base64": "", "milliseconds": round((time.perf_counter() - start) * 1000, 3)}
     if args.check_items and args.cache == "on":
         attach_item_doc_diagnostics(result, project_item_doc_diagnostics(args.file, store.modules))
     return result
+
+def print_json(args, result):
+    """Print the one object of --json.
+
+    The names in functions are numbered across the whole program, so a check of the edited modules cannot
+    give them. Under --cache on they are null for every answer: the shape must not depend on what was cached."""
+    if args.command == "check" and args.cache == "on": result["functions"] = None
+    print(json.dumps(result))
 
 def show_failures(failed):
     if failed: print(f"{len(failed)} failed:", *failed, sep="\n")
@@ -652,7 +661,7 @@ def command_parser(only=None):
                            help="Validate item documentation in the checked source modules without running examples")
             s.add_argument("--cache", choices=["off", "on", "verify"], default="off",
                            help="Check only the modules that an edit can reach, from results in .crank-cache beside the file; "
-                                "verify also runs the ordinary check and compares")
+                                "verify also runs the ordinary check and compares. With --json, on gives null for functions")
         if command=="test":
             s.add_argument("--compiled-timeout-ms", type=int, metavar="MS",
                            help="Wait 1 to 2147483647 ms for each native or Wasm test result, including host startup "
@@ -1020,7 +1029,7 @@ def run_command(folders):
         # selection or build never produced a coverage bitmap either.
         if reports_one_json_object(args):
             details = [m.decode(errors="replace") if isinstance(m, bytes) else str(m) for m in messages]
-            print(json.dumps(early_failure(args, details, issues, warnings, started)))
+            print_json(args, early_failure(args, details, issues, warnings, started))
         else:
             for message in messages: print(message, file=sys.stderr)
         return 1
@@ -1405,9 +1414,12 @@ def run_command(folders):
             for path in artifacts: print(path)
             return 0
         cached = None
-        if args.command == "check" and not args.strict_unsafe and args.cache != "off" and not args.json and not args.explain_generics and getattr(args, "target", None) is None:
+        if args.command == "check" and not args.strict_unsafe and args.cache != "off" and not args.explain_generics and getattr(args, "target", None) is None:
             cached = check_from_cache(args, source)
-            if cached is not None and args.cache == "on": return display(cached)
+            if cached is not None and args.cache == "on":
+                if not args.json: return display(cached)
+                print_json(args, cached)
+                return 0 if cached["ok"] else 1
         selected=getattr(args,"backend","interpreter")
         linked = {"foreign_objects": getattr(args, "foreign_object", ()), "link_libraries": getattr(args, "link_library", ())}
         if any(linked.values()) and selected != "native":
@@ -1510,7 +1522,7 @@ def run_command(folders):
         if args.command == "check" and result["ok"] and target is None and checker.target_files:
             result = check_other_targets(args, source, checker, result, doc_sources)
         if cached is not None and any(cached[key] != result[key] for key in ("ok", "output", "diagnostics", "warnings")):
-            display(result)
+            if not args.json: display(result)
             raise ValueError("the check cache gave another answer than the ordinary check; please report this")
         if args.command == "check" and args.check_items and result["ok"]:
             attach_item_doc_diagnostics(result, (
@@ -1519,7 +1531,7 @@ def run_command(folders):
             ))
         if getattr(args, "explain_generics", False):
             result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
-        if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
+        if args.json: print_json(args, result); return 0 if result["ok"] else 1
         return also_doc_examples(args, display(result))
     except Fault as e:
         return refused(e.diagnostic.render(source, args.file), issues=[e.diagnostic.issue()])

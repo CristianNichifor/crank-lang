@@ -338,7 +338,11 @@ in one process. Slice E puts it on disk and behind `crank check`.
   makes every cache a miss once. This does not protect against a process that already runs as the user.
 - Nothing is stored for a program with a fault or one that is checked whole, so these cost a little more
   than without the cache.
-- With `--json`, `--explain-generics` or `--target` the option has no effect.
+- With `--explain-generics` or `--target` the option has no effect.
+- With `--json`, `on` gives the object of the ordinary check, except that `functions` is always `null`.
+  Those names are numbered across the whole program (`m29__sift_down__closure12`), so a check of the
+  edited modules cannot give them. It is `null` for a fault and for a program checked whole too, so
+  the shape does not depend on what the cache held.
 
 In the generated program of 42 modules a body edit parses and checks 1 module, and an edit of a
 signature and its caller 2.

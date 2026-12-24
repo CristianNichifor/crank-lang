@@ -1,6 +1,7 @@
 """crank check --cache: the answers of the ordinary check, from files that another process wrote."""
 from pathlib import Path
 import hashlib
+import io
 import json
 import os
 import random
@@ -243,6 +244,49 @@ class CommandTests(unittest.TestCase):
                     expected = crank()
                     for options in (("--cache", "on"), ("--cache", "on"), ("--cache", "verify")): self.assertEqual(crank(*options), expected, options)
             self.assertEqual((Path(name) / ".crank-cache/.gitignore").read_text(), "*\n")
+
+    def json_check(self, entry, *options):
+        done = subprocess.run([sys.executable, ROOT / "crank", "check", *options, "--json", entry], capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.stderr, "")
+        found = json.loads(done.stdout)  # one object and nothing else
+        self.assertGreaterEqual(found.pop("milliseconds"), 0)
+        return done.returncode, list(found), found
+
+    def test_json_answers_as_without_a_cache_but_for_functions(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name).resolve()
+            entry = folder / "main.crk"
+            for module, text in (("deep", DEEP), ("middle", MIDDLE), ("main", MAIN)): (folder / f"{module}.crk").write_text(text)
+            for title, module, text in (
+                    ("as written", "main", MAIN), ("a comment", "deep", "// edited\n" + DEEP),
+                    ("a warning", "main", MAIN + "\nfn spare() { let x: i32 = 1 }\n"),
+                    ("a fault in an import", "deep", DEEP + "\nfn broken() -> i32 { return missing }\n"),
+                    ("mended", "deep", DEEP), ("a parse fault", "main", "fn main( {\n"), ("mended", "main", MAIN),
+                    ("checked whole", "main", MAIN + '\nextern "C" fn c_work() -> i32;\n')):
+                (folder / f"{module}.crk").write_text(text)
+                status, keys, expected = self.json_check(entry)
+                self.assertIsInstance(expected["functions"], list)
+                for options in (("--cache", "on"), ("--cache", "on", "--check-items")):
+                    with self.subTest(title, options=options):
+                        found_status, found_keys, found = self.json_check(entry, *options)
+                        self.assertIsNone(found["functions"])
+                        if "--check-items" in options: found.pop("item_diagnostics", None)
+                        else: self.assertEqual(found_keys, keys)
+                        self.assertEqual((found_status, {**found, "functions": expected["functions"]}), (status, expected))
+                with self.subTest(title, options="verify"):
+                    self.assertEqual(self.json_check(entry, "--cache", "verify"), (status, keys, expected))
+
+    def test_json_does_not_check_an_unchanged_program_again(self):
+        import crank
+        with tempfile.TemporaryDirectory() as name:
+            for module, text in (("deep", DEEP), ("middle", MIDDLE), ("main", MAIN)): (Path(name) / f"{module}.crk").write_text(text)
+            entry = Path(name).resolve() / "main.crk"
+            self.assertEqual(self.json_check(entry, "--cache", "on")[0], 0)
+            with patch.object(crank, "compile_path", side_effect=AssertionError("checked whole")), \
+                    patch.object(sys, "argv", ["crank", "check", str(entry), "--cache", "on", "--json"]), \
+                    patch("sys.stdout", new_callable=io.StringIO) as printed:
+                self.assertEqual(crank.main(), 0)
+            self.assertTrue(json.loads(printed.getvalue())["ok"])
 
     def test_verify_names_a_wrong_fact(self):
         with tempfile.TemporaryDirectory() as name:
