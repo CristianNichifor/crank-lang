@@ -62,7 +62,7 @@ def nodes_of(root):
     stack = [root]
     while stack:
         value = stack.pop()
-        if isinstance(value, Node):
+        if type(value) is Node or isinstance(value, Node):
             yield value
             if value.children:
                 stack.extend(value.children)
@@ -70,7 +70,7 @@ def nodes_of(root):
             # Push containers in insertion order to retain the same LIFO walk.
             if value.attrs:
                 for attr in value.attrs.values():
-                    if type(attr) is not Ty and isinstance(attr, (Node, list, tuple, dict)):
+                    if type(attr) not in _NO_SYNTAX and attr and isinstance(attr, (Node, list, tuple, dict)):
                         stack.append(attr)
         elif isinstance(value, (list, tuple)): stack.extend(value)
         elif isinstance(value, dict): stack.extend(value.values())
@@ -89,7 +89,7 @@ def _values_found(roots, kinds, wanted):
     pop, push, extend = stack.pop, stack.append, stack.extend
     while stack:
         value = pop()
-        if isinstance(value, Node):
+        if type(value) is Node or isinstance(value, Node):
             if value.kind in kinds and value.value in missing:
                 found.add(value.value)
                 missing.discard(value.value)
@@ -97,7 +97,8 @@ def _values_found(roots, kinds, wanted):
             if value.children: extend(value.children)
             if value.attrs:
                 for attr in value.attrs.values():
-                    if type(attr) not in _NO_SYNTAX and isinstance(attr, (Node, list, tuple, dict)): push(attr)
+                    # An empty container is not queued either; any other value is refused when it is its turn.
+                    if type(attr) not in _NO_SYNTAX and attr: push(attr)
         elif isinstance(value, (list, tuple)): extend(value)
         elif isinstance(value, dict): extend(value.values())
     return found
