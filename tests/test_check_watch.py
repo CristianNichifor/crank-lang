@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
@@ -152,9 +153,26 @@ class WatchTests(unittest.TestCase):
             self.write("one/tool.crk", "pub fn tool() -> i32 { return 9 }\n"), lock,
             self.write("app/crank.toml", config.format("two")), lock,
             lambda: (self.folder / "app/crank.toml").rename(self.folder / "app/Crank.toml")))
-        self.assertEqual([(status, changed) for status, changed in watch.play()],
-                         [(1, []), (1, ["crank.toml"]), (0, ["crank.lock"]), (1, ["tool.crk"]), (0, ["crank.lock"]),
-                          (1, ["crank.toml"]), (0, ["crank.lock"]), (1, ["app", "crank.toml"])])
+        *rounds, (status, changed) = watch.play()
+        self.assertEqual(rounds, [(1, []), (1, ["crank.toml"]), (0, ["crank.lock"]), (1, ["tool.crk"]), (0, ["crank.lock"]),
+                                  (1, ["crank.toml"]), (0, ["crank.lock"])])
+        # Where case does not matter, crank.toml is still there: under its new name, or as it was.
+        self.assertEqual(status, 1)
+        self.assertIn([name.lower() for name in changed], [["app", "crank.toml"], ["app"]])
+
+    def test_a_folder_and_a_file_with_an_old_stamp_give_one_answer(self):
+        # As a rename that only changes case does on Windows: the time of the change is not in the stamp.
+        stamp, middle = check_watch.stamp, self.folder / "middle.crk"
+        middle.write_text(PRIVATE)
+        def act():
+            held = middle.stat()
+            middle.write_text(PRIVATE.replace("a + 1", "a + 2"))
+            os.utime(middle, ns=(held.st_atime_ns, held.st_mtime_ns))
+            (self.folder / "Crank.toml").write_text("")
+        with mock.patch.object(check_watch, "stamp", lambda path: (seen := stamp(path)) and seen[:-1]):
+            rounds = Script(self, [self.entry], self.spaced(act)).play()
+        self.assertEqual([status for status, _ in rounds], [0, 1])
+        self.assertIn("middle.crk", rounds[1][1])
 
     def test_the_entry_is_missing_at_first(self):
         self.entry.unlink()
