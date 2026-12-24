@@ -1,0 +1,83 @@
+# Build tool
+
+```sh
+./crank build applications/build_tool/main.crk --target native --release -o outputs/build-tool
+cd my-project
+../outputs/build-tool/program
+```
+
+The program reads `build.targets` in the working directory and runs the commands of what is
+out of date, each after what it needs:
+
+```text
+# A # starts a comment.
+target all
+    needs app
+
+target lib
+    inputs src/lib.c src/lib.h
+    outputs lib.o
+    run cc -c -o lib.o src/lib.c
+
+target app
+    needs lib
+    inputs lib.o src/main.c src/lib.h
+    outputs app
+    run cc -o app src/main.c lib.o
+```
+
+| Key | Values |
+| --- | --- |
+| `target` | the name; the lines up to the next `target` belong to it |
+| `needs` | targets that come first |
+| `inputs` | files that the command reads |
+| `outputs` | files that the command makes |
+| `run` | the program and its arguments, one command for each target |
+
+Blanks part the words. A word in double quotes may hold blanks and `#`, and `\"` and `\\`
+there. No shell sees the command, so `*`, `>` and `$` mean nothing. A file is a plain path
+beneath the working directory: `src/a.c`, not `./src/a.c` or `../a.c`. `needs`, `inputs` and
+`outputs` may come again. A target without a command stands for the targets that it needs.
+
+## Usage
+
+```text
+build_tool [--list | --dry-run] [--file NAME] [TARGET...]
+```
+
+Without a `TARGET` all are meant. `--list` prints the names in the order of the build,
+`--dry-run` the commands that would run. `--file` reads another file than `build.targets`.
+
+Every mistake in the file is said before anything runs, in the order of the lines, as
+`file:line:column: message`: an unknown key, a target that is missing or there twice, a cycle with
+its way (`a -> b -> a`), an input that no target makes and that is not there, an output of
+two targets, an input made by a target that is not needed.
+
+The status is 0, or 1 when a command failed, or 2 when the tool itself stopped, with the reason on standard error.
+
+## What is out of date
+
+A target is made again when its command, the content of an input, or the outputs of a target
+that it needs are not what they were, or when its own outputs are gone or changed. Times
+of files do not count. What was there is in `build.targets.state`, written after each command that ran, in one
+step that a crash cannot cut in two. Without that file everything is made again. The digests have
+64 bits (FNV-1a) and keep off accidents, not an attacker.
+
+A command that fails ends the build. What was made before it stays made, and the next build
+goes on there. `--dry-run` takes it that a target that runs changes its outputs, so a build
+can run fewer commands than it says.
+
+## Limits
+
+- One command runs at a time. `process.run` waits for its program, and a task that starts one runs on
+  its caller, so there is no `--jobs`.
+- What a command writes comes after its end, at most 16 MiB of each stream.
+- Native only: Wasm cannot start programs (E209). The tests in `checks.crk` run on all backends.
+
+The code in `plan/` takes the target file apart and may use nothing of the host. `oracle.py`
+is a model that shares nothing with the program.
+
+```sh
+python3 -m unittest tests.test_build_tool
+./crank test --backend all applications/build_tool/checks.crk
+```

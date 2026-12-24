@@ -1,0 +1,77 @@
+module plan.digest
+
+import "base:mem"
+import "core:bytes"
+import "core:map"
+import "core:parse"
+
+// 64 bits of FNV-1a. Two different contents have the same digest by accident with
+// a chance of one in 2^64; somebody who wants to can make such a pair.
+
+pub const START: u64 = 0xCBF29CE484222325
+const PRIME: u64 = 0x100000001B3
+
+fn mix(digest: u64, byte: u8) -> u64 { return int.wrapping_mul(digest ^ byte as u64, PRIME) }
+
+pub fn number(digest: u64, value: u64) -> u64 {
+    mut result = digest
+    for place in 0..8 { result = mix(result, (value >> 8 * place as u64 & 255) as u8) }
+    return result
+}
+
+// The content of a file, which may come in pieces.
+pub fn content(digest: u64, data: []u8) -> u64 {
+    mut result = digest
+    for byte in data { result = mix(result, byte) }
+    return result
+}
+
+// The length goes first, so that "a" "bc" differs from "ab" "c".
+pub fn text(digest: u64, data: []u8) -> u64 {
+    mut result = number(digest, data.len as u64)
+    for byte in data { result = mix(result, byte) }
+    return result
+}
+
+// What was there when a target was last made: a digest of all that goes into it,
+// and one of the files that came out.
+pub type Record { inputs: u64, outputs: u64 }
+
+// A state is one line for each target: both digests and the name. A line that is not
+// like that says nothing, and its target is made again.
+pub fn read_state(space: mut Allocator, saved: []u8) -> map.Error!map.Map(Record) {
+    mut records = try map.new(Record, mut space, 16)
+    let lines = bytes.split(saved, '\n')
+    for line in lines {
+        let record = read_record(line) catch continue
+        try map.set(mut records, line[name_start(line)..], record)
+    }
+    return move records
+}
+
+fn name_start(line: []u8) -> usize {
+    let first = bytes.until(line, ' ', 0).len + 1
+    return first + bytes.until(line, ' ', first).len + 1
+}
+
+fn read_record(line: []u8) -> parse.Error!Record {
+    let first = bytes.until(line, ' ', 0)
+    let second = bytes.until(line, ' ', first.len + 1)
+    if name_start(line) >= line.len { fail parse.Error.Empty }
+    return Record { inputs: try parse.value(u64, first), outputs: try parse.value(u64, second) }
+}
+
+test "the digest is FNV-1a" {
+    assert_equal(content(START, ""), START)
+    assert_equal(content(START, "a"), 0xAF63DC4C8601EC8C as u64)
+    assert_equal(content(START, "foobar"), 0x85944171F73967E8 as u64)
+    assert(text(text(START, "a"), "bc") != text(text(START, "ab"), "c"))
+}
+
+fn is_read() -> map.Error!bool {
+    mut heap = system_allocator()
+    let records = try read_state(mut heap, "1 2 app\n3 4 two words\n5 x bad\n6 7\n\n18446744073709551616 1 big\n8 9 ")
+    return map.len(records) == 2 and (try map.get(records, "app")).outputs == 2 and (try map.get(records, "two words")).inputs == 3
+}
+
+test "a line of the state that says nothing is left out" { assert(is_read() catch false) }

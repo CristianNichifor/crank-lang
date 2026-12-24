@@ -1,0 +1,148 @@
+module plan.words
+
+import "base:mem"
+import "core:option"
+import "core:utf8_stream"
+import "plan:model"
+
+// The words of one line of the target file, one after another. Blanks part them; a word in double quotes
+// may hold blanks, and \" and \\ there. A # outside of quotes starts a comment.
+// What is wrong goes to problems, and the rest of the line is still read.
+
+// cut: the line goes on with bytes that are no text.
+pub type Reader { line: []u8, number: u64, at: usize, column: u64, cut: bool }
+
+fn here(r: ref Reader) -> model.Place { return model.Place { line: r.number, column: r.column } }
+
+fn step(r: mut Reader) {
+    // The bytes 128 to 191 go on with a character.
+    r.at += 1
+    if r.at == r.line.len or r.line[r.at] & 0xC0 != 0x80 { r.column += 1 }
+}
+
+// The length of the part of line that is UTF-8.
+fn valid_length(line: []u8) -> usize {
+    mut state = utf8_stream.new()
+    utf8_stream.feed(mut state, line) catch return utf8_stream.valid_bytes(state) as usize
+    return utf8_stream.valid_bytes(state) as usize
+}
+
+fn blank(byte: u8) -> bool { return byte == ' ' or byte == '\t' or byte == '\r' }
+
+fn quoted(r: mut Reader, space: mut Allocator, problems: mut Buffer(model.Problem)) -> mem.Error!Buffer(u8) {
+    let start = here(r)
+    mut text = try buffer.reserve(u8, mut space, 16)
+    mut closed = false
+    step(mut r)
+    while r.at < r.line.len {
+        mut byte = r.line[r.at]
+        if byte == '"' {
+            step(mut r)
+            closed = true
+            break
+        }
+        if byte == '\\' {
+            let escape = here(r)
+            step(mut r)
+            if r.at == r.line.len { break }
+            byte = r.line[r.at]
+            if byte != '"' and byte != '\\' { try model.report(mut problems, escape, model.What.BadEscape) }
+        }
+        if byte < ' ' or byte == 127 { try model.report(mut problems, here(r), model.What.ControlByte) }
+        try buffer.push(mut text, byte)
+        step(mut r)
+    }
+    if !closed { try model.report(mut problems, start, model.What.OpenQuote) }
+    return move text
+}
+
+fn plain(r: mut Reader, space: mut Allocator, problems: mut Buffer(model.Problem)) -> mem.Error!Buffer(u8) {
+    mut text = try buffer.reserve(u8, mut space, 16)
+    while r.at < r.line.len and !blank(r.line[r.at]) and r.line[r.at] != '#' {
+        let byte = r.line[r.at]
+        if byte < ' ' or byte == 127 { try model.report(mut problems, here(r), model.What.ControlByte) }
+        try buffer.push(mut text, byte)
+        step(mut r)
+    }
+    return move text
+}
+
+pub fn new(line: []u8, number: u64) -> Reader {
+    let valid = valid_length(line)
+    return Reader { line: line[0..valid], number, at: 0, column: 1, cut: valid < line.len }
+}
+
+pub fn next(r: mut Reader, space: mut Allocator, problems: mut Buffer(model.Problem)) -> mem.Error!option.Option(model.Word) {
+    while r.at < r.line.len and blank(r.line[r.at]) { step(mut r) }
+    if r.at == r.line.len or r.line[r.at] == '#' {
+        if r.cut {
+            while r.at < r.line.len { step(mut r) }
+            try model.report(mut problems, here(r), model.What.NotText)
+            r.cut = false
+        }
+        return option.Option(model.Word).None
+    }
+    let place = here(r)
+    if r.line[r.at] == '"' {
+        return option.Option(model.Word).Some(model.Word { place, text: try quoted(mut r, mut space, mut problems) })
+    }
+    return option.Option(model.Word).Some(model.Word { place, text: try plain(mut r, mut space, mut problems) })
+}
+
+// The words of a line with '|' between them.
+fn joined(line: []u8, problems: mut Buffer(model.Problem)) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut text = try buffer.reserve(u8, mut heap, 0)
+    mut r = new(line, 1)
+    while true {
+        match try next(mut r, mut heap, mut problems) {
+            option.Option.None { break }
+            option.Option.Some(word) {
+                if text.len > 0 { try buffer.push(mut text, '|') }
+                try buffer.append(mut text, word.text)
+            }
+        }
+    }
+    return move text
+}
+
+fn try_line(line: []u8, expected: []u8, mistakes: usize) -> mem.Error!bool {
+    mut heap = system_allocator()
+    mut problems = try buffer.reserve(model.Problem, mut heap, 0)
+    let found = try joined(line, mut problems)
+    return found == expected and problems.len == mistakes
+}
+
+// A try in a test of this library is E410, since it may not print.
+fn is_line(line: []u8, expected: []u8, mistakes: usize) -> bool {
+    return try_line(line, expected, mistakes) catch false
+}
+
+test "blanks part words and quotes keep them together" {
+    assert(is_line("  run cc\t-o  app \r", "run|cc|-o|app", 0))
+    assert(is_line("run \"a b\" \"\" \"#\" # rest", "run|a b||#", 0))
+    assert(is_line("\"say \\\"hi\\\" \\\\\"", "say \"hi\" \\", 0))
+    assert(is_line("# nothing", "", 0))
+    assert(is_line("", "", 0))
+}
+
+test "a line goes on after a mistake" {
+    assert(is_line("\"a\\nb\" c", "anb|c", 1))
+    assert(is_line("a \"b c", "a|b c", 1))
+    assert(is_line("a \"b\\", "a|b", 1))
+    assert(is_line("a\x01 b", "a\x01|b", 1))
+    assert(is_line([5]u8 { 'a', ' ', 'b', '\xFF', 'c' }, "a|b", 1))
+}
+
+fn columns(line: []u8) -> mem.Error![2]u64 {
+    mut heap = system_allocator()
+    mut problems = try buffer.reserve(model.Problem, mut heap, 0)
+    let _words = try joined(line, mut problems)
+    return [2]u64 { problems[0].place.column, problems[1].place.column }
+}
+
+test "a column counts characters" {
+    let found = columns("\"ü\" \"\\q\" \"") catch [2]u64 { 0, 0 }
+    assert_equal(found[0], 6)
+    assert_equal(found[1], 10)
+}

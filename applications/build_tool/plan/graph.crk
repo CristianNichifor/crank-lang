@@ -1,0 +1,151 @@
+module plan.graph
+
+import "base:mem"
+import "core:map"
+import "core:path"
+import "plan:model"
+import "plan:read"
+
+// What the targets say about each other: who makes a file, who needs whom.
+
+// The target that makes a file, and the line that says so.
+pub type Maker { target: usize, line: u64 }
+
+pub type Graph { makers: map.Map(Maker) }
+
+enum Mark { New, Open, Done }
+impl Equal for Mark from fields
+
+// A target on the way down, and which of its needs comes next.
+type Step { target: usize, next: usize }
+
+// Everything that is wrong between the targets, but for files that are not there.
+pub fn check(space: mut Allocator, plan: ref read.Plan, problems: mut Buffer(model.Problem)) -> map.Error!Graph {
+    mut makers = try map.new(Maker, mut space, plan.targets.len)
+    for at in 0..plan.targets.len {
+        let target = ref plan.targets[at]
+        if target.repeated { continue }
+        for need in target.needs {
+            if !map.contains(plan.names, need.text) {
+                try model.report(mut problems, need.place, model.What.UnknownTarget(try clone(mut space, view(need.text))))
+            }
+        }
+        for file in target.outputs {
+            if !try is_path(mut space, file, mut problems) { continue }
+            if map.contains(makers, file.text) {
+                let first = (try map.get(makers, file.text)).line
+                try model.report(mut problems, file.place, model.What.MadeTwice { file: try clone(mut space, view(file.text)), first })
+            } else {
+                try map.add(mut makers, file.text, Maker { target: at, line: file.place.line })
+            }
+        }
+        if target.command.len == 0 and (target.outputs.len > 0 or target.inputs.len > 0) {
+            try model.report(mut problems, target.name.place, model.What.NoCommand(try clone(mut space, view(target.name.text))))
+        }
+    }
+    for at in 0..plan.targets.len {
+        let target = ref plan.targets[at]
+        if target.repeated { continue }
+        for file in target.inputs {
+            if !try is_path(mut space, file, mut problems) { continue }
+            let maker = map.get(makers, file.text) catch continue
+            if maker.target == at {
+                try model.report(mut problems, file.place, model.What.OwnOutput(try clone(mut space, view(file.text))))
+            } else if !try reaches(mut space, plan, at, maker.target) {
+                try model.report(mut problems, file.place, model.What.NotNeeded {
+                        file: try clone(mut space, view(file.text)),
+                        maker: try clone(mut space, view(plan.targets[maker.target].name.text)),
+                })
+            }
+        }
+    }
+    let all = try every(mut space, plan)
+    let _order = try order(mut space, plan, all, mut problems)
+    return Graph { makers: move makers }
+}
+
+fn is_path(space: mut Allocator, file: ref model.Word, problems: mut Buffer(model.Problem)) -> mem.Error!bool {
+    let _parsed = path.parse(mut space, file.text) catch {
+        try model.report(mut problems, file.place, model.What.BadPath(try clone(mut space, view(file.text))))
+        return false
+    }
+    return true
+}
+
+// Whether from needs to, itself or through others.
+fn reaches(space: mut Allocator, plan: ref read.Plan, from: usize, to: usize) -> mem.Error!bool {
+    mut seen = try buffer.fill(mut space, plan.targets.len, false)
+    mut waiting = try buffer.reserve(usize, mut space, 16)
+    try buffer.push(mut waiting, from)
+    while waiting.len > 0 {
+        let at = buffer.pop(mut waiting) catch break
+        for need in plan.targets[at].needs {
+            let next = map.get(plan.names, need.text) catch continue
+            if next == to { return true }
+            if !seen[next] {
+                seen[next] = true
+                try buffer.push(mut waiting, next)
+            }
+        }
+    }
+    return false
+}
+
+pub fn every(space: mut Allocator, plan: ref read.Plan) -> mem.Error!Buffer(usize) {
+    mut all = try buffer.reserve(usize, mut space, plan.targets.len)
+    for at in 0..plan.targets.len {
+        if !plan.targets[at].repeated { try buffer.push(mut all, at) }
+    }
+    return move all
+}
+
+// roots and all that they need, each after what it needs itself. Each way back to a
+// target that is still open is a cycle.
+pub fn order(space: mut Allocator, plan: ref read.Plan, roots: []usize, problems: mut Buffer(model.Problem)) -> mem.Error!Buffer(usize) {
+    mut marks = try buffer.fill(mut space, plan.targets.len, Mark.New)
+    mut done = try buffer.reserve(usize, mut space, plan.targets.len)
+    mut steps = try buffer.reserve(Step, mut space, 16)
+    for root in roots {
+        if marks[root] != Mark.New { continue }
+        marks[root] = Mark.Open
+        try buffer.push(mut steps, Step { target: root, next: 0 })
+        while steps.len > 0 {
+            let step = steps[steps.len - 1]
+            let needs = view(plan.targets[step.target].needs)
+            if step.next == needs.len {
+                marks[step.target] = Mark.Done
+                try buffer.push(mut done, step.target)
+                buffer.truncate(mut steps, steps.len - 1)
+                continue
+            }
+            steps[steps.len - 1].next += 1
+            let need = map.get(plan.names, needs[step.next].text) catch continue
+            match marks[need] {
+                Mark.New {
+                    marks[need] = Mark.Open
+                    try buffer.push(mut steps, Step { target: need, next: 0 })
+                }
+                Mark.Open {
+                    try model.report(mut problems, needs[step.next].place, model.What.Cycle(try cycle(mut space, plan, steps, need)))
+                }
+                Mark.Done {}
+            }
+        }
+    }
+    return move done
+}
+
+// "a -> b -> a", from the open target that is needed again.
+fn cycle(space: mut Allocator, plan: ref read.Plan, steps: []Step, again: usize) -> mem.Error!Buffer(u8) {
+    mut text = try buffer.reserve(u8, mut space, 64)
+    mut inside = false
+    for step in steps {
+        if step.target == again { inside = true }
+        if inside {
+            try buffer.append(mut text, plan.targets[step.target].name.text)
+            try buffer.append(mut text, " -> ")
+        }
+    }
+    try buffer.append(mut text, plan.targets[again].name.text)
+    return move text
+}

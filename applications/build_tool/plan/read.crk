@@ -1,0 +1,127 @@
+module plan.read
+
+import "base:mem"
+import "core:bytes"
+import "core:map"
+import "core:option"
+import "core:path"
+import "plan:model"
+import "plan:words"
+
+// The target file. Each line that is not empty starts with a key and gives it values:
+//
+//     target app
+//         needs lib
+//         inputs src/app.c lib.a
+//         outputs app
+//         run cc -o app src/app.c lib.a
+//
+// A line belongs to the target above it. needs, inputs and outputs may come again
+// and add to what is there.
+
+pub type Plan {
+    targets: Buffer(model.Target),
+    // The first target of each name.
+    names: map.Map(usize),
+}
+
+enum Key { Target, Needs, Inputs, Outputs, Run }
+impl Equal for Key from fields
+
+fn key_of(word: []u8) -> option.Option(Key) {
+    if word == "target" { return option.Option(Key).Some(Key.Target) }
+    if word == "needs" { return option.Option(Key).Some(Key.Needs) }
+    if word == "inputs" { return option.Option(Key).Some(Key.Inputs) }
+    if word == "outputs" { return option.Option(Key).Some(Key.Outputs) }
+    if word == "run" { return option.Option(Key).Some(Key.Run) }
+    return option.Option(Key).None
+}
+
+fn add_target(space: mut Allocator, plan: mut Plan, problems: mut Buffer(model.Problem), name: model.Word) -> map.Error!void {
+    let repeated = map.contains(plan.names, name.text)
+    if repeated {
+        let first = plan.targets[try map.get(plan.names, name.text)].name.place.line
+        try model.report(mut problems, name.place, model.What.RepeatedTarget { name: try clone(mut space, name.text), first })
+    } else {
+        try map.add(mut plan.names, name.text, plan.targets.len)
+    }
+    try buffer.push(mut plan.targets, model.Target {
+            name: move name,
+            needs: try buffer.reserve(model.Word, mut space, 0),
+            inputs: try buffer.reserve(model.Word, mut space, 0),
+            outputs: try buffer.reserve(model.Word, mut space, 0),
+            command: try buffer.reserve(model.Word, mut space, 0),
+            repeated,
+    })
+}
+
+// Every word that is left goes to list. A line without one is a mistake.
+fn take_all(space: mut Allocator, r: mut words.Reader, key: ref model.Word, problems: mut Buffer(model.Problem), list: mut Buffer(model.Word)) -> mem.Error!void {
+    let before = list.len
+    while true {
+        match try words.next(mut r, mut space, mut problems) {
+            option.Option.None { break }
+            option.Option.Some(word) { try buffer.push(mut list, move word) }
+        }
+    }
+    if list.len == before {
+        try model.report(mut problems, key.place, model.What.NoValue(try clone(mut space, view(key.text))))
+    }
+}
+
+fn read_line(space: mut Allocator, plan: mut Plan, problems: mut Buffer(model.Problem), line: []u8, number: u64) -> map.Error!void {
+    mut r = words.new(line, number)
+    match try words.next(mut r, mut space, mut problems) {
+        option.Option.None {}
+        option.Option.Some(word) { try read_values(mut space, mut plan, mut problems, mut r, word) }
+    }
+}
+
+fn read_values(space: mut Allocator, plan: mut Plan, problems: mut Buffer(model.Problem), r: mut words.Reader, word: ref model.Word) -> map.Error!void {
+    match key_of(word.text) {
+        option.Option.Some(key) {
+            if key == Key.Target { return read_name(mut space, mut plan, mut problems, mut r, word) }
+            if plan.targets.len > 0 {
+                let last = plan.targets.len - 1
+                if key == Key.Run and plan.targets[last].command.len > 0 {
+                    let first = plan.targets[last].command[0].place.line
+                    try model.report(mut problems, word.place, model.What.SecondCommand { first })
+                }
+                match key {
+                    Key.Needs { return try take_all(mut space, mut r, word, mut problems, mut plan.targets[last].needs) }
+                    Key.Inputs { return try take_all(mut space, mut r, word, mut problems, mut plan.targets[last].inputs) }
+                    Key.Outputs { return try take_all(mut space, mut r, word, mut problems, mut plan.targets[last].outputs) }
+                    _ { return try take_all(mut space, mut r, word, mut problems, mut plan.targets[last].command) }
+                }
+            }
+            try model.report(mut problems, word.place, model.What.OutsideTarget(try clone(mut space, view(word.text))))
+        }
+        option.Option.None {
+            try model.report(mut problems, word.place, model.What.UnknownKey(try clone(mut space, view(word.text))))
+        }
+    }
+    // The values are of no use, but what is wrong in them is said as well.
+    mut ignored = try buffer.reserve(model.Word, mut space, 0)
+    try take_all(mut space, mut r, word, mut problems, mut ignored)
+}
+
+fn read_name(space: mut Allocator, plan: mut Plan, problems: mut Buffer(model.Problem), r: mut words.Reader, key: ref model.Word) -> map.Error!void {
+    mut names = try buffer.reserve(model.Word, mut space, 1)
+    try take_all(mut space, mut r, key, mut problems, mut names)
+    if names.len > 1 { try model.report(mut problems, names[1].place, model.What.ManyNames) }
+    if names.len > 0 { try add_target(mut space, mut plan, mut problems, buffer.swap_remove(mut names, 0)) }
+}
+
+pub fn read(space: mut Allocator, text: []u8, problems: mut Buffer(model.Problem)) -> map.Error!Plan {
+    mut plan = Plan {
+        targets: try buffer.reserve(model.Target, mut space, 16),
+        names: try map.new(usize, mut space, 16),
+    }
+    mut number: u64 = 0
+    let lines = bytes.split(text, '\n')
+    for line in lines {
+        number += 1
+        try read_line(mut space, mut plan, mut problems, line, number)
+    }
+    return move plan
+}

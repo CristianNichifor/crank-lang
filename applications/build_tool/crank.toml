@@ -1,0 +1,9 @@
+[collections]
+plan = "plan"
+
+# The target file is taken apart by code that may use nothing of the host.
+# "anywhere" and "network" are missing: the tool opens files beneath the working
+# directory only. What a command does is up to the command.
+[permissions]
+project = ["files", "process", "output", "args"]
+plan = []
