@@ -49,6 +49,7 @@ from crank_lang.backends.c.native_freestanding import (build_freestanding_native
 from crank_lang.backends.shared.build_files import release_source_name
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
 from crank_lang.backends.c import c_concurrent, compiler_process
+from crank_lang.backends.c.range_sums import range_sums
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
@@ -4054,15 +4055,37 @@ class CBackend(NativeBoundsFacts):
             self.scopes.restore(join_owners(after_body, self.scopes.snapshot()))
         elif k == "while":
             if len(n.attrs["body"]) == 1: self.only_step = n.attrs["body"][0]
-            condition = self.range_end(n)
-            self.line("while (1) {"); self.indent += 1
-            condition = condition or self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
-            self.line(f"if (!{condition}) break;")
-            # The body starts right after the condition held; each body
-            # statement drops the facts it may invalidate.
+            def rounds():
+                condition = self.range_end(n)
+                self.line("while (1) {"); self.indent += 1
+                condition = condition or self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
+                self.line(f"if (!{condition}) break;")
+                # The body starts right after the condition held; each body
+                # statement drops the facts it may invalidate.
+                self.proven = outer | self.guard_facts(n.children[0])
+                self.loop_body(n, n.attrs["body"])
             outer = self.proven
-            self.proven = outer | self.guard_facts(n.children[0])
-            self.loop_body(n, n.attrs["body"])
+            sums = range_sums(n)
+            if sums and all(re.fullmatch(r"u_\w+_\d+", self.env.get(name, "")) for name in sums):
+                if self.bounds_audit_function is not None:
+                    from crank_lang.backends.c.sum_audit import range_updates
+                    range_updates(self.bounds_audit_function, n, sums)
+                # Clang unrolls neither copy on Wasm, where the second would only cost bytes.
+                self.lines.append("#ifndef __wasm__")
+                end = self.expr(n.children[0].children[1])
+                proof = " && ".join(f"(uni_u64){end} <= ({limit}ULL - (uni_u64){self.env[name]}) / {step}ULL"
+                                    for name, (limit, step, _) in sums.items())
+                self.line(f"if ({proof}) {{"); self.indent += 1
+                checked = self.unchecked_sums
+                self.unchecked_sums = checked | {key for _, _, keys in sums.values() for key in keys}
+                rounds()
+                self.unchecked_sums, self.proven = checked, outer
+                self.indent -= 1; self.line("} else")
+                self.lines.append("#endif")
+                self.line("{"); self.indent += 1
+                rounds()
+                self.indent -= 1; self.line("}")
+            else: rounds()
             self.note_loop_end(n)
             self.proven = outer
         elif k == "for":
