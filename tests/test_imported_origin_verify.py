@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from crank_lang.incremental import module_unit
 from crank_lang.incremental.module_store import ModuleStore
-from crank_lang.ir.ir import lower
+from crank_lang.ir.ir import _lower_owned_fresh
 from crank_lang.ir.ir_verify import IRInvariantError
 from crank_lang.ir.origin_verify import OriginEvidence
 from crank_lang.ir.pass_verify import concrete_calls, verification
@@ -49,12 +49,12 @@ fn main() {
 """, encoding="utf-8")
 
         def capture(checker, **options):
-            ir = lower(checker, **options)
+            ir = _lower_owned_fresh(checker, **options)
             if ir.imported:
                 self.ir = ir
             return ir
 
-        with verification("native"), patch.object(module_unit, "lower", capture):
+        with verification("native"), patch.object(module_unit, "_lower_owned_fresh", capture):
             ModuleStore(source).check_modules()
         self.pick = next(name for name in self.ir.imported if name.endswith("__pick"))
 
