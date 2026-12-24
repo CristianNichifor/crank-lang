@@ -105,6 +105,10 @@ the facts of what it calls. It does not depend on the bodies of the module that 
 | instances of generic functions, methods and default methods of other modules | copies made for closures: their body depends on the caller |
 | their checked and lowered body, analysis results and C text | an instance whose arguments name a type declared in the edited module, unless that declaration is unchanged |
 
+Measured on twelve private edits of kv and edit-reuse: all 139 copies in the rechecked modules had the same
+lowered code before and after the edit, compared with bindings renumbered. The same comparison does find the edited
+functions. This shows that the reuse is worth having; it does not prove that the key above is complete.
+
 `ModuleUnit` hands out every foreign declaration through `take`, so what an instance read can be recorded
 in one place. If an instance reads anything that does not pass through it, layer 2 is not sound and stops
 there; layer 1 does not depend on it.
@@ -165,7 +169,7 @@ Slice 2 comes first because it also makes `crank check --cache on` cheaper today
 riskiest assumption at the lowest cost. Each slice is one pull request that can be reverted alone.
 
 Limits for every slice: no instruction count of a compiled program rises, a cold build costs at most 1% more,
-and memory held after an edit on kv stays under 20 MB (5-6 MB today).
+and memory held after an edit on kv stays under 20 MB (today the session holds 10.3 MB and the store 4.3 MB).
 
 ## 9. Questions for the owner
 
