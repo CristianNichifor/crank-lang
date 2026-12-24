@@ -70,7 +70,9 @@ class IndexCheckTests(unittest.TestCase):
 
     def test_each_index_has_one_guard(self):
         backend = DirectWasmBackend(self.ir, inline_calls=False)
-        binary, _ = backend.generate()
+        # Count what the emitter writes: scan's step is one its loop condition decides.
+        with mock.patch.object(direct_wasm, 'drop_decided_checks', lambda code, arity: code):
+            binary, _ = backend.generate()
         _, blocks, _ = profile.instrument(binary, backend.stack_global)
         # A range has two, for its order and for its end.
         # scan also checks its two additions; store_at's literal index needs no check.

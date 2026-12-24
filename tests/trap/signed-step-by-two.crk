@@ -1,0 +1,13 @@
+// expect: R002
+// A counter below its end has room for one, not for two.
+fn count(start: i32, end: i32) -> i32 {
+    mut i = start
+    mut rounds = 0
+    while i < end {
+        rounds = rounds ^ i
+        i += 2
+    }
+    return rounds
+}
+
+fn main() -> i32 { return count(2147483642, 2147483647) }

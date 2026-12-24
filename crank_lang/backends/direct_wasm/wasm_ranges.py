@@ -25,8 +25,24 @@ each integer local, an interval of the unsigned values it can hold:
   width and the last instruction that could write memory (a store, a call, a
   bulk operation, or the start of a loop that holds one).
 
-A signed comparison is read only when both sides are below the sign bit, where
-it equals the unsigned one. An if whose condition is always false goes with its
+A signed comparison of two values below the sign bit equals the unsigned one.
+Any other narrows a second interval, of the signed numbers a value can be. It
+belongs to the value's name and to the width it was compared at, not to the
+local, so a write to the counter or to its bound ends it by itself, and a loop
+header knows nothing of a counter the loop writes. That interval decides
+whether a signed step can overflow:
+- `i < end` puts i at most one below the largest end, so i + 1 is at most end.
+  A larger step needs an end that is known to be small enough, and a step down
+  needs the same of the smallest value. `i <= end` alone allows the largest
+  value, until `i == end` has left the loop.
+- The check of r = a + c is (a ^ r) & (c ^ r) < 0, and of r = a - c it is
+  (a ^ c) & (a ^ r) < 0. Each is true exactly when the mathematical result
+  lies outside the type. So it is false for every a whose interval, moved by
+  c, stays inside, provided that r is that sum: r must be named as this very
+  value plus this constant at this width.
+A `for` loop and its `while` are the same code here, so both lose the check.
+
+An if whose condition is always false goes with its
 arm, or leaves its else arm. The condition goes too, except for the parts that
 write a local or do something intervals do not model (a load, a call): those
 run as before, in the same order, and their value is dropped. A load goes only
@@ -73,7 +89,8 @@ _ARITHMETIC = {base + at: (name, top, bits)
 # None for code that must run. about is what a comparison may ask of it:
 #   ('above', names)     a sum that cannot wrap is at least these
 #   ('terms', a, b)      a sum that may wrap
-#   ('compare', relation, a, b, top), ('not', about), ('and' or 'or', about, about)
+#   ('compare' or 'signed', relation, a, b, top), ('not', about), ('and' or 'or', about, about)
+#   ('xor', a, b), ('signs', xor, xor)      what an overflow check is made of
 # A name is a number for one write of one local, so a local written since does
 # not match it. A negative name stands for a cell of memory or for a named
 # value plus a constant.
@@ -83,11 +100,13 @@ _ARITHMETIC = {base + at: (name, top, bits)
 # from the value named origin, and two names to how the first compares with the
 # second. Every entry is a pair, so one join serves all: a name stands for one
 # write, so its origin is the same on every path that made it, and _BELOW with
-# _NOT_ABOVE leaves _NOT_ABOVE in front.
+# _NOT_ABOVE leaves _NOT_ABOVE in front. A name with a largest value (M32 or
+# M64) maps to the interval of its signed number at that width, and two names
+# with one are there when the first is at most the second as signed numbers.
 _BELOW, _NOT_ABOVE = 2, 1
 _LOCALS = 1 << 32  # a name is where the write stands times this, plus the local
 _LOW, _HIGH, _NAMES, _START, _END, _PARTS, _ABOUT = range(7)
-_TESTS = ('compare', 'not', 'and', 'or')
+_TESTS = ('compare', 'signed', 'not', 'and', 'or')
 
 
 def _tests(about):
@@ -166,6 +185,48 @@ def _related(state, relation, a, b):
     return int(relation == _GE) if state.get((second, first), _TOP)[0] else None
 
 
+def _signed(state, value, top):
+    """(low, high) of the signed number that value is at the width of top."""
+    low, high, half = value[_LOW], min(value[_HIGH], top), top >> 1
+    if low > half:
+        low, high = low - top - 1, high - top - 1
+    elif high > half:
+        low, high = -half - 1, half
+    known = state.get((_root(state, value[_NAMES]), top))
+    return (max(low, known[0]), min(high, known[1])) if known else (low, high)
+
+
+def _order(state, a, b, top, less):
+    """Narrow the signed numbers a and b by a < b, or by a <= b."""
+    low, high = _signed(state, a, top)
+    other, limit = _signed(state, b, top)
+    for value, least, most in ((a, low, min(high, limit - less)), (b, max(other, low + less), limit)):
+        if value[_NAMES] and least <= most:  # an empty interval is a path that never runs
+            state[_root(state, value[_NAMES]), top] = least, most
+
+
+def _step_fits(state, sums, about, top):
+    """Whether about is the overflow check, at the width of top, of a step that
+    cannot overflow."""
+    (_, a, b), (_, c, d) = about[1:]
+    # a + step: (a ^ sum) & (step ^ sum). a - step: (a ^ step) & (a ^ sum).
+    step, total, back = (b, d, True) if b[_LOW] == b[_HIGH] else (c, d, False)
+    if step[_LOW] != step[_HIGH] or not a[_NAMES] or not total[_NAMES]:
+        return False
+    root, name = _root(state, a[_NAMES]), _root(state, total[_NAMES])
+    if _root(state, (c if back else b)[_NAMES]) != (root if back else name):
+        return False
+    offset, half = step[_LOW], top >> 1
+    if sums.get(name) != (root, -offset & top if back else offset, top):
+        return False
+    if offset > half:
+        offset -= top + 1
+    if back:
+        offset = -offset
+    low, high = _signed(state, a, top)
+    return low + offset >= -half - 1 and high + offset <= half
+
+
 def _narrow(state, current, names, low, high):
     for name in names:
         local = name if name < 0 else name % _LOCALS
@@ -187,11 +248,19 @@ def _assume(state, current, test, holds):
             _assume(state, current, test[1], holds)
             _assume(state, current, test[2], holds)
         return
-    if kind != 'compare':
+    if kind != 'compare' and kind != 'signed':
         return
     _, relation, a, b, top = test
     if not holds:
         relation = _NOT[relation]
+    if kind == 'signed':
+        if relation == _GT or relation == _GE:
+            a, b = b, a
+        less = relation == _LT or relation == _GT
+        _order(state, a, b, top, less)
+        if not less and a[_NAMES] and b[_NAMES]:
+            state[_root(state, a[_NAMES]), _root(state, b[_NAMES]), top] = _NOT_ABOVE, _NOT_ABOVE
+        return
     low, high, other, limit = a[_LOW], min(a[_HIGH], top), b[_LOW], min(b[_HIGH], top)
     if relation == _GT or relation == _LE:
         low, high, other, limit, a, b = other, limit, low, high, b, a
@@ -219,6 +288,12 @@ def _assume(state, current, test, holds):
     elif relation == _EQ:
         _narrow(state, current, a[_NAMES] + b[_NAMES], max(low, other), min(high, limit))
     else:
+        if a[_NAMES] and b[_NAMES]:
+            first, second = _root(state, a[_NAMES]), _root(state, b[_NAMES])
+            if (first, second, top) in state:
+                _order(state, a, b, top, True)
+            if (second, first, top) in state:
+                _order(state, b, a, top, True)
         for value, only, least, most in ((a, b, low, high), (b, a, other, limit)):
             if only[_LOW] == only[_HIGH]:
                 _narrow(state, current, value[_NAMES], least + (least == only[_LOW]), most - (most == only[_LOW]))
@@ -321,11 +396,19 @@ def _walk(instructions, arity):
     state, current, live, at = {}, {}, True, 0
     push, pop, emit = stack.append, stack.pop, out.append
     # memory is where memory may last have changed; cells were read since then.
-    tokens, cells, memory = {}, [], 0
+    # sums maps the name of a value plus a constant to the two and their width.
+    tokens, sums, cells, memory = {}, {}, [], 0
 
     def token(*key):
         """The name of the value that key computes."""
         return tokens.setdefault(key, -1 - len(tokens))
+
+    def moved(value, offset, top):
+        """The name of value plus offset, which wraps at top."""
+        root = _root(state, value[_NAMES])
+        name = token(root, offset) if top == M32 else token(root, offset, top)
+        sums[name] = root, offset, top
+        return name,
 
     def forget_memory():
         for name in cells:
@@ -398,14 +481,22 @@ def _walk(instructions, arity):
             low, high, pure = _interval(name, top, bits, a, b)
             about, names = None, ()
             if name == 'add':
-                if a[_NAMES] and b[_LOW] == b[_HIGH] and bits == 32:
-                    names = (token(_root(state, a[_NAMES]), b[_LOW]),)
+                if a[_NAMES] and b[_LOW] == b[_HIGH]:
+                    names = moved(a, b[_LOW], top)
                 if min(a[_HIGH], top) + min(b[_HIGH], top) <= top:
                     about = 'above', a[_NAMES] + b[_NAMES]
                 else:
                     about = 'terms', a, b
-            elif (name == 'or' or name == 'and') and _tests(a[_ABOUT]) and _tests(b[_ABOUT]):
-                about = name, a[_ABOUT], b[_ABOUT]
+            elif name == 'sub':
+                if a[_NAMES] and b[_LOW] == b[_HIGH]:
+                    names = moved(a, -b[_LOW] & top, top)
+            elif name == 'xor':
+                about = name, a, b
+            elif (name == 'or' or name == 'and') and a[_ABOUT] is not None and b[_ABOUT] is not None:
+                if _tests(a[_ABOUT]) and _tests(b[_ABOUT]):
+                    about = name, a[_ABOUT], b[_ABOUT]
+                elif name == 'and' and a[_ABOUT][0] == 'xor' == b[_ABOUT][0]:
+                    about = 'signs', a[_ABOUT], b[_ABOUT]
             push((low, high, names, a[_START], here + 1, (a, b) if pure else None, about))
             emit(item)
         elif op in _COMPARE:
@@ -416,6 +507,13 @@ def _walk(instructions, arity):
                 answer, about = _decided(relation, a, b, top), ('compare', relation, a, b, top)
                 if answer is None and a[_NAMES] and b[_NAMES]:
                     answer = _related(state, relation, a, b)
+            elif relation == _LT and not b[_HIGH] and a[_ABOUT] is not None and a[_ABOUT][0] == 'signs':
+                if _step_fits(state, sums, a[_ABOUT], top):
+                    answer = 0
+            else:
+                about = 'signed', relation, a, b, top
+                answer = _decided(relation, _signed(state, a, top) + _ZERO[_NAMES:],
+                                  _signed(state, b, top) + _ZERO[_NAMES:], top)
             push((answer or 0, 1 if answer is None else answer, (), a[_START], here + 1, (a, b), about))
             emit(item)
         elif op == _I32_EQZ or op == _I64_EQZ:

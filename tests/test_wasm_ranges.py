@@ -47,6 +47,15 @@ def clean(body, arity=lambda index: (0, 0)):
     return code[len(LOOP):-len(END)]
 
 
+def _step(kind, name, by, local=0, total=2):
+    """total = local + by or - by, checked as the emitter checks it."""
+    code, at, total = local_set(total), local_get(local), local_get(total)
+    by = by if isinstance(by, bytes) else const(by, kind)
+    signs = at + total + OP[f"{kind}.xor"] + by + total if name == "add" else at + by + OP[f"{kind}.xor"] + at + total
+    return (at + by + OP[f"{kind}.{name}"] + code + signs + OP[f"{kind}.xor"] + OP[f"{kind}.and"]
+            + const(0, kind) + OP[f"{kind}.lt_s"] + GUARD)
+
+
 class RewriteTests(unittest.TestCase):
     def same(self, body):
         self.assertEqual(clean(body), body)
@@ -235,6 +244,112 @@ class RewriteTests(unittest.TestCase):
         wide = local_get(0) + LOAD
         self.gone(read + br_if(0) + wide + i32(0) + op("lt_u") + GUARD, read + br_if(0) + wide + DROP)
 
+    def test_a_signed_step_needs_room_for_the_whole_step(self):
+        for kind, top in (("i32", (1 << 31) - 1), ("i64", (1 << 63) - 1)):
+            def ge(name, bound, kind=kind):
+                return local_get(0) + bound + OP[f"{kind}.{name}"] + GUARD
+
+            def number(value, kind=kind):
+                return const(value, kind)
+
+            def step(name, by, kind=kind):
+                return _step(kind, name, by) + local_get(2) + local_set(0)
+            low, end = -top - 1, local_get(1)
+            for before, name, by, fits in (
+                    (ge("ge_s", end), "add", 1, True), (ge("gt_s", end), "add", 1, False),
+                    (ge("ge_s", end), "add", 2, False), (ge("ge_s", end), "add", -1, False),
+                    (ge("ge_s", end), "sub", -1, True), (ge("ge_s", end), "sub", 1, False),
+                    (ge("le_s", end), "sub", 1, True), (ge("lt_s", end), "sub", 1, False),
+                    (ge("le_s", end), "sub", 2, False), (ge("le_s", end), "add", -1, True),
+                    (ge("ge_u", end), "add", 1, False), (b"", "add", 1, False), (b"", "sub", 1, False),
+                    (b"", "add", 0, True),
+                    # The last end that leaves room for the step, and the one behind it.
+                    (ge("ge_s", number(top)), "add", 1, True), (ge("gt_s", number(top - 1)), "add", 1, True),
+                    (ge("ge_s", number(top - 2)), "add", 3, True), (ge("ge_s", number(top - 1)), "add", 3, False),
+                    (ge("le_s", number(low + 2)), "sub", 3, True), (ge("le_s", number(low + 1)), "sub", 3, False),
+                    (ge("lt_s", number(low + 1)), "sub", 1, True), (ge("lt_s", number(low)), "sub", 1, False),
+                    (ge("ge_s", number(0)), "add", top, True), (ge("ge_s", number(1)), "add", top, True),
+                    (ge("ge_s", number(2)), "add", top, False),
+                    (ge("lt_s", number(0)), "add", low, True), (ge("lt_s", number(-1)), "add", low, False),
+                    (ge("ge_s", number(0)), "sub", low, True), (ge("ge_s", number(1)), "sub", low, False)):
+                with self.subTest(kind=kind, before=before.hex(), name=name, by=by):
+                    code = before + step(name, by)
+                    self.assertEqual(clean(code).count(OP[f"{kind}.xor"]), 0 if fits else 2)
+
+    def test_a_signed_step_is_checked_when_anything_differs(self):
+        below = local_get(0) + local_get(1) + op("ge_s") + GUARD
+        self.assertNotIn(op("xor"), clean(below + _step("i32", "add", 1)))
+        for code in (
+                # The counter is written between the test and the step.
+                below + local_get(3) + local_set(0) + _step("i32", "add", 1),
+                below + local_get(0) + i32(1) + op("add") + local_set(0) + _step("i32", "add", 1),
+                # Another local steps, or the sum is another one.
+                below + _step("i32", "add", 1, local=3),
+                below + _step("i32", "add", 1).replace(i32(1), i32(2), 1),
+                below + _step("i32", "add", 1).replace(local_set(2), local_set(2) + local_get(3) + local_set(2)),
+                below + _step("i32", "add", 1).replace(local_get(0), local_get(3), 1),
+                # The test is about the sign of something else, or only one path made it.
+                below + _step("i32", "add", 1).replace(op("lt_s"), op("eq")),
+                below + _step("i32", "add", 1).replace(op("lt_s"), op("gt_s")),
+                # One of the four operands is another value: the sum, the step (odd, so
+                # it is at least 1), and the counter of a step down.
+                below + _step("i32", "add", 1).replace(local_get(0) + local_get(2), local_get(0) + local_get(3)),
+                below + _step("i32", "add", 1).replace(i32(1) + local_get(2), local_get(3) + i32(1) + op("or") + local_get(2)),
+                below.replace(op("ge_s"), op("le_s")) + _step("i32", "sub", 1).replace(
+                    local_get(0) + local_get(2), local_get(3) + local_get(2)),
+                below + _step("i32", "add", 1).replace(op("and"), op("or")),
+                below + _step("i32", "add", 1).replace(i32(0), i32(1)),
+                local_get(3) + IF + below + END + _step("i32", "add", 1),
+                below + LOOP + _step("i32", "add", 1) + local_get(2) + local_set(0) + local_get(3) + br_if(0) + END):
+            with self.subTest(code=code.hex()):
+                self.assertEqual(clean(code + local_get(2) + br_if(0)).count(op("xor")), 2)
+
+    def test_leaving_at_the_end_makes_an_inclusive_test_strict(self):
+        within = local_get(0) + local_get(1) + op("gt_s") + GUARD
+        for left, right in ((0, 1), (1, 0)):
+            last = local_get(left) + local_get(right) + op("eq") + br_if(1)
+            code = BLOCK + within + last + _step("i32", "add", 1) + local_get(2) + local_set(0) + END
+            self.assertNotIn(op("xor"), clean(code))
+            self.assertIn(op("xor"), clean(code.replace(op("eq"), op("ne"))))
+            self.assertIn(op("xor"), clean(code.replace(op("gt_s"), op("gt_u"))))
+            self.assertIn(op("xor"), clean(code.replace(last, last + local_get(3) + local_set(0))))
+        # That the end is at most the counter says nothing of a step up.
+        self.assertIn(op("xor"), clean(code.replace(op("gt_s"), op("lt_s"))))
+
+    def test_a_sum_and_a_test_keep_their_own_width(self):
+        # The sum of two i64 is no more than 2 ** 32, that of two i32 wraps to zero.
+        wide = local_get(0) + b"\xad" + const(1, "i64") + OP["i64.add"]
+        wrapped = local_get(0) + i32(1) + op("add") + b"\xad"
+        below = local_get(4) + wide + OP["i64.ge_u"] + GUARD
+        self.gone(below + below, below)
+        self.same(below + below.replace(wide, wrapped))
+        # A sum at 64 bits that is tested at 32, where it can overflow.
+        small = b"\xa7"
+        value = local_get(0) + i32((1 << 31) - 1) + op("and") + b"\xad" + local_set(4)
+        code = (value + local_get(4) + const(1, "i64") + OP["i64.add"] + local_set(5)
+                + local_get(4) + small + local_get(5) + small + op("xor") + i32(1) + local_get(5) + small + op("xor")
+                + op("and") + i32(0) + op("lt_s") + GUARD)
+        self.same(code)
+        # What a test says of the i32 is not so of the i64 it extends to.
+        below = local_get(0) + i32(5) + op("ge_s") + GUARD
+        extended = local_get(0) + b"\xad"
+        self.same(below + extended + const(5, "i64") + OP["i64.ge_s"] + GUARD)
+        self.same(below + local_get(4) + const(5, "i64") + OP["i64.lt_s"] + GUARD
+                  + extended + local_get(4) + OP["i64.ge_s"] + GUARD)
+
+    def test_a_signed_question_has_the_answer_of_its_interval(self):
+        def test(name, value):
+            return local_get(0) + i32(value) + op(name) + GUARD
+        below = test("ge_s", 10)
+        self.gone(below + test("gt_s", 9), below)
+        self.same(below + test("gt_s", 8))
+        self.gone(below + test("ge_s", 10), below)
+        self.gone(test("lt_s", -5) + test("lt_s", -5), test("lt_s", -5))
+        self.same(test("lt_s", -5) + test("lt_s", -4))
+        self.same(below + test("gt_u", 9))
+        self.gone(local_get(0) + i32(-8) + op("or") + local_tee(2) + i32(-9) + op("le_s") + GUARD + local_get(2) + br_if(0),
+                  local_get(0) + i32(-8) + op("or") + br_if(0))
+
     def test_code_it_cannot_read_and_code_without_a_loop_stay(self):
         gone = i32(1) + i32(2) + op("gt_u") + GUARD
         self.assertEqual(drop_decided_checks(gone, None), gone)
@@ -280,6 +395,51 @@ class ModuleTests(unittest.TestCase):
         with mock.patch.object(direct_wasm, "drop_decided_checks", side_effect=AssertionError("debug code changed")):
             self.module(trap_reports=True)
             self.module(trap_reports=True, line_table=True)
+
+
+STEPS = """fn stepped(start: KIND, end: KIND) -> KIND {
+    mut mixed: KIND = 0
+    LOOP
+    return mixed
+}
+fn main() -> i32 { return stepped(1, 4) as i32 }
+"""
+
+
+class SignedStepTests(unittest.TestCase):
+    def signs(self, loop, kind):
+        """How many sign tests of an overflow check the function keeps."""
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder, "step.crk")
+            source.write_text(STEPS.replace("LOOP", loop).replace("KIND", kind))
+            backend = DirectWasmBackend(checked(source), inline_calls=False)
+        kept = []
+
+        def seen(code, arity):
+            kept.append(drop_decided_checks(code, arity).count(const(0, kind) + OP[kind + ".lt_s"] + IF + TRAP))
+            return drop_decided_checks(code, arity)
+        with mock.patch.object(direct_wasm, "drop_decided_checks", seen):
+            return backend.generate()[0], sum(kept)
+
+    def test_for_and_while_lose_the_check_alike(self):
+        body = "mixed = mixed ^ i"
+        for kind in ("i32", "i64"):
+            ranged, kept = self.signs(f"for i in start..end {{ {body} }}", kind)
+            written, left = self.signs(f"mut i = start  while i < end {{ {body}  i += 1 }}", kind)
+            self.assertEqual((ranged, kept, left), (written, 0, 0))
+            for loop, checks in (
+                    (f"for i in start..=end {{ {body} }}", 0),
+                    (f"mut i = start  while i > end {{ {body}  i -= 1 }}", 0),
+                    (f"mut i = start  while i < 1000 {{ {body}  i += 7 }}", 0),
+                    (f"mut i = start  while i <= end {{ {body}  i += 1 }}", 1),
+                    (f"mut i = start  while i >= end {{ {body}  i -= 1 }}", 1),
+                    (f"mut i = start  while i < end {{ {body}  i += 2 }}", 1),
+                    (f"mut i = start  while i != end {{ {body}  i += 1 }}", 1),
+                    (f"mut i = start  while i < end {{ {body}  i = mixed  i += 1 }}", 1),
+                    # The first step uses up the room below the end.
+                    (f"mut i = start  while i < end {{ {body}  i += 1  i += 1 }}", 1)):
+                with self.subTest(kind=kind, loop=loop):
+                    self.assertEqual(self.signs(loop, kind)[1], checks)
 
 
 _NARROW = (0, 1, 2, 3, 7, 8, 9, 10, 31, 32, 255, 256, (1 << 31) - 1, 1 << 31, (1 << 32) - 2, (1 << 32) - 1)
@@ -332,6 +492,79 @@ class _Comparisons:
         if roll < 0.9:
             return BLOCK + self.test() + br_if(0) + self.statements(3, depth + 1) + END
         return LOOP + self.statements(4, depth + 1) + _spend() + self.test() + op("and") + br_if(0) + END
+
+
+class _Counters:
+    """One random function of signed counters: loops up and down, by one and by
+    more, to ends that are values or constants at the edges of the type, with
+    bodies that sometimes write the counter or its end.
+
+    An overflow check that holds is folded into local 7 or traps."""
+
+    def __init__(self, seed):
+        self.random = random.Random(seed)
+        self.code = self.statements(2, 0) + self.loop(0) + self.statements(2, 0)
+        for local, kind in enumerate(_KINDS):
+            self.code += local_get(local) + (b"\xad" if kind == "i32" else b"")
+            self.code += OP["i64.xor"] + const(0x100000001b3, "i64") + OP["i64.mul"] if local else b""
+
+    def constant(self, kind):
+        half = 1 << (31 if kind == "i32" else 63)
+        return const(self.random.choice((0, 1, -1, 2, -2, 3, -3, 7, half - 1, half - 2, half - 3, half - 4, half - 8,
+                                         -half, 1 - half, 2 - half, 3 - half, 8 - half)), kind)
+
+    def operand(self, kind):
+        local = self.random.choice((0, 0, 1, 6) if kind == "i32" else (2, 2, 3))
+        return local_get(local) if self.random.random() < 0.7 else self.constant(kind)
+
+    def test(self, kind=None):
+        kind = kind or self.random.choice(("i32", "i64"))
+        name = self.random.choice(("lt_s", "ge_s", "gt_s", "le_s", "lt_s", "ge_s", "gt_s", "le_s", "eq", "ne", "lt_u"))
+        return self.operand(kind) + self.operand(kind) + OP[f"{kind}.{name}"]
+
+    def step(self, kind):
+        """A checked step of the counter, or of another local into it."""
+        counter, total = (0, 4) if kind == "i32" else (2, 5)
+        local = counter if self.random.random() < 0.9 else counter + 1
+        by = (const(self.random.choice((1, 1, 1, -1, 2, 3, 7)), kind) if self.random.random() < 0.85
+              else self.constant(kind))
+        code = _step(kind, self.random.choice(("add", "sub")), by, local, total)
+        if self.random.random() < 0.7:
+            code = code.replace(GUARD, IF + self.note() + END)
+        return code + local_get(total) + local_set(counter)
+
+    def note(self):
+        return local_get(7) + i32(5) + op("mul") + i32(self.random.randint(1, 9)) + op("add") + local_set(7)
+
+    def loop(self, depth):
+        kind = self.random.choice(("i32", "i64"))
+        leave = self.test(kind) + br_if(1)
+        if self.random.random() < 0.3:  # an inclusive loop leaves at its end
+            last = local_get(0) + local_get(1) + op("eq") if kind == "i32" else local_get(2) + local_get(3) + OP["i64.eq"]
+            leave += self.statements(1, depth + 1) + last + br_if(1)
+        body = self.statements(2, depth + 1) if self.random.random() < 0.5 else b""
+        return BLOCK + LOOP + leave + body + self.step(kind) + _spend() + br_if(0) + END + END
+
+    def statements(self, count, depth):
+        return b"".join(self.statement(depth) for _ in range(self.random.randint(1, count)))
+
+    def statement(self, depth):
+        roll, kind = self.random.random(), self.random.choice(("i32", "i64"))
+        if roll < 0.3 or depth > 3:
+            return self.step(kind)
+        if roll < 0.45:
+            return self.operand(kind) + local_set(self.random.choice((0, 1, 6) if kind == "i32" else (2, 3)))
+        if roll < 0.55:
+            return self.test() + IF + self.note() + END
+        if roll < 0.65:
+            return self.test() + GUARD
+        if roll < 0.72:  # the same number at the other width
+            return (local_get(2) + b"\xa7" + local_set(0) if kind == "i32"
+                    else local_get(0) + self.random.choice((b"\xac", b"\xad")) + local_set(2))
+        if roll < 0.9:
+            otherwise = ELSE + self.statements(2, depth + 1) if self.random.random() < 0.5 else b""
+            return self.test() + IF + self.statements(2, depth + 1) + otherwise + END
+        return self.loop(depth + 1)
 
 
 def _spend():
@@ -495,7 +728,7 @@ def compare_random(seeds, program=_Program):
 @unittest.skipUnless(NODE, "Node is not installed")
 class RandomProgramTests(unittest.TestCase):
     def test_random_programs_keep_results_traps_and_memory(self):
-        for program, changes, traps in ((_Program, 300, 1000), (_Comparisons, 200, 100)):
+        for program, changes, traps in ((_Program, 300, 1000), (_Comparisons, 200, 100), (_Counters, 600, 1000)):
             with self.subTest(program=program.__name__):
                 result, changed = compare_random(range(1500), program)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
