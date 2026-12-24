@@ -302,9 +302,11 @@ took 1.11×. These shared-runner timings guide profiling.
 
 ### Large builds before self-hosting
 
-Optimize single-threaded compilation first. The 1–3 million lines/s goal
-applies to parallel compilation of one project. Track these targets in both
-Python and self-hosted builds.
+Optimize single-threaded compilation first. The targets below apply to the
+self-hosted compiler. The 1–3 million lines/s goal applies to parallel
+compilation of one project. Judge the Python compiler by the latency of
+checks and edits instead, and keep recording its lines/s as the baseline.
+A private edit in a compiler session should take at most 200 ms.
 
 | Compiler workers | Target physical source lines/s |
 | ---: | ---: |
