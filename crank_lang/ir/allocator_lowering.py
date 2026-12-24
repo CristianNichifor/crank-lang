@@ -8,11 +8,10 @@ the allocator operation, allocator_buffer(mut a, T, n), and an Arena that of its
 direct one where the IR has it (ARENA_FORMS). The checker names the
 functions that have such a call, so the others are not read again.
 """
-from copy import deepcopy
 from dataclasses import replace
 
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_NAMES, ALLOCATOR_POSITIONS, ARENA_FORMS, Node, Ty
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_NAMES, ALLOCATOR_POSITIONS, ARENA_FORMS, Node, Ty, clone_ast
 
 
 # The calls that name an allocator in the source and can lose it here.
@@ -67,7 +66,7 @@ def system_heap_only(ir, holders):
     """
     functions = dict(ir.functions)
     for name in holders:
-        function = functions[name] = deepcopy(ir.functions[name])
+        function = functions[name] = clone_ast(ir.functions[name])
         for parameter in function.attrs["params"]:
             if parameter.attrs["type"].name in BORROWED: parameter.attrs.update(type=Ty("usize"), mutable=False)
         for node in list(nodes_of(function)):
