@@ -78,15 +78,15 @@ class RecursiveDescriptorTests(unittest.TestCase):
         from unittest.mock import patch
         from crank_lang.incremental import module_unit
         from crank_lang.incremental.module_store import ModuleStore
-        from crank_lang.ir.ir import lower
+        from crank_lang.ir.ir import _lower_owned_fresh
 
         def capture(checker, **options):
-            ir = lower(checker, **options)
+            ir = _lower_owned_fresh(checker, **options)
             if ir.imported:
                 self.ir = ir
             return ir
 
-        with TemporaryDirectory() as folder, verification("native"), patch.object(module_unit, "lower", capture):
+        with TemporaryDirectory() as folder, verification("native"), patch.object(module_unit, "_lower_owned_fresh", capture):
             root = Path(folder)
             (root / "lib.crk").write_text("pub fn tail(data: []u8) -> []u8 { return data[1..] }")
             path = root / "main.crk"
