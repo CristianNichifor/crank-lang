@@ -507,12 +507,13 @@ def promote_frame_cells(code, first_local, arity=None, debug_frames=()):
     return b''.join(item[2] for item in instructions), tuple(added)
 
 
-def _store_address(instructions, index, arity=None):
+def _store_address(instructions, index, arity=None, need=2):
     """Index of the instruction that pushes the address of the store at
-    index, or -1. Unlike _address_at it steps over blocks without a result,
-    which leave the stack as they found it, over bulk memory instructions,
-    and over calls when arity is given."""
-    at, need = index - 1, 2
+    index, or -1; with need=1, the one that pushes the top of the stack there.
+    Unlike _address_at it steps over blocks without a result, which leave the
+    stack as they found it, over bulk memory instructions, and over calls when
+    arity is given."""
+    at = index - 1
     while need and at >= 0:
         op = instructions[at][0]
         if op == END:
