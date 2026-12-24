@@ -1,12 +1,14 @@
 # A private edit in 200 ms (design)
 
-Status: agreed, 2026-12-24. Nothing here is built. It continues slices F and G of
-[module interfaces](module-interfaces-design.md). Measurements are for commit 6ef25560.
+Status: agreed, 2026-12-24. Nothing here is built. A prototype of slice 2 missed its bar the same day, so
+layer 2 waits and the order in section 8 changed. This continues slices F and G of
+[module interfaces](module-interfaces-design.md). Measurements are for commit 6ef25560. Those of the prototype
+came after #311, which made the check cheaper.
 
 **Recommendation.** Build the compiler session on the module store that `crank check --cache on`
-already uses, and keep it in memory. An edit then checks, lowers and emits one module. Inside that
-module, keep the copies of other modules' functions, which an edit of its bodies cannot change.
-Do not extend the per-function reuse of today's sessions.
+already uses, and keep it in memory. An edit then checks, lowers and emits one module. Reduce the fixed
+cost of an edit before keeping anything smaller than a module. Do not extend the per-function reuse of
+today's sessions. The 200 ms goal is at risk for the most expensive edit measured, kv `store.crk` (section 5).
 
 A *private edit* changes function bodies of one module and nothing that an importer can see.
 
@@ -63,7 +65,8 @@ The weak point is real: `store.crk` alone takes 231-262 ms. Its lowered code is:
 | `main.crk` | 26, 80% | 54, 20% |
 | `commands.crk` | 8, 91% | 5, 9% |
 
-So a second layer keeps those copies (section 4). It stays inside the module's own record.
+A second layer could keep those copies, inside the module's own record. As designed it gains too little
+(section 4).
 
 ## 3. Layer 1: keep the lowered module
 
@@ -92,7 +95,7 @@ Names must not depend on the order of the edit. The store keeps a module's numbe
 and emitted C names already come from module paths, so C is compared byte for byte and IR after
 renaming.
 
-## 4. Layer 2: keep copies inside an edited module
+## 4. Layer 2: keep copies inside an edited module (not built now)
 
 A copy of another module's function depends on that function's declaration and body, the arguments, and
 the facts of what it calls. It does not depend on the bodies of the module that asked for it. Key:
@@ -107,24 +110,50 @@ the facts of what it calls. It does not depend on the bodies of the module that 
 
 Measured on twelve private edits of kv and edit-reuse: all 139 copies in the rechecked modules had the same
 lowered code before and after the edit, compared with bindings renumbered. The same comparison does find the edited
-functions. This shows that the reuse is worth having; it does not prove that the key above is complete.
+functions. So the copies could be reused; this does not show how much time that saves, nor that the key above is
+complete.
 
 `ModuleUnit` hands out every foreign declaration through `take`, so what an instance read can be recorded
 in one place. If an instance reads anything that does not pass through it, layer 2 is not sound and stops
 there; layer 1 does not depend on it.
 
+**Measured with a prototype of slice 2**, for the check only, in M instructions:
+
+| | Reuse off | Reuse on | Change |
+| --- | ---: | ---: | ---: |
+| kv, `store.crk` | 988.3 | 772.4 | -21.8% |
+| kv, `main.crk` | 762.3 | 756.7 | -0.7% |
+| kv, `commands.crk` | 176.7 | 174.0 | -1.5% |
+| edit-reuse, `loop-constant` | 295.5 | 171.1 | -42.1% |
+| edit-reuse, seven other edits | 53.0-243.1 | 51.7-242.7 | -4.2% to +1.3% |
+| Cold check, kv | 4,313.3 | 4,352.5 | +0.91% |
+| Cold check, edit-reuse | 2,342.8 | 2,377.5 | +1.48% |
+| Memory held on kv after four edits, MB | 5.76 | 5.92 | +0.16 |
+
+The bar was -40% on `store.crk`, and the stop line -20%. The cold check of edit-reuse is over its limit of
++1%. The answers were right: 1,976 corpus programs gave no difference, but their edits changed whitespace
+only. In random edits of kv, 2 of 66 rechecks reused a copy.
+
+Much of `store.crk` is outside the reach of the design. Closure copies are 25.0% of its lowered nodes, and
+`map.append`, which returns a `mut` borrow, is 8.3%; both are excluded. About 27% of the recheck (sampled) is work on
+the whole unit, not on one function. Estimated ceilings for this edit: about 33% as designed, roughly 40% with
+closure copies, which need a key that also covers the caller's closure.
+
 ## 5. Budget
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.
 
-| Step | Now in the store | Layer 1 | Layers 1 and 2 |
-| --- | ---: | ---: | ---: |
-| Import graph, reading and hashing sources | 12 | 12 | 12 |
-| Parse, check, lower and analyse one module | 220-250 | 220-250 | 80-110 |
-| Compiler identity check | - | 15 | 15 |
-| C of one module | - | 15-30 | 10-15 |
-| Program step | - | 20-40 | 20-40 |
-| **Total, ms** | **231-262** | **280-350** | **140-190** |
+| Step | Now in the store | Layer 1 |
+| --- | ---: | ---: |
+| Import graph, reading and hashing sources | 12 | 12 |
+| Parse, check, lower and analyse one module | 220-250 | 220-250 |
+| Compiler identity check | - | 15 |
+| C of one module | - | 15-30 |
+| Program step | - | 20-40 |
+| **Total, ms** | **231-262** | **280-350** |
+
+An earlier version gave 140-190 ms with layer 2. The prototype does not support that, so the 200 ms goal is at
+risk for this edit. What a lower fixed cost per edit brings is not measured yet.
 
 Layer 1 alone should bring `main.crk` to about 210-270 ms, and the other projects under 200 ms. The program step is the least certain row: it must
 not walk function bodies, or it becomes today's session again.
@@ -160,13 +189,14 @@ and the ordinary diagnostics for any fault.
 | # | Slice | Accept when | Stop when |
 | --- | --- | --- | --- |
 | 1 | A resident store as a measured benchmark: private edits on the three projects, instructions and ms | the table of section 1 is reproduced by a checked-in tool | - |
-| 2 | Keep instances inside a module (layer 2), for the check only | the kv `store.crk` recheck falls by 40% or more; verify mode and random edits pass | an instance reads something outside `take`, or the gain is under 20% |
+| 1b | Reduce the fixed cost per edit | the kv `store.crk` recheck falls, measured with slice 1; every answer stays equal | - |
 | 3 | Keep lowered modules and join them (slice F) | IR equals a clean build on the corpus; a body edit lowers one module; the program step takes at most 40 ms on kv | the step must walk bodies |
 | 4 | C per module (slice G) | C bytes equal a clean build; a body edit emits one module; the 200 ms goal is met on the three projects | - |
 | 5 | Remove `SemanticSession`, `FunctionReuseSession` and `CEmissionSession` | benchmarks and tests use the new session; no edit is slower than before | - |
+| 2 | Only if an edit still misses 200 ms after slice 4: keep instances inside a module (layer 2), closure copies included | the kv `store.crk` recheck falls by 40% or more; verify mode and random edits pass | an instance reads something outside `take`, or the gain is under 20% |
 
-Slice 2 comes first because it also makes `crank check --cache on` cheaper today, and because it tests the
-riskiest assumption at the lowest cost. Each slice is one pull request that can be reverted alone.
+The table gives the order. Slice 2 was second until its prototype gave 21.8% where 40% was asked (section 4).
+Each slice is one pull request that can be reverted alone.
 
 Limits for every slice: no instruction count of a compiled program rises, a cold build costs at most 1% more,
 and memory held after an edit on kv stays under 20 MB (today the session holds 10.3 MB and the store 4.3 MB).
