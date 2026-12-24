@@ -1,0 +1,13 @@
+// expect: R002
+// A test that lets the largest value in leaves no room for a step.
+fn count(start: i64, end: i64) -> i64 {
+    mut i = start
+    mut rounds: i64 = 0
+    while i <= end {
+        rounds = rounds ^ i
+        i += 1
+    }
+    return rounds
+}
+
+fn main() -> i32 { return count(9223372036854775805, 9223372036854775807) as i32 }
