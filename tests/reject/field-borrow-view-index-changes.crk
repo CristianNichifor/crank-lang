@@ -1,0 +1,8 @@
+// expect: E112
+// The index operand is a call that changes the record while its field is lent.
+type Parser { text: []u8, at: usize }
+fn next(p: mut Parser) -> usize { p.at += 1
+    return 0 }
+fn read(at: mut usize, text: []u8) { at = text.len }
+fn step(p: mut Parser) { read(mut p.at, p.text[next(mut p)..]) }
+fn main() {}

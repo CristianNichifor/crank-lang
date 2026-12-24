@@ -55,6 +55,9 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
 - Aliasing: a view-carrying local shares the roots of the parameters it
   borrows from, so passing it and its source to one call is E112, like any
   overlapping `mut` argument.
+- Two fields of one record may be arguments of one call, one or both of them `mut`:
+  `scan(mut p.tokens, p.text)`. This is safe because a record never borrows its own
+  storage (slice 7). A `mut []T` field is lent with the whole record (E112).
 - Mutable subslices: `mut out[a..b]` and `mut out[a..]` are `mut []T`
   arguments when `out` is mutable. `x[a..]` means `x[a..x.len]` and needs
   a side-effect-free base. Two subslices of one root in one call are E112

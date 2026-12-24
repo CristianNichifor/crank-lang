@@ -1,0 +1,14 @@
+// expect: E172
+// text borrows source, which the call could make grow.
+import "base:mem"
+type Parser { text: []u8, tokens: Buffer(u8) }
+fn swap(left: mut Buffer(u8), right: mut Buffer(u8)) -> mem.Error!void { try buffer.push(mut left, 1)
+    try buffer.push(mut right, 1) }
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut source = try buffer.fill(mut heap, 3, 5 as u8)
+    let text = view(source)
+    mut p = Parser { text, tokens: try buffer.reserve(u8, mut heap, 1) }
+    try swap(mut p.tokens, mut source)
+    print(p.text[0])
+}

@@ -1,0 +1,14 @@
+// expect: E172
+import "base:mem"
+type Target { name: Buffer(u8), runs: i32 }
+type Build { targets: Buffer(Target), records: Buffer(u8) }
+fn reset(build: mut Build) -> mem.Error!void {
+    mut heap = system_allocator()
+    build.targets = try buffer.reserve(Target, mut heap, 1)
+}
+fn step(build: mut Build) -> mem.Error!void {
+    let name = ref build.targets[0].name
+    try reset(mut build)
+    print(name[0])
+}
+fn main() {}

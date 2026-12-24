@@ -1,0 +1,7 @@
+// expect: E112
+// The slice of tokens would end when scan makes tokens grow.
+import "base:mem"
+type Parser { text: []u8, at: usize, tokens: Buffer(u8) }
+fn scan(tokens: mut Buffer(u8), text: []u8) -> mem.Error!void { for c in text { try buffer.push(mut tokens, c) } }
+fn step(p: mut Parser) -> mem.Error!void { try scan(mut p.tokens, p.tokens) }
+fn main() {}

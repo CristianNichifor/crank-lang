@@ -1,0 +1,6 @@
+// expect: E172
+// at is lent before the index reads it.
+type Parser { text: []u8, at: usize }
+fn read(at: mut usize, text: []u8) { at = text.len }
+fn step(p: mut Parser) { read(mut p.at, p.text[p.at..]) }
+fn main() {}

@@ -1,0 +1,45 @@
+// A local ref or a mut result made from one field holds that field: the rest of the record can change.
+import "base:mem"
+
+type Target { name: Buffer(u8), runs: i32 }
+type Plan { targets: Buffer(Target), notes: Buffer(u8), limit: i32 }
+type Build { plan: Plan, records: Buffer(u8), rounds: i32 }
+
+fn bytes(value: u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    return try buffer.fill(mut heap, 3, value)
+}
+// Growing records frees its old storage while name is still read.
+fn note(records: mut Buffer(u8), name: []u8) -> mem.Error!void {
+    for i in 0..20 { for byte in name { try buffer.push(mut records, byte) } }
+}
+fn notes_of(plan: mut Plan) -> mut Buffer(u8) { return mut plan.notes }
+
+fn step(build: mut Build, at: usize) -> mem.Error!i32 {
+    let target = ref build.plan.targets[at]
+    try note(mut build.records, target.name)
+    try note(mut build.plan.notes, target.name)
+    build.rounds += 1
+    return target.runs + target.name[0] as i32
+}
+fn lent(build: mut Build) -> mem.Error!usize {
+    let notes = mut notes_of(mut build.plan)
+    build.rounds += 1
+    build.records = try bytes(2)
+    try buffer.push(mut notes, 4)
+    return notes.len
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut targets = try buffer.reserve(Target, mut heap, 1)
+    try buffer.push(mut targets, Target { name: try bytes(5), runs: 1 })
+    try buffer.push(mut targets, Target { name: try bytes(6), runs: 2 })
+    let plan = Plan { targets: move targets, notes: try bytes(0), limit: 3 }
+    mut build = Build { plan: move plan, records: try bytes(1), rounds: 0 }
+    print(try step(mut build, 1))
+    print(build.records.len)
+    print(try lent(mut build))
+    print(build.records.len)
+    print(build.rounds)
+}

@@ -4521,17 +4521,66 @@ class Checker(ViewTypes):
         # Field paths name disjoint places when they differ at their first
         # divergence; an empty path is the whole root and overlaps everything.
         return bool(left) and bool(right) and any(a != b for a, b in zip(left, right))
-    def argument_field_path(self, n):
-        # The field path of a call argument that names one place of a view-free
-        # root, or () when the argument may reach the whole root. Index operands
-        # that read the root itself make the argument read more than its path.
+    def lent_whole(self, n):
+        """The field that lets a place reach more of its record than its own path, as
+        (spelling, reason), (None, "") when the type of the record decides, or None.
+
+        A view field never points into the record that holds it (docs/reference/
+        stored-views.md, slice 7), so no write of a sibling field changes, moves or
+        frees what it shows. A mut []T can be written through, and is lent with the
+        whole record."""
         base, path = self.field_path(n)
-        if base.kind != "name" or not path or not self.view_free(self.root_type(n)): return ()
+        ty = self.root_type(n)
+        if self.view_free(ty): return None
+        declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
+        if declaration is None or declaration.kind != "type": return None, ""
+        spelling = base.value
+        for part in path:
+            if not isinstance(ty, Ty) or self.value_declaration(ty) is None: break
+            field, ty = next(((f, held) for f, held in self.value_fields(ty) if f.value == part), (None, None))
+            if field is None: break
+            spelling += f".{part}"
+            if ty.name == "slice" and field.attrs.get("mutable"): return spelling, "a mut slice field"
+        if self.mut_view_record(ty): return spelling, "a record with a mut slice field"
+        return None if self.known_views(self.root_type(n)) else (None, "")
+    def whole_record_help(self, *places):
+        """The help for two fields of one record that a third fact keeps together, or ""."""
+        (left, one), (right, other) = map(self.field_path, places)
+        if left.kind != "name" or right.kind != "name" or left.value != right.value or not self.paths_disjoint(one, other): return ""
+        for spelling, reason in filter(None, map(self.lent_whole, places)):
+            if spelling: return f"{spelling} is {reason}, so it is lent with the whole of {left.value}. Pass {left.value} itself, or make two calls."
+        return ""
+    def known_views(self, root):
+        """Whether a record is made of owners, plain values, str and slices only: no
+        reference, no trait view and no type parameter, at any depth."""
+        seen, pending = set(), [root]
+        while pending:
+            ty = pending.pop()
+            if ty is None or ty in seen: continue
+            seen.add(ty)
+            if not isinstance(ty, Ty) or ty.name == "ref" or ty.name in self.generics: return False
+            pending += [ty.elem, *(part for part in ty.args or () if isinstance(part, Ty))]
+            if self.value_declaration(ty) is None: continue
+            for field, held in self.value_fields(ty):
+                if any(key.startswith("dyn") for key in field.attrs): return False
+                pending.append(held)
+        return True
+    def argument_field_path(self, n):
+        # The field path of a call argument that names one place of its root, or
+        # () when the argument may reach the whole root (lent_whole). An index
+        # operand that reads the root is done before the callee starts, so it holds
+        # nothing, but one that calls could change the root first.
+        base, path = self.field_path(n)
+        if base.kind != "name" or not path or self.lent_whole(n) is not None: return ()
         node = n.children[0] if n.kind == "prefix" else n
         while node is not base:
-            if any(base.value in self.read_roots(c) or self.mentions(c, base.value) for c in node.children[1:]): return ()
+            if any((base.value in self.read_roots(c) or self.mentions(c, base.value)) and not self.plain_operand(c) for c in node.children[1:]): return ()
             node = node.children[0]
         return path
+    def plain_operand(self, n):
+        """An index operand made of names, literals, fields and arithmetic only."""
+        return n.kind in {"name", "literal", "member", "binary", "cast"} and not any(
+            key.startswith(("raw_", "c_", "volatile_", "capture")) for key in n.attrs) and all(map(self.plain_operand, n.children))
     def mentions(self, n, name):
         return (n.kind == "name" and n.value == name) or any(self.mentions(c, name) for c in n.children)
     def mark_disjoint_iteration_access(self, n):
@@ -5410,6 +5459,7 @@ class Checker(ViewTypes):
             if n.value == 'ref':
                 ty = self.read_through(source, self.expr(source, projection_base=True), owning=True)
                 self.borrow_place(source)
+                if self.argument_field_path(source): source.attrs["field_place"] = True
                 if self.buffer_element_kind(ty, site=n) is None: self.fail('E172', 'Borrow only stable storable values', n)
                 return Ty('ref', ty)
             if n.value == "move":
@@ -6620,7 +6670,7 @@ class Checker(ViewTypes):
             root = self.root(actual)
             # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
             roots = self.shared_roots(actual)
-            lent = {r for r, _, was_mut, _ in accesses if was_mut}
+            lent = {r for r, _, _, was_mut, _ in accesses if was_mut}
             settled = (not explicit and not readonly and not fn.attrs.get("foreign")
                        and self.mark_settled_read(arg, want, lent))
             path = self.argument_field_path(actual)
@@ -6628,19 +6678,20 @@ class Checker(ViewTypes):
             bounds = self.subslice_bounds(actual)
             for r in self.report_order(actual, roots):
                 here = bounds if bounds and r == bounds[0] else None
-                own = path if r == root else ()
-                for old, old_path, was_mut, span in accesses:
+                for old, old_place, old_path, was_mut, span in accesses:
                     if old != r or settled or not (explicit or was_mut): continue
-                    if self.paths_disjoint(own, old_path): continue
+                    # Two fields of one record, also where r is what its views borrow (lent_whole).
+                    if self.root(old_place) == root and self.paths_disjoint(path, old_path): continue
                     if here and span and disjoint_spans(here, span, self.active_slice_orders()):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg,
-                              "Make an explicit value copy before the call." if explicit and was_mut
-                              else "Bind the value with let before the call.")
+                              self.whole_record_help(actual, old_place) or
+                              ("Make an explicit value copy before the call." if explicit and was_mut
+                               else "Bind the value with let before the call."))
             if bounds: arg.attrs["subslice_span"] = True
-            accesses.extend((r, path if r == root else (), explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
+            accesses.extend((r, actual, path, explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
         if unbound: self.infer_result(fn, expected, mapping, unbound, sources, n)
         if unbound is not None: self.rewrite_inferred_call(n, name, params, args, mapping, unbound)
         constraints = fn.attrs.get("constraints", [])

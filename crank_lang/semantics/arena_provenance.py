@@ -36,8 +36,8 @@ MAX_UPDATES = 100000
 _NO_OWNER_EFFECT_INTRINSICS = having("no_owner_effect")
 
 
-def fail(node, message, code='E172'):
-    raise Fault(code, message, node.token)
+def fail(node, message, code='E172', hint=''):
+    raise Fault(code, message, node.token, hint)
 
 
 def loop_target(loops, jump, outside):
@@ -505,7 +505,8 @@ class ArenaProvenance:
 
     def store(self, location, pv, node, ty=None):
         if location is None:
-            if self.enforce and all_atoms(pv): fail(node, 'Unknown owning store destination')
+            if self.enforce and all_atoms(pv): fail(node, 'Unknown owning store destination',
+                                                         hint='An owner cannot be stored through a mut result. Lend the owner or the field itself, as in add(mut target.needs).')
             return
         self.check_store_order(location, all_atoms(pv), node, ty)
         current = self.values.get(location.binding, Value())

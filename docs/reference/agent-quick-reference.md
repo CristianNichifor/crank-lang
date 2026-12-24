@@ -202,6 +202,10 @@ can prove boundaries such as `2 * n` and `n + n` equal for an immutable
 integer `n`. Arithmetic and bounds checks still run in source order.
 See [stored views](stored-views.md).
 
+One call can also borrow different fields of one record, as in
+`scan(mut p.tokens, p.text[p.at..], mut p.count)`, also when the record holds
+views. A `mut []T` field is lent with the whole record (E112).
+
 ## Closures and `ref fn`
 
 A closure literal is `fn [captures](params) -> R { body }`, captures being
