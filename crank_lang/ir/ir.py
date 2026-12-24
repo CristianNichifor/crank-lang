@@ -179,6 +179,7 @@ class ProgramIR:
     closure_environments: dict = field(default_factory=dict)  # closure signature -> its environment records
     c_library: str = "module"  # the prefix of the C names that module.h generates
     module_names: tuple = ()  # by module number, for names in emitted C (stable_names.py)
+    module_files: dict = field(default_factory=dict)  # source file -> the name of its module
     made_names: dict = field(default_factory=dict)  # generated name -> what it was made from
     imported: dict = field(default_factory=dict)  # function checked in its own module -> ImportedFunction (interface_facts.py)
     target_restricted_imports: dict = field(default_factory=dict)  # module -> import token for E209
@@ -275,7 +276,10 @@ class Lowerer:
         with phase("native evidence"):
             # A loader's checker holds the text of every module, bodies of imported ones aside.
             sources = getattr(checker, "source_inputs", None)
-            if not sources or checker.imported or may_spell_native_only(sources.values()):
+            # The check of one module knows the texts of the others, and says so itself.
+            found = getattr(checker, "may_be_native_only", None)
+            if found is None: found = not sources or checker.imported or may_spell_native_only(sources.values())
+            if found:
                 self.ir.source_native_only_token = native_only_feature_token(checker.program)
         if self._function_reuse is not None:
             # Reuse the producer's target-restriction evidence before any body
@@ -290,6 +294,10 @@ class Lowerer:
         folder = getattr(checker, "source_folder", None)
         self.ir.source_folder = None if folder is None else str(folder)
         self.ir.source_collections = tuple((name, str(root)) for name, root in getattr(checker, "source_collections", ()))
+        if checker.module_names:
+            for node in checker.program.children:
+                if node.token.file not in self.ir.module_files and "module_id" in node.attrs:
+                    self.ir.module_files[node.token.file] = checker.module_names[node.attrs["module_id"]]
         self.pending = deque()
         self.specializations = {}
         self.specialization_sites = {}
@@ -496,7 +504,7 @@ class Lowerer:
         # mutable state, so the signature's types do not affect ownership.
         return (self._transfer_owned_functions and not mapping
                 and self.ir.source_native_only_token is None
-                and type(fn) is Node and fn.kind == "fn"
+                and type(fn) is Node and fn.kind in {"fn", "test"}
                 and fn.token is not self.checker.program.token
                 and not signature.foreign
                 and not any(param.comptime for param in signature.params)
@@ -700,9 +708,9 @@ class Lowerer:
                     self.specialize(name, {})
             for i, test in enumerate(n for n in self.checker.program.children
                                      if n.kind == "test" and include_tests):
-                fn = copy.deepcopy(test)
-                self._attach_function_instance_id(
-                    fn, test, _FunctionSignature((), False, VOID), {})
+                signature = _FunctionSignature((), False, VOID)
+                fn = test if self._can_transfer_owned_function(test, signature, {}) else copy.deepcopy(test)
+                self._attach_function_instance_id(fn, test, signature, {})
                 fn.kind = "fn"
                 fn.attrs.update({"params": [], "return": VOID, "using": None, "test_name": test.value})
                 fn.value = f"__test_{i}"
@@ -762,7 +770,7 @@ class Lowerer:
                        attrs={"c_library": self.ir.c_library})
         if self.data.concrete:
             self.data.check_storage_depth(program)
-        checked = Checker(program, _analysis_reuse=self._function_reuse)
+        checked = Checker(program, _analysis_reuse=self._function_reuse, _lowered=True)
         checked.imported = self.ir.imported
         checked.source_allocating = self.checker.allocating
         with phase("specialization checking"):

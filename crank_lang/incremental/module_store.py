@@ -12,22 +12,32 @@ program sends the program through the ordinary check, whose diagnostics are the 
 """
 from dataclasses import dataclass
 from hashlib import sha256
+from io import BytesIO, TextIOWrapper
+import os
 from pathlib import Path
 import re
 
-from crank_lang.frontend.frontend import Fault, in_source_order, _TASK_FORMS_PARSED
-from crank_lang.frontend.modules import ModuleLoader, builtin_module_name, module_owners, parse_import, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
+from crank_lang.frontend.error_handlers import TEXT_INTRINSICS
+from crank_lang.frontend.frontend import Fault, in_source_order, _NATIVE_ONLY_SPELLINGS, _TASK_FORMS_PARSED
+from crank_lang.frontend.modules import ModuleLoader, _resolved_builtin_module_name, module_owners, parse_import, COMPILER_MODULES, _BUNDLED_FOLDERS, _parse_module
 from crank_lang.frontend.target_files import file_target
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, WholeProgram
 from crank_lang.ir.ir import lower
 from crank_lang.ir.stable_names import module_names
 from crank_lang.semantics.host_uses import Libraries, join_library_uses
 
+# Without one of these in the text of a module or of one below it, some passes over its unit have nothing to find.
+_WORDS = (*_NATIVE_ONLY_SPELLINGS, *TEXT_INTRINSICS)
 _COMMENT = re.compile(r"//[^\n]*")
 # own fn: which closures a call reaches follows from the whole program.
 _WHOLE = re.compile(r"\b(own\s+fn|closure_in)\b")
 # C: symbols must agree across modules, and a pointer has another form in the whole program.
 _FOREIGN = {"foreign", "c_export", "c_layout", "callback"}
+
+
+def _names_word(word, source):
+    # The plain scan is far cheaper than the expression, and nearly every source ends there.
+    return word in source and re.search(rf"\b{word}\b", source) is not None
 
 
 @dataclass
@@ -46,6 +56,8 @@ class ModuleStore:
         self.tasks = set()  # files parsed here that use a form of task.* or time.*
         self.keeps_calls = False  # whether the modules were checked under a table of permissions
         self._names, self.checked_names = None, ()  # now, and those that the modules were checked with
+        self._named_from = None, None  # the files and imports of the last start, and the names made from them
+        self.held = {}  # file -> (digest of its bytes, its text, digest of the text, the words of _WORDS in it), as last read
 
     def number(self, path):
         """A module keeps its number, so the names in an interface stay the same when imports change."""
@@ -67,7 +79,8 @@ class ModuleStore:
     def check_modules(self):
         """The same without the ordinary check: WholeProgram with a reason when only that one can answer."""
         self.sources, self.done, self.active, self.rechecked = {}, set(), [], []
-        self.parsed, self.imports, self.texts, self.targets = {}, [], {}, {}
+        self.parsed, self.imports, self.texts, self.targets, self.digests = {}, [], {}, {}, {}
+        self.real, self.folders = {}, {}  # file, folder as spelled -> without links, for this request alone
         try:
             self._start()
             self.module(self.entry)
@@ -107,8 +120,12 @@ class ModuleStore:
         from crank_lang.frontend.lockfile import check_pinned
         check_pinned(self.entry, [(path, name, targets[name], token) for path, (spellings, targets) in self.targets.items()
                                   for name, token in spellings if name in targets],
-                     self.named, {str(path): source for path, source in self.sources.items()})
-        self._names = None
+                     self.named, {str(path): source for path, source in self.sources.items()}, self.digests)
+        self.held = {path: self.held[path] for path in self.sources}
+        # Names follow from the files and the imports alone, so they stay while both do.
+        read = len(self.files), [found[:3] for found in self.imports]
+        self._names = self._named_from[1] if self._named_from[0] == read else None
+        self._named_from = read, self.names()
         # An interface holds the names of modules, so a new name makes it another one.
         if self.names()[:len(self.checked_names)] != self.checked_names: self.modules.clear()
         self.checked_names = self.names()
@@ -117,8 +134,7 @@ class ModuleStore:
         if not path.is_file(): raise WholeProgram("missing module")
         # The files of one module are compared with each other (E299), and a unit sees one of them.
         if file_target(path): raise WholeProgram("file for one target")
-        source = self.sources[path] = path.read_text()
-        text = self.texts[path] = sha256(source.encode()).hexdigest()
+        source, text = self._text(path)
         known = self.modules.get(path)
         if known is not None and known.source == text: spellings = known.spellings
         else:
@@ -126,10 +142,39 @@ class ModuleStore:
             program = self.parsed[path] = self._parse(path)
             if any(_FOREIGN & node.attrs.keys() for node in program.children): raise WholeProgram("C interface")
             spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
-        targets = {name: loader.resolve_import(path, name).resolve() for name, _ in spellings if name not in COMPILER_MODULES}
+        # Links and files may have changed since the last request, so every import is resolved again.
+        targets = {name: self._file(loader.resolve_import(path, name)) for name, _ in spellings if name not in COMPILER_MODULES}
         self.targets[path] = spellings, targets
         self.imports += [(path, name, targets[name], token) for name, token in spellings if name in targets]
         return targets.values()
+
+    def _text(self, path):
+        """(text, its digest) of a file, which is always read. Bytes read before need no second decoding."""
+        raw = path.read_bytes()
+        digest = sha256(raw).hexdigest()
+        held = self.held.get(path)
+        if held is None or held[0] != digest:
+            with TextIOWrapper(BytesIO(raw)) as stream: source = stream.read()
+            held = self.held[path] = digest, source, sha256(source.encode()).hexdigest(), frozenset(word for word in _WORDS if word in source)
+        self.digests[str(path)] = "sha256:" + digest
+        self.sources[path], self.texts[path] = held[1:3]
+        return held[1:3]
+
+    def _file(self, path):
+        """path.resolve(), with one search for links per folder and request, as the object that stands for it here."""
+        found = self.real.get(path)
+        if found is None:
+            name = path.name
+            if os.name == "posix" and name not in {"", ".."} and path.is_absolute():
+                folder = os.path.dirname(str(path))
+                if folder not in self.folders: self.folders[folder] = os.path.realpath(folder)
+                spelled = os.path.join(self.folders[folder], name)
+                if not os.path.islink(spelled): found = Path(spelled)
+            if found is None: found = path.resolve()
+            number = self.numbers.get(found)
+            if number is not None: found = self.files[number]  # it knows its hash
+            self.real[path] = found
+        return found
 
     def _parse(self, path):
         self.tasks.discard(path)
@@ -155,7 +200,7 @@ class ModuleStore:
 
     def _read_unnamed(self, path):
         """A module that no import names: the prelude, or the one with the error enum of a builtin."""
-        if builtin_module_name(path) is None: raise WholeProgram("unnamed module")
+        if _resolved_builtin_module_name(path) is None: raise WholeProgram("unnamed module")
         loader = ModuleLoader()
         loader._entry = self.entry
         for target in self._read(path, loader):
@@ -192,7 +237,7 @@ class ModuleStore:
         if any(module.asks_arenas for module in modules) and any(module.makes_arenas for module in modules): raise WholeProgram("arena of a task")
         if self.permissions is not None:
             # One time.cancel_after makes every task.check of the program read the clock.
-            arms = [bool(re.search(r"\bcancel_after\b", self.sources[module.path])) for module in modules]
+            arms = [_names_word("cancel_after", self.sources[module.path]) for module in modules]
             if any(arms) and any(not armed and re.search(r"\btask\s*\.\s*check\b", self.sources[module.path]) for armed, module in zip(arms, modules)):
                 raise WholeProgram("deadline under permissions")
             self._enforce({module.path: module.calls for module in modules})

@@ -44,6 +44,7 @@ from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import module_monotone_offsets
+from crank_lang.ir.stable_names import function_order
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_file_modified_ns", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns", "__time_wall_ns", "__time_sleep_ns",
                  "host_net_take", "host_net_read", "host_net_write", "host_net_close",
@@ -284,6 +285,8 @@ class DirectWasmBackend:
             self.ir, self.arena_enabled = direct_heap_calls(reached)
             if self.audit_ir:
                 pruned_functions(reached, self.ir, "Wasm heap specialization", target="direct-wasm")
+        self.checked_ir = self.ir  # in the order of the check, for the first fault
+        self.ir = replace(self.ir, functions={name: self.ir.functions[name] for name in function_order(self.ir)})
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = self.profile == "freestanding" and self.region_enabled
         self.module = Module()
@@ -676,8 +679,12 @@ class DirectWasmBackend:
         self.checked = checker.ir.functions.keys()
 
     def generate(self):
-        if self.ir is not self.program: self.check_left_out()
-        self.validate()
+        if self.checked_ir is not self.program: self.check_left_out()
+        try: self.validate()
+        except Fault:
+            self.ir = self.checked_ir
+            self.validate()
+            raise
         if self.wasi:
             from crank_lang.backends.shared.wasi_target import install_wasi_imports
             if "main" not in self.ir.functions:

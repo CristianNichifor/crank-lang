@@ -13,7 +13,7 @@ from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.closures import is_ref_fn_param
 from crank_lang.frontend.error_handlers import _bundled_module
 from crank_lang.frontend.traits import source_name
-from crank_lang.frontend.frontend import core_module_path, BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, VOID, Fault, Node, Ty, is_host
+from crank_lang.frontend.frontend import core_module_path, BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, VOID, Fault, Node, Ty, is_host, made_token
 
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
@@ -289,6 +289,7 @@ class _Rewriter:
             if _opens_scope(declaration): self.written[declaration.value] = deepcopy(declaration)
         for declaration in list(self.program.children):
             if declaration.kind in {"fn", "test"} and declaration.children:
+                self.count = 0  # the locals of a scope have its number, and only one function sees them
                 self.statements(declaration.children, None, True)
         self.program.children.extend(self.wrappers.values())
         self.program.children.extend(self.helpers.values())
@@ -469,7 +470,7 @@ class _Rewriter:
 
     def helper(self, name, params, result, body):
         if name not in self.helpers:
-            token = self.program.token
+            token = made_token(self.program)
             self.helpers[name] = Node("fn", token, name, body(token),
                                       {"params": [Node("param", token, p, attrs={"type": t, "mutable": False, "comptime": False}) for p, t in params],
                                        "return": result, "using": None, "constraints": [],
@@ -1109,5 +1110,13 @@ class _Rewriter:
                     {"params": params, "return": Ty("error", value_type, error), "using": None, "constraints": []})
 
 
-def rewrite(program):
-    _Rewriter(program).run()
+def rewrite(program, *, lowered=False):
+    """Rewrite the forms of program in place.
+
+    A lowered program holds none but the calls of work.submit and work.finish, which are
+    ordinary functions: a call of task or time names a function by now, and the checker knows
+    no spawn or task_scope. Those two calls are looked for again, because the first pass does
+    not read the blocks inside a closure."""
+    if lowered and not any(n.kind == "fn" and ("submit" in n.value or "finish" in n.value) for n in program.children): return
+    rewriter = _Rewriter(program)
+    if not lowered or rewriter.team_operations: rewriter.run()

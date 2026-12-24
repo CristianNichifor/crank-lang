@@ -92,13 +92,28 @@ class VariantFieldTests(unittest.TestCase):
                     done = run(sys.executable, "crank", "build", "--target", "wasm", "--wasm-backend", engine, "-o", out, path)
                     self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 files[name] = (out / name).read_bytes()
-            # The C name of a type comes from its declaration, which differs; its number in the text does not.
-            names = re.findall(rb"\buni_type_\w+", files["module.c"])
-            numbers = {name: b"uni_type_%d" % i for i, name in enumerate(dict.fromkeys(names))}
-            files["module.c"] = re.sub(rb"\buni_type_\w+", lambda match: numbers[match[0]], files["module.c"])
+            files["module.c"] = self.types_by_content(files["module.c"].decode())
             files["module.layouts.json"] = json.loads(files["module.layouts.json"].replace(b"Shape@", b""))
             built[named] = files
         self.assertEqual(built[True], built[False])
+
+    def types_by_content(self, text):
+        """(definitions and layout checks of the types, every other line in order), with each
+        type named by its fields: its C name, which also orders those lines, comes from its
+        declaration, and the two programs declare it differently."""
+        names = {}
+
+        def renamed(line):
+            return re.sub(r"\buni_type_\w+", lambda match: names[match[0]], line)
+        types, rest = [], []
+        for line in text.splitlines():
+            defined = re.fullmatch(r"(typedef .*\W)(uni_type_\w+);", line)
+            if defined:
+                names[defined[2]] = "<" + renamed(defined[1]) + ">"
+            (types if defined or line.startswith("_Static_assert(") else rest).append(renamed(line))
+        self.assertEqual(len(set(names.values())), len(names), "two types with the same fields")
+        self.assertGreater(len(names), 2)
+        return sorted(types), rest
 
     def messages(self, main, extra=None):
         for name, source in {"main.crk": main, **(extra or {})}.items(): (self.root / name).write_text(source)
