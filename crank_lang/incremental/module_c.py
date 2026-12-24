@@ -1,0 +1,469 @@
+"""The C text of a store's program: the changed functions are emitted, the kept text of the rest is used again.
+
+docs/design/private-edit-design.md, slice 4. Off by default and connected to no command: keep(store) turns it
+on for one store that keeps its lowered modules (program_join.keep), and emit(store) is one request.
+
+Nothing here writes C. The program is program_join.join(store), the emitter is CBackend, and the kept text
+is that of emitted_c: a _Fragment holds the text of one function with its helpers, the types it spelled and
+the runtime parts it turned on, under the function's name, signature and content, with the content of each
+function that its emission read. The emitter's environment and _FragmentRecorder._program_facts() hold what
+a text may read of the program besides: when one of them differs, every text is emitted again.
+
+What a kept module adds is the identity of its functions. A module that was not lowered again has the same
+function objects, which nothing writes into (program_join). So such a function is its own key: its content
+is not walked to find it again, and neither are the walks that emitted_c keeps by content (the survey of the
+setup, regions, linkage facts). A function that the emitter made for one request (a copy without an unused
+arena) has no identity that lasts, and is known by its content as in a CEmissionSession.
+
+emitted_c compares the symbols, the external functions, the passed parameters and the declarations of the
+whole program, so one function more emits every text again, and it keeps no text of a function that names a
+task. Here each of these is a fact of one function that a text read (_Recorder): the tables of the emitter
+record the names that a body asks for, the table of functions records as well whether a name exists, and an
+answer that the emitter keeps from one body for the next (result_bounds) brings what making it read.
+
+A function is emitted again, never guessed: REASONS counts why. Everything after the bodies (runtime parts,
+types, tables, helpers, linkage, units, manifest) is made again for every request from the texts, as
+generate() makes it for a clean build.
+"""
+from collections import Counter
+import zlib
+from itertools import count
+
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.emitted_c import CEmission, _EmissionTransaction, _FragmentRecorder, _FunctionContents, _ObservedFunctions, _content, _declaration_content
+from crank_lang.incremental import program_join
+
+REASONS = Counter()  # why a function was emitted; "kept" for one that was not
+FORGET = set()       # for tests that must fail: "dependencies", "selections", "types", "facts", "content"
+
+
+PACK = True          # a kept text is held compressed from its first reuse on: a third of the size, unpacked in each request that uses it
+_SERIAL = count(1)   # one number for each kept function object of this process
+_UNKNOWN = object()  # a content that was not walked yet
+
+
+class KeptC:
+    """What a store keeps between two requests for C text. Replaced as a whole when a request has succeeded."""
+    __slots__ = ("fragments", "environment", "named", "names", "facts", "digests", "emitted")
+
+    def __init__(self):
+        self.fragments, self.environment, self.facts = {}, None, None
+        # emitted_c keeps the names that a text refers to under the whole text, the runtime's included. Here they are
+        # beside the fragment, valid for the C names of `named`: the text itself is held once, and packed.
+        self.named, self.names = None, {}
+        self.digests = {}  # id of a kept function -> [that function, (its number, False), the walk of its content]; it holds the function, so the id is its own
+        self.emitted = ()  # (file, function) of each body that the last request emitted
+
+
+def packed(text): return zlib.compress(text.encode("utf-8"), 1) if PACK else text
+def unpacked(text): return zlib.decompress(text).decode("utf-8") if type(text) is bytes else text
+
+
+class _Contents(_FunctionContents):
+    """_FunctionContents in which a function of a kept module is known by itself, and any other by its content."""
+    __slots__ = ("own", "named")
+
+    def __init__(self, previous, held, functions):
+        super().__init__(previous)
+        self.digests = dict(held.digests)
+        self.own = {id(function) for function in functions.values()}
+        self.named = {known[0].value: known for known in held.digests.values() if len(known) == 3}
+
+    def digest(self, function):
+        known = self.digests.get(id(function))
+        if known is None or known[0] is not function:
+            if id(function) in self.own: known = self._kept(function)
+            else:
+                # Made by the emitter for this request. A text that names a task is kept like any other: _Recorder.
+                walk = _content(_declaration_content(function))
+                known = function, walk and (walk[0], False)
+            self.digests[id(function)] = known
+        return known[1]
+
+    def _kept(self, function):
+        """The entry of a function that a module holds now. One of a module that was lowered again keeps the number of
+        the function of that name before it when their contents are equal: then one module is walked, and what read it stays."""
+        before = self.named.get(function.value)
+        if before is None: return [function, (next(_SERIAL), False), _UNKNOWN]
+        if before[2] is _UNKNOWN: before[2] = _content(_declaration_content(before[0]))
+        walk = _content(_declaration_content(function))
+        same = walk is not None and walk == before[2] or "content" in FORGET
+        return [function, before[1] if same else (next(_SERIAL), False), walk]
+
+
+# What a text reads of the program besides the functions themselves, each under (kind, name of a function):
+# a text depends on the answers that its emission asked for, never on a whole table.
+_SYMBOL, _EXTERNAL, _VOID, _WORD, _PASSED = "symbol", "external", "void result", "word result", "passed"
+
+
+def _whole(name):
+    """dict.name as a read of the whole table."""
+    def operation(self, *arguments):
+        self._all()
+        return getattr(dict, name)(self, *arguments)
+    return operation
+
+
+def _refused(name):
+    def operation(self, *arguments, **named):
+        raise TypeError(f"{type(self).__name__}.{name}: the emitter reads this table in a way that is not recorded")
+    return operation
+
+
+class _Recorded:
+    """For a dict of the emitter: every read that is not of one name is a read of the whole, and nothing writes."""
+    __slots__ = ()
+    for _name in ("__iter__", "__len__", "__eq__", "__ne__", "__or__", "__ror__", "__reversed__", "__repr__", "keys", "values", "items", "copy"):
+        locals()[_name] = _whole(_name)
+    for _name in ("__setitem__", "__delitem__", "__ior__", "pop", "popitem", "setdefault", "update", "clear"):
+        locals()[_name] = _refused(_name)
+    del _name
+    __hash__ = None
+
+
+class _Functions(_Recorded, _ObservedFunctions):
+    """_ObservedFunctions that records as well whether a name exists."""
+    __slots__ = ()
+
+    def _all(self): self.whole = True
+
+    def __contains__(self, name):
+        self.read[name] = None
+        return dict.__contains__(self, name)
+
+    def get(self, name, default=None):
+        self.read[name] = None
+        return dict.get(self, name, default)
+
+
+class _Table(_Recorded, dict):
+    """A table of the emitter by function name (function_symbols, _passed_buffers), recording each name asked."""
+    __slots__ = ("observed", "kind")
+
+    def _all(self): self.observed().whole = True
+
+    def __getitem__(self, name):
+        self.observed().read[self.kind, name] = None
+        return dict.__getitem__(self, name)
+
+    def get(self, name, default=None):
+        self.observed().read[self.kind, name] = None
+        return dict.get(self, name, default)
+
+    def __contains__(self, name):
+        self.observed().read[self.kind, name] = None
+        return dict.__contains__(self, name)
+
+
+class _Names:
+    """A set of function names of the emitter (external_functions, typed results) that answers for one name and records it.
+
+    It is no set: an operator or a method of sets is a TypeError or an AttributeError, never an unrecorded read."""
+    __slots__ = ("names", "observed", "kind")
+    __hash__ = None
+
+    def __contains__(self, name):
+        self.observed().read[self.kind, name] = None
+        return name in self.names
+
+    def __iter__(self):
+        self.observed().whole = True
+        return iter(self.names)
+
+    def __len__(self):
+        self.observed().whole = True
+        return len(self.names)
+
+    def __eq__(self, other):
+        self.observed().whole = True
+        return self.names == (other.names if type(other) is _Names else other)
+
+
+class _Memo(_Recorded, dict):
+    """An answer that the emitter keeps for the next body (result_bounds): who takes it has read what making it read.
+
+    It is asked with `in`, filled with [name] = and read with [name]; anything else is a read of the whole or refused."""
+    __slots__ = ("observed", "reads", "open")
+
+    def _all(self): self.observed().whole = True
+    get = _refused("get")
+
+    def __getitem__(self, name):
+        read, whole = self.reads[name]
+        observed = self.observed()
+        if "memo" not in FORGET: observed.read.update(dict.fromkeys(read))
+        observed.whole = observed.whole or whole
+        return dict.__getitem__(self, name)
+
+    def __contains__(self, name):
+        observed = self.observed()
+        if dict.__contains__(self, name):
+            read, whole = self.reads[name]
+            if "memo" not in FORGET: observed.read.update(dict.fromkeys(read))
+            observed.whole = observed.whole or whole
+            return True
+        self.open.append((name, observed.read, observed.whole))
+        observed.read, observed.whole = {}, False
+        return False
+
+    def __setitem__(self, name, value):
+        observed = self.observed()
+        self.reads[name] = (), True  # made without having been asked for: read by nobody that is known
+        while self.open:
+            opened, read, whole = self.open.pop()
+            inner, inner_whole = observed.read, observed.whole
+            read.update(inner)
+            observed.read, observed.whole = read, whole or inner_whole
+            if opened == name:
+                self.reads[name] = tuple(inner), inner_whole
+                break
+        dict.__setitem__(self, name, value)
+
+
+class _Recorder(_FragmentRecorder):
+    """_FragmentRecorder whose texts depend on facts of single functions, with the reason for each emission.
+
+    emitted_c compares the symbols, the external functions, the passed parameters and the declarations of the
+    whole program, so one function more emits every text again. Here the emitter's tables record each name that
+    a body asks for, and the answers are dependencies of its text beside the functions that it read. The modes
+    stay in the environment, and the types and names of the program in the facts, as a whole."""
+
+    def __init__(self, backend, held, contents):
+        super().__init__(backend, dict(held.fragments), held.environment, contents)
+        self.known = {key[0]: key for key in held.fragments}
+        self.emitted_functions, self.reason, self.tables, self.positions = [], None, None, {}
+        self.texts = {}  # key of a fragment of this request -> its text as generate() has it
+        self.reused = set()  # keys of the kept texts that this request used
+        # One object for each (what was read, its answer): most functions read the same few.
+        self.shared = {pair: pair for fragment in held.fragments.values() for pair in fragment.dependencies}
+
+    def _program_facts(self):
+        backend, ir = self.backend, self.backend.ir
+        if (backend.audit_ir or backend.trap_reports or backend.release_reports
+                or backend.debug_lines or backend.no_trap or backend.memory_limit is not None
+                or backend.provider_enabled or backend.task_file_pair_experiment
+                or ir.foreign_functions or ir.native_providers or ir.exports):
+            REASONS["a mode that keeps no text"] += 1
+            return None
+        if "facts" in FORGET: return ()
+        records = _content((
+            tuple((name, _declaration_content(record)) for name, record in ir.records.items()),
+            ir.closure_environments, sorted(ir.must_consume), sorted(ir.must_close),
+            ir.module_names, ir.made_names))
+        return records and (records[0],)
+
+    def set_environment(self, environment):
+        # Entries 6 to 8 are the symbols, the external functions and the passed parameters of every function.
+        super().set_environment((*environment[:6], *environment[9:]))
+        self.changed = self.environment is not None and self.previous_environment is not None and self.previous_environment != self.environment
+        if self.changed:
+            # Which one says where to look; every text is emitted again whichever it was.
+            REASONS["a fact of the program changed: " + ("a mode" if self.previous_environment[0] != self.environment[0] else "types, closures or names")] += 1
+        if self.environment is None: return
+        backend = self.backend
+        observed = self._functions = self._program.functions = _Functions(backend.ir.functions)
+        def current(): return self._functions
+        self.tables = plain = {_SYMBOL: backend.function_symbols, _PASSED: backend._passed_buffers, _EXTERNAL: backend.external_functions,
+                               _VOID: backend.typed_void_results, _WORD: backend.typed_word_results}
+        for attribute, kind in (("function_symbols", _SYMBOL), ("_passed_buffers", _PASSED)):
+            table = _Table(plain[kind])
+            table.observed, table.kind = current, kind
+            setattr(backend, attribute, table)
+        for attribute, kind in (("external_functions", _EXTERNAL), ("typed_void_results", _VOID), ("typed_word_results", _WORD)):
+            names = _Names()
+            names.names, names.observed, names.kind = plain[kind], current, kind
+            setattr(backend, attribute, names)
+        memo = backend.__dict__["result_bounds"] = _Memo(backend.__dict__.get("result_bounds", ()))
+        memo.observed, memo.reads, memo.open = current, {name: ((), True) for name in dict.keys(memo)}, []
+
+    def restore(self):
+        """After the bodies: the emitter has its own tables again, which the rest of generate() reads as a whole."""
+        if self.tables is None: return
+        backend, plain = self.backend, self.tables
+        backend.function_symbols, backend._passed_buffers, backend.external_functions = plain[_SYMBOL], plain[_PASSED], plain[_EXTERNAL]
+        backend.typed_void_results, backend.typed_word_results = plain[_VOID], plain[_WORD]
+        self.tables = None
+
+    def _fact(self, kind, name):
+        plain = self.tables[kind]
+        if kind is _SYMBOL: return plain.get(name)
+        if kind is not _PASSED: return name in plain
+        # The bindings are those of one lowering of the function: their places among its parameters are what a text reads.
+        found = self.positions.get(name)
+        if found is None:
+            bindings, function = plain.get(name, ()), dict.get(self._functions, name)
+            found = self.positions[name] = tuple(at for at, parameter in enumerate(function.attrs["params"]) if parameter.attrs["binding"] in bindings) if bindings else ()
+        return found
+
+    def _digest(self, name):
+        if type(name) is tuple: return self._fact(*name), False
+        found = self._digests.get(name, _UNKNOWN)
+        if found is _UNKNOWN:
+            function = dict.get(self._functions, name)
+            found = self._digests[name] = (None, False) if function is None else self._contents.digest(function)
+        return found
+
+    def lookup(self, function, signature):
+        found = super().lookup(function, signature)
+        if found is not None:
+            REASONS["kept"] += 1
+            text = unpacked(found.text)
+            key = function.value, signature, self._digest(function.value)[0]
+            self.texts[key] = text
+            self.reused.add(key)
+            return found if text is found.text else type(found)(text, found.helpers, found.uses_process, found.uses_network)
+        name = function.value
+        if self.environment is None: reason = "a mode that keeps no text"
+        else:
+            content, before = self._digest(name), self.known.get(name)
+            if content is None: reason = "content without a canonical form"
+            elif self.changed: reason = "a fact of the program changed"
+            elif before is None: reason = "new, or not kept by the last request"
+            elif before[1] != signature: reason = "its signature changed"
+            elif before[2] != content[0]: reason = "its content changed"
+            else:
+                kind = next((read for read, digest in self.previous[before].dependencies if self._digest(read) != (digest, False)), None)
+                reason = "a function that it read changed" if type(kind) is str else f"a fact that it read changed: {kind[0] if kind else 'none'}"
+        self.reason = reason
+        self.emitted_functions.append((str(function.token.file), name))
+        return None
+
+    def capture(self, body):
+        pending = self._pending
+        super().capture(body)
+        reason, self.reason = self.reason, None
+        if pending is not None and pending[0] not in self.staged:
+            # Emitted in every request: the text is not kept.
+            reason = "read the whole of a table" if self._functions.whole else "read a function without a canonical form"
+        elif pending is not None:
+            fragment, shared = self.staged[pending[0]], self.shared
+            self.texts[pending[0]] = body.text
+            kept = tuple(shared.setdefault(pair, pair) for pair in fragment.dependencies
+                         if "dependencies" not in FORGET and (pair[0][0] if type(pair[0]) is tuple else "functions") not in FORGET)
+            self.staged[pending[0]] = type(fragment)(fragment.body, kept, () if "types" in FORGET else fragment.types,
+                                                     () if "selections" in FORGET else fragment.selections)
+        if reason: REASONS[reason] += 1
+
+
+class NotChecked(Exception):
+    """The whole check finds a fault in files that the store took: there is no clean build to compare with."""
+
+
+def keep(store):
+    """Make a store that keeps its lowered modules keep their C text as well, from its next emit() on."""
+    if store.keep_lowered is None: program_join.keep(store)
+    store.keep_lowered.c = KeptC()
+    return store
+
+
+def emit(store, profile="hosted", verified=False):
+    """The C bundle of the checked program of store, as a clean build writes it; None if its modules cannot be joined.
+
+    The caller has checked the store (program_join.check_program). Nothing is kept of a request that fails."""
+    ir = program_join.lowered_program(store)
+    if ir is None: return None
+    held = getattr(store.keep_lowered, "c", None)
+    if held is None: held = KeptC()  # keeps nothing: a clean emission of the joined program
+    transaction = _EmissionTransaction({}, {}, None, None, None)
+    contents = transaction.contents = _Contents(held.facts, held, ir.functions)
+    digests = contents.digests
+    backend = object.__new__(CBackend)
+    backend._initialize(ir, profile=profile, _function_emission_reuse=transaction)
+    recorder = transaction.fragments = _Recorder(backend, held, contents)
+    def references(named, scan):
+        # The first call after the bodies: the names of each kept text that this request used, under its text of now.
+        recorder.restore()
+        names = held.names
+        transaction.previous_references = held.named, {text: names[key] for key, text in recorder.texts.items() if key in names}
+        return _EmissionTransaction.references(transaction, named, scan)
+    transaction.references = references
+    try: source, manifest = backend.generate()
+    finally: del transaction.references
+    result = CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry,
+                       recorder.hits, recorder.emitted)
+    if verified: verify(store, result, profile, ir, digests)
+    if getattr(store.keep_lowered, "c", None) is held:
+        kept = store.keep_lowered.c = KeptC()
+        texts, (kept.named, found) = recorder.texts, transaction.staged_references
+        for key, fragment in recorder.staged.items():
+            body = fragment.body
+            # A text is packed when it is used a second time: the request that emits it does not pay for that.
+            if type(body.text) is str and PACK and key in recorder.reused: fragment = type(fragment)(type(body)(packed(body.text), body.helpers, body.uses_process, body.uses_network), *[fragment.dependencies, fragment.types, fragment.selections])
+            kept.fragments[key] = fragment
+            names = found.get(texts[key])
+            if names is not None: kept.names[key] = names
+        kept.environment, kept.facts = recorder.environment, contents.staged
+        # Only functions of this program: what an edit replaced is let go.
+        kept.digests = {id(function): entry for function in ir.functions.values() if (entry := digests.get(id(function))) is not None}
+        kept.emitted = tuple(recorder.emitted_functions)
+    # The recorder and the emitter refer to each other, and so do the emitter and its callback (CEmissionSession._commit_emission).
+    transaction.fragments = recorder.backend = None
+    vars(backend).pop("declare_shared_for", None)
+    return result
+
+
+def _parts(result):
+    yield "C text", result.source
+    yield "manifest", result.manifest
+    yield "header of the units", result.native_header
+    yield "entry unit", result.native_entry
+    yield "names of the units", list(result.native_modules)
+    for name, text in result.native_modules.items(): yield f"unit {name}", text
+
+
+def difference(ours, theirs):
+    """The first part in which two bundles differ, with the place; None when they are equal."""
+    for (part, left), (_, right) in zip(_parts(ours), _parts(theirs)):
+        if left == right: continue
+        if type(left) is not str: return part, f"{str(left)[:80]} / {str(right)[:80]}"
+        at = next((at for at, (one, other) in enumerate(zip(left, right)) if one != other), min(len(left), len(right)))
+        line = left.count("\n", 0, at) + 1
+        return part, f"line {line}: {left[left.rfind(chr(10), 0, at) + 1:at + 60]!r} / {right[right.rfind(chr(10), 0, at) + 1:at + 60]!r}"
+    if len(ours.native_modules) != len(theirs.native_modules): return "names of the units", "another number of units"
+    return None
+
+
+def clean(store, profile="hosted"):
+    """The bundle of a clean build of the files of store."""
+    from crank_lang.frontend.modules import ModuleLoader
+    loader = ModuleLoader()
+    checker, diagnostics = loader.check(loader.discover(store.entry))
+    if diagnostics: raise NotChecked(diagnostics[0].code)
+    backend = CBackend(checker, profile=profile)
+    source, manifest = backend.generate()
+    return CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry, 0, 0)
+
+
+def verify(store, result, profile="hosted", ir=None, digests=None):
+    """result, after every kept part agreed with one that was made again. For tests and a mode that checks every answer.
+
+    A difference is a compiler error that names the module and the part. Three checks, each of which costs a walk
+    or an emission of the whole program: the kept content of each function is its content now; the joined program
+    emitted without kept text gives this bundle; and so does a clean build of the files."""
+    if ir is None: ir = program_join.join(store)
+    if digests is None: digests = getattr(store.keep_lowered, "c", KeptC()).digests
+    for name, function in ir.functions.items():
+        known = digests.get(id(function))
+        if known is None or known[0] is not function or len(known) != 3: continue
+        walk = _content(_declaration_content(function))
+        if known[2] is _UNKNOWN: known[2] = walk  # from here on a later verify() finds a write
+        elif known[2] != walk:
+            raise RuntimeError(f"compiler error: the kept content of {name} in {function.token.file} is not its content: a kept function was written into")
+    backend = CBackend(ir, profile=profile)
+    source, manifest = backend.generate()
+    again = CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry, 0, 0)
+    for other, how in ((again, "emitted without kept text"), (clean(store, profile), "of a clean build")):
+        found = difference(result, other)
+        if found is None: continue
+        part, detail = found
+        if part.startswith("unit "): where = f"module {part[5:]}"
+        else: where = _function_at(result, other, ir, backend) or "the program"
+        raise RuntimeError(f"compiler error: the C text with kept parts is not that {how}: {where}: {part}: {detail}")
+    return result
+
+
+def _function_at(ours, theirs, ir, backend):
+    """The module and function whose unit differs first, for the message."""
+    for name in ours.native_modules:
+        if ours.native_modules.get(name) != theirs.native_modules.get(name): return f"module {name}"
+    return None
