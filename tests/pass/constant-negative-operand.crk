@@ -1,0 +1,18 @@
+const PRODUCT: i32 = 2 * -1
+const SUM: i32 = 5 + -7
+const DIFFERENCE: i32 = 5 - -7
+const MASKED: i32 = 12 & -4
+const JOINED: i32 = 1 | -8
+const FLIPPED: i32 = 1 ^ -1
+const LARGE: u64 = 3 * 2000000000
+
+fn main() {
+    assert_equal(PRODUCT, -2)
+    assert_equal(SUM, -2)
+    assert_equal(DIFFERENCE, 12)
+    assert_equal(MASKED, 12)
+    assert_equal(JOINED, -7)
+    assert_equal(FLIPPED, -2)
+    assert_equal(LARGE, 6000000000)
+    print("constants ok")
+}

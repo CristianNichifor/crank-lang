@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 import copy
 import functools
+import operator
 import re
 import sys
 import weakref
@@ -1320,6 +1321,8 @@ _MODULE_CONSTANT_KINDS = frozenset({"const", "type_alias"})
 _CONSTANT_OWNING_NAMES = frozenset({"buffer", "ByteBuilder", "Slab", "IO"}) | ALLOCATOR_TYPES
 
 
+_CONSTANT_OPERATORS = {"+": "add", "-": "sub", "*": "mul", "&": "and_", "|": "or_", "^": "xor", "<<": "lshift", ">>": "rshift"}
+
 def _evaluate_constant(node, ty, values, evaluate):
     """Fold a constant initialiser with checked semantics in type ty."""
     kind = node.kind
@@ -1358,8 +1361,8 @@ def _evaluate_constant(node, ty, values, evaluate):
         if op == "/": value = abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1)
         elif op == "%": value = left - right * (abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1))
         elif op in {"+", "-", "*", "&", "|", "^", "<<", ">>"}:
-            value = {"+": left + right, "-": left - right, "*": left * right, "&": left & right,
-                     "|": left | right, "^": left ^ right, "<<": left << right, ">>": left >> right}[op]
+            # Only the operator itself runs: the right side of another one may be no valid shift.
+            value = getattr(operator, _CONSTANT_OPERATORS[op])(left, right)
         else:
             raise Fault("E705", f"Operator {op} is not allowed in a constant", node.token)
     else:
