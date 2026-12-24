@@ -1006,7 +1006,15 @@ def lower_with_native_evidence(checker, *, borrowed_dispatch=None):
     The evidence is None when the source has native-only features; the IR then
     carries the positive token, which every consumer reports unchanged.
     """
-    ir = lower(checker, borrowed_dispatch=borrowed_dispatch)
+    return _with_native_evidence(lower(checker, borrowed_dispatch=borrowed_dispatch))
+
+
+def _lower_owned_with_native_evidence(checker):
+    """The same for a checker of _compile_path_owned, which it consumes (see _lower_owned_fresh)."""
+    return _with_native_evidence(_lower_owned_fresh(checker))
+
+
+def _with_native_evidence(ir):
     if ir.source_native_only_token is not None:
         return ir, None
     return ir, LoweredNativeEvidence(ir, _token=_LOWERED_EVIDENCE_TOKEN)
