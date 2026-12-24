@@ -138,6 +138,12 @@ class StoreTests(unittest.TestCase):
         server = self.same(steps)
         self.assertEqual(list(server.stores.held), [str(self.folder / "main.crk")])
 
+    def test_a_raw_pointer_that_an_imported_module_exports(self):
+        raw = MIDDLE + "pub type Raw { at: MutPtr(u8) }\n"
+        steps = [("open", "main"), ("open", "middle"), ("change", "middle", raw), ("save", "middle"), ("change", "main", MAIN + "// x\n"),
+                 ("change", "middle", MIDDLE), ("save", "middle"), ("disk", "deep", DEEP + "pub fn raw(p: Ptr(u8)) { }\n"), ("change", "main", MAIN), ("disk", "deep", DEEP)]
+        self.same(steps)
+
     def test_random_sessions(self):
         for seed in range(6):
             with self.subTest(seed=seed):

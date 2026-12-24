@@ -537,6 +537,36 @@ class ModuleStoreTests(unittest.TestCase):
                 self.assertEqual([text for _, text in (*result.failures, *result.errors)], [], name)
         self.assertEqual({code: verdicts.count(code) > 10 for code in ("ok", "E410", "E414")}, {"ok": True, "E410": True, "E414": True}, verdicts)
 
+    def test_a_raw_pointer_that_a_module_exports_is_refused_in_its_own_file(self):
+        """E214 holds for every module of a program, not only for its entry (SPEC.md, "base:c types, pointers and callbacks")."""
+        self.write("deep.crk", "pub fn note(x: i32) -> i32 { return x }\n")
+        self.write("middle.crk", "import deep.{note}\npub fn sum(x: i32) -> i32 { return note(x) }\n")
+        self.write("main.crk", "import middle.{sum}\nfn main() -> i32 { return sum(1) }\n")
+        self.check()
+        exported = {
+            "pub type Cell { at: MutPtr(u8) }": ("Exported type Cell has the raw pointer field at", 17),
+            "type P = MutPtr(u8) pub type Cell { at: P }": ("Exported type Cell has the raw pointer field at", 37),
+            "pub(package) type Cell { at: []Ptr(u8) }": ("Exported type Cell has the raw pointer field at", 26),
+            "pub fn keep(p: Ptr(u8)) { }": ("Exported function keep takes a raw pointer in p", 13),
+            "pub fn keep(comptime T: Type, p: Ptr(T)) { }": ("Exported function keep takes a raw pointer in p", 31),
+            "type Cell { at: MutPtr(u8) } pub fn count(c: Cell) -> i32 { return 1 }": None,
+            "fn keep(p: Ptr(u8)) { }": None,
+        }
+        for table in ("", "[permissions]\nproject = []\n"):
+            self.write("crank.toml", table)
+            for name in ("deep", "middle"):
+                before = (self.folder / f"{name}.crk").read_text()
+                for text, expected in exported.items():
+                    with self.subTest(module=name, text=text, table=table):
+                        self.write(f"{name}.crk", before + text + "\n")
+                        self.check()  # the store and the ordinary check agree
+                        found = [d[:5] for d in whole(self.folder / "main.crk")]
+                        line = before.count("\n") + 1
+                        self.assertEqual(found, [("E214", expected[0], str(self.folder / f"{name}.crk"), line, expected[1])] if expected else [])
+                        # The module as the entry of a program gets the same answer.
+                        self.assertEqual([d[:5] for d in whole(self.folder / f"{name}.crk")], found)
+                self.write(f"{name}.crk", before)
+
     def test_the_table_counts_what_a_test_of_the_entry_reaches(self):
         self.write("crank.toml", '[collections]\nlib = "lib"\n[permissions]\nproject = []\n')
         (self.folder / "lib").mkdir()

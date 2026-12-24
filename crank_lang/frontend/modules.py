@@ -1572,9 +1572,13 @@ class ModuleLoader:
         program.attrs["made_at"] = entry_place(str(self.real(self._entry)), self.units)
         program.attrs["module_names"] = module_names(tuple(self.modules), self.real(self._entry), self.imports)
         return program
+    def public_names(self):
+        """The exported declarations of every module of the program, as the program names them."""
+        return frozenset(name for public in self.modules.values() for name in public.values())
     def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None):
         from crank_lang.frontend.instance_chains import release_owner
         from crank_lang.tooling.compiler_profile import phase
+        program.attrs["public_names"] = self.public_names()
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
         checker.source_folder = self.real(self._entry).parent if self._entry else None
