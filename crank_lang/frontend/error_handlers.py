@@ -750,7 +750,6 @@ def drop_unused_text(checker):
     if not generated: return
     used = _values_found([n for n in checker.program.children if not n.attrs.get("error_text")], _CALLED_KINDS,
                          [n.value for n in generated])
-    for n in generated:
-        if n.value not in used:
-            checker.program.children.remove(n)
-            checker.functions.pop(n.value, None)
+    unused = {n.value for n in generated if n.value not in used}
+    checker.program.children = [n for n in checker.program.children if not (n.attrs.get("error_text") and n.value in unused)]
+    for name in unused: checker.functions.pop(name, None)
