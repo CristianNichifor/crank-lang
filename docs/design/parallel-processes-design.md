@@ -1,6 +1,6 @@
 # Several child processes at once (design)
 
-Status: **proposal, not approved**, 2026-12-24. Nothing is built. It answers the first gap that `applications/build_tool` found:
+Status: **approved** by the owner, 2026-12-24, with all recommendations of section 6. Not built yet. It answers the first gap that `applications/build_tool` found:
 no program in Crank can keep several commands running. Times were measured once on a busy Linux machine; sizes are estimates.
 
 **Proposal.** `core:process` gets an owner for running children, `process.Children`, with `start` and `wait_any`. One thread
@@ -113,9 +113,9 @@ If slice 2 misses one of them, stop and report.
 
 Left out until a program asks: a time budget for `wait_any`, stopping one child by its tag, input for a child, process groups, `run_all`.
 
-## 6. Decisions for the owner
+## 6. Decisions
 
-| Id | Question | Recommendation |
+| Id | Question | Decided 2026-12-24 |
 | --- | --- | --- |
 | PP-1 | Build c, and neither a nor b now? | Yes. It alone gives a true `--jobs`, and b can follow in Crank |
 | PP-2 | What happens to children whose owner is destroyed? | Kill and reap the direct ones. The other choice, waiting for them, can hang an error path forever |
