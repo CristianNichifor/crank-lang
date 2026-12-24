@@ -388,6 +388,7 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
     interfaces maps each sibling read for E299 to (source, import token). These bytes
     are pinned too, but the other target's bodies are not part of this build."""
     from crank_lang.frontend.modules import PROJECT_COLLECTION
+    from crank_lang.frontend.target_files import asked
     pinned = pinned_roots(roots)
     if not pinned: return
     project_root = roots.get(PROJECT_COLLECTION)
@@ -404,6 +405,7 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
             if owner is not None: reached.append((path, owner, token))
     if not reached: return
     project, lock_path, config = lock_place(entry)
+    asked(lock_path)
     package = read_package(config, roots) if config is not None else None
     lock_sha256 = None
     if not _unlocked and (config is not None or lock_path.is_file()):

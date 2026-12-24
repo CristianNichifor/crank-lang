@@ -15,7 +15,7 @@ SOURCE_SUFFIX = ".crk"
 _BASE_ATOMIC = (Path(__file__).parents[2] / "base" / "atomic.crk").resolve()
 from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_MODULE_TYPES, C_OPERATIONS
-from crank_lang.frontend.target_files import TARGET_RESTRICTED_MODULES, PLATFORMS, TARGETS, require_platform_module, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
+from crank_lang.frontend.target_files import TARGET_RESTRICTED_MODULES, PLATFORMS, TARGETS, asked, require_platform_module, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
 from crank_lang.semantics.affine import Affine
 from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, entry_place, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
@@ -248,7 +248,8 @@ BASE_MODULES = frozenset({"fixed_buffers", "mem", "pool", "views"}) | BASE_DIREC
 
 def in_bundled_folder(path):
     """Whether a module file is shipped with the compiler: in base/ or core/, at any depth."""
-    return any(is_below(path, folder) for folder in _BUNDLED_FOLDERS)
+    # In a fixed order: that of a set of paths differs between checkouts, and most of these files are in core/.
+    return is_below(path, BUNDLED_CORE) or is_below(path, BUNDLED_CORE.parent / "base")
 
 
 def bundled_root(collection, module_path):
@@ -308,6 +309,7 @@ def _checked_collection_table(table):
             raise ValueError(f"Collection {name} is built in and cannot be rebound")
         if not _COLLECTION_NAME.fullmatch(name):
             raise ValueError(f"Collection name {name!r} is not an identifier")
+        asked(table[name])
         try: root = table[name].resolve()
         except (OSError, RuntimeError) as error:
             raise ValueError(f"Cannot resolve collection {name} directory {table[name]}: {error}") from None
@@ -376,6 +378,8 @@ def nearest_config(entry, seen=None):
             break
         listed.append(folder)
         config = folder / CONFIG_FILE
+        asked(folder)
+        asked(config)
         try: names = os.listdir(folder)
         except OSError: names = [CONFIG_FILE] if os.path.lexists(config) else []
         for name in names:
@@ -792,6 +796,7 @@ class ModuleLoader:
         if len(self.active)>128: self.error("E201","Import nesting exceeds 128 modules",import_token)
         if path in self._active_paths: self.error("E201", import_cycle_message(self.active, path), import_token)
         if path in self.modules: return self.modules[path]
+        asked(path)
         if path in self.inline_sources: source = self.inline_sources[path]
         elif not self.source_exists(path): self.error("E202", f"Module file not found: {path}", import_token)
         else: source = self.read_source(path)

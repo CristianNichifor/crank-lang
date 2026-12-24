@@ -13,6 +13,9 @@ fail with E172 and the second must return an explanation.
 ./crank --explain E172 --json
 ```
 
+For repeated repairs, keep `./crank check FILE --json --watch` running and read
+one line after each save.
+
 1. Record the source range, root binding, borrowed projection, first borrower
    and conflicting operation. Inspect deferred uses and outstanding task handles.
 2. In the control, the first task holds one half and the second asks for the
