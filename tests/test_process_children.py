@@ -194,8 +194,8 @@ class Programs:
 
     def test_statuses_output_and_order(self):
         said = self.run_program("pool", 4, 3, "import time; time.sleep(1); print('late', end='')",
-                                "import sys; print('abc', end=''); sys.stderr.write('four'); sys.exit(7)", "")
-        # The one without a script is the interpreter reading an empty standard input.
+                                "import sys; print('abc', end=''); sys.stderr.write('four'); sys.exit(7)",
+                                "import sys; sys.exit(len(sys.stdin.read()))")  # its standard input is empty
         self.assertEqual(sorted(said), ["0 0 3 0 true false", "1 7 3 3 false true", "2 0 0 0 false false"])
         self.assertEqual(said[-1], "0 0 3 0 true false")
 
