@@ -59,9 +59,10 @@ PROGRAM_ACTIONS = {"check", "test", "run"}
 
 
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
-             memory_limit=None, test_filter=None, program_args=(), coverage=False, *, live_stdio=False):
+             memory_limit=None, test_filter=None, program_args=(), coverage=False, *, live_stdio=False, owned=False):
+    """owned: compiled comes from _compile_path_owned, and the caller reads no tree of it afterwards."""
     from crank_lang.frontend.frontend import compile_source, Fault, error_messages, reject_foreign_features
-    from crank_lang.ir.ir import lower_with_native_evidence
+    from crank_lang.ir.ir import _lower_owned_with_native_evidence, lower_with_native_evidence
     start = time.perf_counter()
     if compiled is None: ast, parser, checker, diagnostics = compile_source(source)
     else:
@@ -73,7 +74,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
         checker.include_tests = action in {"check", "test"}
         permissions = getattr(checker, "permissions", None)
         if action == "effects": checker.permissions = None  # the report marks what the table refuses
-        try: typed, native_evidence = lower_with_native_evidence(checker)
+        try: typed, native_evidence = (_lower_owned_with_native_evidence if owned else lower_with_native_evidence)(checker)
         except Fault as e: diagnostics = [e.diagnostic]
     output = []
     chunks = []
@@ -1428,7 +1429,13 @@ def run_command(folders):
             raise ValueError("--coverage requires --backend interpreter or all")
         # The interpreter runs the files for native, or for the target in the name of args.file.
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
-        ast, checker, diagnostics, sources = compile_path(args.file, target=target, platform=platform)
+        # A check reads no tree after lowering, so that may consume the trees. --strict-unsafe reads them before it.
+        owned = args.command == "check" and not args.strict_unsafe
+        if owned:
+            from crank_lang.frontend.modules import _compile_path_owned
+            ast = None
+            checker, diagnostics, sources = _compile_path_owned(args.file, target=target, platform=platform)
+        else: ast, checker, diagnostics, sources = compile_path(args.file, target=target, platform=platform)
         if args.command == "check": diagnostics = check_target_imports(checker, diagnostics, target)
         diagnostics = unsafe_policy(args, checker, diagnostics)
         checker.testing = args.command == "test"  # crank test does not limit the project itself
@@ -1517,7 +1524,7 @@ def run_command(folders):
             return also_doc_examples(args, 1 if failed or status else 0)
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
                           memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args,
-                          coverage=getattr(args, "coverage", False), live_stdio=args.command == "run" and not args.json)
+                          coverage=getattr(args, "coverage", False), live_stdio=args.command == "run" and not args.json, owned=owned)
         doc_sources = [(sources, target)]
         if args.command == "check" and result["ok"] and target is None and checker.target_files:
             result = check_other_targets(args, source, checker, result, doc_sources)

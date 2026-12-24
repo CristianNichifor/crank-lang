@@ -1,4 +1,6 @@
 """The CLI build consumes its private parse through owned expansion and lowering."""
+import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -52,6 +54,32 @@ class OwnedBuildTests(unittest.TestCase):
                 except Exception as error:
                     owned_wasm = repr(error)
                 self.assertEqual(public_wasm, owned_wasm)
+
+    def test_a_check_consumes_its_trees_and_answers_as_public_lowering(self):
+        import crank
+        lowered, real = [], ir._lower_owned_fresh
+
+        def owned(checker, **options):
+            lowered.append(checker)
+            return real(checker, **options)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'main.crk'
+            # A program without a fault, a use after a move, which lowering finds, and one of the checker.
+            for source, code in ((SOURCE, None), (SOURCE + 'fn use(b:Buffer(u8)){let c=move b let d=move b print(c.len+d.len)}\n', 'E160'),
+                                 (SOURCE + 'fn bad()->i32{return missing}\n', 'E101')):
+                with self.subTest(code):
+                    path.write_text(source)
+                    program, checker, diagnostics, _ = compile_path(path)
+                    expected = crank.evaluate(source, 'check', str(path), compiled=(program, checker, diagnostics))
+                    self.assertEqual([issue['code'] for issue in expected['issues']] or [None], [code])
+                    lowered.clear()
+                    with patch.object(ir, '_lower_owned_fresh', owned), patch('sys.stdout', new_callable=io.StringIO) as out, \
+                            patch('sys.argv', ['crank', 'check', str(path), '--json']):
+                        self.assertEqual(crank.main(), 0 if code is None else 1)
+                    found = json.loads(out.getvalue())
+                    for held in (found, expected): held.pop('milliseconds')
+                    self.assertEqual(found, expected)
+                    self.assertEqual(len(lowered), 0 if code == 'E101' else 1)
 
     def test_owned_build_skips_concrete_root_copies_and_consumes_checker(self):
         with tempfile.TemporaryDirectory() as directory:
