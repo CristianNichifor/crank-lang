@@ -91,6 +91,15 @@ class EscapingClosureTests(unittest.TestCase):
                     lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                     self.assertEqual(lines, expected)
 
+    def test_owned_parameters_and_captures_of_any_name(self):
+        fixture = ROOT / 'tests' / 'pass' / 'closure-escaping-owned-parameters.crk'
+        expected = fixture.read_text(encoding='utf-8').splitlines()[0].removeprefix('// expect: ')
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend, str(fixture)],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], [expected])
+
     def test_generic_data_is_captured_in_both_forms(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):

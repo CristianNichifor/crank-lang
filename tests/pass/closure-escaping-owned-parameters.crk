@@ -1,0 +1,25 @@
+// expect: 126 3 114 0
+// An own fn may take owners, and may capture a local of any name.
+import "base:mem"
+type Row { items: Buffer(i32), n: i32 }
+
+fn main() -> mem.ArenaError!void {
+    mut heap = system_allocator()
+    mut arena1 = try arena(mut heap, 4096)
+    let environment = 2
+    let space = 1
+    mut sums = [3]i32 { 0, 0, 0 }
+    if true {
+        let f = try closure_in(mut arena1, fn [copy environment](b: Buffer(i32), r: Row, n: i32) -> i32 { return b[0] * 100 + r.items[0] * 10 + n * environment })
+        let g = try closure_in(mut arena1, fn [copy space](b: Buffer(i32), r: Row, n: i32) -> i32 {
+                let kept = move b
+                return kept[1] + r.n - n * space
+        })
+        sums[0] = f(try buffer.fill(mut heap, 2, 1), Row { items: try buffer.fill(mut heap, 2, 2), n: 5 }, 3)
+        sums[1] = g(try buffer.fill(mut heap, 2, 1), Row { items: try buffer.fill(mut heap, 2, 2), n: 5 }, 3)
+        let inner = try closure_in(mut arena1, fn [copy environment, copy space](x: i32) -> i32 { return x * environment + space })
+        let outer = try closure_in(mut arena1, fn [](h: own fn(i32) -> i32, n: i32) -> i32 { return h(n) + h(1) })
+        sums[2] = outer(move inner, 55)
+    }
+    print(sums[0], sums[1], sums[2], live_allocations())
+}
