@@ -402,7 +402,7 @@ fn main() -> Error!void { print(try run()) }
         # ordinary buffer push above may grow and keeps its original path.
         c = re.sub(r'(?m)^#line .*\n', '', c)
         self.assertEqual(c.count(' < UNI_ALLOCATION_LIMIT);'), 1)
-        self.assertRegex(c, r'} else \{\s+uni_usize (u_v_\d+) = (u_buffer_\d+)->len;\s+'
+        self.assertRegex(c, r'} else \{\s+(?:UNI_HIDDEN )?uni_usize (u_v_\d+) = (u_buffer_\d+)->len;\s+'
                             r'#ifndef __wasm__\s+UNI_ASSUME\(\1 < UNI_ALLOCATION_LIMIT\);\s+'
                             r'#endif\s+\2->data\[\1\] = ')
         # Direct Wasm: the same module built without the proof is larger by the four checks.

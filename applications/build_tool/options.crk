@@ -2,26 +2,32 @@ module applications.build_tool.options
 
 import "base:mem"
 import "core:bytes"
+import "core:parse" as numbers
 
 pub error Error {
     include mem.Error,
-    Usage = "usage: build_tool [--list | --dry-run] [--file NAME] [TARGET...]",
+    Usage = "usage: build_tool [--list | --dry-run] [--jobs N] [--file NAME] [TARGET...]",
 }
+
+// Each command that runs holds four open files.
+const MOST_JOBS: usize = 128
 
 pub enum Mode { Build, DryRun, List }
 impl Equal for Mode from fields
 
 // Without targets every one is meant.
-pub type Options { mode: Mode, file: Buffer(u8), targets: Buffer(Buffer(u8)) }
+pub type Options { mode: Mode, jobs: usize, file: Buffer(u8), targets: Buffer(Buffer(u8)) }
 
 // Each argument ends with a NUL.
 pub fn parse(space: mut Allocator, arguments: []u8) -> Error!Options {
     mut options = Options {
         mode: Mode.Build,
+        jobs: 1,
         file: try clone(mut space, "build.targets"),
         targets: try buffer.reserve(Buffer(u8), mut space, 0),
     }
     mut wants_file = false
+    mut wants_jobs = false
     mut start: usize = 0
     while start < arguments.len {
         let word = bytes.until(arguments, 0, start)
@@ -29,25 +35,32 @@ pub fn parse(space: mut Allocator, arguments: []u8) -> Error!Options {
         if wants_file {
             options.file = try clone(mut space, word)
             wants_file = false
+        } else if wants_jobs {
+            options.jobs = numbers.value(usize, word) catch fail Error.Usage
+            if options.jobs == 0 or options.jobs > MOST_JOBS { fail Error.Usage }
+            wants_jobs = false
         } else if word == "--list" { options.mode = Mode.List }
         else if word == "--dry-run" { options.mode = Mode.DryRun }
         else if word == "--file" { wants_file = true }
+        else if word == "--jobs" { wants_jobs = true }
         else if bytes.starts_with(word, "-") { fail Error.Usage }
         else { try buffer.push(mut options.targets, try clone(mut space, word)) }
     }
-    if wants_file { fail Error.Usage }
+    if wants_file or wants_jobs { fail Error.Usage }
     return move options
 }
 
 test "options and targets come in any order" {
     mut heap = system_allocator()
-    let all = try parse(mut heap, "app\x00--dry-run\x00--file\x00other\x00lib\x00")
+    let all = try parse(mut heap, "app\x00--dry-run\x00--file\x00other\x00--jobs\x0012\x00lib\x00")
     assert(all.mode == Mode.DryRun)
     assert_equal(view(all.file), "other")
+    assert_equal(all.jobs, 12)
     assert_equal(all.targets.len, 2)
     assert_equal(view(all.targets[1]), "lib")
     let none = try parse(mut heap, "")
     assert(none.mode == Mode.Build)
+    assert_equal(none.jobs, 1)
     assert_equal(view(none.file), "build.targets")
 }
 
@@ -61,5 +74,12 @@ test "wrong options are refused" {
     assert(is_refused("--file\x00"))
     assert(is_refused("--lists\x00"))
     assert(is_refused("-l\x00"))
+    assert(is_refused("--jobs\x00"))
+    assert(is_refused("--jobs\x000\x00"))
+    assert(is_refused("--jobs\x00-1\x00"))
+    assert(is_refused("--jobs\x00\x00"))
+    assert(is_refused("--jobs\x00x\x00"))
+    assert(is_refused("--jobs\x00129\x00"))
+    assert(is_refused("--jobs\x0099999999999999999999\x00"))
     assert(!is_refused("--list\x00"))
 }

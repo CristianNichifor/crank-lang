@@ -8,7 +8,8 @@ A store lives in one process and belongs to one entry file. It keeps a module wh
 source, its import targets and everything it used of other interfaces stay the same.
 
 A store only ever answers "no fault", with the warnings. Any fault or construct that needs the whole
-program sends the program through the ordinary check, whose diagnostics are the answer.
+program sends the program through the ordinary check, whose diagnostics are the answer. A store of a
+session also answers for one faulty module (module_faults.py).
 """
 from dataclasses import dataclass
 from hashlib import sha256
@@ -91,11 +92,15 @@ class ModuleStore:
         try:
             self._start()
             self.module(self.entry)
-            self._whole_program_rules()
-            warnings = [found for path in (*self.modules[self.entry].reach, self.entry) for found in self.modules[path].warnings]
-            return Checked([], in_source_order(warnings), self.rechecked, None)
+            return self.finished()
         except Fault as fault: raise WholeProgram(fault.diagnostic.code) from fault
         except RecursionError: raise WholeProgram("nesting") from None
+
+    def finished(self):
+        """The answer once every module was checked."""
+        self._whole_program_rules()
+        warnings = [found for path in (*self.modules[self.entry].reach, self.entry) for found in self.modules[path].warnings]
+        return Checked([], in_source_order(warnings), self.rechecked, None)
 
     def crowded(self):
         """Whether a session should start another store: this one remembers too many files that are not in the program."""
@@ -104,8 +109,10 @@ class ModuleStore:
     def check_resident(self):
         """check_modules() for a store that a session keeps: what the program does not import any more goes."""
         found = self.check_modules()
-        self.modules = {path: self.modules[path] for path in (*self.modules[self.entry].reach, self.entry)}
+        self.keep_reached()
         return found
+
+    def keep_reached(self): self.modules = {path: self.modules[path] for path in (*self.modules[self.entry].reach, self.entry)}
 
     def _check_whole(self, reason):
         loader = ModuleLoader()
@@ -133,11 +140,7 @@ class ModuleStore:
             seen.add(path)
             pending += self._read(path, loader)
             self.number(path)
-        # crank.lock and allow-unsafe hold for a check from the cache too: E802 and E805 send it to the whole check.
-        from crank_lang.frontend.lockfile import check_pinned
-        check_pinned(self.entry, [(path, name, targets[name], token) for path, (spellings, targets) in self.targets.items()
-                                  for name, token in spellings if name in targets],
-                     self.named, {str(path): source for path, source in self.sources.items()}, self.digests)
+        self.check_pins()
         self.held = {path: self.held[path] for path in self.sources}
         # Names follow from the files and the imports alone, so they stay while both do.
         read = len(self.files), [found[:3] for found in self.imports]
@@ -147,6 +150,11 @@ class ModuleStore:
         if self.names()[:len(self.checked_names)] != self.checked_names: self.modules.clear()
         self.checked_names = self.names()
         if self.keep_lowered: self.keep_lowered.started(self)
+
+    def check_pins(self):
+        """crank.lock and allow-unsafe hold for a check from the cache too: E802 and E805 send it to the whole check."""
+        from crank_lang.frontend.lockfile import check_pinned
+        check_pinned(self.entry, self.imports, self.named, {str(path): source for path, source in self.sources.items()}, self.digests)
 
     def _read(self, path, loader):
         asked(path)
@@ -161,6 +169,9 @@ class ModuleStore:
             program = self.parsed[path] = self._parse(path)
             if any(_FOREIGN & node.attrs.keys() for node in program.children): raise WholeProgram("C interface")
             spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
+        return self._follow(path, spellings, loader)
+
+    def _follow(self, path, spellings, loader):
         # Links and files may have changed since the last request, so every import is resolved again.
         targets = {name: self._file(loader.resolve_import(path, name)) for name, _ in spellings if name not in COMPILER_MODULES}
         self.targets[path] = spellings, targets
@@ -231,7 +242,10 @@ class ModuleStore:
             if target not in self.texts: self._read_unnamed(target)
 
     def _current(self, known):
-        if known.source != self.texts[known.path] or known.targets != self.targets[known.path][1]: return False
+        return known.source == self.texts[known.path] and known.targets == self.targets[known.path][1] and self._current_below(known)
+
+    def _current_below(self, known):
+        """Whether everything that a module used of others is as it was."""
         for path in known.reach:
             if path not in self.modules and path not in self.texts and not self.exists(path): return False
             self.module(path)
@@ -242,14 +256,19 @@ class ModuleStore:
 
     def _check(self, path):
         program = self.parsed.pop(path, None) or self._parse(path)
-        self.modules.pop(path, None)
+        known = self.modules.pop(path, None)
         module = CheckedModule(path, self.texts[path], *self.targets[path])
         module.tasks = path in self.tasks
-        if self.keep_lowered: self.keep_lowered.check(module, ModuleUnit(self, path, program), self.permissions is not None)
-        else: module.check(ModuleUnit(self, path, program), self.permissions is not None)
+        unit = ModuleUnit(self, path, program)
+        try: (self.keep_lowered or module).check(*(module, unit) if self.keep_lowered else (unit,), self.permissions is not None)
+        except Fault as fault: return self.refused(module, unit, known, fault)
         module.warned = {held: self.texts[held] for held in (path, *module.reach) if any(found.token.file == str(held) for found in module.warnings)}
         self.modules[path] = module
         self.rechecked.append(str(path))
+
+    def refused(self, module, unit, known, fault):
+        """What to do about a fault of a module, which was known as it was before."""
+        raise fault
 
     def _whole_program_rules(self):
         """What no single module can see. Modules without a C symbol or an own fn leave two such rules.

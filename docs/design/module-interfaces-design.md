@@ -294,7 +294,10 @@ in one process. Slice E puts it on disk and behind `crank check`.
   imports. A function of another module has no body there, only facts: `ProgramIR.imported`.
 - The store answers only "no fault", with the warnings of each module. After any fault it runs the
   ordinary check, so the message of a fault never comes from the new path. The tests compare the
-  first fault all the same.
+  first fault all the same. In `crank check --watch` and the language server the store also gives the
+  diagnostics of one faulty module, while its last sound form stands in for its importers
+  (`module_faults.py`). Two faulty modules, a changed interface and messages that depend on the whole
+  program still go to the ordinary check.
 - A module keeps its number for the life of the store.
 - A module with a file per target is checked whole: its files are compared with each other, and
   `crank check` checks such a program for each target.

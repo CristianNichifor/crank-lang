@@ -161,21 +161,55 @@ class StoreTests(unittest.TestCase):
         editor.server.finish_analyses(lambda: False)
         for entry in editor.server.analyses: self.assertTrue(editor.server.analyses.unfinished(entry).made.sources[str(editor.path("middle"))].endswith("// 2\n"))
 
-    def test_half_a_word_does_not_reach_the_stores(self):
+    def test_half_a_word_needs_no_ordinary_check(self):
         editor = Editor(self.folder)
         for step in (("open", "middle"), ("open", "main"), ("change", "middle", MIDDLE + "// 1\n")): editor.step(*step)
-        with patch.object(Stores, "check", side_effect=AssertionError("asked")):
+        with patch.object(Server, "_analyse", side_effect=AssertionError("asked")):
             self.assertEqual(sum(len(message["params"]["diagnostics"]) for message in editor.step("change", "middle", MIDDLE + "fn half( {")), 1)
         self.assertEqual(set(editor.server.stores.held), {str(editor.path("middle")), str(editor.path("main"))})
+
+    def test_a_fault_of_ownership_stays_after_the_save_that_showed_it(self):
+        moved = MAIN + "fn twice() -> mem.Error!void {\n    mut heap = system_allocator()\n    let own = try buffer.reserve(u8, mut heap, 4)\n    let other = move own\n    let more = move own\n}\n"
+        editor = Editor(self.folder)
+        for step in (("open", "main"), ("change", "main", MAIN + "// 1\n")): editor.step(*step)
+        with patch.object(Server, "_analyse", side_effect=AssertionError("asked")):
+            self.assertEqual(editor.step("change", "main", moved)[0]["params"]["diagnostics"], [])  # as without a store
+            found = editor.step("save", "main")
+        self.assertEqual([item["code"] for item in found[0]["params"]["diagnostics"]], ["E160"])
+        editor.server.finish_analyses(lambda: False)
+        self.assertEqual(editor.sent(), [])
+
+    def test_half_a_word_leaves_the_answers_around_it(self):
+        editor = Editor(self.folder)
+        for step in (("open", "middle"), ("change", "middle", MIDDLE + "// 1\n")): editor.step(*step)
+        places = [("middle", needle) for needle in ("choose", "pick(a", "p.b", "b: []u8")]
+        def asked(): return [editor.ask(method, place, {})[0] for method in ("hover", "definition") for place in places]
+        def lines(answers, by):
+            """The answers with every place in middle.crk moved down by so many lines."""
+            answers = json.loads(json.dumps(answers))
+            for answer in answers:
+                for item in answer if isinstance(answer, list) else [answer]:
+                    if item.get("uri", "").endswith(("middle.crk", "None")) or "uri" not in item:
+                        for end in ("start", "end"): item["range"][end]["line"] += by
+            return answers
+        sound = asked()
+        self.assertTrue(all(sound))
+        editor.step("change", "middle", "fn half( {\n" + MIDDLE + "// 1\n")
+        found = asked()
+        for answer in found[:len(places)]: self.assertNotIn("Inferred effects", answer["contents"]["value"])
+        self.assertEqual([answer["range"] for answer in found[:len(places)]], [answer["range"] for answer in lines(sound[:len(places)], 1)])
+        self.assertEqual(found[len(places):], lines(sound[len(places):], 1))
+        editor.step("change", "middle", MIDDLE.replace("pick(a, b)", "pi(ck(a, b)") + "// 1\n")
+        self.assertIsNone(editor.ask("hover", ("middle", "pi(ck"), {})[0])  # the name under edit
 
     def test_a_wrong_store_is_put_right(self):
         editor = Editor(self.folder)
         editor.step("open", "middle")
         real = Stores.check
-        def blind(stores, entry, buffers, make):
-            store = real(stores, entry, {**buffers, entry: MIDDLE}, True)
+        def blind(stores, entry, buffers, make, ownership):
+            found, store = real(stores, entry, {**buffers, entry: MIDDLE}, True)
             store.sources[Path(entry)] = buffers[entry]
-            return store
+            return found, store
         with patch.object(Stores, "check", blind): sent = editor.step("change", "middle", MIDDLE + "fn broken() { missing() }\n")
         self.assertEqual(sent[0]["params"]["diagnostics"], [])
         editor.server.finish_analyses(lambda: False)

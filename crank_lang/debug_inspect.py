@@ -52,6 +52,12 @@ def _variant(info, tag):
     return variants[tag - 1]
 
 
+def element_type(ty):
+    """The element of a view, a buffer or a fixed array, else None."""
+    match = re.fullmatch(r"\[\d*\](.+)|Buffer\((.+)\)", ty)
+    return match and (match[1] or match[2])
+
+
 def inspect_value(expression, lookup, types):
     """lookup(name) returns (str(Ty), gdb.Value or nested mapping or None).
 
@@ -70,7 +76,12 @@ def inspect_value(expression, lookup, types):
             ty, value = "usize", _member(value, name)
         else:
             raise ValueError(f"no field {name} on {ty}")
+    display = re.sub(r"@data_\d+|\bm\d+__\w+", lambda m: types.get(m[0], {}).get("name", m[0]), ty)
+    return f"{display} = {render_value(ty, value, types)}"
 
+
+def render_value(ty, value, types, contents=None):
+    """The text of one value. contents(type, value, render) may read what a view points to; the default never does."""
     remaining = 128
 
     def render(t, v, depth=0):
@@ -80,6 +91,8 @@ def inspect_value(expression, lookup, types):
             return "<optimized out>"
         if depth >= 16:
             return "..."
+        if contents is not None and (shown := contents(t, v, lambda t, v: render(t, v, depth + 1))) is not None:
+            return shown
         info = types.get(t, {})
         if "variants" in info:
             niche = info.get("niche")
@@ -134,5 +147,4 @@ def inspect_value(expression, lookup, types):
             return {0: "running", 1: "cancelled", 2: "deadline exceeded"}.get(state, "<unknown state>")
         return "<opaque>"
 
-    display = re.sub(r"@data_\d+|\bm\d+__\w+", lambda m: types.get(m[0], {}).get("name", m[0]), ty)
-    return f"{display} = {render(ty, value)}"
+    return render(ty, value)

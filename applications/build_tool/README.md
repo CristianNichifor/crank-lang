@@ -42,11 +42,12 @@ beneath the working directory: `src/a.c`, not `./src/a.c` or `../a.c`. `needs`, 
 ## Usage
 
 ```text
-build_tool [--list | --dry-run] [--file NAME] [TARGET...]
+build_tool [--list | --dry-run] [--jobs N] [--file NAME] [TARGET...]
 ```
 
 Without a `TARGET` all are meant. `--list` prints the names in the order of the build,
 `--dry-run` the commands that would run. `--file` reads another file than `build.targets`.
+`--jobs N` runs up to N commands at once, from 1 to 128; without it one runs at a time.
 
 Every mistake in the file is said before anything runs, in the order of the lines, as
 `file:line:column: message`: an unknown key, a target that is missing or there twice, a cycle with
@@ -54,6 +55,17 @@ its way (`a -> b -> a`), an input that no target makes and that is not there, an
 two targets, an input made by a target that is not needed.
 
 The status is 0, or 1 when a command failed, or 2 when the tool itself stopped, with the reason on standard error.
+
+## Several commands at once
+
+With `--jobs 2` or more a command starts as soon as all that its target needs is made and fewer than N
+run. The tool says each command when it has ended, followed by all that it wrote to the standard
+output, so the output of two commands never mixes. What it wrote to the standard error comes whole as well, at the
+same moment. The order is that of the ends, and it can differ from one build to the next. These commands
+read an empty standard input, and at most 16 MiB of each stream are kept. When one fails, no other
+starts, and those that run may end and are kept. When the tool stops itself with status 2, it kills them.
+
+With one job nothing of this holds: the tool says the command first, and the command has the standard streams of the tool.
 
 ## What is out of date
 
@@ -69,9 +81,7 @@ can run fewer commands than it says.
 
 ## Limits
 
-- One command runs at a time. `process.run_inherit` waits for its program, and a task that starts one runs on
-  its caller, so there is no `--jobs`.
-- A command writes to the standard output and error of the tool, and reads its standard input.
+- With `--jobs` a long command says nothing until it has ended.
 - Native only: Wasm cannot start programs (E209). The tests in `checks.crk` run on all backends.
 
 The code in `plan/` takes the target file apart and may use nothing of the host. `oracle.py`

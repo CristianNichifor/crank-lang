@@ -69,6 +69,10 @@ def copy_form(value):
     return deepcopy(value)
 
 
+_COMPARED_AS_DATA = frozenset({"exported_constants", "exported_aliases", "trait_table"})  # in surface and forms
+_BY_DECLARATION = frozenset({"type_operands", "runtime_arity", "type_spellings"})
+
+
 class CheckedModule(PlainData):
     """A module without a fault."""
 
@@ -89,7 +93,7 @@ class CheckedModule(PlainData):
         self.calls = {}                         # host_uses.module_calls, under a table of permissions
         self.tasks = False                      # whether it uses a form of task.* or time.*
         self.makes_arenas = self.asks_arenas = False  # for the arenas of tasks, module_store._whole_program_rules
-        self._digests = {}
+        self._digests, self._declarations = {}, {}
 
     def check(self, unit, permissions):
         program = unit.discover(self.path)
@@ -101,22 +105,29 @@ class CheckedModule(PlainData):
         if unit.number: self._declare(unit)
         if unit.store.keep_lowered: program.attrs["first_closure"] = (unit.number + 1) << 32  # program_join.py
         with unit.own_passes(program):
+            unit.stage = "check"
             checker, diagnostics = unit.check(program)
             if diagnostics:
-                first = diagnostics[0]
-                raise Fault(first.code, first.message, first.token, first.hint)
+                self.warnings, unit.stage = checker.warnings, "found"
+                fault = Fault(diagnostics[0].code, "", diagnostics[0].token)
+                fault.diagnostic, fault.more = diagnostics[0], tuple(diagnostics[1:])
+                raise fault
+            unit.stage = "lower"
             checker.include_tests = not unit.number
             self.analysed = [name for name, form in self.forms.items() if form.kind == "fn" and not compiled_by_importers(form) and not form.attrs.get("trait_dispatch")]
             # The forms kept for importers are copies, so lowering may consume the trees of this unit.
             # Kept modules are joined (program_join.py), so no two of them may number a binding alike.
             if unit.store.keep_lowered: checker.first_binding = (unit.number + 1) << 32
-            ir = _lower_owned_fresh(checker, _observe=self._observe)
+            try: ir = _lower_owned_fresh(checker, _observe=self._observe)
+            except Fault:
+                self.warnings = checker.warnings
+                raise
         self._infer(ir, permissions)
         self.warnings = checker.warnings
         # The interpreter, which crank check asks last, refuses these programs by their whole tree.
         if ir.source_native_only_token is not None: raise WholeProgram("native only")
         self.asks_arenas = bool(unit.number) and not ir.arena_parameters.isdisjoint(self.nodes)
-        self._keep(unit)
+        self.keep(unit)
         if unit.store.keep_lowered: self.lowered, self.checker = ir, checker  # read by program_join.check_kept, never written
         del self.nodes, self.analysed, self.memory, self.brands
 
@@ -175,7 +186,7 @@ class CheckedModule(PlainData):
         # Who calls what, for the rules of [permissions]: they are about the whole program.
         if permissions: self.calls = module_calls(graph, _BUNDLED_FOLDERS)
 
-    def _keep(self, unit):
+    def keep(self, unit):
         below = [held.tables for held in unit.adopted.values()]
         def mine(table, name): return table.keys() - {key for tables in below for key in tables[name]}
         path, tables = self.path, self.tables
@@ -198,6 +209,26 @@ class CheckedModule(PlainData):
         if facts is None: return held
         return {**held, "borrow": self.data(borrow_facts(facts.origins, facts.memory, facts.slabs, facts.ids, facts.clears, facts.projections)),
                 "host": list(facts.host), "key_policy": facts.key_policy}
+
+    def declares_the_same(self, new):
+        """Whether importers find in another check of this module the declarations of this one. What the compiler infers is left out."""
+        if (self.targets, self.reach, self.direct, self.named, self.tasks) != (new.targets, new.reach, new.direct, new.named, new.tasks): return False
+        if self.forms.keys() != new.forms.keys() or self.surface != new.surface: return False
+        if any(getattr(self, name) != getattr(new, name) for name in ("constant_names", "implementations", "error_enums", "hosts")): return False
+        if any(self._offered(name) != new._offered(name) for name in self.tables if name not in _COMPARED_AS_DATA): return False
+        return all(self._declared(name) == new._declared(name) for name in self.forms)
+
+    def _offered(self, name):
+        """A table without the private declarations that no importer can reach."""
+        table = self.tables[name]
+        if name in _BY_DECLARATION: return {held: table[held] for held in table if held in self.forms}
+        return table.intersection(self.forms) if name in {"enums", "distinct_types"} else table
+
+    def _declared(self, name):
+        if name not in self._declarations:
+            self.placed.clear()
+            self._declarations[name] = self.data(self.forms[name])
+        return self._declarations[name]
 
     def digest_of(self, name):
         if name not in self._digests: self._digests[name] = digest(self.facts_of(name)) if name in self.forms else None
@@ -236,6 +267,7 @@ class ModuleUnit(ModuleLoader):
         self.adopted, self.named, self.asked = {}, set(), []
 
     collect_identities = False
+    stage = "load"  # then "check", which returns what it "found", and "lower"
 
     def parse(self, path, source): return self.program
     def module_number(self, path): return self.number

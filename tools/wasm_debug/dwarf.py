@@ -223,9 +223,17 @@ class Frame:
                    if block is scope or block.kind == "lexical_block"
                    for v in block.children if v.kind in ("variable", "formal_parameter")}
         if mapping:
+            # A name of the source can stand for more than one local. The line tells them apart.
+            placed = {(v.attrs.get("name"), v.number("decl_line")): v for block in scope.active(pc)
+                      if block is scope or block.kind == "lexical_block"
+                      for v in block.children if v.kind == "variable"}
+            outermost = {v.attrs.get("name"): v for v in scope.children if v.kind in ("variable", "formal_parameter")}
             for binding in mapping["bindings"]:
                 if binding["parameter"] or binding["line"] < line:
-                    self.variables[binding["name"]] = (binding, by_name.get(binding["c_name"]))
+                    alias = binding.get("c_alias")
+                    variable = by_name.get(binding["c_name"]) or alias and (
+                        outermost.get(alias) if binding["parameter"] else placed.get((alias, binding["line"])))
+                    self.variables[binding["name"]] = binding, variable
         else:
             source = debug.source(name, path)
             for item in source.get("params", []) + source["children"]:

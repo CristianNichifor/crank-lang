@@ -28,6 +28,7 @@ task.Cancel = running
 - For a buffer, slab or byte builder, inspect `.len` or `.capacity` in
   elements. Slices and strings expose length. The inspector does not
   follow backing pointers, list heap contents or expose allocator tokens.
+  In GDB, `crank-locals` and `print` do show text and the first elements.
 - A task executor shows its mode. A cancellation token shows the stored
   state. `deadline armed` means the token carries a deadline. Checking
   whether it has elapsed would require reading a clock. A sequential

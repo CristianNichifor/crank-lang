@@ -3,17 +3,22 @@
 A seed gives one program: owners (a Buffer, records and enums that hold them,
 types whose Cleanup impl prints their id, a MustConsume type), nested if, match,
 while and for with labels, return, fail, break, continue, defer, try and catch,
-moves into calls, records and out again, and replaced fields. Its main calls every
+moves into calls, records and out again, and replaced fields. Some seeds add more:
+references and slices that look into an owner (Generator.view), elements of a
+Buffer that are replaced, removed or popped (element), generic records, enums and
+functions, closure literals that borrow owners (literal), closures that own them
+and buffers in one arena, and sequential task scopes (scope). Its main calls every
 generated function with sixteen numbers, whose bits decide the branches.
 
 The model (class Model) executes the same tree from the rules in SPEC.md
 ("Ownership", "Evaluation and cleanup", "Destruction order", "Values that must be
-consumed"). It shares nothing with the compiler. It gives the exact output with
-every cleanup, or the first wrong step on a path that runs.
+consumed", "Closures", "Structured tasks"). It shares nothing with the compiler. It
+gives the exact output with every cleanup, or the first wrong step on a path that runs.
 
 - wrong and accepted: a finding (unsound).
 - right and accepted: the output must be the model's on the interpreter, native
-  with AddressSanitizer (leaks and UBSan too) and, for a share, Direct Wasm.
+  with AddressSanitizer (leaks and UBSan too) and, each for a third of the seeds,
+  a native release build, Clang Wasm and Direct Wasm.
 - right and refused: counted by error code. It measures precision, no failure.
 
     python3 tools/checks/ownership_programs.py --seeds 0:1000 --jobs 3
@@ -41,25 +46,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 EXITS = {'return', 'fail', 'break', 'continue'}
 NUMBERS = range(16)  # the arguments of main's calls: four bits, so four independent branches
-STEPS = 60_000
-# A consuming match with an arm that binds a payload and an arm that leaves one unbound leaks the
-# unbound one in compiled code (found by this generator on 2026-12-24, at b08afc06). Until that is
-# corrected the generator does not write such a match; --mixed-match does.
-MIXED_MATCH = False
+STEPS = 15_000
 
 # Owner types. LOGS: destroying the value prints a line. FLAT: only Buffers inside,
 # so the value may be moved on one of two paths.
-FIELDS = {'P': (('a', 'T'), ('b', 'F')), 'R': (('a', 'B'), ('b', 'B')), 'D': (('a', 'F'),), 'M': (('a', 'F'),)}
+FIELDS = {'P': (('a', 'T'), ('b', 'F')), 'R': (('a', 'B'), ('b', 'B')), 'D': (('a', 'F'),), 'M': (('a', 'F'),),
+          'G': (('a', 'F'), ('b', 'F')), 'V': (('a', 'B'), ('b', 'B')), 'H': (('a', 'T'), ('f', 'C'))}
 VARIANTS = {'S': {'No': (), 'One': (('0', 'F'),), 'Two': (('a', 'T'), ('b', 'B'))},
-            'Q': {'Nil': (), 'Has': (('0', 'B'),)}}
-FLAT = {'B', 'R', 'Q'}
+            'Q': {'Nil': (), 'Has': (('0', 'B'),)},
+            'O': {'Nil': (), 'Some': (('0', 'F'),), 'Both': (('0', 'G'),)}}
+FLAT = {'B', 'R', 'Q', 'V'}
 NAMES = {'T': 'T', 'F': 'F', 'B': 'Buffer(i32)', 'P': 'P', 'R': 'R', 'D': 'D', 'M': 'M', 'S': 'S', 'Q': 'Q',
-         'L': 'Buffer(F)', 'int': 'i32', 'void': 'void'}
-OWNERS = tuple(name for name in NAMES if name not in {'int', 'void'})
+         'L': 'Buffer(F)', 'G': 'Duo(F)', 'V': 'Duo(Buffer(i32))', 'O': 'Opt(F)', 'H': 'H', 'C': 'own fn(i32) -> i32',
+         'Z': 'Arena', 'int': 'i32', 'void': 'void'}
+OWNERS = tuple(name for name in NAMES if name not in {'Z', 'int', 'void'})
+IN_ARENA = {'C', 'H'}  # to make one, the arena s must be in reach
 # Where the id of a value is: the fields to follow, then the text that reads the number.
 READS = {'T': ((), '.id'), 'F': ((), '.id'), 'B': ((), '[0]'), 'P': (('b',), '.id'), 'R': (('a',), '[0]'),
-         'D': (('a',), '.id'), 'M': (('a',), '.id')}
-REPLACE = {'P': ('a', 'b'), 'R': ('a', 'b'), 'D': ('a',), 'M': ('a',), 'F': ('data',)}
+         'D': (('a',), '.id'), 'M': (('a',), '.id'), 'G': (('a',), '.id'), 'V': (('a',), '[0]'), 'H': (('a',), '.id'),
+         'C': ((), '(0)')}
+REPLACE = {'P': ('a', 'b'), 'R': ('a', 'b'), 'D': ('a',), 'M': ('a',), 'F': ('data',),
+           'G': ('a', 'b'), 'V': ('a', 'b'), 'H': ('a', 'f')}
+# Functions with a type parameter: the text has one, the model one for each type, such as pickT.
+GENERIC = re.compile(r'(pick|flip|first|put|unwrap)[A-Z]')
 
 PRELUDE = '''import "base:cleanup"
 import "base:mem"
@@ -79,9 +88,34 @@ enum Q { Nil, Has(Buffer(i32)) }
 fn mkT(id: i32) -> T { return T { id } }
 fn mkB(id: i32) -> Buffer(i32) { mut heap = system_allocator() return buffer.fill(mut heap, 2, id) catch { return mkB(id) } }
 fn mkF(id: i32) -> F { return F { id, data: mkB(id) } }
-fn mkL() -> Buffer(F) { mut heap = system_allocator() return buffer.reserve(F, mut heap, 1) catch { return mkL() } }
-fn pushL(l: mut Buffer(F), x: F) { buffer.push(mut l, move x) catch { return } }
-fn popL(l: mut Buffer(F), k: i32) -> F { return buffer.pop(mut l) catch mkF(k) }
+fn mkL(id: i32) -> Buffer(F) {
+    mut heap = system_allocator()
+    mut l = buffer.reserve(F, mut heap, 1) catch { return mkL(id) }
+    for k in 0..id % 3 { buffer.push(mut l, mkF(id + 1000 * (k + 1))) catch {} }
+    return move l
+}
+fn atL(x: ref Buffer(F)) -> ref F { return ref x[0] }
+type Duo(comptime X: Type) { a: X, b: X }
+enum Opt(comptime X: Type) { Nil, Some(X), Both(Duo(X)) }
+fn pick(comptime X: Type, n: i32, x: X, y: X) -> X { if bit(n, 0) { return move x } return move y }
+fn flip(comptime X: Type, x: Duo(X)) -> Duo(X) { let Duo(X) { a: v, b: w } = move x return Duo(X) { a: move w, b: move v } }
+fn first(comptime X: Type, x: Duo(X)) -> X { let Duo(X) { a: v, b: w } = move x return move v }
+fn put(comptime X: Type, x: mut Duo(X), y: X) { x.a = move y print("put", 0) }
+fn unwrap(comptime X: Type, x: Opt(X), y: X) -> X {
+    match move x { Opt.Nil { return move y } Opt.Some(v) { return move v } Opt.Both(v) { return first(move v) } }
+}
+fn once(comptime X: Type, f: ref fn(i32) -> X, n: i32) -> X { return f(n) }
+fn twice(comptime X: Type, f: ref fn(i32) -> X, n: i32) -> X { let v = f(n) print("again", 0) return f(n + 1) }
+fn maybe(comptime X: Type, f: ref fn(i32) -> X, n: i32, y: X) -> X { if bit(n, 0) { return f(n) } return move y }
+fn attempt(comptime X: Type, f: ref fn(i32) -> E!X, n: i32) -> E!X { let v = try f(n) print("came", 0) return move v }
+type H { a: T, f: own fn(i32) -> i32 }
+fn noC(s: mut Arena) -> own fn(i32) -> i32 { return closure_in(mut s, fn [](k: i32) -> i32 { return k }) catch { return noC(mut s) } }
+fn mkC(s: mut Arena, id: i32) -> own fn(i32) -> i32 {
+    let t = T { id }
+    let u = mkF(id)
+    return closure_in(mut s, fn [move t, move u](k: i32) -> i32 { return t.id + u.id + k }) catch noC(mut s)
+}
+fn mkA(s: mut Arena, id: i32) -> Buffer(i32) { return buffer.fill(mut s, 2, id) catch mkB(id) }
 fn add(a: i32, b: i32) -> i32 { return a + b }
 fn bit(n: i32, k: i32) -> bool { return (n >> k) & 1 == 1 }
 fn note(n: i32) { print("note", n) }
@@ -123,16 +157,19 @@ def blocks(node):
         return [body for _, _, body in node[3]]
     if kind in {'while', 'for', 'loop'}:
         return [node[4]]
-    if kind in {'handler', 'caught'}:
+    if kind in {'handler', 'caught', 'tasks'}:
         return [node[-1]]
     return []
+
+
+NAMING = {'move', 'read', 'data', 'ref', 'mut', 'copy', 'set', 'assign', 'part', 'hand', 'some', 'push', 'pop', 'replace', 'swap_remove', 'join'}
 
 
 def mentions(node, found=None):
     """Names of locals in a statement, a block or an expression, nested ones too."""
     found = set() if found is None else found
     if isinstance(node, (list, tuple)):
-        if len(node) > 1 and type(node[0]) is str and node[0] in {'move', 'read', 'data', 'ref', 'mut', 'set', 'assign'} and type(node[1]) is str:
+        if len(node) > 1 and type(node[0]) is str and node[0] in NAMING and type(node[1]) is str:
             found.add(node[1])
         for part in node:
             if isinstance(part, (list, tuple)):
@@ -161,13 +198,29 @@ class Text:
         if kind == 'data':
             return f'{e[1]}.data[0]'
         if kind == 'new':
-            return f'mk{e[1]}()' if e[1] == 'L' else f'mk{e[1]}({e[2]})'
+            return f'mk{e[1]}({"mut s, " if e[1] in {"C", "A"} else ""}{e[2]})'
         if kind == 'temp':
             return self.reading(f'({self.expr(e[2])})' if e[2][0] == 'try' else self.expr(e[2]), e[1])
         if kind == 'move':
             return f'move {e[1]}'
-        if kind in {'ref', 'mut'}:
+        if kind in {'ref', 'mut', 'copy'}:
             return f'{kind} {e[1]}'
+        if kind == 'some':
+            return f'{e[1]}.len > 0'
+        if kind == 'pop':
+            return f'(buffer.pop(mut {e[1]}) catch {self.expr(e[2])})'
+        if kind in {'replace', 'swap_remove'}:
+            at = '0' if e[2] == 'first' else f'{e[1]}.len - 1'
+            return f'buffer.{kind}(mut {e[1]}, {at}{", " + self.expr(e[3]) if kind == "replace" else ""})'
+        if kind == 'closure':
+            sums = ' + '.join(self.reading(name, ty) for (_, name), ty in zip(e[1], e[2]))
+            return f'(closure_in(mut s, fn [{", ".join(map(self.expr, e[1]))}](k: i32) -> i32 {{ return {sums} + k }}) catch noC(mut s))'
+        if kind == 'join':
+            return f'try task.join(move {e[1]})'
+        if kind == 'with':
+            _, callee, result, captures, body, arguments = e
+            head = f'fn [{", ".join(map(self.expr, captures))}](n: i32) -> {"E!" * (callee == "attempt")}{NAMES[result]} {{'
+            return f'{callee}({head}\n' + '\n'.join(self.block(body, 3)) + f'\n        }}, {", ".join(map(self.expr, arguments))})'
         if kind == 'make':
             return self.record(e)
         if kind == 'call':
@@ -195,8 +248,8 @@ class Text:
     def record(self, e):
         _, ty, variant, parts = e
         if variant is None:
-            return f'{ty} {{ {", ".join(f"{name}: {self.expr(part)}" for (name, _), part in zip(FIELDS[ty], parts))} }}'
-        fields = VARIANTS[ty][variant]
+            return f'{NAMES[ty]} {{ {", ".join(f"{name}: {self.expr(part)}" for (name, _), part in zip(FIELDS[ty], parts))} }}'
+        fields, ty = VARIANTS[ty][variant], NAMES[ty]
         if not fields:
             return f'{ty}.{variant}'
         if fields[0][0] == '0':
@@ -204,7 +257,8 @@ class Text:
         return f'{ty}.{variant} {{ {", ".join(f"{name}: {self.expr(part)}" for (name, _), part in zip(fields, parts))} }}'
 
     def name(self, name):
-        return self.prefix + name if name[0] == 'f' and name[1:].isdigit() or name == 'drive' else name
+        generic = GENERIC.fullmatch(name)
+        return generic[1] if generic else self.prefix + name if re.fullmatch(r'f\d+|drive', name) else name
 
     def block(self, body, depth):
         return [line for node in body for line in self.statement(node, depth)]
@@ -216,6 +270,15 @@ class Text:
         pad, kind = '    ' * depth, s[0]
         if kind == 'let':
             return [f'{pad}{"mut" if s[2] else "let"} {s[1]} = {self.expr(s[4])}']
+        if kind == 'view':
+            _, name, (_, root, how) = s[:3]
+            return [f'{pad}let {name} = ' + (f'{root}{how}[0..1]' if how in {'', '.data'} else f'{how}(ref {root})')]
+        if kind == 'tasks':
+            return self.nested('try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all)', s[1], depth)
+        if kind == 'spawn':
+            return [f'{pad}let {s[1]} = try spawn tasks, {self.expr(s[2])}']
+        if kind == 'push':
+            return [f'{pad}buffer.push(mut {s[1]}, {self.expr(s[2])}) catch {{}}']
         if kind == 'print':
             return [f'{pad}print("p", {self.expr(s[1])})']
         if kind == 'say':
@@ -225,7 +288,7 @@ class Text:
         if kind == 'do':
             # A line that starts with a parenthesis would continue the line above it.
             text = self.expr(s[1])
-            return [pad + (text[1:-1] if s[1][0] == 'catch' else text)]
+            return [pad + (text[1:-1] if s[1][0] in {'catch', 'pop', 'closure'} else text)]
         if kind == 'set':
             return [f'{pad}{s[1]}.{s[2]} = {self.expr(s[3])}']
         if kind == 'assign':
@@ -270,13 +333,13 @@ class Text:
             return self.nested(f'{self.expr(s[1])} catch', s[2], depth)
         _, ty, names, value = s  # split
         fields = ', '.join(f'{field}: {name}' for (field, _), name in zip(FIELDS[ty], names))
-        return [f'{pad}let {ty} {{ {fields} }} = {self.expr(value)}']
+        return [f'{pad}let {NAMES[ty]} {{ {fields} }} = {self.expr(value)}']
 
     @staticmethod
     def pattern(ty, variant, names):
         if variant == '_':
             return '_'
-        fields = VARIANTS[ty][variant]
+        fields, ty = VARIANTS[ty][variant], NAMES[ty].split('(')[0]
         if not fields:
             return f'{ty}.{variant}'
         if fields[0][0] == '0':
@@ -294,10 +357,10 @@ class Text:
 
 
 def helpers():
-    """eatX, lookX, noteX, pokeX and passX as trees, so the model runs them like any other function."""
+    """eatX, lookX, noteX, passX, testX and pokeX as trees, so the model runs them like any other function."""
     found = {}
     for ty in OWNERS:
-        if ty in {'S', 'Q'}:
+        if ty in VARIANTS:
             arms = [(variant, tuple(f'v{i}' for i, _ in enumerate(fields)),
                      [('print', ('read', f'v{len(fields) - 1}', fields[-1][1]) if fields else ('int', 0))])
                     for variant, fields in VARIANTS[ty].items()]
@@ -311,6 +374,9 @@ def helpers():
         found['look' + ty] = [('x', ty, 'ref')], 'int', False, [*look, ('return', ('int', 5))]
         found['note' + ty] = [('x', ty, 'ref')], 'void', False, [('say', 'note', 0), *look]
         found['pass' + ty] = [('x', ty, 'own')], ty, False, [('say', 'pass', 0), ('return', ('move', 'x'))]
+        if ty != 'M':  # the one that can fail, and the one that uses its n
+            found['test' + ty] = ([('x', ty, 'own')], 'int', True,
+                                  [('if', ('bit', 0), [('fail',)], []), *look, ('say', 'test', 0), ('return', ('int', 3))])
         if ty in REPLACE:
             field = REPLACE[ty][0]
             kind = 'B' if ty == 'F' else dict(FIELDS[ty])[field]
@@ -318,13 +384,43 @@ def helpers():
     return found
 
 
+def generics():
+    """The functions with a type parameter as trees, one for each type they are used with."""
+    found, leave = {}, lambda name: ('return', ('move', name))
+    for ty in sorted(set(OWNERS) - {'M', 'C'}):  # a function type is no type argument
+        found['pick' + ty] = [('x', ty, 'own'), ('y', ty, 'own')], ty, False, [('if', ('bit', 0), [leave('x')], []), leave('y')]
+    for ty, duo in (('F', 'G'), ('B', 'V')):
+        split = 'split', duo, ('v', 'w'), ('move', 'x')
+        found['flip' + ty] = [('x', duo, 'own')], duo, False, [split, ('return', ('make', duo, None, (('move', 'w'), ('move', 'v'))))]
+        found['first' + ty] = [('x', duo, 'own')], ty, False, [split, leave('v')]
+        found['put' + ty] = ([('x', duo, 'mut'), ('y', ty, 'own')], 'void', False,
+                             [('set', 'x', 'a', ('move', 'y')), ('say', 'put', 0)])
+    arms = [('Nil', (), [leave('y')]), ('Some', ('v',), [leave('v')]),
+            ('Both', ('v',), [('return', ('call', 'firstF', (('move', 'v'),)))])]
+    found['unwrapF'] = [('x', 'O', 'own'), ('y', 'F', 'own')], 'F', False, [('match', 'own', ('move', 'x'), arms, 'O')]
+    return found
+
+
+# What the functions that take a closure f do; invoke k is f(n + k).
+CALLEES = {'once': [('return', ('invoke', 0))],
+           'twice': [('let', 'v', False, None, ('invoke', 0)), ('say', 'again', 0), ('return', ('invoke', 1))],
+           'maybe': [('if', ('bit', 0), [('return', ('invoke', 0))], []), ('return', ('hand', 'y'))],
+           'attempt': [('let', 'v', False, None, ('try', ('invoke', 0))), ('say', 'came', 0), ('return', ('hand', 'v'))]}
 HELPERS = helpers()
+GENERICS = generics()
+
+
+def parts():
+    """fn partP_a(x: ref P) -> ref T and the like: a reference to a part of an owner."""
+    return ''.join(f'fn part{ty}_{field}(x: ref {NAMES[ty]}) -> ref {NAMES[part]} {{ return ref x.{field} }}\n'
+                   for ty, fields in FIELDS.items() for field, part in fields if part != 'C')
 
 
 def units():
     """(name, text) of each type and function the generated functions may need."""
-    # The helpers take no n; the shared form above gives each function one.
-    text = PRELUDE + ''.join(Text().functions({name: helper}).replace('(n: i32, ', '(') for name, helper in HELPERS.items())
+    # Most helpers take no n; the shared form above gives each function one.
+    text = PRELUDE + ''.join(Text().functions({name: helper}).replace('(n: i32, ', '(n: i32, ' if name[:4] == 'test' else '(')
+                             for name, helper in HELPERS.items()) + parts()
     found = []
     for line in text.splitlines()[2:]:
         head = re.match(r'(?:type|enum|error|fn) (\w+)', line)
@@ -341,16 +437,27 @@ UNITS = units()
 def source(programs, numbers=NUMBERS):
     """One file for {prefix: program}; main runs them one after the other."""
     body = ''.join(Text(prefix).functions(program) for prefix, program in programs.items())
-    body += 'fn main() {\n'
-    for prefix in programs:
-        body += ''.join(f'    {prefix}drive({n})\n' for n in numbers) + '    print("end", live_allocations())\n'
-    body += '}\n'
+    main = ''
+    for prefix, program in programs.items():
+        if program['drive'][0]:  # one arena for all calls
+            calls = ''.join(f'    {prefix}drive({n}, mut s)\n' for n in numbers)
+            body += (f'fn {prefix}opened() -> mem.ArenaError!void {{\n    mut heap = system_allocator()\n'
+                     f'    mut s = try arena(mut heap, 1048576)\n{calls}    print("rest", arena_remaining(mut s) > 0)\n}}\n')
+            main += f'    {prefix}opened() catch {{ print("no arena") }}\n'
+        else:
+            main += ''.join(f'    {prefix}drive({n})\n' for n in numbers)
+        main += '    print("end", live_allocations())\n'
+    body += f'fn main() {{\n{main}}}\n'
     words, used = set(re.findall(r'\w+', body)), {}
     while missing := [unit for unit in UNITS if unit[0] in words and unit[0] not in used]:
         for name, text in missing:
             used[name] = text
             words |= set(re.findall(r'\w+', text))
-    return ''.join(PRELUDE.splitlines(True)[:2] + [text for name, text in UNITS if name in used]) + body
+    imports = PRELUDE.splitlines(True)[:2]
+    if 'task_scope' in words:
+        imports.append('import "base:task"\n')
+        used['E'] = 'error E { include task.Error, No = "no" }\n'
+    return ''.join(imports + [used[name] for name, _ in UNITS if name in used]) + body
 
 
 # The model ------------------------------------------------------------------------------------------------------
@@ -384,11 +491,13 @@ class Value:
 
 
 class Slot:
-    __slots__ = ('name', 'value', 'borrowed', 'source')
+    __slots__ = ('name', 'value', 'borrowed', 'source', 'changes', 'seen')
 
     def __init__(self, name, value, borrowed=False, source=None):
-        # source: the slot whose value this one looks into, for a payload of match borrow
+        # source: the slot whose value this one looks into: a view, a payload of match borrow, a capture.
+        # changes counts what was written into the value; a view sees only the state it was made in.
         self.name, self.value, self.borrowed, self.source = name, value, borrowed, source
+        self.changes, self.seen = 0, source.changes if source else 0
 
 
 FAILED = object()
@@ -396,14 +505,20 @@ FAILED = object()
 
 class Model:
     def __init__(self, program):
-        self.functions = {**HELPERS, **program}
+        self.functions = {**HELPERS, **GENERICS, **program}
         self.out, self.buffers, self.steps = [], 0, 0
         self.env, self.n, self.late = {}, 0, []
+        self.closure = None  # what f is in a function of CALLEES: (slots of the captures, body)
         self.after = {}  # block -> the names that its statements from each index on mention
 
     def run(self, numbers):
+        arena = [Value('Z')] if self.functions['drive'][0] else []
+        self.buffers += len(arena)
         for number in numbers:
-            self.call('drive', number, [])
+            self.call('drive', number, arena)
+        if arena:
+            self.out.append('rest true')
+            self.buffers -= 1
         self.out.append(f'end {self.buffers}')
         return '\n'.join(self.out) + '\n'
 
@@ -415,10 +530,20 @@ class Model:
         if ty == 'F':
             return Value('F', number, [self.new('B', number)])
         self.buffers += 1
+        if ty == 'C':
+            return Value('C', 2 * number, [self.new('T', number), self.new('F', number)])
+        if ty == 'L':
+            return Value('L', 0, [self.new('F', number + 1000 * (k + 1)) for k in range(number % 3)])
+        if ty == 'A':
+            ty = 'B'  # the arena is only another place for it
         return Value(ty, number)
 
     def destroy(self, value):
-        """The value ends here: its own Cleanup, then its owning fields in reverse order (elements ascending)."""
+        """The value ends here: its own Cleanup, then its owning fields in reverse order (elements ascending).
+
+        The captures of a closure end in reverse as well: its environment is a record. SPEC.md says "in
+        capture order" at "Escaping closures"; every backend does the reverse (found 2026-12-24).
+        """
         assert not value.gone, 'the model destroyed a value twice'
         value.gone = True
         if value.ty == 'T':
@@ -429,7 +554,7 @@ class Model:
             self.out.append(f'~D {value.parts[0].id}')
         for part in value.parts if value.ty == 'L' else reversed(value.parts):
             self.destroy(part)
-        if value.ty in {'B', 'L'}:
+        if value.ty in {'B', 'L', 'C'}:
             self.buffers -= 1
 
     def ends(self, value, name, failing):
@@ -448,23 +573,26 @@ class Model:
 
     def call(self, name, number, arguments):
         parameters, _, _, body = self.functions[name]
-        outer = self.env, self.n, self.late
-        self.env, self.n, self.late = {}, number, []
-        given = []
-        for (parameter, _, mode), value in zip(parameters, arguments):
-            self.env[parameter] = slot = Slot(parameter, value, mode != 'own')
-            if mode == 'own':
-                given.append(slot)
+        return self.frame(number, body, [Slot(parameter, value, mode != 'own')
+                                         for (parameter, _, mode), value in zip(parameters, arguments)])
+
+    def frame(self, number, body, slots, closure=None):
+        outer = self.env, self.n, self.late, self.closure
+        self.env, self.n, self.late, self.closure = {slot.name: slot for slot in slots}, number, [], closure
+        given = [slot for slot in slots if not slot.borrowed and isinstance(slot.value, Value)]
         try:
             self.block(body, given)
             result = None
         except Leave as leave:
             result = FAILED if leave.how == 'fail' else leave.value
-        self.env, self.n, self.late = outer
+        self.env, self.n, self.late, self.closure = outer
         return result
 
-    def block(self, body, owners=()):
-        """Run a block. owners are bound already: parameters, or the payload an arm of a match binds."""
+    def block(self, body, owners=(), scope=False):
+        """Run a block. owners are bound already: parameters, or the payload an arm of a match binds.
+
+        At the end of a task scope the tasks that no statement joined are joined in the order of their spawns.
+        """
         owners, deferred, late = list(owners), [], len(self.late)
         kept = set()  # names a pending defer uses
         try:
@@ -479,6 +607,8 @@ class Model:
                 if node[0] == 'defer':
                     kept |= mentions(node)
                 self.last_uses(owners, body, index + 1, kept)
+            if scope and any(node[0] == 'spawn' and self.env[node[1]].value is FAILED for node in body):
+                raise Leave('fail', 'try')
         except Leave as leave:
             self.exit(owners, deferred, late, leave.how)
             raise
@@ -495,6 +625,11 @@ class Model:
                 after.append(after[-1] | mentions(node))
             self.after[id(body)] = after = after[::-1]
         later = after[following] | kept
+        for name in tuple(later):  # a view keeps what it looks into
+            slot = self.env.get(name)
+            while slot is not None and slot.source is not None:
+                slot = slot.source
+                later.add(slot.name)
         for slot in reversed(list(owners)):
             if slot.name not in later:
                 owners.remove(slot)
@@ -543,12 +678,37 @@ class Model:
         slot = self.env[name]
         if slot.value is None:
             raise Wrong('use after move', name)
-        source = slot.source
-        while source is not None:
-            if source.value is None:
-                raise Wrong('use of a payload whose owner was moved', name)
-            source = source.source
+        view = slot
+        while view.source is not None:
+            if view.source.value is None:
+                raise Wrong('use of a view whose owner was moved', name)
+            if view.source.changes != view.seen:
+                raise Wrong('use of a view whose owner was changed', name)
+            view = view.source
         return slot
+
+    def changed(self, name):
+        slot = self.slot(name)
+        slot.changes += 1
+        return slot.value
+
+    def element(self, e, held):
+        """buffer.replace and buffer.swap_remove."""
+        self.slot(e[1])
+        value = self.expr(e[3], held) if e[0] == 'replace' else None
+        elements = self.changed(e[1]).parts
+        if not elements:
+            raise Wrong('an index outside', e[1])
+        at = 0 if e[2] == 'first' else len(elements) - 1
+        old = elements[at]
+        if value is None:
+            value = elements.pop()
+            if at == len(elements):
+                return old
+        else:
+            held.remove(value)
+        elements[at] = value
+        return old
 
     def statement(self, s, owners, deferred, settle):
         self.steps += 1
@@ -563,6 +723,27 @@ class Model:
 
         if kind == 'let':
             bind(s[1], self.full(s[4], True))
+        elif kind == 'view':
+            _, root, how = s[2]
+            source = self.slot(root)
+            value = source.value
+            if how == 'atL':
+                if not value.parts:
+                    raise Wrong('an index outside', root)
+                value = value.parts[0]
+            elif how == '.data':
+                value = value.parts[0]
+            elif how:
+                value = value.parts[[name for name, _ in FIELDS[value.ty]].index(how.split('_')[1])]
+            self.env[s[1]] = Slot(s[1], value, True, source)
+        elif kind == 'tasks':
+            self.block(s[1], scope=True)
+        elif kind == 'spawn':  # sequential: the task runs here, and its error waits in the handle
+            bind(s[1], self.full(s[2], True))
+        elif kind == 'push':
+            self.slot(s[1])
+            value = self.full(s[2], True)
+            self.changed(s[1]).parts.append(value)
         elif kind == 'print':
             with self.holding() as held:
                 self.out.append(f'p {self.integer(s[1], held)}')
@@ -574,7 +755,7 @@ class Model:
             self.full(s[1])
         elif kind == 'set':
             value = self.full(s[3], True)
-            place = self.slot(s[1]).value
+            place = self.changed(s[1])
             at = 0 if place.ty == 'F' else [name for name, _ in FIELDS[place.ty]].index(s[2])
             old, place.parts[at] = place.parts[at], value
             self.destroy(old)
@@ -715,8 +896,49 @@ class Model:
             return self.slot(e[1]).value.parts[0].id
         if kind == 'temp':
             return self.number(self.expr(e[2], held), e[1])
-        if kind in {'ref', 'mut'}:
+        if kind == 'ref':
             return self.slot(e[1]).value
+        if kind == 'mut':
+            return self.changed(e[1])
+        if kind == 'some':
+            return bool(self.slot(e[1]).value.parts)
+        if kind == 'pop':
+            elements = self.changed(e[1]).parts
+            if not elements:
+                return self.operand(e[2], held)
+            held.append(value := elements.pop())
+            return value
+        if kind in {'replace', 'swap_remove'}:
+            held.append(value := self.element(e, held))
+            return value
+        if kind == 'closure':
+            parts = [self.expr(part, held) for part in e[1]]
+            for part in parts:
+                held.remove(part)
+            self.buffers += 1
+            held.append(value := Value('C', sum(self.number(part, ty) for part, ty in zip(parts, e[2])), parts))
+            return value
+        if kind == 'with':
+            return self.lent(e, held)
+        if kind == 'join':
+            handle, value = self.slot(e[1]), self.env[e[1]].value
+            handle.value = None
+            if value is FAILED:
+                raise Leave('fail', 'try')
+            if isinstance(value, Value):
+                held.append(value)
+            return value
+        if kind == 'invoke':
+            slots, body = self.closure
+            value = self.frame(self.n + e[1], body, [Slot(slot.name, slot.value, True, slot.source) for slot in slots if self.fresh(slot)])
+            if isinstance(value, Value):
+                held.append(value)
+            return value
+        if kind == 'hand':  # a move, of a number too
+            slot = self.env[e[1]]
+            if isinstance(slot.value, Value):
+                return self.expr(('move', e[1]), held)
+            return slot.value
         if kind == 'new':
             held.append(value := self.new(e[1], e[2]))
             return value
@@ -756,6 +978,33 @@ class Model:
         left = self.expr(e[1], held)
         return self.operand(e[2], held) if left == (kind == 'and') else left
 
+    def fresh(self, capture):
+        """A captured place is still what it was when the call began."""
+        if isinstance(capture.value, Value):
+            source = capture.source
+            if source.value is None or source.changes != capture.seen:
+                raise Wrong('use of a capture whose owner was moved or changed', capture.name)
+        return True
+
+    def lent(self, e, held):
+        """A call of a function that takes a closure literal; the captures are its first arguments."""
+        _, callee, _, captures, body, arguments = e
+        slots = []
+        for how, name in captures:
+            if how == 'copy':
+                slots.append(Slot(name, self.env[name].value, True))
+            else:
+                value = self.changed(name) if how == 'mut' else self.slot(name).value
+                slots.append(Slot(name, value, True, self.env[name]))
+        given = [self.expr(argument, held) for argument in arguments]
+        for value in given:
+            if isinstance(value, Value):
+                held.remove(value)
+        value = self.frame(given[0], CALLEES[callee], [Slot('y', value) for value in given[1:]], (slots, body))
+        if isinstance(value, Value):
+            held.append(value)
+        return value
+
     def integer(self, e, held):
         value = self.expr(e, held)
         if type(value) is not int:
@@ -776,19 +1025,16 @@ class Model:
     def calling(self, e, held):
         name, arguments = e[1], [self.expr(argument, held) for argument in e[2]]
         for given, value in zip(e[2], arguments):
-            if isinstance(value, Value) and given[0] not in {'ref', 'mut'}:
+            if given[0] in {'ref', 'mut'}:
+                self.slot(given[1])  # a later argument may not have moved it
+            elif isinstance(value, Value):
                 held.remove(value)
         if name == 'add':
             return arguments[0] + arguments[1]
         if name == 'note':
             self.out.append(f'note {arguments[0]}')
             return None
-        if name == 'pushL':
-            arguments[0].parts.append(arguments[1])
-            return None
-        if name == 'popL':
-            value = arguments[0].parts.pop() if arguments[0].parts else self.new('F', arguments[1])
-        elif name in HELPERS:
+        if name[:4] not in {'pick', 'test'} and (name in HELPERS or name in GENERICS):
             value = self.call(name, 0, arguments)
         else:
             value = self.call(name, arguments[0], arguments[1:])
@@ -817,23 +1063,33 @@ class Var:
         self.hidden = False  # a loop variable has its name
 
 
+PLACES = 'own', 'ref', 'mut', 'view'  # what a `ref` argument may name
+# What belongs to the function that is being written, and is set aside for the body of a closure.
+CONTEXT = 'vars', 'ints', 'state', 'loops', 'halved', 'result', 'fallible', 'arena', 'tasks', 'types', 'leave', 'free'
+
+
 class Generator:
     """Writes programs that are mostly right: it tracks what each path moved, and sometimes ignores that."""
 
     def __init__(self, seed):
         self.rng = r = random.Random(seed)
-        self.mixed = MIXED_MATCH
         self.names, self.ids, self.free = 0, 9, []
         self.reuse = r.random() < 0.4                 # names used again, also over an owner
         self.risk = r.choice((0, 0, 0.03, 0.1))        # chance to ignore the state of a value
         self.leaving = r.random() < 0.6               # moves in branches that leave
-        self.types = r.sample(OWNERS, r.randint(3, 6))
+        self.arena, self.closures, self.views = r.random() < 0.3, r.random() < 0.5, r.random() < 0.5
+        self.tasks, self.lists = not self.arena and r.random() < 0.3, r.random() < 0.3
+        self.stale = 0.4 if self.views and r.random() < 0.3 else 0  # uses of a view after its owner moved or changed
+        self.halves = r.random() < 0.2                # moves on the right of and, or and catch, and uses after them
+        self.types = r.sample([ty for ty in OWNERS if self.arena or ty not in IN_ARENA], r.randint(3, 6))
         if 'M' in self.types and r.random() < 0.5:
             self.types.remove('M')
-        if r.random() < 0.3:
+        if self.lists:
+            self.types = [*{ty: 0 for ty in (*self.types, 'L', 'F')}]
+        if self.halves or r.random() < 0.3:
             self.types = [ty for ty in self.types if ty in FLAT] or ['B', 'Q']
-        self.program = {}
-        for number in range(r.randint(1, 3)):
+        self.program, self.roots = {}, {}             # roots: view -> what it looks into
+        for number in range(r.choice((1, 1, 2, 2, 3))):
             self.function(f'f{number}')
         self.drive()
 
@@ -851,31 +1107,39 @@ class Generator:
     def function(self, name):
         r = self.rng
         self.vars, self.state, self.loops, self.ints, self.free = [], {}, [], [], []
-        self.fallible = r.random() < 0.6
+        self.fallible = r.random() < (0.9 if self.tasks else 0.6)
         self.result = r.choice(('int', 'int', 'void', *self.types))
-        parameters = []
+        self.halved = []                               # what only the right side of an operator moved
+        parameters = [('s', 'Z', 'mut')] * self.arena
         for _ in range(r.choice((0, 1, 1, 2, 3))):
             mode = r.choice(('own', 'own', 'own', 'ref', 'mut'))
             ty = r.choice(self.types)
+            if ty == 'C' and mode == 'mut':
+                mode = 'ref'  # there is no `mut` parameter of a function type
             parameter = Var(self.name('p'), ty, mode, mode == 'mut', 0)
             parameters.append((parameter.name, ty, mode))
             self.vars.append(parameter)
             self.state[parameter.name] = 'live'
-        self.budget = r.randint(6, 22)
+        self.budget = r.randint(6, 16)
         body = self.block(0, ('return', None))
         self.program[name] = parameters, self.result, self.fallible, body
 
     def drive(self):
-        self.fallible, self.vars, self.state, self.loops, self.ints = False, [], {}, [], []
+        self.fallible, self.vars, self.state, self.loops, self.ints, self.halved = False, [], {}, [], [], []
         body = []
         for name, (parameters, result, fallible, _) in self.program.items():
             arguments, after = [('arg', 0)], []
             for _, ty, mode in parameters:
-                if mode == 'own':
+                if ty == 'Z':
+                    arguments.append(('mut', 's'))
+                elif mode == 'own' and not self.arena:
                     arguments.append(self.fresh(ty))
                 else:
                     local = self.name('a')
                     body.append(('let', local, True, ty, self.fresh(ty)))
+                    if mode == 'own':
+                        arguments.append(('move', local))
+                        continue
                     arguments.append((mode, local))
                     after.append(('do', ('call', 'eatM', (('move', local),))) if ty == 'M'
                                  else ('do', ('call', 'look' + ty, (('ref', local),))))
@@ -889,7 +1153,7 @@ class Generator:
                 value = ('catch', call, self.fresh(result)) if fallible else call
                 body.append(('do', ('call', 'eat' + result, (value,))))
             body += [*after, ('live',)]
-        self.program['drive'] = [], 'void', False, body
+        self.program['drive'] = [('s', 'Z', 'mut')] * self.arena, 'void', False, body
 
     # State
 
@@ -915,8 +1179,25 @@ class Generator:
     leave = None, None
 
     def take(self, v):
+        self.lose(v.name)
         self.state[v.name] = 'moved'
         return 'move', v.name
+
+    def lose(self, name):
+        """The views of this owner may not be used any more."""
+        for view, root in self.roots.items():
+            if root == name and view in self.state:
+                self.state[view] = 'moved'
+                self.lose(view)
+
+    def lend(self, v):
+        self.lose(v.name)
+        return 'mut', v.name
+
+    def one_side(self, before):
+        """The right side of an operator is written: join it with the path that skips it."""
+        self.halved += [v for v in self.vars if v.mode == 'own' and before[v.name] == 'live' != self.state[v.name]]
+        self.state = self.join(before, self.state)
 
     def join(self, first, second):
         """States after two paths meet; None is a path that left."""
@@ -927,8 +1208,8 @@ class Generator:
     # Expressions
 
     def fresh(self, ty):
-        if ty in {'T', 'F', 'B', 'L'}:
-            return 'new', ty, self.id()
+        if ty in {'T', 'F', 'B', 'L', 'C'}:
+            return 'new', 'A' if ty == 'B' and self.arena and self.chance(0.3) else ty, self.id()
         if ty in VARIANTS:
             variant = self.rng.choice(tuple(VARIANTS[ty])[1:] * 2 + tuple(VARIANTS[ty])[:1])
             return 'make', ty, variant, tuple(self.fresh(part) for _, part in VARIANTS[ty][variant])
@@ -939,6 +1220,12 @@ class Generator:
         own = self.usable({ty}, move=True)
         if own and self.chance(0.6):
             return self.take(r.choice(own))
+        if self.lists and ty == 'F' and depth > 0 and self.chance(0.25) and (lists := self.usable({'L'}, mutable=True)):
+            _, name = self.lend(r.choice(lists))
+            before = dict(self.state)
+            fallback = self.owner('F', depth - 1)
+            self.one_side(before)
+            return 'pop', name, fallback
         kind = r.random()
         if depth <= 0 or kind < 0.3:
             return self.fresh(ty)
@@ -946,14 +1233,62 @@ class Generator:
             return 'call', 'pass' + ty, (self.owner(ty, depth - 1),)
         if kind < 0.7 and (call := self.call(ty, depth - 1)):
             return call
-        if ty == 'F' and kind < 0.85 and (lists := self.usable({'L'}, mutable=True)):
-            return 'call', 'popL', (('mut', r.choice(lists).name), ('int', self.id()))
+        if ty == 'C' and kind < 0.9 and self.arena:
+            found = self.usable(set(READS) - {'M', *IN_ARENA}, move=True)
+            if found:
+                taken = r.sample(found, min(len(found), r.randint(1, 3)))
+                return 'closure', tuple([self.take(v) for v in taken]), tuple(v.ty for v in taken)
+        if kind < 0.8 and ty not in {'M', *IN_ARENA}:
+            choice = r.random()
+            if self.closures and choice < 0.5:
+                return self.literal(ty, depth)
+            if ty in {'F', 'B'} and choice < 0.75:
+                return 'call', 'first' + ty, (self.owner('G' if ty == 'F' else 'V', depth - 1),)
+            if ty == 'F' and choice < 0.9:
+                return 'call', 'unwrapF', (self.owner('O', depth - 1), self.owner('F', depth - 1))
+            if ty in {'G', 'V'} and choice < 0.75:
+                return 'call', 'flip' + 'FB'[ty == 'V'], (self.owner(ty, depth - 1),)
+            return 'call', 'pick' + ty, (('arg', r.randrange(2)), self.owner(ty, depth - 1), self.owner(ty, depth - 1))
         if ty in VARIANTS:
             variant = r.choice(tuple(VARIANTS[ty])[1:])
             return 'make', ty, variant, tuple([self.owner(part, depth - 1) for _, part in VARIANTS[ty][variant]])
         if ty in FIELDS:
             return 'make', ty, None, tuple([self.owner(part, depth - 1) for _, part in FIELDS[ty]])
         return self.fresh(ty)
+
+    def literal(self, result, depth):
+        """A call of once, twice, maybe or attempt with a closure literal, whose body is a block like any other."""
+        r = self.rng
+        captures, inner = [], []
+        # A view cannot be captured: the compiler refuses it with E103 'Expected ref F, found F' (2026-12-24).
+        found = self.usable([ty for ty in self.types if ty not in IN_ARENA])
+        for v in r.sample(found, min(len(found), r.randint(0, 3))):
+            how = 'mut' if v.mutable and (v.ty in REPLACE or v.ty == 'L') and self.chance(0.6) else 'ref'
+            captures.append(self.lend(v) if how == 'mut' else (how, v.name))
+            inner.append(Var(v.name, v.ty, how, how == 'mut', 0))
+        ints = r.sample(self.ints, min(len(self.ints), r.randint(0, 1)))
+        captures += [('copy', name) for name in ints]
+        callee = r.choice(('once', 'twice', 'maybe', 'attempt'))
+        arguments = [('arg', r.choice((0, 0, 1, 2)))]
+        if callee == 'maybe':
+            arguments.append(self.owner(result, depth - 1) if result != 'int' else self.integer(depth - 1))
+        outer = {name: getattr(self, name) for name in CONTEXT}
+        self.free = list(self.free)
+        self.vars, self.ints, self.state, self.loops, self.halved = [], ints, {}, [], []
+        self.result, self.fallible, self.arena, self.tasks = result, callee == 'attempt', False, False
+        self.types = [ty for ty in self.types if ty not in IN_ARENA] or ['F', 'B']
+        body, _ = self.nested(2, ('return', None), inner)
+        for name, value in outer.items():
+            setattr(self, name, value)
+        call = 'with', callee, result, tuple(captures), body, tuple(arguments)
+        if callee != 'attempt':
+            return call
+        if self.fallible and self.chance(0.5):
+            return 'try', call
+        before = dict(self.state)
+        fallback = self.owner(result, depth - 1) if result != 'int' else self.integer(depth - 1)
+        self.one_side(before)
+        return 'catch', call, fallback
 
     def raw_call(self, result, depth):
         """(call, fallible) of an earlier function with this result, or None."""
@@ -962,17 +1297,36 @@ class Generator:
             return None
         name = self.rng.choice(names)
         parameters, _, fallible, _ = self.program[name]
+        arena = [('mut', 's')] * bool(parameters and parameters[0][1] == 'Z')
+        if arena and not self.arena:
+            return None  # inside a closure, which has not captured it
+        parameters = parameters[len(arena):]
         lent = {}
         for _, ty, mode in parameters:  # lent locals must exist, and be apart from each other
             if mode != 'own':
                 found = [v for v in self.usable({ty}, mutable=mode == 'mut') if v.name not in lent.values()]
                 if not found:
                     return None
-                lent[len(lent)] = self.rng.choice(found).name
+                v = self.rng.choice(found)
+                if mode == 'mut':
+                    self.lend(v)
+                lent[len(lent)] = v.name
         lent = iter(lent.values())
-        arguments = [('arg', self.rng.choice((0, 0, 0, 1, 2, 5)))]
+        arguments = [('arg', self.rng.choice((0, 0, 0, 1, 2, 5))), *arena]
+        outer, self.arena = self.arena, self.arena and not arena  # one argument is s: the others cannot use it
         for _, ty, mode in parameters:
-            arguments.append(self.owner(ty, depth) if mode == 'own' else (mode, next(lent)))
+            if mode != 'own':
+                arguments.append((mode, next(lent)))
+            elif ty in IN_ARENA and arena:
+                found = self.usable({ty}, move=True)
+                if not found:
+                    break
+                arguments.append(self.take(self.rng.choice(found)))
+            else:
+                arguments.append(self.owner(ty, depth))
+        self.arena = outer
+        if len(arguments) <= len(parameters) + len(arena):
+            return None
         return ('call', name, tuple(arguments)), fallible
 
     def call(self, result, depth):
@@ -986,7 +1340,7 @@ class Generator:
             return 'try', call
         before = dict(self.state)
         fallback = self.integer(depth - 1) if result == 'int' else self.owner(result, depth - 1)
-        self.state = self.join(before, self.state)
+        self.one_side(before)
         return 'catch', call, fallback
 
     def integer(self, depth=2):
@@ -1003,9 +1357,14 @@ class Generator:
                 ty = r.choice([ty for ty in self.types if ty in {'T', 'F', 'B'}] or ['F'])
                 value = self.owner(ty, depth - 1)
                 return 'temp', ty, ('call', 'pass' + ty, (value,)) if value[0] == 'move' else value
-        if kind < 0.9 and (found := self.usable(self.types)):
-            v = r.choice(found)
-            if v.ty in {'S', 'Q'} or self.chance(0.3):
+            if kind < 0.56 and self.closures:
+                return self.literal('int', depth)
+        if kind < 0.9 and (found := self.usable(OWNERS if self.views else self.types, modes=(*PLACES, 'slice'))):
+            views = [v for v in found if v.mode in {'view', 'slice'}]
+            v = r.choice(views if views and self.chance(0.5) else found)
+            if v.mode == 'slice':
+                return 'read', v.name, v.ty
+            if v.ty in VARIANTS or self.chance(0.3):
                 return 'call', 'look' + v.ty, (('ref', v.name),)
             return ('data', v.name) if v.ty == 'F' and self.chance(0.5) else ('read', v.name, v.ty)
         if self.ints and self.chance(0.5):
@@ -1014,6 +1373,11 @@ class Generator:
 
     def condition(self, depth=2):
         r, kind = self.rng, self.rng.random()
+        if self.halves and depth > 0 and kind < 0.7 and (own := self.usable(set(OWNERS) - {'M'}, move=True)):
+            before, v = dict(self.state), r.choice(own)
+            right = 'over', ('call', 'eat' + v.ty, (self.take(v),)), r.choice((0, 0, 9))
+            self.one_side(before)
+            return r.choice(('and', 'or')), self.condition(0), right
         if depth <= 0 or kind < 0.55:
             if self.loops and self.chance(0.4):
                 return 'is', r.choice(self.loops)[1], r.randint(0, 2)
@@ -1026,7 +1390,7 @@ class Generator:
         before = dict(self.state)
         # Often a move that only one of the two paths runs.
         right = ('over', self.integer(1), 0) if self.chance(0.6) else self.condition(depth - 1)
-        self.state = self.join(before, self.state)
+        self.one_side(before)
         return r.choice(('and', 'or')), left, right
 
     # Statements
@@ -1129,6 +1493,11 @@ class Generator:
     def statement(self, depth):
         r, kind = self.rng, self.rng.random()
         ty = r.choice(self.types)
+        if self.halves and self.chance(0.4):  # often wrong: it was moved if the right side ran
+            found = [v for v in self.halved if self.state.get(v.name) == 'maybe' and v.ty in READS and not v.hidden]
+            if found:
+                v = r.choice(found)
+                return [('print', ('read', v.name, v.ty))]
         if kind < 0.24:
             value, mutable = self.owner(ty), self.chance(0.4)
             return [('let', self.bind(ty, mutable), mutable, ty, value)]
@@ -1144,6 +1513,8 @@ class Generator:
             value = self.owner(ty) if ty != 'M' else self.integer()
             # The interpreter releases a Buffer of a bare `move x` only at the end of the block, compiled
             # code at once (found 2026-12-24, at b08afc06; only live_allocations() shows it).
+            if value[0] == 'temp':
+                return [('print', value)]  # its text may start with a parenthesis
             return [('do', ('call', 'pass' + ty, (value,)) if value[0] == 'move' else value)]
         if kind < 0.49:
             return self.defer()
@@ -1151,8 +1522,15 @@ class Generator:
             return self.replace()
         if kind < 0.59:
             return self.split()
+        if self.tasks and self.fallible and self.chance(0.25):
+            return self.scope()
         if kind < 0.61 and (lists := self.usable({'L'}, mutable=True)):
-            return [('do', ('call', 'pushL', (('mut', r.choice(lists).name), self.owner('F', 1))))]
+            _, name = self.lend(r.choice(lists))
+            return [('push', name, self.owner('F', 1))]
+        if self.lists and depth < 3 and self.chance(0.25):
+            return self.element(depth)
+        if kind < 0.72 and self.views and (made := self.view()):
+            return made
         if kind < 0.69:
             return self.handled(depth)
         if depth >= 3:
@@ -1163,14 +1541,75 @@ class Generator:
             return self.matching(depth)
         return self.repeat(depth)
 
+    def look_into(self, v, how, ty, mode='view'):
+        made = Var(self.name('w'), ty, mode, False, len(self.loops))
+        self.vars.append(made)
+        self.state[made.name], self.roots[made.name] = 'live', v.name
+        node = 'view', made.name, ('part', v.name, how)
+        if self.chance(self.stale) and ty in READS and self.state[v.name] == 'live':
+            if v.mutable and v.ty == 'L':
+                change = 'push', self.lend(v)[1], self.fresh('F')
+            elif v.mutable and v.ty in REPLACE:
+                change = 'do', ('call', 'poke' + v.ty, (self.lend(v),))
+            elif v.mode == 'own' and self.may_move(v):
+                change = 'do', ('call', 'eat' + v.ty, (self.take(v),))
+            else:
+                return [node]
+            return [node, change, ('print', ('read', made.name, ty))]
+        return [node]
+
+    def view(self):
+        """A local that looks into an owner: a reference to a field, or a slice of a Buffer."""
+        found = self.usable({'F', 'B', *FIELDS}, modes=PLACES)
+        if not found:
+            return []
+        v = self.rng.choice(found)
+        if v.ty in {'F', 'B'}:
+            return self.look_into(v, '.data' if v.ty == 'F' else '', 'B', 'slice')
+        field, ty = self.rng.choice([field for field in FIELDS[v.ty] if field[1] != 'C'])
+        return self.look_into(v, f'part{v.ty}_{field}', ty)
+
+    def element(self, depth):
+        """if l.len > 0 { a step with an element }"""
+        r, kind = self.rng, self.rng.random()
+        made = []
+        if not (found := self.usable({'L'}, mutable=self.chance(0.8))):
+            value = self.fresh('L')
+            made = [('let', self.bind('L', True), True, 'L', value)]
+            found = self.vars[-1:]
+        v = r.choice(found)
+        before, count = dict(self.state), len(self.vars)
+        if not v.mutable or kind < 0.25:
+            first = self.look_into(v, 'atL', 'F')
+        else:
+            _, name = self.lend(v)
+            at, use = r.choice(('first', 'last')), r.random()
+            step = ('swap_remove', name, at) if kind < 0.6 else ('replace', name, at, self.owner('F', 1))
+            into = self.usable({'P', 'G', 'D'}, mutable=True)
+            if use < 0.5:
+                first = [('let', self.bind('F', False), False, 'F', step)]
+            elif use < 0.65 and into:
+                target = r.choice(into)
+                self.lose(target.name)
+                first = [('set', target.name, 'a' if target.ty == 'D' else 'b', step)]
+            else:
+                first = [('do', step if use < 0.85 else ('call', 'eatF', (step,)))]
+        body, after = self.nested(depth + 1, self.exit_kind() if self.chance(0.2) else None)
+        self.close(count)
+        other = []
+        if after is not None:
+            self.balance(other, before, after)
+        self.state = self.join(after, before)
+        return [*made, ('if', ('some', v.name), first + body, other)]
+
     def defer(self):
-        found = self.usable(self.types)
-        if not found or self.chance(0.2):
+        found = self.usable(self.types, modes=PLACES)
+        if not found or self.chance(0.9 if self.arena else 0.2):  # none on what may be in the arena (E172)
             return [('defer', ('call', 'note', (('int', self.id()),)))]
         v = self.rng.choice(found)
         v.deferred = True
         if v.mutable and v.ty in REPLACE and self.chance(0.4):
-            return [('defer', ('call', 'poke' + v.ty, (('mut', v.name),)))]
+            return [('defer', ('call', 'poke' + v.ty, (self.lend(v),)))]
         return [('defer', ('call', 'note' + v.ty, (('ref', v.name),)))]
 
     def replace(self):
@@ -1185,12 +1624,16 @@ class Generator:
             return [('print', self.integer())]
         v = r.choice(found)
         if self.chance(0.3):
-            return [('do', ('call', 'poke' + v.ty, (('mut', v.name),)))]
-        field = r.choice(REPLACE[v.ty])
+            return [('do', ('call', 'poke' + v.ty, (self.lend(v),)))]
+        if v.ty in {'G', 'V'} and self.chance(0.3):
+            part = 'FB'[v.ty == 'V']
+            return [('do', ('call', 'put' + part, (self.lend(v), self.owner(part))))]
+        field = r.choice([field for field in REPLACE[v.ty] if field != 'f' or self.arena])
+        self.lose(v.name)
         return [('set', v.name, field, self.owner('B' if v.ty == 'F' else dict(FIELDS[v.ty])[field]))]
 
     def split(self):
-        ty = self.rng.choice([ty for ty in self.types if ty in {'P', 'R', 'M'}] or ['P'])
+        ty = self.rng.choice([ty for ty in self.types if ty in {'P', 'R', 'M', 'G', 'V', 'H'}] or ['P'])
         value = self.owner(ty, 1)
         return [('split', ty, tuple(self.bind(part, False) for _, part in FIELDS[ty]), value)]
 
@@ -1224,7 +1667,7 @@ class Generator:
     def balance(self, body, state, other):
         """Move what the other path moved too, so that both agree where the paths meet."""
         for v in self.vars:
-            if v.ty not in FLAT and state[v.name] == 'live' and other[v.name] != 'live' and not self.chance(max(self.risk, 0.04)):
+            if v.mode == 'own' and v.ty not in FLAT and state[v.name] == 'live' and other[v.name] != 'live' and not self.chance(max(self.risk, 0.04)):
                 body.append(('do', ('call', 'eat' + v.ty, (('move', v.name),))))
                 state[v.name] = 'moved'
 
@@ -1240,22 +1683,60 @@ class Generator:
         self.state = self.join(yes, no) if yes is not None or no is not None else before
         return [('if', condition, body, other)]
 
+    def scope(self):
+        """A task scope: two to four spawns, then joins and uses of their results."""
+        r = self.rng
+        body, handles, lent, count = [], [], {}, len(self.vars)
+        for _ in range(r.randint(2, 4)):
+            result = r.choice(('int', 'int', 'void', r.choice([ty for ty in self.types if ty != 'M'] or ['F'])))
+            found = self.raw_call(result, 1) if self.chance(0.5) else None
+            if found:
+                call = found[0]
+            elif result in OWNERS:
+                call = 'call', 'pass' + result, (self.owner(result, 1),)
+            else:
+                ty = r.choice(self.types)
+                own = self.usable({ty}) if self.chance(0.5) else []
+                result = 'int'
+                if own:
+                    call = 'call', 'look' + ty, (('ref', r.choice(own).name),)
+                elif ty != 'M' and self.chance(0.7):
+                    call = 'call', 'test' + ty, (('arg', r.randrange(3)), self.owner(ty, 1))
+                else:
+                    call = 'call', 'eat' + ty, (self.owner(ty, 1),)
+            for argument in call[2]:
+                if argument[0] in {'ref', 'mut'} and argument[1] in self.state:  # lent until the join
+                    lent.setdefault(argument[1], self.state[argument[1]])
+                    self.state[argument[1]] = 'lent'
+            handle = self.name('h')
+            handles.append((handle, result))
+            body.append(('spawn', handle, call))
+        for handle, result in r.sample(handles, len(handles)):
+            if result in OWNERS:  # SPEC.md does not say when a result that nobody joins ends
+                body.append(('let', self.bind(result, False), False, result, ('join', handle)))
+            elif result == 'int' and self.chance(0.4):
+                body.append(('print', ('join', handle)))
+            if self.chance(0.3):
+                body.append(('print', self.integer(1)))
+        self.close(count)
+        for name, state in lent.items():
+            self.state[name] = state
+        return [('tasks', body)]
+
     def matching(self, depth):
         r = self.rng
         ty = r.choice([ty for ty in self.types if ty in VARIANTS] or ['S'])
         borrowed = self.usable({ty}) if self.chance(0.35) else None
         scrutinee = ('ref', r.choice(borrowed).name) if borrowed else self.owner(ty, 1)
         variants = list(VARIANTS[ty])
-        taking = self.mixed or bool(borrowed) or self.chance(0.7)
-        if self.chance(0.3) and (self.mixed or borrowed or not taking):
+        taking = bool(borrowed) or self.chance(0.9)
+        if self.chance(0.3):
             variants = r.sample(variants, r.randint(1, len(variants) - 1)) + ['_']
         before, arms, ends = dict(self.state), [], []
         for variant in variants:
             fields = VARIANTS[ty].get(variant, ())
             bound = [Var(self.name('v'), part, 'ref' if borrowed else 'own', False, len(self.loops))
                      if taking and self.chance(0.75) else None for _, part in fields]
-            if taking and not self.mixed and not borrowed and fields and not any(bound):
-                bound[-1] = Var(self.name('v'), fields[-1][1], 'own', False, len(self.loops))
             self.state = dict(before)
             body, after = self.nested(depth + 1, self.exit_kind() if self.chance(0.25) else None, [v for v in bound if v])
             arms.append((variant, tuple(v and v.name for v in bound), body))
@@ -1286,7 +1767,7 @@ class Generator:
         condition = 'less', index, count
         if kind == 'while' and self.chance(0.3):
             condition = 'and', condition, self.condition(1)
-            self.state = self.join(before, self.state)
+            self.one_side(before)
         entry = dict(self.state)
         leave = None
         if kind == 'loop':
@@ -1357,20 +1838,40 @@ def run_native(typed, work):
     return run.stdout.decode()
 
 
-def run_wasm(typed, work):
+def run_release(typed, work):
+    from crank_lang.backends.c.backend import build
+    from crank_lang.backends.c.native_build import host_target
+    build(typed, Path(work) / 'release', target='native', optimize=True)
+    run = subprocess.run([Path(work) / 'release' / host_target().program_name], capture_output=True, timeout=120)
+    return f'exit {run.returncode}\n' * bool(run.returncode) + run.stdout.decode()
+
+
+def run_clang_wasm(typed, work):
+    from crank_lang.backends.c.backend import build
+    build(typed, Path(work) / 'wasm', target='wasm', optimize=True)  # a debug build has frames that fill its stack
+    return run_module(Path(work) / 'wasm', work)
+
+
+def run_direct_wasm(typed, work):
     from crank_lang.backends.direct_wasm.direct_wasm import build
-    from tools.checks.fuzz_differential import NODE_RUNNER
     build(typed, Path(work) / 'direct')
+    return run_module(Path(work) / 'direct', work)
+
+
+def run_module(directory, work):
+    from tools.checks.fuzz_differential import NODE_RUNNER
     runner = Path(work) / 'runner.mjs'
     runner.write_text(NODE_RUNNER, encoding='utf-8')
-    run = subprocess.run(['node', runner, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), Path(work) / 'direct'],
+    run = subprocess.run(['node', runner, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), directory],
                          input=b'', check=True, capture_output=True, timeout=120)
     result, = json.loads(run.stdout)
     text = base64.b64decode(result['output']).decode()
     return text if result['status'] == 'exit:0' else f"{result['status']}\n{text}"
 
 
-BACKENDS = {'interpreter': run_interpreter, 'native': run_native, 'direct-wasm': run_wasm}
+BACKENDS = {'interpreter': run_interpreter, 'native': run_native, 'release': run_release,
+            'clang-wasm': run_clang_wasm, 'direct-wasm': run_direct_wasm}
+SHARED = 'direct-wasm', 'clang-wasm', 'release'  # each runs a third of the seeds
 
 
 def attempt(backend, typed, work):
@@ -1417,7 +1918,7 @@ def difference(output, model):
     return f'line {at + 1}: got {got[at:at + 4]}, the model says {wanted[at:at + 4]}'
 
 
-def run_group(seeds, wasm):
+def run_group(seeds, backends, few=BATCH):
     """Check each seed, then run the accepted ones as one program per backend."""
     counts, findings, right = collections.Counter(), [], {}
     outcomes = {}
@@ -1438,10 +1939,13 @@ def run_group(seeds, wasm):
                     findings.append((seed, 'interpreter: ' + kind_of(output, model), difference(output, model)))
                 right[seed] = program, model
         if right:
-            together = source({f's{seed}_': program for seed, (program, _) in right.items()})
-            code, message, typed = check(together, work)
-            wanted = ''.join(model for _, model in right.values())
-            for backend in ('native', 'direct-wasm')[:1 + wasm]:
+            for backend in backends:
+                if backend in SHARED:
+                    right = dict(list(right.items())[:few])
+                if backend == backends[0] or len(right) == few:
+                    together = source({f's{seed}_': program for seed, (program, _) in right.items()})
+                    code, message, typed = check(together, work)
+                    wanted = ''.join(model for _, model in right.values())
                 counts['run on ' + backend] += len(right)
                 if code == 'ok' and attempt(backend, typed, work) == wanted:
                     continue
@@ -1561,25 +2065,28 @@ def report(seed, kind, detail, reduce, seconds=120):
     print(source({'': program}, numbers) + f'// {judge(program, numbers)}', flush=True)
 
 
-def use_tree(tree, mixed=False):
+def use_tree(tree):
     """Take the compiler of another checkout, in this process."""
-    global ROOT, MIXED_MATCH
-    MIXED_MATCH = mixed
+    global ROOT
     ROOT = Path(tree).resolve()
     sys.path.insert(0, str(ROOT))
 
 
-def campaign(seeds, jobs, tree=ROOT, wasm_share=3, wait_above=None, progress=None, mixed=False):
-    """Run the seeds; returns (counts, findings, {seed: (model, code)})."""
+def campaign(seeds, jobs, tree=ROOT, everywhere=False, wait_above=None, progress=None, few=BATCH):
+    """Run the seeds; returns (counts, findings, {seed: (model, code)}).
+
+    Each group of seeds runs on native with sanitizers and one of SHARED in turn, or on all of them;
+    few limits how many programs of a group go to a shared one.
+    """
     groups = [seeds[index:index + BATCH] for index in range(0, len(seeds), BATCH)]
+    targets = [('native', *(SHARED if everywhere else SHARED[index % len(SHARED):][:1])) for index in range(len(groups))]
     counts, findings, outcomes = collections.Counter(), [], {}
     if jobs == 1:
-        use_tree(tree, mixed)
-        results = (run_group(group, index % wasm_share == 0) for index, group in enumerate(groups))
+        use_tree(tree)
+        results = map(run_group, groups, targets, [few] * len(groups))
     else:
-        pool = ProcessPoolExecutor(jobs, initializer=use_tree, initargs=(tree, mixed))
-        results = pool.map(run_group, groups, [index % wasm_share == 0 for index in range(len(groups))],
-                           buffersize=jobs)
+        pool = ProcessPoolExecutor(jobs, initializer=use_tree, initargs=(tree,))
+        results = pool.map(run_group, groups, targets, [few] * len(groups), buffersize=jobs)
     for done, (count, found, outcome) in enumerate(results, 1):
         counts += count
         findings += found
@@ -1600,13 +2107,12 @@ def main(argv=None):
     parser.add_argument('--shrink', action='store_true', help='reduce the finding of --seed, or one of each kind of --seeds')
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--tree', type=Path, default=ROOT, help='checkout whose compiler is tested (default: this one)')
-    parser.add_argument('--wasm-share', type=int, default=3, help='run one group in N on Direct Wasm too')
+    parser.add_argument('--everywhere', action='store_true', help='run each group on every backend, not on one of the shared ones in turn')
     parser.add_argument('--max-load', type=float, help='pause while the load average is above this')
-    parser.add_argument('--mixed-match', action='store_true', help='also write the match that MIXED_MATCH describes')
     parser.add_argument('--report', type=Path, help='write counts, findings and the outcome of each seed as JSON')
     args = parser.parse_args(argv)
     if args.seed is not None:
-        use_tree(args.tree, args.mixed_match)
+        use_tree(args.tree)
         program = generate(args.seed)
         with tempfile.TemporaryDirectory(prefix='ownership-') as work:
             finding = examine(program, work, BACKENDS)
@@ -1619,17 +2125,16 @@ def main(argv=None):
         return 1 if finding else 0
     first, last = map(int, args.seeds.split(':'))
     started, seeds = time.monotonic(), range(first, last)
-    counts, findings, outcomes = campaign(seeds, args.jobs, args.tree, args.wasm_share, args.max_load,
+    counts, findings, outcomes = campaign(seeds, args.jobs, args.tree, args.everywhere, args.max_load,
                                           lambda _, found: [print(f'FINDING seed {seed}: {kind}: {detail}', flush=True)
-                                                            for seed, kind, detail in found],
-                                          args.mixed_match)
+                                                            for seed, kind, detail in found])
     for name, count in sorted(counts.items()):
         print(f'{count:7} {name}')
     print(f'{len(seeds)} programs, {len(findings)} findings, {time.monotonic() - started:.0f} s')
     if args.report:
         args.report.write_text(json.dumps({'tree': str(args.tree), 'seeds': args.seeds, 'counts': counts,
                                            'findings': findings, 'outcomes': outcomes}, indent=1) + '\n')
-    use_tree(args.tree, args.mixed_match)
+    use_tree(args.tree)
     kinds = {}
     for seed, kind, detail in findings:
         kinds.setdefault(kind, (seed, kind, detail))

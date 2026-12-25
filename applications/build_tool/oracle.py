@@ -144,6 +144,41 @@ class Builder:
             seen[target.name] = self.coming_out(target) or going_in
         return 0, said
 
+    def follow(self, targets, names, said, jobs):
+        """Take over what a build with jobs commands at once did, by its stdout. Returns why that cannot be, or None."""
+        order = ordered(targets, names)
+        by_line = {shown(target): target for target in order}
+        # What each target that is done is seen as, and when it was: the number of commands that had ended.
+        seen, failed_at, ended = {}, None, set()
+
+        def settle():
+            for target in order:
+                if target.name in seen or any(need not in seen for need in target.needs): continue
+                going_in = self.going_in(target, seen)
+                if not target.run or self.is_fresh(target, going_in): seen[target.name] = self.coming_out(target) or going_in
+
+        settle()
+        for number, line in enumerate(said.splitlines(True)):
+            target = by_line.get(line)
+            if target is None: return f"no such command: {line}"
+            if target.name in ended: return f"{target.name} ran twice"
+            if target.name in seen: return f"{target.name} ran without need"
+            if any(need not in seen for need in target.needs): return f"{target.name} ran before what it needs"
+            if failed_at is not None and number - failed_at >= jobs: return f"{target.name} was started after a failure"
+            ended.add(target.name)
+            self.known.pop(target.name, None)
+            if target.run == ["false"]:
+                if failed_at is None: failed_at = number
+                continue
+            going_in = self.going_in(target, seen)
+            lines = [text for file in target.run[3:] for text in self.files[file].splitlines(True)]
+            self.files[target.run[2]] = "".join(sorted(lines))
+            self.known[target.name] = going_in, self.coming_out(target)
+            seen[target.name] = self.coming_out(target)
+            settle()
+        left = [target.name for target in order if target.name not in seen]
+        return f"left out: {left}" if left and failed_at is None else None
+
     def dry_run(self, targets, names):
         seen, runs, said = {}, set(), ""
         for target in ordered(targets, names):

@@ -91,7 +91,8 @@ fn main(host: Host) -> Error!void {
   Linux, and an end among the first 64 children on Windows.
 
 `run`, `run_inherit` and the timed operations can be called while children run. Tasks do not help here: a task that starts a
-program runs on its caller.
+program runs on its caller. `crank check` and `crank build` say so with the warning W300 when every task of a parallel scope
+starts a program.
 
 ## Capture storage
 

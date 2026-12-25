@@ -1,6 +1,7 @@
 module applications.build_tool.main
 
 import "base:mem"
+import "core:byte_builder"
 import "core:dir"
 import "core:format"
 import "core:fs"
@@ -19,10 +20,12 @@ import "project:messages"
 import "project:options"
 
 // Runs the commands of a target file for what is out of date, each after what it
-// needs, and stops at the first that fails. README.md has the format. One command
-// runs at a time: a task that starts a program runs on its caller.
+// needs, and stops at the first that fails. README.md has the format. With --jobs
+// several commands run at once.
 
 const CHUNK_BYTES: usize = 65536
+// What one of several commands writes to one stream beyond this is left out.
+const KEPT_BYTES: usize = 16777216
 
 error Failure {
     include mem.Error,
@@ -31,6 +34,7 @@ error Failure {
     include io.Error,
     include map.Error,
     include path.Error,
+    include process.Error,
     include options.Error,
 }
 
@@ -144,27 +148,48 @@ fn run_command(host: ref core_host.Host, target: ref model.Target) -> Failure!bo
     return status == 0
 }
 
-// Makes one target if it is out of date. False when that did not work.
-fn make(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: usize) -> Failure!bool {
+enum Before { Fresh, Stale, Unreadable }
+impl Equal for Before from fields
+
+// Whether the command of a target has to run. What goes into it is in inputs.
+fn look_at(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: usize, inputs: mut u64) -> Failure!Before {
     let target = ref plan.targets[at]
     mut blamed: usize = 0
-    let inputs = inputs_digest(host, plan, build, at, mut blamed) catch |why| {
+    inputs = inputs_digest(host, plan, build, at, mut blamed) catch |why| {
         try complain(host, target.inputs[blamed].text, view(error_message(why)))
+        return Before.Unreadable
+    }
+    if target.command.len == 0 or is_fresh(host, plan, build, at, inputs) {
+        build.results[at] = try seen(plan, build, at, inputs)
+        return Before.Fresh
+    }
+    // A command that fails may leave the outputs as they were.
+    let _known = map.remove(mut build.records, target.name.text)
+    build.ran[at] = true
+    return Before.Stale
+}
+
+// Takes down what a command made. False when an output is not there.
+fn take_down(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: usize, inputs: u64) -> Failure!bool {
+    let target = ref plan.targets[at]
+    mut blamed: usize = 0
+    let outputs = files_digest(host, digest.START, target.outputs, mut blamed) catch |why| {
+        try complain(host, target.outputs[blamed].text, view(error_message(why)))
         return false
     }
-    if target.command.len > 0 and !is_fresh(host, plan, build, at, inputs) {
-        // A command that fails may leave the outputs as they were.
-        let _known = map.remove(mut build.records, target.name.text)
-        build.ran[at] = true
-        if !try run_command(host, target) { return false }
-        let outputs = files_digest(host, digest.START, target.outputs, mut blamed) catch |why| {
-            try complain(host, target.outputs[blamed].text, view(error_message(why)))
-            return false
-        }
-        try map.add(mut build.records, target.name.text, digest.Record { inputs, outputs })
-    }
+    try map.add(mut build.records, target.name.text, digest.Record { inputs, outputs })
     build.results[at] = try seen(plan, build, at, inputs)
     return true
+}
+
+// Makes one target if it is out of date. False when that did not work.
+fn make(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: usize) -> Failure!bool {
+    mut inputs: u64 = 0
+    match try look_at(host, plan, mut build, at, mut inputs) {
+        Before.Fresh { return true }
+        Before.Unreadable { return false }
+        Before.Stale { return try run_command(host, plan.targets[at]) and try take_down(host, plan, mut build, at, inputs) }
+    }
 }
 
 // What the targets that need this one go by: its outputs. One without any, such as a
@@ -241,6 +266,99 @@ fn build_all(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, or
     return DONE
 }
 
+// How far each target is when several run at once.
+enum State { Waiting, Running, Made }
+impl Equal for State from fields
+
+fn can_start(plan: ref read.Plan, states: []State, at: usize) -> map.Error!bool {
+    if states[at] != State.Waiting { return false }
+    for need in plan.targets[at].needs {
+        if states[try map.get(plan.names, need.text)] != State.Made { return false }
+    }
+    return true
+}
+
+fn begin(access: ref core_host.ProcessAccess, running: mut process.Children, words: []model.Word, at: usize) -> process.Error!void {
+    mut heap = system_allocator()
+    mut command = try process.command(mut heap, words[0].text)
+    for word in words[1..] { try process.add(mut command, word.text) }
+    try process.start(access, mut running, command, at, KEPT_BYTES)
+}
+
+// The command and all that it wrote come together, when it has ended: what runs at
+// the same time cannot stand in between.
+fn say_ended(host: ref core_host.Host, target: ref model.Target, ended: process.Ended, output: []u8, errors: []u8) -> Failure!void {
+    mut heap = system_allocator()
+    mut text = try buffer.reserve(u8, mut heap, output.len + 128)
+    try messages.command(mut text, target)
+    try messages.add(mut text, output)
+    try io.write_stream(host.stdout, text)
+    try io.write_stream(host.stderr, errors)
+    if ended.stdout_truncated or ended.stderr_truncated {
+        try complain(host, target.name.text, "the command wrote more than 16 MiB; the rest is left out")
+    }
+    if ended.status != 0 {
+        mut why = try buffer.reserve(u8, mut heap, 32)
+        try messages.add(mut why, "the command ended with status ")
+        try format.append_u64(mut why, ended.status as u64)
+        try complain(host, target.name.text, why)
+    }
+}
+
+// Starts what is ready, up to jobs commands at once. After a failure nothing starts
+// any more, and what runs may end.
+fn build_together(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, order: []usize, jobs: usize) -> Failure!i32 {
+    mut heap = system_allocator()
+    mut running = try process.children(mut heap)
+    mut states = try buffer.fill(mut heap, plan.targets.len, State.Waiting)
+    mut inputs = try buffer.fill(mut heap, plan.targets.len, 0 as u64)
+    mut result = DONE
+    while true {
+        // One pass is enough: each target stands after what it needs.
+        for at in order {
+            if result != DONE or process.count(running) == jobs { break }
+            if !try can_start(plan, states, at) { continue }
+            mut going_in: u64 = 0
+            match try look_at(host, plan, mut build, at, mut going_in) {
+                Before.Fresh { states[at] = State.Made }
+                Before.Unreadable { result = FAILED }
+                Before.Stale {
+                    let target = ref plan.targets[at]
+                    inputs[at] = going_in
+                    states[at] = State.Running
+                    begin(host.process, mut running, target.command, at) catch |why| {
+                        mut line = try buffer.reserve(u8, mut heap, 128)
+                        try messages.command(mut line, target)
+                        try io.write_stream(host.stdout, line)
+                        try complain(host, target.command[0].text, view(error_message(why)))
+                        result = FAILED
+                    }
+                }
+            }
+        }
+        mut output = try byte_builder.new(mut heap)
+        mut errors = try byte_builder.new(mut heap)
+        let next = process.wait_any(mut running, mut output, mut errors) catch |why| {
+            // The output of a command is lost, and nobody knows of which.
+            try complain(host, "", view(error_message(why)))
+            result = FAILED
+            continue
+        }
+        match next {
+            option.Option.None { break }
+            option.Option.Some(ended) {
+                let at = ended.tag
+                try say_ended(host, plan.targets[at], ended, byte_builder.into_bytes(move output), byte_builder.into_bytes(move errors))
+                if ended.status == 0 and try take_down(host, plan, mut build, at, inputs[at]) { states[at] = State.Made }
+                else { result = FAILED }
+                try save(host, plan, build)
+            }
+        }
+    }
+    if result != DONE { try save(host, plan, build) }
+    return result
+}
+
 // A target is said to run when one that it needs runs, although that one may turn out
 // the same files as before.
 fn dry_run(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, order: []usize) -> Failure!i32 {
@@ -313,6 +431,7 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
                 ran: try buffer.fill(mut heap, plan.targets.len, false),
             }
             if chosen.mode == options.Mode.DryRun { return dry_run(host, plan, mut build, order) }
+            if chosen.jobs > 1 { return build_together(host, plan, mut build, order, chosen.jobs) }
             return build_all(host, plan, mut build, order)
         }
     }
