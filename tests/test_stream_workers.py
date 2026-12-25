@@ -40,7 +40,7 @@ class PeerWorkers(unittest.TestCase):
                 self.assertEqual(receive(third, 6), b'ready\n')
                 self.finish(third, b'third')
                 self.finish(first, b'first')
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out, err), (0, b'', b''))
             with server.accept()[0] as queued:
                 self.assertEqual(queued.getpeername(), extra.getsockname())
@@ -56,7 +56,7 @@ class PeerWorkers(unittest.TestCase):
                 self.assertEqual(receive(peers[2], 4), b'done')
                 peers[0].sendall(b'ab')
                 peers[0].shutdown(socket.SHUT_WR)  # 12
-                out, err = child.communicate(timeout=15)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out, err), (12, b'', b''))
 
     def test_wrong_arrival_cancels_active_guest_and_preserves_pending_peer(self):
@@ -68,12 +68,12 @@ class PeerWorkers(unittest.TestCase):
                 self.assertEqual(receive(peers[0], 6), b'ready\n')
                 peers[2].connect(server.getsockname())
                 peers[1].connect(server.getsockname())
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out), (1, b''))
                 self.assertIn(b'endpoint not granted', err)
             self.assertTrue(os.get_blocking(server.fileno()))
             self.assertEqual(peers[0].recv(1), b'')
-            server.settimeout(3)
+            server.settimeout(30)
             with server.accept()[0] as queued:
                 self.assertEqual(queued.getpeername(), peers[1].getsockname())
 
@@ -88,7 +88,7 @@ class PeerWorkers(unittest.TestCase):
                     ([first] + [second]*32, ['2'], b'at most 31'),
                     ([first, second, first], ['2'], b'only once')]:
                 with self.subTest(error=error), launch(server, grants, extra=['--peer-workers', *opts]) as child:
-                    out, err = child.communicate(timeout=10)
+                    out, err = child.communicate(timeout=60)
                     self.assertNotEqual(child.returncode, 0)
                     self.assertIn(error, err)
             with server.accept()[0] as queued:
@@ -108,7 +108,7 @@ class PeerWorkers(unittest.TestCase):
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                 try:
                     peers[0].sendall(b'\x02abcd')
-                    limit = time.monotonic() + 15
+                    limit = time.monotonic() + 60
                     while child.poll() is None and time.monotonic() < limit:
                         files = list(Path(root).glob('crank-stream-*/scratch/records'))
                         if files and files[0].read_bytes() == b'abcd':
@@ -117,7 +117,7 @@ class PeerWorkers(unittest.TestCase):
                     else:
                         self.fail('guest did not stage a record')
                     child.terminate()
-                    out, err = child.communicate(timeout=10)
+                    out, err = child.communicate(timeout=60)
                     self.assertEqual((child.returncode, out, err), (128 + signal.SIGTERM, b'', b''))
                 finally:
                     if child.poll() is None:

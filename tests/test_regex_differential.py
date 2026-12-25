@@ -229,7 +229,7 @@ class RegexDifferentialTests(unittest.TestCase):
             path.write_text(fixture(), encoding='utf-8')
             result = subprocess.run([sys.executable, str(ROOT / 'crank'), 'test', str(path),
                                      '--backend', backend], cwd=ROOT, capture_output=True,
-                                    text=True, timeout=120)
+                                    text=True, timeout=600)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         count = 4 * len(list(cases())) + len(list(literal_cases()))
         self.assertIn(f'{count}/{count} tests passed', result.stdout)

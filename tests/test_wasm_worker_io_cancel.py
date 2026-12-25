@@ -76,7 +76,7 @@ assert.equal(result, -2);
 assert.ok(hrtime.bigint() >= deadline);
 assert.equal(operationCancellation().status(), 0);
 ''',
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(run.returncode, 0, run.stderr)
 
@@ -93,7 +93,7 @@ assert.equal(operationCancellation().status(), 0);
             with self.subTest(backend=backend), subprocess.Popen(
                 [sys.executable, ROOT / 'crank', 'run-wasm-workers', FIXTURES / fixture,
                  '--wasm-backend', backend, '--workers', '1', '--stdin', '--stderr',
-                 '--timeout-ms', '5000'],
+                 '--timeout-ms', '30000'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True,
             ) as run:

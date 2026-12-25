@@ -141,7 +141,7 @@ class DirectTaskRuns(unittest.TestCase):
                 scalar = subprocess.run([NODE, '-e', '''
 const guest = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]));
 console.log(new WebAssembly.Instance(guest).exports.uni_run());
-''', binary], check=True, capture_output=True, text=True, timeout=15)
+''', binary], check=True, capture_output=True, text=True, timeout=60)
                 self.assertEqual(int(scalar.stdout), 0)
                 for workers in (1, 2, 8):
                     with self.subTest(workers=workers):

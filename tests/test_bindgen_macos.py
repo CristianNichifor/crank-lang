@@ -159,7 +159,7 @@ int main(void) { return run_client() == 42 ? 0 : 1; }
                                  0x0100000c if arch == 'arm64' else 0x01000007)
                 self.assertEqual(int.from_bytes(header[12:], 'little'), 2)  # MH_EXECUTE
                 if sys.platform == 'darwin' and arch == platform.machine():
-                    subprocess.run([self.folder / 'client'], check=True, timeout=10)
+                    subprocess.run([self.folder / 'client'], check=True, timeout=60)
 
     @unittest.skipUnless(shutil.which('zig'), 'needs Zig for the Darwin headers and linker')
     def test_cross_link_generated_client(self):

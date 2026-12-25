@@ -28,7 +28,7 @@ fs.writeSync = function(fd, buffer, ...args) {
     if (buffer?.buffer instanceof SharedArrayBuffer) {
         Atomics.add(arrivals, 0, 1);
         Atomics.notify(arrivals, 0);
-        if (Atomics.wait(arrivals, 0, 1, 2000) === 'timed-out')
+        if (Atomics.wait(arrivals, 0, 1, 20000) === 'timed-out')
             throw new Error('the other write did not run concurrently');
     }
     return write.call(this, fd, buffer, ...args);

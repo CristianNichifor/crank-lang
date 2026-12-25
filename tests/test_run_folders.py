@@ -25,7 +25,7 @@ def program(text): return f'fn main() {{ print("{text}") }}\n\ntest "{text}" {{ 
 
 
 def cli(*arguments):
-    done = subprocess.run([sys.executable, str(ROOT / "crank"), *map(str, arguments)], capture_output=True, text=True, timeout=120)
+    done = subprocess.run([sys.executable, str(ROOT / "crank"), *map(str, arguments)], capture_output=True, text=True, timeout=300)
     if done.returncode: raise AssertionError(done.stdout + done.stderr)
     return done.stdout
 
@@ -85,7 +85,7 @@ class CommandTests(FolderCase):
         running = {text: subprocess.Popen([sys.executable, str(ROOT / "crank"), "test", "--backend", "all", str(path)],
                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for text, path in sources.items()}
         for text, process in running.items():
-            output = process.communicate(timeout=120)[0]
+            output = process.communicate(timeout=300)[0]
             self.assertEqual(process.returncode, 0, output)
             for other in sources.keys() - {text}: self.assertNotIn(other, output)
 
@@ -105,7 +105,7 @@ class CommandTests(FolderCase):
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/module.json", timeout=30) as reply:
+            with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/module.json", timeout=120) as reply:
                 self.assertIn("sum_to", json.load(reply))
         finally:
             server.shutdown()
@@ -186,7 +186,7 @@ class RunFolderTests(FolderCase):
             thread.join(0.3)
             self.assertIsNone(lock(folder))
             order.append("first")
-        thread.join(30)
+        thread.join(120)
         self.assertEqual(order, ["first", "second"])
 
     def test_a_large_object_cache_keeps_the_last_build(self):

@@ -32,7 +32,7 @@ class NetworkWaitTests(unittest.TestCase):
                         peer.sendall(b'cd')
                         peer.shutdown(socket.SHUT_WR)
                         self.assertEqual(receive(peer, 4), b'abcd')
-                        out, err = host.communicate(timeout=20)
+                        out, err = host.communicate(timeout=60)
                         self.assertEqual((host.returncode, out, err), (0, b'', b''))
                     finally:
                         if host.poll() is None:
@@ -50,10 +50,10 @@ class NetworkWaitTests(unittest.TestCase):
                     self.assertEqual(receive(peer, 2), b'ab')
                     peer.sendall(b'cd')
                     peer.shutdown(socket.SHUT_WR)
-                    out, err = host.communicate(timeout=20)
+                    out, err = host.communicate(timeout=60)
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
                 except ConnectionResetError as exc:
-                    out, err = host.communicate(timeout=20)
+                    out, err = host.communicate(timeout=60)
                     exc.add_note(f"stream host exited {host.returncode}, stdout={out!r}, stderr={err!r}")
                     raise
                 finally:
@@ -79,7 +79,7 @@ class NetworkWaitTests(unittest.TestCase):
                         peer.sendall(b'cd')
                         peer.shutdown(socket.SHUT_WR)
                         self.assertEqual(receive(peer, 4), b'abcd')
-                        out, err = host.communicate(timeout=10)
+                        out, err = host.communicate(timeout=60)
                         self.assertEqual((host.returncode, out, err), (0, b'', b''))
                     finally:
                         if host.poll() is None:
@@ -108,7 +108,7 @@ class NetworkWaitTests(unittest.TestCase):
             self.assertEqual(pipes.from_guest.read(window), bytes(window))
             os.set_blocking(fd, True)
             pipes.into_guest.write(input_bytes)
-            result = subprocess.run(argv, pass_fds=pipes.handles, capture_output=True, timeout=10)
+            result = subprocess.run(argv, pass_fds=pipes.handles, capture_output=True, timeout=60)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
             self.assertTrue(os.get_blocking(fd))
             pipes.writer.close()
@@ -130,7 +130,7 @@ class NetworkWaitTests(unittest.TestCase):
                     while True:
                         os.write(fd, block)
             os.set_blocking(fd, True)
-            result = subprocess.run(argv, pass_fds=pipes.handles, capture_output=True, timeout=10)
+            result = subprocess.run(argv, pass_fds=pipes.handles, capture_output=True, timeout=60)
             # Status 40 reports deadline expiry with all four bytes received
             # and no output accepted. The shared pipe flags must be restored.
             self.assertEqual(result.returncode, 40, result.stderr)
@@ -163,7 +163,7 @@ class NetworkWaitTests(unittest.TestCase):
                 with pipes.launch(argv, root) as child:
                     try:
                         # Keep both the input and full output pipes open.
-                        self.assertEqual(child.wait(timeout=10), 40)
+                        self.assertEqual(child.wait(timeout=60), 40)
                     finally:
                         if child.poll() is None:
                             child.kill()

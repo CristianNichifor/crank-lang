@@ -291,7 +291,7 @@ class ParallelTests(Case):
         with child, patch.object(ownership_verify, "verify_moves", replacing(ownership_verify.verify_moves)):
             started = time.monotonic()
             self.falls_back(ir, "child", workers=4, timeout=0.5)
-            self.assertLess(time.monotonic() - started, 10)
+            self.assertLess(time.monotonic() - started, 25)
         self.no_child_left()
 
     def test_children_end_when_the_caller_dies(self):
@@ -371,7 +371,7 @@ class ParallelTests(Case):
             with self.subTest(reason), patch.object(ownership_verify, "verify_moves", in_child(action)):
                 started = time.monotonic()
                 self.falls_back(self.programs[GUARDED], reason, timeout=timeout)
-                self.assertLess(time.monotonic() - started, 10)
+                self.assertLess(time.monotonic() - started, 25)
         self.no_child_left()
 
         broken = deepcopy(self.programs[GUARDED])

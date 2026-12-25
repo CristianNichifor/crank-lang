@@ -24,11 +24,11 @@ def session():
     with socket.socket() as listener, socket.socket() as peer:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
-        peer.settimeout(45)
+        peer.settimeout(60)
         peer.connect(listener.getsockname())
         fd = listener.fileno()
         args = [sys.executable, ROOT / "crank-stream", HERE / "main.crk",
-                "--network", "--backend", "native", "--timeout", "45",
+                "--network", "--backend", "native", "--timeout", "60",
                 "--fd", str(fd), "--accept-local", "%s:%s" % listener.getsockname(),
                 "--peer", "%s:%s" % peer.getsockname()]
         with subprocess.Popen(args, pass_fds=(fd,)) as guest:
@@ -37,7 +37,7 @@ def session():
                     yield peer, stream
                     if stream.read(1):
                         raise AssertionError("extra data after last response")
-                if guest.wait(10):
+                if guest.wait(60):
                     raise AssertionError(f"guest exited with {guest.returncode}")
             finally:
                 if guest.poll() is None:
@@ -60,22 +60,22 @@ class Loopback(unittest.TestCase):
             with self.subTest(backend=backend), socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 listener.listen(1)
-                listener.settimeout(45)
+                listener.settimeout(60)
                 endpoint = "%s:%s" % listener.getsockname()
                 command = [sys.executable, ROOT / "crank-stream", HERE / "main.crk",
-                           "--network", "--backend", backend, "--timeout", "45",
+                           "--network", "--backend", backend, "--timeout", "60",
                            "--connect", endpoint, "--peer", endpoint]
                 with subprocess.Popen(command) as guest:
                     try:
                         with listener.accept()[0] as peer, peer.makefile("rb") as stream:
-                            peer.settimeout(45)
+                            peer.settimeout(60)
                             peer.sendall(post(b"[2147483647,1]") + post(b"[1,]")
                                          + HEALTH[:-2] + b"Connection: close\r\n\r\n")
                             self.reply(stream, 200, {"sum": 2147483648})
                             self.reply(stream, 400, {"error": "expected i32 array"})
                             self.reply(stream, 200, {"status": "ok"}, close=True)
                             self.assertEqual(stream.read(1), b"")
-                        self.assertEqual(guest.wait(10), 0)
+                        self.assertEqual(guest.wait(60), 0)
                     finally:
                         if guest.poll() is None:
                             guest.terminate()

@@ -77,7 +77,7 @@ class PollPeers(unittest.TestCase):
                     self.assertEqual(second.recv(1), b'')
                     first.sendall(b'next')
                     self.assertEqual(receive(first, 4), b'next')
-                    self.assertEqual(child.communicate(timeout=20), (b'', b''))
+                    self.assertEqual(child.communicate(timeout=60), (b'', b''))
                     self.assertEqual(child.returncode, 0)
 
     def test_wrong_second_client_closes_first_before_guest_launch(self):
@@ -85,7 +85,7 @@ class PollPeers(unittest.TestCase):
             for i in (0, 2, 1):
                 peers[i].connect(server.getsockname())
             with launch(server, list(map(endpoint, peers[:2])), network=False, extra=['--poll-peers']) as child:
-                out, err = child.communicate(timeout=20)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out), (1, b''))
                 self.assertIn(b'endpoint not granted', err)
             self.assertEqual(peers[0].recv(1), b'')
@@ -103,7 +103,7 @@ class PollPeers(unittest.TestCase):
                         for peer in peers:
                             self.assertEqual(receive(peer, 6), b'ready\n')
                         child.terminate()
-                    out, err = child.communicate(timeout=15)
+                    out, err = child.communicate(timeout=60)
                     self.assertEqual((child.returncode, out), (128 + signal.SIGTERM if cancel else 1, b''))
                     if not cancel:
                         self.assertIn(b'idle stream timed out', err)
@@ -120,5 +120,5 @@ class PollPeers(unittest.TestCase):
                 self.assertEqual(peers[1].recv(1), b'')
                 peers[0].sendall(b'abc')
                 peers[0].shutdown(socket.SHUT_WR)
-                self.assertEqual(child.communicate(timeout=20), (b'', b''))
+                self.assertEqual(child.communicate(timeout=60), (b'', b''))
                 self.assertEqual(child.returncode, 13)

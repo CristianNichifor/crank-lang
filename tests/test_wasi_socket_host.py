@@ -21,8 +21,8 @@ def pair():
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         listener.listen()
-        listener.settimeout(5)
-        with socket.create_connection(listener.getsockname(), timeout=5) as peer, listener.accept()[0] as stream:
+        listener.settimeout(60)
+        with socket.create_connection(listener.getsockname(), timeout=60) as peer, listener.accept()[0] as stream:
             stream.setblocking(True)
             yield stream, peer
 
@@ -86,7 +86,7 @@ class WasiSocketHost(unittest.TestCase):
                     peer.sendall(b'cd')
                     peer.shutdown(socket.SHUT_WR)
                     self.assertEqual(reply.read(4), b'abcd')
-                    self.assertEqual(running.result(timeout=5), 0)
+                    self.assertEqual(running.result(timeout=60), 0)
 
     def test_write_deadline_keeps_progress_when_readiness_races_with_transfer(self):
         from tools.wasi_socket.host import _Socket

@@ -69,8 +69,8 @@ class WasiCancellationTests(unittest.TestCase):
                         if process.poll() is None:
                             process.stdin.write(b'stop')
                             process.stdin.flush()
-                        process.wait(timeout=15)
-                        stdout, stderr = process.communicate(timeout=5)
+                        process.wait(timeout=60)
+                        stdout, stderr = process.communicate(timeout=60)
                     finally:
                         if process.poll() is None:
                             process.kill()

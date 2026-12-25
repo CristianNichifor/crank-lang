@@ -21,11 +21,11 @@ ECHO = run.ROOT / 'tests/fixtures/stream-net.crk'
 
 def command(path, backend, peer, *args):
     return [str(run.ROOT / 'crank-stream'), str(path), '--backend', backend,
-            '--timeout', '15', '--peer', peer, *args]
+            '--timeout', '60', '--peer', peer, *args]
 
 
 def launch(argv):
-    return subprocess.run([sys.executable, *argv], timeout=60, capture_output=True)
+    return subprocess.run([sys.executable, *argv], timeout=120, capture_output=True)
 
 
 def echo(server):

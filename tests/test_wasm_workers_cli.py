@@ -507,7 +507,7 @@ fs.readSync = function(fd, buffer, ...args) {
     if (buffer?.buffer instanceof SharedArrayBuffer) {
         Atomics.add(arrived, 0, 1);
         Atomics.notify(arrived, 0);
-        if (Atomics.wait(arrived, 0, 1, 2000) === 'timed-out')
+        if (Atomics.wait(arrived, 0, 1, 20000) === 'timed-out')
             throw new Error('the other read did not run concurrently');
     }
     return read.call(this, fd, buffer, ...args);

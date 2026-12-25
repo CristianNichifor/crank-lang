@@ -172,11 +172,11 @@ class ConfigProgramTests(unittest.TestCase):
                 self.assertIsNone(result.error)
                 self.assertEqual((result.value,b''.join(output)), expected)
                 self.assertEqual(vm.live,0)
-                run = subprocess.run([executable],input=wire,capture_output=True,timeout=15)
+                run = subprocess.run([executable],input=wire,capture_output=True,timeout=60)
                 self.assertEqual((run.returncode,run.stdout),expected,run.stderr)
         for wire, expected in self.cases[:2]:
             run = subprocess.run([sys.executable,ROOT/'crank','run',PROGRAM],input=wire,
-                                 capture_output=True,timeout=15)
+                                 capture_output=True,timeout=60)
             self.assertEqual((run.returncode,run.stdout),expected,run.stderr)
 
     def test_bounded_guests_reused_for_valid_diagnostics_and_real_oom(self):

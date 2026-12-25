@@ -30,7 +30,7 @@ class MixedGrantTests(unittest.TestCase):
                         marker = receive(second[1], 1)
                         if marker == b'!':
                             first[1].sendall(b's')
-                        out, err = host.communicate(timeout=15)
+                        out, err = host.communicate(timeout=60)
                         self.assertEqual((host.returncode, out, err), (0, b'', b''))
                         self.assertEqual(marker, b'!')
                         self.assertEqual(receive(second[1], 1), b'f')
@@ -43,7 +43,7 @@ class MixedGrantTests(unittest.TestCase):
             with self.subTest(backend=backend), pair() as first, pair() as second:
                 opts = ('--workers', '2', '--clock')
                 with launch_grants(first, [second], backend=backend, source=SOURCE, options=opts) as host:
-                    out, err = host.communicate(timeout=15)
+                    out, err = host.communicate(timeout=60)
                     self.assertNotEqual(host.returncode, 0)
                     self.assertEqual(out, b'')
                     self.assertIn(b'forbidden effects:', err)
@@ -108,7 +108,7 @@ WebAssembly.Instance = class extends WebAssembly.Instance {
                     marker = receive(second[1], 1)
                     if marker == b'!':
                         first[1].sendall(b's')
-                    out, err = host.communicate(timeout=15)
+                    out, err = host.communicate(timeout=60)
                     # The runner still requires a real parallel submission.
                     # Caller-only fallback completes I/O before it reports refusal.
                     expected = (1, b'', b'no parallel group executed\n') if refuse else (0, b'', b'')

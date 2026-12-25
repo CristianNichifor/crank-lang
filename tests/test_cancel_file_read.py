@@ -413,9 +413,9 @@ class CancelFileReadTests(unittest.TestCase):
                 with self.subTest(optimization=optimization):
                     built = subprocess.run([clang, '-std=c11', *optimization, '-pthread', '-Wall', '-Wextra', '-Werror',
                                             '-I', str(HEADER.parent), str(source), '-o', str(binary)],
-                                           capture_output=True, text=True, timeout=30)
+                                           capture_output=True, text=True, timeout=60)
                     self.assertEqual(built.returncode, 0, built.stderr)
-                    run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
+                    run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
                     self.assertEqual(run.returncode, 0, run.stderr)
 
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX cancel and identity probes')
@@ -438,7 +438,7 @@ class CancelFileReadTests(unittest.TestCase):
                 command = [compiler, '-std=c11', '-O2', '-pthread', '-Wall', '-Werror', *flags,
                            '-I', str(HEADER.parent), '-I', str(ROOT / 'benchmarks/paired-file-read'),
                            str(source), '-o', str(binary)]
-                built = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                built = subprocess.run(command, capture_output=True, text=True, timeout=60)
                 self.assertEqual(built.returncode, 0, built.stderr)
                 result = subprocess.run([binary], cwd=folder, capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)

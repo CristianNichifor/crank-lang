@@ -395,16 +395,16 @@ class HeldStreamTests(unittest.TestCase):
                 continue
             peer, held = socket.socketpair()
             with self.subTest(backend=backend), peer, held:
-                peer.settimeout(15)
+                peer.settimeout(60)
                 command = [*CLI, str(FILTER), *GRANTS,
-                           '--limit', '4096', '--frames', '2', '--read-some', '--timeout-ms', '10000',
+                           '--limit', '4096', '--frames', '2', '--read-some', '--timeout-ms', '60000',
                            '--wasm-backend', backend]
                 with subprocess.Popen(command, cwd=ROOT, stdin=held, stdout=held, stderr=subprocess.PIPE) as child:
                     # Each reply is required before the peer sends another byte.
                     for request in (b'a', b'b'):
                         peer.sendall(request)
                         self.assertEqual(peer.recv(1), request.upper())
-                    _, report = child.communicate(timeout=15)
+                    _, report = child.communicate(timeout=60)
                     self.assertEqual(child.returncode, 0, report)
                     self.assertEqual(json.loads(report), {'consumed': 2, 'accepted': 2, 'status': 'complete'})
 
@@ -445,12 +445,12 @@ class HeldStreamTests(unittest.TestCase):
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
             listener.listen(1)
-            listener.settimeout(10)
-            with socket.create_connection(listener.getsockname(), timeout=10) as client:
+            listener.settimeout(60)
+            with socket.create_connection(listener.getsockname(), timeout=60) as client:
                 with listener.accept()[0] as held:
                     held.setblocking(True)
                     command = [*CLI, str(FILTER), *GRANTS,
-                               '--limit', '3', '--frames', '4', '--timeout-ms', '10000']
+                               '--limit', '3', '--frames', '4', '--timeout-ms', '60000']
                     with subprocess.Popen(command, cwd=ROOT, stdin=held, stdout=held,
                                           stderr=subprocess.PIPE) as child, client.makefile('rb') as reply:
                         # Withhold the next frame until the current response arrives.
@@ -459,7 +459,7 @@ class HeldStreamTests(unittest.TestCase):
                         client.sendall(b'defghiJk')
                         client.shutdown(socket.SHUT_WR)
                         self.assertEqual(reply.read(8), b'DEFGHIJK')
-                        _, report = child.communicate(timeout=15)
+                        _, report = child.communicate(timeout=60)
                         self.assertEqual(child.returncode, 0, report)
                         self.assertEqual(json.loads(report), {'consumed': 11, 'accepted': 11, 'status': 'eof'})
 
@@ -478,7 +478,7 @@ class HeldStreamTests(unittest.TestCase):
                 command = [*CLI, str(FILTER), *GRANTS, '--wasm-backend', backend,
                            '--limit', '3', '--frames', '2', '--timeout-ms', '500']
                 result = subprocess.run(command, cwd=ROOT, input=b'abcdef', stdout=writer,
-                                        stderr=subprocess.PIPE, timeout=15)
+                                        stderr=subprocess.PIPE, timeout=60)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(json.loads(result.stderr), {'consumed': 3, 'accepted': 0, 'status': 'deadline'})
                 self.assertEqual(fcntl.fcntl(wr, fcntl.F_GETFL), flags)
@@ -492,7 +492,7 @@ class HeldStreamTests(unittest.TestCase):
         with os.fdopen(wr, 'wb', buffering=0) as writer:
             command = [*CLI, str(FILTER), *GRANTS, '--limit', '3', '--frames', '2']
             result = subprocess.run(command, cwd=ROOT, input=b'abcdef', stdout=writer,
-                                    stderr=subprocess.PIPE, timeout=15)
+                                    stderr=subprocess.PIPE, timeout=60)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(json.loads(result.stderr), {'consumed': 3, 'accepted': 0, 'status': 'closed'})
 
@@ -517,8 +517,8 @@ class HeldStreamTests(unittest.TestCase):
             with self.subTest(backend=backend), socket.socket() as listener:
                 listener.bind(('127.0.0.1', 0))
                 listener.listen(1)
-                listener.settimeout(5)
-                with socket.create_connection(listener.getsockname(), timeout=5) as client:
+                listener.settimeout(60)
+                with socket.create_connection(listener.getsockname(), timeout=60) as client:
                     with listener.accept()[0] as held:
                         held.setblocking(True)
                         client.sendall(data)

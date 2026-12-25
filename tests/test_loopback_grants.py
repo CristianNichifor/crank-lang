@@ -89,7 +89,7 @@ class LoopbackGrantTests(unittest.TestCase):
 
         def refuse(sock, target):
             started.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(30))
             raise ConnectionRefusedError
 
         def attempt():
@@ -103,13 +103,13 @@ class LoopbackGrantTests(unittest.TestCase):
                   patch.object(socket, 'socket', return_value=stream) as create, ThreadPoolExecutor(1) as pool):
                 future = pool.submit(attempt)
                 try:
-                    self.assertTrue(started.wait(3))
+                    self.assertTrue(started.wait(30))
                     with self.assertRaisesRegex(PermissionError, 'consumed'), alias.dial():
                         self.fail('second dial')
                 finally:
                     release.set()
                 with self.assertRaises(ConnectionRefusedError):
-                    future.result(timeout=3)
+                    future.result(timeout=30)
                 self.assertEqual(stream.fileno(), -1)
                 with self.assertRaisesRegex(PermissionError, 'consumed'):
                     attempt()

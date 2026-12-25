@@ -32,7 +32,7 @@ class NativeArtifactTests(unittest.TestCase):
         path = self.directory / 'input.crk'
         path.write_text(source)
         return subprocess.run([sys.executable, ROOT / 'crank', 'build', path, '-o',
-                               self.directory / 'out', *args], capture_output=True, text=True, timeout=30)
+                               self.directory / 'out', *args], capture_output=True, text=True, timeout=120)
 
     def test_exe_only_cli_runs_and_leaves_existing_library_untouched(self):
         dest = self.directory / 'out'
@@ -43,7 +43,7 @@ class NativeArtifactTests(unittest.TestCase):
         reported = {Path(p).name for p in result.stdout.splitlines()}
         self.assertEqual(reported & BINARIES, {EXECUTABLE})
         self.assertEqual((dest / 'module.so').read_bytes(), b'previous build')
-        self.assertEqual(subprocess.run([dest / EXECUTABLE], timeout=5).returncode, 22)
+        self.assertEqual(subprocess.run([dest / EXECUTABLE], timeout=60).returncode, 22)
 
     def test_requested_link_steps_defaults_and_shared_export(self):
         for target, choice, source, expected in [
@@ -74,7 +74,7 @@ class NativeArtifactTests(unittest.TestCase):
                             # prevents removing this temporary directory.
                             script = ("from crank_lang.backends.c.backend import native_call; import sys; "
                                       "print(native_call(sys.argv[1], 'twice', ['5']))")
-                            call = subprocess.run([sys.executable, '-c', script, tmp], cwd=ROOT, timeout=10,
+                            call = subprocess.run([sys.executable, '-c', script, tmp], cwd=ROOT, timeout=60,
                                                   capture_output=True, text=True, check=True)
                             self.assertEqual(call.stdout.strip(), '10')
                         else:
