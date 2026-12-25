@@ -1,0 +1,53 @@
+// expect: 6 111 222 1051 3003 1001 71001 99 1102 906
+// The names the compiler makes for a closure and its captures never replace or hide the names of the program.
+enum Maybe { Some(i32), None }
+
+fn apply(f: ref fn(i32) -> i32) -> i32 { return f(1) }
+fn closure1__main(x: i32) -> i32 { return 111 }
+fn apply__closure1() -> i32 { return 222 }
+
+fn with_local(f: ref fn(i32) -> i32) -> i32 {
+    let f__x = 50
+    return f(1) + f__x
+}
+
+fn with_loop(f: ref fn(i32) -> i32) -> i32 {
+    mut sum = 0
+    for f__x in 0 as i32..3 { sum += f(f__x) }
+    return sum
+}
+
+fn with_payload(m: Maybe, f: ref fn(i32) -> i32) -> i32 {
+    match m {
+        Maybe.Some(f__x) { return f(f__x) }
+        Maybe.None { return 0 }
+    }
+}
+
+fn inner(g: ref fn(i32) -> i32) -> i32 {
+    let g__0 = 70000
+    return g(1) + g__0
+}
+fn outer(f: ref fn(i32) -> i32) -> i32 { return inner(f) }
+
+fn f__q() -> i32 { return -1 }
+fn with_function(f: ref fn(i32) -> i32) -> i32 { return f(f__q()) }
+
+fn two(f: ref fn(i32) -> i32, f__a: ref fn(i32) -> i32) -> i32 { return f(1) + f__a(1) }
+fn one(f: ref fn(i32) -> i32) -> i32 {
+    let f__x = 5
+    return f(1) + f__x
+}
+
+fn main() {
+    let a__b = 100
+    let b = 1000
+    let x_ = 100
+    let x = 1000
+    let q = 100
+    let first = apply(fn (y) { return y + 5 })
+    print(first, closure1__main(3), apply__closure1(), with_local(fn [copy x](z) { return x + z }),
+        with_loop(fn [copy x](z) { return x + z }), with_payload(Maybe.Some(1), fn [copy x](z) { return x + z }),
+        outer(fn [copy x](z) { return x + z }), with_function(fn [copy q](z) { return q + z }),
+        two(fn [copy a__b](n) { return a__b + n }, fn [copy b](n) { return b + n }), one(fn [copy x, copy x_](n) { return x - x_ + n }))
+}

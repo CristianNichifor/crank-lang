@@ -6175,7 +6175,7 @@ class Checker(ViewTypes):
             checked = closures.specialise_call(self, n, self.fallible_expected(expected, success, template.attrs["return"]))
             if checked is not None: return checked
             callee = n.children[0]
-        if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
+        if callee.kind == "name" and "names_top_level" not in callee.attrs and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)
             owned = binding.ty.elem if binding.ty.name == "ref" and binding.ty.elem is not None else binding.ty
             if owned.name == "fn" and owned.size == "own":
@@ -6188,7 +6188,7 @@ class Checker(ViewTypes):
         if self.trait_dispatch and callee.kind == "member":
             from crank_lang.frontend.traits import resolve_call
             resolve_call(self, n)
-        if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
+        if callee.kind == "name" and "names_top_level" not in callee.attrs and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)
             if is_function_type(binding.ty):
                 callee.attrs["resolved"] = binding.ty

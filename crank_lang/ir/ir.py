@@ -670,7 +670,8 @@ class Lowerer:
                         for new_index, old_index in enumerate(i for i, p in enumerate(params) if not p.comptime)
                         if old_index in injections}
                 args = [a for a, param in zip(args, params) if not param.comptime]
-            n.children = [Node("name", n.token, name), *args]
+            head = n.children[0].attrs
+            n.children = [Node("name", n.token, name, attrs={"names_top_level": True} if "names_top_level" in head else {}), *args]
             # The replacement indirect callee has no signature annotation.
             if indirect and self._function_reuse is not None and self._active_source_function is not None:
                 self._function_reuse.needs_operand_types.add(self._active_source_function.value)
