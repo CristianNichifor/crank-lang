@@ -1,0 +1,5 @@
+// expect: E102
+// The generated equality compares the fields although the type of one is unknown.
+type Row { items: slice }
+impl Equal for Row from fields
+fn main() {}
