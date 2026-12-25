@@ -3,11 +3,13 @@ module core.ordered_map
 import "base:iter"
 import "base:mem"
 import "core:sort"
+import "core:full_error"
+import "core:missing_key_error"
 
 pub error Error {
     include mem.Error,
-    Full = "ordered map full",
-    KeyNotFound = "key not found",
+    include full_error.Error,
+    include missing_key_error.Error,
 }
 
 pub type Entry(comptime K: Type, comptime V: Type) { key: K, value: V }

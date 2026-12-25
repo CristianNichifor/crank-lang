@@ -2867,9 +2867,21 @@ The bundled modules that allocate or write into given space fail with few enums:
 a small module that keeps `core:map` from loading `core:key_map`. Neither enum
 includes the other: a function that tries calls of both modules includes both.
 
-Their messages are the strings these modules failed with before, and no name is
-used by two enums, so one error enum may include all of them together with
-`fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
+No name is declared by two of these enums, so one error enum may include all of
+them together with `fs.Error`, `io.Error` and `json.Error`. A reason that several
+modules fail with has one declaration in a small module that they include:
+
+| Module | Variant | Included by |
+| --- | --- | --- |
+| `core:room_error` | `NoRoom` `output buffer full` | `format_digits`, `json`, `binary`, `regex`, `unicode`, `net_address` |
+| `core:full_error` | `Full` `container full` | `deque`, `priority_queue`, `ordered_map`, `sync` |
+| `core:empty_error` | `Empty` `container empty` | `deque`, `sync` |
+| `core:index_error` | `IndexOutOfRange` `index out of range` | `text`, `deque`, `bitset` |
+| `core:missing_key_error` | `KeyNotFound` `key not found` | `key_error`, `ordered_map` |
+
+`json.Error.NoRoom` and `format.Error.NoRoom` are thus two spellings of one
+variant, and an enum may include both. `parse.Error.Empty` (`empty input`) is
+another failure and stays apart. Fixtures: `tests/pass/*-errors.crk`.
 
 Other built-in functions fail with one of these enums: `closure_in` and `native_allocator` with
 `mem.Error`, `int.checked_add`, `_sub`, `_mul` and `int.convert` with `number.Error`
@@ -4307,7 +4319,7 @@ parameter, so it cannot outlive or be returned past that scratch. Writes are
 `decimal_i64`, `hex_lower_u64`, `hex_upper_u64`, `octal_u64` and
 `binary_u64` (bits, no sign or prefix), `padded_text`, `padded_u64`,
 `padded_i64` and `zero_padded_i64`. Every write is `format.Error!void`; one that does
-not fit fails with `NoRoom` (`format: buffer full`) and leaves `used` and the accepted bytes
+not fit fails with `NoRoom` (`output buffer full`) and leaves `used` and the accepted bytes
 unchanged, and the writer keeps no error state. `scalar` fails with
 `InvalidScalar` (`format: invalid scalar value`) for surrogates and values above U+10FFFF.
 `Padding {width, align, fill}` counts width in Unicode scalar values (bytes that

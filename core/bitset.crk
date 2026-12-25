@@ -2,9 +2,10 @@ module core.bitset
 
 import "base:mem"
 import "core:option"
+import "core:index_error"
 
 pub error Error {
-    IndexOutOfRange = "bit index out of range",
+    include index_error.Error,
     DifferentCapacity = "bitset capacities differ"
 }
 

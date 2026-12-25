@@ -7,7 +7,7 @@ module core.format
 //     mut w = format.Writer {out: scratch, used: 0}
 //     try format.decimal_u64(mut w, value)
 // Every write is Error!void and is tried at its call; the writer keeps no sticky
-// error. A write that does not fit fails with "format: buffer full" and
+// error. A write that does not fit fails with "output buffer full" and
 // leaves used and the accepted bytes unchanged. Nothing here allocates;
 // drain_to_byte_builder is the only call that can grow memory, and it grows the
 // caller's ByteBuilder.

@@ -4,13 +4,14 @@ module core.net_address
 import "core:bytes"
 import "core:format_digits"
 import "core:option"
+import "core:room_error"
 
 pub error Error {
+    include room_error.Error,
     InvalidAddress = "invalid numeric address",
     InvalidEndpoint = "invalid endpoint separator",
     InvalidPort = "invalid port",
     InvalidEncoding = "invalid endpoint encoding",
-    NoRoom = "endpoint buffer full",
     InvalidPrefix = "invalid numeric network prefix",
 }
 

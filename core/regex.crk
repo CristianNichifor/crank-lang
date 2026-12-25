@@ -2,12 +2,13 @@ module core.regex
 
 import "base:iter"
 import "core:option"
+import "core:room_error"
 
 pub error Error {
+    include room_error.Error,
     Malformed = "malformed regular expression",
     Unsupported = "unsupported regular expression syntax",
     TooLarge = "regular expression exceeds limits",
-    NoRoom = "regular expression output buffer full",
 }
 
 type Atom {

@@ -1,7 +1,7 @@
 pub error Error {
     include mem.Error,
     include utf8.Error,
-    IndexOutOfRange = "index out of range",
+    include index_error.Error,
 }
 pub type Text {
     private bytes: Buffer(u8)

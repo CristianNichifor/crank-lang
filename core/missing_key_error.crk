@@ -1,0 +1,4 @@
+module core.missing_key_error
+
+// A lookup of a key that the table does not hold.
+pub error Error { KeyNotFound = "key not found" }

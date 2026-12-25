@@ -1,11 +1,14 @@
 module core.deque
 
 import "base:mem"
+import "core:full_error"
+import "core:empty_error"
+import "core:index_error"
 
 pub error Error {
-    Full = "deque full",
-    Empty = "deque empty",
-    IndexOutOfRange = "deque index out of range",
+    include full_error.Error,
+    include empty_error.Error,
+    include index_error.Error,
 }
 
 pub type Deque(comptime T: Type) {
