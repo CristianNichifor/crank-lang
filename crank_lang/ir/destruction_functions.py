@@ -9,6 +9,12 @@ DestructionPlan of the type, which names the function (DestructionPlan.function)
 An exit that propagates an error calls the function. Any other end of a value keeps its destruction in place,
 where the optimizer sees which owners are gone already, unless the destruction is very long: in a loop that
 makes and ends an enum of five variants the call cost 43% more instructions.
+
+After the call the value owns nothing, in every backend: the data pointer and the length of each buffer, each
+arena and the tag of each enum are zero, in the elements of a fixed array too. A second call, or the same
+destruction written in place, finds nothing to free; other words, and what freed storage held, are left as they
+were. The callers need that, because the end of a scope destroys a value again that was dropped after its last
+use. Only a Cleanup body would run twice, so an owner with one is forgotten where it ends.
 """
 from crank_lang.frontend.frontend import Node, Ty, VOID
 from crank_lang.semantics.ownership import owns
