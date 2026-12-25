@@ -1,0 +1,146 @@
+// Reads one call on each line, an operation and its arguments in hexadecimal ("-" is empty), and
+// writes one line with its result or the name of its error. tests/test_crypto.py makes the lines.
+import "base:mem"
+import "core:host"
+import "core:io"
+import "crypto:hkdf"
+import "crypto:hmac"
+import "crypto:secret"
+import "crypto:sha256"
+import "crypto:sha512"
+
+error Error {
+    include hkdf.Error,
+    include hmac.Error,
+    include sha256.Error,
+    include sha512.Error,
+    include mem.Error,
+    BadLine,
+}
+
+fn digit(byte: u8) -> Error!u8 {
+    if byte >= '0' and byte <= '9' { return byte - '0' }
+    if byte >= 'a' and byte <= 'f' { return byte - 'a' + 10 }
+    fail Error.BadLine
+}
+
+// Word number `index` of the line, or nothing.
+fn word(line: []u8, index: usize) -> []u8 {
+    mut from: usize = 0
+    mut left = index
+    for i in 0..line.len {
+        if line[i] == ' ' {
+            if left == 0 { return line[from..i] }
+            left -= 1
+            from = i + 1
+        }
+    }
+    if left == 0 { return line[from..line.len] }
+    return line[0..0]
+}
+
+fn bytes(heap: mut Allocator, line: []u8, index: usize) -> Error!Buffer(u8) {
+    let text = word(line, index)
+    mut out = try buffer.reserve(u8, mut heap, text.len / 2 + 1)
+    if text == "-" { return move out }
+    if text.len % 2 != 0 { fail Error.BadLine }
+    mut at: usize = 0
+    while at < text.len {
+        try buffer.push(mut out, try digit(text[at]) * 16 + try digit(text[at + 1]))
+        at += 2
+    }
+    return move out
+}
+
+fn number(line: []u8, index: usize) -> Error!usize {
+    mut value: usize = 0
+    for byte in word(line, index) { value = value * 10 + (try digit(byte) as usize) }
+    return value
+}
+
+fn put_hex(out: mut Buffer(u8), data: []u8) -> Error!void {
+    let digits = view("0123456789abcdef")
+    for byte in data {
+        try buffer.push(mut out, digits[(byte >> 4) as usize])
+        try buffer.push(mut out, digits[(byte & 15) as usize])
+    }
+}
+
+fn put(out: mut Buffer(u8), text: str) -> Error!void {
+    for byte in view(text) { try buffer.push(mut out, byte) }
+}
+
+// Three pieces, cut at two places; some may be empty.
+fn pieces256(data: []u8, first: usize, second: usize) -> Error![32]u8 {
+    mut hash = try sha256.start()
+    try sha256.add(mut hash, data[0..first])
+    try sha256.add(mut hash, data[first..second])
+    try sha256.add(mut hash, data[second..data.len])
+    return try sha256.finish(move hash)
+}
+
+fn pieces512(data: []u8, first: usize, second: usize) -> Error![64]u8 {
+    mut hash = try sha512.start()
+    try sha512.add(mut hash, data[0..first])
+    try sha512.add(mut hash, data[first..second])
+    try sha512.add(mut hash, data[second..data.len])
+    return try sha512.finish(move hash)
+}
+
+fn answer(heap: mut Allocator, line: []u8, out: mut Buffer(u8)) -> Error!void {
+    let op = word(line, 0)
+    let a = try bytes(mut heap, line, 1)
+    if op == "sha256" { try put_hex(mut out, try sha256.digest(a)) }
+    else if op == "sha512" { try put_hex(mut out, try sha512.digest(a)) }
+    else if op == "pieces256" { try put_hex(mut out, try pieces256(a, try number(line, 2), try number(line, 3))) }
+    else if op == "pieces512" { try put_hex(mut out, try pieces512(a, try number(line, 2), try number(line, 3))) }
+    else if op == "same" {
+        let b = try bytes(mut heap, line, 2)
+        try secret.check(a, b)
+        try put(mut out, "ok")
+    }
+    else {
+        let key = try secret.from_bytes(a)
+        let b = try bytes(mut heap, line, 2)
+        if op == "hmac" { try put_hex(mut out, try hmac.make(ref key, b)) }
+        else if op == "check" {
+            let tag = try bytes(mut heap, line, 3)
+            try hmac.check(ref key, b, tag)
+            try put(mut out, "ok")
+        }
+        else if op == "hkdf" {
+            let label = try bytes(mut heap, line, 3)
+            mut derived = try buffer(u8, mut heap, try number(line, 4))
+            try hkdf.derive_bytes(ref key, b, label, mut derived)
+            try put_hex(mut out, derived)
+        }
+        else if op == "hkdf-hmac" {
+            // A derived key gives no bytes, so its tag of the salt stands for it.
+            let label = try bytes(mut heap, line, 3)
+            let derived = try hkdf.derive(ref key, b, label, try number(line, 4))
+            try put_hex(mut out, try hmac.make(ref derived, b))
+        }
+        else { fail Error.BadLine }
+    }
+}
+
+error Failure { include Error, include io.Error }
+
+fn main(system: host.Host) -> Failure!void {
+    mut heap = system_allocator()
+    let before = live_allocations()
+    with IO = host.stdio(system) {
+        let input = try io.read_all(mut heap)
+        mut out = try buffer.reserve(u8, mut heap, 65536)
+        mut from: usize = 0
+        for i in 0..input.len {
+            if input[i] == '\n' {
+                answer(mut heap, input[from..i], mut out) catch |why| { try put(mut out, error_name(why)) }
+                try buffer.push(mut out, '\n')
+                from = i + 1
+            }
+        }
+        try io.write_all(out)
+    }
+    assert_equal(live_allocations(), before)
+}

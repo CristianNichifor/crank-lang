@@ -165,6 +165,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Time](reference/time.md)
 - [Time zone transitions from explicit intervals](reference/timezone.md)
 - [Random numbers](reference/random.md)
+- [Hashes, HMAC and HKDF over OpenSSL](reference/crypto.md), experimental, native Linux only
 
 ### I/O and network
 

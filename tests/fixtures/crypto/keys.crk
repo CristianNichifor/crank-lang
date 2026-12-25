@@ -1,0 +1,60 @@
+// The ways a key can end: used and dropped, moved, kept in a record or a buffer, replaced, and
+// left behind by a failure. tests/test_crypto.py looks at the C heap while this runs.
+import "base:mem"
+import "crypto:hkdf"
+import "crypto:hmac"
+import "crypto:secret"
+import "crypto:sha512"
+
+error Error {
+    include hkdf.Error,
+    include hmac.Error,
+    include sha512.Error,
+    Stop,
+}
+
+type Session { name: u8, key: secret.Key }
+
+fn first(key: secret.Key) -> Error!u8 {
+    let tag = try hmac.make(ref key, "data")
+    return tag[0]
+}
+
+fn stops(bytes: []u8) -> Error!void {
+    let key = try secret.from_bytes(bytes)
+    let derived = try hkdf.derive(ref key, "salt", "label", 32)
+    try hmac.check(ref derived, "data", "no tag")
+    assert(false)
+}
+
+fn too_long(bytes: []u8) -> Error!void {
+    let key = try secret.from_bytes(bytes)
+    let derived = try hkdf.derive(ref key, "", "label", 8161)
+    print(try first(move derived))
+}
+
+fn half(bytes: []u8) -> Error!void {
+    mut hash = try sha512.start()
+    try sha512.add(mut hash, bytes)
+    fail Error.Stop
+}
+
+fn main() -> Error!void {
+    // KEY of memory.c.
+    let bytes = view("0123456789abcdef")
+    let moved = try secret.from_bytes(bytes)
+    print(try first(move moved))
+    let session = Session { name: 7, key: try secret.from_bytes(bytes) }
+    let kept = move session
+    print(kept.name, (try hmac.make(ref kept.key, "data"))[0])
+    mut heap = system_allocator()
+    mut keys = try buffer.reserve(secret.Key, mut heap, 1)
+    for i in 0..3 { try buffer.push(mut keys, try secret.from_bytes(bytes)) }
+    print((try hmac.make(ref keys[2], "data"))[0])
+    mut replaced = try secret.from_bytes("another key")
+    replaced = try secret.from_bytes(bytes)
+    print((try hmac.make(ref replaced, "data"))[0])
+    stops(bytes) catch |why| { print(error_name(why)) }
+    too_long(bytes) catch |why| { print(error_name(why)) }
+    half(bytes) catch |why| { print(error_name(why)) }
+}
