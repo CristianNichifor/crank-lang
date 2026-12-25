@@ -33,6 +33,18 @@ class IndirectVerificationTests(unittest.TestCase):
             fixture = Path(__file__).parent / "fixtures" / "borrowed-dispatch-record.crk"
             cls.dispatch = lower(compile_path(fixture)[1], borrowed_dispatch=BorrowedDispatch("Apply", ("Counter",)))
 
+    def test_function_values_bound_by_loops_arms_and_destructuring(self):
+        head = "type R { g: fn(i32) -> i32 }\nenum E { A(fn(i32) -> i32), B }\nfn dbl(x: i32) -> i32 { return x * 2 }\nfn main() {\n"
+        for body in ("let a = [2]fn(i32) -> i32 { dbl, dbl } for h in a { print(h(4)) }",
+                     "let r = R { g: dbl } let R { g } = r print(g(3))",
+                     "let e = E.A(dbl) match e { E.A(x) { print(x(1)) } E.B { print(0) } }"):
+            with self.subTest(body=body), TemporaryDirectory() as folder, verification("native"):
+                path = Path(folder) / "main.crk"
+                path.write_text(head + body + "\n}\n")
+                _, checker, diagnostics, _ = compile_path(path)
+                self.assertEqual(diagnostics, [])
+                concrete_calls(lower(checker), "replay")
+
     def test_valid_verification_is_read_only(self):
         for ir in (self.ir, self.dispatch):
             before = ir.dump()

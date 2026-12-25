@@ -1,5 +1,5 @@
 """Read-only replay of function-value signatures and erased receiver loans."""
-from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, dyn_slice_argument, expression_children, is_function_type
+from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Node, Ty, VOID, dyn_slice_argument, expression_children, is_function_type
 from crank_lang.frontend._borrowed_dispatch import _borrowed_result
 from crank_lang.ir.ir_verify import addressable
 from crank_lang.ir.pass_verify import failure, nodes, result_payload
@@ -76,8 +76,19 @@ def declarations(fn):
     result = {}
     scope = {p.value: p for p in fn.attrs["params"]}
 
-    def block(body):
-        saved = {}
+    def bound(node):
+        """The names a loop, an arm or a destructuring gives, each with the node that holds its type."""
+        names = {field.value: field for field in node.attrs.get("bindings", ())}
+        if node.kind == "arm" and node.attrs.get("payload_name"): names[node.attrs["payload_name"]] = node
+        if node.kind == "for":
+            sequence = node.children[0].attrs.get("resolved", VOID)
+            if sequence.name == "ref": sequence = sequence.elem
+            names[node.value] = Node("bind", node.token, node.value, attrs={"type": sequence.elem, "binding": node.attrs.get("binding")})
+        return names
+
+    def block(body, given={}):
+        saved = {name: scope.get(name) for name in given}
+        scope.update(given)
         for node in body:
             pending = [node]
             while pending:
@@ -88,15 +99,19 @@ def declarations(fn):
                     if current.attrs.get("indirect"):
                         result[id(current)] = scope.get(current.children[0].value)
                 if current.kind == "arm":
-                    block(current.children)
+                    block(current.children, bound(current))
                     continue
                 pending.extend(expression_children(current))
                 for key in ("arms", "else", "body"):
                     if current.attrs.get(key):
-                        block(current.attrs[key])
+                        block(current.attrs[key], bound(current) if current.kind == "for" and key == "body" else {})
             if node.kind == "bind":
                 saved.setdefault(node.value, scope.get(node.value))
                 scope[node.value] = node
+            elif node.kind == "destructure":
+                for name, field in bound(node).items():
+                    saved.setdefault(name, scope.get(name))
+                    scope[name] = field
         scope.update(saved)
 
     block(fn.children)
