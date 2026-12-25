@@ -149,7 +149,8 @@ class FormatterTests(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertEqual(format_source(out), out)
                 self.assertEqual(significant(out), significant(source))
-                self.assertEqual(_meaning(out), _meaning(source))
+                # The same text has the same meaning: only a file that the formatter changes is compiled.
+                if out != source: self.assertEqual(_meaning(out), _meaning(source))
         self.assertGreater(formatted_count, 380 // 4)
 
     def test_cli_check_and_write_on_a_copy(self):
