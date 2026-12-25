@@ -4744,6 +4744,17 @@ types that implement `float.Float`; any other is E223 at the call
 (`tests/reject/core-float-not-float.crk`). Cases: `examples/core-float.crk`,
 `tests/test_core_float.py`.
 
+## Elementary functions library
+
+`core:math` has rounding, `min` and `max`, `fmod`, exponentials, logarithms,
+`pow`, `cbrt`, `hypot`, and the trigonometric and hyperbolic functions of `f64`.
+They are Crank code over the operators and `float.sqrt`, never calls of the
+host's library, so every backend gives the same bits; the bits are part of the
+module, not of the language, and a later version may round some results better.
+No function traps or allocates. Names, special values and measured errors:
+[reference](docs/reference/math.md). Cases: `tests/pass/math.crk`,
+`tests/test_core_math.py`.
+
 ## Propagation context
 
 `base:source` supplies `source.location()`. The compiler replaces the call

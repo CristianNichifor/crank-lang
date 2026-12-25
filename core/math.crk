@@ -1,0 +1,790 @@
+module core.math
+// Elementary functions of f64, written with + - * / and float.sqrt only, so
+// that every backend gives the same bits. Nothing here traps or allocates.
+//
+// The method of every transcendental function is the same: remove a multiple
+// of a table step from the argument, sum a short Taylor series of the small
+// rest, and add the table entry. The table entry, the rest and the products
+// that matter are pairs: an f64 and the part that it could not hold. Only the
+// last addition rounds to an f64. docs/reference/math.md names the sources
+// and the measured errors; tools/gen_math_tables.py computes the tables.
+
+import "core:math_tables" as tables
+
+// A constant of the language is never a float (E705), so these are functions.
+
+/// The nearest `f64` to the ratio of a circle to its diameter.
+pub fn pi() -> f64 { return 3.141592653589793 }
+/// 2 pi, a full turn in radians.
+pub fn tau() -> f64 { return 6.283185307179586 }
+/// pi / 2, a right angle in radians.
+pub fn half_pi() -> f64 { return 1.5707963267948966 }
+/// The base of the natural logarithm.
+pub fn e() -> f64 { return 2.718281828459045 }
+/// The square root of 2.
+pub fn sqrt_2() -> f64 { return 1.4142135623730951 }
+/// The natural logarithm of 2.
+pub fn ln_2() -> f64 { return 0.6931471805599453 }
+/// The natural logarithm of 10.
+pub fn ln_10() -> f64 { return 2.302585092994046 }
+/// The logarithm of e to base 2.
+pub fn log2_e() -> f64 { return 1.4426950408889634 }
+/// The logarithm of e to base 10.
+pub fn log10_e() -> f64 { return 0.4342944819032518 }
+/// Positive infinity.
+pub fn infinity() -> f64 { return f64_from_bits(INFINITE_BITS) }
+/// A quiet NaN.
+pub fn nan() -> f64 { return f64_from_bits(0x7ff8000000000000) }
+
+const SIGN: u64 = 0x8000000000000000
+const MAGNITUDE: u64 = 0x7fffffffffffffff
+const FRACTION: u64 = 0x000fffffffffffff
+const ONE_BITS: u64 = 0x3ff0000000000000
+const INFINITE_BITS: u64 = 0x7ff0000000000000
+
+// 2^52: an f64 of this size or more has no fraction.
+fn two_52() -> f64 { return 4503599627370496.0 }
+// 1.5 * 2^52: adding it to a small x leaves x rounded to a whole number in
+// the low bits, and subtracting it again gives that number.
+fn rounder() -> f64 { return 6755399441055744.0 }
+const SHIFT_BITS: u64 = 0x4338000000000000
+
+fn tiny() -> f64 { return 0.0000000037252902984619140625 } // 2^-28
+fn huge() -> f64 { return 1152921504606846976.0 } // 2^60
+
+// The value high + low, where low is at most about half a unit in the last
+// place of high.
+type Pair { high: f64, low: f64 }
+
+// The tables are read behind a test that the index is in range. It is always
+// true and costs nothing after optimisation, but it lets the compiler drop the
+// bounds check, so that programs built with --no-trap may use this module.
+fn zero_pair() -> Pair { return Pair { high: 0.0, low: 0.0 } }
+
+fn magnitude(x: f64) -> f64 { return f64_from_bits(f64_to_bits(x) & MAGNITUDE) }
+fn with_sign(x: f64, sign: f64) -> f64 {
+    return f64_from_bits((f64_to_bits(x) & MAGNITUDE) | (f64_to_bits(sign) & SIGN))
+}
+
+// 2^n for n in -1022..=1023.
+fn power_of_two(n: i64) -> f64 {
+    return f64_from_bits(int.wrapping_shift_left(int.truncate(u64, int.wrapping_add(n, 1023)), 52))
+}
+
+// a + b without error, for |a| >= |b| or a == 0 (Dekker).
+fn join(a: f64, b: f64) -> Pair {
+    let sum = a + b
+    return Pair { high: sum, low: b - (sum - a) }
+}
+
+// a + b without error (Knuth).
+fn add(a: f64, b: f64) -> Pair {
+    let sum = a + b
+    let part = sum - a
+    return Pair { high: sum, low: (a - (sum - part)) + (b - part) }
+}
+
+// The upper 26 bits of the fraction of x; the rest is x minus this.
+fn upper(x: f64) -> f64 { return f64_from_bits(f64_to_bits(x) & 0xfffffffff8000000) }
+
+// a * b with an error below 2^-105 of the product, without a fused multiply-add.
+fn multiply(a: f64, b: f64) -> Pair {
+    let product = a * b
+    let a1 = upper(a)
+    let a2 = a - a1
+    let b1 = upper(b)
+    let b2 = b - b1
+    return Pair { high: product, low: ((a1 * b1 - product) + a1 * b2 + a2 * b1) + a2 * b2 }
+}
+
+fn multiply_pairs(a: Pair, b: Pair) -> Pair {
+    let product = multiply(a.high, b.high)
+    return join(product.high, product.low + (a.high * b.low + a.low * b.high))
+}
+
+fn divide_pairs(a: Pair, b: Pair) -> Pair {
+    let quotient = a.high / b.high
+    let back = multiply(quotient, b.high)
+    return join(quotient, (((a.high - back.high) - back.low) + (a.low - quotient * b.low)) / b.high)
+}
+
+fn root_of_pair(a: Pair) -> Pair {
+    let root = float.sqrt(a.high)
+    let square = multiply(root, root)
+    return join(root, (((a.high - square.high) - square.low) + a.low) / (2.0 * root))
+}
+
+// (high + low) * 2^n for a normal positive high, rounded once also where the
+// result is subnormal.
+fn scale(high: f64, low: f64, n: i64) -> f64 {
+    if n > 1022 { return (high + low) * power_of_two(1022) * power_of_two(int.wrapping_sub(n, 1022)) }
+    if n >= -900 { return (high + low) * power_of_two(n) }
+    if n < -1080 { return 0.0 }
+    // Results below limit * 2^n = 2^-1022 are multiples of 2^-1074. In
+    // limit + high the last bit has that weight, so this addition rounds.
+    let limit = power_of_two(int.wrapping_sub(-1022 as i64, n))
+    mut value = high + low
+    if value < limit {
+        let sum = join(limit, high)
+        value = (sum.high + (sum.low + low)) - limit
+    }
+    return value * power_of_two(int.wrapping_add(n, 200)) * power_of_two(-200)
+}
+
+// ---- Signs, order and whole numbers
+
+/// `x` without its sign; -0.0 gives 0.0.
+pub fn abs(x: f64) -> f64 { return magnitude(x) }
+
+/// The magnitude of `x` with the sign bit of `sign`, also for zeros and NaN.
+pub fn copysign(x: f64, sign: f64) -> f64 { return with_sign(x, sign) }
+
+/// The smaller number: NaN if either is NaN, and -0.0 is below 0.0.
+pub fn min(a: f64, b: f64) -> f64 {
+    if a < b { return a }
+    if b < a { return b }
+    if a == b { return f64_from_bits(f64_to_bits(a) | f64_to_bits(b)) }
+    return a + b
+}
+
+/// The larger number: NaN if either is NaN, and 0.0 is above -0.0.
+pub fn max(a: f64, b: f64) -> f64 {
+    if a > b { return a }
+    if b > a { return b }
+    if a == b { return f64_from_bits(f64_to_bits(a) & f64_to_bits(b)) }
+    return a + b
+}
+
+/// The nearest whole number; a half goes to the even one.
+pub fn round_ties_even(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < two_52() { return with_sign((size + two_52()) - two_52(), x) }
+    return x + 0.0
+}
+
+/// The whole number next to `x` in the direction of zero.
+pub fn trunc(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < two_52() {
+        mut whole = (size + two_52()) - two_52()
+        if whole > size { whole -= 1.0 }
+        return with_sign(whole, x)
+    }
+    return x + 0.0
+}
+
+/// The nearest whole number; a half goes away from zero.
+pub fn round(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < two_52() {
+        mut whole = (size + two_52()) - two_52()
+        if size - whole >= 0.5 { whole += 1.0 }
+        return with_sign(whole, x)
+    }
+    return x + 0.0
+}
+
+/// The largest whole number that is not above `x`.
+pub fn floor(x: f64) -> f64 {
+    let whole = round_ties_even(x)
+    if whole > x { return whole - 1.0 }
+    return whole
+}
+
+/// The smallest whole number that is not below `x`.
+pub fn ceil(x: f64) -> f64 {
+    let whole = round_ties_even(x)
+    if whole < x { return with_sign(whole + 1.0, x) }
+    return whole
+}
+
+/// The rest of `x / y` with the quotient cut to a whole number: exact, with
+/// the sign of `x`. NaN for an infinite `x` or a zero `y`.
+pub fn fmod(x: f64, y: f64) -> f64 {
+    let a = f64_to_bits(x) & MAGNITUDE
+    let b = f64_to_bits(y) & MAGNITUDE
+    if a >= INFINITE_BITS or b > INFINITE_BITS or b == 0 { return nan() }
+    if a < b { return x }
+    mut left = a >> 52
+    mut rest = a & FRACTION
+    if left == 0 { left = 1 } else { rest = rest | 0x0010000000000000 }
+    mut exponent = b >> 52
+    mut divisor = b & FRACTION
+    if exponent == 0 { exponent = 1 } else { divisor = divisor | 0x0010000000000000 }
+    // Dividing by the odd part leaves the low bits alone, and `| 1` shows the
+    // compiler that the divisor is not zero, also under --no-trap.
+    let zeros = int.trailing_zeros(divisor) as u64
+    let odd = divisor >> (zeros & 63)
+    let kept = int.wrapping_sub(int.wrapping_shift_left(1 as u64, zeros & 63), 1)
+    rest = int.wrapping_shift_left((rest >> (zeros & 63)) % (odd | 1), zeros & 63) | (rest & kept)
+    // rest stays below 2^53, so eleven more bits fit a u64.
+    while left > exponent and rest != 0 {
+        mut step = int.wrapping_sub(left, exponent)
+        if step > 11 { step = 11 }
+        rest = int.wrapping_shift_left(rest, step & 63)
+        rest = int.wrapping_shift_left((rest >> (zeros & 63)) % (odd | 1), zeros & 63) | (rest & kept)
+        left = int.wrapping_sub(left, step)
+    }
+    if rest == 0 { return with_sign(0.0, x) }
+    mut up = int.wrapping_sub(int.leading_zeros(rest) as u64, 11)
+    let below = int.wrapping_sub(exponent, 1)
+    if up > below { up = below }
+    let bits = int.wrapping_add(int.wrapping_shift_left(rest, up & 63), int.wrapping_shift_left(int.wrapping_sub(below, up), 52))
+    return with_sign(f64_from_bits(bits), x)
+}
+
+// ---- Exponentials
+
+// 2^(k / 128) * e^(high + low) = (value of the pair) * 2^power, where k is in
+// the low bits of `steps` and |high| <= 0.0028. The pair is in 0.99..2.
+type Scaled { value: Pair, power: i64 }
+
+fn exponential(steps: u64, high: f64, low: f64) -> Scaled {
+    let j = (steps & 127) as usize
+    if j > 127 { return Scaled { value: zero_pair(), power: 0 } }
+    let square = high * high
+    let rest = high + (low + square * (0.5 + high * (0.16666666666666666
+                + high * (0.041666666666666664 + high * 0.008333333333333333))))
+    let step = f64_from_bits(tables.POWER_HIGH[j])
+    return Scaled {
+        value: Pair { high: step, low: f64_from_bits(tables.POWER_LOW[j]) + step * rest },
+        power: int.truncate(i64, steps) >> 7,
+    }
+}
+
+// high + low = k * ln 2 / 128 + the rest; |high| < 800.
+type Steps { count: u64, rest: Pair }
+
+fn exponent_steps(high: f64, low: f64) -> Steps {
+    let shifted = high * f64_from_bits(tables.STEPS) + rounder()
+    let k = shifted - rounder()
+    return Steps {
+        count: int.wrapping_sub(f64_to_bits(shifted), SHIFT_BITS),
+        rest: add(high - k * f64_from_bits(tables.STEP_HIGH), low - k * f64_from_bits(tables.STEP_LOW)),
+    }
+}
+
+fn exponential_of_pair(high: f64, low: f64) -> Scaled {
+    let steps = exponent_steps(high, low)
+    return exponential(steps.count, steps.rest.high, steps.rest.low)
+}
+
+fn finish(value: Scaled, add_power: i64) -> f64 {
+    let pair = join(value.value.high, value.value.low)
+    return scale(pair.high, pair.low, int.wrapping_add(value.power, add_power))
+}
+
+/// e to the power `x`.
+pub fn exp(x: f64) -> f64 {
+    if x > 710.0 { return infinity() }
+    if x < -746.0 { return 0.0 }
+    if x != x { return x + x }
+    return finish(exponential_of_pair(x, 0.0), 0)
+}
+
+/// 2 to the power `x`; exact for whole `x`.
+pub fn exp2(x: f64) -> f64 {
+    if x >= 1024.0 { return infinity() }
+    if x < -1076.0 { return 0.0 }
+    if x != x { return x + x }
+    let shifted = x * 128.0 + rounder()
+    let rest = x - (shifted - rounder()) * 0.0078125
+    let high = multiply(rest, f64_from_bits(tables.NATURAL2_HIGH))
+    let count = int.wrapping_sub(f64_to_bits(shifted), SHIFT_BITS)
+    return finish(exponential(count, high.high, high.low + rest * f64_from_bits(tables.NATURAL2_LOW)), 0)
+}
+
+// e^x - 1 as a pair with a small relative error, for |x| < 100.
+fn exponential_minus_one(x: f64) -> Pair {
+    let steps = exponent_steps(x, 0.0)
+    let high = steps.rest.high
+    let low = steps.rest.low
+    let square = multiply(high, high)
+    let sum = join(high, square.high * 0.5)
+    let small = Pair {
+        high: sum.high,
+        low: sum.low + (low + low * high + square.low * 0.5 + square.high * high * (0.16666666666666666
+                + high * (0.041666666666666664 + high * (0.008333333333333333 + high * 0.001388888888888889)))),
+    }
+    let j = (steps.count & 127) as usize
+    if j > 127 { return zero_pair() }
+    let unit = power_of_two(int.truncate(i64, steps.count) >> 7)
+    let step = f64_from_bits(tables.POWER_HIGH[j]) * unit
+    let step_low = f64_from_bits(tables.POWER_LOW[j]) * unit
+    let product = multiply(step, small.high)
+    let whole = add(step, -1.0)
+    let total = add(whole.high, product.high)
+    return join(total.high, total.low + (whole.low + product.low + step_low + step * small.low + step_low * small.high))
+}
+
+/// `exp(x) - 1`, also accurate where `x` is near zero.
+pub fn expm1(x: f64) -> f64 {
+    if x > 50.0 { return exp(x) }
+    if x < -50.0 { return -1.0 }
+    if magnitude(x) < 0.0000000000000001 or x != x { return x }
+    return exponential_minus_one(x).high
+}
+
+/// Hyperbolic sine.
+pub fn sinh(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < tiny() or x != x { return x }
+    if size > 711.0 { return x * infinity() }
+    if size > 40.0 { return with_sign(finish(exponential_of_pair(size, 0.0), -1), x) }
+    let grown = exponential_minus_one(size)
+    let one_more = add(grown.high, 1.0)
+    let part = divide_pairs(grown, join(one_more.high, one_more.low + grown.low))
+    let sum = add(grown.high, part.high)
+    return with_sign((sum.high + (sum.low + (grown.low + part.low))) * 0.5, x)
+}
+
+/// Hyperbolic cosine.
+pub fn cosh(x: f64) -> f64 {
+    let size = magnitude(x)
+    if x != x { return x + x }
+    if size > 711.0 { return infinity() }
+    if size > 40.0 { return finish(exponential_of_pair(size, 0.0), -1) }
+    let grown = exponential_minus_one(size)
+    let sum = add(grown.high, 1.0)
+    let power = join(sum.high, sum.low + grown.low)
+    let inverse = divide_pairs(Pair { high: 1.0, low: 0.0 }, power)
+    let total = add(power.high, inverse.high)
+    return (total.high + (total.low + (power.low + inverse.low))) * 0.5
+}
+
+/// Hyperbolic tangent.
+pub fn tanh(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < tiny() or x != x { return x }
+    if size > 22.0 { return with_sign(1.0, x) }
+    let grown = exponential_minus_one(2.0 * size)
+    let sum = add(grown.high, 2.0)
+    return with_sign(divide_pairs(grown, join(sum.high, sum.low + grown.low)).high, x)
+}
+
+// ---- Logarithms
+
+// ln(1 + high + low) for |high| < 0.005.
+fn logarithm_near_one(high: f64, low: f64) -> Pair {
+    let square = multiply(high, high)
+    let sum = join(high, square.high * -0.5)
+    let series = 0.3333333333333333 + high * (-0.25 + high * (0.2 + high * (-0.16666666666666666
+                + high * (0.14285714285714285 + high * (-0.125 + high * 0.1111111111111111)))))
+    return Pair { high: sum.high, low: sum.low + (low - low * high - square.low * 0.5 + square.high * high * series) }
+}
+
+// ln(x) for a finite x above zero.
+fn logarithm(x: f64) -> Pair {
+    mut bits = f64_to_bits(x)
+    mut exponent: i64 = -1023
+    if bits < 0x0010000000000000 {
+        bits = f64_to_bits(x * 18014398509481984.0)
+        exponent = -1077
+    }
+    // The fraction rounded to seven bits picks c near its reciprocal; then
+    // fraction * c - 1 is small, and exact in two parts since c has ten bits.
+    let i = (int.wrapping_add((bits >> 44) & 255, 1) >> 1) as usize
+    if i > 128 { return zero_pair() }
+    exponent = int.wrapping_add(exponent, int.truncate(i64, bits >> 52))
+    if i >= 54 { exponent = int.wrapping_add(exponent, 1) }
+    let fraction = f64_from_bits((bits & FRACTION) | ONE_BITS)
+    let front = upper(fraction)
+    let c = f64_from_bits(tables.RECIPROCAL[i])
+    let rest = add(front * c - 1.0, (fraction - front) * c)
+    let small = logarithm_near_one(rest.high, rest.low)
+    let k = exponent as f64
+    let sum = add(k * f64_from_bits(tables.LN2_HIGH) + f64_from_bits(tables.LOG_HIGH[i]), small.high)
+    return join(sum.high, sum.low + (small.low + (k * f64_from_bits(tables.LN2_LOW) + f64_from_bits(tables.LOG_LOW[i]))))
+}
+
+// The result of a logarithm where it needs no computation: NaN below zero,
+// -infinity at zero, infinity at infinity.
+fn logarithm_at_edge(x: f64) -> f64 {
+    if x == 0.0 { return -infinity() }
+    if x < 0.0 { return nan() }
+    return x + x
+}
+
+fn has_logarithm(x: f64) -> bool { return x > 0.0 and x < infinity() }
+
+/// Natural logarithm.
+pub fn ln(x: f64) -> f64 {
+    if has_logarithm(x) { return logarithm(x).high }
+    return logarithm_at_edge(x)
+}
+
+/// Logarithm to base 2; exact for powers of two.
+pub fn log2(x: f64) -> f64 {
+    if has_logarithm(x) {
+        return multiply_pairs(logarithm(x), Pair { high: f64_from_bits(tables.LOG2_E_HIGH), low: f64_from_bits(tables.LOG2_E_LOW) }).high
+    }
+    return logarithm_at_edge(x)
+}
+
+/// Logarithm to base 10; exact for powers of ten that an `f64` holds.
+pub fn log10(x: f64) -> f64 {
+    if has_logarithm(x) {
+        return multiply_pairs(logarithm(x), Pair { high: f64_from_bits(tables.LOG10_E_HIGH), low: f64_from_bits(tables.LOG10_E_LOW) }).high
+    }
+    return logarithm_at_edge(x)
+}
+
+/// `ln(1 + x)`, also accurate where `x` is near zero.
+pub fn log1p(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < 0.0000000000000001 { return x }
+    if size < 0.00390625 {
+        let near = logarithm_near_one(x, 0.0)
+        return near.high + near.low
+    }
+    if x > -1.0 and x < infinity() {
+        let sum = add(1.0, x)
+        let main = logarithm(sum.high)
+        return main.high + (main.low + sum.low / sum.high)
+    }
+    return logarithm_at_edge(x + 1.0)
+}
+
+fn is_whole(x: f64) -> bool { return trunc(x) == x }
+
+/// `x` to the power `y`. NaN for a finite `x` below zero and a `y` that is
+/// not whole; `pow(x, 0.0)` and `pow(1.0, y)` are 1.0 even for NaN.
+pub fn pow(x: f64, y: f64) -> f64 {
+    if x == 1.0 or y == 0.0 { return 1.0 }
+    if x != x or y != y { return x + y }
+    let base = magnitude(x)
+    let size = magnitude(y)
+    let odd = size < 9007199254740992.0 and is_whole(y) and is_whole(y * 0.5) == false
+    let negative = f64_to_bits(x) >= SIGN
+    if base == 0.0 or base == infinity() {
+        mut edge = infinity()
+        if (base == 0.0) == (y > 0.0) { edge = 0.0 }
+        if negative and odd { return -edge }
+        return edge
+    }
+    if size == infinity() {
+        if base == 1.0 { return 1.0 }
+        if (base > 1.0) == (y > 0.0) { return infinity() }
+        return 0.0
+    }
+    if negative and is_whole(y) == false { return nan() }
+    mut result = 1.0
+    if base != 1.0 {
+        let logarithm_of_base = logarithm(base)
+        // From 2^65 on every base but 1 overflows or underflows.
+        let bounded = with_sign(min(size, 36893488147419103232.0), y)
+        let product = multiply(bounded, logarithm_of_base.high)
+        let low = product.low + bounded * logarithm_of_base.low
+        if product.high > 710.0 {
+            result = infinity()
+        } else if product.high < -746.0 {
+            result = 0.0
+        } else {
+            result = finish(exponential_of_pair(product.high, low), 0)
+        }
+    }
+    if negative and odd { return -result }
+    return result
+}
+
+/// Cube root, also of negative numbers.
+pub fn cbrt(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size == 0.0 or size == infinity() or x != x { return x + x }
+    mut bits = f64_to_bits(size)
+    mut offset: u64 = 0
+    if bits < 0x0010000000000000 {
+        bits = f64_to_bits(size * 18014398509481984.0)
+        offset = 18
+    }
+    // size = m * 2^(3 q) with m in 1..8. The quadratic polynomial is within
+    // 0.00064 of the root of the fraction; one step of Halley and one of
+    // Newton, the last with the error of the cube in a pair, give the rest.
+    let shifted = int.wrapping_add(bits >> 52, 3)
+    let part = shifted % 3
+    let q = int.truncate(i64, int.wrapping_sub(int.wrapping_sub(shifted / 3, 342), offset))
+    let fraction = f64_from_bits((bits & FRACTION) | ONE_BITS)
+    mut m = fraction
+    mut root = 0.6215135922365569 + fraction * (0.439441848098749 - fraction * 0.060319399837681115)
+    if part == 1 {
+        m = m * 2.0
+        root = root * 1.2599210498948732
+    } else if part == 2 {
+        m = m * 4.0
+        root = root * 1.5874010519681994
+    }
+    let cube = root * root * root
+    root = root * (cube + 2.0 * m) / (2.0 * cube + m)
+    let square = multiply(root, root)
+    let third = multiply(square.high, root)
+    let missing = (m - third.high) - (third.low + square.low * root)
+    return with_sign((root + missing / (3.0 * square.high)) * power_of_two(q), x)
+}
+
+/// The length `sqrt(x * x + y * y)` without overflow or underflow on the way.
+/// Infinite if either is, even beside NaN.
+pub fn hypot(x: f64, y: f64) -> f64 {
+    let a = magnitude(x)
+    let b = magnitude(y)
+    if a == infinity() or b == infinity() { return infinity() }
+    if a != a or b != b { return a + b }
+    let long = max(a, b)
+    let short = min(a, b)
+    if short * huge() <= long { return long + short }
+    mut unit = 1.0
+    mut power: i64 = 0
+    if long > power_of_two(500) {
+        unit = power_of_two(-700)
+        power = 700
+    } else if long < power_of_two(-400) {
+        unit = power_of_two(700)
+        power = -700
+    }
+    let square = multiply(long * unit, long * unit)
+    let other = multiply(short * unit, short * unit)
+    let sum = join(square.high, other.high)
+    let root = root_of_pair(join(sum.high, sum.low + (square.low + other.low)))
+    if power == 0 { return root.high }
+    if power > 0 { return root.high * power_of_two(700) }
+    // 2^-700 in two steps, so that a subnormal result is rounded once.
+    return scale(root.high * power_of_two(300), root.low * power_of_two(300), -1000)
+}
+
+// ---- Sine, cosine, tangent
+
+// x = turn * pi / 64 + rest, |rest| below pi / 128; turn counts modulo 128.
+type Angle { turn: u64, rest: Pair }
+
+// For |x| < 2^16: subtract k * pi / 64 in four parts; the first three products
+// are exact (Cody and Waite).
+fn near_angle(x: f64) -> Angle {
+    let shifted = x * f64_from_bits(tables.ANGLES) + rounder()
+    let k = shifted - rounder()
+    let first = add(x - k * f64_from_bits(tables.ANGLE_1), -(k * f64_from_bits(tables.ANGLE_2)))
+    let second = add(first.high, -(k * f64_from_bits(tables.ANGLE_3)))
+    return Angle {
+        turn: int.wrapping_sub(f64_to_bits(shifted), SHIFT_BITS),
+        rest: add(second.high, first.low + second.low - k * f64_from_bits(tables.ANGLE_4)),
+    }
+}
+
+// The upper 64 bits of the 128 in `front` and `back` after a shift by 0..=63.
+fn joined(front: u64, back: u64, shift: u64) -> u64 {
+    return int.wrapping_shift_left(front, shift & 63) | ((back >> 1) >> (~shift & 63))
+}
+
+// The 64 bits of 1 / (2 pi) that follow bit `at`.
+fn turn_bits(word: usize, shift: u64) -> u64 {
+    let next = int.wrapping_add(word, 1)
+    if word > 18 or next > 19 { return 0 }
+    return joined(tables.TURNS[word], tables.TURNS[next], shift)
+}
+
+// For any other finite x: multiply its fraction, a whole number below 2^53,
+// by the bits of 1 / (2 pi) that can still matter (Payne and Hanek). Bits of
+// higher weight only add whole turns and drop out of the wrapping product.
+fn far_angle(x: f64) -> Angle {
+    let bits = f64_to_bits(x) & MAGNITUDE
+    let fraction = (bits & FRACTION) | 0x0010000000000000
+    let at = int.wrapping_sub(bits >> 52, 1011) & 2047
+    let word = (at >> 6) as usize
+    let shift = at & 63
+    let last = int.mul_wide(fraction, turn_bits(int.wrapping_add(word, 2), shift))
+    let middle = int.mul_wide(fraction, turn_bits(int.wrapping_add(word, 1), shift))
+    let first = int.wrapping_mul(fraction, turn_bits(word, shift))
+    let low = int.add_carry(middle.low, last.high, false)
+    mut high = int.wrapping_add(first, middle.high)
+    if low.carry { high = int.wrapping_add(high, 1) }
+    // high, low.value and last.low are the fraction of a turn. Its nearest
+    // multiple of 1/128 is the table step; the signed difference is the rest.
+    mut turn = int.wrapping_add(high, 0x0100000000000000) >> 57
+    mut a = int.wrapping_sub(high, int.wrapping_shift_left(turn, 57))
+    mut b = low.value
+    mut c = last.low
+    mut below = a >= SIGN
+    if below {
+        a = ~a
+        b = ~b
+        c = ~c
+    }
+    mut unit = 1.0
+    if a == 0 {
+        a = b
+        b = c
+        c = 0
+        unit = 0.000000000000000000054210108624275221700372640043497085571289 // 2^-64
+    }
+    let zeros = (int.leading_zeros(a | 1) & 63) as u64
+    let front = joined(a, b, zeros)
+    let back = joined(b, c, zeros)
+    unit = unit * power_of_two(int.wrapping_sub(-53 as i64, int.truncate(i64, zeros)))
+    let next = (int.wrapping_shift_left(front, 53) | (back >> 11)) >> 11
+    let value = Pair {
+        high: ((front >> 11) as f64) * unit,
+        low: (next as f64) * unit * 0.00000000000000011102230246251565,
+    }
+    mut rest = multiply_pairs(value, Pair { high: f64_from_bits(tables.TWO_PI_HIGH), low: f64_from_bits(tables.TWO_PI_LOW) })
+    if f64_to_bits(x) >= SIGN {
+        turn = int.wrapping_sub(0 as u64, turn)
+        below = below == false
+    }
+    if below { rest = Pair { high: -rest.high, low: -rest.low } }
+    return Angle { turn: turn, rest: rest }
+}
+
+fn angle(x: f64) -> Angle {
+    if magnitude(x) < 65536.0 { return near_angle(x) }
+    return far_angle(x)
+}
+
+// sin(turn * pi / 64 + rest) = a + b * sin(rest) + a * (cos(rest) - 1) with
+// a and b from the table: the sine and cosine of the step, by quadrant.
+fn sine_of(turn: u64, rest: Pair) -> Pair {
+    let j = (turn & 31) as usize
+    let other = int.wrapping_sub(32 as usize, j)
+    if j > 31 or other > 32 { return zero_pair() }
+    mut a = Pair { high: f64_from_bits(tables.SINE_HIGH[j]), low: f64_from_bits(tables.SINE_LOW[j]) }
+    mut b = Pair { high: f64_from_bits(tables.SINE_HIGH[other]), low: f64_from_bits(tables.SINE_LOW[other]) }
+    if (turn & 32) != 0 {
+        let sine = a
+        a = b
+        b = Pair { high: -sine.high, low: -sine.low }
+    }
+    let x = rest.high
+    let square = x * x
+    let sine_tail = square * x * (-0.16666666666666666 + square * (0.008333333333333333 - square * 0.0001984126984126984))
+    let cosine_tail = square * (-0.5 + square * (0.041666666666666664
+            + square * (-0.001388888888888889 + square * 0.0000248015873015873)))
+    let product = multiply(b.high, x)
+    let sum = add(a.high, product.high)
+    let low = sum.low + (product.low + a.low + b.low * x + b.high * (rest.low + sine_tail)
+        + a.high * (cosine_tail - x * rest.low))
+    let result = join(sum.high, low)
+    if (turn & 64) != 0 { return Pair { high: -result.high, low: -result.low } }
+    return result
+}
+
+/// Sine of `x` in radians, for every finite `x`.
+pub fn sin(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < tiny() { return x }
+    if size < infinity() {
+        let at = angle(x)
+        return sine_of(at.turn, at.rest).high
+    }
+    return nan()
+}
+
+/// Cosine of `x` in radians, for every finite `x`.
+pub fn cos(x: f64) -> f64 {
+    if magnitude(x) < infinity() {
+        let at = angle(x)
+        return sine_of(int.wrapping_add(at.turn, 32), at.rest).high
+    }
+    return nan()
+}
+
+/// Tangent of `x` in radians, for every finite `x`.
+pub fn tan(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < tiny() { return x }
+    if size < infinity() {
+        let at = angle(x)
+        return divide_pairs(sine_of(at.turn, at.rest), sine_of(int.wrapping_add(at.turn, 32), at.rest)).high
+    }
+    return nan()
+}
+
+// ---- Inverse functions
+
+// The angle of the point (x, y) for y >= 0, x.high > 0 and a ratio within
+// 2^-60 and 2^60; left mirrors the point at the y axis. The ratio of the
+// smaller to the larger side is near j / 32, and
+// arctan(s / l) = arctan(j / 32) + arctan((s - l * j / 32) / (l + s * j / 32)).
+fn angle_of(y: Pair, x: Pair, left: bool) -> f64 {
+    mut short = y
+    mut long = x
+    mut base = Pair { high: 0.0, low: 0.0 }
+    mut sign = 1.0
+    if y.high > x.high {
+        short = x
+        long = y
+        base = Pair { high: f64_from_bits(tables.HALF_PI_HIGH), low: f64_from_bits(tables.HALF_PI_LOW) }
+        if left == false { sign = -1.0 }
+    } else if left {
+        base = Pair { high: f64_from_bits(tables.PI_HIGH), low: f64_from_bits(tables.PI_LOW) }
+        sign = -1.0
+    }
+    let shifted = short.high / long.high * 32.0 + rounder()
+    let step = (shifted - rounder()) * 0.03125
+    let j = int.wrapping_sub(f64_to_bits(shifted), SHIFT_BITS) as usize
+    if j > 32 { return nan() }
+    let down = multiply(step, long.high)
+    let above = add(short.high, -down.high)
+    let up = multiply(step, short.high)
+    let under = add(long.high, up.high)
+    let ratio = divide_pairs(join(above.high, above.low + (short.low - down.low - step * long.low)),
+        join(under.high, under.low + (long.low + up.low + step * short.low)))
+    let r = ratio.high
+    let square = r * r
+    let tail = square * r * (-0.3333333333333333 + square * (0.2 + square * (-0.14285714285714285 + square * 0.1111111111111111)))
+    let first = add(base.high, sign * f64_from_bits(tables.ARCTAN_HIGH[j]))
+    let second = add(first.high, sign * r)
+    return second.high + (second.low + (first.low + (base.low + sign * (f64_from_bits(tables.ARCTAN_LOW[j]) + (ratio.low + tail)))))
+}
+
+/// Inverse tangent, between -pi/2 and pi/2.
+pub fn atan(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < tiny() or x != x { return x }
+    if size > huge() { return with_sign(half_pi(), x) }
+    return with_sign(angle_of(Pair { high: size, low: 0.0 }, Pair { high: 1.0, low: 0.0 }, false), x)
+}
+
+/// The angle of the point (`x`, `y`) seen from the origin, between -pi and pi.
+pub fn atan2(y: f64, x: f64) -> f64 {
+    if x != x or y != y { return x + y }
+    let left = f64_to_bits(x) >= SIGN
+    mut a = magnitude(y)
+    mut b = magnitude(x)
+    if a == infinity() and b == infinity() {
+        a = 1.0
+        b = 1.0
+    }
+    if a == 0.0 or b == infinity() or a < b / huge() {
+        if left { return with_sign(pi(), y) }
+        if a == 0.0 or b == infinity() { return with_sign(0.0, y) }
+        return y / b
+    }
+    if b == 0.0 or a == infinity() or b < a / huge() { return with_sign(half_pi(), y) }
+    if b > power_of_two(500) {
+        a = a * power_of_two(-600)
+        b = b * power_of_two(-600)
+    } else if b < power_of_two(-500) {
+        a = a * power_of_two(600)
+        b = b * power_of_two(600)
+    }
+    return with_sign(angle_of(Pair { high: a, low: 0.0 }, Pair { high: b, low: 0.0 }, left), y)
+}
+
+// sqrt(1 - x * x) for 0 <= x < 1.
+fn other_side(x: f64) -> Pair { return root_of_pair(multiply_pairs(add(1.0, -x), add(1.0, x))) }
+
+/// Inverse sine, between -pi/2 and pi/2; NaN outside -1..=1.
+pub fn asin(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < tiny() { return x }
+    if size < 1.0 { return with_sign(angle_of(Pair { high: size, low: 0.0 }, other_side(size), false), x) }
+    if size == 1.0 { return with_sign(half_pi(), x) }
+    return nan()
+}
+
+/// Inverse cosine, between 0 and pi; NaN outside -1..=1.
+pub fn acos(x: f64) -> f64 {
+    let size = magnitude(x)
+    if size < 0.000000000000000001 { return half_pi() }
+    if size < 1.0 { return angle_of(other_side(size), Pair { high: size, low: 0.0 }, x < 0.0) }
+    if x == 1.0 { return 0.0 }
+    if x == -1.0 { return pi() }
+    return nan()
+}
