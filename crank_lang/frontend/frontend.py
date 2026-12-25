@@ -3109,6 +3109,7 @@ class Checker(ViewTypes):
         self._named_types = {}  # this checker's bare named types (_named_type)
         # (generic data, {substituted application -> its resolved type}) of this checker (substitute).
         self._substituted = (None, {})
+        self._type_answers = (0, {})  # (number of records, {question about a type -> its answer}) (ask_type)
         self._records_synced = (None, None, 0)
         self.dyn_views = {}
         self.failure_enums = None  # error_handlers.failure_enum
@@ -3331,10 +3332,24 @@ class Checker(ViewTypes):
             if held is None or records.get(ty.name) is held: return
         records.update(concrete)
         self._records_synced = (records, concrete, len(concrete))
+    def ask_type(self, question, ty, *detail):
+        """question(ty, *detail) walks every field below ty, so its answer is kept until a type is added.
+
+        A type parameter means another type in each function: there, nothing is kept."""
+        if self.generics: return question(self, ty, *detail)
+        count, answers = self._type_answers
+        if count != len(self.records):
+            answers = {}
+            self._type_answers = (len(self.records), answers)
+        key = (question, ty, *detail)
+        if key not in answers: answers[key] = question(self, ty, *detail)
+        return answers[key]
+    def accessor(self):
+        """The module whose code is checked."""
+        return self.current.attrs.get("module_id", 0) if self.current is not None else 0
     def same_module(self, declaration):
         """Private fields are visible only inside their declaring module (default 0)."""
-        accessor = self.current.attrs.get("module_id", 0) if self.current is not None else 0
-        return declaration.attrs.get("module_id", 0) == accessor
+        return declaration.attrs.get("module_id", 0) == self.accessor()
     def display(self, declaration):
         name = declaration.attrs.get("display_name", declaration.value)
         return re.sub(r"\bm\d+__", "", name)
@@ -3449,6 +3464,9 @@ class Checker(ViewTypes):
 
     def exposes_private(self, ty, *, comparison=False, atomic_only=False, copying=False):
         """Find hidden fields for comparison, printing, or atomic storage checks."""
+        if ty.name in _PLAIN_SCALARS: return None
+        return self.ask_type(Checker._find_private, ty, self.accessor(), comparison, atomic_only, copying)
+    def _find_private(self, ty, accessor, comparison, atomic_only, copying):
         seen, pending = set(), [ty]
         while pending:
             t = pending.pop()
@@ -3466,7 +3484,7 @@ class Checker(ViewTypes):
             if comparison and "simd_shape" in declaration.attrs: continue
             # An opaque wrapper cannot hide an atomic cell from the no-copy rule.
             if (not atomic_only or declaration.attrs.get("base_atomic")) and any(
-                    f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
+                    f.attrs.get("private") for f in declaration.children) and declaration.attrs.get("module_id", 0) != accessor:
                 return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
         return None
@@ -3806,13 +3824,16 @@ class Checker(ViewTypes):
             else: result = info
         return result
 
-    def contains_owning_buffer(self, ty, seen=None, *, include_byte_builder=False):
+    def contains_owning_buffer(self, ty, *, include_byte_builder=False):
+        if ty.name in _PLAIN_SCALARS: return False
+        return self.ask_type(Checker._find_owning_buffer, ty, include_byte_builder)
+    def _find_owning_buffer(self, ty, include_byte_builder, seen=None):
         if include_byte_builder and ty == BYTE_BUILDER:
             return True
         if ty.name in {"buffer", "slice"}:
             return self.buffer_element_kind(ty.elem) == "owning"
         if ty.elem:
-            return self.contains_owning_buffer(ty.elem, seen, include_byte_builder=include_byte_builder)
+            return self._find_owning_buffer(ty.elem, include_byte_builder, seen)
         declaration = self.nominal_declaration(ty)
         if declaration is None:
             return False
@@ -3821,7 +3842,7 @@ class Checker(ViewTypes):
         if ty in seen:
             return False
         seen.add(ty)
-        return any(self.contains_owning_buffer(field.attrs["type"], seen, include_byte_builder=include_byte_builder)
+        return any(self._find_owning_buffer(field.attrs["type"], include_byte_builder, seen)
                    for field in declaration.children)
 
     def require_viewable(self, ty, node):
@@ -4608,8 +4629,10 @@ class Checker(ViewTypes):
         field either: origins.py refuses such a record (check_fields) and a new view
         in it, and its fields are fixed when it is made (E245)."""
         ty = self.root_type(n)
+        return isinstance(ty, Ty) and self.ask_type(Checker._fields_apart, ty)
+    def _fields_apart(self, ty):
         if self.view_free(ty): return True
-        declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
+        declaration = self.value_declaration(ty)
         return declaration is not None and declaration.kind == "type" and self.known_views(ty)
     def known_views(self, root):
         """Whether a record is made of owners, plain values, str and slices only: no
@@ -5210,8 +5233,10 @@ class Checker(ViewTypes):
         return f"Take {parameter.value}: mut Buffer({self.type_display(parameter.attrs['type'].elem)}); buffer.swap exchanges two of its elements."
 
     def owns_value(self, ty):
+        if ty.name in {'slice', 'ref'} or ty.name in _PLAIN_SCALARS: return False
+        return self.ask_type(Checker._find_owner, ty)
+    def _find_owner(self, ty):
         from crank_lang.semantics.ownership import owns
-        if ty.name in {'slice', 'ref'}: return False
         return owns(ty, self.records) or self.contains_owning_buffer(ty)
     def plain_value(self, ty):
         # Storable and copy-kind: scalars, str, Ids, fixed arrays, records and enums
@@ -7162,6 +7187,8 @@ class Checker(ViewTypes):
         return n.kind == "name" and n.value != "context" and not n.attrs.get("capture")
     def plain_data(self, ty):
         """Numbers, bool, and arrays, records and enums of them: nothing owned, borrowed or pointed to."""
+        return self.ask_type(Checker._only_plain_data, ty)
+    def _only_plain_data(self, ty):
         from crank_lang.semantics.ownership import affine
         seen, pending = set(), [ty]
         while pending:
