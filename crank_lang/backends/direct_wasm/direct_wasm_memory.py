@@ -579,6 +579,7 @@ class MemoryEmitter(FunctionEmitter):
         self.frame = self.local(Ty("u32"))
         self.setup = b""
         self.cleanup = CleanupScheduler()
+        self.failing = "destroys" in fn.attrs  # or in the cleanup of an exit that propagates an error
         self.cleanup.push()
         self.loop_depths = []
         self.bindings = {}
@@ -1204,6 +1205,9 @@ class MemoryEmitter(FunctionEmitter):
             body = packed_simd_body(self)
         if body is None:
             body = super().block(self.fn.children)
+            if "destroys" in self.fn.attrs:
+                value = self.fn.attrs["params"][0]
+                body += self.destroy(self.env[value.value], value.attrs["type"], contents=True)
         else:
             body += self.epilogue() + OP["return"]
         body += self.emit_unwind(0)
@@ -1475,17 +1479,22 @@ class MemoryEmitter(FunctionEmitter):
                 self.env, self.capabilities = previous
             else:
                 # Unwinding leaves the owner's scope, so its storage is dead.
+                self.failing = edge == "typed-error propagation"
                 code += self.destroy(item.value, item.ty, dead=True)
+                self.failing = False
         return code
 
-    def destroy(self, address, ty, dead=False, disarm=False):
+    def destroy(self, address, ty, dead=False, disarm=False, contents=False):
         """Release what `address` owns, then zero it unless `dead`.
 
         Zeroing lets a later destroy of the same place find nothing to free;
         storage that is never read again (a scope's owners when it exits, a
         released temporary) skips it, since its next use rewrites it whole."""
-        code = b""
-        for action in self.backend.destruction.plan(ty).actions:
+        plan, code = self.backend.destruction.plan(ty), b""
+        if plan.called(self.failing) and not contents:
+            self.backend.destruction_calls.setdefault(self.fn.value, set()).add(plan.function)
+            return address + call(self.backend.functions[plan.function])
+        for action in plan.actions:
             if isinstance(action, ReleaseArena):
                 code += address + load(Ty("u64")) + call(self.backend.allocator.arena_destroy)
                 if disarm:

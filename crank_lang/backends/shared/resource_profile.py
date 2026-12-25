@@ -3,6 +3,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 
+from crank_lang.backends.shared.backend_cleanup import destruction_functions
 from crank_lang.backends.shared.wasm_reader import WasmReader
 from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.frontend import BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, ALLOCATOR_FORMS, ALLOCATOR_NAMES, ARENA_FORMS, BYTE_BUILDER_INTRINSICS, Fault, Ty, expression_children
@@ -311,6 +312,7 @@ def prepare_freestanding(ir):
                 parents[callee] = name
                 pending.append(callee)
 
+    reachable |= destruction_functions(ir, reachable, used_records)
     functions = {name: fn for name, fn in ir.functions.items() if name in reachable}
     filtered = replace(ir, functions=functions,
                        records={name: node for name, node in ir.records.items() if name in used_records},
@@ -415,6 +417,7 @@ def _prepare_fixed_regions(ir):
             for key in ('resolved', 'type'):
                 ty = node.attrs.get(key)
                 if isinstance(ty, Ty): check_type(ty, node)
+    reachable |= destruction_functions(ir, reachable, used_records)
     functions = {name: fn for name, fn in ir.functions.items() if name in reachable}
     filtered = replace(ir, functions=functions,
         records={name: node for name, node in ir.records.items() if name in used_records},

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
 from tools.checks.task_sharing import first_difference, indented, refusal  # noqa: E402
 
-TOGETHER = 4  # accepted cases built as one program: a debug Clang Wasm frame grows with the closures of the whole program
+TOGETHER = 11  # accepted cases built as one program: closures of one signature share its enum, dispatcher and destruction
 PRIME = 9973
 EXPECTED = {'E112', 'E172'}  # the closure and another argument reach one variable
 PRELUDE = '''import "base:mem"

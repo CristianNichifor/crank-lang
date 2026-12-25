@@ -75,6 +75,24 @@ class ClearTag:
     """Set the enum tag to zero after destroying its active owning payload."""
 
 
+def destruction_functions(ir, reached=None, records=None):
+    """The names of the functions of destructions (ir/destruction_functions.py).
+
+    No node of the program calls one, so a step that keeps only the functions that are reached asks for those it
+    has to keep as well: of these records, and where every Cleanup body that would run is reached. A function
+    that destroys such a value reaches these bodies itself (semantics/drop_calls.py)."""
+    found = {name: fn.attrs["params"][0].attrs["type"] for name, fn in ir.functions.items() if "destroys" in fn.attrs}
+    if not found or reached is None: return set(found)
+    plans = DestructionPlans(ir.records)
+    return {name for name, ty in found.items()
+            if (records is None or ty.name in records) and reached.issuperset(plans.drop_functions(ty))}
+
+
+def nested_plan(action):
+    """The plan of the part that an action destroys, or None for one that ends the value itself."""
+    return getattr(action, 'plan', None) or getattr(action, 'element', None) or getattr(action, 'payload', None)
+
+
 DestructionAction: TypeAlias = ReleaseNativeProvider | ReleaseArena | ReleaseBuffer | OnSuccess | ForEach | ForEachBuffer | DestroyField | OnVariant | ClearTag | CallDrop
 
 
@@ -83,6 +101,13 @@ class DestructionPlan:
     ty: Ty
     owns: bool
     actions: tuple[DestructionAction, ...] = ()
+    # The function that runs the actions on the address of a value (ir/destruction_functions.py), and whether
+    # every end of a value calls it or only an exit that propagates an error.
+    function: str | None = None
+    always: bool = False
+
+    def called(self, failing: bool) -> bool:
+        return self.function is not None and (failing or self.always)
 
 
 class DestructionPlans:
@@ -154,7 +179,7 @@ class DestructionPlans:
             drop = record.attrs.get('drop')
             if isinstance(drop, str):
                 actions, owns = (CallDrop(drop), *actions), True
-            return DestructionPlan(ty, owns, actions)
+            return DestructionPlan(ty, owns, actions, *record.attrs.get('destroyed_by', ()))
         if ty.name in _WITHOUT_DESTRUCTION:
             return DestructionPlan(ty, False)
         if ty.name == 'fn' and ty.size is None:
@@ -179,7 +204,7 @@ class DestructionPlans:
         while pending:
             action = pending.pop()
             if isinstance(action, CallDrop): found[action.function] = None
-            nested = getattr(action, 'plan', None) or getattr(action, 'element', None) or getattr(action, 'payload', None)
+            nested = nested_plan(action)
             if nested is not None: pending.extend(reversed(nested.actions))
         known = self._drops[ty] = tuple(found)
         return known
