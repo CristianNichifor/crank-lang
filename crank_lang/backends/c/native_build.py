@@ -27,7 +27,7 @@ from subprocess import CalledProcessError, SubprocessError, TimeoutExpired
 from tempfile import NamedTemporaryFile
 import threading
 import time
-from crank_lang.backends.shared.build_files import digest_file, driver_trace, split_trace, write_atomic
+from crank_lang.backends.shared.build_files import TOOLS, digest_file, driver_trace, split_trace, write_atomic
 
 
 FORMAT = "unified.native-objects.v1"
@@ -143,7 +143,10 @@ def tool_identity(compiler):
     driver = linking = None
     if platform.system() == "Linux":
         # The same process also says how it would link: LinkInputs needs that, build_objects takes it out.
-        try: driver, linking = split_trace(driver_trace(compiler))
+        try:
+            trace = driver_trace(compiler)
+            driver, linking = split_trace(trace)
+            if TOOLS[0] is not None: TOOLS[0].traced(compiler, trace)
         except CalledProcessError: pass  # it can compile but not link
     if driver is None:
         driver = run([compiler, "-###", "-x", "c", "-c", "-"], input="", check=True,
@@ -257,9 +260,24 @@ def cached_object_valid(object_path, receipt_path, key):
     try:
         receipt = json.loads(receipt_path.read_text())
         return (receipt["format"] == FORMAT and receipt["key"] == key
-                and receipt["object"] == digest_file(object_path))
+                and receipt["object"] == digest_file(object_path)
+                and all(digest_file(object_path.parent / path) == digest for path, digest in receipt.get("includes", ())))
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+# Units with includes that the scan of the common header does not see. On Linux, where build receipts need
+# them, Clang lists them while it compiles, and the receipt of the object keeps them.
+OWN_INCLUDES = frozenset({"runtime", "program", "stack watch"})
+
+
+def _included(temporary):
+    """Where the includes of a compiled temporary are noted until it is published."""
+    return temporary.with_suffix(".includes")
+
+
+def _discard(temporary):
+    for path in (temporary, _included(temporary), temporary.with_suffix(".d")): path.unlink(missing_ok=True)
 
 
 def native_jobs():
@@ -507,15 +525,21 @@ def _compile_object(name, compile_command, source_path, cache):
         # CodeView otherwise records the private temporary's absolute name.
         if host_target() == COFF:
             compile_command = [*compile_command, "-Xclang", "-object-file-name=" + source_path.with_suffix(".o").name]
+        rule = temporary.with_suffix(".d")
+        listing = ["-MD", "-MF", str(rule), "-MT", "native"] if name in OWN_INCLUDES and host_target() == ELF else []
         with compiler_limit(unit_description(name)):
-            run([*compile_command, "-c", source_path.name, "-o", str(temporary)],
+            run([*compile_command, *listing, "-c", source_path.name, "-o", str(temporary)],
                 check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS, cwd=cache)
         # Never publish an empty result from a failed/misbehaving tool.
         if not temporary.stat().st_size:
             raise ValueError("Native compiler produced an empty object")
+        if listing and rule.exists():
+            read = rule_prerequisites(rule.read_text(), [source_path.name])
+            rule.unlink()
+            _included(temporary).write_text(json.dumps(read))
         return temporary, digest_file(temporary)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        _discard(temporary)
         raise
 
 
@@ -527,6 +551,7 @@ def _compile_shared(name, compile_command, source_path, cache, shared, key):
     """
     shared_key, own = shared.unit_key(key, name, compile_command, source_path)
     if shared_key is not None and (found := shared.fetch(shared_key, cache)) is not None:
+        if name in OWN_INCLUDES: _included(found[0]).write_text(json.dumps([path for path, _ in own]))
         return *found, True, None
     compiled = _compile_object(name, compile_command, source_path, cache)
     return *compiled, False, shared_key if shared_key is not None and shared.unchanged(own) else None
@@ -755,6 +780,9 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             stop_all()
             raise
     emitter.native_tool = compiler_identity  # build.json names the Clang of this build
+    if TOOLS[0] is not None:
+        TOOLS[0].read([path for path, _ in dependencies])
+        if "linker" in link_identity: TOOLS[0].ran(link_identity["linker"]["path"])
     base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
     if shared is not None: shared.prepare(command, compiler_identity, dependencies, cache)
@@ -787,6 +815,8 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     entries, objects, reports = [], [], []
     pool, stop, compiling_started = None, threading.Event(), False
 
+    known = dict(dependencies)
+
     def publish(entry):
         key, canonical_object, copied = entry["key"], entry["canonical"], False
         object_path, receipt_path = cache / (key + ".o"), cache / (key + ".json")
@@ -797,10 +827,18 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             temporary, object_digest, *outcome = entry["future"].result()
             copied, shared_key = outcome or (False, None)
             temporary.replace(object_path)
+            included, note = {}, _included(temporary)
+            if entry["name"] in OWN_INCLUDES and note.exists():
+                included = {"includes": [(path, known.get(path) or digest_file(cache / path)) for path in json.loads(note.read_text())]}
+                note.unlink()
             write_atomic(receipt_path, json.dumps({"format": FORMAT, "key": key,
-                                                   "object": object_digest}) + "\n")
+                                                   "object": object_digest, **included}) + "\n")
             if shared_key is not None: shared.add(shared_key, object_path, object_digest)
             if active(): active().add_counter("native_objects_shared" if copied else "native_objects_compiled")
+        if TOOLS[0] is not None and entry["name"] in OWN_INCLUDES:
+            receipt = json.loads(((canonical_cache if entry["reused"] else cache) / receipt_path.name).read_text())
+            if "includes" in receipt: TOOLS[0].read([path for path, _ in receipt["includes"]])
+            else: TOOLS[0].complete = False
         objects.append(object_path)
         reports.append({"module": entry["name"], "key": key, "reused": entry["reused"] or copied,
                         "object": str(canonical_object), **({"shared": True} if copied else {})})
@@ -876,7 +914,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             future = entry["future"]
             if future is not None and future.done() and not future.cancelled() \
                     and future.exception() is None:
-                future.result()[0].unlink(missing_ok=True)
+                _discard(future.result()[0])
     write_atomic(cache / "build.json", json.dumps({"format": FORMAT, "command": command,
                  "link": link_identity, "units": reports,
                  # Only for a build that asked: whether it could use the shared folder.

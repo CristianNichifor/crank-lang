@@ -737,6 +737,9 @@ def command_parser(only=None):
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", nargs="?", help=entry_help)
     s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
+    s.add_argument("--cache", choices=["off", "on", "verify"], default="on",
+                   help="Linux: on (the default) stops when the output is what the same command, sources, compiler and tools "
+                        "made last time; off builds; verify builds and compares")
     s.add_argument("--check-items", action="store_true",
                    help="Validate item documentation in the built source modules without running examples")
     s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",
@@ -1060,6 +1063,12 @@ def run_command(folders, words=None, stored=None):
             for message in messages: print(message, file=sys.stderr)
         return 1
 
+    recorder = None
+    if args.command == "build":
+        from crank_lang.tooling.build_receipt import recorder_for
+        recorder = recorder_for(args, folders)
+        # Before the compiler is imported: a build with nothing to do needs none of it.
+        if recorder is not None and args.file is not None and recorder.repeat(): return 0
     from crank_lang.frontend.frontend import compile_source, Fault
     # A platform (target_files.PLATFORMS) is checked as the target it belongs to.
     platform = None
@@ -1094,6 +1103,7 @@ def run_command(folders, words=None, stored=None):
                     raise
                 print(json.dumps(dict(ok=False, diagnostics=[str(error)], items=[], examples=[])))
                 return 1
+            if recorder is not None and recorder.repeat(): return 0
         if args.command in ("api", "doc"):
             named = bundled_module_arguments(args)
             if named is not None: return named
@@ -1318,6 +1328,7 @@ def run_command(folders, words=None, stored=None):
             checker.include_tests = False
             said = [] if quiet else render_warnings(checker, source, args.file)
             for line in said: print(line, file=sys.stderr)
+            if recorder is not None: recorder.said = said
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return None
@@ -1333,7 +1344,7 @@ def run_command(folders, words=None, stored=None):
                     return None
             if args.output is None:
                 from crank_lang.tooling.run_folders import build_folder
-                args.output = folders.enter_context(build_folder(args.file))
+                args.output = recorder.own_folder() if recorder is not None else folders.enter_context(build_folder(args.file))
             if args.component and args.target != "wasm":
                 raise ValueError("--component requires --target wasm")
             if args.foreign_header and args.target != "native":
@@ -1344,6 +1355,7 @@ def run_command(folders, words=None, stored=None):
                 raise ValueError("--link-library requires --target native with the Clang backend")
             if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("E320: --foreign-bitcode requires --target native with the Clang backend")
+            if recorder is not None and not quiet: recorder.begin(args.output)
             if args.wasm_backend == "direct":
                 if args.target != "wasm":
                     raise ValueError("Direct Wasm requires --target wasm")
@@ -1409,8 +1421,13 @@ def run_command(folders, words=None, stored=None):
                                      memory_limit=getattr(args, "memory_limit", None), component=args.component,
                                      build_facts=args.release or args.build_facts, compiler_jobs=compiler_jobs)
             if not quiet:  # W300 and W330 are found when the program is lowered
-                for line in render_warnings(checker, source, args.file):
-                    if line not in said: print(line, file=sys.stderr)
+                late = [line for line in render_warnings(checker, source, args.file) if line not in said]
+                for line in late: print(line, file=sys.stderr)
+                said += late
+            if recorder is not None and not quiet:
+                recorder.finish(args.output, artifacts, checker.source_inputs,
+                                tools=args.wasm_backend != "direct" and not args.emit,
+                                facts=(args.release or args.build_facts))
             return artifacts
 
         def verified_build(args, *, quiet=False, compiler_jobs=1):

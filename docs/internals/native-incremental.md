@@ -7,10 +7,34 @@ ABI and artifact selection options are unchanged. `module.c` remains the complet
 inspectable monolithic source used by the Clang Wasm backend and profiling tools.
 
 The cache lives in the selected output directory at `.native-cache/`. Repeating a
-build with the same output directory reuses matching objects. It still parses,
-checks, lowers and emits the complete source program, resolves system includes,
-validates cache contents and links the requested binaries whose inputs changed. This is native object
-reuse, not incremental frontend checking or incremental linking.
+build with the same output directory after an edit reuses matching objects. It
+still parses, checks, lowers and emits the complete source program, resolves
+system includes, validates cache contents and links the requested binaries whose
+inputs changed. This is native object reuse, not incremental frontend checking or incremental linking.
+
+## Builds with nothing to do
+
+On Linux a successful `crank build` leaves `.crank-build.json` in its output
+directory: the inputs it read and the files it wrote. When all of them are as
+they were, the same command prints the same warnings and paths and stops before
+the compiler starts. `--cache off` always builds. `--cache verify` builds and
+fails if a build that would have been skipped now writes something else.
+
+- Read again and compared by SHA-256: each source, `crank.toml`, `crank.lock`,
+  each name that was looked up and not found, and each output file.
+- Compared exactly: the options, the working and output directories, the
+  environment (without `_`, `SHLVL`, `OLDPWD`, `COLUMNS` and `LINES`), the
+  Python version and what `clang -###` answers.
+- Compared by file identity, size, mode and times, not by content: the files of
+  the compiler and its runtime, Clang, the linker and their libraries, C headers,
+  the directories searched for them, and the libraries of the link.
+
+A build leaves no receipt when another build used the directory at the same
+time, when a tool or compiler file changed during the build or in the two
+seconds before it, with `--release --unlocked`, `--target-cpu native`, foreign
+objects, headers, bitcode or libraries, `--check-items`, `--reproduce-check`,
+`--verify-ir`, `--reuse-direct` or `--wasm-memory-pages`, and while the compiler
+is profiled. Other systems always build.
 
 ## Sharing objects across output directories
 

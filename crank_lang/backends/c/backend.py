@@ -46,7 +46,7 @@ from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.support.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, masked_count, proven_floor_divisor,
                                  proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
-from crank_lang.backends.shared.build_files import release_source_name
+from crank_lang.backends.shared.build_files import TOOLS, release_source_name
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
 from crank_lang.backends.c import c_concurrent, c_error_data, compiler_process
 from crank_lang.backends.c.range_sums import range_sums
@@ -6038,6 +6038,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         with phase("link"), TemporaryDirectory(dir=output, prefix=".archive-") as members:
             # The archive keeps the file name of its one object, and the cache names objects by machine.
             [built] = objects
+            if TOOLS[0] is not None: TOOLS[0].ran(archiver)
             member = shutil.copyfile(built, Path(members) / "module.o")
             subprocess.run([archiver, "rcsD", str(archive), str(member)], check=True, capture_output=True, text=True, timeout=60)
         _record_native_facts(emitter, output, native_common, [], hardening, native_artifact, optimize, native_lto)
@@ -6283,7 +6284,7 @@ class _WasmBuild:
         self.folder = self.dest.parent
         output_index = command.index("-o")
         self.key_command = command[:output_index] + command[output_index + 2:]
-        self.error, self.reused, self.known = None, False, True
+        self.error, self.reused, self.known, self.dependencies = None, False, True, ()
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=compiler_process.worker(self._run), name="uni-wasm", daemon=True)
         self.thread.start()
@@ -6319,6 +6320,7 @@ class _WasmBuild:
         scan = self._spawn([*compile_only, "-Wno-unused-command-line-argument",
                             "-M", "-MT", "wasm"]).stdout
         dependencies = rule_prerequisites(scan, compile_only)
+        self.dependencies = dependencies
         compiler = Path(shutil.which(self.command[0]) or self.command[0]).resolve()
         linker = shutil.which("wasm-ld")
         return content_key({
@@ -6526,6 +6528,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         try:
             with phase("Clang Wasm compile/link"):
                 wasm_build.finish()
+            if TOOLS[0] is not None:
+                TOOLS[0].ran("wasm-ld")
+                TOOLS[0].read(wasm_build.dependencies)
         except subprocess.CalledProcessError as error:
             detail = error.stderr or ""
             if wasm_memory_pages is not None and ("initial memory too small" in detail

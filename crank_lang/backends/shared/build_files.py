@@ -5,6 +5,9 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 
+# crank build puts a build_receipt.Tools here, which hears what C compiler a build ran and what that read.
+TOOLS = [None]
+
 
 def digest_file(path):
     digest = sha256()

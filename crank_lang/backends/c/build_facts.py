@@ -12,7 +12,7 @@ from pathlib import Path
 import platform
 import subprocess
 
-from crank_lang.backends.shared.build_files import digest_file, release_source_name, write_atomic
+from crank_lang.backends.shared.build_files import TOOLS, digest_file, driver_trace, release_source_name, write_atomic
 
 FORMAT = "crank.build-facts.v1"
 BUILD_FACTS = "build.json"
@@ -85,18 +85,24 @@ def native_facts(output, *, tool, compile_command, links, hardening, native_arti
 
 @functools.cache
 def _clang_version_at(path, stamp):
+    """(first line of clang --version, the trace that began with it on Linux or None)."""
     try:
+        if platform.system() == "Linux":
+            trace = driver_trace(path)
+            return trace.partition("\n")[0], trace
         found = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return found.stdout.splitlines()[0] if found.returncode == 0 and found.stdout else ""
+    except (OSError, subprocess.SubprocessError):
+        return "", None
+    return found.stdout.splitlines()[0] if found.returncode == 0 and found.stdout else "", None
 
 
 def clang_version(compiler):
     """The first line of clang --version, asked once for one installed file."""
     path = Path(compiler).resolve()
     status = path.stat()
-    return _clang_version_at(str(path), (status.st_mtime_ns, status.st_size))
+    version, trace = _clang_version_at(str(path), (status.st_mtime_ns, status.st_size))
+    if trace is not None and TOOLS[0] is not None: TOOLS[0].traced(str(path), trace)
+    return version
 
 
 WASM_LD_STACK = "wasm-ld default"
