@@ -1233,6 +1233,14 @@ def resolve_call(checker, n):
 
 
 ITER_METHODS = ("start", "has_item", "item", "advance")
+# A loop and == mean any trait of these names that the program declares, also where nothing names it.
+MEANT_BY_SPELLING = frozenset({"Iterable", "MutableIterable", "Equal"})
+
+
+def meant_trait(trait):
+    """The spelling of a trait that a loop or == can mean, else None."""
+    name = trait.rpartition("__")[2]
+    return name if name in MEANT_BY_SPELLING else None
 
 
 def lower_for(checker, n, ty):
@@ -1254,6 +1262,9 @@ def lower_for(checker, n, ty):
     found = sorted((trait for trait, name in checker.trait_dispatch
                     if name == "start" and source_name(trait) == wanted and (scope is None or trait in scope)),
                    key=StableNames(checker.module_names).text)
+    if len(found) > 1:
+        # Modules that know nothing of each other may each declare one: the one that this type implements is meant.
+        found.sort(key=lambda trait: not (all((trait, name) in checker.trait_dispatch for name in ITER_METHODS) and implements(checker, trait, ty)))
     if n.attrs["mutable"] and not found:
         checker.fail("E391", f"for mut requires the MutableIterable trait in scope for {show(checker, ty)}", n)
     if n.attrs["mutable"] and ty.name in checker.generics:

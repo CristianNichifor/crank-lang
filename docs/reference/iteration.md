@@ -72,7 +72,9 @@ Home in the module layout: `base:iter`, the file `base/iter.crk` (module
 the bundled `base` directory the way `core.*` does. `core:` collections
 implement the trait in their own modules, which the orphan rule already
 requires: `core.map` does. The loop uses the trait named `Iterable` that is in
-scope, so a program may still declare its own.
+scope, so a program may still declare its own. A module that names no such trait
+may loop over an imported type too: the loop then uses the `Iterable` that the
+type implements.
 
 ## Lowering
 

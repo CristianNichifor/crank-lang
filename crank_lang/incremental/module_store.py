@@ -279,6 +279,11 @@ class ModuleStore:
         # A task holds the arenas that callers pass to the function around it (E172), so which function
         # passes which arena matters. Without an arena in the program there is nothing to hold.
         if any(module.asks_arenas for module in modules) and any(module.makes_arenas for module in modules): raise WholeProgram("arena of a task")
+        # A module that sees neither trait may still loop over the type or compare it.
+        meant = {}
+        for module in modules:
+            for name, ty, trait in module.meant:
+                if meant.setdefault((name, ty), trait) != trait: raise WholeProgram("two traits of one name")
         if self.permissions is not None:
             # One time.cancel_after makes every task.check of the program read the clock.
             arms = [_names_word("cancel_after", self.sources[module.path]) for module in modules]
