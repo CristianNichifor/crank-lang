@@ -1,0 +1,6 @@
+// expect: E700
+enum E { A(u32), B(u32) }
+fn f(e: E) -> u32 {
+    match e { E.A(x), _ { return x } }
+}
+fn main() { print(f(E.A(1))) }

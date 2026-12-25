@@ -125,7 +125,7 @@ overloading; the last is decision D1-1 in docs/design/design-order.md section 5)
 
 | Gap | Today | Design | Priority |
 | --- | --- | --- | --- |
-| `match` is a statement; no guards or match expression (both refused, 4.1 rules 4-5) | Wildcard arm, integer and `bool` literal arms, inclusive ranges, nested variant patterns and arms naming several payload-free variants or literals landed (SPEC.md "Enums and exhaustive matching": `match-arm`, E700-E704; `tests/pass/match-wildcard-literals.crk`, `tests/pass/match-several-variants.crk`, `tests/pass/match-nested.crk`, `tests/pass/match-wildcard-owner.crk`); #141 qualifies patterns | 4.1 (G1, G2 met) | met |
+| `match` is a statement; no guards or match expression (both refused, 4.1 rules 4-5) | Wildcard arm, integer and `bool` literal arms, inclusive ranges, nested variant patterns and arms naming several variants, with or without fields, or several literals landed (SPEC.md "Enums and exhaustive matching": `match-arm`, E700-E704; `tests/pass/match-wildcard-literals.crk`, `tests/pass/match-several-variants.crk`, `tests/pass/match-shared-owners.crk`, `tests/pass/match-nested.crk`, `tests/pass/match-wildcard-owner.crk`); #141 qualifies patterns | 4.1 (G1, G2 met) | met |
 | `if` is a statement; no expression form | SPEC.md:39 | **NONE** (4.1) | L |
 | Labelled `break`/`continue` exist | `label: while`/`label: for`, `break label`, `continue label` (SPEC.md "Labelled loops"; E109, E113, E114; `tests/pass/labelled-loops.crk`) | SPEC.md "Labelled loops"; taken as a G-slice per Q2 | met |
 | `for` over built-in sequences, library iterators and integer ranges (`for i in a..b`); no ranges as values | #122 (`feat/generic-for-mut`) added generic and `mut` iteration, mut returns and place functions (`base/iter.crk`, `core/code_points.crk`; docs/reference/iteration.md); #133 binds read-only buffer loops over plain records in place. "Owning-element iteration is limited" (SPEC.md:178) | `docs/reference/iteration.md`; `feat/iteration`, `feat/generic-for-mut` (merged by #122) | X3 (library iterators met) |
@@ -277,11 +277,15 @@ section 10.
 
 1. `match` gains a final wildcard arm `_ { ... }`. An exhaustive match
    without it stays exhaustive: adding a variant is still a compile error
-   there. Besides `_`, one arm may name several variants, but only variants
-   without payload (`Op.Add, Op.Sub { ... }`), or several literals and
-   ranges (`1, 3..=5 { ... }`); the owner decided this on 2026-12-14. Such
-   an arm names each variant, so the match stays exhaustive. A `_` that
-   covers nothing is E700.
+   there. Besides `_`, one arm may name several variants
+   (`Op.Add, Op.Sub { ... }`), or several literals and ranges
+   (`1, 3..=5 { ... }`); the owner decided this on 2026-12-14. Since the
+   owner's decision of 2026-12-25 the variants may carry a payload or fields,
+   when every pattern of the arm binds the same names with the same types
+   (`E.A { x, y: _ }, E.B { x } { ... }`; E190 at the pattern that differs).
+   The body is compiled once. Such an arm names each variant, so the match
+   stays exhaustive; nested patterns in it stay refused. A `_` that covers
+   nothing is E700.
 2. `match` accepts integer, `bool` and `u8` byte scrutinees with literal
    arms and inclusive ranges (`48..=57`). Such a match requires `_` unless
    the arms cover the type.

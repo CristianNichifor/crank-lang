@@ -1,5 +1,5 @@
 // expect: E190
-// An arm that names several variants takes no fields.
-error Bad { At { line: u32 }, After { line: u32 }, Other }
+// Patterns that share an arm bind the same types: a line of 32 bits is not one of 64.
+error Bad { At { line: u32 }, After { line: u64 }, Other }
 fn f() -> Bad!void { fail Bad.At { line: 3 } }
 fn main() { f() catch |e| { match e { Bad.At { line }, Bad.After { line } { print(line) } Bad.Other {} } } }

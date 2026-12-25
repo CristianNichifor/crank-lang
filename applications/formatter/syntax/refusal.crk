@@ -94,7 +94,7 @@ pub error Reason {
     KeyPolicy = "E184: A key policy requires hash and equal functions",
     VariantParentheses = "E190: Omit parentheses for a payload-free variant declaration",
     VariantBraces = "E190: Omit braces for a payload-free variant declaration",
-    ArmPayload = "E190: An arm that names several variants takes no payload or fields",
+    ArmNested = "E190: An arm that names several variants takes no nested pattern",
     ContextPrivate = "E206: Context fields cannot be private",
     EnumPrivate = "E206: Enum variants cannot be private",
     VariantPrivate = "E206: Variant fields cannot be private",

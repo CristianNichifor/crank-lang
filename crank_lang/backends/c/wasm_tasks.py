@@ -341,7 +341,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
             if not ((owner_io or name in io_functions) and node.kind in _KNOWN_NODES) and node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
                                  'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
-                                 'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant', *({'defer', 'enum', 'enum_tag'} if file_io or streams or network else set())}:
+                                 'cast', 'call', 'enum_take', *(['enum_borrow'] if 'layouts' in node.attrs else ()), 'enum_is', 'record', 'variant', *({'defer', 'enum', 'enum_tag'} if file_io or streams or network else set())}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')
             check_type(node.attrs.get('resolved'), worker)
             pending.extend(expression_children(node))

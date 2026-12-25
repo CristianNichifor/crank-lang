@@ -1541,6 +1541,66 @@ class MemoryEmitter(FunctionEmitter):
             return self.capabilities[-1][1]
         return self.env[name]
 
+    def one_of(self, base, ty, tags):
+        """The test that the enum whose address is in local base holds one of these variants."""
+        code = b""
+        for index, tag in enumerate(tags):
+            code += local_get(base) + tag_is(self.backend.ir.records, ty, tag) + (OP["i32.or"] if index else b"")
+        return code
+
+    def variant_offset(self, enum, tag, field):
+        """Where a field of a variant, or for None its whole payload, lies in the enum."""
+        offset = self.layout(enum).offset("payload", f"v_{tag}")
+        if field is None: return offset
+        return offset + self.layout(self.backend.ir.records[enum.name].children[tag - 1].attrs["type"]).offset("f_" + field)
+
+    def variant_place(self, n):
+        """The address of what an arm of several variants reads: base + offset, chosen by the tag if the offsets differ."""
+        enum, layouts = n.children[0].attrs["resolved"], n.attrs["layouts"]
+        code, base = self.capture(self.base_place(n.children[0]), enum)
+        if not self.tag_known(n):
+            code += trap_if(self.one_of(base, enum, [tag for tag, _ in layouts]) + OP["i32.eqz"], self.payload_trap(n))
+        offsets = {}
+        for tag, field in layouts: offsets.setdefault(self.variant_offset(enum, tag, field), []).append(tag)
+        # The offset of the most variants needs no test.
+        (last, _), *others = sorted(offsets.items(), key=lambda held: (-len(held[1]), held[0]))
+        if not others: return code + add_offset(local_get(base), last)
+        code += local_get(base)
+        for offset, _ in others: code += const(offset, "i32")
+        code += const(last, "i32")
+        for _, tags in reversed(others): code += self.one_of(base, enum, tags) + OP["select"]
+        return code + OP["i32.add"]
+
+    def take_shared(self, n):
+        """Bind what every variant of an arm gives up, end the owners that its pattern drops, and empty the enum."""
+        take = n.children[0]
+        source = take.children[0]
+        enum, layouts = source.attrs["resolved"], take.attrs["layouts"]
+        code, base = self.capture(self.base_place(source), enum)
+        if not self.tag_known(take):
+            code += trap_if(self.one_of(base, enum, [tag for tag, *_ in layouts]) + OP["i32.eqz"], self.payload_trap(take))
+        bound = [(b, self.slot(b.attrs["resolved"]), b.attrs["resolved"]) for b in n.attrs["bindings"]]
+        groups = {}
+        for tag, _, fields, dropped in layouts:
+            key = (tuple(self.variant_offset(enum, tag, field) for field in fields),
+                   tuple((self.variant_offset(enum, tag, field), ty) for field, ty, _ in dropped if self.owns(ty)))
+            groups.setdefault(key, []).append(tag)
+        for index, ((offsets, dropped), tags) in enumerate(groups.items()):
+            if index < len(groups) - 1: code += self.one_of(base, enum, tags) + OP["if"] + BLOCK_VOID
+            for (_, slot, ty), offset in zip(bound, offsets):
+                field = add_offset(local_get(base), offset)
+                code += self.write(slot, field if is_aggregate(ty) else field + self.backend.load(ty), ty)
+            for offset, ty in dropped: code += self.destroy(add_offset(local_get(base), offset), ty)
+            if index < len(groups) - 1: code += OP["else"]
+        code += OP["end"] * (len(groups) - 1)
+        if n.attrs["owning"]: code += self.clear(local_get(base), enum, source, tracked=take.attrs.get("payload_left", False))
+        for b, slot, ty in bound:
+            self.env[b.value] = slot
+            if self.owns(ty):
+                self.cleanup.current.add_owner(slot, ty)
+                self.bindings[b.attrs["binding"]] = slot
+        return code
+
     def tag_known(self, n):
         """Whether the match arm around a payload access already proved its tag.
 
@@ -1575,11 +1635,13 @@ class MemoryEmitter(FunctionEmitter):
             source = n.children[0]
             source_type = source.attrs["resolved"]
             tag = n.attrs["tag"]
+            if "layouts" in n.attrs: return self.variant_place(n)
             if self.tag_known(n):
                 return add_offset(self.place(source), self.layout(source_type).offset("payload", f"v_{tag}"))
             code, base = self.tee(self.place(source), source_type)
             address = local_get(base)
-            code += trap_if(tag_is(self.backend.ir.records, source_type, tag) + OP["i32.eqz"], self.payload_trap(n))
+            if "tags" in n.attrs: code += OP["drop"] + trap_if(self.one_of(base, source_type, n.attrs["tags"]) + OP["i32.eqz"], self.payload_trap(n))
+            else: code += trap_if(tag_is(self.backend.ir.records, source_type, tag) + OP["i32.eqz"], self.payload_trap(n))
             offset = self.layout(source_type).offset("payload", f"v_{tag}")
             return code + add_offset(address, offset)
         if n.kind == "index":
@@ -1963,6 +2025,7 @@ class MemoryEmitter(FunctionEmitter):
                 storage = self.name_storage(n.value)
                 if not isinstance(storage, int):
                     return self.write(destination, storage, ty)
+            if n.kind == "enum_borrow": return self.write(destination, self.place(n), ty)
             if n.kind == "enum_take":
                 # The payload is copied from the scrutinee without a snapshot;
                 # an unowned payload leaves nothing in the source to clear.
@@ -1970,7 +2033,7 @@ class MemoryEmitter(FunctionEmitter):
                 source_type = source.attrs["resolved"]
                 code, base = self.capture(self.base_place(source), source_type)
                 if not self.tag_known(n):
-                    test = local_get(base) + tag_is(self.backend.ir.records, source_type, n.attrs["tag"])
+                    test = self.one_of(base, source_type, n.attrs.get("tags", (n.attrs["tag"],)))
                     code += trap_if(test + OP["i32.eqz"], self.payload_trap(n))
                 if n.attrs["tag"] == "error" and self.carries_data(source_type):
                     return code + self.caught_error(destination, base, source_type)
@@ -2355,7 +2418,7 @@ class MemoryEmitter(FunctionEmitter):
                 code, base = self.reuse(self.base_place(source), source_ty)
                 return code + self.length(local_get(base), source_ty)
             return self.read(self.place(n), ty)
-        if k == "index":
+        if k == "index" or k == "enum_borrow":
             return self.read(self.place(n), ty)
         if k == "slice":
             source, start, end = n.children
@@ -2399,6 +2462,7 @@ class MemoryEmitter(FunctionEmitter):
             if k == "enum_is":
                 return code + test
             if not self.tag_known(n):
+                if "tags" in n.attrs: test = self.one_of(base, source_type, n.attrs["tags"])
                 code += trap_if(test + OP["i32.eqz"], self.payload_trap(n))
             payload = add_offset(local_get(base), self.layout(source_type).offset("payload", "v_" + str(n.attrs["tag"])))
             return code + self.read(payload, ty) + self.clear(local_get(base), source_type, source,
@@ -3640,6 +3704,7 @@ class MemoryEmitter(FunctionEmitter):
         if k == "defer":
             self.cleanup.current.defer(n.children[0], self.env, self.capabilities)
             return b""
+        if k == "destructure" and "layouts" in n.children[0].attrs: return self.take_shared(n)
         if k == "destructure":
             # Capture once, copy every field with no cleanup point between, disarm
             # the whole source once, and only then register the bound owners.
@@ -3734,7 +3799,7 @@ class MemoryEmitter(FunctionEmitter):
                 source_type = source.attrs["resolved"]
                 code, base = self.capture(self.base_place(source), source_type)
                 if not self.tag_known(init):
-                    code += trap_if(local_get(base) + tag_is(self.backend.ir.records, source_type, init.attrs["tag"]) + OP["i32.eqz"],
+                    code += trap_if(self.one_of(base, source_type, init.attrs.get("tags", (init.attrs["tag"],))) + OP["i32.eqz"],
                                     self.payload_trap(init))
                 offset = enum_payload(self.layout(source_type), init.attrs["tag"])
                 part, pointer = self.capture(add_offset(local_get(base), offset), Ty("u32"))

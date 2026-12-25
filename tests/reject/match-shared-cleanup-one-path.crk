@@ -1,0 +1,16 @@
+// expect: E332
+import "base:cleanup"
+type File { id: i32 }
+impl cleanup.Cleanup for File { fn cleanup(self: mut Self) { print("end", self.id) } }
+enum E { A { x: u32, file: File }, B(File), C }
+fn eat(file: File) { print(file.id) }
+fn f(e: E, now: bool) {
+    match move e {
+        E.A { x: _, file }, E.B(file) {
+            if now { eat(move file) }
+            print("on")
+        }
+        E.C {}
+    }
+}
+fn main() { f(E.C, true) }

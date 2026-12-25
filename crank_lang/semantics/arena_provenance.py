@@ -143,6 +143,21 @@ def project(pv, path):
     return {key[len(path):]: atoms for key, atoms in pv.items() if key[:len(path)] == path}
 
 
+def at(pv, path):
+    """project() for the path of a Place, which may go through one of several variants (Place.path)."""
+    for index, part in enumerate(path):
+        if type(part) is tuple: return joined(*(at(pv, path[:index] + choice + path[index + 1:]) for choice in part))
+    return project(pv, path)
+
+
+def payload_path(node):
+    """The path from an enum to what enum_take or enum_borrow reads of it: a choice for an arm of several variants."""
+    if 'layouts' in node.attrs and node.kind == 'enum_borrow':
+        return (tuple(('variant', tag) + (() if held is None else ('field', held)) for tag, held in node.attrs['layouts']),)
+    if 'tags' in node.attrs: return (tuple(('variant', tag) for tag in node.attrs['tags']),)
+    return ('variant', node.attrs['tag'])
+
+
 def all_atoms(pv):
     result = set()
     for atoms in pv.values(): result.update(atoms)
@@ -166,7 +181,7 @@ class Value:
 @dataclass(frozen=True)
 class Place:
     binding: int
-    path: tuple = ()
+    path: tuple = ()  # a tuple in it is a choice of paths: one of them, by the variant that is there
     backing: frozenset = frozenset()
 
 
@@ -415,10 +430,10 @@ class ArenaProvenance:
             if parent is None: return None
             base = node.children[0].attrs['resolved']
             self.read[parent.binding] = self.tick
-            pv = project(self.values.get(parent.binding, Value()).pv, parent.path)
+            pv = at(self.values.get(parent.binding, Value()).pv, parent.path)
             backing = parent.backing
             if node.kind == 'member': part = ('field', node.value)
-            elif node.kind == 'enum_borrow': part = ('variant', node.attrs['tag'])
+            elif node.kind == 'enum_borrow': part = payload_path(node)
             else:
                 part = ELEMENT
                 if base.name == 'buffer': backing |= frozenset(pv.get(SLAB, ()))
@@ -440,8 +455,8 @@ class ArenaProvenance:
             if node.kind in {'member', 'index', 'enum_borrow'}:
                 base = self.operand(node.children[0])
                 roots = self.address(node.children[0]) | base.backing
-                part = ('field', node.value) if node.kind == 'member' else ('variant', node.attrs['tag']) if node.kind == 'enum_borrow' else ELEMENT
-                projected = project(base.pv, part)
+                part = ('field', node.value) if node.kind == 'member' else payload_path(node) if node.kind == 'enum_borrow' else ELEMENT
+                projected = at(base.pv, part)
                 if node.kind == 'index' and node.children[0].attrs['resolved'].name == 'buffer':
                     roots |= frozenset(base.pv.get(SLAB, ()))
                 if node.attrs['resolved'].name in {'buffer', 'ByteBuilder'}:
@@ -449,7 +464,7 @@ class ArenaProvenance:
                 return roots
             return frozenset()
         self.read[location.binding] = self.tick
-        pv = project(self.values.get(location.binding, Value()).pv, location.path)
+        pv = at(self.values.get(location.binding, Value()).pv, location.path)
         ty = node.attrs.get('resolved', VOID)
         roots = location.backing
         if ty.name in {'buffer', 'ByteBuilder'}: roots |= frozenset(pv.get(SLAB, ()))
@@ -508,6 +523,11 @@ class ArenaProvenance:
             if self.enforce and all_atoms(pv): fail(node, 'Unknown owning store destination',
                                                          hint='An owner cannot be stored through a mut result. Lend the owner or the field itself, as in add(mut target.needs).')
             return
+        choice = next((index for index, part in enumerate(location.path) if type(part) is tuple), None)
+        if choice is not None:
+            for path in location.path[choice]:
+                self.store(Place(location.binding, location.path[:choice] + path + location.path[choice + 1:], location.backing), pv, node, ty)
+            return
         self.check_store_order(location, all_atoms(pv), node, ty)
         current = self.values.get(location.binding, Value())
         merged = Value(joined(current.pv, prefix(pv, location.path)), current.backing)
@@ -531,7 +551,7 @@ class ArenaProvenance:
         """
         location = self.place(left)
         if location is None: return
-        old = all_atoms(project(self.values.get(location.binding, Value()).pv, location.path))
+        old = all_atoms(at(self.values.get(location.binding, Value()).pv, location.path))
         if location.binding in self.parameter_index: self.found.releases |= frozenset(old)
         self.mark_replaced(node, old)
 
@@ -562,7 +582,7 @@ class ArenaProvenance:
             if identity in self.aliases:
                 location = self.aliases[identity]
                 self.read[location.binding] = self.tick
-                value = Value(project(self.values.get(location.binding, Value()).pv, location.path), location.backing)
+                value = Value(at(self.values.get(location.binding, Value()).pv, location.path), location.backing)
             else: value = self.values.get(identity, Value())
             self.observe(value)  # Deferred reads use the place's backing too.
             if self.enforce and arena_operand and self.ir.task_functions:
@@ -594,7 +614,7 @@ class ArenaProvenance:
         if kind in {'enum_take', 'enum_borrow'}:
             value = self.operand(node.children[0])
             if node.attrs['tag'] == 'value': return self.observe(Value(project(value.pv, SUCCESS), value.backing))
-            return self.observe(Value(project(value.pv, ('variant', node.attrs['tag'])), self.address(node) if kind == 'enum_borrow' else frozenset()))
+            return self.observe(Value(at(value.pv, payload_path(node)), self.address(node) if kind == 'enum_borrow' else frozenset()))
         if kind == 'slice':
             base_value = self.expr(node.children[0])
             for c in node.children[1:]: self.expr(c)
@@ -711,7 +731,7 @@ class ArenaProvenance:
             self.expr(target)
             location = self.place(target)
             if location: self.read[location.binding] = self.tick
-            current = project(self.values.get(location.binding, Value()).pv, location.path) if location else {}
+            current = at(self.values.get(location.binding, Value()).pv, location.path) if location else {}
             operands = [self.expr(arg) for arg in args[1:]]
             old = project(current, ELEMENT)
             if name in {'buffer.grow', 'buffer.push', 'buffer.append', 'buffer.extend'}:
@@ -886,10 +906,14 @@ class ArenaProvenance:
                 self.bind(identity, value, node)
             elif node.kind == 'destructure':
                 value = self.expr(node.children[0])
-                for binding in node.attrs['bindings']:
+                layouts = node.children[0].attrs.get('layouts')
+                if layouts: held = self.operand(node.children[0].children[0]).pv
+                for index, binding in enumerate(node.attrs['bindings']):
                     if binding.attrs['type'] == Ty('Arena'):
                         self.packed_arenas.add(binding.attrs['binding'])
-                    field_pv = project(value.pv, ('field', binding.attrs['field']))
+                    field_pv = (project(value.pv, ('field', binding.attrs['field'])) if not layouts else
+                                joined(*(project(held, ('variant', tag) + (() if fields[index] is None else ('field', fields[index])))
+                                         for tag, _, fields, _ in layouts)))
                     self.bind(binding.attrs['binding'], Value(field_pv), binding)
             elif node.kind == 'return':
                 result = self.function_node.attrs['return']
@@ -1257,6 +1281,10 @@ class TaskAllocators:
             if stray is not None: self.refuse_release(stray, self.root(stray), tasks, 'this releases')
             if node.kind == 'assign' and node.attrs.get('replaces_owner') and (binding := self.root(node.children[0])) is not None:
                 self.refuse_release(node, binding, tasks, 'this assignment releases the old value of')
+            if tasks and node.kind == 'destructure' and any(owns(ty, self.ir.records) for _, _, _, dropped in node.children[0].attrs.get('layouts', ())
+                                                            for _, ty, _ in dropped):
+                found = self.releases(self.root(node.children[0].children[0]), tasks)
+                if found: self.refuse(node, found[0], 'this arm releases what its patterns drop', found[1])
             for owner in [node, *node.attrs.get('bindings', ())] if node.kind in {'bind', 'destructure'} else ():
                 if 'binding' in owner.attrs and not owner.attrs.get('borrow_alias') and owns(owner.attrs['resolved'], self.ir.records):
                     bound[owner.attrs['binding']] = owner

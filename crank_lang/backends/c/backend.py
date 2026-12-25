@@ -1593,7 +1593,12 @@ class CBackend(NativeBoundsFacts):
         if n.kind == "enum_borrow":
             source = self.place(n.children[0])
             tag = n.attrs["tag"]
-            self.line(f"if (!({self.tag_is(source, self.ty(n.children[0]), tag)})) {self.trap('R006', 'Invalid enum payload access')};")
+            if "layouts" in n.attrs:
+                places = self.variant_places(n, source)
+                chosen = f"&{places[-1][1]}"
+                for test, place in reversed(places[:-1]): chosen = f"{test} ? &{place} : {chosen}"
+                return places[0][1] if len(places) == 1 else f"(*({chosen}))"
+            self.payload_check(source, self.ty(n.children[0]), n.attrs.get("tags", (tag,)))
             return f"({source}).payload.v_{tag}"
         if n.kind == "index":
             base, index = n.children
@@ -2229,6 +2234,10 @@ class CBackend(NativeBoundsFacts):
             return self.constructor(n.children, ty, lambda values:
                 f"({self.ctype(ty)}){{.tag={n.attrs['tag']}" +
                 (f", .payload.v_{n.attrs['tag']}={self.adapt(values[0],self.ty(n.children[0]),payload)}" if values else "") + "}")
+        if k == "enum_borrow":
+            # A scalar or a copy that an arm of several variants reads.
+            places = self.variant_places(n, self.place(n.children[0]))
+            return self.temporary(ty, "".join(f"{test} ? {place} : " for test, place in places[:-1]) + places[-1][1])
         if k in {"enum_is", "enum_take"}:
             source = self.place(n.children[0]); tag = n.attrs["tag"]
             if type(tag) is str:
@@ -2239,9 +2248,8 @@ class CBackend(NativeBoundsFacts):
                 result = self.temporary(ty, f"({source}).value")
                 self.clear(source, self.ty(n.children[0]))
                 return result
-            test = self.tag_is(source, self.ty(n.children[0]), tag)
-            if k == "enum_is": return self.temporary(BOOL,test)
-            self.line(f"if (!({test})) {self.trap('R006', 'Invalid enum payload access')};")
+            if k == "enum_is": return self.temporary(BOOL,self.tag_is(source, self.ty(n.children[0]), tag))
+            self.payload_check(source, self.ty(n.children[0]), n.attrs.get("tags", (tag,)))
             result = self.temporary(ty,f"({source}).payload.v_{tag}")
             if n.attrs.get("payload_left"): self.zero(source,self.ty(n.children[0]))  # still tracked (enum_lowering)
             else: self.clear(source,self.ty(n.children[0]))
@@ -3622,6 +3630,60 @@ class CBackend(NativeBoundsFacts):
         niche = niche_tag(self.ir.records[ty.name])
         if not niche: return f"({value}).tag == {tag}"
         return f"({value}).payload.v_{niche} {'!=' if tag == niche else '=='} {NICHE_EMPTY}u"
+    def payload_check(self, source, ty, tags):
+        tests = [f"!({self.tag_is(source, ty, tag)})" for tag in tags]
+        self.line(f"if ({' && '.join(tests)}) {self.trap('R006', 'Invalid enum payload access')};")
+    def variant_places(self, n, source):
+        """[(C test, place)] of what an arm of several variants reads; the test of the last one is not needed.
+
+        Variants that keep it behind fields of the same types share one entry: every payload
+        starts at the same address, so there the place is the same.
+        """
+        enum, places = self.ty(n.children[0]), {}
+        if n.attrs.get("tag_known") != "tested": self.payload_check(source, enum, [tag for tag, _ in n.attrs["layouts"]])
+        for tag, field in n.attrs["layouts"]:
+            payload = self.ir.records[enum.name].children[tag - 1].attrs["type"]
+            tests, _ = places.setdefault(self.place_key(payload, field), ([], self.payload_field(source, tag, field)))
+            tests.append(self.tag_is(source, enum, tag))
+        return [(f"({' || '.join(tests)})", place) for tests, place in places.values()]
+    def place_key(self, payload, field):
+        """Equal for two payloads only if this field, or for None the whole payload, starts equally far in both."""
+        if field is None: return ()
+        before = []
+        for held in self.ir.records[payload.name].children:
+            if held.value == field: return (*before, held.attrs["type"]) if before else ()
+            before.append(held.attrs["type"])
+    @staticmethod
+    def payload_field(source, tag, field):
+        return f"({source}).payload.v_{tag}" + ("" if field is None else f".f_{field}")
+    def take_shared(self, n):
+        """Bind what every variant of an arm gives up, end the owners that its pattern drops, and empty the enum."""
+        take = n.children[0]
+        source, enum = self.place(take.children[0]), self.ty(take.children[0])
+        layouts = take.attrs["layouts"]
+        if take.attrs.get("tag_known") != "tested": self.payload_check(source, enum, [tag for tag, *_ in layouts])
+        bound = [(b, self.fresh(b.value), b.attrs["resolved"]) for b in n.attrs["bindings"]]
+        for _, name, ty in bound: self.line(f"{self.ctype(ty)} {name};")
+        groups = {}
+        for tag, payload, fields, dropped in layouts:
+            held = self.ir.records[enum.name].children[tag - 1].attrs["type"]
+            dropped = [(field, ty) for field, ty, _ in dropped if owns(ty, self.ir.records)]
+            key = (tuple(self.place_key(held, field) for field in fields), tuple((self.place_key(held, field), ty) for field, ty in dropped))
+            groups.setdefault(key, ([], tag, fields, dropped))[0].append(self.tag_is(source, enum, tag))
+        for index, (tests, tag, fields, dropped) in enumerate(groups.values()):
+            last = index == len(groups) - 1
+            self.line(("else " if index else "") + ("{" if last else f"if ({' || '.join(tests)}) {{")); self.indent += 1
+            for (_, name, ty), field in zip(bound, fields):
+                test = " != 0" if ty == BOOL and self.c_bools else ""
+                self.line(f"{name} = {self.payload_field(source, tag, field)}{test};")
+            for field, ty in dropped: self.destroy(self.payload_field(source, tag, field), ty)
+            self.indent -= 1; self.line("}")
+        if n.attrs["owning"]:
+            if take.attrs.get("payload_left"): self.zero(source, enum)  # still tracked (enum_lowering)
+            else: self.clear(source, enum)
+        for b, name, ty in bound:
+            self.env[b.value] = name
+            if owns(ty, self.ir.records): self.scopes.current.add_owner(name, ty)
     def clear(self, value, ty):
         """Zero a moved-from owner and stop tracking it."""
         if self.destruction.plan(ty).owns:
@@ -4110,6 +4172,7 @@ class CBackend(NativeBoundsFacts):
             if owns(ty,self.ir.records):
                 self.scopes.current.add_owner(name, ty)
                 self.clear(value,self.ty(n.children[0]))
+        elif k == "destructure" and "layouts" in n.children[0].attrs: self.take_shared(n)
         elif k == "destructure":
             # Evaluate the source once, copy every field, then disarm the whole
             # source once; only afterwards do the bound owners become cleanup entries.

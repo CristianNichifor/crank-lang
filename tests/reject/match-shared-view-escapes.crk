@@ -1,0 +1,12 @@
+// expect: E171
+// What the arm binds may be the view into a local, so it may not leave.
+enum E { A { n: u32, text: []u8 }, B { text: []u8 }, C }
+fn f(given: []u8) -> []u8 {
+    let local = [3]u8 { 1, 2, 3 }
+    let e = E.B { text: local[0..2] }
+    match e {
+        E.A { n: _, text }, E.B { text } { return text }
+        E.C { return given }
+    }
+}
+fn main() { print(f(view("ab")).len) }

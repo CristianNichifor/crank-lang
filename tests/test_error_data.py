@@ -303,15 +303,16 @@ class EditorTests(Folder):
         found, = self.server.definition(self.at(MAIN, "token, wanted"))
         self.assertEqual(Path(found["uri"]).name, "lexer.crk")
 
-    def test_an_arm_for_several_variants_with_fields_says_what_is_wrong(self):
-        """The braces of the first variant read as a body there, so "a binding is required" would not help."""
-        for head in ("Bad.At { line }, Bad.After { line }", "Bad.At { line, column }, Bad.After { line, column }"):
+    def test_an_arm_for_several_variants_with_other_fields_says_what_is_wrong(self):
+        """The braces of the first variant are its pattern there, so "a binding is required" would not help."""
+        for head in ("Bad.At { line, column: _ }, Bad.After { line, column: _ }", "Bad.At { line, column }, Bad.After { line, column }"):
             with self.subTest(head):
-                found = compile_source("error Bad { At { line: u16, column: u16 }, After { line: u16, column: u16 }, Other }\n"
+                found = compile_source("error Bad { At { line: u16, column: u16 }, After { line: u32, column: u16 }, Other }\n"
                                         f"fn f(e: Bad) {{ match e {{ {head} {{ print(line) }} Bad.Other {{}} }} }}\nfn main() {{}}\n")[3][0]
                 self.assertEqual(found.code, "E190")
                 self.assertNotIn("require a binding", found.message)
-                self.assertIn("arm for each variant with", found.hint)
+                self.assertEqual(found.message, "line has type u32 in After, but u16 in At")
+                self.assertIn("Write a separate arm for After", found.hint)
 
     def test_missing_arms_are_added_for_variants_with_data(self):
         text = MAIN.replace("        Failure.Own { at } { print(at) }\n", "")

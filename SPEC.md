@@ -99,14 +99,15 @@ statement    = ("let" | "mut") identifier [":" type] "=" expression
 leave        = "fail" expression | "return" [expression]
              | "break" [identifier] | "continue" [identifier] ;
 catch        = expression "catch" ["|" identifier "|"] (leave | expression | block) ;
-match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] block
-             | identifier "." identifier {"," identifier "." identifier} block
+match-arm    = variant-pattern block
+             | flat-pattern {"," flat-pattern} block
              | literal-range {"," literal-range} block
              | "_" block ;
 literal-range = match-literal [".." "=" match-literal] ;
 match-literal = ["-"] (integer | byte-literal) | "true" | "false" ;
 byte-literal = "'" (printable-ascii | "\n" | "\r" | "\t" | "\0" | "\\" | "\'" | "\x" hex-digit hex-digit) "'" ;
 variant-pattern = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] ;
+flat-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
 field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
 field-binding = identifier [":" identifier] ;
 array-value  = "[" affine-integer "]" type "{" ("repeat" expression [","] | [expression {"," expression} [","]]) "}" ;
@@ -1277,12 +1278,37 @@ that enum must appear exactly once, qualified by its enum name. Missing, duplica
 and foreign variants are errors, unless a single final wildcard arm `_ { ... }`
 covers the variants not named (E700 when it is repeated or not last, and when
 every variant already has an arm); a match without it stays exhaustive, so
-adding a variant is still an error there. One arm may name several variants
-without payload, each written in full: `Op.Add, Op.Sub { ... }`. They belong to
-the matched enum (E190), none has a payload, a binding or fields (E190), and each
-still appears once in the whole match (E191); such an arm keeps the match
-exhaustive, unlike `_`. A
-match on an integer or `bool` scrutinee takes literal arms and inclusive
+adding a variant is still an error there.
+
+One arm may name several variants, each written in full with its own pattern:
+`Op.Add, Op.Sub { ... }`, or `Token.Name { at, size: _ }, Token.Mark { mark: _, at } { ... }`.
+Every pattern of the arm binds the same names with the same types. The order and
+the place of the fields may differ, `field: name` makes names equal, and `field: _`
+or `(_)` drops what the others do not have. A name that one pattern lacks, or binds
+with another type, is E190 at that pattern. The variants belong to the matched enum
+(E190), and each still appears once in the whole match (E191), so such an arm keeps
+the match exhaustive, unlike `_`. A nested variant pattern needs an arm of its own
+(E190). The body is compiled once, and it sees one set of names: they are declared in
+the field order of the first variant. In a consuming match, what the pattern of the
+present variant drops is destroyed first, in reverse field order, and then the names own
+the rest; so names that end together end in the reverse order of the first pattern,
+whichever variant was there. A view that a name binds borrows what the matched value borrows.
+
+```crk test
+type Lease { id: i32, data: Buffer(u8) }
+enum Job { Read { lease: Lease, at: u32 }, Write { at: u32, text: Buffer(u8), lease: Lease }, Idle }
+
+fn release(job: Job) -> i32 {
+    match move job {
+        Job.Read { lease, at: _ }, Job.Write { at: _, text: _, lease } { return lease.id }
+        Job.Idle { return 0 }
+    }
+}
+```
+
+In an arm, `{ name },` before another variant is a pattern, not a body.
+
+A match on an integer or `bool` scrutinee takes literal arms and inclusive
 integer ranges (`48..=57`, or `'0'..='9'`), tested in source order; one arm may
 list several of them, as in `'a'..='f', 'A'..='F' { ... }`. Literals and ranges must have the
 scrutinee type, be non-empty, lie inside its range and not overlap, also within

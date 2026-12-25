@@ -1,0 +1,12 @@
+// expect: E160
+enum E { A { x: u32, b: Buffer(u8) }, B { b: Buffer(u8) }, C }
+fn eat(b: Buffer(u8)) -> usize { return b.len }
+fn f(e: E) -> usize {
+    mut n: usize = 0
+    match move e {
+        E.A { x: _, b }, E.B { b } { for _i in 0..2 { n += eat(move b) } }
+        E.C {}
+    }
+    return n
+}
+fn main() { print(f(E.C)) }

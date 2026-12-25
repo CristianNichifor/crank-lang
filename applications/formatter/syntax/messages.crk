@@ -36,81 +36,22 @@ pub fn explain(tree: ref trees.Tree, names: mut constants.Names, why: constants.
     mut m = Message { out: try buffer.reserve(u8, mut heap, 64), text: try buffer.reserve(u8, mut heap, 32) }
     let form = view(error_message(why))
     mut blamed: u32 = 0
-    // What the second field of the variant is, when that alone is the text for %.
-    mut name: u32 = 0
-    mut named_type: u32 = 0
     match why {
-        constants.Failure.CatchCapture { token, name: second } {
+        constants.Failure.CatchCapture { token, name: second }, constants.Failure.ForeignArguments { token, name: second },
+        constants.Failure.Bound { token, parameter: second }, constants.Failure.BoundMethod { token, parameter: second },
+        constants.Failure.BoundImpl { token, parameter: second }, constants.Failure.MethodTwice { token, owner: second },
+        constants.Failure.MethodUnknown { token, owner: second }, constants.Failure.Signature { token, owner: second },
+        constants.Failure.AliasCycle { token, name: second }, constants.Failure.ConstantNumber { token, name: second } {
             blamed = token
-            name = second
+            try buffer.append(mut m.text, trees.text(tree, second as usize))
+            try finish(tree, mut m, form, token)
         }
-        constants.Failure.ForeignArguments { token, name: second } {
+        constants.Failure.TypeArgument { token, of }, constants.Failure.ConstantOwner { token, of }, constants.Failure.ConstantType { token, of },
+        constants.Failure.ConstantText { token, of }, constants.Failure.ConstantNoText { token, of },
+        constants.Failure.ConstantInteger { token, of }, constants.Failure.TableElement { token, of }, constants.Failure.TableForm { token, of } {
             blamed = token
-            name = second
-        }
-        constants.Failure.Bound { token, parameter } {
-            blamed = token
-            name = parameter
-        }
-        constants.Failure.BoundMethod { token, parameter } {
-            blamed = token
-            name = parameter
-        }
-        constants.Failure.BoundImpl { token, parameter } {
-            blamed = token
-            name = parameter
-        }
-        constants.Failure.MethodTwice { token, owner } {
-            blamed = token
-            name = owner
-        }
-        constants.Failure.MethodUnknown { token, owner } {
-            blamed = token
-            name = owner
-        }
-        constants.Failure.Signature { token, owner } {
-            blamed = token
-            name = owner
-        }
-        constants.Failure.AliasCycle { token, name: second } {
-            blamed = token
-            name = second
-        }
-        constants.Failure.ConstantNumber { token, name: second } {
-            blamed = token
-            name = second
-        }
-        constants.Failure.TypeArgument { token, of } {
-            blamed = token
-            named_type = of
-        }
-        constants.Failure.ConstantOwner { token, of } {
-            blamed = token
-            named_type = of
-        }
-        constants.Failure.ConstantType { token, of } {
-            blamed = token
-            named_type = of
-        }
-        constants.Failure.ConstantText { token, of } {
-            blamed = token
-            named_type = of
-        }
-        constants.Failure.ConstantNoText { token, of } {
-            blamed = token
-            named_type = of
-        }
-        constants.Failure.ConstantInteger { token, of } {
-            blamed = token
-            named_type = of
-        }
-        constants.Failure.TableElement { token, of } {
-            blamed = token
-            named_type = of
-        }
-        constants.Failure.TableForm { token, of } {
-            blamed = token
-            named_type = of
+            try add_type(tree, names, mut m.text, of as usize)
+            try finish(tree, mut m, form, token)
         }
         constants.Failure.At { token, why: reason } {
             blamed = token
@@ -186,14 +127,6 @@ pub fn explain(tree: ref trees.Tree, names: mut constants.Names, why: constants.
             try add_missing(tree, mut m.out, node as usize)
         }
         _ { fail why }
-    }
-    if name != 0 {
-        try buffer.append(mut m.text, trees.text(tree, name as usize))
-        try finish(tree, mut m, form, blamed)
-    }
-    if named_type != 0 {
-        try add_type(tree, names, mut m.text, named_type as usize)
-        try finish(tree, mut m, form, blamed)
     }
     let Message { out, text } = move m
     return Told { token: blamed as usize, text: move out }

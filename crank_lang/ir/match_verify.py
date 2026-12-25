@@ -112,6 +112,64 @@ def _check_order(name, binding, body, plan, rest):
         _fail(name, binding, "changed arm statements or exit order")
 
 
+def _parts(arm):
+    """For each variant of a checked arm that binds names: (tag, payload type, name -> (field or None, type), ignored fields)."""
+    parts = []
+    for part in (arm, *arm.attrs.get("alternatives", ())):
+        fields = part.attrs.get("bindings")
+        names = ({part.attrs["payload_name"]: (None, part.attrs["type"])} if fields is None else
+                 {f.value: (f.attrs["field"], f.attrs["type"]) for f in fields if f.value != "_"})
+        names.pop("_", None)
+        names.pop(None, None)
+        parts.append((part.attrs["tag"], part.attrs["type"], names,
+                      tuple((f.attrs["field"], f.attrs["type"], f.token) for f in reversed(fields or ()) if f.value == "_")))
+    return parts
+
+
+def _shared_prefix(name, binding, arm, parts, borrowed, known, records):
+    """Check what an arm of several variants reads: one place for each variant and name, one body behind them.
+
+    Returns the accesses and the number of statements."""
+    names = list(parts[0][2])
+    if any(list(sorted(part[2])) != sorted(names) or any(part[2][key][1] != parts[0][2][key][1] for key in names) for part in parts):
+        _fail(name, binding, "the variants of an arm bind different names or types")
+    accesses = []
+
+    def access(node, kind, ty):
+        _receiver(name, node, binding)
+        # The first read of the arm checks the tag for the others.
+        if node.kind != kind or node.attrs.get("resolved") != ty or node.attrs.get("tag_known") != ("tested" if accesses else known):
+            _fail(name, node, "payload access diverged from checked arm")
+        accesses.append(node)
+
+    if arm and arm[0].kind == "destructure":
+        head = arm[0]
+        take = head.children[0]
+        first = next((part for part in parts if part[0] == take.attrs.get("tag")), None)
+        if borrowed or first is None or [b.value for b in head.attrs["bindings"]] != names:
+            _fail(name, head, "wrong payload destructure")
+        access(take, "enum_take", first[1])
+        wanted = tuple((tag, payload, tuple(held[key][0] for key in names),
+                        tuple(field for field in ignored if affine(field[1], records))) for tag, payload, held, ignored in parts)
+        if (take.attrs.get("layouts") != wanted
+                or any((b.attrs.get("field"), b.attrs.get("type")) != first[2][b.value] for b in head.attrs["bindings"])):
+            _fail(name, head, "a variant gives up other fields than its pattern names")
+        return accesses, 1
+    if not borrowed and any(affine(payload, records) for _, payload, _, _ in parts):
+        _fail(name, binding, "an owned payload is read without taking it")
+    if len(arm) < len(names):
+        _fail(name, binding, "missing payload field")
+    for item, key in zip(arm, names):
+        ty = parts[0][2][key][1]
+        if (item.kind != "bind" or item.value != key or item.attrs.get("mutable") or item.attrs.get("resolved") != ty
+                or len(item.children) != 1 or item.attrs.get("borrow_alias") and not borrowed):
+            _fail(name, item, "wrong field binding")
+        access(item.children[0], "enum_borrow", ty)
+        if item.children[0].attrs.get("layouts") != tuple((tag, held[key][0]) for tag, _, held, _ in parts):
+            _fail(name, item, "a variant reads another field than its pattern names")
+    return accesses, len(names)
+
+
 def _payload_prefix(name, binding, arm, fields, local):
     head = arm[0]
     if not fields:
@@ -152,7 +210,12 @@ class MatchEvidence:
                              if "bindings" in arm.attrs else arm.attrs["payload_name"] not in (None, "_"))
                     fields = tuple((f.attrs["field"], f.value, f.attrs["type"])
                                    for f in arm.attrs.get("bindings", ()) if f.value != "_")
-                    arms.append((tags, arm.attrs["type"] if reads else None, fields,
+                    # Whole payloads of one type start at one place, so they are one read as for a single variant.
+                    parts = _parts(arm) if reads and len(tags) > 1 else None
+                    if parts and all(held.get(arm.attrs["payload_name"], ("",))[0] is None for _, _, held, _ in parts):
+                        if any(part[1] != arm.attrs["type"] for part in parts): _fail(name, arm, "payloads of one arm differ")
+                        parts = None
+                    arms.append((tags, parts or arm.attrs["type"] if reads else None, fields,
                                  arm.attrs["payload_name"], _order(arm.children)))
                 source = match.children[0]
                 self.plans[name, id(source)] = (match, source.attrs["resolved"],
@@ -204,12 +267,17 @@ class MatchEvidence:
                     if payload is None:
                         _check_order(name, binding, arm, order, not tested)
                         continue
+                    if type(payload) is list:
+                        accesses, prefix = _shared_prefix(name, binding, arm, payload, borrowed, "tested" if tested else "rest", ir.records)
+                        expected.update(map(id, accesses))
+                        _check_order(name, binding, arm[prefix:], order, not tested)
+                        continue
                     if not arm or arm[0].kind not in ("bind", "destructure") or len(arm[0].children) != 1:
                         _fail(name, binding, "missing arm payload binding")
                     access = arm[0].children[0]
                     _receiver(name, access, binding)
                     if (access.kind != ("enum_borrow" if borrowed else "enum_take")
-                            or access.attrs.get("tag") != tags[0] or access.attrs.get("resolved") != payload
+                            or access.attrs.get("tag") != tags[0] or access.attrs.get("tags", tags[:1]) != tags or access.attrs.get("resolved") != payload
                             or access.attrs.get("tag_known") != ("tested" if tested else "rest")):
                         _fail(name, access, "payload access diverged from checked arm")
                     expected[id(access)] += 1

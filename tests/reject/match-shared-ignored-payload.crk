@@ -1,0 +1,9 @@
+// expect: E190
+enum E { A(u32), B(u32), C }
+fn f(e: E) -> u32 {
+    match e {
+        E.A(x), E.B(_) { return x }
+        E.C { return 0 }
+    }
+}
+fn main() { print(f(E.C)) }

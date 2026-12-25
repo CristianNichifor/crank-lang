@@ -1,0 +1,26 @@
+// expect: E172
+// Only one pattern drops an owner, and it lies in the arena that the running task allocates from.
+import "base:mem"
+import "base:task"
+error Error { include task.Error, include mem.Error, include mem.ArenaError }
+enum E { A { b: Buffer(u8), c: Buffer(u8) }, B { n: u32 }, D { n: u32, c: Buffer(u8) } }
+fn grow(items: Buffer(u8)) -> Error!usize {
+    mut more = move items
+    try buffer.grow(mut more, 100)
+    return more.len
+}
+fn bad(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 100000)
+    let first = try buffer.reserve(u8, mut space, 4)
+    let e = E.D { n: 1, c: try buffer.reserve(u8, mut space, 4) }
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, grow(move first)
+        match move e {
+            E.B { n }, E.D { n, c: _ } { print(n) }
+            E.A { b: _b, c: _c } {}
+        }
+        print(try task.join(move a))
+    }
+}
+fn main() {}

@@ -1,0 +1,13 @@
+// expect: E172
+enum E { A { n: u32, text: []u8 }, B { text: []u8 }, C }
+fn main() {
+    mut store = [3]u8 { 1, 2, 3 }
+    let e = E.B { text: store[0..2] }
+    match e {
+        E.A { n: _, text }, E.B { text } {
+            store[0] = 9
+            print(text[0])
+        }
+        E.C {}
+    }
+}

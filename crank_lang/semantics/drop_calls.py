@@ -69,6 +69,9 @@ class DropCalls:
             if kind == "bind" and not node.attrs.get("borrow_alias"): yield node, node.attrs.get("resolved"), node
             elif kind == "destructure":
                 for binding in node.attrs.get("bindings", ()): yield node, binding.attrs.get("resolved"), binding
+                # An arm of several variants also ends the owners that a pattern drops.
+                for _, _, _, dropped in node.children[0].attrs.get("layouts", ()):
+                    for _, ty, _ in dropped: yield node, ty, node
             elif kind == "drop": yield node, node.attrs.get("type"), node
             elif kind == "assign": yield node, node.children[0].attrs.get("resolved"), node.children[0]
             elif kind in _VALUE_NODES and not (kind == "prefix" and node.value in {"ref", "mut"}):

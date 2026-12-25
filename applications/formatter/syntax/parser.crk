@@ -891,7 +891,8 @@ fn taken_before(p: ref Parser, open: usize, field: usize) -> bool {
 }
 
 // Whether "{" after a variant opens a field pattern and not the body: no statement
-// starts with "name ,", and "name :" is only the label of a loop.
+// starts with "name ,", and "name :" is only the label of a loop. "{ name }," before
+// another variant is a pattern too.
 fn field_pattern_follows(p: ref Parser) -> bool {
     if word(p, 0) != words.Word.OpenBrace { return false }
     if word(p, 1) == words.Word.CloseBrace { return word(p, 2) == words.Word.OpenBrace }
@@ -899,7 +900,10 @@ fn field_pattern_follows(p: ref Parser) -> bool {
     match word(p, 2) {
         words.Word.Colon { return word(p, 3) != words.Word.While and word(p, 3) != words.Word.For }
         words.Word.Comma { return true }
-        words.Word.CloseBrace { return word(p, 3) == words.Word.OpenBrace }
+        words.Word.CloseBrace {
+            if word(p, 3) != words.Word.Comma or !is_name(p, 4) { return word(p, 3) == words.Word.OpenBrace }
+            return word(p, 5) == words.Word.Dot or word(p, 5) == words.Word.OpenParen
+        }
         _ { return false }
     }
 }
@@ -1014,39 +1018,42 @@ fn bound_literal(p: mut Parser) -> refusal.Refusal!usize {
     return over(mut p, trees.Kind.Prefix, sign, literal)
 }
 
-// Enum.Variant with its payload or fields, or several variants without any.
+// One or several Enum.Variant, each with its payload or fields. A nested pattern stands alone.
 fn variants(p: mut Parser) -> refusal.Refusal!void {
     if is_literal_head(p) { fail refusal.at(p.at, refusal.Reason.LiteralArm) }
     let enum_type = try typ(mut p, enum_is_qualified(p), false)
-    let payload = try variant(mut p)
+    mut nested = try variant(mut p)
     while accept(mut p, words.Word.Comma) {
+        if nested != 0 { fail refusal.at(nested, refusal.Reason.ArmNested) }
         let token = p.at
-        if payload { fail refusal.at(token, refusal.Reason.ArmPayload) }
         if is_name(p, 0) and is_blank(p, token) { fail refusal.at(token, refusal.Reason.WildcardAlone) }
         let other = try typ(mut p, enum_is_qualified(p), false)
         if !types.same(p.tree, enum_type, other) { fail refusal.Refusal.ArmEnum { other: other as u32, first: enum_type as u32 } }
-        try expect(mut p, words.Word.Dot)
-        try name(mut p)
-        if word(p, 0) == words.Word.OpenParen or field_pattern_follows(p) { fail refusal.at(p.at, refusal.Reason.ArmPayload) }
+        nested = try variant(mut p)
+        if nested != 0 { fail refusal.at(nested, refusal.Reason.ArmNested) }
     }
 }
 
-// .Variant and what it binds; true when it binds something.
-fn variant(p: mut Parser) -> refusal.Refusal!bool {
+// .Variant and what it binds. The result is the first token of a nested pattern, or 0.
+fn variant(p: mut Parser) -> refusal.Refusal!usize {
     try expect(mut p, words.Word.Dot)
     try name(mut p)
     if field_pattern_follows(p) {
         try field_pattern(mut p, true)
-        return true
+        return 0
     }
-    if !accept(mut p, words.Word.OpenParen) { return false }
+    if !accept(mut p, words.Word.OpenParen) { return 0 }
+    mut nested: usize = 0
+    if is_nested(p) { nested = p.at }
     try payload_pattern(mut p)
     try expect(mut p, words.Word.CloseParen)
-    return true
+    return nested
 }
 
+fn is_nested(p: ref Parser) -> bool { return is_name(p, 0) and (word(p, 1) == words.Word.Dot or word(p, 1) == words.Word.OpenParen) }
+
 fn payload_pattern(p: mut Parser) -> refusal.Refusal!void {
-    if !(is_name(p, 0) and (word(p, 1) == words.Word.Dot or word(p, 1) == words.Word.OpenParen)) {
+    if !is_nested(p) {
         try name(mut p)
         return
     }
