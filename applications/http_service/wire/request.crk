@@ -1,0 +1,134 @@
+module wire.request
+
+import "base:mem"
+import "core:bytes"
+import "core:http"
+import "core:http_chunked"
+import "core:http_stream"
+
+// One request after another out of the bytes of one client, however they are cut.
+
+pub enum Refusal { Malformed, HeadTooLarge, BodyTooLarge }
+
+pub enum Found {
+    // The bytes are used up and the request is not whole.
+    Part,
+    // Whole; head_of, method, target and body_of tell what it is until next.
+    Whole,
+    // Where the next request starts is not known any more.
+    Refused(Refusal),
+}
+
+enum Phase { Head, Sized, Chunked, Whole }
+impl Equal for Phase from fields
+
+pub type Reader {
+    private phase: Phase,
+    private head_limit: usize,
+    private body_limit: usize,
+    private seeker: http_stream.Reader,
+    private head: Buffer(u8),
+    private method_end: usize,
+    private target_end: usize,
+    // Bytes of a sized body that are still to come.
+    private left: usize,
+    private chunks: http_chunked.Reader,
+    private body: Buffer(u8),
+    // Whether the head says how long the body is.
+    framed: bool,
+    // Whether the client wants the connection closed after the answer.
+    close: bool,
+}
+
+pub fn new(space: mut Allocator, head_limit: usize, body_limit: usize) -> mem.Error!Reader {
+    return Reader {
+        phase: Phase.Head, head_limit, body_limit, seeker: http_stream.new(head_limit),
+        head: try buffer.reserve(u8, mut space, 512), method_end: 0, target_end: 0, left: 0,
+        chunks: http_chunked.new(body_limit, body_limit), body: try buffer.reserve(u8, mut space, 0), framed: false, close: false
+    }
+}
+
+// Forget the request that was whole.
+pub fn next(reader: mut Reader) {
+    reader.phase = Phase.Head
+    reader.seeker = http_stream.new(reader.head_limit)
+    buffer.truncate(mut reader.head, 0)
+    buffer.truncate(mut reader.body, 0)
+}
+
+// Whether a request has begun.
+pub fn begun(reader: ref Reader) -> bool { return reader.head.len > 0 }
+
+pub fn method(reader: ref Reader) -> []u8 { return reader.head[0..reader.method_end] }
+pub fn target(reader: ref Reader) -> []u8 { return reader.head[reader.method_end + 1..reader.target_end] }
+pub fn body_of(reader: ref Reader) -> []u8 { return view(reader.body) }
+
+// Take what belongs to this request from input; used tells how much that was.
+pub fn feed(reader: mut Reader, input: []u8, used: mut usize) -> mem.Error!Found {
+    used = 0
+    if reader.phase == Phase.Head {
+        let step = http_stream.feed(mut reader.seeker, input) catch return Found.Refused(Refusal.HeadTooLarge)
+        try buffer.append(mut reader.head, input[0..step.consumed])
+        used = step.consumed
+        if !step.complete { return Found.Part }
+        match understand(mut reader) {
+            Found.Refused(why) { return Found.Refused(why) }
+            _ {}
+        }
+    }
+    if reader.phase == Phase.Sized {
+        let rest = input[used..input.len]
+        mut count = rest.len
+        if count > reader.left { count = reader.left }
+        try buffer.append(mut reader.body, rest[0..count])
+        reader.left -= count
+        used += count
+        if reader.left > 0 { return Found.Part }
+        reader.phase = Phase.Whole
+    }
+    while reader.phase == Phase.Chunked {
+        let rest = input[used..input.len]
+        // The decoded bytes are never more than the bytes that they come from.
+        let start = reader.body.len
+        try buffer.extend(mut reader.body, rest.len, 0 as u8)
+        let step = http_chunked.feed(mut reader.chunks, rest, mut reader.body[start..start + rest.len]) catch |why| {
+            if why == http_chunked.Error.ChunkLimit or why == http_chunked.Error.BodyLimit { return Found.Refused(Refusal.BodyTooLarge) }
+            return Found.Refused(Refusal.Malformed)
+        }
+        buffer.truncate(mut reader.body, start + step.written)
+        used += step.consumed
+        if !step.done { return Found.Part }
+        reader.phase = Phase.Whole
+    }
+    return Found.Whole
+}
+
+// The head is whole: find out how the body is framed. Never both ways (RFC 9112, 6.3):
+// core:http refuses a length beside a coding, and a second length.
+fn understand(reader: mut Reader) -> Found {
+    // An empty line before a request is no part of it (RFC 9112, 2.2).
+    if bytes.starts_with(reader.head, "\r\n") {
+        let length = reader.head.len
+        bytes.copy_within(mut reader.head, 2, length, 0)
+        buffer.truncate(mut reader.head, length - 2)
+    }
+    let sized = http.request_head(reader.head, reader.head_limit, reader.body_limit) catch |why| {
+        if why == http.Error.BodyLimit { return Found.Refused(Refusal.BodyTooLarge) }
+        // It may be one with a chunked body, for which there is another function.
+        let chunked = http.chunked_request_head(reader.head, reader.head_limit) catch return Found.Refused(Refusal.Malformed)
+        reader.method_end = chunked.method_end
+        reader.target_end = chunked.target_end
+        reader.close = chunked.close
+        reader.framed = true
+        reader.chunks = http_chunked.new(reader.body_limit, reader.body_limit)
+        reader.phase = Phase.Chunked
+        return Found.Part
+    }
+    reader.method_end = sized.method_end
+    reader.target_end = sized.target_end
+    reader.close = sized.close
+    reader.framed = sized.has_length
+    reader.left = sized.length
+    reader.phase = Phase.Sized
+    return Found.Part
+}

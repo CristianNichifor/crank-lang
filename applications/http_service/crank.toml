@@ -1,0 +1,11 @@
+[collections]
+wire = "wire"
+log = "../kv/log"
+
+# The bytes of a client are taken apart by code that may use nothing of the host.
+# "anywhere" and "process" are missing: the items are in the working directory, and
+# a connection is one that the launcher has granted.
+[permissions]
+project = ["network", "listen", "clock", "files", "output", "args"]
+wire = []
+log = []
