@@ -1058,6 +1058,11 @@ class MemoryEmitter(FunctionEmitter):
     def null_trap(self, node):
         return self.backend.trap(node, "R030", "Access through a pointer with no allocation")
 
+    def range_end(self, node, base, base_type):
+        """The end of a range, or the length of its captured base where an index can replace the base."""
+        if node.attrs.get("base_first"): return self.length(local_get(base), base_type)
+        return self.index_value(node.children[2])
+
     def byte_view(self, node):
         """(code, data, length): a u8 sequence operand as pointer and length.
 
@@ -1068,14 +1073,14 @@ class MemoryEmitter(FunctionEmitter):
         would read them."""
         ty = node.attrs["resolved"]
         if node.kind == "slice":
-            source, start, end = node.children
+            source, start, _ = node.children
             source_type = source.attrs["resolved"]
             if source_type.name not in self.BYTE_SEQUENCES:
                 return None
             base_code = self.expr(source) if source_type.name == "slice" else self.base_place(source)
             code, base = self.capture(base_code, Ty("u32"))
             part, first = self.capture(self.index_value(start), Ty("i64")); code += part
-            part, last = self.capture(self.index_value(end), Ty("i64")); code += part
+            part, last = self.capture(self.range_end(node, base, source_type), Ty("i64")); code += part
             failed = self.range_trap(node)
             # Unsigned: a negative start is past every end that fits the length.
             code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)
@@ -2421,11 +2426,11 @@ class MemoryEmitter(FunctionEmitter):
         if k == "index" or k == "enum_borrow":
             return self.read(self.place(n), ty)
         if k == "slice":
-            source, start, end = n.children
+            source, start, _ = n.children
             source_type = Ty("slice", n.children[0].attrs["resolved"].elem)
             code, base = self.capture(self.borrow(source), source_type)
             part, first = self.capture(self.index_value(start), Ty("i64")); code += part
-            part, last = self.capture(self.index_value(end), Ty("i64")); code += part
+            part, last = self.capture(self.range_end(n, base, source_type), Ty("i64")); code += part
             failed = self.range_trap(n)
             # Unsigned: a negative start is past every end that fits the length.
             code += trap_if(local_get(last) + local_get(first) + OP["i64.lt_u"], failed)

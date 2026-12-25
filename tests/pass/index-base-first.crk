@@ -1,0 +1,100 @@
+// expect: 98 99 2 98 98 5 6 6 98 98
+// The base of an index or a range, its pointer and its length, is read before the index expressions,
+// which may replace the record that holds the view.
+import "base:mem"
+
+const LONG: [3][2]u8 = [3][2]u8 { [2]u8 { 1, 2 }, [2]u8 { 3, 4 }, [2]u8 { 5, 6 } }
+const SHORT: [1][2]u8 = [1][2]u8 { [2]u8 { 7, 8 } }
+
+type Bits { data: []u8, at: usize }
+type Pair { bits: Bits, n: usize }
+type Rows { rows: [][2]u8, at: usize }
+type Owner { data: []u8, out: Buffer(u8) }
+
+fn run(f: ref fn() -> usize) -> usize { return f() }
+fn renew(b: mut Bits) -> usize {
+    b = Bits { data: "x", at: 7 }
+    return 1
+}
+fn longer(b: mut Bits) -> usize {
+    b = Bits { data: "wxyzwxyz", at: 7 }
+    return 1
+}
+fn fallible(b: mut Bits) -> mem.Error!usize { return renew(mut b) }
+fn eat(o: Owner) -> usize { return o.out.len }
+fn count(data: []u8) -> usize { return data.len }
+
+fn bits() -> Bits { return Bits { data: "abc", at: 0 } }
+fn element() -> u8 {
+    mut b = bits()
+    return b.data[renew(mut b)]
+}
+fn behind() -> u8 {
+    mut b = bits()
+    return b.data[longer(mut b) + b.at - 6]
+}
+fn left() -> usize {
+    mut b = bits()
+    return count(b.data[longer(mut b)..])
+}
+fn first_of_rest() -> u8 {
+    mut b = bits()
+    let rest = b.data[renew(mut b)..]
+    return rest[0]
+}
+fn field() -> u8 {
+    mut p = Pair { bits: bits(), n: 0 }
+    return p.bits.data[renew(mut p.bits)]
+}
+// An element of the old view, whose index 2 the new view does not have.
+fn row(at: usize) -> u8 {
+    let long = LONG[0..]
+    mut b = Rows { rows: long, at: 0 }
+    return b.rows[2][run(fn [mut b, copy at]() {
+                b = Rows { rows: SHORT[0..], at: 0 }
+                return at
+    })]
+}
+fn both() -> u8 {
+    let long = LONG[0..]
+    mut b = Rows { rows: long, at: 0 }
+    return b.rows[run(fn [mut b]() { b.at = 2 return b.at })][run(fn [mut b]() {
+                b = Rows { rows: SHORT[0..], at: 0 }
+                return 1
+    })]
+}
+fn walked(from: usize) {
+    let long = LONG[0..]
+    mut b = Rows { rows: long, at: 0 }
+    mut sum = 0 as usize
+    for r in b.rows[run(fn [mut b, copy from]() {
+                b = Rows { rows: SHORT[0..], at: 0 }
+                return from
+        })..] { sum = sum * 10 + r[0] as usize }
+    assert_equal(sum, 35)
+}
+fn moved() -> mem.Error!u8 {
+    mut heap = system_allocator()
+    let o = Owner { data: "abc", out: try buffer.fill(mut heap, 1, 0 as u8) }
+    return o.data[eat(move o)]
+}
+fn tried() -> mem.Error!u8 {
+    mut b = bits()
+    return b.data[try fallible(mut b)]
+}
+fn deferred() {
+    mut b = bits()
+    defer assert_equal(b.data[renew(mut b)], 98)
+}
+fn equal() -> bool {
+    mut b = bits()
+    return b.data[renew(mut b)..] == "bc"
+}
+
+fn main() -> mem.Error!void {
+    walked(1)
+    deferred()
+    assert(equal())
+    print(element(), behind(), left(), first_of_rest(), field(), row(0), row(1), both(), try moved(), try tried())
+    assert_equal(live_allocations(), 0)
+}

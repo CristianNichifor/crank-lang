@@ -2947,13 +2947,14 @@ class Parser:
             if text == "[" and 14 >= minimum:
                 self.pos = pos + 1; idx = self.expr()
                 if self.accept(".."):
-                    if self.accept("]"):
+                    open_end = self.accept("]")
+                    if open_end:
                         # x[a..] is x[a..x.len]; the base is a side-effect-free place.
                         if not open_slice_base(n): raise Fault("E002", "An open range needs a variable, field, or element base", t)
                         end = Node("member", t, "len", [deepcopy(n)])
                     else:
                         end = self.expr(); self.expect("]")
-                    n = Node("slice", t, children=[n, idx, end])
+                    n = Node("slice", t, children=[n, idx, end], attrs={"open_end": True} if open_end else {})
                 else:
                     self.expect("]")
                     n = Node("index", t, children=[n, idx])
