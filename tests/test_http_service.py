@@ -258,6 +258,32 @@ class ServiceTests(unittest.TestCase):
         GET % b"/health" * 3, GET % b"/health" + b"GET /items HTTP/1.1\r\nHost: here\r\nConnection: close\r\n\r\n" + GET % b"/health",
         b"PUT /items/n HTTP/1.1\r\nHost: here\r\n\r\n[1]", b"GET /health HTTP/1.1\r\nHost: here\r\nContent-Length: 3\r\n\r\nabc" + GET % b"/items",
         b"POST /health HTTP/1.1\r\nHost: here\r\nContent-Length: 3\r\n\r\nabc" + GET % b"/items", b"FOO /items/n HTTP/1.1\r\nHost: here\r\n\r\n",
+        # What an ordinary client or a proxy may send as well (RFC 9110 and 9112): forms of the target, fields nobody knows, old versions.
+        *(line + b"\r\nHost: here\r\n\r\n" + GET % b"/items" for line in (
+            b"GET http://here/health HTTP/1.1", b"GET HTTP://here:80/items?x=/y HTTP/1.1", b"GET http://here HTTP/1.1", b"GET http://here?/health HTTP/1.1",
+            b"GET http:///health HTTP/1.1", b"GET http://me@here/health HTTP/1.1", b"GET http://here:x/health HTTP/1.1", b"GET https://here/health HTTP/1.1",
+            b"GET HTTPS://here/health HTTP/1.1", b"GET ftp://here/health HTTP/1.1", b"GET /health#x HTTP/1.1", b"GET /https:// HTTP/1.1",
+            b"OPTIONS http://here HTTP/1.1", b"GET * HTTP/1.1", b"OPTIONS *x HTTP/1.1", b"CONNECT here:80 HTTP/1.1", b"get /health HTTP/1.1",
+            b"M-SEARCH /health HTTP/1.1", b"G(T /health HTTP/1.1", b"GET /health HTTP/1.2", b"GET /health HTTP/3.0", b"GET /health HTTP/11", b"GET /health http/1.1",
+            b"GET /health HTTP/1.0", b"GET /health HTTP/1.1 ", b"GET /health\tHTTP/1.1")),
+        *(b"PUT /items/v HTTP/1.1\r\nHost: here\r\nContent-Length: 1\r\n" + fields + b"\r\n\r\n7" + GET % b"/items/v" for fields in (
+            b"X_Y: z", b"X: \xe9\t|", b"X:", b"X: a\x7f", b"X: a\rb", b"X\t: a", b": a", b"Connection: upgrade\r\nUpgrade: h2c", b"Connection: ,close , x",
+            b"Connection: x\r\nConnection: CLOSE", b"Connection: a b", b"Trailer: x", b"Expect: 100-Continue", b"Expect: x", b"Expect:",
+            b"Expect: x\r\nExpect: 100-continue")),
+        # Not here: [1.2] and [1::2::3], which the model refuses (RFC 3986, 3.2.2) and core:http takes.
+        *(b"GET /health HTTP/1.1\r\nHost: " + host + b"\r\n\r\n" for host in (
+            b"here:80", b"here:", b":80", b"a b", b"a/b", b"a@b", b"%41", b"%4", b"[::1]:80", b"[::1", b"[]", b"a,b", b"\there\t")),
+        *(b"PUT /items/v HTTP/1.1\r\nHost: here\r\n" + fields + b"\r\n\r\n1\r\n7\r\n0\r\n\r\n" for fields in (
+            b"Transfer-Encoding: Chunked", b"Transfer-Encoding: chunked, gzip", b"Transfer-Encoding: gzip;q=1, chunked", b"Transfer-Encoding: , chunked",
+            b"Transfer-Encoding:\tchunked", b"Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked", b"Content-Length:\t5", b"Content-Length: 05")),
+        # HTTP/1.0 without a host, and with a coding that it does not have.
+        b"GET /health HTTP/1.0\r\n\r\n" + GET % b"/health", b"PUT /items/v HTTP/1.0\r\nExpect: x\r\nContent-Length: 1\r\n\r\n8",
+        b"PUT /items/v HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n7\r\n0\r\n\r\n",
+        # Chunk extensions and trailers are dropped, up to 4096 bytes of them in one request.
+        *(b"PUT /items/t HTTP/1.1\r\nHost: here\r\nTransfer-Encoding: chunked\r\n\r\n" + body + GET % b"/items/t" for body in (
+            b"1;a=\"b;c\"\r\n7\r\n0;x\r\nX: y\r\nContent-Length: 9\r\n\r\n", b"1;\n\r\n7\r\n0\r\n\r\n", b"1\r\n7\r\n0\r\nX : y\r\n\r\n",
+            b"1\r\n7\r\n0\r\n X: y\r\n\r\n", b"1\r\n7\r\n0\r\nX: y\n\r\n", b"1\r\n7\r\n0\r\nX\r\n\r\n",
+            b"1;" + b"x" * 4095 + b"\r\n7\r\n0\r\n\r\n", b"1;" + b"x" * 4095 + b"\r\n7\r\n0;\r\n\r\n", b"1\r\n7\r\n0\r\nX:" + b"y" * 4095 + b"\r\n\r\n")),
     ]
 
     def test_hostile_bytes_get_the_answer_of_the_model(self):
@@ -268,10 +294,12 @@ class ServiceTests(unittest.TestCase):
 
     def test_random_damage_gets_the_answer_of_the_model(self):
         rng = random.Random(3)
-        whole = put("a", b"[1, 2]", "X-Y: z") + chunked("b", b'{"k": "v"}', [3, 3, 30]) + GET % b"/items/a" + GET % b"/items"
+        plain = put("a", b"[1, 2]", "X-Y: z") + chunked("b", b'{"k": "v"}', [3, 3, 30]) + GET % b"/items/a" + GET % b"/items"
+        rare = (b"\r\nPUT http://here:80/items/a?q HTTP/1.1\r\nHost: here\r\nConnection: a, b\r\nTransfer-Encoding: chunked\r\n\r\n1;x=y\r\n7\r\n0\r\nX: y\r\n\r\n"
+                + GET % b"/items/a" + b"GET /items HTTP/1.0\r\nX:\r\n\r\n")
         cases = []
-        for _ in range(400):
-            data = bytearray(whole)
+        for turn in range(600):
+            data = bytearray(rare if turn % 3 == 2 else plain)
             for _ in range(rng.randint(1, 3)):
                 at = rng.randrange(len(data))
                 kind = rng.randrange(3)
@@ -281,6 +309,23 @@ class ServiceTests(unittest.TestCase):
             cases.append([bytes(data)])
         self.check(cases)
         self.check(cases[:80], self.checked)
+
+    def test_a_client_that_waits_is_told_to_go_on(self):
+        """RFC 9110, 10.1.1: at once and once, not after a part of the body, not for a body that is refused, and not to HTTP/1.0."""
+        waits, go_on = "Expect: 100-continue", b"HTTP/1.1 100 Continue\r\n\r\n"
+        for case, told, last in ((put("a", b"[1]", waits), True, 201), (chunked("a", b"[1]", [3]).replace(b"\r\n\r\n", b"\r\nExpect: 100-continue\r\n\r\n", 1), True, 204),
+                                 (put("a", b"[1]", waits).replace(b"HTTP/1.1", b"HTTP/1.0"), False, 204), (put("a", b"[1]", "Expect: other"), False, 417),
+                                 (put("a", b" " * 65537, waits), False, 413)):
+            head, _, body = case.partition(b"\r\n\r\n")
+            with self.subTest(head=head), self.service(1) as ([peer], _):
+                peer.sendall(head + b"\r\n\r\n")
+                if told: self.assertEqual(read_answer(peer), go_on)
+                if last < 400:
+                    for byte in body: peer.sendall(bytes([byte]))
+                self.assertTrue(read_answer(peer).startswith(b"HTTP/1.1 %d " % last))
+        with self.service(1) as ([peer], _):
+            peer.sendall(put("a", b"[1]", waits))
+            self.assertTrue(read_answer(peer).startswith(b"HTTP/1.1 204 "))
 
     def test_a_request_may_be_cut_anywhere(self):
         whole = (put("a", b"[1, 2]") + b"\r\n" + chunked("b", b'{"k": "v"}', [3, 3, 30]) + GET % b"/items/b"

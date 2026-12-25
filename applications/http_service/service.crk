@@ -36,8 +36,8 @@ fn place_of(at: []u8) -> Place {
 
 // Add the answer to out, and tell whether the connection ends with it.
 pub fn answer(space: mut Allocator, all: mut items.Items, asked: ref request.Reader, out: mut Buffer(u8)) -> map.Error!bool {
-    // What follows a ? has no meaning here.
-    let at = bytes.until(request.target(asked), '?', 0)
+    // The query has no meaning here.
+    let at = request.path(asked)
     let method = request.method(asked)
     mut made = reply.Reply { status: 200, allow: "", close: asked.close, head_only: method == "HEAD" }
     let reads = method == "GET" or method == "HEAD"
@@ -110,12 +110,18 @@ fn put(space: mut Allocator, all: mut items.Items, asked: ref request.Reader, na
 }
 
 // Add the answer to bytes that are no request; the connection always ends with it.
-pub fn refuse(out: mut Buffer(u8), why: request.Refusal) -> mem.Error!void {
-    match why {
-        request.Refusal.Malformed { try give_up(mut out, 400, "{\"error\":\"malformed request\"}") }
-        request.Refusal.HeadTooLarge { try give_up(mut out, 431, "{\"error\":\"head too large\"}") }
-        request.Refusal.BodyTooLarge { try give_up(mut out, 413, "{\"error\":\"body too large\"}") }
+pub fn refuse(out: mut Buffer(u8), status: u16) -> mem.Error!void {
+    mut said = "{\"error\":\"malformed request\"}"
+    match status {
+        413 { said = "{\"error\":\"body too large\"}" }
+        417 { said = "{\"error\":\"unknown expectation\"}" }
+        421 { said = "{\"error\":\"no secured connection\"}" }
+        431 { said = "{\"error\":\"head too large\"}" }
+        501 { said = "{\"error\":\"not supported\"}" }
+        505 { said = "{\"error\":\"not HTTP/1\"}" }
+        _ {}
     }
+    try give_up(mut out, status, said)
 }
 
 pub fn too_slow(out: mut Buffer(u8)) -> mem.Error!void { try give_up(mut out, 408, "{\"error\":\"too slow\"}") }

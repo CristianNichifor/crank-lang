@@ -50,18 +50,32 @@ memory only, and the times below do not hold: only `--timeout` ends a silent cli
 | --- | --- | --- |
 | head of a request | 8 KiB | 431 |
 | body | 64 KiB | 413 |
+| chunk extensions and trailers of a request | 4 KiB | 413 |
 | items | 500 | 507 |
-| a request, from its first byte to its last | 10 s | 408 |
+| a request, from its first byte to its last; for the body once more after 100 Continue | 10 s | 408 |
 | between two requests | 30 s | closed |
 | until the answers are taken | 10 s | closed |
 
-Nothing is read from a client while it has not taken its answers. After 400, 408, 411, 413 and 431 the connection
+Nothing is read from a client while it has not taken its answers. After any of 400, 408, 411, 413, 417, 421, 431, 501 and 505 the connection
 ends, since where the next request would start is not certain. The service then still reads
 and drops for up to a second, so that no reset takes the answer away.
 
-The parser is [core:http](../../docs/reference/http.md) and refuses more than RFC 9112 asks for, with 400:
-HTTP/1.0, `Expect`, chunk extensions and trailers, and field names with other signs than letters, digits and
-`-`. A length beside a coding, or two lengths, are always refused. There is no TLS and no sign-in.
+The parser is [core:http](../../docs/reference/http.md). It takes what ordinary clients and proxies send: HTTP/1.0,
+targets with `http://` and a host, any field name, `Upgrade` (ignored), chunk extensions and trailers (dropped), and
+`Expect: 100-continue`, which is answered before the body.
+
+| Refused | Answer |
+| --- | --- |
+| no `Host` in HTTP/1.1, two of them, or one that names no host | 400 |
+| a length beside a coding, two lengths, a list of lengths, a coding in HTTP/1.0 | 400 |
+| CR or LF alone, control bytes, white space before a colon, folded lines | 400 |
+| white space beside a chunk size, a tab in `Content-Length` or `Transfer-Encoding` | 400 |
+| an expectation other than `100-continue` | 417 |
+| a target with `https://`, since the connection is not secured | 421 |
+| `CONNECT`, and codings other than `chunked` | 501 |
+| a major version other than 1 | 505 |
+
+There is no TLS and no sign-in.
 
 ## What is kept
 
