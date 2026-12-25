@@ -43,7 +43,7 @@ class CorpusShardInventoryTests(unittest.TestCase):
                 program.parent.mkdir(parents=True, exist_ok=True)
                 program.write_text(f'fn main() {{ }}\ntest "{name}" {{ assert(true) }}\n')
             plan = conformance.corpus_inventory(root)
-            self.assertIn("corpus:positive:tests/pass/8.crk:embedded:0:tests/pass/8.crk:debug", plan["operations"])
+            self.assertIn(f"corpus:positive:{Path('tests/pass/8.crk')}:embedded:0:tests/pass/8.crk:debug", plan["operations"])
             self.assertEqual(conformance.corpus_inventory(root, jobs=2), plan)
             (root / "tests/trap/8.crk").write_text('test "only" { assert(true) }\n')
             with self.assertRaisesRegex(ValueError, r"8\.crk: corpus fixture requires fn main"):
