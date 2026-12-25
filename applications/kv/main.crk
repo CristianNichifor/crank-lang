@@ -56,9 +56,9 @@ fn complain(host: ref core_host.Host, line: u64, why: str) -> Failure!void {
     return try io.write_stream(host.stderr, "\n")
 }
 
-// The name of the lock file of a store. The lock ends by defer and not by a Cleanup
-// type: a record cannot hold the ref DirectoryAccess that deleting needs (E172,
-// tests/reject/capability-drop-guard.crk), and drop gets nothing but the value.
+// The name of the lock file of a store. The lock ends by defer. A Cleanup type could end
+// it too, with a ref DirectoryAccess in a field, because drop gets nothing but the value
+// (tests/pass/reference-fields.crk); records could not hold one when this was written.
 fn lock_name(name: []u8) -> Failure!path.Path {
     mut space = system_allocator()
     mut text = try buffer.reserve(u8, mut space, name.len + 5)
