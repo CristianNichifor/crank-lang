@@ -160,7 +160,7 @@ overlap. A design takes new codes only from its own range.
 | E310-E319, W310-W319 | typed errors (TE, `docs/typed-errors-design`) | E310-E316 | E317 released: C exports return error enums. W310 was never used; W311 went with the bridge it reported |
 | E320-E329 | interop: Wasm imports, foreign inputs, vendor packages (D5, `docs/interop-design`) | E320-E325 | new; moved from E310-E319, which typed errors owns. D5 also holds E213-E219 |
 | E330-E339, W330-W339 | cleanup (`docs/cleanup-design`) | E330-E334, W330 | new |
-| E340-E349, W340-W349 | text formatting (`docs/text-format-design`) | E340-E345, W340 | new |
+| E340-E349, W340-W349 | text formatting (`docs/text-format-design`) | E340-E343 | new; E344, E345 and W340 are not used |
 | E350-E359 | field layout (SPEC.md "Field alignment") | E350 | new; E350 is an invalid `align(N)` |
 | E360-E369, W360-W369 | generics and function values (`docs/generics-design`) | E360-E364, W360, W361 | new |
 | E370-E379, W370-W379 | unsafe model (`docs/unsafe-model-design`) | E370-E379, W370, W378-W379 | new |
@@ -291,6 +291,10 @@ registered code that no source raises is missing from the table above or a code 
 | E309 | task-scope or `time` form outside the slice implemented so far |
 | E331 | `MustConsume` value destroyed implicitly on a normal exit, or a host token (`File`, `DirectoryAccess`) left open on any exit, error paths included |
 | E334 | `MustConsume` marker on a type that is neither an owner nor a host token |
+| E340 | format of `format.write` is not a string literal |
+| E341 | placeholders and values of `format.write` differ in number |
+| E342 | brace in the format of `format.write` that is no `{}`, `{{` or `}}` |
+| E343 | value of a type that `{}` cannot write |
 | E390 | `for` over an `Iterable` type that iterates a named place |
 | E391 | `for mut` without `MutableIterable` in scope, or over a type parameter |
 | E392 | type has no such associated type |

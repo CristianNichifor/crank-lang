@@ -1,0 +1,227 @@
+import "base:mem"
+import "core:format"
+import "core:text" as texts
+
+error Failure {
+    include format.AppendError,
+    include texts.Error,
+}
+
+type Point { x: i32, y: i32 }
+
+impl format.Describe for Point from fields
+
+enum Event { Stop, At(Point) }
+
+impl format.Describe for Event from fields
+
+type Pair(comptime T: Type) { left: T, right: T }
+
+impl(comptime T: Type) format.Describe for Pair(T) where T: format.Describe {
+    fn describe(self: ref Pair(T), out: mut format.Writer) -> format.Error!void {
+        try format.write(mut out, "({}, {})", self.left, self.right)
+    }
+}
+
+// Writes one byte, then fails.
+type Broken { code: u32 }
+
+impl format.Describe for Broken {
+    fn describe(self: ref Broken, out: mut format.Writer) -> format.Error!void {
+        try format.write(mut out, "!")
+        try format.scalar(mut out, self.code)
+    }
+}
+
+fn line_in(heap: mut Allocator) -> mem.Error!Buffer(u8) { return buffer.reserve(u8, mut heap, 0) }
+
+test "every type in a buffer" {
+    mut heap = system_allocator()
+    mut line = try line_in(mut heap)
+    let a: u8 = 255
+    let b: u16 = 65535
+    let c: u32 = 4294967295
+    let d: u64 = 18446744073709551615
+    let e: usize = 0
+    try format.write(mut line, "{} {} {} {} {}\n", a, b, c, d, e)
+    let f: i8 = -128
+    let g: i16 = -32768
+    let h: i32 = -2147483648
+    let i: i64 = -9223372036854775808
+    try format.write(mut line, "{} {} {} {} {}\n", f, g, h, i, 7)
+    let name = try texts.from_slice(mut heap, "naïve")
+    let raw = [3]u8 { 'x', 'y', 'z' }
+    let word = "a \"word\""
+    try format.write(mut line, "{} {} {} {} {} {}\n", true, false, word, name, raw, raw[1..])
+    try format.write(mut line, "{} {}", Point { x: 1, y: -2 }, Event.At(Point { x: 3, y: 4 }))
+    assert_equal(line, "255 65535 4294967295 18446744073709551615 0\n-128 -32768 -2147483648 -9223372036854775808 7\ntrue false a \"word\" naïve xyz yz\nPoint { x: 1, y: -2 } Event.At(Point { x: 3, y: 4 })")
+}
+
+fn into_slice(room: mut []u8, name: ref texts.Text) -> format.Error!usize {
+    mut out = format.Writer { out: room, used: 0 }
+    let small: i8 = -1
+    let wide: u64 = 18446744073709551615
+    try format.write(mut out, "{} {} {} {}\n", small, wide, true, false)
+    try format.write(mut out, "{} {} {} {}", "str", name, texts.as_bytes(name), Event.Stop)
+    return out.used
+}
+
+test "every type in a writer" {
+    mut heap = system_allocator()
+    let name = try texts.from_slice(mut heap, "naïve")
+    mut room = [80]u8 { repeat 0 }
+    let used = try into_slice(mut room, name)
+    assert_equal(room[0..used], "-1 18446744073709551615 true false\nstr naïve naïve Event.Stop")
+}
+
+fn float_text(out: mut []u8, wide: f64, narrow: f32) -> format.Error!usize {
+    mut w = format.Writer { out, used: 0 }
+    try format.write(mut w, "{} {}", wide, narrow)
+    return w.used
+}
+
+test "floats have their shortest form in both targets" {
+    mut heap = system_allocator()
+    mut line = try line_in(mut heap)
+    mut room = [64]u8 { repeat 0 }
+    let zero: f64 = 0.0
+    let one: f64 = 1.0
+    let values = [16]f64 {
+        0.0, -zero, 1.0, -1.5, 0.1, 0.0001, 0.00001, 123.456, 1e15, 1e16, 12345678901234567.0, 1e300,
+        -1.2345678901234567e-300, 5e-324, one / zero, zero / zero,
+    }
+    for value in values {
+        buffer.truncate(mut line, 0)
+        let narrow: f32 = 0.3
+        try format.write(mut line, "{} {}", value, narrow)
+        let used = try float_text(mut room, value, narrow)
+        assert_equal(line, room[0..used])
+    }
+    buffer.truncate(mut line, 0)
+    try format.write(mut line, "{} {} {} {} {}", -zero, 1e15, 1e16, 1e-5, one / zero)
+    assert_equal(line, "-0.0 1000000000000000.0 1e+16 1e-05 inf")
+}
+
+test "braces, escapes and no text at all" {
+    mut heap = system_allocator()
+    mut line = try line_in(mut heap)
+    try format.write(mut line, "")
+    try format.write(mut line, "{{}}")
+    try format.write(mut line, "{{{}}}", 1)
+    try format.write(mut line, "\t\"{}\"\xc3\xa9\u00e9\0", 2)
+    try format.write(mut line, "{}{}", 3, 4)
+    assert_equal(line, "{}{1}\t\"2\"éé\x0034")
+}
+
+fn next(counter: mut Buffer(u8), step: u8) -> mem.Error!usize {
+    try buffer.push(mut counter, step)
+    return counter.len
+}
+
+test "arguments run once, in order, before anything is written" {
+    mut heap = system_allocator()
+    mut line = try line_in(mut heap)
+    mut steps = try line_in(mut heap)
+    try format.write(mut line, "{} {} {}", try next(mut steps, 5), try next(mut steps, 6), line.len)
+    assert_equal(line, "1 2 0")
+    assert_equal(steps, [2]u8 { 5, 6 })
+}
+
+fn refuse() -> format.Error!u8 { fail format.Error.NoRoom }
+
+fn never_written(line: mut Buffer(u8)) -> format.AppendError!void { try format.write(mut line, "text {}", try refuse()) }
+
+test "an argument that fails leaves the target alone" {
+    mut heap = system_allocator()
+    mut line = try line_in(mut heap)
+    mut failed = false
+    never_written(mut line) catch { failed = true }
+    assert(failed)
+    assert_equal(line.len, 0)
+}
+
+fn fill(room: mut []u8, used: mut usize) -> format.Error!void {
+    mut out = format.Writer { out: room, used: 0 }
+    format.write(mut out, "ab{}cd{}", 12, 345) catch |why| {
+        used = out.used
+        fail why
+    }
+    used = out.used
+}
+
+test "a full writer keeps the pieces before the one that did not fit" {
+    let kept = [10]usize { 0, 0, 2, 2, 4, 4, 6, 6, 6, 9 }
+    for size in 0..kept.len {
+        mut room = [9]u8 { repeat '.' }
+        mut used: usize = 0
+        mut failed = false
+        fill(mut room[0..size], mut used) catch |why| { failed = why == format.Error.NoRoom }
+        assert_equal(used, kept[size])
+        assert_equal(failed, size < 9)
+        assert_equal(room[0..used], view("ab12cd345")[0..used])
+        for at in used..room.len { assert_equal(room[at], '.') }
+    }
+}
+
+test "a buffer that cannot grow keeps the pieces before" {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
+    mut line = try buffer.reserve(u8, mut space, 32)
+    mut failed = false
+    format.write(mut line, "{}{}{}", "0123456789", "0123456789", "01234567890123456789012345678901234567890123456789") catch |why| {
+        failed = why == mem.Error.OutOfMemory
+    }
+    assert(failed)
+    assert_equal(line, "01234567890123456789")
+}
+
+test "a description that fails is taken back from a buffer" {
+    mut heap = system_allocator()
+    mut line = try line_in(mut heap)
+    mut why = format.AppendError.OutOfMemory
+    format.write(mut line, "a{}b", Broken { code: 0xd800 }) catch |e| { why = e }
+    assert(why == format.AppendError.InvalidScalar)
+    assert_equal(line, "a")
+}
+
+fn listed(comptime T: Type, comptime N: usize, out: mut Buffer(u8), items: []T, name: [N]u8) -> format.AppendError!void where T: format.Describe, N >= 1 {
+    for item in items { try format.write(mut out, "[{}]", item) }
+    try format.write(mut out, " {} {}", name, N)
+}
+
+test "generic functions" {
+    mut heap = system_allocator()
+    mut line = try line_in(mut heap)
+    try listed(Point, 2, mut line, [2]Point { Point { x: 1, y: 2 }, Point { x: 3, y: 4 } }, [2]u8 { 'h', 'i' })
+    try listed(i8, 1, mut line, [1]i8 { -3 }, [1]u8 { '!' })
+    try listed(str, 1, mut line, [1]str { "s" }, [1]u8 { '?' })
+    try format.write(mut line, " {}", Pair(u16) { left: 5, right: 6 })
+    assert_equal(line, "[Point { x: 1, y: 2 }][Point { x: 3, y: 4 }] hi 2[-3] ! 1[\"s\"] ? 1 (5, 6)")
+}
+
+fn passed_on(out: mut Buffer(u8), value: u64) -> mem.Error!void { return format.write(mut out, "{}", value) }
+
+fn with_each(values: []u64, act: ref fn(u64) -> bool) -> bool {
+    for value in values { if !act(value) { return false } }
+    return true
+}
+
+test "as a result, in a closure and under catch" {
+    mut heap = system_allocator()
+    mut line = try line_in(mut heap)
+    try passed_on(mut line, 9)
+    let done = with_each([2]u64 { 1, 2 }, fn [mut line](value) {
+            format.write(mut line, ",{}", value) catch return false
+            return true
+    })
+    assert(done)
+    format.write(mut line, ";") catch assert(false)
+    assert_equal(line, "9,1,2;")
+}
+
+fn main() -> Failure!void {
+    mut heap = system_allocator()
+    mut line = try line_in(mut heap)
+    try format.write(mut line, "{}", 42)
+    print(line)
+}

@@ -4387,6 +4387,29 @@ once `out` can grow no more, and `out` keeps that capacity.
 A `str` is described in quotes; its bare bytes are `buffer.append(mut out, text)`.
 A program that does not import the module emits no code from it.
 
+`write(mut out, "line {}: {}\n", a, b)` makes such a chain of writes with one call. `out` is
+a `Writer` or a `Buffer(u8)`; another target is E103.
+
+- The format is a string literal (E340), read when compiling. `{}` stands for the next
+  argument, `{{` and `}}` write one brace, and nothing else may stand in braces (E342).
+  There is one argument for each `{}` (E341). Columns are written with the `padded_*` calls.
+- `{}` writes an integer of any type in decimal (a `u8` too, so `'a'` is `97`), `f32` and
+  `f64` in their shortest form as `print` does, a `bool`, the bytes of a `str`, `[]u8`,
+  `[N]u8`, `Buffer(u8)` or `text.Text` as they are, and any other type by its
+  `format.Describe`. A type without one is E343. In a generic function a `T: format.Describe`
+  is always written by `describe`, so there a `str` has quotes.
+- It is a call: the arguments are evaluated once, from left to right, before anything is
+  written, and are borrowed as those of any call. A view of the target is refused (E112, E172).
+- It fails with what the writes fail with: `format.Error` for a `Writer`, `mem.Error` for a
+  `Buffer(u8)`, and `format.AppendError` for a `Buffer(u8)` when an argument uses `Describe`.
+  After a failure the target holds the pieces before the one that failed, where each text
+  between placeholders and each argument is a piece. Of the failed piece it holds nothing,
+  except that a `describe` that fails halfway leaves in a `Writer` what it had written.
+- It allocates nothing but the growth of the `Buffer(u8)`, in the allocator of that buffer.
+  `try format.write(...)` compiles to the calls a person would write.
+
+`format.write` is no function value (E710). See [format.write](docs/reference/format-write.md).
+
 ## Text parsing library
 
 `core:parse` turns text into a value without allocation:

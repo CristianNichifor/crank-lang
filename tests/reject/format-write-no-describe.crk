@@ -1,0 +1,9 @@
+// expect: E343
+import "base:mem"
+import "core:format"
+
+type Point { x: i32 }
+
+fn show(out: mut Buffer(u8), a: Point) -> mem.Error!void { try format.write(mut out, "{}", a) }
+
+fn main() {}

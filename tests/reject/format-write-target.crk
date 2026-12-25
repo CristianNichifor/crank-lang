@@ -1,0 +1,7 @@
+// expect: E103
+import "base:mem"
+import "core:format"
+
+fn show(out: mut u32) -> mem.Error!void { try format.write(mut out, "{}", 1) }
+
+fn main() {}

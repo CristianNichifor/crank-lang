@@ -3206,6 +3206,7 @@ class Checker(ViewTypes):
         # and lowering left as they were: their recheck would find and write the same again.
         # In a rewritten body a call became another expression, which a second check reads as what it is now.
         self.checked_bodies, self.settled_bodies, self.rewritten = set(), frozenset(), False
+        self.format_chain = None  # the last call of format.write, until its statement is checked (format_calls.splice)
         self.bound_allocator = None  # the allocator_of call that the binding being checked holds
         self.instances = set()
         # Names catch |e| bound in the current function, for E314 after the
@@ -4639,7 +4640,11 @@ class Checker(ViewTypes):
                     index += 1; continue
                 if n.kind in _FIELD_TAKERS and n.children and (taken := self.field_taken(n)) is not None:
                     body.insert(index, taken); n = taken
-                try: self.stmt(n)
+                try:
+                    self.stmt(n)
+                    if self.format_chain is not None:
+                        from crank_lang.frontend.format_calls import splice
+                        index = splice(self, body, index)
                 except Fault as e:
                     if "catch_follow" in n.attrs and n.value is not None and str(n.value).startswith("@"):
                         self.failed_catches.update((n.attrs["catch_follow"], n.value))
@@ -6337,6 +6342,10 @@ class Checker(ViewTypes):
             from crank_lang.frontend.distinct_types import operation, check_operation
             found = operation(self, n)
             if found is not None: return check_operation(self, n, *found)
+        if "format_pieces" in n.attrs:
+            from crank_lang.frontend.format_calls import expand
+            known = expand(self, n)
+            if known is not None: return known
         callee = n.children[0]
         if "join_of" in n.attrs: self.refuse_join(n)
         if "open_data" in n.attrs: self.refuse_open(n)

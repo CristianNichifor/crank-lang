@@ -6,8 +6,13 @@ Status: partly built.
   caller storage and padding (F1, F2), shortest floats (F4, `core/format_float.crk`), and
   `format.Describe` with `from fields` ([derived descriptions](../reference/derived-describe.md)) in
   place of `Display` and `Debug` (F3, F7).
-- Not built: floats with a fixed number of digits or an exponent (F5), a writer over a stream and
-  `format.write` with a checked format string (F6). The codes E340 to E345 are unused.
+- Built in another form: `format.write` with a checked format string (F6, 2026-12-25). It has plain
+  `{}` only (question Q5 of [syntax ergonomics](syntax-ergonomics.md)), so section 4.6 differs in its
+  specifiers, and `{?}` does not exist because one trait, `Describe`, took the place of two. It also
+  writes into a `Buffer(u8)`. E340 to E343 are in use; E343 is an argument that `{}` cannot write.
+  SPEC.md "Format writer library" and [the reference](../reference/format-write.md) hold what is true.
+- Not built: floats with a fixed number of digits or an exponent (F5) and a writer over a stream
+  (F6). E344 and E345 are unused.
 
 Written 2026-12-10 from `origin/dev` at 3db5a65. It replaces the names of the first library design,
 which never reached `dev`.
@@ -292,6 +297,8 @@ export fn padded_float(comptime T: Type, out: mut Writer, value: T, padding: Pad
   "printable" classes are deliberately not consulted.
 
 ### 4.6 Checked format strings: sugar over the builder
+
+Built with `{}` alone; see the status at the top.
 
 Decision: the builder calls above are the API and the only thing that exists
 at run time. A format string is compile-time sugar that expands to exactly

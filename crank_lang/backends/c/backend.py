@@ -1049,7 +1049,10 @@ class CBackend(NativeBoundsFacts):
         cap = fn.attrs.get("using")
         if cap: params.append(f"{self.ctype(Ty(cap))} *u_context __attribute__((unused))")
         linkage = "" if fn.value in self.external_functions else "static inline __attribute__((unused)) "
-        if linkage and self.grows_storage(fn): linkage += "__attribute__((noinline)) "
+        if linkage and fn.attrs.get("written_in_place") and not self.cycle_member(fn.value):
+            # The body of a format.write call: its caller pays for the calls in it and for nothing else.
+            linkage = ALWAYS_INLINE + "__attribute__((unused)) "
+        elif linkage and self.grows_storage(fn): linkage += "__attribute__((noinline)) "
         elif linkage and (self.small_fallible_leaf(fn) or self.recursion_leaf(fn)):
             # Inlined, the caller's try tests the callee's own failure
             # condition, and no status word or error slot is written.

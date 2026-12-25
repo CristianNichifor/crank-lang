@@ -324,6 +324,26 @@ fn describe_into(comptime T: Type, scratch: mut []u8, value: ref T) -> Error!usi
     return w.used
 }
 
+/// Writes a line with one call: each {} stands for the next argument, and {{ and }}
+/// write one brace. This declaration only gives the call its name. The compiler reads
+/// the format, which must be a literal, checks it against the arguments, and makes the
+/// calls of this module that a person would write. out is a Writer or a Buffer(u8).
+///
+/// ```crk test
+/// import "core:format"
+/// import "base:mem"
+///
+/// fn main() -> mem.Error!void {
+///     mut heap = system_allocator()
+///     mut line = try buffer.reserve(u8, mut heap, 64)
+///     let name = "main.crk"
+///     let at: usize = 7
+///     try format.write(mut line, "{}:{}: {{{}}}", name, at, 0.5)
+///     assert_equal(line, "main.crk:7: {0.5}")
+/// }
+/// ```
+export fn write(out: mut Writer, line: str) -> Error!void { return text(mut out, line) }
+
 fn fill_not_ascii() -> Error!void { fail Error.FillNotAscii }
 
 // Unicode scalar values in UTF-8 bytes: every byte that is not a
