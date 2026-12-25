@@ -878,7 +878,8 @@ measure different costs.
 - `module.h`: C declarations for public scalar exports.
 - `module.json`: export names, symbols, and scalar signatures.
 - `module.ir.json`: checked, concrete typed IR with source locations; a file is named from
-  the folder of the root file, or as `core:bytes.crk`.
+  the folder of the root file, or as `core:bytes.crk`. Library functions that the program does
+  not reach are not in it.
 - `module.layouts.json`: internal native64/wasm32 sizes, alignments, and field offsets.
 - `module.c`: inspectable generated C.
 - `build.json`: the facts of a build, written by `--release` or `--build-facts`. A Wasm build records, under `wasm`, the Clang command
