@@ -1,6 +1,7 @@
 module store.builder
 
 import "core:bytes"
+import "core:number"
 import "pages:layout"
 import "store:failure"
 import "store:sink" as sinks
@@ -77,8 +78,7 @@ fn write_value(sink: mut sinks.Sink, value: []u8) -> failure.Error!u32 {
     let first = sink.next
     mut at: usize = 0
     while at < value.len {
-        mut end = at + layout.ROOM
-        if end > value.len { end = value.len }
+        let end = number.min(at + layout.ROOM, value.len)
         let start = try sinks.begin(mut sink)
         try sinks.add(mut sink, value[at..end])
         let _page = try sinks.end(mut sink, start, layout.Kind.Value, 0, 0)
