@@ -1,0 +1,49 @@
+"""Records with read-only views, lent while other views of the same bytes are live (tools/checks/view_records.py)."""
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from crank_lang.semantics.origins import Origins  # noqa: E402
+from tools.checks import view_records as programs  # noqa: E402
+
+PRINTED = '''10 1234|4|whole 4|1|2|3|4|text 3|2|3|4|shown 4|1|2|3|4|0 0 1 7 2|word 3|2|3|4|data 4|1|2|3|4|1|2|3 122|1 1|2 122|3 0|4 0
+1 1 0|3 1 4|5 5 4|2 2|out 4|1|2|3|4|arr 3|4|2|3|last 4|1|2|3|4|now 3|110|101|119|11 4|60|0 0 4|exit 3|2|3|4|d 3|5|6|7|9'''.replace('\n', '|').split('|')
+
+
+class ViewRecordTests(unittest.TestCase):
+    def test_the_fixture_matches_on_every_backend(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, ROOT / 'tests' / 'pass' / 'view-record-beside-source.crk'],
+                                     capture_output=True, text=True, encoding='utf-8', cwd=ROOT)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(run.stdout.splitlines(), PRINTED)
+
+    def test_the_random_programs_find_a_rule_that_forgets_own_storage(self):
+        def forgets(self, holder, alone):
+            return alone is not None and self.is_value(holder) and self.reads_only(self.info[holder]['type'])
+        with patch.object(Origins, 'beyond', forgets):
+            found = [finding for seed in range(40) for _, finding in [programs.examine(seed, ())] if finding]
+        self.assertTrue(any('after its storage was written' in finding for finding in found), found)
+
+
+@unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
+@unittest.skipIf(sys.platform == 'win32', 'the sanitizers of this check need a POSIX Clang')
+class RandomProgramTests(unittest.TestCase):
+    def test_random_programs_print_what_the_model_prints(self):
+        happened = set()
+        for seed in range(60):
+            what, finding = programs.examine(seed, tuple(programs.BACKENDS) if seed < 6 else ('interpreter',))
+            with self.subTest(seed=seed): self.assertIsNone(finding)
+            happened.add(what)
+        self.assertLessEqual({'accepted, only records written', 'accepted, storage written', 'refused E172'}, happened)
+
+
+if __name__ == '__main__':
+    unittest.main()

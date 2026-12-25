@@ -118,6 +118,16 @@ a fixed set of seeds. On 2026-12-25 it ran 400 programs on the interpreter, nati
 with sanitizers, release, Clang Wasm and Direct Wasm: 318 accepted, 82 refused, no
 finding.
 
+## Random records lent beside views of the same bytes
+
+`tools/checks/view_records.py` writes random programs that lend, change and
+replace records with read-only views while other views of the same storage, or of
+storage inside the record, are used later. Its model knows for each view whether its
+storage was written since, and what each read prints. `tests/test_view_records.py`
+runs a fixed set of seeds, and shows that a rule without the record's own storage
+is found. On 2026-12-25 it ran 1,000 programs on the interpreter, native with
+sanitizers, release, Clang Wasm and Direct Wasm: 672 accepted, 328 refused, no finding.
+
 ## Random programs about ownership
 
 `tools/checks/ownership_programs.py` writes random programs about moves, partial

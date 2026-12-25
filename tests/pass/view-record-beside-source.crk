@@ -1,0 +1,163 @@
+import "base:mem"
+
+// Lending a record writes the record, not the bytes that its read-only views show. So the source, a part
+// of it and another record over it may be used later. renew replaces the whole record, views too, and what
+// was read from it before keeps what it showed.
+type Bits { data: []u8, at: usize, held: u32 }
+type Point { x: u32, y: u32 }
+type Rows { rows: []Point, at: usize, own: [2]Point }
+type Own { data: []u8, at: usize, out: Buffer(u8), arr: [3]u8 }
+type Text { text: []u8 }
+type Pair { bits: Bits, last: Text, n: u32 }
+type Walk(comptime T: Type) { items: []T, at: usize }
+enum Token { End, Word([]u8) }
+
+fn take(b: mut Bits) -> u32 {
+    if b.at >= b.data.len { return 0 }
+    b.held = b.data[b.at] as u32
+    b.at += 1
+    return b.held
+}
+fn renew(b: mut Bits) { b = Bits { data: "zz", at: 1, held: 7 } }
+fn step(r: mut Rows) {
+    r.own[r.at % 2] = r.rows[r.at]
+    r.at += 1
+}
+fn push(o: mut Own) -> mem.Error!void {
+    try buffer.push(mut o.out, o.data[o.at])
+    o.arr[o.at % 3] = o.data[o.at]
+    o.at += 1
+}
+fn reset(p: mut Pair) {
+    p.last = Text { text: "new" }
+    p.n += 1
+}
+fn next(comptime T: Type, w: mut Walk(T)) -> T {
+    w.at += 1
+    return w.items[w.at - 1]
+}
+fn show(name: str, d: []u8) {
+    print(name, d.len)
+    for c in d { print(c) }
+}
+
+fn sum(data: []u8) -> u32 {
+    mut b = Bits { data, at: 0, held: 0 }
+    mut n: u32 = 0
+    while b.at < data.len { n += take(mut b) }
+    return n
+}
+fn rebuilt(data: []u8) -> u32 {
+    mut n: u32 = 0
+    for i in 0..data.len {
+        mut b = Bits { data: data[i..], at: 0, held: 0 }
+        n = n * 10 + take(mut b)
+    }
+    return n
+}
+fn scan(data: []u8) {
+    mut b = Bits { data, at: 0, held: 0 }
+    while b.at < data.len { b.at += 1 }
+    print(b.at)
+}
+fn kept(data: []u8) {
+    mut b = Bits { data, at: 0, held: 0 }
+    let whole = b.data
+    let part = b.data[1..]
+    let text = Text { text: part }
+    let word = Token.Word(part)
+    let Bits { data: shown, at, held } = b
+    renew(mut b)
+    show("whole", whole)
+    show("text", text.text)
+    show("shown", shown)
+    print(at, held, b.at, b.held, b.data.len)
+    match word { Token.End {} Token.Word(w) { show("word", w) } }
+    show("data", data)
+}
+fn two(data: []u8) {
+    mut a = Bits { data, at: 0, held: 0 }
+    mut b = Bits { data, at: 1, held: 0 }
+    print(take(mut a))
+    print(take(mut b))
+    renew(mut a)
+    print(take(mut b), take(mut a))
+}
+fn walked(data: []u8) {
+    mut b = Bits { data, at: 0, held: 0 }
+    for c in data {
+        if c == 2 { renew(mut b) }
+        print(c, take(mut b))
+    }
+}
+fn points(rows: []Point) {
+    mut r = Rows { rows, at: 0, own: [2]Point { Point { x: 0, y: 0 }, Point { x: 0, y: 0 } } }
+    for p in rows {
+        step(mut r)
+        print(p.x, r.own[0].x, r.own[1].y)
+    }
+    let first = rows[0..1]
+    r.own[0] = first[0]
+    print(r.own[0].y, first[0].y)
+}
+fn owner(data: []u8) -> mem.Error!void {
+    mut heap = system_allocator()
+    mut o = Own { data, at: 0, out: try buffer.reserve(u8, mut heap, 1), arr: [3]u8 { 0, 0, 0 } }
+    while o.at < data.len { try push(mut o) }
+    show("out", view(o.out))
+    show("arr", o.arr[0..])
+}
+fn parts(data: []u8) {
+    mut p = Pair { bits: Bits { data, at: 0, held: 0 }, last: Text { text: data }, n: 0 }
+    let last = p.last
+    while p.bits.at < data.len { p.n += take(mut p.bits) }
+    reset(mut p)
+    show("last", last.text)
+    show("now", p.last.text)
+    print(p.n, data.len)
+}
+fn walk(data: []u32) -> u32 {
+    mut w = Walk(u32) { items: data, at: 0 }
+    mut n: u32 = 0
+    while w.at < data.len { n += next(u32, mut w) }
+    return n
+}
+fn at_exit(data: []u8) -> Bits {
+    mut b = Bits { data, at: 0, held: 0 }
+    defer renew(mut b)
+    return b
+}
+fn view_at_exit(data: []u8) -> []u8 {
+    mut b = Bits { data, at: 0, held: 0 }
+    defer renew(mut b)
+    return b.data[1..]
+}
+fn local() {
+    mut a = [3]u8 { 5, 6, 7 }
+    let d = a[0..]
+    mut b = Bits { data: d, at: 0, held: 0 }
+    take(mut b)
+    show("d", d)
+    a[0] = 9
+    print(a[0])
+}
+
+fn main() -> mem.Error!void {
+    let data = [4]u8 { 1, 2, 3, 4 }
+    print(sum(view(data)), rebuilt(view(data)))
+    scan(view(data))
+    kept(view(data))
+    two(view(data))
+    walked(view(data))
+    let rows = [3]Point { Point { x: 1, y: 2 }, Point { x: 3, y: 4 }, Point { x: 5, y: 6 } }
+    points(view(rows))
+    try owner(view(data))
+    parts(view(data))
+    let numbers = [3]u32 { 10, 20, 30 }
+    print(walk(view(numbers)))
+    let left = at_exit(view(data))
+    print(left.at, left.held, left.data.len)
+    show("exit", view_at_exit(view(data)))
+    local()
+    assert_equal(live_allocations(), 0)
+}

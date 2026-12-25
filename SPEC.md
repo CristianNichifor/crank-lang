@@ -523,7 +523,12 @@ that parameter. No other argument may share its root except through disjoint
 field paths, provably disjoint subslices or a settled read that finishes
 before the call (E112). This includes roots nested in argument expressions
 and the `using` context. No read-only view of the root may remain live
-(E172). Bare slice views cannot be stored in mutable bindings (E170).
+(E172). Lending a local record that holds only plain data, storage of its own and
+read-only views writes the record, never the bytes that its views show. Other
+views of those bytes may be live, as `data` is in
+`while b.at < data.len { take(mut b) }` for a `b` made over `data`. The bytes
+stay pinned while `b` or a view of them is live.
+Bare slice views cannot be stored in mutable bindings (E170).
 View fields in records pin their backing storage while the record is live.
 Returned fields follow the origin rules below (E120, E245, E713, E714,
 E715, [stored views](docs/reference/stored-views.md)). There are no mutable

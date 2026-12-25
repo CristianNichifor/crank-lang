@@ -72,6 +72,16 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
   scope), its origins are pinned: writing or `mut`-passing them other than
   through the record itself is E715. Two live records over one root cannot
   both write it, and a read-only record sees no writes behind it.
+- **Lending the record.** `take(mut b)`, `b.at += 1` and `b = other` write the local
+  record `b`, not the bytes that its read-only views show. So the source, a slice taken
+  from `b.data` and another record over the same source stay usable beside it, also
+  when the callee replaces the views of `b`: what was read before is a copy. This holds
+  if `b` is made of numbers, `bool`, `str`, read-only slices of plain elements, and
+  records, enums, arrays and buffers of these. A slice of the record's own array or
+  buffer, a `ref` to one of its fields, a borrowed payload and a loop over one of its
+  views still refuse the lend (E172, E715). So does any other view when the record has a
+  `mut []T` field, a trait view, an atomic cell, a closure or an allocator. A `mut`
+  parameter is not covered: one id stands for the record and for what its views borrow.
 - **Taking a record apart.** A view field bound by a destructuring `let` keeps
   the record's origins, and so does a moved record. An owned or inline field
   (`Buffer(T)`, `[N]T`, a record) lives in the record: a view of it has the

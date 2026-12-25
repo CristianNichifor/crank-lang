@@ -1,0 +1,16 @@
+// expect: E172
+// The payload is a place inside the record, which the call replaces.
+enum Word { None, Text([]u8) }
+type Line { word: Word, n: u32 }
+fn clear(l: mut Line) { l.word = Word.None }
+fn f(data: []u8) {
+    mut l = Line { word: Word.Text(data), n: 0 }
+    match borrow l.word {
+        Word.None {}
+        Word.Text(text) {
+            clear(mut l)
+            print(text.len)
+        }
+    }
+}
+fn main() {}

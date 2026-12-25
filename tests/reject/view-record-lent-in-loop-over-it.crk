@@ -1,0 +1,13 @@
+// expect: E172
+// The loop walks a view of the record, which the call replaces.
+type Bits { data: []u8, at: usize }
+fn take(b: mut Bits) { b.at += 1 }
+fn renew(b: mut Bits) { b = Bits { data: "new", at: 0 } }
+fn f(data: []u8) {
+    mut b = Bits { data, at: 0 }
+    for x in b.data {
+        renew(mut b)
+        print(x)
+    }
+}
+fn main() {}

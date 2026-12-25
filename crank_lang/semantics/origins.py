@@ -57,6 +57,7 @@ class Origins:
         # A name -> the lent roots that argument may also write, through this name only (lent_again).
         self.rewritten = {}
         self.drops = {}  # drops_view's answer per type
+        self.only_read = {}  # reads_only's answer per type
         self.task_types = TaskTypes(ir.records, ir.closure_environments)
         self.ir_drops = any(record.attrs.get("drop") for record in ir.records.values())
         self.views = {}
@@ -189,6 +190,52 @@ class Origins:
             if ty.elem is not None: pending.append(ty.elem)
             if ty.name in self.ir.records: pending += [f.attrs["type"] for f in self.ir.records[ty.name].children if f.attrs.get("type")]
         return False
+
+    def reads_only(self, ty):
+        """Whether a value of type ty is made of numbers, bool, str, read-only slices of plain elements, and
+        records, enums, arrays and buffers of these. Whoever may write it writes its own storage and never what its
+        slices show, and it points into another value only through a slice. A mut []T, a trait view, a
+        reference, a pointer, an atomic cell, a closure, a handle, an allocator and a type without a declaration are none of these."""
+        known = self.only_read.get(ty)
+        if known is not None: return known
+        seen, pending, found = set(), [ty], True
+        while pending and found:
+            held = pending.pop()
+            if held in seen or held == VOID or held == BOOL or held.name == "str" or held.name in NUMBERS: continue
+            seen.add(held)
+            if held.name in {"slice", "array", "buffer"}:
+                found = not is_slab(held)
+                pending.append(held.elem)
+                continue
+            decl = self.ir.records.get(held.name)
+            found = decl is not None and decl.kind in {"type", "enum"} and not any(
+                decl.attrs.get(key) for key in ("base_atomic", "capability", "intrinsic", "dyn_methods", "exclusive_fields"))
+            if found:
+                for field in decl.children:
+                    if "type" not in field.attrs: continue
+                    if any(field.attrs.get(key) for key in ("dyn_trait", "dyn_mut")) or field.attrs["type"].name == "slice" and field.attrs.get("mutable"):
+                        found = False
+                    pending.append(field.attrs["type"])
+        self.only_read[ty] = found
+        return found
+
+    def is_value(self, identity):
+        """Whether a binding holds a value of its own, and neither names a place in another one nor lends it."""
+        return not (identity in self.mut_results or identity in self.alias_owners or identity in self.parents or identity in self.redirects
+                    or identity in self.iterations or identity in self.path_views or identity in self.ref_places
+                    or identity in self.allocator_owners or identity in self.dyn_lenders or identity in self.locks)
+
+    def written_alone(self, identity):
+        """The local record with views, when a write through it reaches nothing but the record: what its views
+        show stays as it is, so other views of that may be live. None for every other place."""
+        return identity if (identity in self.view_records and self.is_value(identity)
+                            and self.reads_only(self.info[identity]["type"])) else None
+
+    def beyond(self, holder, alone):
+        """Whether the live value holder is out of reach of a write of the record alone. A slice of storage
+        inside the record has the record among its origins; one of what the record's views show has not."""
+        return (alone is not None and alone not in self.views[holder] and self.is_value(holder)
+                and self.reads_only(self.info[holder]["type"]))
 
     def keeps_storage(self, node):
         """Whether passing node by address points at a temporary that its statement destroys."""
@@ -375,9 +422,10 @@ class Origins:
         if self.enforce and (identity in self.redirects and not self.redirects[identity][1] or self.readonly_view(node)):
             self.fail("E172", "Cannot write through a slice redirected to read-only backing", node)
 
-    def loans(self, node, holders=None):
-        """What a write through node may not touch: the storage behind the live views."""
-        result, through = set(self.forced_loans), self.place_identity(node)
+    def loans(self, node, holders=None, alone=None):
+        """What a write through node may not touch: the storage behind the live views. alone: written_alone."""
+        # A loan of a loop or an alias inside the record names the record beside what its views borrow.
+        result, through = set(self.forced_loans) if alone is None else self.forced_loans & {alone}, self.place_identity(node)
         for identity in self.live & self.active:
             if identity == through: continue
             if identity in self.allocator_owners and not self.allocated_before(identity): result |= self.allocator_owners[identity]
@@ -385,7 +433,8 @@ class Origins:
             # scalar fields are mutable; writes through the record itself pass.
             if (identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents
                     and identity not in self.path_views and not (self.taken and identity in self.view_records and self.beside(identity, node))
-                    and not (identity in self.ref_places and self.beside_ref(identity, node))):
+                    and not (identity in self.ref_places and self.beside_ref(identity, node))
+                    and not self.beyond(identity, alone)):
                 result.update(self.views[identity])
                 if holders is not None: holders[identity] = self.views[identity]
             if identity in self.redirects and not self.redirects[identity][1]: result.update(self.redirects[identity][0])
@@ -612,8 +661,9 @@ class Origins:
         through = self.place_identity(node)
         # Nothing writes static bytes; a view of what the value itself stores names the value.
         roots = roots - {STATIC} | ({through} if through in self.view_records else set())
+        alone = self.written_alone(through) if self.enforce and self.view_records else None
         pins = [r for r in sorted(self.live & self.active & self.view_records)
-                if r != through and roots & self.views[r] and not (self.taken and self.beside(r, node))] if self.enforce and self.view_records else []
+                if r != through and roots & self.views[r] and not self.beyond(r, alone) and not (self.taken and self.beside(r, node))] if self.enforce and self.view_records else []
         if pins:
             notes = self.loan_notes(roots & self.views[pins[0]], pins[0])
             if pins[0] in self.mut_results:
@@ -637,10 +687,10 @@ class Origins:
                       f"{out} is used again later, and setting it again does not end that use. Make every change of {own} first and set {out} "
                       f"after the last one; until then lend {own} to one call at a time, as in fill(mut {own}{lent}).")
         again = self.rewritten.get(through, frozenset()) if self.rewritten else frozenset()
-        if roots & (self.loans(node) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
+        if roots & (self.loans(node, alone=alone) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
                     | (exclusive - again - self.excused(roots & exclusive, node))):
             holders = {}
-            self.loans(node, holders)
+            self.loans(node, holders, alone)
             holder = min((key for key, sources in holders.items() if roots & sources), default=None)
             notes = self.storage_notes(roots) if holder is None else self.loan_notes(roots & holders[holder], holder)
             self.fail("E172", f"Cannot mutate or move {names()} while a read-only view or argument is live", node,
@@ -1231,6 +1281,9 @@ class Origins:
                     self.loan_paths = {**self.loan_paths, place[1]: self.loan_paths.get(place[1], ()) + (place[2],)}
                 else:
                     self.forced_loans.update(roots)
+                    # What it walks was read from this record, which stays as it is (written_alone).
+                    held = self.place_identity(source)
+                    if held in self.view_records and roots - {STATIC}: self.forced_loans.add(held)
         head, given = entry, self.given.copy()
         while True:
             rebound = self.rebound_task_loans

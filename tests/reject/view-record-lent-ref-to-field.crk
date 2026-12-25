@@ -1,0 +1,12 @@
+// expect: E172
+// A reference to a field of the record sees the write.
+type Bits { data: []u8, at: usize }
+fn take(b: mut Bits) { b.at += 1 }
+fn renew(b: mut Bits) { b = Bits { data: "new", at: 0 } }
+fn f(data: []u8) {
+    mut b = Bits { data, at: 0 }
+    let at = ref b.at
+    take(mut b)
+    print(at)
+}
+fn main() {}
