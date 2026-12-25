@@ -1,0 +1,10 @@
+// expect: E701
+const NAME: str = "a"
+fn f(t: str) {
+    match t {
+        "b" { print(2) }
+        NAME { print(1) }
+        _ {}
+    }
+}
+fn main() { f("a") }

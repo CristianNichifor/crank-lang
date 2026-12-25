@@ -1,0 +1,12 @@
+// expect: E172
+fn f(b: mut Buffer(u8)) -> usize {
+    let name = view(b)
+    match name {
+        "a" {
+            b[0] = 1
+            return name.len
+        }
+        _ { return 0 }
+    }
+}
+fn main() {}

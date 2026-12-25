@@ -1,0 +1,6 @@
+// expect: E002
+fn f(t: str) -> i32 {
+    let n = match t { "a" { 1 } _ { 2 } }
+    return n
+}
+fn main() { print(f("a")) }

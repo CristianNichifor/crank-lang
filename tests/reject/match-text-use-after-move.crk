@@ -1,0 +1,10 @@
+// expect: E160
+fn sink(b: Buffer(u8)) {}
+fn f(b: Buffer(u8)) -> usize {
+    match view(b) {
+        "a", "bc" { sink(move b) }
+        _ {}
+    }
+    return b.len
+}
+fn main() {}

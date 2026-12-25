@@ -1,0 +1,8 @@
+// expect: E702
+fn f(t: str) {
+    match t {
+        "a" { print(1) }
+        "b" { print(2) }
+    }
+}
+fn main() { f("a") }

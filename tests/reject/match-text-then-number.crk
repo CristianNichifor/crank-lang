@@ -1,0 +1,9 @@
+// expect: E701
+fn f(t: []u8) {
+    match t {
+        "a" { print(1) }
+        2 { print(2) }
+        _ {}
+    }
+}
+fn main() { f(view("a")) }

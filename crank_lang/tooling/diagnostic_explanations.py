@@ -68,7 +68,7 @@ MEANINGS = {
     'E701': 'Incompatible match arms.',
     'E702': 'Non-exhaustive match.',
     'E703': 'Unsupported pattern form.',
-    'E704': 'Invalid borrowed match.',
+    'E704': 'This value cannot be matched, or not with match borrow.',
     'E705': 'Unsupported constant expression or initializer.',
     'E706': 'Constant evaluation would trap or exceed the type range.',
     'E707': 'Cyclic constant definitions.',
