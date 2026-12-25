@@ -42,7 +42,6 @@ from crank_lang.backends.shared.backend_access import plan_index, plan_range
 from crank_lang.backends.shared.function_index import FunctionIndex
 from crank_lang.backends.c.native_bounds import NativeBoundsFacts
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
-from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.support.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, masked_count, proven_floor_divisor,
                                  proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
@@ -678,7 +677,6 @@ class CBackend(NativeBoundsFacts):
         self.lines = []
         self.indent = 0
         self.env = {}
-        self.nonnegative_bindings = set()
         self.caps = []
         self.scopes = CleanupScheduler()
         self.loops = []
@@ -3234,7 +3232,7 @@ class CBackend(NativeBoundsFacts):
             self.line(f"__builtin_memcpy(&{word}, ({source}).data + {at}, {width});")
             self.little_endian(word, ty)
             return word
-        if name in {"print", "assert", "assert_equal", "fail", "sqrt"}:
+        if name in {"print", "assert", "assert_equal", "fail"}:
             values = self.eager(args)
             if name == "print":
                 if self.concurrent: self.line("UNI_PRINT_LOCK();")
@@ -3257,9 +3255,6 @@ class CBackend(NativeBoundsFacts):
                 result = self.temporary(ty, f"({self.ctype(ty)}){{.failed={code}{data}}}")
                 if " + " in code: self.line(f"UNI_ASSUME({result}.failed != 0);")  # as a try maps it
                 return result
-            if not never_negative(args[0], self.nonnegative_bindings):
-                self.line(f"if ({values[0]} < 0) {self.trap('R008', 'sqrt requires a nonnegative argument')};")
-            return self.temporary(ty, f"__builtin_sqrt({values[0]})")
         foreign = name in self.foreign_functions
         fn = self.foreign_functions[name] if foreign else self.ir.functions[name]
         parameters = [Parameter(p.attrs["type"], p.attrs["mutable"], p.attrs.get("readonly", False)) for p in fn.attrs["params"]]
@@ -4186,7 +4181,6 @@ class CBackend(NativeBoundsFacts):
                 name = self.fresh(n.value)
                 self.filled_array(initializer, ty, destination=name)
                 self.env[n.value] = name
-                record_binding(n, self.nonnegative_bindings)
                 return
             value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
             if n.attrs.get("arena_backing_storage"):
@@ -4198,7 +4192,6 @@ class CBackend(NativeBoundsFacts):
             name = self.fresh(n.value)
             self.line(f"{self.ctype(ty)} {name} = {self.adapt(value,ty if ty.name == 'slice' else self.ty(n.children[0]),ty)};")
             self.env[n.value] = name
-            record_binding(n, self.nonnegative_bindings)
             if owns(ty,self.ir.records):
                 self.scopes.current.add_owner(name, ty)
                 self.clear(value,self.ty(n.children[0]))
@@ -4663,7 +4656,6 @@ class CBackend(NativeBoundsFacts):
                 self.counter = 0
                 self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
                 self.raw_arrays = {}
-                self.nonnegative_bindings = set()
                 self.raw_backings = []
                 # One walk for every scan before the body. Nothing up to
                 # monotone_offsets changes the IR; emission never sees the index.

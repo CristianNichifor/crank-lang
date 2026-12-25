@@ -48,7 +48,7 @@ export extern "C" fn short_circuit() -> bool {
     return (false and explode()) or (true or explode())
 }
 
-export extern "C" fn root(value: f64) -> f64 { return sqrt(value) }
+export extern "C" fn root(value: f64) -> f64 { return float.sqrt(value) }
 fn main() -> i32 { assert_equal(forward(3), 6) return 0 }
 
 test "recursion and forward specialization" {

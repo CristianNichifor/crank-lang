@@ -207,7 +207,8 @@ backends agree bit for bit: `float.sqrt`, `float.abs`, `float.floor`,
 - `float.sqrt` of a negative number is NaN and does not trap. This removes
   the inconsistency in section 2 and removes a branch that can block
   vectorisation where Clang cannot prove the sign. Bare `sqrt` keeps its
-  trap, so no existing program changes silently.
+  trap, so no existing program changes silently. (Since 2026-12-25 bare `sqrt`
+  is E384 and no trap remains.)
 - `float.min/max` are IEEE 754-2019 minimum/maximum: NaN if either operand
   is NaN, and `-0.0 < +0.0`. That is Wasm's `f64.min`; emitted C spells it
   out rather than calling `fmin`, which ignores NaN.
@@ -508,7 +509,7 @@ records it. The block is full: an eleventh error needs a new assignment.
 | E381 | malformed numeric literal, or literal outside its type |
 | E382 | constant operation that always traps (zero divisor, shift count, constant overflow) |
 | E383 | numeric type not admitted in this boundary position |
-| E384 | removed bare spelling (`wrapping_add`, `wrapping_mul`) |
+| E384 | removed bare spelling (`wrapping_add`, `wrapping_mul`, `sqrt`) |
 | E385 | invalid vector shape or element type |
 | E386 | lane or shuffle index is not a comptime constant in range |
 | E387 | vector operation not defined for this element type |
@@ -521,7 +522,7 @@ Runtime faults reuse R002 (range) and R005 (division); shifts report R007.
 ## 14. Open questions for the owner
 
 1. **`sqrt` of a negative number.** Rule F3 makes `float.sqrt` return NaN
-   and leaves bare `sqrt` trapping until it is removed. *Recommendation:*
+   and left bare `sqrt` trapping until it was removed on 2026-12-25. *Recommendation:*
    accept; it makes SPEC.md:569 true without exception. The alternative is to
    document `sqrt` as the one trapping float operation.
 2. **Fused multiply-add.** Wasm has no scalar FMA instruction outside relaxed

@@ -435,7 +435,7 @@ node runtime/js/wasm-call.mjs outputs/direct-scalar factorial 5
 
 This supports every numeric scalar plus bool/void, checked arithmetic/casts,
 local bindings and assignment, calls/recursion, concrete generic specializations,
-if/while, break/continue, short-circuit booleans, assertions and sqrt. Stage 2 adds
+if/while, break/continue, short-circuit booleans, assertions and `float.sqrt`. Stage 2 adds
 fixed arrays, records, plain enums and exhaustive matching, structural equality,
 aggregate arguments/results, and mutable parameters with checked addressable storage.
 Slice views, checked ranges, inferred-origin returns, and read-only/mutable for-loops

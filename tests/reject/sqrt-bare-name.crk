@@ -1,0 +1,4 @@
+// expect: E384
+fn main() {
+    print(sqrt(4.0))
+}

@@ -56,7 +56,7 @@ MEANINGS = {
     'E377': 'Invalid conversion involving a pointer or function.',
     'E380': 'Invalid argument types for an integer operation.',
     'E382': 'A checked arithmetic operation is known to trap.',
-    'E384': 'An integer operation needs its qualified name.',
+    'E384': 'A number operation needs its qualified name.',
     'E385': 'Invalid vector element type or lane count.',
     'E386': 'Invalid compile-time lane index.',
     'E387': 'The operation does not support this vector element type.',
