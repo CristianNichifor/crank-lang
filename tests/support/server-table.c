@@ -71,6 +71,9 @@ static int checks(void) {
     snprintf(much, sizeof much, "0,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
     CHECK(!granted(door, much) && uni_net_serve(0, table, 1, 0, 0) == -1 && ask(2, 0, 0) == -1);
     snprintf(grant, sizeof grant, "3,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
+    /* What the signals did before comes back at the end. */
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGINT, SIG_IGN);
     CHECK(granted(door, grant) == 1 && ask(0, 0, 0) == 3 && ask(1, 0, 0) == (uni_i64)words);
 
     /* Nothing works before the table is open, a table of another size is none, and it opens once. */
@@ -155,7 +158,7 @@ static int checks(void) {
 
     CHECK(ask(7, 0, 0) == 0 && ask(7, 0, 0) == -1 && ask(9, (uni_u64)e, 0) == -1 && uni_net_serve_write(table, words, (uni_u64)e, bytes, 1) == -1);
     struct sigaction after;
-    CHECK(!sigaction(SIGTERM, 0, &after) && after.sa_handler == SIG_DFL && !sigaction(SIGINT, 0, &after) && after.sa_handler == SIG_DFL);
+    CHECK(!sigaction(SIGTERM, 0, &after) && after.sa_handler == SIG_DFL && !sigaction(SIGINT, 0, &after) && after.sa_handler == SIG_IGN);
     /* Every socket of the server is closed: the clients see the end. */
     int peers[] = {first, second, third, fourth, fifth, sixth, seventh};
     for (unsigned i = 0; i < sizeof peers / sizeof *peers; ++i) {
