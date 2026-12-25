@@ -4,7 +4,7 @@
 program gets the open listener, takes clients and gives each a deadline. All memory for the
 connections comes from the allocator that the program passes, once, at the start. It runs on Linux in
 native programs. The design, with what is not built yet, is in
-[large-servers-design.md](../design/large-servers-design.md); slice S1 of it is built. For up to eight clients
+[large-servers-design.md](../design/large-servers-design.md); slices S1 and S2 of it are built. [The HTTP service](../../applications/http_service/README.md) uses it. For up to eight clients
 and code that waits for one of them, [core:listener](listener.md) is simpler.
 
 ```sh
@@ -173,12 +173,15 @@ The flags are those of [core:listener](listener.md#the-grant), with these differ
 | Flag | Meaning |
 | --- | --- |
 | `--max-connections N` | 1 to 10,000. The launcher raises its soft limit of descriptors to N + 64 and refuses to start where the hard limit is lower |
+| `--max-per-address N` | connections of one address at once, where an IPv6 /64 counts as one address. Required when a range goes beyond loopback. Behind a proxy all clients have its address: give the number of connections |
 | `--stop-timeout SECONDS` | from the signal to the kill; 10 without it |
 | `--timeout SECONDS` | the program is asked to stop after this long, with the same time to do it; the status is 1 |
 
 - As many clients as there are places wait in the queue of the system, at least 128 and at most `net.core.somaxconn`.
 - The kernel holds about 64 KiB of unread bytes for a client.
-- There is no limit for one address yet: a single client may take every place. It comes with slice S2.
+- What is beyond `--max-per-address` is closed before a byte is read, like a peer outside the ranges. The runtime counts the places
+  when a client comes, which takes about 8 instructions for each place, and only with a limit below `--max-connections`.
+- Someone with an IPv6 /56 or /48 has many /64 networks. The limit slows them down and does not stop them.
 
 A program uses `core:listener` or `core:server`, not both; the launcher refuses it. A [permissions] table must give the code that uses the server
 `listen` and `clock`, which `open` needs already, and `network` for `read`, `write` and `address`. Without one of them it is E410. No call of the library or the runtime opens a socket, binds, listens or connects.

@@ -2326,8 +2326,8 @@ sees it, and at most N connections, 1 to 8, are open at once.
 - A program without `core:listener` has the same generated code as without the module.
 
 [`core:server`](docs/reference/server.md) holds up to 10,000 clients in one loop, on Linux in native
-builds. The launcher and its flags are the same, with `--max-connections` up to 10000; no call opens a
-socket, binds, listens or connects.
+builds. The launcher and its flags are the same, with `--max-connections` up to 10000 and `--max-per-address` for one
+address or IPv6 /64, which a range beyond loopback requires; no call opens a socket, binds, listens or connects.
 
 - `server.open(move host, mut allocator)` takes the listener and allocates its whole table from that
   allocator; nothing is allocated later. A `Server` must be consumed by `server.close`,
