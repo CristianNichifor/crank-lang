@@ -221,10 +221,11 @@ def install_wasi_files(backend, needed):
     if "file_close" in needed:
         functions["file_close"] = imports["fd_close"]
     if "file_sync" in needed:
-        # Wasmtime syncs files but no directory: badf, for a handle that is open.
+        # Wasmtime syncs files but no directory: badf, for a handle that is open. node:wasi on Windows: perm.
         cause = 1
         functions["file_sync"] = define(1, 1, (
-            local_get(0) + call(imports["fd_sync"]) + local_set(cause) + when(equal(cause, 8), answer(NO_SYNC))
+            local_get(0) + call(imports["fd_sync"]) + local_set(cause)
+            + b"".join(when(equal(cause, errno), answer(NO_SYNC)) for errno in (8, 63))
             + i32(FAILED) + i32(0) + local_get(cause) + OP["select"]))
     if "file_modified_ns" in needed:
         file, out, capacity, cause = range(4)

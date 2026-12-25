@@ -242,7 +242,6 @@ static int uni_host_file_write(int file, const uni_u8 *data, uni_u32 count) {
     return 0;
 }
 static int uni_host_file_close(int file) { return uni_wasi_fd_close(file); }
-/* Wasmtime syncs files but no directory: badf, for a handle that is open. */
 static int uni_host_file_modified_ns(int file, uni_u8 *out, uni_u32 capacity) {
     if (file<0 || capacity<8) return UNI_FILE_FAILED;
     uni_u64 stat[8];
@@ -269,7 +268,9 @@ static int uni_host_file_kind(int file) {
     return UNI_FILE_UNAVAILABLE;
 }
 static int uni_host_file_truncate(int file, uni_u64 size) { return size>>63 || uni_wasi_fd_filestat_set_size(file,size) ? UNI_FILE_FAILED : 0; }
-static int uni_host_file_sync(int file) { int cause=uni_wasi_fd_sync(file); return cause==8 ? UNI_FILE_NO_SYNC : cause ? UNI_FILE_FAILED : 0; }
+/* Wasmtime syncs files but no directory: badf, for a handle that is open.
+   node:wasi on Windows answers perm for one. */
+static int uni_host_file_sync(int file) { int cause=uni_wasi_fd_sync(file); return cause==8 || cause==63 ? UNI_FILE_NO_SYNC : cause ? UNI_FILE_FAILED : 0; }
 /* fd_readdir fills a buffer with 24-byte records (next cookie, inode, name
    length, type), each before its name, and cuts the last one short. Wasmtime
    looks at every entry of the directory in each call, so a buffer that fills

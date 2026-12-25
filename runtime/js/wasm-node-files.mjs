@@ -11,7 +11,7 @@ import {openSync, readSync, writeSync, closeSync, fsyncSync, fchmodSync, fstatSy
 const openat = process.platform === 'linux' && existsSync('/proc/self/fd');
 const {O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_APPEND, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK} = constants;
 
-const FAILED = -1, UNAVAILABLE = -2, LINK = -3, EXISTS = -6, DIRECTORY = -7, NOT_REGULAR = -9, INVALID_PATH = -10, NOT_EMPTY = -11;
+const FAILED = -1, UNAVAILABLE = -2, LINK = -3, EXISTS = -6, DIRECTORY = -7, NOT_REGULAR = -9, INVALID_PATH = -10, NOT_EMPTY = -11, NO_SYNC = -13;
 const CAUSES = {ENOENT: -4, EACCES: -5, EPERM: -5, EROFS: -5, EEXIST: EXISTS, EISDIR: DIRECTORY, ENOTDIR: -8,
   ENXIO: NOT_REGULAR, ENAMETOOLONG: INVALID_PATH, ELOOP: LINK, ENOTEMPTY: NOT_EMPTY};
 const failure = error => CAUSES[error.code] ?? FAILED;
@@ -160,7 +160,13 @@ export const nodeFiles = {
       return 0;
     } catch { return FAILED; }
   },
-  sync(handle) { try { retryInterrupted(fsyncSync, handle); return 0; } catch { return -1; } },
+  sync(handle) {
+    try { retryInterrupted(fsyncSync, handle); return 0; } catch {
+      // Windows flushes no directory: it is open for reading only.
+      try { if (process.platform === 'win32' && fstatSync(handle).isDirectory()) return NO_SYNC; } catch { /* failed */ }
+      return FAILED;
+    }
+  },
   modifiedNs: fileModifiedNs,
   size(handle) { try { return retryInterrupted(fstatSync, handle, {bigint: true}).size; } catch { return -1n; } },
   kind(handle) {
