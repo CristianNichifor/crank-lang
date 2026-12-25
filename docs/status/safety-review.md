@@ -115,6 +115,13 @@ moves, `defer`, failing calls and `Cleanup`. A model that shares nothing with th
 compiler gives the expected output with every cleanup, or the first wrong step.
 `tests/test_ownership_programs.py` runs a fixed set of seeds.
 
+Four more generators in `tools/checks` compare each backend with a Python model:
+`number_programs.py` (integer arithmetic at the limits of every width, with traps),
+`branch_programs.py` (places that several branches read and write),
+`closure_programs.py` (closures that are passed, forwarded and stored) and
+`task_sharing.py` (what tasks may share, also under the thread and address
+sanitizers). `tests/test_program_generators.py` runs a few seeds of each.
+
 On 2026-12-24 it ran 6,000 programs on the new borrow rules and 600 on the final
 branch. No wrong program was accepted. Compiled code showed no leak, no double
 cleanup and no wrong order, except finding 9:
