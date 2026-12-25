@@ -281,6 +281,12 @@ class CleanupScheduler:
                             or (identity is not None and owner.identity is identity) else owner
                             for owner in scope.owners]
 
+    def renew(self, value) -> None:
+        """Track an owner again: its binding got a new value after a move."""
+        for scope in self.scopes:
+            scope.owners = [replace(owner, forgotten=False) if owner.value == value and not owner.temporary else owner
+                            for owner in scope.owners]
+
     def forgotten(self, value) -> bool:
         return any(owner.forgotten and owner.value == value for scope in self.scopes for owner in scope.owners)
 

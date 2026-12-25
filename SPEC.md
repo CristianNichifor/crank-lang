@@ -904,12 +904,38 @@ a mutable alias, possibly through buffer elements (`h.bytes = move fresh`,
 `rows[i].bytes = try fill(n)`), may be replaced with `=`. The right-hand side
 is evaluated first, so a failing `try` leaves the record intact; then the old
 owner is destroyed exactly once and the new one is stored. The new owner must be
-fresh or moved. Replacing a whole owning binding, or a field through a read-only
-place or view, stays rejected (E160/E110). When the place may hold Arena-backed
-storage, the destruction is a use of every Arena the old owner may come from:
-each local one must still be live at the assignment (E172).
+fresh or moved.
 
-No partial moves, implicit owner duplication, replacement of owning bindings,
+A `mut` local that owns storage gets another value in the same way
+(`name = try clone(mut heap, other)`): the right-hand side runs first, a `try`
+that fails there leaves the old value (unless the right side moved it), and the old
+value is destroyed exactly once before the new one is stored. The right-hand side may read the old value or
+move it (`list = grown(move list)`). After a move the name is empty: nothing is
+destroyed, and the name is live again, also inside a loop. A name moved on only
+one of two paths may get a value too, unless its type has a `Cleanup` impl or must
+be consumed; those need the same state on every path (E332, E331, see "Infallible
+destruction" and "Values that must be consumed"). A view of the old value may not be
+used afterwards (E172), and a task that has it on loan must be joined first (E172).
+A pending deferred call reads the value that the name holds at the exit. An arena
+itself cannot be replaced, since other owners may take their storage from it (E160).
+
+Replacing a whole owner through a `mut` parameter, a mutable alias or an element, or
+a field through a read-only place or view, stays rejected (E160/E110). When the
+place may hold Arena-backed storage, the destruction is a use of every Arena the old
+owner may come from: each local one must still be live at the assignment (E172).
+
+One field may be moved out of a record that ends there: `return move p.items`,
+`let items = move p.items` or `mut items = move p.items`, always as the whole value of the
+statement. It means `let P { items: taken, ... } = move p` followed by the statement
+with `move taken`. So `p` must be a local or an owned parameter of a record type without a
+`Cleanup` impl of its own (E332) and without fields that are private to another module
+(E206); a pending deferred call may not use it (E160), and using it afterwards is E160 as after
+`move p`. The other owning fields are destroyed at once, in reverse declaration order,
+before the statement finishes and so before deferred calls and other locals; one
+that must be consumed is E331. A field of a field, of an element or of a borrowed record, and
+`move p.items` as an argument or inside a larger expression, stay E160.
+
+No other partial moves, no implicit owner duplication, no
 slices stored in arrays, buffers or contexts, or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
 below. A bare slice result is read-only. Writable slices can be returned
@@ -1059,7 +1085,8 @@ loop without a reachable `break`) stays usable after the branch. A loop may move
 owner declared outside it only on a path that leaves the loop. A move that a later
 iteration could follow, in the condition, or before a `continue` or the end of the
 body, is E160. After the loop, an owner moved before one of its `break`s is possibly
-moved. Moves cannot invalidate a pending deferred
+moved. A local that was moved before a loop and gets a value in it is possibly
+moved after the loop as well. Moves cannot invalidate a pending deferred
 use, an earlier operand/argument, or an active assignment destination. The analysis
 may reject valid programs whose safety requires path-sensitive reasoning.
 
@@ -1470,7 +1497,7 @@ it does not prove that a runtime condition selects only one of several origins.
 
 Arguments, operands, and fields evaluate left to right. Assignment establishes its
 destination before the right side; compound assignment also snapshots the left
-value. The replacement of an owning field is the exception: its right side runs first.
+value. The replacement of an owning field or local is the exception: its right side runs first.
 When the destination is inside an element of a buffer or a slice, the right side may
 read the root that holds it (`xs[0] = f(xs)`) but may not lend it `mut` or move it
 (E172), whatever the operator: the call could move or release the element. Bind the
@@ -1540,7 +1567,8 @@ ends the value by destructuring it. For a type with `impl cleanup.MustConsume fo
 or a record or enum that contains one, an implicit destruction on a normal exit
 is E331: reaching the end of its scope or function, `return`, `break`,
 `continue`, an ignored result, an assignment over it, or a move on only one
-path to a join. The value must be moved: into its consuming function, to the
+path to a join. A `mut` local that was moved may get another such value, which must be
+consumed in turn; inside a loop that is before the next iteration and before a `break`. The value must be moved: into its consuming function, to the
 caller or into a container. On a `try` propagation path, and on `fail ...`,
 it is destroyed by its ordinary plan and no second error is
 produced. The check is static and emits no code. A marker on a type that is
@@ -1574,7 +1602,8 @@ enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
 catches its own failures. Calling `Cleanup.cleanup` from source is E333. A value
 whose type has a `Cleanup` impl, or that contains one, moved on only some paths
 to a join is E332, as is moving one from outside a loop before a `break` (move it
-before a `return`, or after the loop), destructuring a value whose own type has a
+before a `return`, or after the loop), giving one that was moved before a loop a value
+that it still holds at the next iteration or at a `break`, destructuring a value whose own type has a
 `Cleanup` impl, or binding its payload in a consuming match (it is destroyed whole, so
 use `match borrow`). So at every scope exit each such local is
 statically either live or moved, and no backend keeps a drop flag. A type with
@@ -1588,7 +1617,7 @@ temporary, or in the callee it was moved to. It runs on the whole value before
 the value's owning fields are released. A value moved away is not dropped where
 it was. A `let` of a `Cleanup` value whose binding is never used after its
 initialiser is warning W330, since last-use timing destroys it at once; a
-`defer` that uses it keeps it to the end of the block. Assigning to a field
+`defer` that uses it keeps it to the end of the block. Assigning to a field or a local
 that holds a `Cleanup` value drops the old value once, before the store.
 
 ### Additions bounded by call count

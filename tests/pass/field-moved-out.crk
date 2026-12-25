@@ -1,0 +1,57 @@
+// The one field that a record is taken apart for: the others end there, in reverse order, before the deferred calls.
+import "base:cleanup"
+import "base:mem"
+
+type Token { id: i32 }
+impl cleanup.Cleanup for Token {
+    fn cleanup(self: mut Self) { print(self.id) }
+}
+type Pack { first: Token, items: Buffer(i32), last: Token, n: i32 }
+type Two(comptime T: Type) { a: T, b: T }
+
+fn pack(n: i32) -> mem.Error!Pack {
+    mut heap = system_allocator()
+    return Pack { first: Token { id: n }, items: try buffer.fill(mut heap, 3, n), last: Token { id: n + 1 }, n }
+}
+fn items(n: i32, early: bool) -> mem.Error!Buffer(i32) {
+    mut p = try pack(n)
+    defer print(50)
+    let token = Token { id: 60 }
+    p.items[0] = p.n * 2
+    if early { return move p.items }
+    print(token.id + 1)
+    return move p.items
+}
+fn of(p: Pack) -> Token { return move p.last }
+fn first(comptime T: Type, two: Two(T)) -> T { return move two.a }
+fn locals() -> mem.Error!i32 {
+    mut heap = system_allocator()
+    mut p = try pack(10)
+    let old = move p.items
+    p = try pack(20)
+    mut list = move p.items
+    try buffer.grow(mut list, 8)
+    try buffer.push(mut list, old[0])
+    let lone = first(Two(Buffer(i32)) { a: try clone(mut heap, old), b: move list })
+    for i in 0..3 {
+        let q = try pack(30 + i as i32)
+        let last = move q.last
+        print(last.id)
+    }
+    return lone[0] + first(Two(i32) { a: 3, b: 4 })
+}
+fn probe() -> mem.Error!i32 {
+    let early = try items(1, true)
+    let late = try items(2, false)
+    let token = of(try pack(5))
+    print(token.id)
+    return early[0] + late[0] * 10 + try locals()
+}
+fn main() {
+    print(probe() catch -1)
+    print(live_allocations())
+}
+test "a field may be moved out where its record ends" {
+    assert_equal(probe() catch -1, 55)
+    assert_equal(live_allocations(), 0)
+}

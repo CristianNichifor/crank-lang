@@ -388,10 +388,10 @@ def check_own_call(checker, n, ty):
 def implicit_copies(probe):
     """E160: an own fn is an owner, so a plain use that would copy it is rejected.
 
-    Allowed: calling it, `move f`, `ref f`, and passing it to a read-only
-    `ref` parameter. The rewritten value holds an arena buffer and so is an
-    owner for the final check too; reporting here keeps the diagnostic on
-    the source name rather than on the synthesised enum.
+    Allowed: calling it, `move f`, `ref f`, giving it another value, and
+    passing it to a read-only `ref` parameter. The rewritten value holds an
+    arena buffer and so is an owner for the final check too; reporting here
+    keeps the diagnostic on the source name rather than on the synthesised enum.
     """
     from crank_lang.frontend.frontend import Fault
     diagnostics = []
@@ -413,6 +413,8 @@ def implicit_copies(probe):
                             allowed.add(id(arg))
             elif kind == "prefix" and node.value in {"move", "ref"} and node.children:
                 allowed.add(id(node.children[0]))
+            elif kind == "assign":
+                allowed.add(id(node.children[0]))  # it gets another value; the one it has is not read
         for node in owners:
             if id(node) not in allowed:
                 diagnostics.append(Fault("E160", f"Using {node.value} would copy an owning closure",

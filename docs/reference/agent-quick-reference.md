@@ -134,7 +134,10 @@ test "modes at the call site" {
 An owner (a `Buffer`, a record that holds one, a token) is moved with
 `move value`; a second use after a move is E160. After
 `if done { return move value }` the value is still usable. In a loop, leave it
-(`return`, `break`) after moving an owner from outside. A function may return a
+(`return`, `break`) after moving an owner from outside. A `mut` owner may get
+another value, also after a move: `name = try clone(mut heap, other)`. One field
+leaves a record that ends there with `return move p.items` or
+`let items = move p.items`. A function may return a
 borrow of a `ref` parameter, such as `fn payload(e: ref Entry) -> []u8`.
 
 ### Slice parameters borrow the argument

@@ -537,7 +537,8 @@ fn example() -> mem.Error!usize {
 - Buffers and aggregates containing buffers are move-only. `move value` transfers
   the complete binding; `clone(mut heap, buffer)` explicitly duplicates storage and can fail.
 - Array/record/enum construction can take moved owners. Partial field/element moves
-  and replacing owning bindings are rejected. Owning buffers support scoped
+  are rejected, except for one field of a record that ends there. A `mut` local or an owning field may get another owner; the old one
+  is destroyed before the store. Owning buffers support scoped
   read-only element iteration without copying owners.
 - Parameters of owning types consume their arguments. Slice parameters borrow;
   mutable parameters require an explicit `mut` call argument.

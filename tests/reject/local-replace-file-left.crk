@@ -1,0 +1,9 @@
+// expect: E331
+// A second file must be closed like the first.
+import "core:host" as core_host
+import "core:fs"
+fn main(host: core_host.Host) -> fs.Error!void {
+    mut file = try fs.open_path(host.anywhere, [1]u8 { 120 })
+    try fs.close(move file)
+    file = try fs.open_path(host.anywhere, [1]u8 { 121 })
+}

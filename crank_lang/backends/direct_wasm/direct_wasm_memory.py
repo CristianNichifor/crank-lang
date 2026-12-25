@@ -3788,6 +3788,10 @@ class MemoryEmitter(FunctionEmitter):
             part, address = self.reuse(self.place(lhs), Ty("u32"))
             code += part
             slot, value = local_get(address), local_get(offered)
+            if lhs.kind == "name" and self.backend.destruction.calls_drop(ty) and self.cleanup.forgotten(self.env[lhs.value]):
+                code += self.write(slot, value, ty) + self.clear(value, ty, rhs)  # the old value was moved
+                self.cleanup.renew(self.env[lhs.value])
+                return code
             return code + self.destroy(slot, ty) + self.write(slot, value, ty) + self.clear(value, ty, rhs)
         if k == "assign":
             lhs, rhs = n.children

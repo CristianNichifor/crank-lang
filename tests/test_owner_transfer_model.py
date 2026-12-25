@@ -195,7 +195,8 @@ fn main() -> Error!void {
 '''
         for operation, code in (
             ('arena_reset(mut space) print(out.bytes[0])', 'E172'),
-            ('let bytes = move out.bytes', 'E160'),
+            ('let bytes = move out.bytes', 'E332'),  # taken apart as in the next line
+            ('print(buffer.capacity(move out.bytes))', 'E160'),
             ('let Token { bytes: data } = move out', 'E332'),
         ):
             with self.subTest(operation=operation), tempfile.TemporaryDirectory() as work:

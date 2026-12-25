@@ -1,0 +1,10 @@
+// expect: E331
+// The first file would stay open.
+import "core:host" as core_host
+import "core:fs"
+fn last(first: core_host.FileAccess, second: core_host.FileAccess) -> core_host.FileAccess {
+    mut file = move first
+    file = move second
+    return move file
+}
+fn main() {}

@@ -420,6 +420,9 @@ class Interpreter:
         for scope in reversed(self.scopes):
             if name in scope: return scope[name]
         raise Fault("R003", f"No runtime binding for {name}", n.token)
+    def scope_resources(self, name):
+        """The resources of the block that declares this local."""
+        return next(owned for scope, owned in zip(reversed(self.scopes), reversed(self.resource_scopes)) if name in scope)
     def equal_values(self, a, left, b, right, n):
         left, right = self.resolve(left), self.resolve(right)
         if left.name == "error" and left != right:
@@ -784,8 +787,8 @@ class Interpreter:
             self.consume(incoming)
             old = dest.get()
             # The new owner joins the scope that owned the old one: it dies with the record.
-            owner = self.resource_owner(old)
-            self.release(old, n.children[0].attrs["resolved"])
+            owner = self.resource_owner(old) if n.children[0].kind != "name" else self.scope_resources(n.children[0].value)
+            if old is not None: self.release(old, n.children[0].attrs["resolved"])
             dest.set(incoming)
             self.mark_bound(incoming, True)
             self.transfer(incoming, owner)

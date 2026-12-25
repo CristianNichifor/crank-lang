@@ -1,0 +1,3 @@
+import "base:mem"
+
+pub type Pack { items: Buffer(i32), private count: i32 }

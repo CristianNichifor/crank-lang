@@ -1583,6 +1583,7 @@ def _evaluate_table(declaration, ty, values, evaluate):
     return StaticTable(declaration.value, ty, [_evaluate_constant(item, ty.elem, values, evaluate) for item in init.children])
 
 
+_FIELD_TAKERS = frozenset({"return", "bind"})  # a field may be moved out of a record as their whole value
 _STATEMENT_BINDERS = frozenset({"bind", "param", "destructure"})  # the kinds _statement_bindings answers for
 
 
@@ -4442,6 +4443,8 @@ class Checker(ViewTypes):
                     if n.attrs.get("catch_held"): self.failed_catches.add(n.value)
                     self.declare_failed(n)
                     index += 1; continue
+                if n.kind in _FIELD_TAKERS and n.children and (taken := self.field_taken(n)) is not None:
+                    body.insert(index, taken); n = taken
                 try: self.stmt(n)
                 except Fault as e:
                     if "catch_follow" in n.attrs and n.value is not None and str(n.value).startswith("@"):
@@ -4700,6 +4703,25 @@ class Checker(ViewTypes):
         n.attrs.update({"resolved": ty, "borrow_alias": True, "alias_mutable": True})
         declared = self.scopes[-1][n.value] = Binding(ty, True, True, True)
         if self.index_sink is not None: self.index_declaration(n.value, declared, n)
+    def field_taken(self, n):
+        """return move p.f, let t = move p.f: p ends here, as by let P { f: taken, ... } = move p before the statement.
+
+        Returns that statement and leaves `move taken` in n, or None when p is no record of this function."""
+        moved = n.children[0]
+        if moved.kind != "prefix" or moved.value != "move" or moved.children[0].kind != "member": return None
+        place = moved.children[0]
+        owner = place.children[0]
+        if owner.kind != "name": return None
+        binding = next((scope[owner.value] for scope in reversed(self.scopes) if owner.value in scope), None)
+        if binding is None or isinstance(binding, FailedBinding) or binding.borrowed_alias: return None
+        declaration = self.nominal_declaration(binding.ty, n)
+        if declaration is None or declaration.kind != "type" or all(f.value != place.value for f in declaration.children): return None
+        taken = f"@taken_{place.token.start}"
+        pattern = {f.value: Node("destructure_field", place.token,
+                                 taken if f.value == place.value else f"_@{f.value}@{place.token.start}") for f in declaration.children}
+        moved.children = [Node("name", place.token, taken)]
+        return Node("destructure", moved.token, binding.ty.name, [Node("prefix", moved.token, "move", [owner])],
+                    {"type": binding.ty, "pattern": pattern, "field_taken": place.value})
     def check_destructure(self, n):
         from crank_lang.semantics.ownership import owns
         ty = n.attrs["type"]
@@ -4717,13 +4739,15 @@ class Checker(ViewTypes):
         # Privacy first: the field checks below name every field, private ones
         # included, so they run only where the fields are visible.
         if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
-            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here", n)
+            self.fail(self.private_code(declaration), f"{self.display(declaration)} has private fields and cannot be destructured here"
+                      if "field_taken" not in n.attrs else
+                      f"{self.display(declaration)} has private fields, so {n.attrs['field_taken']} cannot be moved out of it here", n)
         root = source.children[0] if source.kind == "prefix" and source.value == "move" else source
         bindings = self.pattern_bindings(n, declaration, pattern, self.scopes[-1], root)
         for binding in bindings:
             declared = self.scopes[-1][binding.value] = Binding(binding.attrs["type"], False,
                 view_sources=self.view_sources(source) if self.view_value(binding.attrs["type"]) else None)
-            if self.index_sink is not None: self.index_declaration(binding.value, declared, binding)
+            if self.index_sink is not None and "field_taken" not in n.attrs: self.index_declaration(binding.value, declared, binding)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
     def unread_pattern(self, arm, payload):
         """E190 when the body of an arm is only { field }, as in E.A { at }, E.B { at } { ... }."""
@@ -4746,7 +4770,7 @@ class Checker(ViewTypes):
         bindings = []
         for field in declaration.children:
             binding = pattern[field.value]
-            if self.index_sink is not None:
+            if self.index_sink is not None and n.attrs.get("field_taken", field.value) == field.value:
                 self.index_sink.pattern_field(binding.token, field.value, field, field.attrs["type"])
             if binding.value in self.integer_params or binding.value in self.generics:
                 self.fail("E180", "Cannot shadow a compile-time parameter", binding)

@@ -27,7 +27,7 @@ The slice adds no new alias binding or syntax. It admits the existing call-argum
 1. **Single evaluation.** The root place, each index and the field path are evaluated exactly once, left to right in argument order. The index is bounds-checked against `len` (not capacity) at capture time. An index in spare capacity traps before anything changes.
 2. **Reservation span.** The whole transitive root is reserved exclusively from the moment that argument's place is captured, through the evaluation of every later argument and through the call itself. A later argument that propagates with `try` releases the reservation during unwinding. No element value has changed at that point, because the call has not started.
 3. **Rejected while reserved.** The same root cannot be reached through another route during the span: a later or earlier argument reading the root or a sibling field, a helper call taking the root, a redirected `mut []T` descriptor, push, pop, grow, or a move of the root or its owner. Detection works at binding granularity, as for existing mutable arguments.
-4. **No owner replacement.** Through the projected `mut` parameter, the callee can mutate scalar fields and the elements of an inner copyable buffer. It cannot replace or move an owning field. The existing "Replacing an owning binding" and partial-move rejections apply unchanged. No borrowed owner value escapes.
+4. **No owner replacement.** Through the projected `mut` parameter, the callee can mutate scalar fields and the elements of an inner copyable buffer. It cannot replace or move an owning field. The rejections of partial moves and of replacing a borrowed owner apply unchanged. No borrowed owner value escapes.
 5. **No alias lifetime.** The reservation ends when the call returns. There is no drop candidate, and cleanup timing is unchanged.
 6. **Deferred projections (reviewer ruling).** `defer f(mut items[i].field)` keeps existing defer semantics. The binding identities of `items` and `i` are captured at registration. The place, the index and the bounds check are evaluated at cleanup, against the backing and `len` current at that moment. Registration does not reserve the root, so push, pop and grow between registration and exit stay legal. Moving the root is rejected, as for any deferred use. An index that is out of range at cleanup traps during cleanup. A backend must not compute an element address at registration: after a relocating grow, the deferred write must land in the new slab (matrix row M6). If a backend cannot meet this, the deferred form is rejected in slice 1 rather than captured early.
 
@@ -61,7 +61,7 @@ A fallible builder keeps `0 <= k <= capacity`. When a language error unwinds the
 
 ### Ownership transfer
 
-A named owner moves only with `move name`. A fresh owning expression transfers directly. A whole-buffer move carries the prefix and release obligation together. Partial moves of fields or elements, replacement of owning bindings, and shadowing an owning binding are rejected. [existing]
+A named owner moves only with `move name`. A fresh owning expression transfers directly. A whole-buffer move carries the prefix and release obligation together. Partial moves of fields or elements and shadowing an owning binding are rejected, except for one field of a record that ends there (`return move p.items`). A `mut` local may get another owner ([SPEC.md](../../SPEC.md#ownership)). [existing]
 
 ### Copyable move (decision B)
 

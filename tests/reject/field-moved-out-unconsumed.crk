@@ -1,0 +1,10 @@
+// expect: E331
+// The other field would end without its closing call.
+import "base:cleanup"
+import "base:mem"
+
+type Open { data: Buffer(i32) }
+impl cleanup.MustConsume for Open {}
+type Named { name: Buffer(i32), open: Open }
+fn name(named: Named) -> Buffer(i32) { return move named.name }
+fn main() {}

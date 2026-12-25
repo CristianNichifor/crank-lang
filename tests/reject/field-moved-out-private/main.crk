@@ -1,0 +1,7 @@
+// expect: E206
+// The other fields are hidden here, so the record cannot be taken apart.
+import packs.{Pack}
+import "base:mem"
+
+fn items(pack: Pack) -> Buffer(i32) { return move pack.items }
+fn main() {}

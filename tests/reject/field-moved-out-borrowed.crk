@@ -1,0 +1,15 @@
+// expect: E160
+// The caller still owns the record.
+import "base:mem"
+
+type Pack { items: Buffer(i32), n: i32 }
+fn pack(n: i32) -> mem.Error!Pack {
+    mut heap = system_allocator()
+    return Pack { items: try buffer.fill(mut heap, 3, n), n }
+}
+fn take(p: mut Pack) -> Buffer(i32) { return move p.items }
+fn main() -> mem.Error!void {
+    mut p = try pack(1)
+    let items = take(mut p)
+    print(items[0])
+}

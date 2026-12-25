@@ -4,7 +4,7 @@ A seed gives one program: owners (a Buffer, records and enums that hold them,
 types whose Cleanup impl prints their id, a MustConsume type), nested if, match,
 while and for with labels, return, fail, break, continue, defer, try and catch,
 moves into calls, records and out again, and replaced fields. Some seeds add more:
-references and slices that look into an owner (Generator.view), elements of a
+locals that get another value, often after a move (renew), references and slices that look into an owner (Generator.view), elements of a
 Buffer that are replaced, removed or popped (element), generic records, enums and
 functions, closure literals that borrow owners (literal), closures that own them
 and buffers in one arena, and sequential task scopes (scope). Its main calls every
@@ -162,7 +162,7 @@ def blocks(node):
     return []
 
 
-NAMING = {'move', 'read', 'data', 'ref', 'mut', 'copy', 'set', 'assign', 'part', 'hand', 'some', 'push', 'pop', 'replace', 'swap_remove', 'join'}
+NAMING = {'move', 'taken', 'read', 'data', 'ref', 'mut', 'copy', 'set', 'assign', 'part', 'hand', 'some', 'push', 'pop', 'replace', 'swap_remove', 'join'}
 
 
 def mentions(node, found=None):
@@ -203,6 +203,8 @@ class Text:
             return self.reading(f'({self.expr(e[2])})' if e[2][0] == 'try' else self.expr(e[2]), e[1])
         if kind == 'move':
             return f'move {e[1]}'
+        if kind == 'taken':
+            return f'move {e[1]}.{e[3]}'
         if kind in {'ref', 'mut', 'copy'}:
             return f'{kind} {e[1]}'
         if kind == 'some':
@@ -762,6 +764,7 @@ class Model:
         elif kind == 'assign':
             value, slot = self.full(s[2], True), self.env[s[1]]
             old, slot.value = slot.value, value
+            slot.changes += 1
             if old is not None:
                 self.ends(old, s[1], False)
         elif kind == 'if':
@@ -902,6 +905,18 @@ class Model:
             return self.changed(e[1])
         if kind == 'some':
             return bool(self.slot(e[1]).value.parts)
+        if kind == 'taken':  # move x.a: x is taken apart, and its other fields end at once
+            slot = self.slot(e[1])
+            if slot.borrowed:
+                raise Wrong('move of a borrowed value', e[1])
+            value, slot.value = slot.value, None
+            value.gone = True
+            at = [name for name, _ in FIELDS[e[2]]].index(e[3])
+            for number in reversed(range(len(value.parts))):
+                if number != at:
+                    self.destroy(value.parts[number])
+            held.append(value.parts[at])
+            return value.parts[at]
         if kind == 'pop':
             elements = self.changed(e[1]).parts
             if not elements:
@@ -1080,6 +1095,7 @@ class Generator:
         self.arena, self.closures, self.views = r.random() < 0.3, r.random() < 0.5, r.random() < 0.5
         self.tasks, self.lists = not self.arena and r.random() < 0.3, r.random() < 0.3
         self.stale = 0.4 if self.views and r.random() < 0.3 else 0  # uses of a view after its owner moved or changed
+        self.renews = 0.2 if r.random() < 0.4 else 0  # locals that get another value
         self.halves = r.random() < 0.2                # moves on the right of and, or and catch, and uses after them
         self.types = r.sample([ty for ty in OWNERS if self.arena or ty not in IN_ARENA], r.randint(3, 6))
         if 'M' in self.types and r.random() < 0.5:
@@ -1182,6 +1198,14 @@ class Generator:
         self.lose(v.name)
         self.state[v.name] = 'moved'
         return 'move', v.name
+
+    def taken(self, ty):
+        """A field moved out of a record that ends there: only as the whole value of let, mut or return."""
+        found = [(v, field) for v in self.usable(FIELDS.keys() - {'D', 'F'}, move=True) for field, part in FIELDS[v.ty] if part == ty]
+        if not found or self.chance(0.25):
+            return None
+        v, field = self.rng.choice(found)
+        return 'taken', self.take(v)[1], v.ty, field
 
     def lose(self, name):
         """The views of this owner may not be used any more."""
@@ -1421,7 +1445,7 @@ class Generator:
             if self.result == 'void':
                 value = None
             else:
-                value = self.integer(1) if self.result == 'int' else self.owner(self.result, 1)
+                value = self.integer(1) if self.result == 'int' else self.taken(self.result) or self.owner(self.result, 1)
             body.append(('return', value))
         elif how == 'fail':
             body.append(('fail',))
@@ -1493,13 +1517,15 @@ class Generator:
     def statement(self, depth):
         r, kind = self.rng, self.rng.random()
         ty = r.choice(self.types)
+        if self.chance(self.renews) and (renewed := self.renew()):
+            return renewed
         if self.halves and self.chance(0.4):  # often wrong: it was moved if the right side ran
             found = [v for v in self.halved if self.state.get(v.name) == 'maybe' and v.ty in READS and not v.hidden]
             if found:
                 v = r.choice(found)
                 return [('print', ('read', v.name, v.ty))]
         if kind < 0.24:
-            value, mutable = self.owner(ty), self.chance(0.4)
+            value, mutable = self.taken(ty) or self.owner(ty), self.chance(0.8 if self.renews else 0.4)
             return [('let', self.bind(ty, mutable), mutable, ty, value)]
         if kind < 0.32:
             return [('print', self.integer())]
@@ -1614,11 +1640,6 @@ class Generator:
 
     def replace(self):
         r = self.rng
-        if self.chance(0.03) and (found := self.usable(self.types, mutable=True, modes=('own',))):
-            v = r.choice(found)
-            value = self.owner(v.ty, 1)
-            self.state[v.name] = 'live'
-            return [('assign', v.name, value)]
         found = self.usable([ty for ty in self.types if ty in REPLACE], mutable=True)
         if not found:
             return [('print', self.integer())]
@@ -1631,6 +1652,18 @@ class Generator:
         field = r.choice([field for field in REPLACE[v.ty] if field != 'f' or self.arena])
         self.lose(v.name)
         return [('set', v.name, field, self.owner('B' if v.ty == 'F' else dict(FIELDS[v.ty])[field]))]
+
+    def renew(self):
+        """Another value for a mut local, often one that was moved; the value may take the old one: x = passF(move x)."""
+        found = [v for v in self.vars if v.ty in self.types and v.mode == 'own' and v.mutable and not v.hidden
+                 and (v.ty != 'M' or self.state[v.name] == 'moved' or self.chance(self.risk))]
+        if not found:
+            return None
+        v = self.rng.choice([v for v in found if self.state[v.name] != 'live'] * self.chance(0.5) or found)
+        value = self.owner(v.ty, 1)
+        self.lose(v.name)
+        self.state[v.name] = 'live'
+        return [('assign', v.name, value)]
 
     def split(self):
         ty = self.rng.choice([ty for ty in self.types if ty in {'P', 'R', 'M', 'G', 'V', 'H'}] or ['P'])

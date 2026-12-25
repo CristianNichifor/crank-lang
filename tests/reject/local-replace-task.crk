@@ -1,0 +1,15 @@
+// expect: E172
+// The task still reads the old value.
+import "base:mem"
+
+error Error { include mem.Error, include task.Error }
+fn text(n: i32) -> mem.Error!Buffer(i32) { mut heap = system_allocator() return try buffer.fill(mut heap, 3, n) }
+fn first(b: ref Buffer(i32)) -> i32 { return b[0] }
+fn main() -> Error!void {
+    mut name = try text(1)
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let read = try spawn tasks, first(ref name)
+        name = try text(2)
+        print(try task.join(move read))
+    }
+}
