@@ -168,7 +168,7 @@ export fn decode(data: []u8, at: usize) -> Error!Scalar {
 export fn next(data: []u8, at: usize) -> usize { return at + sequence_at(data, at).size }
 
 // Appends the UTF-8 of value to out, which grows in its own allocator. A value that is
-// no character, a surrogate or one above U+10FFFF, becomes U+FFFD, so out stays valid;
+// no scalar value, a surrogate or one above U+10FFFF, becomes U+FFFD, so out stays valid;
 // format.scalar refuses it instead. When growth fails, out keeps what it held.
 export fn append(out: mut Buffer(u8), value: u32) -> mem.Error!void {
     if value < 128 {

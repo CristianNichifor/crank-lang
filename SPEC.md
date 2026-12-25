@@ -681,8 +681,7 @@ declared `const uint8_t *`.
   `core:views`.
 - `digit_value(byte, base)` gives the value of an ASCII digit as `Option(u8)`, for
   a `base` from 2 to 36 with letters of either case from 10 on, and `None` for any
-  other byte. `lower_ascii(byte)` is the small letter of an ASCII capital, and any
-  other byte as it is.
+  other byte. A larger `base` is as 36; 1 has the digit `0` alone and 0 has none.
 - `split(data, separator)` is a value that `for` walks, bound to a name first:
   each part is a view of `data`, and `n` separators give `n + 1` parts, some
   of which may be empty.
