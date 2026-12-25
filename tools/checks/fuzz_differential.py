@@ -413,7 +413,7 @@ class ElisionGen:
     """Programs at the boundary of each check-elision rule."""
 
     RULES = ('range_add', 'range_mul', 'range_sub', 'cast_guard', 'cast_widen', 'index_step',
-             'accumulator', 'call_count', 'compared_sum')
+             'accumulator', 'call_count', 'compared_sum', 'short_shift')
 
     def __init__(self, seed):
         self.rng = random.Random(seed)
@@ -587,6 +587,18 @@ class ElisionGen:
         # Near the top of the type the sum or the step may trap; this call then ends the program.
         self.calls.append((near > 0, f'    print({loop}({near}, {end}))'))
 
+    def short_shift(self):
+        """A value with a known largest value shifted by a count from the caller, around the last bit that fits."""
+        r = self.rng
+        ty, bits = r.choice((('u32', 32), ('u64', 64), ('usize', 64)))
+        text, most = r.choice(((f'(x & 255) as u8 as {ty}', 255), ('(x & 1023)', 1023), (f'(x >> {bits - 5})', 31), ('x', (1 << bits) - 1)))
+        name = self.fresh('sh')
+        self.helpers += [f'fn {name}(x: {ty}, count: {ty}) -> {ty} {{ return {text} << count }}']
+        for value in {0, 1, most, r.randint(0, most)}:
+            x = value << (bits - 5) if '>>' in text else value
+            for count in {0, bits - most.bit_length(), max(0, bits - value.bit_length() + self.edge()), bits - 1, bits, r.randint(0, bits)}:
+                self.calls.append((count >= bits or value << count >= 1 << bits, f'    print({name}({x}, {count}))'))
+
     def program(self):
         r = self.rng
         for _ in range(r.randint(3, 6)):
@@ -599,6 +611,7 @@ class ElisionGen:
             elif rule == 'index_step': self.index_step()
             elif rule == 'accumulator': self.accumulator()
             elif rule == 'compared_sum': self.compared_sum()
+            elif rule == 'short_shift': self.short_shift()
             else: self.call_count()
         # A trap ends the program, so keep one predicted trap and run it last:
         # every other probe's result is then printed and compared.
