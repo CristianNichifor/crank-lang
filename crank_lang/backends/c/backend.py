@@ -2432,8 +2432,11 @@ class CBackend(NativeBoundsFacts):
         ty = self.ty(compared.total)
         self.helpers.add((ty.name, checked_forms.SUM_BELOW if compared.strict else checked_forms.SUM_AT_MOST))
         helper = "uni_sum_below" if compared.strict else "uni_sum_at_most"
+        outer, self.trap_site = self.trap_site, compared.total  # an overflow is a fault of the sum, not of the comparison
+        try: site = self.site_argument()
+        finally: self.trap_site = outer
         return (f"{'!' if compared.negated else ''}{helper}_{ty.name}"
-                f"({low}, {self.numeric_literal(compared.offset.value, ty)}, {high}{self.site_argument()})")
+                f"({low}, {self.numeric_literal(compared.offset.value, ty)}, {high}{site})")
     def counted_end(self, start, end):
         """k when end is the checked usize sum start + k of a repeated pure start, else None.
 
