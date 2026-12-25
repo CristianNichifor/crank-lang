@@ -4577,9 +4577,10 @@ class Checker(ViewTypes):
         self.scopes.append({})
         try:
             direct = info.get("scrutinee")
-            if direct is None and arms and body[0].children[0].kind == "name":
+            if direct is None and arms and body[0].children[0].kind == "name" and self.index_sink is None:
                 # A plain scalar local is read by each arm test directly: no
-                # arm body runs between the tests, so no copy is needed.
+                # arm body runs between the tests, so no copy is needed. The
+                # editor's index would take each for a read in the source.
                 candidate = body[0].children[0].value; hidden = body[0].value
                 found = next((scope[candidate] for scope in reversed(self.scopes) if candidate in scope), None)
                 if found is not None and (found.ty == BOOL or found.ty.name in LANGUAGE_INTEGERS):

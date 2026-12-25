@@ -57,7 +57,8 @@ def check_text_match(checker, n):
 
 def bytes_name(checker, value):
     """The name of a []u8 that the tests can read in place: no arm runs between them, so it needs no copy."""
-    if value.kind != "name": return None
+    # The editor's index takes each read for one in the source, so there the value keeps its own.
+    if value.kind != "name" or checker.index_sink is not None: return None
     found = next((scope[value.value] for scope in reversed(checker.scopes) if value.value in scope), None)
     return value.value if found is not None and found.ty == BYTES else None
 
@@ -105,7 +106,9 @@ def _is_core_text(declaration):
 
 
 def lower(checker, n, value, ty):
+    """Give the chain its final form. value is the name that the tests read."""
     info, body = n.attrs["literal_match"], n.attrs["body"]
+    at = body[0].children[0].token
     arms, seen = [], {}
     rest, rest_arm = body[1:], None
     while rest and rest[0].attrs.get("literal_arm"):
@@ -124,7 +127,7 @@ def lower(checker, n, value, ty):
         if checker.index_sink is not None: checker.index_sink.missing_rest(n, body[1].token)
         checker.fail("E702", f"Non-exhaustive match on {checker.type_display(ty)}; add a wildcard arm _", n,
                      "No list of texts is complete: end the match with _ { ... }.")
-    form = _Form(n, value)
+    form = _Form(n, value, at)
     if ty == STRING:
         # Both kinds of text are compared as bytes; the view copies none.
         form.value = form.name("text")
@@ -149,10 +152,10 @@ def _literals(condition):
 
 
 class _Form:
-    def __init__(self, n, value): self.token, self.value = n.token, value
+    def __init__(self, n, value, at): self.token, self.value, self.at = n.token, value, at
 
     def name(self, part): return f"@match_{part}_{self.token.start}"
-    def read(self, name, token=None): return Node("name", token or self.token, name)
+    def read(self, name): return Node("name", self.at if name == self.value else self.token, name)
     def number(self, value): return Node("literal", self.token, value)
     def length(self): return Node("member", self.token, "len", [self.read(self.value)])
 
@@ -162,7 +165,7 @@ class _Form:
     def compare(self, left, operator, number): return Node("binary", self.token, operator, [left, self.number(number)])
 
     def equal(self, word, token):
-        return Node("binary", token, "==", [self.read(self.value, token), Node("literal", token, word.decode())])
+        return Node("binary", token, "==", [self.read(self.value), Node("literal", token, word.decode())])
 
     def choice(self, condition, yes, no=()):
         """An if that no source line wrote; coverage leaves it out."""

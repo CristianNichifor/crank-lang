@@ -118,6 +118,21 @@ class MatchActions(unittest.TestCase):
         self.assertEqual([d["code"] for d in self.diagnostics()], ["E702"])
         self.assertEqual(self.actions(self.diagnostics()), [])
 
+    def test_a_rename_reaches_the_matched_name_and_no_arm(self):
+        for ty, arms in (("[]u8", '"-t" { return 1 } "t" { return 2 } "tt" { return t.len as i32 }'),
+                         ("str", '"-t", "t" { return 1 }'), ("i32", "1 { return 1 } 2 { return t }")):
+            with self.subTest(ty):
+                source = f"fn f(t: {ty}) -> i32 {{\n    match t {{ {arms} _ {{ return 0 }} }}\n}}\n"
+                self.open(self.entry, source)
+                self.assertEqual(self.diagnostics(), [])
+                uri = self.entry.as_uri()
+                changes = self.server.handle({"method": "textDocument/rename", "params": {
+                    "textDocument": {"uri": uri}, "position": {"line": 0, "character": 5}, "newName": "word"}})["changes"][uri]
+                places = {(e["range"]["start"]["line"], e["range"]["start"]["character"]) for e in changes}
+                line = source.split("\n")[1]
+                wanted = {(0, 5), (1, 10)} | {(1, line.index(read) + 7) for read in ("return t.len", "return t }") if read in line}
+                self.assertEqual(places, wanted)
+
     def test_declines_synthetic_inner_match(self):
         self.open(self.entry, "enum Op { A, B } enum Token { Op(Op) } "
                               "fn f(t: Token) { match t { Token.Op(Op.A) {} } }")
