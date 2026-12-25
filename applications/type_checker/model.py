@@ -13,8 +13,6 @@ The limits on nesting are not modelled.
 import re
 import sys
 
-sys.setrecursionlimit(20000)
-
 KEYWORDS = {"fn", "type", "enum", "import", "let", "return", "if", "else", "while", "match", "true", "false"}
 BUILTIN = ("Int", "Bool", "Str", "Unit")
 OPERATORS = ["->", "=>", "==", "!=", "<=", ">=", "&&", "||", "(", ")", "{", "}", "[", "]", ",", ":", ";", ".", "=", "<", ">",
@@ -906,7 +904,10 @@ def useful(rows, asked):
 
 def check(files):
     """The problems of a program, as sorted lines."""
-    checker = Checker(files).run()
+    before = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(before, 20000))
+    try: checker = Checker(files).run()
+    finally: sys.setrecursionlimit(before)
     lines = []
     for code, (module, offset), note in checker.problems:
         line, column = module.place(offset)

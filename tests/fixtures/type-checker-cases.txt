@@ -662,7 +662,7 @@ main.tiny:1:315: error[N003]: unknown name 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
                                                                                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 === limits
 enum Option[T] { None, Some(T) }
-fn a() { let x = ((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))); }
+fn a() { let x = ((((((((((((((((((1)))))))))))))))))); }
 fn b() { let x = (((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))); }
 fn c(x: Int) { x.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y; }
 fn d() { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { } } } } } } } } } } } } } } } } } }
@@ -756,18 +756,18 @@ fn f() {
     v41 == w41;
 }
 === report
-main.tiny:3:49: error[P002]: the nesting is deeper than 32 levels
+main.tiny:3:37: error[P002]: the nesting is deeper than 20 levels
     fn b() { let x = (((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))); }
-                                                    ^
-main.tiny:4:77: error[P002]: the nesting is deeper than 32 levels
+                                        ^
+main.tiny:4:53: error[P002]: the nesting is deeper than 20 levels
     fn c(x: Int) { x.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y; }
-                                                                                ^
-main.tiny:5:163: error[P002]: the nesting is deeper than 32 levels
-    true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { } } } } } } } } } } } } } } } } } }
-                                                                                                                            ^^^^
-main.tiny:6:146: error[P002]: the nesting is deeper than 32 levels
-    + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1; }
-                                                                                                                            ^
+                                                        ^
+main.tiny:5:103: error[P002]: the nesting is deeper than 20 levels
+    fn d() { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { } } } } } } } } } } } } } } } } } }
+                                                                                                          ^^^^
+main.tiny:6:98: error[P002]: the nesting is deeper than 20 levels
+    fn e() -> Int { return 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1; }
+                                                                                                     ^
 main.tiny:93:12: error[E012]: the type is deeper than 40 levels or too large
         v41 == w41;
                ^^^

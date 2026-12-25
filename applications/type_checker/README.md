@@ -80,7 +80,7 @@ group to the left.
 | Codes | About |
 | --- | --- |
 | T001 to T004 | text that is no token, an open text, an unknown escape, a number above 2^63 - 1 |
-| P001, P002 | something else was expected; nesting deeper than 32 levels |
+| P001, P002 | something else was expected; nesting deeper than 20 levels |
 | M001, M002 | a module without a file; an import that closes a circle |
 | N001 to N008 | a name that stands twice or is reserved; an unknown name, type, variant, field or member; no record |
 | E001 to E012 | a wrong type; a wrong number of arguments or type arguments; an open type; a missing field or return; no function, no value; a type that holds itself or is too large |
@@ -94,8 +94,9 @@ checked, and uses of the broken item are not blamed.
 
 The text is not trusted, so each input ends in a report or in one of these problems:
 
-- 32 levels of nesting. Each operator, field or call in a chain is one level, so a sum has at most
-  31 terms. Each block is one, too. The 64 KiB stack of Direct Wasm sets this number.
+- 20 levels of nesting. Each operator, field or call in a chain is one level, so a sum has at most
+  19 terms. Each block is one, too. The 64 KiB stack of the Wasm backends sets this number:
+  they reach about 40, and the frames of one Clang are larger than those of another.
 - types of 40 levels, and 10,000 steps for one comparison of two types
 - 2,000,000 rows and 250 columns for one match
 - names, types and lines are cut in messages; the text of all files is at most 2 GiB

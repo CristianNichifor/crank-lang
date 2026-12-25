@@ -118,7 +118,7 @@ fn add_message(ctx: ref context.Context, out: mut Buffer(u8), problem: problems.
                 _ { try add(mut out, tokens.describe(found)) }
             }
         }
-        problems.What.TooDeep { try add(mut out, "the nesting is deeper than 32 levels") }
+        problems.What.TooDeep { try add(mut out, "the nesting is deeper than 20 levels") }
         problems.What.ModuleNotFound(name) {
             try add(mut out, "module ")
             try add_name(ctx, mut out, name)

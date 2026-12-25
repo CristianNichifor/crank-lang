@@ -48,23 +48,23 @@ fn nested(before: []u8, open: []u8, middle: []u8, close: []u8, after: []u8, coun
 
 // The deepest texts that are read must fit the stack of every backend.
 test "nesting up to the limit is read" {
-    assert(try nested("fn f() { let x = ", "(", "1", ")", "; }", 30, ""))
-    assert(try nested("fn f(x: Int) -> Int { return ", "f(", "1", ")", "; }", 15, ""))
-    assert(try nested("type R[T] { a: T } fn f() { let x = ", "R { a: ", "1", " }", "; }", 30, ""))
+    assert(try nested("fn f() { let x = ", "(", "1", ")", "; }", 18, ""))
+    assert(try nested("fn f(x: Int) -> Int { return ", "f(", "1", ")", "; }", 9, ""))
+    assert(try nested("type R[T] { a: T } fn f() { let x = ", "R { a: ", "1", " }", "; }", 18, ""))
 }
 
 test "nested statements and types up to the limit are read" {
-    assert(try nested("fn f() { ", "match 1 { _ => { ", "", "} }", " }", 31, ""))
-    assert(try nested("fn f() { ", "if true { ", "", "}", " }", 15, ""))
-    assert(try nested("enum O[T] { N, S(T) } fn f(x: ", "O[", "Int", "]", ") {}", 31, ""))
+    assert(try nested("fn f() { ", "match 1 { _ => { ", "", "} }", " }", 19, ""))
+    assert(try nested("fn f() { ", "if true { ", "", "}", " }", 9, ""))
+    assert(try nested("enum O[T] { N, S(T) } fn f(x: ", "O[", "Int", "]", ") {}", 19, ""))
 }
 
 test "nesting beyond the limit is one problem" {
-    assert(try nested("fn f() { let x = ", "(", "1", ")", "; }", 50, "main.tiny:1:49: P002\n"))
-    assert(try nested("fn f(x: Int) -> Int { return ", "f(", "1", ")", "; }", 50, "main.tiny:1:61: P002\n"))
-    assert(try nested("type R[T] { a: T } fn f() { let x = ", "R { a: ", "1", " }", "; }", 50, "main.tiny:1:254: P002\n"))
-    assert(try nested("fn f() { ", "match 1 { _ => { ", "", "} }", " }", 50, "main.tiny:1:543: P002\n"))
-    assert(try nested("enum O[T] { N, S(T) } fn f(x: ", "O[", "Int", "]", ") {}", 50, "main.tiny:1:95: P002\n"))
+    assert(try nested("fn f() { let x = ", "(", "1", ")", "; }", 50, "main.tiny:1:37: P002\n"))
+    assert(try nested("fn f(x: Int) -> Int { return ", "f(", "1", ")", "; }", 50, "main.tiny:1:49: P002\n"))
+    assert(try nested("type R[T] { a: T } fn f() { let x = ", "R { a: ", "1", " }", "; }", 50, "main.tiny:1:170: P002\n"))
+    assert(try nested("fn f() { ", "match 1 { _ => { ", "", "} }", " }", 50, "main.tiny:1:339: P002\n"))
+    assert(try nested("enum O[T] { N, S(T) } fn f(x: ", "O[", "Int", "]", ") {}", 50, "main.tiny:1:71: P002\n"))
 }
 
 test "types up to the limit are compared, and deeper ones are a problem" {
