@@ -1619,15 +1619,14 @@ class Interpreter:
                     into[index] = byte
             return status
         if name in {"host_file_size", "host_file_truncate"}:
-            import os
+            from crank_lang.interpreter import os_dirs
             handle = self.expr(args[0])
             try:
                 if name == "host_file_size":
-                    from crank_lang.interpreter import os_dirs
                     return os_dirs.file_stat(handle).st_size
                 size = self.expr(args[1])
                 if size >= 1 << 63: return -1
-                os.ftruncate(handle, size)
+                os_dirs.truncate(handle, size)
             except (OSError, OverflowError): return -1
             return 0
         if name == "host_file_kind":
@@ -2059,7 +2058,7 @@ class Interpreter:
             bits = self.expr(args[0])
             value = struct.unpack(fmt, bits.to_bytes(width, "little"))[0]
             return F32NaN(bits) if width == 4 and value != value else value
-        if name in {"print", "assert", "assert_equal", "fail", "sqrt"}:
+        if name in {"print", "assert", "assert_equal", "fail"}:
             values = [self.expr(a) for a in args]
             if name == "print":
                 self.output(" ".join(self.format(v,a.attrs["resolved"]) for v,a in zip(values,args)))
@@ -2075,9 +2074,6 @@ class Interpreter:
                 if "error_runs" not in n.attrs: return Result(error=values[0])
                 from crank_lang.frontend.error_handlers import mapped_code
                 return Result(error=EnumValue(mapped_code(n.attrs["error_runs"], values[0].tag), values[0].value))
-            if name == "sqrt":
-                if values[0] < 0: raise Fault("R008", "sqrt requires a nonnegative argument", n.token)
-                return math.sqrt(values[0])
         fn = self.checker.functions[name]
         bindings, mapping = {}, {}
         moved = []

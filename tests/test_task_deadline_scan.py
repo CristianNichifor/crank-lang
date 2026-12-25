@@ -61,7 +61,7 @@ EXPECTED_FAULTS = {
     "as a value": ("E309", "time.cancel_after(scope, clock, span) is a statement at the top level of that scope's block", 4, 37),
     "nested": ("E309", "time.cancel_after(scope, clock, span) is a statement at the top level of that scope's block", 4, 19),
     "outside a scope": ("E300", "time.cancel_after names a task scope in lexical scope", 3, 5),
-    "twice": ("E309", "This slice sets one deadline per task scope", 5, 9),
+    "twice": ("E309", "A task scope has one deadline", 5, 9),
     "of a handle": ("E300", "time.cancel_after names a task scope in lexical scope", 5, 9),
     "after a check": ("E309", "time.cancel_after(scope, clock, span) is a statement at the top level of that scope's block", 5, 37),
 }

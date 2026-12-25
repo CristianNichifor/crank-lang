@@ -26,7 +26,7 @@ pub fn resolve(system: host.Host, name: []u8, family: u8) -> Error!Answers {
 /// Decode the fixed hosted reply. Slots are zero padded to sixteen bytes.
 pub fn decode(reply: []u8, family: u8) -> Error!Answers {
     if reply.len != 130 or (family != 4 and family != 6) { fail Error.InvalidReply }
-    if reply[0] == 1 { fail Error.NotGranted }
+    if reply[0] == 1 { fail Error.ConnectionNotGranted }
     if reply[0] == 2 { fail Error.LookupFailed }
     if reply[0] == 3 { fail Error.NoAddress }
     if reply[0] == 4 { fail Error.TooMany }

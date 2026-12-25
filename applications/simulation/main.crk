@@ -20,7 +20,7 @@ type Scheduler { ready: deque.Deque(Job), active: bitset.BitSet }
 fn create(space: mut Allocator, limit: usize) -> Failure!Scheduler {
     let seed = Job { id: 0, remaining: 0 }
     let ready = try deque.new(mut space, limit, seed)
-    let active = try bitset.create(mut space, 26)
+    let active = try bitset.new(mut space, 26)
     return Scheduler { ready: move ready, active: move active }
 }
 
@@ -83,7 +83,7 @@ test "repeat the exact schedule even after interrupting a run" {
         assert_equal(try tick(mut cpu, 'Z'), 'Z')
         try replay(mut cpu, view("ABC..A...."), mut trace)
         for i in 0..trace.len { assert_equal(trace[i], expected[i]) }
-        assert_equal(bitset.count(ref cpu.active), 0)
+        assert_equal(bitset.len(ref cpu.active), 0)
         assert_equal(deque.len(ref cpu.ready), 0)
         assert_equal(live_allocations(), allocations)
     }
@@ -100,7 +100,7 @@ test "rejected arrivals preserve the quantum and the capacity for reuse" {
     assert(tick(mut cpu, 'B') == full())
     assert(tick(mut cpu, 'A') == busy())
     assert(tick(mut cpu, 'a') == invalid())
-    assert_equal(bitset.count(ref cpu.active), 1)
+    assert_equal(bitset.len(ref cpu.active), 1)
     assert_equal(try tick(mut cpu, '.'), 'A')
     assert_equal(try tick(mut cpu, 'B'), 'B')
     assert_equal(try tick(mut cpu, '.'), 'B')
@@ -121,12 +121,12 @@ test "retry a failed replay with two unfinished jobs" {
     for i in 0..partial.len { assert_equal(trace[i], partial[i]) }
     for i in 3..trace.len { assert_equal(trace[i], 0) }
     assert_equal(deque.len(ref cpu.ready), 2)
-    assert_equal(bitset.count(ref cpu.active), 2)
+    assert_equal(bitset.len(ref cpu.active), 2)
 
     try replay(mut cpu, view("ABC..."), mut trace)
     let expected = view("AABCBC")
     for i in 0..trace.len { assert_equal(trace[i], expected[i]) }
     assert_equal(live_allocations(), allocations)
     assert_equal(deque.len(ref cpu.ready), 0)
-    assert_equal(bitset.count(ref cpu.active), 0)
+    assert_equal(bitset.len(ref cpu.active), 0)
 }

@@ -157,14 +157,14 @@ GROWABLE = [
     ('examples/map-words.crk',
      b'grow sum 1226 live 0\ncollisions sum 36 live 0\nduplicate, live same true\n'
      b'invalid key, live same true\nowning len 6 live 0\nempty 0\ntoo large\n'),
-    ('examples/config-report.crk', CONFIG_FILES),
-    ('examples/config-hashed-report.crk', CONFIG_FILES),
+    ('benchmarks/config/config-report.crk', CONFIG_FILES),
+    ('benchmarks/config-hashed/config-hashed-report.crk', CONFIG_FILES),
 ]
 # A fixed linear-memory ceiling (--wasm-memory-pages). Kept apart from the growable corpus.
 BOUNDED = [
     ('examples/bounded-memory.crk', 2, [('__run', 0, b''), ('arena_probe', 7, b''), ('live', 0, b'')]),
 ]
-BOUNDED_OOM = ('examples/config-hashed-report.crk', 6)
+BOUNDED_OOM = ('benchmarks/config-hashed/config-hashed-report.crk', 6)
 FOUNDATIONS = [
     ('tests/pass/fixed-region.crk', b'47\n', 47),
     ('tests/pass/key-policy.crk', b'38\n', 38),
@@ -231,9 +231,9 @@ fn work()->Error!i32 {
     mut child=try buffer.reserve(u8,mut a,1) try buffer.push(mut child,11 as u8)
     try owned_list.push(Buffer(u8),mut list,move child)
     let item=try owned_list.pop(Buffer(u8),mut list) assert_equal(item[0],11 as u8)
-    mut words=try set.create(mut a,1)
+    mut words=try set.new(mut a,1)
     assert(try set.insert(mut words,view([1]u8{120})))
-    assert(set.has(words,view([1]u8{120})))
+    assert(set.contains(words,view([1]u8{120})))
     let word=try text.from_slice(mut a,view([2]u8{65,66}))
     let bytes=core_text.into_bytes(move word) assert_equal(bytes[1],66 as u8)
     mut bb=try byte_builder.with_capacity(mut a,0)

@@ -1,0 +1,110 @@
+module store.sink
+
+import "core:bytes"
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:path"
+import "crc:checksum"
+import "pages:layout"
+import "store:failure"
+
+// Writes new pages at the end of the file, many at once.
+
+const HELD: usize = 262144
+
+pub type Sink {
+    private file: host.FileAccess,
+    private tables: Buffer(checksum.Tables),
+    private held: Buffer(u8),
+    // The number of the next page, and what the pages say about where they belong.
+    next: u32,
+    base: u32,
+    change: u64,
+}
+
+// Opens a file to write after its last byte, and makes it when it is not there. close or
+// discard ends it.
+pub fn open(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path) -> failure.Error!Sink {
+    let tables = try buffer.fill(mut space, 1, checksum.new_tables())
+    let held = try buffer.reserve(u8, mut space, HELD)
+    let file = try dir.append(folder, at)
+    return Sink { file: move file, tables: move tables, held: move held, next: 0, base: 0, change: 0 }
+}
+
+pub fn close(s: Sink) {
+    let file = move s.file
+    fs.discard(move file)
+}
+
+// Starts a page and gives its place in held, for end. What add adds comes after its header.
+pub fn begin(s: mut Sink) -> failure.Error!usize {
+    if s.held.len + layout.PAGE > HELD { try flush(mut s) }
+    let start = s.held.len
+    try buffer.extend(mut s.held, layout.HEADER, 0)
+    return start
+}
+
+pub fn add(s: mut Sink, data: []u8) -> failure.Error!void { try buffer.append(mut s.held, data) }
+
+// Adds the starts of the cells of a tree page: first for the first cell, and the others as
+// far behind it as they are in places.
+pub fn add_starts(s: mut Sink, places: []u32, first: usize) -> failure.Error!void {
+    let start = s.held.len
+    try buffer.extend(mut s.held, places.len * 2, 0)
+    for index in 0..places.len {
+        let place = first + (places[index] - places[0]) as usize
+        bytes.write_le(u16, mut s.held, start + index * 2, place as u16)
+    }
+}
+
+// Ends the page that began at start and gives its number.
+pub fn end(s: mut Sink, start: usize, kind: layout.Kind, level: u32, count: usize) -> failure.Error!u32 {
+    let used = s.held.len - start
+    try buffer.extend(mut s.held, layout.PAGE - used, 0)
+    let page = s.next
+    if page >= 0xFFFFFFFE { fail failure.Error.Full }
+    let head = layout.Head { kind, level, count, number: page, base: s.base, change: s.change, used }
+    layout.seal(s.tables[0], mut s.held[start..start + layout.PAGE], head)
+    s.next = page + 1
+    return page
+}
+
+pub fn write_checkpoint(s: mut Sink, tables: layout.Root) -> failure.Error!u32 {
+    let start = try begin(mut s)
+    try add(mut s, layout.checkpoint(tables))
+    return try end(mut s, start, layout.Kind.Checkpoint, 0, 0)
+}
+
+// The bytes of a file without a table.
+pub fn first_page(space: mut Allocator) -> failure.Error!Buffer(u8) {
+    let tables = try buffer.fill(mut space, 1, checksum.new_tables())
+    mut page = try buffer.reserve(u8, mut space, layout.PAGE)
+    try buffer.extend(mut page, layout.HEADER, 0)
+    try buffer.append(mut page, layout.checkpoint(layout.NO_ROOT))
+    let head = layout.Head { kind: layout.Kind.Checkpoint, level: 0, count: 0, number: 0, base: 0, change: 0, used: page.len }
+    try buffer.extend(mut page, layout.PAGE - head.used, 0)
+    layout.seal(tables[0], mut page, head)
+    return move page
+}
+
+// Hands the pages to the host.
+pub fn flush(s: mut Sink) -> failure.Error!void {
+    try fs.write(mut s.file, s.held)
+    buffer.truncate(mut s.held, 0)
+}
+
+// Waits until all pages are on the disk.
+pub fn sync(s: mut Sink) -> failure.Error!void {
+    try flush(mut s)
+    try fs.sync(mut s.file)
+}
+
+// Removes what lies behind the pages that count, so that the next page has its place. Those
+// that count are on the disk after it: their writer may have been stopped before its sync.
+pub fn cut(s: mut Sink, pages: u32) -> failure.Error!void {
+    let size = pages as u64 * layout.PAGE as u64
+    s.next = pages
+    if try fs.size(s.file) != size { try fs.resize(mut s.file, size) }
+    try fs.sync(mut s.file)
+}

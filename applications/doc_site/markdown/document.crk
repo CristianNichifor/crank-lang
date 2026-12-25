@@ -1,0 +1,90 @@
+module markdown.document
+
+import "base:mem"
+
+// A page taken apart into blocks. They stand in the order of the text; a container is
+// followed by what is in it and then by an End.
+
+pub enum Align { None, Left, Center, Right }
+
+pub enum Kind {
+    Paragraph,
+    Heading { level: u8 },
+    // info is where the text begins that names the language; the code follows it.
+    Code { info: usize },
+    Rule,
+    Quote,
+    // loose when blank lines part its items or what is in them.
+    List { ordered: bool, start: u32, loose: bool },
+    Item,
+    Table,
+    Row { header: bool },
+    // spare counts the cells that the row lacks after this one.
+    Cell { align: Align, spare: usize },
+    End,
+}
+
+// Its text is document.text[start..end]. parent is the container around it, or NONE; that
+// of an End is the container that ends.
+pub type Block { kind: Kind, start: usize, end: usize, parent: usize }
+
+pub const NONE: usize = 18446744073709551615
+
+// From text[start] on the text is that of the source from byte at on.
+pub type Origin { start: usize, at: usize }
+
+// text has the lines without what makes them part of a container.
+// aligns are the columns of all tables.
+pub type Document { text: Buffer(u8), blocks: Buffer(Block), origins: Buffer(Origin), aligns: Buffer(Align) }
+
+pub fn empty() -> mem.Error!Document {
+    mut heap = system_allocator()
+    return Document {
+        text: try buffer.reserve(u8, mut heap, 1024),
+        blocks: try buffer.reserve(Block, mut heap, 64),
+        origins: try buffer.reserve(Origin, mut heap, 64),
+        aligns: try buffer.reserve(Align, mut heap, 0),
+    }
+}
+
+// Adds a block without text at the end, and gives its index.
+pub fn add_block(document: mut Document, kind: Kind, parent: usize) -> mem.Error!usize {
+    let at = document.text.len
+    try buffer.push(mut document.blocks, Block { kind, start: at, end: at, parent })
+    return document.blocks.len - 1
+}
+
+// Adds original[start..end] to the text.
+pub fn copy(document: mut Document, original: []u8, start: usize, end: usize) -> mem.Error!void {
+    try buffer.push(mut document.origins, Origin { start: document.text.len, at: start })
+    try buffer.append(mut document.text, original[start..end])
+}
+
+pub fn text_of(document: ref Document, block: usize) -> []u8 {
+    return document.text[document.blocks[block].start..document.blocks[block].end]
+}
+
+// The byte of the source that text[at] was.
+pub fn source_of(document: ref Document, at: usize) -> usize {
+    mut low: usize = 0
+    mut high = document.origins.len
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if document.origins[middle].start <= at { low = middle } else { high = middle }
+    }
+    return document.origins[low].at + (at - document.origins[low].start)
+}
+
+// Whether the paragraph at index stands without <p>, as in a list that is not loose.
+pub fn is_tight(document: ref Document, index: usize) -> bool {
+    let item = document.blocks[index].parent
+    if item == NONE { return false }
+    match document.blocks[item].kind {
+        Kind.Item {}
+        _ { return false }
+    }
+    match document.blocks[document.blocks[item].parent].kind {
+        Kind.List { ordered: _, start: _, loose } { return !loose }
+        _ { return false }
+    }
+}

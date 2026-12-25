@@ -231,7 +231,7 @@ class BatchTests(unittest.TestCase):
                     self.assertEqual(reply.result(), b'*')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b'differs from next grant', result.stderr)
-                self.assertIn(b'NotGranted', result.stdout)
+                self.assertIn(b'ConnectionNotGranted', result.stdout)
                 for sock in (a, b):
                     sock.setblocking(False)
                     with self.assertRaises(BlockingIOError):
@@ -260,7 +260,7 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(replies.result(), [bytes(range(i + 1)) for i in range(8)])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b'grants exhausted', result.stderr)
-        self.assertIn(b'NotGranted', result.stdout)
+        self.assertIn(b'ConnectionNotGranted', result.stdout)
         server.setblocking(False)
         with self.assertRaises(BlockingIOError):
             server.accept()

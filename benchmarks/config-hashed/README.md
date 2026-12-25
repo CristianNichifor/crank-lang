@@ -4,7 +4,8 @@ This is a new algorithm experiment. The linear parser, its standalone ports and
 all archived reports remain unchanged. The hashed parser retains the same byte
 grammar, diagnostic spans, owned decoded fields, source-order summary and digest.
 
-Every implementation adds a separate chained duplicate index. Its owned key is
+Every implementation adds a separate chained duplicate index
+([config_hashed.crk](config_hashed.crk) in Crank). Its owned key is
 `section bytes + NUL + key bytes`; names contain no NUL, so this encoding is
 unambiguous. The index starts with eight buckets and hashes bytes with
 `h = (31*h + byte) % 1000000007`, starting at seven. Bucket counts are powers of

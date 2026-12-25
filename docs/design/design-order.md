@@ -197,9 +197,33 @@ overlap. A design takes new codes only from its own range.
 | E822 | Checked documentation substitution requires a visible scalar or string constant |
 | Atomics | E760 `atomic.AtomicCell(T)` with an unsupported `T`; E761 copy or `clone` of a cell; E762 ordering not a compile-time `atomic.MemoryOrder` constant; E763 ordering not valid for the operation, or a non-safe ordering outside `unsafe`; E764 cell value accessed other than through `base:atomic`; E765 raw pointer to a cell; E766 cell not lock-free on the target; E767 `base:atomic` in the kernel target or mixed with `vendor:linux` marked accesses; E768 cell in an `extern "C"` signature or C-ABI record field; E769 reserved |
 
+These registered codes are raised by nothing. A retired code was raised once and
+its number is not given to another meaning. A reserved code belongs to a design above
+that has not built its check; the commit that raises it takes it out of this table.
+
+| State | Codes | Reason |
+| --- | --- | --- |
+| retired | E224 | an ambiguous method: `value.method()` is E295, so a call always names its trait |
+| retired | E394-E396 | `mut` results follow the E715 pin rule |
+| retired | E806-E808, E818 | `crank fix` warnings on spellings that are errors now |
+| retired | W140 | the `IO {}` literal |
+| retired | R008 | `sqrt` of a negative number, before `float.sqrt` |
+| reserved | E142 | capabilities (D3) |
+| reserved | E308 | structured tasks, slice C2 (D4) |
+| reserved | E315 | `via` targets (TE) |
+| reserved | E340-E345, W340 | text formatting |
+| reserved | E362-E364, W360, W361 | generics and function values |
+| reserved | E372, E373, E376 | unsafe model |
+| reserved | E381, E383, W380 | numerics |
+| reserved | E716, E718, E719, E750, E751, W700 | language gaps |
+| reserved | E722-E730 | kernel suitability |
+| reserved | E766 | atomics |
+| reserved | E809, E811-E815 | packages and tooling (D6) |
+
 Codes assigned before the design ranges, one row each. The test
 `tests/test_diagnostic_registry.py` fails when a code used in a non-test
-Python source has no row here and falls in no "Assigned" cell above.
+Python source has no row here and falls in no "Assigned" cell above, and when a
+registered code that no source raises is missing from the table above or a code in it is raised.
 
 | Code | Meaning |
 | --- | --- |
@@ -290,7 +314,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | R005 | division by zero |
 | R006 | invalid enum payload access |
 | R007 | shift or rotate count outside the width of its type |
-| R008 | square root of a negative number |
+| R008 | retired: `sqrt` of a negative number, before `float.sqrt` |
 | R009 | identity tokens exhausted |
 | R010 | assertion failed |
 | R012 | a C caller passed a null pointer with a length other than 0 to a C export |

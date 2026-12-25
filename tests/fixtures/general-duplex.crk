@@ -9,14 +9,14 @@ fn release(reader: net.Reader, writer: net.Writer) {
 
 fn receive(reader: mut net.Reader, bytes: mut []u8) -> net.Error!usize {
     let first = try net.read_half(mut reader, mut bytes)
-    if first != 1 { fail net.Error.ReadFailed }
+    if first != 1 { fail net.Error.ConnectionReadFailed }
     return net.read_half(mut reader, mut bytes)
 }
 
 fn send(writer: mut net.Writer) -> net.Error!usize {
     for i in 0..2 {
         let count = try net.write_half(mut writer, "!")
-        if count != 1 { fail net.Error.WriteFailed }
+        if count != 1 { fail net.Error.ConnectionWriteFailed }
     }
     return 2
 }

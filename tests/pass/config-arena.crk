@@ -1,4 +1,4 @@
-import "core:config_arena"
+import "core:config"
 import "core:map"
 import "base:mem"
 
@@ -9,16 +9,16 @@ pub error Error {
 }
 
 fn inspect(space: mut Arena, input: []u8) -> Error!usize {
-    let parsed = try config_arena.parse(mut space, input)
+    let parsed = try config.parse(mut space, input)
     match move parsed {
-        config_arena.ParseResult.Parsed(rows) {
+        config.ParseResult.Parsed(rows) {
             assert_equal(rows.storage.len, 2)
             assert_equal(rows.storage[0].section[0], 115 as u8)
             assert_equal(rows.storage[0].value.len, 3)
             assert_equal(rows.storage[1].value[1], 10 as u8)
             return rows.storage.len
         }
-        config_arena.ParseResult.Invalid(problem) { fail Error.UnexpectedDiagnostic }
+        config.ParseResult.Invalid(problem) { fail Error.UnexpectedDiagnostic }
     }
 }
 fn work() -> Error!i32 {
@@ -27,20 +27,20 @@ fn work() -> Error!i32 {
     assert_equal(try inspect(mut space, view([20]u8 {91, 115, 93, 10, 97, 61, 34, 111, 110, 101, 34, 10, 98, 61, 34, 116, 92, 110, 34, 10})), 2)
     assert_equal(live_allocations(), 1)
     arena_reset(mut space)
-    let parsed = try config_arena.parse(mut space, view([12]u8 {97, 61, 34, 49, 34, 10, 97, 61, 34, 50, 34, 10}))
+    let parsed = try config.parse(mut space, view([12]u8 {97, 61, 34, 49, 34, 10, 97, 61, 34, 50, 34, 10}))
     match move parsed {
-        config_arena.ParseResult.Parsed(rows) { assert(false) }
-        config_arena.ParseResult.Invalid(problem) {
-            assert_equal(problem.kind, config_arena.DiagnosticKind.DuplicateKey)
+        config.ParseResult.Parsed(rows) { assert(false) }
+        config.ParseResult.Invalid(problem) {
+            assert_equal(problem.kind, config.DiagnosticKind.DuplicateKey)
             assert_equal(problem.start, 6)
             assert_equal(problem.end, 7)
         }
     }
-    let invalid = try config_arena.parse(mut space, view([1]u8 {255}))
+    let invalid = try config.parse(mut space, view([1]u8 {255}))
     match move invalid {
-        config_arena.ParseResult.Parsed(rows) { assert(false) }
-        config_arena.ParseResult.Invalid(problem) {
-            assert_equal(problem.kind, config_arena.DiagnosticKind.InvalidUtf8)
+        config.ParseResult.Parsed(rows) { assert(false) }
+        config.ParseResult.Invalid(problem) {
+            assert_equal(problem.kind, config.DiagnosticKind.InvalidUtf8)
             assert_equal(problem.start, 0)
             assert_equal(problem.end, 1)
         }

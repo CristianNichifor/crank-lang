@@ -1,0 +1,37 @@
+# crank.lock: written by "crank lock"; do not edit
+lock = 1
+compiler = "crank sha256:1f52aaa7a604befc6ef4a8141f8627185e07d10e3d446cce41dee65be672aea1"
+
+[[root]]
+name = "crc"
+path = "../kv/log"
+tree = "sha256:f137f0695029b59b1735ed917f5e851e3a02017bcef5a05bc73caa2390b10ef4"
+files = [
+  ["checksum.crk", "sha256:45e1408ca5ee78c63d626ebc1c6206e88f35f574e4147372f895c2a8a375d9ac"],
+  ["record.crk", "sha256:3f7276599dfe58dd3d965818710b2b95b6162b92eba9f64f23c6ab592012e0de"],
+]
+
+[[root]]
+name = "pages"
+path = "pages"
+tree = "sha256:a217836522f9ecc0e58fb0c8d54103324d86f274d3bb8c6de5133b479eaf1762"
+files = [
+  ["changes.crk", "sha256:0605ab8c124fe7ad4c37a05a9b1a774db8c72e3c9aa05285621c29ba544c291a"],
+  ["layout.crk", "sha256:0015af6f0c127de8a3c5aa874d8b5fb228a810e53c95067c4433e2fbd68a280b"],
+]
+
+[[root]]
+name = "store"
+path = "store"
+tree = "sha256:8898dd750ae068d2e69c1bc828c9250f1b2d32f3c4f418a2ec03ebd8ae95ec5b"
+files = [
+  ["audit.crk", "sha256:3ade878df4e7c02cad308307044a22319e074ed5e0ced6396d7b403a14dd71b7"],
+  ["builder.crk", "sha256:315da67c53ba3975f89a25a6a56175db9ccea9699994a15327a4b1431a1dc13e"],
+  ["cursor.crk", "sha256:6fc8cd4e692db8a36e8b8db0deb819476d97278f249285170d4204fc8b44c81d"],
+  ["failure.crk", "sha256:a376c7c73a725278107b1c1747de68f4222d34a23a6c98b12262656fe1db7af5"],
+  ["fold.crk", "sha256:c2c74ec67063d56fd1d0a4b8a43002b219578461bf05f572fcd2f0102375c790"],
+  ["journal.crk", "sha256:3dbc1e5a18b84254f1f4293d87ec5739e2de053b349f31f3b8489c8f3fe860d9"],
+  ["pager.crk", "sha256:234aafa37d65cdc4a95df5654684dd88fb5937e2a63e9ea56df462ed1f4b0a8d"],
+  ["sink.crk", "sha256:5cd917da0112363372dceafb8a0c56462623ffc7244efecbfef5d4557403e307"],
+  ["tables.crk", "sha256:39b136633a882ecb482409b338e105f0f8af3380fd13a6f12f2221457a057964"],
+]

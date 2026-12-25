@@ -1,0 +1,63 @@
+module store.tables
+
+import "pages:changes"
+import "pages:layout"
+import "store:builder" as builders
+import "store:cursor"
+import "store:failure"
+import "store:fold"
+import "store:pager" as pagers
+
+// The tables of a file, those of the trees together with those that only the changes have.
+
+pub type Tables { private names: changes.Changes, private group: changes.Group, private scan: cursor.Scan }
+
+// c is sorted.
+pub fn open(space: mut Allocator, p: mut pagers.Pager, c: ref changes.Changes, root: layout.Root) -> failure.Error!Tables {
+    mut names = try changes.new(mut space)
+    for group in c.groups { try changes.put(mut names, "tables", changes.name_of(c, group.name), "") }
+    try changes.sort(mut names, mut space)
+    let group = changes.group_of(names, "tables")
+    let scan = try cursor.scan(mut space, mut p, root, names, group, "")
+    return Tables { names: move names, group, scan: move scan }
+}
+
+pub fn next(t: mut Tables, p: mut pagers.Pager) -> failure.Error!bool { return try cursor.next_key(mut t.scan, mut p, t.names) }
+pub fn name(t: ref Tables) -> []u8 { return cursor.scan_key(t.scan, t.names) }
+
+// The number of keys of a table, without a walk through its tree.
+pub fn keys(space: mut Allocator, p: mut pagers.Pager, c: ref changes.Changes, group: changes.Group, root: layout.Root) -> failure.Error!u64 {
+    mut old = root
+    if group.dropped { old = layout.NO_ROOT }
+    mut added: u64 = 0
+    mut removed: u64 = 0
+    mut unused = try buffer.reserve(u8, mut space, 0)
+    for at in group.first..group.end {
+        buffer.truncate(mut unused, 0)
+        if try cursor.get(mut p, old, changes.key_of(c, at), mut unused) { removed += 1 }
+        if changes.is_put(c, at) { added += 1 }
+    }
+    if removed > old.keys { fail layout.damaged(old.page, layout.Why.Count) }
+    return old.keys - removed + added
+}
+
+// Writes all tables into the file of b, with the changes, and gives the tree of the tables.
+pub fn copy(space: mut Allocator, p: mut pagers.Pager, c: ref changes.Changes, root: layout.Root, b: mut builders.Builder) -> failure.Error!layout.Root {
+    mut made = try changes.new(mut space)
+    mut value = try buffer.reserve(u8, mut space, 0)
+    mut all = try open(mut space, mut p, c, root)
+    while try next(mut all, mut p) {
+        let old = try fold.table_root(mut space, mut p, root, name(all))
+        mut scan = try cursor.scan(mut space, mut p, old, c, changes.group_of(c, name(all)), "")
+        mut count: u64 = 0
+        while try cursor.next_key(mut scan, mut p, c) {
+            buffer.truncate(mut value, 0)
+            try cursor.append_value(scan, mut p, c, mut value)
+            try builders.add(mut b, mut space, cursor.scan_key(scan, c), value)
+            count += 1
+        }
+        let new = try builders.finish(mut b, mut space, count)
+        if new.page != 0 { try fold.put_root(mut made, name(all), new) }
+    }
+    return try fold.tree_of_tables(mut space, mut p, mut b, mut made, layout.NO_ROOT)
+}

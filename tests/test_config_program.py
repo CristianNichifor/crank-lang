@@ -16,7 +16,7 @@ from crank_lang.interpreter.runtime import Interpreter
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PROGRAM = ROOT / 'examples/config-report.crk'
+PROGRAM = ROOT / 'benchmarks/config/config-report.crk'
 SAMPLES = ROOT / 'examples/config'
 GOLDEN = b'entries 5 section-bytes 20 key-bytes 27 value-bytes 34 digest 59794\n'
 DUPLICATE = b'error duplicate-key bytes 41 45\n'

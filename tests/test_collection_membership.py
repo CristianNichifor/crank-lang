@@ -1,4 +1,4 @@
-"""Shared membership for core:map.contains and core:set.has."""
+"""Shared membership for core:map.contains and core:set.contains."""
 from pathlib import Path
 import unittest
 
@@ -50,7 +50,7 @@ class CollectionMembershipTests(unittest.TestCase):
 
     def test_membership_parameters_are_shared(self):
         for module, line in [('map', 'export fn contains(comptime V: Type, map: ref Map(V), key: []u8) -> bool {'),
-                             ('set', 'export fn has(set: ref Set, key: []u8) -> bool {')]:
+                             ('set', 'export fn contains(set: ref Set, key: []u8) -> bool {')]:
             with self.subTest(module=module):
                 self.assertIn(line, (ROOT / 'core' / f'{module}.crk').read_text().splitlines())
 

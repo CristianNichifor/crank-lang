@@ -6,7 +6,7 @@ import "base:mem"
 pub error ProgramError { include key_map.Error, include text.Error, include mem.Error }
 
 // Deliberate collisions exercise equality, bucket growth and rehashing.
-fn hash_key(key: ref text.Text) -> u64 { return text.hash_readonly(key) % 4 }
+fn hash_key(key: ref text.Text) -> u64 { return text.hash_unstable(key) % 4 }
 fn same_key(a: ref text.Text, b: ref text.Text) -> bool { return text.eq_readonly(a, b) }
 keypolicy TextKey(text.Text) { hash: hash_key, equal: same_key }
 fn duplicate() -> key_map.Error!void { fail key_map.Error.DuplicateKey }
@@ -21,7 +21,7 @@ fn work() -> ProgramError!i32 {
         i += 1
     }
     let query = try text.from_slice(mut heap, view([1]u8 {82}))
-    assert(key_map.contains(mut table, query))
+    assert(key_map.contains(table, query))
     let live = live_allocations()
     assert(key_map.add(mut table,
             try text.from_slice(mut heap, view([1]u8 {82})), try buffer.fill(mut heap, 1, 255 as u8)) == duplicate())
@@ -30,15 +30,15 @@ fn work() -> ProgramError!i32 {
     assert_equal(previous[0], 17 as u8)
     let taken = try key_map.take(mut table, query)
     assert_equal(taken[0], 99 as u8)
-    assert(!key_map.contains(mut table, query))
+    assert(!key_map.contains(table, query))
     let other = try text.from_slice(mut heap, view([1]u8 {83}))
     assert(key_map.remove(mut table, other))
     assert_equal(key_map.len(table), 38)
-    mut words = try key_set.create(text.Text, TextKey, mut heap, 1)
+    mut words = try key_set.new(text.Text, TextKey, mut heap, 1)
     assert(try key_set.insert(mut words, try text.from_slice(mut heap, view([1]u8 {82}))))
     assert(!(try key_set.insert(mut words, try text.from_slice(mut heap, view([1]u8 {82})))))
-    assert(key_set.has(mut words, query))
-    assert_equal(key_set.size(words), 1)
+    assert(key_set.contains(words, query))
+    assert_equal(key_set.len(words), 1)
     return 42
 }
 export extern "C" fn probe() -> i32 {let n = work() catch -1 assert_equal(live_allocations(), 0) return n}

@@ -28,7 +28,7 @@ fn mixed_run(count: u64, seed: u64) -> Error!u64 {
 fn root_sum(count: i64) -> Error!f64 {
     mut sum: f64 = 0.0
     for i in 0..count {
-        sum += sqrt((i as f64))
+        sum += float.sqrt((i as f64))
     }
     return sum
 }

@@ -57,8 +57,24 @@ blocked-peer test. A claim about a removed check needs emitted-code evidence.
 
 ```ebnf
 program      = { declaration } ;
-declaration  = module-line | import-line | ["export"] (record | enum-decl | context | function | foreign-function)
-             | test ;
+declaration  = module-line | import-line
+             | [visibility] (record | alias | distinct | enum-decl | error-decl | context | const
+                             | trait | function | key-policy)
+             | "export" (function | c-export) | foreign-function | impl | test ;
+visibility   = "pub" ["(" "package" ")"] ;
+alias        = "type" identifier "=" type ;
+distinct     = "distinct" "type" identifier "=" type ["{" [identifier {"," identifier}] "}"] ;
+const        = "const" identifier ":" type "=" expression ;
+error-decl   = "error" identifier "{" { error-variant [","] } "}" ;
+error-variant = "include" type | identifier ["{" named-field { [","] named-field } [","] "}"] ["=" string] ;
+trait        = "trait" identifier [":" bound] "{" { "type" identifier | signature [";"] } "}" ;
+impl         = "impl" ["(" "comptime" identifier ":" "Type" {"," "comptime" identifier ":" "Type"} ")"]
+               name "for" type ["where" constraint {"," constraint}]
+               ("{" { function } "}" | "from" "fields") ;
+constraint   = identifier ":" bound ;
+bound        = name {"+" name} ;
+key-policy   = "keypolicy" identifier "(" type ")" "{" "hash" ":" name "," "equal" ":" name "}" ;
+name         = identifier ["." identifier] ;
 record       = "type" identifier [data-params] "{" { field [","] } "}" ;
 enum-decl    = "enum" identifier [data-params] "{" { variant [","] } "}" ;
 data-params  = "(" "comptime" identifier ":" "Type" {"," "comptime" identifier ":" "Type"} ")" ;
@@ -66,21 +82,23 @@ variant      = identifier ["(" type ")" | "{" named-field { [","] named-field } 
 named-field  = identifier ":" type ;
 context      = "context" identifier "{" { field [","] } "}" ;
 field        = ["align" "(" integer ")"] identifier ":" ["mut"] type ;
-function     = "fn" identifier "(" [parameters] ")"
+function     = signature block ;
+signature    = "fn" identifier "(" [parameters] ")"
                ["->" type] ["using" identifier]
-               ["where" constraint {"," constraint}] block ;
+               ["where" constraint {"," constraint}] ;
 foreign-function = "extern" '"C"' "fn" identifier "(" [foreign-parameters] ")"
                    ["->" foreign-result] ";" ;
-c-export     = "export" "extern" '"C"' function ;
+c-export     = "extern" '"C"' function ;
 foreign-parameters = foreign-parameter {"," foreign-parameter} ;
 foreign-parameter = identifier ":" (foreign-scalar | ["mut"] "[]" type | type) ;
 foreign-scalar = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize"
                | "f32" | "f64" | "bool" ;
 foreign-result = foreign-scalar | type | "void" ;
-parameter    = ["comptime"] identifier ":" ["mut"] type ;
+parameters   = parameter {"," parameter} [","] ;
+parameter    = ["comptime"] identifier ":" ["mut" | "ref"] type ;
 test         = "test" string ["(" parameters ")"] ["traps" trap-name] block ;
-type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
-             | "Buffer" "(" type ")" | identifier "(" type {"," type} ")"
+type         = name | "[" affine-integer "]" type | "[]" type | name "!" type
+             | "Buffer" "(" type ")" | name "(" type {"," type} ")"
              | ["own"] "fn" "(" [type {"," type}] ")" ["->" type] ;
 block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
@@ -141,6 +159,18 @@ character. `\0` is the zero byte, whatever follows it: `"\01"` is that byte and 
 A `str` always holds UTF-8, so a string whose bytes together are not
 valid UTF-8, such as `"\xff"`, is E001, also where a `[]u8` is expected. Bytes
 that are no text are an array: `[2]u8 { 'a', '\xff' }`.
+
+`pub` makes any declaration above visible to importers; `export` is the older
+spelling for functions, and the only one that gives a function to C. `export` before
+a type, constant, enum or error enum is E002.
+
+**Reserved words.** `error` and `fail` name nothing (E002). `try`, `mut` and `move`
+name a field or variant only, and so do the names of the built-in types, `IO` and
+`context` (E104, E130, E140). `fn`, `true`, `false` and the built-in functions, such as `print`,
+do not name a function (E002, E104, E108). `Host` and `stdio` do not name a local
+where they are in scope (E205). Every other word of the grammar is one only at its
+place, so a name may repeat it: `if`, `for` or `match` compile as the name of a
+local, but a statement cannot start with that name (E002). Avoid them.
 
 A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.
@@ -242,6 +272,13 @@ a type or a value that is not an integer is E380.
 `f64_from_bits(bits)` the `f64` with that pattern; `f32_to_bits` and
 `f32_from_bits` do the same between `f32` and `u32`. Neither direction changes a
 bit or fails, so a NaN keeps its payload.
+
+`float.sqrt(x)` is the square root of an `f32` or `f64`, rounded to the type of `x`
+(E380 for another type). Like the float operators it never traps: the root of a
+number below zero is NaN, and of `-0.0` it is `-0.0`. Where a negative number is a
+mistake, test `if x < 0.0 { ... }` before the call, or `root != root`, which only a
+NaN fulfils, after it. A bare `sqrt(x)` is E384 unless the program declares a
+function of that name. Fixtures: `tests/pass/float-sqrt.crk`, `tests/reject/sqrt-bare-name.crk`.
 
 ### Explicit SIMD
 
@@ -1162,7 +1199,7 @@ a use where another type is expected is E103), and an integer constant,
 local or imported, is usable as an array length. A minus and its
 literal are one number, so the lowest value of a type is a constant
 (`const M: i32 = -2147483648`). Constants and aliases are private to their module
-unless declared with `export`; an importer names them in a selective import
+unless declared with `pub` (`export` is E002 here); an importer names them in a selective import
 or reads them through the module's namespace (`limits.MAX`, also as an array
 length: `[limits.MAX]u8`; `limits.Row` for an alias), like any other export.
 Both forms emit the same code. A name the module does not export is E204, an
@@ -1693,7 +1730,7 @@ The rules are those of any owner that a deferred call takes ("Evaluation and cle
 cleanup traits are recognised by their declaring module, `base.cleanup`; a user
 trait spelled `Cleanup` is an ordinary trait. An impl outside the module that
 declares the type is E330, as is an impl for anything but a named record or
-enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
+enum, and a `cleanup` body that uses `try`: destruction cannot fail, so a body
 catches its own failures. Calling `Cleanup.cleanup` from source is E333. A value
 whose type has a `Cleanup` impl, or that contains one, moved on only some paths
 to a join is E332, as is moving one from outside a loop before a `break` (move it
@@ -2183,7 +2220,7 @@ streams at descriptors 6 through 13. The first three adapters use blocking
 descriptors at claim time. The host must match requests to the exact
 grants before making contact and validate preconnected sockets before
 launch. A wrong claim kind, missing socket, wrong blocking mode or
-insufficient read/write rights gives `NotGranted`. Combining any socket
+insufficient read/write rights gives `ConnectionNotGranted`. Combining any socket
 adapter with WASI filesystem operations is **E214**. Reachable network calls in freestanding
 native builds are **P001**.
 
@@ -2204,7 +2241,7 @@ sees it, and at most N connections, 1 to 8, are open at once.
 - Native builds only. The interpreter and both Wasm backends give `Unavailable` from
   `open`, and so does a native build with connections fixed at the build or with task
   I/O under `--parallel-io`. A native program that the launcher did not start gets
-  `NotGranted`. WASI without a socket adapter, components and freestanding builds are
+  `ConnectionNotGranted`. WASI without a socket adapter, components and freestanding builds are
   E209 at the import, as for `core:net`.
 - A program without `core:listener` has the same generated code as without the module.
 
@@ -2244,8 +2281,8 @@ The following operations use TCP streams.
   The launcher checks direction, family, address bytes and nonzero ports
   against the grant before opening an endpoint. It refuses wildcard,
   scoped and mapped endpoints. No name lookup, fallback or retry occurs.
-  Missing, mismatched and OS-denied grants give `NotGranted`, setup timeout
-  gives `TimedOut` and other socket setup failures give `OpenFailed`.
+  Missing, mismatched and OS-denied grants give `ConnectionNotGranted`, setup timeout
+  gives `TimedOut` and other socket setup failures give `ConnectionOpenFailed`.
   Transport errors can also surface during negotiation.
 - `net.read(mut conn, mut into) -> net.Error!usize` and
   `net.write(mut conn, data) -> net.Error!usize` transfer bytes through
@@ -2254,15 +2291,15 @@ The following operations use TCP streams.
   returns zero immediately for an empty slice. A zero read into a nonempty
   slice means EOF. A successful nonempty write reports progress into
   the host channel. It gives no guarantee of delivery to the peer. The
-  caller advances by the returned count. Errors are `ReadFailed` and
-  `WriteFailed`, respectively.
+  caller advances by the returned count. Errors are `ConnectionReadFailed` and
+  `ConnectionWriteFailed`, respectively.
 - [Exact transfers](docs/reference/net.md) repeat short operations until
   the slice is complete or an error occurs. Both helpers return
   `net.Error!void` and reset a mutable `usize` counter to zero on entry.
   `net.read_exact(mut conn, mut into, mut received)` reports the number of
-  bytes read, including on `UnexpectedEof` or `ReadFailed`.
+  bytes read, including on `UnexpectedEof` or `ConnectionReadFailed`.
   `net.write_all(mut conn, data, mut sent)` reports bytes accepted by the
-  host channel, including on `WriteFailed`. An empty slice succeeds
+  host channel, including on `ConnectionWriteFailed`. An empty slice succeeds
   without performing I/O.
 - `net.read_exact_cancellable` and `net.write_all_cancellable` take the
   same arguments as their exact counterparts followed by a `task.Cancel`.
@@ -2273,7 +2310,7 @@ The following operations use TCP streams.
   each wait on the guest channel by the original absolute deadline.
   A completed transfer counts even if the deadline passes during the
   operation. There is no check after the final transfer. An adapter
-  unable to bound the wait reports `ReadFailed` or `WriteFailed`
+  unable to bound the wait reports `ConnectionReadFailed` or `ConnectionWriteFailed`
   before attempting the transfer. See [network deadlines](docs/reference/net.md#cancellation-and-deadlines)
   for host coverage. A copied token cannot observe a later cancellation
   request in a different task.
@@ -2287,10 +2324,10 @@ The following operations use TCP streams.
   On observation of the signal, they return `Cancelled` with the transferred
   prefix counted and the connection still open. An empty slice succeeds
   with a zero counter. The test clock or an adapter without bounded waits
-  reports `ReadFailed` or `WriteFailed` before any host transfer.
+  reports `ConnectionReadFailed` or `ConnectionWriteFailed` before any host transfer.
 - A connection is affine, implements `MustConsume` and cannot be shared
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
-  even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
+  even on `ConnectionCloseFailed`. `net.discard(move conn)` closes it and ignores
   the status. The host retains responsibility for the TCP socket.
 
 - `net.split(move conn) -> net.Duplex` consumes a connection and gives
@@ -2313,7 +2350,7 @@ two to eight connections in the same guest. `net.batch(move system)`
 consumes the Host and returns `net.Error!net.Batch`. This affine
 `MustConsume` token requires a distinct launch grant. Single-connection
 claims cannot consume batch slots and batch claims cannot use a single
-stream. A mismatch consumes the launch grant and fails with `NotGranted`.
+stream. A mismatch consumes the launch grant and fails with `ConnectionNotGranted`.
 
 `net.dial_next` and `net.accept_next` borrow the batch mutably and request
 only its next exact endpoint. All slots share one direction. For accepts
@@ -2407,7 +2444,8 @@ right, and `core:fs` streams through it:
 - `resize(mut FileAccess, length: u64) -> fs.Error!void` cuts the file to `length` bytes, or
   grows it with zero bytes to that length, as POSIX `ftruncate` does. It fails with
   `NoWriteRight` without the write right, then `ResizeFailed`. It does not move the place
-  where `read` and `write` go on.
+  where `read` and `write` go on. Under `--wasi`, Node on Windows cannot cut a file from
+  `dir.append` (`ResizeFailed`).
 - `close(FileAccess) -> fs.Error!void` consumes the token and fails with
   `CloseFailed` when the host reports an error. A `FileAccess` is affine like every
   token: a use after `close(move f)` is E160.
@@ -2428,7 +2466,7 @@ the native calls. The `host_path_open`, `host_file_read`, `host_file_write`,
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,
 `tests/fixtures/host-file-scope.crk`, `tests/fixtures/fs-metadata.crk`,
-`tests/fixtures/fs-kind.crk`, `tests/fixtures/fs-read-exact.crk`, `tests/reject/host-file-*.crk`.
+`tests/fixtures/fs-append.crk`, `tests/fixtures/fs-kind.crk`, `tests/fixtures/fs-read-exact.crk`, `tests/reject/host-file-*.crk`.
 
 Why a file call failed. `core:fs` and `core:dir` fail with `fs.Error`, and the
 same cause gives the same variant on all four backends:
@@ -2718,7 +2756,8 @@ profile; `hosted` is the default.
 `core.host` holds the host capability tokens (stage 1 of
 docs/STDLIB-DESIGN.md, branch `docs/design-stdlib`). A token is an affine value
 of a `core.host` type whose fields are private: `Stream { handle: i32,
-rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
+rights: u32 }`, and `Host { stdin, stdout, stderr: Stream, files: DirectoryAccess,
+anywhere: AnywhereAccess, process: ProcessAccess }`.
 
 - **One root.** `fn main(host: Host)` (or an entry-module C export, below)
   receives the only `Host`. The entry adapter rewrites it during module resolution to `fn main()` with a local
@@ -2828,7 +2867,7 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer.fill`, `buffer.reserve`, `buffer.grow`, `buffer.push`, `buffer.append`, `buffer.extend`, `clone`, `slab_reserve` and the `byte_builder_*` builtins |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer.fill`, `buffer.reserve`, `buffer.grow`, `buffer.push`, `buffer.append`, `buffer.extend`, `clone`, `slab_reserve` and the functions of `core:byte_builder` that reserve, as `byte_builder.append_slice` |
 
 A builtin that fails in a way of its own has an enum of its own:
 
@@ -2851,13 +2890,13 @@ The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:byte_builder`, `core:text_builder`, `core:config`, `format.drain_to_byte_builder`, `format.append_u64`, `path.join`, `pool.new` |
+| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:byte_builder`, `core:text_builder`, `format.drain_to_byte_builder`, `format.append_u64`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
 | `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `utf8_stream.finish`, `text.from_bytes`, `text_builder.finish` |
 | `utf8_stream.Error` | `utf8.Error`, `StreamTooLong` | `utf8_stream.feed` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text` |
 | `key_map.Error` | `mem.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:key_map`, `core:key_set` |
-| `map.Error` | those of `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, the `parse` of `core:config_arena` and `core:config_hashed` |
+| `map.Error` | those of `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, `config.parse` |
 | `pool.Error` | `mem.Error`, `PoolFull`, `InvalidHandle` | the rest of `core:pool` |
 | `path.Error` | `mem.Error`, `PathEscapes`, `InvalidSegment` | `path.parse` |
 | `text_intern.Error` | `mem.Error`, `utf8.Error`, `InternerTooLarge`, `UnknownSymbol` | `core:text_intern` |
@@ -2867,9 +2906,21 @@ The bundled modules that allocate or write into given space fail with few enums:
 a small module that keeps `core:map` from loading `core:key_map`. Neither enum
 includes the other: a function that tries calls of both modules includes both.
 
-Their messages are the strings these modules failed with before, and no name is
-used by two enums, so one error enum may include all of them together with
-`fs.Error`, `io.Error` and `parse.Error`. Fixtures: `tests/pass/*-errors.crk`.
+No name is declared by two of these enums, so one error enum may include all of
+them together with `fs.Error`, `io.Error` and `json.Error`. A reason that several
+modules fail with has one declaration in a small module that they include:
+
+| Module | Variant | Included by |
+| --- | --- | --- |
+| `core:room_error` | `NoRoom` `output buffer full` | `format_digits`, `json`, `binary`, `regex`, `unicode`, `net_address`, `http_write`, `http_exchange` |
+| `core:full_error` | `Full` `container full` | `deque`, `priority_queue`, `ordered_map`, `sync`, `listener` |
+| `core:empty_error` | `Empty` `container empty` | `deque`, `sync` |
+| `core:index_error` | `IndexOutOfRange` `index out of range` | `text`, `deque`, `bitset` |
+| `core:missing_key_error` | `KeyNotFound` `key not found` | `key_error`, `ordered_map` |
+
+`json.Error.NoRoom` and `format.Error.NoRoom` are thus two spellings of one
+variant, and an enum may include both. `parse.Error.Empty` (`empty input`) is
+another failure and stays apart. Fixtures: `tests/pass/*-errors.crk`.
 
 Other built-in functions fail with one of these enums: `closure_in` and `native_allocator` with
 `mem.Error`, `int.checked_add`, `_sub`, `_mul` and `int.convert` with `number.Error`
@@ -3273,7 +3324,6 @@ every backend reports:
 | `division_by_zero` | R005 | an integer division or remainder by zero |
 | `wrong_variant` | R006 | an enum payload read under another variant |
 | `invalid_shift` | R007 | a shift or rotate count outside the width |
-| `negative_square_root` | R008 | `sqrt` of a value below zero |
 | `identities_exhausted` | R009 | `identity_token` has no unused token left |
 | `assertion_failed` | R010 | a failed `assert` or `assert_equal` |
 | `stack_overflow` | R011 | the call stack is exhausted |
@@ -3503,7 +3553,7 @@ Supported types include bool, void results, and all numeric scalar types, preser
 64-bit usize. Supported operations include literals, local bindings/assignment,
 function calls and recursion, concrete generic specializations, if/while,
 break/continue, short-circuit and/or, checked arithmetic/casts, scalar comparisons,
-assert/assert_equal, and sqrt. Integer arithmetic never silently wraps; integer division
+assert/assert_equal, and `float.sqrt`. Integer arithmetic never silently wraps; integer division
 by zero, invalid shifts, and invalid casts trap under the ordinary language rules.
 Float division is IEEE 754 and never traps.
 
@@ -3997,10 +4047,8 @@ qualified and `value.method()` is not a call through a field.
   The table and element section exist only in modules that take a function
   value.
 
-Capturing closures are a later slice: they need an environment record whose
-ownership and lifetime follow the existing value rules, a two-word value
-(code, environment) and a decision on allocation authority for escaping
-environments; none of that is in this slice. The decisions are in
+A function value captures nothing. Literals that capture are the two forms below:
+a borrowed `ref fn` parameter and an owning `own fn` value. The decisions are in
 [docs/design/closures-design.md](docs/design/closures-design.md).
 
 ## Closures (slice 1: non-escaping literals)
@@ -4256,8 +4304,8 @@ empty storage. Existing Buffer layouts and scalar export ABI remain unchanged.
 `core:option` exports `enum Option(comptime T: Type) { None, Some(T) }`, the one
 optional value shared by libraries. `is_some(T, ref value)` tests it without
 consuming it. `unwrap_or(T, value, fallback)` returns the payload or `fallback`
-and drops the other once. `T` follows the generic data rules, so a reference or
-slice payload is rejected. `core.map.get` reports absence as `key not found`; `catch` or a
+and drops the other once. `T` follows the generic data rules: a read-only view is
+a payload, as in `Option([]u8)`, and a reference is not. `core.map.get` reports absence as `key not found`; `catch` or a
 `match` on the result handles it.
 
 ## UTF-8 library boundary
@@ -4307,7 +4355,7 @@ parameter, so it cannot outlive or be returned past that scratch. Writes are
 `decimal_i64`, `hex_lower_u64`, `hex_upper_u64`, `octal_u64` and
 `binary_u64` (bits, no sign or prefix), `padded_text`, `padded_u64`,
 `padded_i64` and `zero_padded_i64`. Every write is `format.Error!void`; one that does
-not fit fails with `NoRoom` (`format: buffer full`) and leaves `used` and the accepted bytes
+not fit fails with `NoRoom` (`output buffer full`) and leaves `used` and the accepted bytes
 unchanged, and the writer keeps no error state. `scalar` fails with
 `InvalidScalar` (`format: invalid scalar value`) for surrogates and values above U+10FFFF.
 `Padding {width, align, fill}` counts width in Unicode scalar values (bytes that
@@ -4712,17 +4760,19 @@ overflow the earliest frames are retained and `truncated` becomes true.
 
 ## Configuration reference library
 
-`core.config.parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult` demonstrates library composition
+`core.config.parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult` demonstrates library composition
 without additional language syntax. It validates UTF-8 first, parses a strict
 sectioned quoted-value format, and returns either owned source-order entries or
 a typed diagnostic with original-byte half-open spans. Allocation failures use
 the outer error union. Results retain no borrow of the input. The [format and
 report protocol](docs/reports/config-format.md) define syntax, precedence and output;
 this is not a TOML implementation or a persistent validated Text abstraction.
+An index finds duplicate keys. It and the entries live in `space`, so an arena
+holds both.
 
-`core:config_detail` offers the same parser with a caller-owned location.
-Its `parse(allocator: mut Allocator, input: []u8, place: mut Location) -> Error!owned_list.List(config.Entry)`
-returns owned entries. Success and `OutOfMemory` leave `place` unchanged.
+`config.parse_located(space: mut Allocator, input: []u8, place: mut Location) -> Error!owned_list.List(Entry)`
+is the same parser with a caller-owned location. `config.Error` is `map.Error`
+with `Syntax` and `InvalidEscape`. It returns owned entries. Success and `OutOfMemory` leave `place` unchanged.
 `Syntax`, `InvalidEscape` and `DuplicateKey` set it to the diagnostic start.
 `InvalidUtf8` sets it to the first byte of the first invalid or incomplete
 sequence. The copied fields are zero-based `offset: usize` and one-based
@@ -4831,7 +4881,7 @@ See docs/reference/allocator-authority.md for the closed-provider boundary.
 
 ## String map removal
 
-`map.contains` and `set.has` take a shared reference. An existing shared
+`map.contains` and `set.contains` take a shared reference. An existing shared
 loan may remain live across a membership query. See the
 [collection migration guide](docs/guides/collection-operations.md).
 
@@ -4844,15 +4894,16 @@ allocation. It can shift the remaining suffix and scan the full index.
 Ordinary `take` and `remove` fill the gap with the last entry. Reinserting
 an absent key appends it.
 
-## Nominal copyable-key policies
+## Nominal key policies
 
 `keypolicy P(K) { hash: h, equal: eq }` registers canonical checked functions
-for concrete copyable K: h(K)->u64 and eq(K,K)->bool. P is a nominal type, retained
+for concrete K: h(K)->u64 and eq(K,K)->bool. P is a nominal type, retained
 in `core.key_map.Map(K,V,P)` and `core.key_set.Set(K,P)`. Policy intrinsics lower
 to direct calls; `key_policy_check(P,K)` becomes constant true after validation.
 Invalid registrations/type pairing report E184, forbidden transitive policy
 effects E185. Hash/equality laws remain a documented caller obligation.
-See docs/reference/key-policies.md. Owning-key readonly borrowing is not provided yet.
+K may also own its storage, as `text.Text` does: hash and eq then take `ref K`.
+See docs/reference/key-policies.md.
 
 ## Structured tasks (slice C1)
 

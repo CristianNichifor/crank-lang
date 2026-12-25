@@ -43,7 +43,6 @@ HEAP = {*ALLOCATOR_FORMS, 'read_stdin', 'arena', 'system_allocator', 'native_all
 EVERYTHING = '''import "base:mem"
 import "core:byte_builder"
 import "core:config"
-import "core:config_hashed"
 import "core:fixed_buffers"
 import "core:key_map"
 import "core:key_set"
@@ -61,14 +60,14 @@ fn hash_key(k:i32)->u64 {return (k as u64)%4}
 fn equal_key(a:i32,b:i32)->bool {return a==b}
 keypolicy IntKey(i32) {hash:hash_key,equal:equal_key}
 fn policies(a:mut Allocator)->Error!i32 {
-    mut keyed=try key_map.new(i32,i32,IntKey,mut a,1) mut members=try key_set.create(i32,IntKey,mut a,1)
+    mut keyed=try key_map.new(i32,i32,IntKey,mut a,1) mut members=try key_set.new(i32,IntKey,mut a,1)
     for i in 0 as i32..24 { try key_map.set(mut keyed,i,i) let _new=try key_set.insert(mut members,i) }
-    return (key_map.len(keyed)+key_set.size(members)) as i32
+    return (key_map.len(keyed)+key_set.len(members)) as i32
 }
 fn strings(a:mut Allocator)->Error!i32 {
-    mut table=try map.new(i32,mut a,0) mut words=try set.create(mut a,0)
+    mut table=try map.new(i32,mut a,0) mut words=try set.new(mut a,0)
     for i in 0 as i32..24 { let key=[2]u8 {65+(i as u8),66} try map.set(mut table,key,i) let _new=try set.insert(mut words,key) }
-    return (map.len(table)+set.size(words)) as i32
+    return (map.len(table)+set.len(words)) as i32
 }
 fn sequences(a:mut Allocator)->Error!i32 {
     mut numbers=try owned_list.new(i32,mut a) mut rows=try pool.new(i32,mut a) mut slots=try fixed_buffers.filled(i32,mut a,3,1)
@@ -77,11 +76,11 @@ fn sequences(a:mut Allocator)->Error!i32 {
         let key=[2]u8 {65+(i as u8),66} try owned_list.push(mut numbers,i) let _row=try pool.insert(mut rows,i)
         try byte_builder.append_slice(mut builder,key) try text_builder.push_slice(mut line,key) let _symbol=try text_intern.intern(mut names,key)
     }
-    return (owned_list.len(numbers)+byte_builder.len(mut builder)) as i32+(try fixed_buffers.get(mut slots,2))
+    return (owned_list.len(numbers)+byte_builder.len(mut builder)) as i32+(try fixed_buffers.get(slots,2))
 }
 fn texts(a:mut Allocator)->Error!i32 {
     let copy=try text.from_slice(mut a,"abc") let file=try path.parse(mut a,"a/b") let both=try path.join(mut a,ref file,ref file)
-    let plain=try config.parse(mut a,"[s]\\nk=\\"v\\"\\n") let hashed=try config_hashed.parse(mut a,"[s]\\nk=\\"v\\"\\n")
+    let plain=try config.parse(mut a,"[s]\\nk=\\"v\\"\\n")
     return text.as_bytes(copy).len as i32
 }
 '''

@@ -1,0 +1,27 @@
+import "core:fs"
+import "core:net"
+
+// One enum takes the errors of files and of connections: no name is in both.
+error Failure {
+    include fs.Error,
+    include net.Error,
+}
+
+fn file() -> fs.Error!void { fail fs.Error.ReadFailed }
+
+fn connection() -> net.Error!void { fail net.Error.ConnectionReadFailed }
+
+fn step(number: usize) -> Failure!void {
+    if number == 0 { try file() }
+    try connection()
+}
+
+fn main() {
+    for number in 0..2 {
+        step(number) catch |why| {
+            assert_equal(why == Failure.ReadFailed, number == 0)
+            assert_equal(why == Failure.ConnectionReadFailed, number == 1)
+            print(why)
+        }
+    }
+}

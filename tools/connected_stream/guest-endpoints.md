@@ -48,7 +48,7 @@ example lets the OS assign a source port.
 
 - Each call consumes the Host, including on failure. No grant, a wrong
   mode, host OS permission denial or mismatched endpoints give
-  `NotGranted`. A preconnected grant
+  `ConnectionNotGranted`. A preconnected grant
   can only be claimed with `net.take`. Using `net.take` in a request launch
   leaves the launcher without a request and it exits with status 1.
   A request never goes to a TCP peer.
@@ -59,8 +59,8 @@ example lets the OS assign a source port.
 - A listener binds and checks its assigned address, listens and closes
   after the first accept. A wrong peer fails the whole attempt. Both
   operations verify the connected peer before returning a stream.
-- Setup timeout gives `TimedOut`. Other socket failures give `OpenFailed`.
-  Errors on the control pipes can give `ReadFailed`, `WriteFailed` or
+- Setup timeout gives `TimedOut`. Other socket failures give `ConnectionOpenFailed`.
+  Errors on the control pipes can give `ConnectionReadFailed`, `ConnectionWriteFailed` or
   `UnexpectedEof`. Failed setup exits the launcher with status 1 even
   if the guest handles the error.
 - The socket attempt gets its own `--timeout` budget. Guest and idle

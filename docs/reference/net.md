@@ -45,9 +45,9 @@ It rejects wildcard, scoped and IPv4-mapped IPv6 endpoints. Both listener
 endpoints must have the same family. There is no DNS, retry or peer
 authentication. See the [client and server examples](../../tools/connected_stream/guest-endpoints.md).
 
-Missing or mismatched grants and OS permission denial give `NotGranted`.
+Missing or mismatched grants and OS permission denial give `ConnectionNotGranted`.
 The socket attempt has its own `--timeout` budget. Expiry gives `TimedOut`
-and other socket setup failures give `OpenFailed`. The control pipes can
+and other socket setup failures give `ConnectionOpenFailed`. The control pipes can
 also report transfer errors. Failed guest setup makes `crank-stream` exit
 with status 1 even if the program handles the error. The Wasmtime socket
 host returns the guest exit code when the guest handles an error.
@@ -94,8 +94,8 @@ transfers without allocating or reading beyond the supplied slice.
 
 | Operation | Success | Failure |
 | --- | --- | --- |
-| `net.read_exact(mut conn, mut into, mut received)` | Fills the mutable byte slice | `net.Error.UnexpectedEof` if the stream ends early, or `net.Error.ReadFailed` |
-| `net.write_all(mut conn, data, mut sent)` | Writes the byte slice to the host channel | `net.Error.WriteFailed` if a write fails or makes no progress |
+| `net.read_exact(mut conn, mut into, mut received)` | Fills the mutable byte slice | `net.Error.UnexpectedEof` if the stream ends early, or `net.Error.ConnectionReadFailed` |
+| `net.write_all(mut conn, data, mut sent)` | Writes the byte slice to the host channel | `net.Error.ConnectionWriteFailed` if a write fails or makes no progress |
 
 Both calls return `net.Error!void` and reset the caller's mutable `usize`
 counter to zero before the first transfer. An empty slice succeeds without
@@ -232,7 +232,7 @@ wake the suspended wait through an I/O completion port.
 
 `net.take_grants(move host)` consumes the host capability.
 `net.claim_grant(mut grants, slot)` yields one affine
-`net.GrantedConnection` or `net.Error.NotGranted`. Each slot can be claimed
+`net.GrantedConnection` or `net.Error.ConnectionNotGranted`. Each slot can be claimed
 once, even after `net.close_grant(move conn)` retires it. Use
 `defer net.discard_grant(move conn)` for early exits.
 
@@ -264,7 +264,7 @@ readiness wait, nonblocking grant transfers on exclusive connection loans,
 and independent compute tasks. The readiness wait can cover several live
 sockets together while the other execution slot does ready work. The native
 wait holds one execution slot. Ordinary blocking transfers
-do not use the grant table. Other backends return `NotGranted` when
+do not use the grant table. Other backends return `ConnectionNotGranted` when
 claiming a slot.
 
 ### Suspended grant transfers

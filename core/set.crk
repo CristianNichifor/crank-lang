@@ -18,9 +18,9 @@ fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }
 ///
 /// fn main() -> map.Error!void {
 ///     mut heap = system_allocator()
-///     mut seen = try set.create(mut heap, 4)
+///     mut seen = try set.new(mut heap, 4)
 ///     print(try set.insert(mut seen, "ada"), try set.insert(mut seen, "ada"))
-///     print(set.has(seen, "alan"), set.size(seen))
+///     print(set.contains(seen, "alan"), set.len(seen))
 /// }
 /// ```
 /// ```text
@@ -29,7 +29,7 @@ fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }
 /// ```
 // Room in the index for that many keys; more than 1048576 is "map too large".
 // The set stays in allocator for as long as it lives, also when it grows.
-export fn create(allocator: mut Allocator, keys: usize) -> map.Error!Set {
+export fn new(allocator: mut Allocator, keys: usize) -> map.Error!Set {
     return Set { members: try map.new(bool, mut allocator, keys) }
 }
 
@@ -45,7 +45,7 @@ export fn insert(set: mut Set, key: []u8) -> map.Error!bool {
 
 // Bytewise shared lookup; an invalid slice is simply absent. Nothing is
 // allocated or written, so it can run while a key borrowed by get is in use.
-export fn has(set: ref Set, key: []u8) -> bool {
+export fn contains(set: ref Set, key: []u8) -> bool {
     return map.contains(set.members, key)
 }
 
@@ -54,7 +54,7 @@ export fn remove(set: mut Set, key: []u8) -> bool {
     return map.take(mut set.members, key) catch false
 }
 
-export fn size(set: ref Set) -> usize {
+export fn len(set: ref Set) -> usize {
     return map.len(set.members)
 }
 

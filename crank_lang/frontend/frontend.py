@@ -609,7 +609,7 @@ ALLOCATOR_TYPES = {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}
 # interpreter limits (R001, R003, R099) and interpreter-only raw pointer checks.
 PORTABLE_TRAPS = {"integer_overflow": "R002", "index_out_of_bounds": "R004", "division_by_zero": "R005",
                   "wrong_variant": "R006", "invalid_shift": "R007",
-                  "negative_square_root": "R008", "identities_exhausted": "R009", "assertion_failed": "R010", "stack_overflow": "R011",
+                  "identities_exhausted": "R009", "assertion_failed": "R010", "stack_overflow": "R011",
                   "invalid_pointer": "R030", "pointer_out_of_bounds": "R031"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Core-only host I/O primitives (HOST-ABI.md).
@@ -696,7 +696,7 @@ NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INT
 # owner effect (some trap). Every pass that sorts builtins by effect takes them from here, so a
 # new one cannot be known to one pass and missing from another (tests/test_builtin_registry.py).
 FLOAT_BITS_INTRINSICS = frozenset({"f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits"})
-PURE_SCALAR_INTRINSICS = NUMERIC_INTRINSICS | FLOAT_BITS_INTRINSICS | {"sqrt"}
+PURE_SCALAR_INTRINSICS = NUMERIC_INTRINSICS | FLOAT_BITS_INTRINSICS
 # What a plain argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
 # The literals of a new value, which may stand there when their type is plain_data.
@@ -1026,7 +1026,7 @@ def dyn_slice_argument(ty):
 
 
 def borrowed_type(ty):
-    """The two ephemeral borrowed descriptor forms admitted by this slice."""
+    """The two ephemeral borrowed descriptor forms the checker admits."""
     return isinstance(ty, Ty) and (ty.name == "ref" or (
         ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "ref"))
 
@@ -2049,7 +2049,7 @@ class Parser:
                 name = "task.Error"
                 return Ty("error", self.typ(), Ty(name)) if self.accept("!") else Ty(name)
             if member.text not in {"Cancel", "Executor"}:
-                raise Fault("E309", f"task.{member.text} is not a type of this slice", member,
+                raise Fault("E309", f"task.{member.text} is not a type", member,
                             "The task types are task.Cancel, task.Error and task.Executor.")
             _TASK_FORMS_PARSED[0] = True
             return TASK_CANCEL if member.text == "Cancel" else TASK_EXECUTOR
@@ -2062,7 +2062,7 @@ class Parser:
             member = self.ident()
             time_types = {"Clock": TIME_CLOCK, "Instant": TIME_INSTANT, "Duration": TIME_DURATION}
             if member.text not in time_types:
-                raise Fault("E309", f"time.{member.text} is not a type of this slice", member,
+                raise Fault("E309", f"time.{member.text} is not a type", member,
                             "The time types are time.Clock, time.Instant and time.Duration.")
             _TASK_FORMS_PARSED[0] = True
             return time_types[member.text]
@@ -6789,7 +6789,7 @@ class Checker(ViewTypes):
                 self.check_as(want, arg)
                 if lent is not None: self.mark_settled_read(arg, want, lent)
             return VOID if name == "store_little_endian" else Ty(target)
-        if name in {"print", "assert", "assert_equal", "fail", "sqrt"}:
+        if name in {"print", "assert", "assert_equal", "fail"}:
             types = []
             for a in args:
                 if types and name == "assert_equal": self.expect_data(types[0], a)
@@ -6843,8 +6843,6 @@ class Checker(ViewTypes):
                     from crank_lang.frontend.error_handlers import convert_fail
                     convert_fail(self, n, args[0], types[0])
                 return self.ret
-            if name == "sqrt" and len(args) == 1:
-                self.expect_type(FLOAT, types[0], args[0]); return FLOAT
             self.fail("E108", f"Invalid arguments to {name}", n)
         fn = self.functions.get(name)
         if not fn:
@@ -6853,6 +6851,9 @@ class Checker(ViewTypes):
             import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
             if name in {"wrapping_add", "wrapping_mul"}: self.fail("E384", f"{name} is spelled int.{name}", n)
+            if name == "sqrt":
+                self.fail("E384", "sqrt is spelled float.sqrt", n,
+                          "float.sqrt of a number below zero is NaN and does not trap. Test x < 0.0 first where that is a mistake.")
             if name == "[]": self.fail("E130", "Type values are only supported as comptime call arguments", n)
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if self.index_sink is not None:

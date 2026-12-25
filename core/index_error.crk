@@ -1,0 +1,4 @@
+module core.index_error
+
+// An index at or beyond the length.
+pub error Error { IndexOutOfRange = "index out of range" }

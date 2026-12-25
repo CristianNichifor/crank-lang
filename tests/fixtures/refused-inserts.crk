@@ -16,7 +16,7 @@ fn interned(t: mut text_intern.Interner, name: []u8) -> bool {
     return true
 }
 fn found(t: mut text_intern.Interner, name: []u8) -> bool {
-    let id = text_intern.find(mut t, name) catch { return false }
+    let id = text_intern.find(t, name) catch { return false }
     return true
 }
 fn mapped(m: mut map.Map(i32), key: []u8, value: i32) -> bool {
@@ -49,7 +49,7 @@ fn interner_round(bytes: usize) -> Error!u64 {
             assert(!found(mut t, name))
             mut j: u8 = 0
             while j < i {
-                assert_equal(try text_intern.find(mut t, [4]u8 { 110, 33 + j, 33, 120 }), j as u32)
+                assert_equal(try text_intern.find(t, [4]u8 { 110, 33 + j, 33, 120 }), j as u32)
                 j += 1
             }
             return 1
@@ -89,7 +89,7 @@ fn key_map_round(bytes: usize) -> Error!u64 {
         let before = key_map.len(i32, i32, IntKey, m)
         if !keyed(mut m, i) {
             assert_equal(key_map.len(i32, i32, IntKey, m), before)
-            assert(!key_map.contains(i32, i32, IntKey, mut m, i))
+            assert(!key_map.contains(i32, i32, IntKey, m, i))
             mut j: i32 = 0
             while j < i {
                 assert_equal(try key_map.get(i32, i32, IntKey, m, j), j * 10)

@@ -3,14 +3,16 @@ module core.sync
 import "base:atomic"
 import "base:cleanup"
 import "base:mem"
+import "core:full_error"
+import "core:empty_error"
 
 pub error Error {
     include mem.Error,
+    include full_error.Error,
+    include empty_error.Error,
     InvalidCapacity = "invalid channel capacity",
     AlreadyTaken = "channel end already taken",
     Busy = "channel end busy",
-    Full = "channel full",
-    Empty = "channel empty",
     Closed = "channel closed",
 }
 

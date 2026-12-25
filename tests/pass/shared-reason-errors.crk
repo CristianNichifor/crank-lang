@@ -1,0 +1,102 @@
+import "core:binary"
+import "core:bitset"
+import "core:deque"
+import "core:format"
+import "core:http_write"
+import "core:json"
+import "core:listener"
+import "core:map"
+import "core:net_address"
+import "core:ordered_map"
+import "core:priority_queue"
+import "core:regex"
+import "core:sync"
+import "core:text"
+import "core:unicode"
+
+// Each reason has one declaration, so these includes do not clash.
+error Failure {
+    include binary.Error,
+    include bitset.Error,
+    include deque.Error,
+    include format.Error,
+    include http_write.Error,
+    include json.Error,
+    include listener.Error,
+    include map.Error,
+    include net_address.Error,
+    include ordered_map.Error,
+    include priority_queue.Error,
+    include regex.Error,
+    include sync.Error,
+    include text.Error,
+    include unicode.Error,
+}
+
+fn write_json(out: mut []u8) -> Failure!usize { return try json.write_string("abcdef", mut out) }
+
+fn write_text(out: mut []u8) -> Failure!usize {
+    mut w = format.Writer { out, used: 0 }
+    try format.text(mut w, "abcdef")
+    return w.used
+}
+
+fn fill_queue(allocator: mut Allocator) -> Failure!usize {
+    mut jobs = try deque.new(mut allocator, 1, 0 as i32)
+    try deque.push_back(mut jobs, 1)
+    try deque.push_back(mut jobs, 2)
+    return 0
+}
+
+fn take_job(allocator: mut Allocator) -> Failure!usize {
+    mut jobs = try deque.new(mut allocator, 1, 0 as i32)
+    let job = try deque.pop_front(mut jobs)
+    return job as usize
+}
+
+fn read_bit(allocator: mut Allocator) -> Failure!usize {
+    mut bits = try bitset.new(mut allocator, 8)
+    if try bitset.set(mut bits, 8) { return 1 }
+    return 0
+}
+
+fn look_up(allocator: mut Allocator) -> Failure!usize {
+    let words = try map.new(usize, mut allocator, 1)
+    return try map.get(words, "absent")
+}
+
+fn run(step: i32) -> Failure!usize {
+    mut heap = system_allocator()
+    mut small = [2]u8 { repeat 0 }
+    if step == 0 { return try write_json(mut small) }
+    if step == 1 { return try write_text(mut small) }
+    if step == 2 { return try fill_queue(mut heap) }
+    if step == 3 { return try take_job(mut heap) }
+    if step == 6 { return try http_write.response_head(200, "OK", 0, false, mut small) }
+    if step == 4 { return try read_bit(mut heap) }
+    return try look_up(mut heap)
+}
+
+test "one variant whichever module fails" {
+    mut small = [2]u8 { repeat 0 }
+    let first = json.write_string("abcdef", mut small) catch |why| {
+        assert_equal(why, json.Error.NoRoom)
+        let second = write_text(mut small) catch |other| {
+            assert_equal(other, Failure.NoRoom)
+            return
+        }
+        assert(false)
+        return
+    }
+    assert(false)
+}
+
+fn main() {
+    for step in 0..7 {
+        let n = run(step as i32) catch |why| {
+            print(error_name(why), error_message(why))
+            continue
+        }
+        print(n)
+    }
+}

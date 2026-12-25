@@ -435,7 +435,7 @@ node runtime/js/wasm-call.mjs outputs/direct-scalar factorial 5
 
 This supports every numeric scalar plus bool/void, checked arithmetic/casts,
 local bindings and assignment, calls/recursion, concrete generic specializations,
-if/while, break/continue, short-circuit booleans, assertions and sqrt. Stage 2 adds
+if/while, break/continue, short-circuit booleans, assertions and `float.sqrt`. Stage 2 adds
 fixed arrays, records, plain enums and exhaustive matching, structural equality,
 aggregate arguments/results, and mutable parameters with checked addressable storage.
 Slice views, checked ranges, inferred-origin returns, and read-only/mutable for-loops
@@ -705,9 +705,9 @@ an immutable Text type or protect bytes from later mutation.
 The [configuration parser](../reports/config-format.md) combines UTF-8 validation,
 ByteBuilder decoding and an owned List into a source-library application. It supports
 sections and quoted values, reports typed original-byte spans, and rejects duplicate
-section/key pairs. Run `./crank run examples/config-report.crk < examples/config/sample.cfg`.
-This deliberately small format is not TOML. Duplicate detection currently scans
-prior entries and has quadratic worst-case work; performance measurements remain pending.
+section/key pairs. Run `./crank run examples/config-arena-report.crk < examples/config/sample.cfg`.
+This deliberately small format is not TOML. An index finds
+duplicate keys, so the work does not grow with the square of the entries.
 
 ### Read-only views without lifetime annotations
 

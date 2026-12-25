@@ -6,13 +6,53 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from crank_lang.interpreter import os_dirs
+from test_dir_entries import NODE_OPENS_FOLDERS
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/fixtures/fs-metadata.crk'
+APPEND = ROOT / 'tests/fixtures/fs-append.crk'
 BACKENDS = ('interpreter', 'native', 'wasm', 'direct-wasm')
 EXPECTED = b'12\n5\n8\n8\n8 104 111 0 0\nfile is not writable\n'
 
 
+def appended(answer, size, contents):
+    return f'synced\n{answer}\n{size}\n{contents}\nsynced\n'.encode()
+
+
+CUT = appended('resized', 14, 'one\nthree\nA1B2')
+# Node on Windows opens a file for appending without the right to cut it (HOST-ABI.md).
+UNCUT = appended('Error.ResizeFailed', 18, 'one\ntwo\nthree\nA1B2')
+
+
 class FileMetadataTests(unittest.TestCase):
+    def test_append_then_sync_resize_and_append(self):
+        for backend in (*BACKENDS, 'clang-wasi', 'direct-wasi'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder) / 'root'
+                root.mkdir()
+                command, expected = [sys.executable, ROOT / 'crank', 'run', '--backend', backend, APPEND], CUT
+                if backend.endswith('-wasi'):
+                    out = Path(folder) / 'out'
+                    built = subprocess.run([sys.executable, ROOT / 'crank', 'build', APPEND, '-o', out, '--target', 'wasm', '--wasi',
+                                            '--wasm-backend', backend.removesuffix('-wasi')], capture_output=True, text=True, timeout=300)
+                    self.assertEqual(built.returncode, 0, built.stderr)
+                    command = ['node', ROOT / 'tools/wasi-run.mjs', f'--dir={root}::.', out / 'module.wasm']
+                    if sys.platform == 'win32': expected = UNCUT
+                elif 'wasm' in backend and not NODE_OPENS_FOLDERS:
+                    self.skipTest('descriptor-relative directory operations need the opt-in Node addon')
+                run = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
+                self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr.decode())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'opens a file again only on Windows')
+    def test_a_resize_gives_a_file_for_reading_no_right_to_write(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'file'
+            path.write_bytes(b'kept')
+            with path.open('rb') as file, self.assertRaises(OSError):
+                os_dirs.truncate(file.fileno(), 0)
+            self.assertEqual(path.read_bytes(), b'kept')
+
     def test_size_and_resize_agree_on_all_backends(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:

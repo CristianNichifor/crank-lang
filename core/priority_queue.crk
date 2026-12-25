@@ -3,6 +3,7 @@ module core.priority_queue
 import "base:iter"
 import "base:mem"
 import "core:sort"
+import "core:full_error"
 
 // A fixed-capacity binary min-heap. Only the initialized prefix holds items.
 pub type Queue(comptime T: Type) {
@@ -11,7 +12,7 @@ pub type Queue(comptime T: Type) {
 
 pub error Error {
     include mem.Error,
-    Full = "priority queue full",
+    include full_error.Error,
 }
 
 export fn new(comptime T: Type, allocator: mut Allocator, limit: usize) -> mem.Error!Queue(T) {

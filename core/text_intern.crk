@@ -132,7 +132,7 @@ export fn intern(table: mut Interner, name: []u8) -> Error!u32 {
 }
 
 // Looks up without adding.
-export fn find(table: mut Interner, name: []u8) -> Error!u32 {
+export fn find(table: ref Interner, name: []u8) -> Error!u32 {
     let h = text.hash_bytes_unstable(name)
     let mask = table.slots.len - 1
     mut at = (h & mask as u64) as usize

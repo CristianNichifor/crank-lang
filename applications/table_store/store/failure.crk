@@ -1,0 +1,15 @@
+module store.failure
+
+import "core:fs"
+import "pages:changes"
+import "pages:layout"
+
+// Why the file could not be read or written.
+pub error Error {
+    include fs.Error,
+    include layout.Error,
+    include changes.Error,
+    NotOurs = "this is not a file of table_store",
+    Uncertain = "the disk fails: the change may be in the file or not, which the next command tells",
+    Full = "the file has as many pages as it can have",
+}

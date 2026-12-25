@@ -32,9 +32,9 @@ import "core:net_address"
 fn main(system: host.Host) -> i32 {
 ''' + '\n'.join('    ' + line for line in lines) + '''
     mut conn = ''' + call + ''' catch |why| {
-        if why == net.Error.NotGranted { return 31 }
+        if why == net.Error.ConnectionNotGranted { return 31 }
         if why == net.Error.TimedOut { return 32 }
-        if why == net.Error.OpenFailed { return 33 }
+        if why == net.Error.ConnectionOpenFailed { return 33 }
         return 34
     }
     defer net.discard(move conn)

@@ -7,17 +7,17 @@ union or clear.
 
 | Call | Contract |
 | --- | --- |
-| `create(mut a, keys: usize) -> map.Error!Set` | As `map.new`: room in the index for that many keys; more than 1048576 is `map too large`. All storage is in `a`. |
-| `insert(mut s, key: []u8) -> map.Error!bool` | Validates UTF-8 first (`invalid UTF-8`, no change). `true`: newly inserted. `false`: already present; nothing is allocated and the size is unchanged. |
-| `has(s: ref Set, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice is absent. |
+| `new(mut a, keys: usize) -> map.Error!Set` | As `map.new`: room in the index for that many keys; more than 1048576 is `map too large`. All storage is in `a`. |
+| `insert(mut s, key: []u8) -> map.Error!bool` | Validates UTF-8 first (`invalid UTF-8`, no change). `true`: newly inserted. `false`: already present; nothing is allocated and the length is unchanged. |
+| `contains(s: ref Set, key: []u8) -> bool` | Bytewise lookup, no validation: an invalid slice is absent. |
 | `remove(mut s, key: []u8) -> bool` | Bytewise lookup with no UTF-8 validation. Returns `true` and releases the stored key if present. Returns `false` if absent, including an invalid slice. Does not allocate or shrink capacity. |
-| `size(s: ref Set) -> usize` | Number of keys. |
+| `len(s: ref Set) -> usize` | Number of keys. |
 
 `allocation failed` and `map too large` (entry count at the integer limit,
 checked before any change) are the other errors from `insert`. Every error leaves
 the logical contents unchanged; after a failed growth attempt the private storage
 may be larger. `insert` and `remove` borrow the set exclusively.
-`has`, `size` and `get` take a shared reference.
+`contains`, `len` and `get` take a shared reference.
 
 Hash, growth, removal and cost are those of the [map](map.md). A duplicate is
 found before any allocation.
@@ -37,7 +37,7 @@ too large
 
 ## Arena storage
 
-`create(mut a, keys)` keeps all of the set's storage in the arena; `insert` is the same for
+`new(mut a, keys)` keeps all of the set's storage in the arena; `insert` is the same for
 every set. Reset must wait for the set and every view of it. See
 [Arena collections](arena-collections.md).
 

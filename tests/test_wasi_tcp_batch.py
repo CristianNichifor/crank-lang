@@ -43,7 +43,7 @@ class WasiTcpBatchTests(unittest.TestCase):
                     listener.listen(1)
                 source = program([a, b]).removesuffix('    return 0\n}\n') + f'''    let extra = net_address.parse_endpoint("{c}") catch return 9
     net.dial_next(mut group, extra) catch |why| {{
-        if why == net.Error.NotGranted {{ return 0 }}
+        if why == net.Error.ConnectionNotGranted {{ return 0 }}
         return 10
     }}
     return 11

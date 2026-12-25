@@ -1,0 +1,283 @@
+module applications.gzip_tool.main
+
+import "base:mem"
+import "core:bytes"
+import "core:dir"
+import "core:format"
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+import "core:path"
+import "codec:bits"
+import "codec:damage" as damages
+import "codec:reader"
+import "codec:writer"
+import "project:options"
+
+// Compresses and expands gzip files, and tells what is in them. Memory stays the same
+// for files of any size.
+
+// Why the program stops.
+error Failure {
+    include Expanding,
+    include core_host.Error,
+    include path.Error,
+    include options.Error,
+}
+
+const PIECE: usize = 65536
+
+// Where bytes come from and go to: a file, or a stream of the host.
+error Transfer { include fs.Error, include io.Error }
+error Packing { include mem.Error, include Transfer }
+error Expanding { include Packing, include damages.Damage }
+
+trait Source { fn read(self: mut Self, host: ref core_host.Host, into: mut []u8) -> Transfer!usize }
+trait Target { fn write(self: mut Self, host: ref core_host.Host, data: []u8) -> Transfer!void }
+
+type Standard {}
+impl Source for Standard {
+    fn read(self: mut Standard, host: ref core_host.Host, into: mut []u8) -> Transfer!usize { return try io.read(host.stdin, mut into) }
+}
+impl Target for Standard {
+    fn write(self: mut Standard, host: ref core_host.Host, data: []u8) -> Transfer!void { try io.write_stream(host.stdout, data) }
+}
+
+impl Source for core_host.FileAccess {
+    fn read(self: mut core_host.FileAccess, host: ref core_host.Host, into: mut []u8) -> Transfer!usize { return try fs.read(mut self, mut into) }
+}
+impl Target for core_host.FileAccess {
+    fn write(self: mut core_host.FileAccess, host: ref core_host.Host, data: []u8) -> Transfer!void { try fs.write(mut self, data) }
+}
+
+// For test and list, which only look at the content.
+type Nothing {}
+impl Target for Nothing {
+    fn write(self: mut Nothing, host: ref core_host.Host, data: []u8) -> Transfer!void {}
+}
+
+fn compress(comptime S: Type, comptime T: Type, host: ref core_host.Host, source: mut S, target: mut T, level: usize) -> Expanding!void
+where S: Source, T: Target {
+    mut heap = system_allocator()
+    mut w = try writer.new(mut heap, level)
+    mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
+    try Target.write(mut target, host, writer.header())
+    while true {
+        let count = try Source.read(mut source, host, mut block)
+        if count == 0 { break }
+        mut at: usize = 0
+        while at < count {
+            at += writer.add(mut w, block[at..count])
+            if writer.is_full(w) {
+                writer.pack(mut w, false)
+                try Target.write(mut target, host, writer.output(w))
+            }
+        }
+    }
+    writer.pack(mut w, true)
+    try Target.write(mut target, host, writer.output(w))
+    try Target.write(mut target, host, writer.trailer(w))
+}
+
+// Expands source to target. With names each member is listed under the name of the file.
+fn expand(comptime S: Type, comptime T: Type, host: ref core_host.Host, source: mut S, target: mut T, wanted: options.Options, file: []u8) -> Expanding!void
+where S: Source, T: Target {
+    mut heap = system_allocator()
+    mut r = try reader.new(mut heap, wanted.limit)
+    mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
+    while true {
+        let count = try Source.read(mut source, host, mut block)
+        let piece = block[0..count]
+        mut feed = bits.Feed { data: piece, at: 0, ended: count == 0 }
+        while true {
+            match try reader.next(mut r, mut feed) {
+                reader.Step.Input { break }
+                reader.Step.Output {
+                    try Target.write(mut target, host, reader.output(r))
+                    reader.release(mut r)
+                }
+                reader.Step.Member { member } {
+                    if wanted.command == options.Command.List { try list(host, file, reader.name(r), member) }
+                }
+                reader.Step.End { return }
+            }
+        }
+    }
+}
+
+// One line: packed size, size, CRC-32, file, and the name in the header if there is one.
+fn list(host: ref core_host.Host, file: []u8, name: []u8, member: reader.Member) -> Packing!void {
+    mut heap = system_allocator()
+    mut line = try buffer.reserve(u8, mut heap, 128)
+    mut scratch = [64]u8 { repeat 0 }
+    // Never 0: two numbers of 20 digits, 8 digits and the blanks fit.
+    let used = numbers(mut scratch, member) catch 0
+    try buffer.append(mut line, scratch[0..used])
+    try buffer.append(mut line, file)
+    if name.len > 0 {
+        try buffer.append(mut line, " (")
+        for byte in name {
+            // A name may hold anything, also what would move the cursor.
+            if byte < ' ' or byte == 127 { try buffer.push(mut line, '?') } else { try buffer.push(mut line, byte) }
+        }
+        try buffer.append(mut line, ")")
+    }
+    try buffer.append(mut line, "\n")
+    try io.write_stream(host.stdout, line)
+}
+
+fn numbers(scratch: mut []u8, member: reader.Member) -> format.Error!usize {
+    mut w = format.Writer { out: scratch, used: 0 }
+    try format.padded_u64(mut w, member.packed, format.Padding { width: 12, align: format.Align.Right, fill: ' ' })
+    try format.padded_u64(mut w, member.size, format.Padding { width: 13, align: format.Align.Right, fill: ' ' })
+    try format.repeat(mut w, ' ', 2)
+    for digit in 0 as u32..8 { try format.hex_lower_u64(mut w, (member.sum >> 28 - digit * 4 & 15) as u64) }
+    try format.repeat(mut w, ' ', 2)
+    return w.used
+}
+
+fn say(host: ref core_host.Host, file: []u8, why: str) -> Packing!void {
+    mut heap = system_allocator()
+    mut line = try clone(mut heap, "gzip_tool: ")
+    if file.len > 0 {
+        try buffer.append(mut line, file)
+        try buffer.append(mut line, ": ")
+    }
+    try buffer.append(mut line, view(why))
+    try buffer.append(mut line, "\n")
+    try io.write_stream(host.stderr, line)
+}
+
+fn say_damage(host: ref core_host.Host, file: []u8, at: u64, why: str) -> Packing!void {
+    mut heap = system_allocator()
+    mut what = try clone(mut heap, file)
+    try buffer.append(mut what, ": byte ")
+    try format.append_u64(mut what, at)
+    try say(host, what, why)
+}
+
+// How it went with one file: 0, 1 when it is damaged, 2 when it cannot be read or written.
+fn status(host: ref core_host.Host, file: []u8, how: Expanding!void) -> Packing!i32 {
+    how catch |why| {
+        match why {
+            Expanding.Cut { at }, Expanding.Magic { at }, Expanding.Method { at }, Expanding.Flags { at },
+            Expanding.HeaderSum { at }, Expanding.Block { at }, Expanding.StoredLength { at },
+            Expanding.CodeCount { at }, Expanding.CodeLengths { at }, Expanding.Code { at },
+            Expanding.Distance { at }, Expanding.Sum { at }, Expanding.Size { at }, Expanding.TooLarge { at } {
+                try say_damage(host, file, at, error_message(why))
+                return 1
+            }
+            _ {
+                try say(host, file, error_message(why))
+                return 2
+            }
+        }
+    }
+    return 0
+}
+
+fn to_target(comptime T: Type, host: ref core_host.Host, from: []u8, target: mut T, wanted: options.Options) -> Failure!i32
+where T: Target {
+    if from == "-" {
+        mut source = Standard {}
+        return try from_source(host, mut source, mut target, wanted, from)
+    }
+    mut source = fs.open_path(host.anywhere, from) catch |why| {
+        try say(host, from, error_message(why))
+        return 2
+    }
+    defer fs.discard(move source)
+    return try from_source(host, mut source, mut target, wanted, from)
+}
+
+fn from_source(comptime S: Type, comptime T: Type, host: ref core_host.Host, source: mut S, target: mut T, wanted: options.Options, from: []u8) -> Failure!i32
+where S: Source, T: Target {
+    if wanted.command == options.Command.Compress {
+        return try status(host, from, compress(host, mut source, mut target, wanted.level))
+    }
+    return try status(host, from, expand(host, mut source, mut target, wanted, from))
+}
+
+// The file gets its name when it is complete, so what had that name before is there
+// until then, and a damaged source leaves nothing behind.
+fn to_file(host: ref core_host.Host, from: []u8, to: []u8, wanted: options.Options) -> Failure!i32 {
+    mut heap = system_allocator()
+    let root = try dir.open_path(host.anywhere, path.folder(to))
+    defer dir.discard(move root)
+    let name = try path.parse(mut heap, path.last(to))
+    if is_folder(root, name) {
+        try say(host, to, error_message(fs.Error.IsDirectory))
+        return 2
+    }
+    mut text = try clone(mut heap, path.last(to))
+    try buffer.append(mut text, ".part")
+    let part = try path.parse(mut heap, text)
+    // Never one that is there: it may be a file of the user.
+    mut target = try dir.create_new(root, part)
+    let result = to_target(host, from, mut target, wanted)
+    let code = result catch 2
+    if code != 0 {
+        fs.discard(move target)
+        dir.delete_file(root, part) catch {}
+        return try result
+    }
+    give_name(root, part, name, move target) catch |why| {
+        dir.delete_file(root, part) catch {}
+        fail why
+    }
+    return code
+}
+
+// On the disk before it has the name: a power loss leaves the old file or the whole new one.
+fn give_name(root: ref core_host.DirectoryAccess, part: ref path.Path, name: ref path.Path, target: core_host.FileAccess) -> fs.Error!void {
+    mut file = move target
+    let synced = fs.sync(mut file)
+    let closed = fs.close(move file)
+    try synced
+    try closed
+    try dir.rename(root, part, name)
+}
+
+fn is_folder(root: ref core_host.DirectoryAccess, name: ref path.Path) -> bool {
+    let folder = dir.open_dir(root, name) catch return false
+    dir.discard(move folder)
+    return true
+}
+
+// The argument that starts at start, or "-" when there is none.
+fn file_or_stream(arguments: []u8, start: usize) -> []u8 {
+    if start >= arguments.len { return "-" }
+    return bytes.until(arguments, 0, start)
+}
+
+fn run(host: ref core_host.Host) -> Failure!i32 {
+    mut heap = system_allocator()
+    let arguments = try os.args(host, mut heap)
+    let wanted = try options.parse(arguments)
+    if wanted.command == options.Command.Compress or wanted.command == options.Command.Expand {
+        let from = file_or_stream(arguments, wanted.files)
+        let to = file_or_stream(arguments, wanted.files + from.len + 1)
+        if to != "-" { return try to_file(host, from, to, wanted) }
+        mut target = Standard {}
+        return try to_target(host, from, mut target, wanted)
+    }
+    mut worst: i32 = 0
+    mut start = wanted.files
+    while start < arguments.len {
+        let from = bytes.until(arguments, 0, start)
+        mut target = Nothing {}
+        let code = try to_target(host, from, mut target, wanted)
+        if code > worst { worst = code }
+        start += from.len + 1
+    }
+    return worst
+}
+
+// 0 when all went well, 1 when a file is damaged or larger than the limit, 2 when the
+// program stopped or could not read or write a file.
+fn main(host: core_host.Host) -> Failure!i32 {
+    return run(host) catch |why| {
+        try say(host, "", error_message(why))
+        return 2
+    }
+}

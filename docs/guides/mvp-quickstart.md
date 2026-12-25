@@ -28,7 +28,7 @@ from another working directory.
 To edit and run the reference application without a build step:
 
 ```sh
-./crank run examples/config-report.crk < examples/config/sample.cfg
+./crank run examples/config-arena-report.crk < examples/config/sample.cfg
 ```
 
 Expected output:

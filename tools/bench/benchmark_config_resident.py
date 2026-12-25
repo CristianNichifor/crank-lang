@@ -17,6 +17,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "benchmarks/config-arena/resident.crk"
+PARSER_IMPORT = 'import "core:config" as config_arena'
 FIELDS = ("status", "diagnostic", "start", "end", "entries", "section_bytes", "key_bytes", "value_bytes", "digest")
 BUDGET = 67108864
 RUNNER = "resident_runner.exe" if sys.platform == "win32" else "resident_runner"
@@ -140,12 +141,23 @@ int main(int argc,char **argv) {{
                     "slice_layout": emitter.layouts.layout(slice_type, "native64").dump()}
 
 
+def wrapper_for(snapshot, wrapper, output):
+    """The wrapper with the import this snapshot needs: the parser was core:config_arena before it was core:config."""
+    if not (snapshot / "core/config_arena.crk").exists(): return wrapper
+    text = wrapper.read_text()
+    if text.count(PARSER_IMPORT) != 1: raise ValueError("the wrapper does not import the parser once")
+    output.mkdir(parents=True, exist_ok=True)
+    older = output / "resident_older.crk"
+    older.write_text(text.replace(PARSER_IMPORT, 'import "core:config_arena"'))
+    return older
+
+
 def build_variant(snapshot, wrapper, output, lto):
     sys.path.insert(0, str(snapshot))
     from crank_lang.backends.c.backend import CBackend
     from crank_lang.frontend.modules import compile_path
     from crank_lang.backends.c.native_build import build_objects, lto_link_options
-    _, checker, errors, _ = compile_path(wrapper)
+    _, checker, errors, _ = compile_path(wrapper_for(snapshot, wrapper, output))
     if errors: raise RuntimeError([error.message for error in errors])
     emitter = CBackend(checker)
     # The adapter replaces the entry unit after generation, so the function it

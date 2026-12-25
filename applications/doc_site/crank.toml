@@ -1,0 +1,10 @@
+[collections]
+markdown = "markdown"
+site = "site"
+
+# The pages are untrusted text, so the code that takes them apart may use nothing of
+# the host. "anywhere" is for the folders and the template that the user names.
+[permissions]
+project = ["files", "anywhere", "output", "args"]
+markdown = []
+site = []

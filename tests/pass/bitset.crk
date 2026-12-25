@@ -6,15 +6,15 @@ error Failure { include mem.Error, include bitset.Error }
 
 fn main() -> Failure!void {
     mut heap = system_allocator()
-    mut bits = try bitset.create(mut heap, 65)
+    mut bits = try bitset.new(mut heap, 65)
     assert(try bitset.set(mut bits, 64))
     bitset.complement(mut bits)
-    assert_equal(bitset.count(ref bits), 64)
+    assert_equal(bitset.len(ref bits), 64)
     assert(!bitset.contains(ref bits, 64))
 }
 
 fn refused(allocator: mut Allocator, n: usize) -> bool {
-    let s = bitset.create(mut allocator, n) catch |why| { return why == mem.Error.OutOfMemory }
+    let s = bitset.new(mut allocator, n) catch |why| { return why == mem.Error.OutOfMemory }
     return false
 }
 
@@ -33,11 +33,11 @@ test "empty, exact words and all partial widths" {
     mut heap = system_allocator()
     for n in 0..130 {
         let size = n as usize
-        mut s = try bitset.create(mut heap, size)
+        mut s = try bitset.new(mut heap, size)
         assert_equal(bitset.capacity(ref s), size)
-        assert_equal(bitset.count(ref s), 0)
+        assert_equal(bitset.len(ref s), 0)
         bitset.complement(mut s)
-        assert_equal(bitset.count(ref s), size)
+        assert_equal(bitset.len(ref s), size)
         if size > 0 {
             assert(bitset.contains(ref s, size - 1))
             assert_equal(option.unwrap_or(bitset.next_present(ref s, size - 1), size), size - 1)
@@ -46,14 +46,14 @@ test "empty, exact words and all partial widths" {
         assert(bitset.set(mut s, size) == invalid())
         assert(bitset.clear(mut s, size) == invalid())
         bitset.complement(mut s)
-        assert_equal(bitset.count(ref s), 0)
+        assert_equal(bitset.len(ref s), 0)
         assert_equal(option.unwrap_or(bitset.next_present(ref s, 0), 999), 999)
     }
 }
 
 test "ascending search skips gaps and includes the lower bound" {
     mut heap = system_allocator()
-    mut s = try bitset.create(mut heap, 195)
+    mut s = try bitset.new(mut heap, 195)
     let indices = [5]usize {0, 63, 64, 192, 194}
     for i in indices {
         assert(try bitset.set(mut s, i))
@@ -69,44 +69,44 @@ test "ascending search skips gaps and includes the lower bound" {
     assert(try bitset.clear(mut s, 194))
     assert(!(try bitset.clear(mut s, 194)))
     assert_equal(option.unwrap_or(bitset.next_present(ref s, 193), 999), 999)
-    assert_equal(bitset.count(ref s), 4)
+    assert_equal(bitset.len(ref s), 4)
 }
 
 test "set algebra and source preservation" {
     mut heap = system_allocator()
-    mut a = try bitset.create(mut heap, 67)
-    mut b = try bitset.create(mut heap, 67)
+    mut a = try bitset.new(mut heap, 67)
+    mut b = try bitset.new(mut heap, 67)
     assert(try bitset.set(mut a, 63))
     assert(try bitset.set(mut a, 66))
     assert(try bitset.set(mut b, 64))
     assert(try bitset.set(mut b, 66))
     try bitset.union_into(mut a, ref b)
-    assert_equal(bitset.count(ref a), 3)
+    assert_equal(bitset.len(ref a), 3)
     try bitset.difference_into(mut a, ref b)
-    assert_equal(bitset.count(ref a), 1)
+    assert_equal(bitset.len(ref a), 1)
     assert(bitset.contains(ref a, 63))
     bitset.complement(mut a)
     try bitset.symmetric_difference_into(mut a, ref b)
-    assert_equal(bitset.count(ref a), 64)
+    assert_equal(bitset.len(ref a), 64)
     assert(!bitset.contains(ref a, 66))
     try bitset.intersect_into(mut a, ref b)
-    assert_equal(bitset.count(ref a), 0)
-    assert_equal(bitset.count(ref b), 2)
+    assert_equal(bitset.len(ref a), 0)
+    assert_equal(bitset.len(ref b), 2)
     assert(bitset.contains(ref b, 64))
     assert(bitset.contains(ref b, 66))
 }
 
 test "same storage length with different capacities fails before mutation" {
     mut heap = system_allocator()
-    mut a = try bitset.create(mut heap, 65)
-    mut b = try bitset.create(mut heap, 66)
+    mut a = try bitset.new(mut heap, 65)
+    mut b = try bitset.new(mut heap, 66)
     assert(try bitset.set(mut a, 64))
     bitset.complement(mut b)
     assert(bitset.union_into(mut a, ref b) == mismatch())
     assert(bitset.intersect_into(mut a, ref b) == mismatch())
     assert(bitset.difference_into(mut a, ref b) == mismatch())
     assert(bitset.symmetric_difference_into(mut a, ref b) == mismatch())
-    assert_equal(bitset.count(ref a), 1)
+    assert_equal(bitset.len(ref a), 1)
     assert(bitset.contains(ref a, 64))
-    assert_equal(bitset.count(ref b), 66)
+    assert_equal(bitset.len(ref b), 66)
 }

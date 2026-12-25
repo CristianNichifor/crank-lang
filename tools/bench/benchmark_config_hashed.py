@@ -40,7 +40,7 @@ def environment(dest):
 
 def build_commands(dest, tools):
     dest = dest.resolve()
-    uni = [sys.executable, str(ROOT/'crank'), 'build', str(ROOT/'examples/config-hashed-report.crk')]
+    uni = [sys.executable, str(ROOT/'crank'), 'build', str(ROOT/'benchmarks/config-hashed/config-hashed-report.crk')]
     ports = ROOT/'benchmarks/config-hashed'
     result = {
         'unified-native': [*uni, '--target', 'native', '--release', '--native-artifact', 'exe'],
@@ -110,8 +110,8 @@ def workloads():
 
 def sources():
     paths = [ROOT/'crank_lang/tooling/benchmark_rss.py', ROOT/'crank_lang/tooling/benchmark_rss.c', ROOT/'tests/test_benchmark_rss.py', ROOT/'tests/test_config_rss.py', ROOT/'crank.py', *ROOT.glob('crank_lang/**/*.py'), *ROOT.glob('tools/**/*.py'), *ROOT.glob('runtime/c/*.h'), *ROOT.glob('runtime/js/*.mjs'), *ROOT.glob('tools/**/*.mjs'),
-             *ROOT.glob('core/*.crk'), *ROOT.glob('benchmarks/config-hashed/main.*'),
-             ROOT/'examples/config-hashed-report.crk', ROOT/'tests/test_config_program.py',
+             *ROOT.glob('core/*.crk'), *ROOT.glob('benchmarks/config-hashed/main.*'), ROOT/'benchmarks/config-hashed/config_hashed.crk',
+             ROOT/'benchmarks/config-hashed/config-hashed-report.crk', ROOT/'tests/test_config_program.py',
              *ROOT.glob('examples/config/*.cfg'), ROOT/'tests/test_config_benchmarks.py', ROOT/'tests/test_config_hashed.py', ROOT/'tests/test_config_hashed_harness.py',
              ROOT/'benchmarks/config-hashed/README.md', ROOT/'docs/reports/config-hashed.md']
     return {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in sorted(set(paths))}

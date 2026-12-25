@@ -1,0 +1,470 @@
+module codec.deflate
+
+import "base:mem"
+import "core:bytes"
+import "codec:codes"
+import "codec:huffman"
+
+// Makes deflate data, RFC 1951. The content arrives in pieces and is packed in blocks of
+// up to BLOCK bytes, each stored, with the fixed codes or with its own, whichever is
+// shortest. Memory does not grow with the data.
+
+const HISTORY: usize = 32768
+// A stored block can hold this much, so any block can be stored.
+pub const BLOCK: usize = 65535
+// Reads of eight bytes may start at the last byte.
+const DATA: usize = HISTORY + BLOCK + 8
+// A stored block with its head, what was left of the block before, and room to write
+// eight bytes at a time.
+const OUT: usize = BLOCK + 32
+const LONGEST: usize = 258
+const SHORTEST: usize = 4
+
+// How much work goes into the search for repetitions: how many earlier places are tried,
+// and the length that is good enough to stop. With tries 0 nothing is searched.
+type Effort { tries: u32, enough: usize }
+const EFFORTS: [4]Effort = [4]Effort {
+    Effort { tries: 0, enough: 0 },
+    Effort { tries: 1, enough: 0 },
+    Effort { tries: 16, enough: 64 },
+    Effort { tries: 256, enough: 258 },
+}
+pub const LEVELS: usize = 4
+
+pub type Deflater {
+    private effort: Effort,
+    // data[start..end] is not packed yet, and what is before it can be repeated.
+    private data: Buffer(u8),
+    private start: usize,
+    private end: usize,
+    // The place in the content of data[0], which wraps around.
+    private base: u32,
+    // The last place of each hash, and for each place the one before with its hash.
+    // They may be outdated: a place is only used after a look at the bytes there.
+    private heads: Buffer(u32),
+    private links: Buffer(u32),
+    private tokens: Tokens,
+    private out: Out,
+}
+
+// A literal is its byte. A repetition is its length from bit 16 on and the distance.
+type Tokens { list: Buffer(u32), count: usize, literals: [288]u32, distances: [32]u32 }
+
+type Out { data: Buffer(u8), at: usize, held: u64, count: u64 }
+
+pub fn new(space: mut Allocator, level: usize) -> mem.Error!Deflater {
+    return Deflater {
+        effort: EFFORTS[level],
+        data: try buffer.fill(mut space, DATA, 0 as u8), start: 0, end: 0, base: 0,
+        heads: try buffer.fill(mut space, HISTORY, 0 as u32),
+        links: try buffer.fill(mut space, HISTORY, 0 as u32),
+        tokens: Tokens {
+            list: try buffer.fill(mut space, BLOCK, 0 as u32), count: 0,
+            literals: [288]u32 { repeat 0 }, distances: [32]u32 { repeat 0 },
+        },
+        out: Out { data: try buffer.fill(mut space, OUT, 0 as u8), at: 0, held: 0, count: 0 },
+    }
+}
+
+// Takes from content what fits in the block, and gives how much that was.
+pub fn add(d: mut Deflater, content: []u8) -> usize {
+    mut count = d.start + BLOCK - d.end
+    if content.len < count { count = content.len }
+    copy_bytes(mut d.data[d.end..d.end + count], content[0..count])
+    d.end += count
+    return count
+}
+
+pub fn is_full(d: ref Deflater) -> bool { return d.end - d.start == BLOCK }
+
+// What was packed. Taking it makes room for the next block.
+pub fn output(d: ref Deflater) -> []u8 { return d.out.data[0..d.out.at] }
+
+// Packs what was added since the last time as one block. After the last one comes the
+// end of a byte.
+pub fn pack(d: mut Deflater, last: bool) {
+    d.out.at = 0
+    d.tokens.count = 0
+    d.tokens.literals = [288]u32 { repeat 0 }
+    d.tokens.distances = [32]u32 { repeat 0 }
+    if d.effort.tries == 1 {
+        search_once(d.data, d.start, d.end, d.base, mut d.heads, mut d.tokens)
+    } else if d.effort.tries > 1 {
+        search(d.data, d.start, d.end, d.base, d.effort, mut d.heads, mut d.links, mut d.tokens)
+    }
+    write_block(mut d.out, d.data[d.start..d.end], mut d.tokens, d.effort.tries == 0, last)
+    d.start = d.end
+    if d.end > HISTORY {
+        let gone = d.end - HISTORY
+        bytes.copy_within(mut d.data, gone, d.end, 0)
+        d.base = int.wrapping_add(d.base, gone as u32)
+        d.start = HISTORY
+        d.end = HISTORY
+    }
+}
+
+fn copy_bytes(to: mut []u8, from: []u8) {
+    assert(from.len == to.len)
+    for at in 0..to.len { to[at] = from[at] }
+}
+
+fn add_literal(t: mut Tokens, byte: u8) {
+    t.list[t.count] = byte as u32
+    t.count += 1
+    t.literals[byte as usize] += 1
+}
+
+fn add_repetition(t: mut Tokens, length: usize, distance: usize) {
+    t.list[t.count] = length as u32 << 16 | distance as u32
+    t.count += 1
+    t.literals[(length_code(length as u32) & 0xFFFF) as usize] += 1
+    t.distances[(distance_code(distance as u32) & 0xFFFF) as usize] += 1
+}
+
+// The symbol for a length, with the number of its extra bits from bit 16 on. The extra
+// bits are the lowest ones of length - 3. After the first eight symbols, every four have
+// one extra bit more.
+fn length_code(length: u32) -> u32 {
+    let x = length - 3
+    if x < 8 { return 257 + x }
+    if x == 255 { return 285 }
+    let extra = 29 - int.leading_zeros(x)
+    return 261 + extra * 4 + (x >> extra & 3) | extra << 16
+}
+
+// The same for distances, with the extra bits of distance - 1; every two have one more.
+fn distance_code(distance: u32) -> u32 {
+    let x = distance - 1
+    if x < 4 { return x }
+    let extra = 30 - int.leading_zeros(x)
+    return extra * 2 + 2 + (x >> extra & 1) | extra << 16
+}
+
+fn hash(word: u32) -> usize { return (int.wrapping_mul(word, 0x9E3779B1) >> 17) as usize }
+
+// How many bytes are the same from a and from b on, at most most.
+fn same_bytes(data: []u8, a: usize, b: usize, most: usize) -> usize {
+    mut done: usize = 0
+    while done < most {
+        let other = bytes.read_le(u64, data, a + done) ^ bytes.read_le(u64, data, b + done)
+        if other != 0 {
+            done += (int.trailing_zeros(other) >> 3) as usize
+            if done > most { return most }
+            return done
+        }
+        done += 8
+    }
+    return most
+}
+
+fn most_from(at: usize, end: usize) -> usize {
+    if end - at < LONGEST { return end - at }
+    return LONGEST
+}
+
+// Takes the last place with the same hash or nothing.
+fn search_once(data: []u8, start: usize, end: usize, base: u32, heads: mut []u32, tokens: mut Tokens) {
+    assert(heads.len == HISTORY)
+    mut at = start
+    while at + SHORTEST <= end {
+        let word = bytes.read_le(u32, data, at)
+        let slot = hash(word)
+        let here = int.wrapping_add(base, at as u32)
+        let distance = int.wrapping_sub(here, heads[slot]) as usize
+        heads[slot] = here
+        if distance > 0 and distance <= HISTORY and distance <= at and bytes.read_le(u32, data, at - distance) == word {
+            let length = same_bytes(data, at, at - distance, most_from(at, end))
+            add_repetition(mut tokens, length, distance)
+            at += length
+        } else {
+            add_literal(mut tokens, data[at])
+            at += 1
+        }
+    }
+    while at < end {
+        add_literal(mut tokens, data[at])
+        at += 1
+    }
+}
+
+type Match { length: usize, distance: usize }
+
+// Remembers the place at, and gives the one before with its hash.
+fn enter(data: []u8, at: usize, base: u32, heads: mut []u32, links: mut []u32) -> u32 {
+    // Known here, no access by hash or place needs a check.
+    assert(heads.len == HISTORY and links.len == HISTORY)
+    let slot = hash(bytes.read_le(u32, data, at))
+    let here = int.wrapping_add(base, at as u32)
+    let before = heads[slot]
+    links[at_link(here)] = before
+    heads[slot] = here
+    return before
+}
+
+fn at_link(place: u32) -> usize { return (place & 32767) as usize }
+
+// The longest repetition that is longer than least, among the places from first on.
+fn longest(data: []u8, at: usize, end: usize, base: u32, first: u32, least: usize, effort: Effort, links: []u32) -> Match {
+    let ring = links[0..HISTORY]
+    mut best = Match { length: least, distance: 0 }
+    let most = most_from(at, end)
+    if most <= least { return best }
+    let here = int.wrapping_add(base, at as u32)
+    mut place = first
+    mut before: usize = 0
+    for _ in 0..effort.tries {
+        // The places go back, or the entry is outdated.
+        let distance = int.wrapping_sub(here, place) as usize
+        if distance <= before or distance > HISTORY or distance > at { break }
+        before = distance
+        let from = at - distance
+        // Two short views cost less than a checked sum for each of the two bytes.
+        let behind = data[from..from + most + 1]
+        let ahead = data[at..at + most + 1]
+        if behind[best.length] == ahead[best.length] {
+            let length = same_bytes(data, at, from, most)
+            if length > best.length {
+                best = Match { length, distance }
+                if length >= effort.enough or length == most { break }
+            }
+        }
+        place = ring[at_link(place)]
+    }
+    return best
+}
+
+// Tries several places, and before it takes a repetition also those from the next byte on.
+fn search(data: []u8, start: usize, end: usize, base: u32, effort: Effort, heads: mut []u32, links: mut []u32, tokens: mut Tokens) {
+    mut at = start
+    mut found = Match { length: 0, distance: 0 }
+    mut waiting = false
+    while at + SHORTEST <= end {
+        let first = enter(data, at, base, mut heads, mut links)
+        mut better = Match { length: 0, distance: 0 }
+        mut least = SHORTEST - 1
+        if waiting { least = found.length }
+        // One call in place of two: LLVM then takes 2 to 7 % fewer instructions at level 2.
+        if least < effort.enough { better = longest(data, at, end, base, first, least, effort, links) }
+        if better.distance > 0 {
+            if waiting { add_literal(mut tokens, data[at - 1]) }
+            found = better
+            waiting = true
+            at += 1
+        } else if waiting {
+            // The repetition from the byte before is the longest.
+            add_repetition(mut tokens, found.length, found.distance)
+            let after = at - 1 + found.length
+            at += 1
+            while at < after {
+                if at + SHORTEST <= end { let _before = enter(data, at, base, mut heads, mut links) }
+                at += 1
+            }
+            waiting = false
+        } else {
+            add_literal(mut tokens, data[at])
+            at += 1
+        }
+    }
+    if waiting {
+        add_repetition(mut tokens, found.length, found.distance)
+        at = at - 1 + found.length
+    }
+    while at < end {
+        add_literal(mut tokens, data[at])
+        at += 1
+    }
+}
+
+// The next bits, at most 48.
+fn put(o: mut Out, value: u64, count: u64) {
+    o.held = o.held | value << o.count
+    o.count += count
+    bytes.write_le(u64, mut o.data, o.at, o.held)
+    o.at += (o.count >> 3) as usize
+    o.held = o.held >> (o.count & 56)
+    o.count = o.count & 7
+}
+
+fn write_block(o: mut Out, content: []u8, t: mut Tokens, store: bool, last: bool) {
+    t.literals[codes.END_OF_BLOCK] = 1
+    mut final_bit: u64 = 0
+    if last { final_bit = 1 }
+    mut fixed = [288]u8 { repeat 0 }
+    codes.fixed_lengths(mut fixed)
+    let extra = extra_bits(t)
+    let as_fixed = 3 + extra + cost(t.literals, fixed) + cost(t.distances, [32]u8 { repeat 5 })
+    let as_stored = 3 + 7 + 32 + content.len as u64 * 8
+
+    mut literal_lengths = [288]u8 { repeat 0 }
+    mut distance_lengths = [32]u8 { repeat 0 }
+    huffman.lengths_for(t.literals[0..286], 15, mut literal_lengths[0..286])
+    huffman.lengths_for(t.distances[0..30], 15, mut distance_lengths[0..30])
+    let head = head_of(literal_lengths, distance_lengths)
+    let own = 3 + extra + head.bits + cost(t.literals, literal_lengths) + cost(t.distances, distance_lengths)
+
+    if store or (as_stored <= own and as_stored <= as_fixed) {
+        put(mut o, final_bit, 3)
+        align(mut o)
+        put(mut o, content.len as u64 | (content.len as u64 ^ 0xFFFF) << 16, 32)
+        copy_bytes(mut o.data[o.at..o.at + content.len], content)
+        o.at += content.len
+        return
+    }
+    if as_fixed <= own {
+        put(mut o, final_bit | 1 << 1, 3)
+        write_tokens(mut o, t, fixed, [32]u8 { repeat 5 })
+    } else {
+        put(mut o, final_bit | 2 << 1, 3)
+        write_head(mut o, head)
+        write_tokens(mut o, t, literal_lengths, distance_lengths)
+    }
+    if last { align(mut o) }
+}
+
+fn align(o: mut Out) {
+    if o.count > 0 { put(mut o, 0, 8 - o.count) }
+}
+
+fn cost(counts: []u32, lengths: []u8) -> u64 {
+    assert(counts.len == lengths.len)
+    mut bits: u64 = 0
+    for at in 0..counts.len { bits += counts[at] as u64 * lengths[at] as u64 }
+    return bits
+}
+
+fn extra_bits(t: ref Tokens) -> u64 {
+    mut bits: u64 = 0
+    for symbol in 265..285 { bits += t.literals[symbol] as u64 * (symbol as u64 - 261 >> 2) }
+    for symbol in 4..30 { bits += t.distances[symbol] as u64 * (symbol as u64 - 2 >> 1) }
+    return bits
+}
+
+// The lengths of both codes, packed with a code of their own. An item is one of the 19
+// symbols, with the value of its extra bits from bit 8 on.
+type Head {
+    items: [320]u16,
+    count: usize,
+    lengths: [19]u8,
+    stored: usize,
+    literals: usize,
+    distances: usize,
+    bits: u64,
+}
+
+fn head_of(literals: ref [288]u8, distances: ref [32]u8) -> Head {
+    mut h = Head {
+        items: [320]u16 { repeat 0 }, count: 0, lengths: [19]u8 { repeat 0 },
+        stored: 19, literals: 286, distances: 30, bits: 0,
+    }
+    while h.literals > 257 and literals[h.literals - 1] == 0 { h.literals -= 1 }
+    while h.distances > 1 and distances[h.distances - 1] == 0 { h.distances -= 1 }
+    mut all = [320]u8 { repeat 0 }
+    for at in 0..h.literals { all[at] = literals[at] }
+    for at in 0..h.distances { all[h.literals + at] = distances[at] }
+    let total = h.literals + h.distances
+
+    mut counts = [19]u32 { repeat 0 }
+    mut at: usize = 0
+    while at < total {
+        let length = all[at]
+        mut run: usize = 1
+        while at + run < total and all[at + run] == length { run += 1 }
+        at += run
+        if length != 0 {
+            add_item(mut h, mut counts, length as usize, 0)
+            run -= 1
+        }
+        while run >= 3 {
+            if length == 0 and run >= 11 {
+                let part = smaller(run, 138)
+                add_item(mut h, mut counts, 18, part - 11)
+                run -= part
+            } else if length == 0 {
+                add_item(mut h, mut counts, 17, run - 3)
+                run = 0
+            } else {
+                let part = smaller(run, 6)
+                add_item(mut h, mut counts, 16, part - 3)
+                run -= part
+            }
+        }
+        for _ in 0..run { add_item(mut h, mut counts, length as usize, 0) }
+    }
+    huffman.lengths_for(counts, 7, mut h.lengths)
+    while h.lengths[codes.LENGTH_ORDER[h.stored - 1] as usize] == 0 { h.stored -= 1 }
+    h.bits = 14 + h.stored as u64 * 3 + cost(counts, h.lengths)
+    + counts[16] as u64 * 2 + counts[17] as u64 * 3 + counts[18] as u64 * 7
+    return h
+}
+
+fn smaller(a: usize, b: usize) -> usize {
+    if a < b { return a }
+    return b
+}
+
+fn add_item(h: mut Head, counts: mut [19]u32, symbol: usize, extra: usize) {
+    h.items[h.count] = (symbol | extra << 8) as u16
+    h.count += 1
+    counts[symbol] += 1
+}
+
+fn write_head(o: mut Out, h: ref Head) {
+    put(mut o, (h.literals - 257) as u64, 5)
+    put(mut o, (h.distances - 1) as u64, 5)
+    put(mut o, (h.stored - 4) as u64, 4)
+    for at in 0..h.stored { put(mut o, h.lengths[codes.LENGTH_ORDER[at] as usize] as u64, 3) }
+    mut written = [19]u32 { repeat 0 }
+    huffman.assign(h.lengths, mut written)
+    for at in 0..h.count {
+        let symbol = (h.items[at] & 255) as usize
+        put(mut o, (written[symbol] & 0xFFFF) as u64, (written[symbol] >> 16) as u64)
+        let extra = (h.items[at] >> 8) as u64
+        if symbol == 16 { put(mut o, extra, 2) }
+        else if symbol == 17 { put(mut o, extra, 3) }
+        else if symbol == 18 { put(mut o, extra, 7) }
+    }
+}
+
+fn write_tokens(o: mut Out, t: ref Tokens, literal_lengths: []u8, distance_lengths: []u8) {
+    mut literals = [288]u32 { repeat 0 }
+    mut distances = [32]u32 { repeat 0 }
+    huffman.assign(literal_lengths, mut literals)
+    huffman.assign(distance_lengths, mut distances)
+    // count & 63 is count: it says so where a shift would check it, five times a token.
+    mut held = o.held
+    mut count = o.count
+    mut at = o.at
+    for token in t.list[0..t.count] {
+        if token < 256 {
+            let code = literals[token as usize]
+            held = held | int.wrapping_shift_left((code & 0xFFFF) as u64, count & 63)
+            count += (code >> 16) as u64
+        } else {
+            let length = token >> 16
+            let symbol = length_code(length)
+            let code = literals[(symbol & 0xFFFF) as usize]
+            held = held | int.wrapping_shift_left((code & 0xFFFF) as u64, count & 63)
+            count += (code >> 16) as u64
+            let extra = symbol >> 16
+            held = held | int.wrapping_shift_left((length - 3 & (1 as u32 << extra) - 1) as u64, count & 63)
+            count += extra as u64
+            let distance = token & 0xFFFF
+            let far = distance_code(distance)
+            let far_code = distances[(far & 0xFFFF) as usize]
+            held = held | int.wrapping_shift_left((far_code & 0xFFFF) as u64, count & 63)
+            count += (far_code >> 16) as u64
+            let more = far >> 16
+            held = held | int.wrapping_shift_left((distance - 1 & (1 as u32 << more) - 1) as u64, count & 63)
+            count += more as u64
+        }
+        bytes.write_le(u64, mut o.data, at, held)
+        at += (count >> 3) as usize
+        held = held >> (count & 56)
+        count = count & 7
+    }
+    o.held = held
+    o.count = count
+    o.at = at
+    let end = literals[codes.END_OF_BLOCK]
+    put(mut o, (end & 0xFFFF) as u64, (end >> 16) as u64)
+}

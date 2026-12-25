@@ -1,0 +1,343 @@
+module markdown.inlines
+
+import "base:mem"
+import "core:bytes"
+import "markdown:characters"
+import "markdown:entities"
+import "markdown:targets"
+
+// The second pass: the text of one block to pieces, in the order of the text. What a mark
+// means is only known later, so emphasis and links change pieces that are there already.
+
+pub enum Kind {
+    Text,
+    Character { value: u32 },
+    Code,
+    LineEnd,
+    HardBreak,
+    // A mark that became no emphasis is Text. The second mark of a strong one is Nothing.
+    Nothing,
+    EmphasisStart, EmphasisEnd, StrongStart, StrongEnd,
+    // link is an index into Inlines.links.
+    LinkStart { link: usize }, LinkEnd,
+    ImageStart { link: usize }, ImageEnd { link: usize },
+    Address { mail: bool },
+}
+
+// It stands for text[start..end] of the block.
+pub type Piece { kind: Kind, start: usize, end: usize }
+
+pub type Inlines { pieces: Buffer(Piece), links: Buffer(targets.Target) }
+
+// A run of "*" or "_": size marks from pieces[piece] on, of which closed at its start and
+// opened at its end have become emphasis.
+type Run { piece: usize, mark: u8, size: usize, closed: usize, opened: usize, opens: bool, closes: bool }
+
+// A "[" that is still open. runs is how many runs stand before it.
+type Bracket { piece: usize, runs: usize, image: bool }
+
+const NONE: usize = 18446744073709551615
+
+// A run of backticks, and the index of the next one of the same length.
+type Ticks { start: usize, size: usize, next: usize }
+
+type Parser {
+    text: []u8,
+    at: usize,
+    out: Inlines,
+    runs: Buffer(Run),
+    brackets: Buffer(Bracket),
+    // The first brackets are inside a link by now, and links do not nest.
+    inactive: usize,
+    ticks: Buffer(Ticks),
+    // For each length the first run that is not before the place reached.
+    first_ticks: Buffer(usize),
+    counted: bool,
+}
+
+fn add(p: mut Parser, kind: Kind, start: usize, end: usize) -> mem.Error!void {
+    try buffer.push(mut p.out.pieces, Piece { kind, start, end })
+    p.at = end
+}
+
+fn is_plain(byte: u8) -> bool {
+    match byte {
+        '\n', '\\', '`', '*', '_', '[', ']', '!', '<', '&' { return false }
+        _ { return true }
+    }
+}
+
+fn plain_end(text: []u8, from: usize) -> usize {
+    mut at = from
+    while at < text.len and is_plain(text[at]) { at += 1 }
+    return at
+}
+
+fn run_end(text: []u8, from: usize) -> usize {
+    mut at = from
+    while at < text.len and text[at] == text[from] { at += 1 }
+    return at
+}
+
+// Notes all runs of backticks once, so that no search for the end of a code span reads the
+// text again.
+fn count_ticks(p: mut Parser) -> mem.Error!void {
+    p.counted = true
+    mut at: usize = 0
+    while true {
+        at += bytes.until(p.text, '`', at).len
+        if at >= p.text.len { break }
+        let end = run_end(p.text, at)
+        try buffer.push(mut p.ticks, Ticks { start: at, size: end - at, next: NONE })
+        while p.first_ticks.len <= end - at { try buffer.push(mut p.first_ticks, NONE) }
+        at = end
+    }
+    for back in 0..p.ticks.len {
+        let index = p.ticks.len - 1 - back
+        let size = p.ticks[index].size
+        p.ticks[index].next = p.first_ticks[size]
+        p.first_ticks[size] = index
+    }
+}
+
+// Where the run of size backticks starts that closes a code span whose text begins at from.
+fn closing_ticks(p: mut Parser, size: usize, from: usize) -> usize {
+    if size >= p.first_ticks.len { return NONE }
+    mut index = p.first_ticks[size]
+    while index != NONE and p.ticks[index].start < from { index = p.ticks[index].next }
+    p.first_ticks[size] = index
+    if index == NONE { return NONE }
+    return p.ticks[index].start
+}
+
+fn add_code(p: mut Parser) -> mem.Error!void {
+    if !p.counted { try count_ticks(mut p) }
+    let from = p.at
+    mut start = run_end(p.text, from)
+    let size = start - from
+    mut end = closing_ticks(mut p, size, start)
+    if end == NONE { return try add(mut p, Kind.Text, from, start) }
+    let after = end + size
+    // One blank at both ends goes when there is something else between them.
+    if is_blank(p.text[start]) and is_blank(p.text[end - 1]) and has_more_than_blanks(p.text[start..end]) {
+        start += 1
+        end -= 1
+    }
+    try add(mut p, Kind.Code, start, end)
+    p.at = after
+}
+
+fn is_blank(byte: u8) -> bool { return byte == ' ' or byte == '\n' }
+
+fn has_more_than_blanks(text: []u8) -> bool {
+    for byte in text { if !is_blank(byte) { return true } }
+    return false
+}
+
+fn add_run(p: mut Parser) -> mem.Error!void {
+    let from = p.at
+    let end = run_end(p.text, from)
+    let mark = p.text[from]
+    mut before = characters.Class.Blank
+    mut after = characters.Class.Blank
+    if from > 0 { before = characters.class_of(characters.scalar_before(p.text, from)) }
+    if end < p.text.len { after = characters.class_of(characters.scalar_at(p.text, end).value) }
+    let blank = characters.Class.Blank
+    let symbol = characters.Class.Symbol
+    let left = after != blank and (after != symbol or before == blank or before == symbol)
+    let right = before != blank and (before != symbol or after == blank or after == symbol)
+    mut opens = left
+    mut closes = right
+    if mark == '_' {
+        opens = left and (!right or before == symbol)
+        closes = right and (!left or after == symbol)
+    }
+    if !opens and !closes { return try add(mut p, Kind.Text, from, end) }
+    try buffer.push(mut p.runs, Run { piece: p.out.pieces.len, mark, size: end - from, closed: 0, opened: 0, opens, closes })
+    for at in from..end { try add(mut p, Kind.Text, at, at + 1) }
+}
+
+fn left_in(run: Run) -> usize { return run.size - run.closed - run.opened }
+
+// Whether two runs can be the ends of one emphasis.
+fn fit(opener: Run, closer: Run) -> bool {
+    if opener.mark != closer.mark { return false }
+    if !opener.closes and !closer.opens { return true }
+    return (opener.size + closer.size) % 3 != 0 or (opener.size % 3 == 0 and closer.size % 3 == 0)
+}
+
+// A number below 12 for what fit looks at in a closer.
+fn sort_of(run: Run) -> usize {
+    mut sort = run.size % 3
+    if run.opens { sort += 3 }
+    if run.mark == '_' { sort += 6 }
+    return sort
+}
+
+// Pairs the runs from index first on and forgets them.
+fn pair_runs(p: mut Parser, first: usize) -> mem.Error!void {
+    // The runs that wait for an end are moved to the front, runs[first..waiting].
+    mut waiting = first
+    // For each sort of closer how many of them were tried without success.
+    mut tried = [12]usize { repeat first }
+    for at in first..p.runs.len {
+        mut closer = p.runs[at]
+        while closer.closes and left_in(closer) > 0 {
+            mut found = waiting
+            let bottom = tried[sort_of(closer)]
+            while found > bottom and !fit(p.runs[found - 1], closer) { found -= 1 }
+            if found == bottom {
+                tried[sort_of(closer)] = waiting
+                break
+            }
+            found -= 1
+            mut opener = p.runs[found]
+            let strong = left_in(opener) >= 2 and left_in(closer) >= 2
+            join(mut p.out.pieces, mut opener, mut closer, strong)
+            p.runs[found] = opener
+            waiting = found
+            if left_in(opener) > 0 { waiting += 1 }
+            for sort in 0..12 { if tried[sort] > waiting { tried[sort] = waiting } }
+        }
+        if closer.opens and left_in(closer) > 0 {
+            p.runs[waiting] = closer
+            waiting += 1
+        }
+    }
+    buffer.truncate(mut p.runs, first)
+}
+
+// Makes the last marks of opener and the first ones of closer the ends of an emphasis.
+fn join(pieces: mut Buffer(Piece), opener: mut Run, closer: mut Run, strong: bool) {
+    let end = closer.piece + closer.closed
+    if strong {
+        let start = opener.piece + opener.size - opener.opened - 2
+        pieces[start].kind = Kind.StrongStart
+        pieces[start + 1].kind = Kind.Nothing
+        pieces[end].kind = Kind.StrongEnd
+        pieces[end + 1].kind = Kind.Nothing
+        opener.opened += 2
+        closer.closed += 2
+    } else {
+        pieces[opener.piece + opener.size - opener.opened - 1].kind = Kind.EmphasisStart
+        pieces[end].kind = Kind.EmphasisEnd
+        opener.opened += 1
+        closer.closed += 1
+    }
+}
+
+fn open_bracket(p: mut Parser, size: usize) -> mem.Error!void {
+    try buffer.push(mut p.brackets, Bracket { piece: p.out.pieces.len, runs: p.runs.len, image: size == 2 })
+    let from = p.at
+    try add(mut p, Kind.Text, from, from + size)
+}
+
+fn close_bracket(p: mut Parser) -> mem.Error!void {
+    let from = p.at
+    if p.brackets.len == 0 { return try add(mut p, Kind.Text, from, from + 1) }
+    let count = p.brackets.len - 1
+    let bracket = p.brackets[count]
+    buffer.truncate(mut p.brackets, count)
+    let active = bracket.image or count >= p.inactive
+    if p.inactive > count { p.inactive = count }
+    mut target = targets.NO_TARGET
+    if active { target = targets.read(p.text, from + 1) }
+    if target.next == 0 { return try add(mut p, Kind.Text, from, from + 1) }
+    let link = p.out.links.len
+    target.at = p.out.pieces[bracket.piece].start
+    try buffer.push(mut p.out.links, target)
+    try pair_runs(mut p, bracket.runs)
+    if bracket.image {
+        p.out.pieces[bracket.piece].kind = Kind.ImageStart { link }
+        try add(mut p, Kind.ImageEnd { link }, from, target.next)
+    } else {
+        p.out.pieces[bracket.piece].kind = Kind.LinkStart { link }
+        p.inactive = count
+        try add(mut p, Kind.LinkEnd, from, target.next)
+    }
+}
+
+// The blanks before the end of a line go; two of them or a "\" make a hard break.
+fn end_line(p: mut Parser) -> mem.Error!void {
+    mut kind = Kind.LineEnd
+    if p.out.pieces.len > 0 {
+        let last = p.out.pieces[p.out.pieces.len - 1]
+        if is_text(last.kind) {
+            mut end = last.end
+            while end > last.start and p.text[end - 1] == ' ' { end -= 1 }
+            if last.end - end >= 2 { kind = Kind.HardBreak }
+            p.out.pieces[p.out.pieces.len - 1].end = end
+        }
+    }
+    let from = p.at
+    try add(mut p, kind, from, from + 1)
+}
+
+fn is_text(kind: Kind) -> bool {
+    match kind {
+        Kind.Text { return true }
+        _ { return false }
+    }
+}
+
+fn add_escape(p: mut Parser) -> mem.Error!void {
+    let from = p.at
+    if from + 1 < p.text.len and p.text[from + 1] == '\n' { return try add(mut p, Kind.HardBreak, from, from + 2) }
+    if from + 1 < p.text.len and characters.is_punctuation(p.text[from + 1]) {
+        return try add(mut p, Kind.Text, from + 1, from + 2)
+    }
+    return try add(mut p, Kind.Text, from, from + 1)
+}
+
+fn add_entity(p: mut Parser) -> mem.Error!void {
+    let from = p.at
+    let found = entities.read(p.text[from..])
+    if found.size == 0 { return try add(mut p, Kind.Text, from, from + 1) }
+    try add(mut p, Kind.Character { value: found.value }, from, from + found.size)
+}
+
+fn add_address(p: mut Parser) -> mem.Error!void {
+    let from = p.at
+    let found = targets.address(p.text[from..])
+    if found.size == 0 { return try add(mut p, Kind.Text, from, from + 1) }
+    try add(mut p, Kind.Address { mail: found.mail }, from + 1, from + found.size - 1)
+    p.at = from + found.size
+}
+
+pub fn parse(text: []u8) -> mem.Error!Inlines {
+    mut heap = system_allocator()
+    mut p = Parser {
+        text,
+        at: 0,
+        out: Inlines { pieces: try buffer.reserve(Piece, mut heap, 16), links: try buffer.reserve(targets.Target, mut heap, 0) },
+        runs: try buffer.reserve(Run, mut heap, 0),
+        brackets: try buffer.reserve(Bracket, mut heap, 0),
+        inactive: 0,
+        ticks: try buffer.reserve(Ticks, mut heap, 0),
+        first_ticks: try buffer.reserve(usize, mut heap, 0),
+        counted: false,
+    }
+    while p.at < p.text.len {
+        let from = p.at
+        match p.text[from] {
+            '\n' { try end_line(mut p) }
+            '\\' { try add_escape(mut p) }
+            '`' { try add_code(mut p) }
+            '*', '_' { try add_run(mut p) }
+            '[' { try open_bracket(mut p, 1) }
+            ']' { try close_bracket(mut p) }
+            '!' {
+                if from + 1 < p.text.len and p.text[from + 1] == '[' { try open_bracket(mut p, 2) }
+                else { try add(mut p, Kind.Text, from, from + 1) }
+            }
+            '<' { try add_address(mut p) }
+            '&' { try add_entity(mut p) }
+            _ {
+                let end = plain_end(p.text, from)
+                try add(mut p, Kind.Text, from, end)
+            }
+        }
+    }
+    try pair_runs(mut p, 0)
+    return move p.out
+}

@@ -7,7 +7,7 @@ results and expected application output before changing anything.
 
 ## Updating from #290
 
-Four variants of the errors of `core:process` have new names, so that one error enum can
+These variants of the errors of `core:process` and `core:net` have new names, so that one error enum can
 include them beside `fs.Error`, `net.Error` or `random.Error`. The messages are the same.
 
 | Before | Now |
@@ -16,10 +16,43 @@ include them beside `fs.Error`, `net.Error` or `random.Error`. The messages are 
 | `process.Error.PermissionDenied` | `process.Error.ProgramNotAllowed` |
 | `process.Error.Failed` | `process.Error.ProcessFailed` |
 | `process.WaitError.TimedOut` | `process.WaitError.ProcessTimedOut` |
+| `net.Error.NotGranted` | `net.Error.ConnectionNotGranted` |
+| `net.Error.ReadFailed` | `net.Error.ConnectionReadFailed` |
+| `net.Error.WriteFailed` | `net.Error.ConnectionWriteFailed` |
+| `net.Error.CloseFailed` | `net.Error.ConnectionCloseFailed` |
+| `net.Error.OpenFailed` | `net.Error.ConnectionOpenFailed` |
 
 `process.WaitError` and any enum that includes these errors has the new names as well.
+So do `net.TransferError`, `net.ReadyError`, `listener.Error`, `udp.Error`, `dns.Error` and
+`http_exchange.Error`. `fs.Error` keeps its names, so one enum can include it and `net.Error`.
 
-Remove the explicit `mut` argument from `map.contains` and `set.has`. See
+Write `float.sqrt(x)` for `sqrt(x)` (E384). It takes `f32` as well, and a number
+below zero gives NaN where `sqrt` trapped with R008: test `x < 0.0` first where
+that is a mistake. The trap name `negative_square_root` is gone.
+
+`core:config` is the parser that was `core:config_arena`: `config.parse` fails
+with `map.Error`, and `config.parse_located` with `config.Error` replaces
+`config_detail.parse`. `core:config_arena`, `core:config_hashed` and
+`core:config_detail` are gone.
+
+`core:set`, `core:key_set` and `core:bitset` use the names of `core:map`; an old
+name is E204:
+
+| Before | Now |
+| --- | --- |
+| `set.create`, `key_set.create`, `bitset.create` | `new` |
+| `set.size`, `key_set.size`, `bitset.count` | `len` |
+| `set.has`, `key_set.has` | `contains` |
+
+Remove the explicit `mut` argument (E111) from `text.byte_at`, `text.eq_slice`,
+`text.hash_unstable`, `key_map.contains`, `key_set.contains`, `text_intern.find`
+and `fixed_buffers.get`. `text.hash_readonly` is `text.hash_unstable`.
+
+`NoRoom`, `Full`, `Empty`, `IndexOutOfRange` and `KeyNotFound` keep their names in
+each core error enum and have one message each. Match the variant: the texts and
+the numeric codes that a C caller sees have changed.
+
+Remove the explicit `mut` argument from `map.contains` and `set.contains`. See
 the [migration examples](collection-operations.md#migrating-callers) for
 explicit type arguments and the operations that still need `mut`. Refresh
 the lock after selecting the new toolchain. Existing half-open loops and

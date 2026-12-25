@@ -212,9 +212,11 @@ live in `base/` and have no `core:` spelling: `base:atomic`, `base:cleanup`,
 | `key_map.crk` | core | `core:collections/key_map` | |
 | `key_set.crk` | core | `core:collections/key_set` | |
 | `key_error.crk` | core | `core:collections/key_error` | the failures the keyed tables share |
-| `config.crk` | core | `core:config` | |
-| `config_arena.crk` | core | `core:config/arena` | |
-| `config_hashed.crk` | core | `core:config/hashed` | |
+| `room_error.crk` | core | `core:errors/room` | `NoRoom`, too little output space |
+| `full_error.crk`, `empty_error.crk` | core | `core:errors/full`, `core:errors/empty` | `Full` and `Empty` of a container or channel |
+| `index_error.crk` | core | `core:errors/index` | `IndexOutOfRange` |
+| `missing_key_error.crk` | core | `core:errors/missing_key` | `KeyNotFound`, without the limits of `key_error.crk` |
+| `config.crk` | core | `core:config` | parser of the [configuration format](../reports/config-format.md); everything lives in the allocator it is given |
 | `io.crk` | core | `core:io` | the only module that uses `IO` |
 | `shapes.crk` | core for now | moves to `examples/` | a sample, not library code |
 

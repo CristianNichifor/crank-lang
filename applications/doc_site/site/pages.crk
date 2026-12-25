@@ -1,0 +1,169 @@
+module site.pages
+
+import "base:mem"
+import "core:format"
+import "core:option"
+import "core:path"
+import "markdown:blocks"
+import "markdown:document" as documents
+import "markdown:headings"
+import "markdown:html"
+import "markdown:render"
+import "markdown:source" as sources
+import "site:links"
+import "site:names"
+import "site:template" as templates
+
+// The pages of the site, from the bytes of a file to the bytes of another.
+
+pub type Page { name: Buffer(u8), original: sources.Source, document: documents.Document, outline: headings.Outline }
+
+// What all pages share. outside is the address of the folder around the site, or empty.
+pub type Site { title: Buffer(u8), outside: Buffer(u8), template: templates.Template, index: links.Index, pages: Buffer(Page) }
+
+// What is wrong, a line for each fault. folder is how the user named the source.
+pub type Report { folder: Buffer(u8), text: Buffer(u8), faults: usize }
+
+pub fn add_page(site: mut Site, name: []u8, raw: []u8, report: mut Report) -> headings.Error!void {
+    mut heap = system_allocator()
+    let original = try sources.read(raw)
+    if original.damage.line > 0 { try add_fault(mut report, name, original.damage, "not UTF-8 text", "") }
+    let document = try blocks.parse(original.text)
+    let outline = try headings.outline_of(document)
+    try links.add_page(mut site.index, name, outline)
+    let page = Page { name: try clone(mut heap, name), original: move original, document: move document, outline: move outline }
+    try buffer.push(mut site.pages, move page)
+}
+
+// Adds "folder/name:line:column: message: detail". A line of 0 is left out.
+pub fn add_fault(report: mut Report, name: []u8, place: sources.Place, message: []u8, detail: []u8) -> mem.Error!void {
+    report.faults += 1
+    try buffer.append(mut report.text, report.folder)
+    if !ends_with_slash(report.folder) { try buffer.push(mut report.text, '/') }
+    try add_visible(mut report.text, name)
+    if place.line > 0 {
+        try buffer.push(mut report.text, ':')
+        try format.append_u64(mut report.text, place.line as u64)
+        try buffer.push(mut report.text, ':')
+        try format.append_u64(mut report.text, place.column as u64)
+    }
+    try buffer.append(mut report.text, ": ")
+    try buffer.append(mut report.text, message)
+    if detail.len > 0 {
+        try buffer.append(mut report.text, ": ")
+        try add_visible(mut report.text, detail)
+    }
+    try buffer.push(mut report.text, '\n')
+}
+
+fn ends_with_slash(folder: []u8) -> bool { return folder.len > 0 and folder[folder.len - 1] == '/' }
+
+// What comes from a page or the host must not send commands to a terminal.
+fn add_visible(out: mut Buffer(u8), detail: []u8) -> mem.Error!void {
+    for byte in detail { if byte < ' ' or byte == '\x7f' { try buffer.push(mut out, '?') } else { try buffer.push(mut out, byte) } }
+}
+
+fn message_for(fault: links.Fault) -> []u8 {
+    match fault {
+        links.Fault.None { return "" }
+        links.Fault.Scheme { return "link left out, its scheme is not allowed" }
+        links.Fault.File { return "no such file" }
+        links.Fault.Heading { return "no such heading" }
+    }
+}
+
+// The address for a link of page. The links of a page are asked for in the order of its text.
+fn address_of(site: ref Site, page: ref Page, report: mut Report, walker: mut sources.Walker, link: render.Link) -> mem.Error!option.Option(Buffer(u8)) {
+    let links.Answer { address, fault } = try links.resolve(site.index, site.outside, page.name, link.destination)
+    let message = message_for(fault)
+    if message.len > 0 {
+        let place = sources.walk_to(mut walker, page.original.text, documents.source_of(page.document, link.at))
+        try add_fault(mut report, page.name, place, message, link.destination)
+    }
+    return move address
+}
+
+// The words of the first main heading, or else the name of the file.
+fn title_of(page: ref Page) -> []u8 {
+    for at in 0..page.outline.headings.len {
+        if page.outline.headings[at].level == 1 { return headings.words_of(page.outline, at) }
+    }
+    return view(page.name)
+}
+
+// The headings below the title, as a list for the reader.
+fn add_contents(out: mut Buffer(u8), page: ref Page) -> mem.Error!void {
+    for at in 0..page.outline.headings.len {
+        if page.outline.headings[at].level == 1 { continue }
+        try buffer.append(mut out, "<li class=\"level-")
+        try format.append_u64(mut out, page.outline.headings[at].level as u64)
+        try buffer.append(mut out, "\"><a href=\"#")
+        try html.url(mut out, headings.name_of(page.outline, at))
+        try buffer.append(mut out, "\">")
+        try html.text(mut out, headings.words_of(page.outline, at))
+        try buffer.append(mut out, "</a></li>\n")
+    }
+}
+
+// The file for the page with this number.
+pub fn write_page(site: ref Site, number: usize, report: mut Report) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    let page = ref site.pages[number]
+    mut content = try buffer.reserve(u8, mut heap, page.document.text.len * 2 + 256)
+    mut walker = sources.walker()
+    try render.page(mut content, page.document, page.outline, fn [ref site, ref page, mut report, mut walker](link: render.Link) -> mem.Error!option.Option(Buffer(u8)) {
+            return address_of(site, page, mut report, mut walker, link)
+    })
+    mut contents = try buffer.reserve(u8, mut heap, 256)
+    try add_contents(mut contents, page)
+    return fill(site, page.name, title_of(page), contents, content)
+}
+
+fn fill(site: ref Site, name: []u8, title: []u8, contents: []u8, content: []u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, site.template.text.len + content.len + contents.len + 256)
+    for part in site.template.parts {
+        match part.slot {
+            templates.Slot.Text { try buffer.append(mut out, site.template.text[part.start..part.end]) }
+            templates.Slot.Title { try html.text(mut out, title) }
+            templates.Slot.Site { try html.text(mut out, site.title) }
+            templates.Slot.Root { try names.append_way_up(mut out, name) }
+            templates.Slot.Contents { try buffer.append(mut out, contents) }
+            templates.Slot.Content { try buffer.append(mut out, content) }
+        }
+    }
+    return move out
+}
+
+// The list of all pages, folder by folder.
+pub fn write_list(site: ref Site) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut content = try buffer.reserve(u8, mut heap, site.pages.len * 128 + 256)
+    try buffer.append(mut content, "<h1>")
+    try html.text(mut content, site.title)
+    try buffer.append(mut content, "</h1>\n")
+    for at in 0..site.pages.len {
+        let page = ref site.pages[at]
+        let folder = path.folder(page.name)
+        if at == 0 or path.folder(site.pages[at - 1].name) != folder {
+            if at > 0 { try buffer.append(mut content, "</ul>\n") }
+            if folder != "." {
+                try buffer.append(mut content, "<h2>")
+                try html.text(mut content, folder)
+                try buffer.append(mut content, "</h2>\n")
+            }
+            try buffer.append(mut content, "<ul>\n")
+        }
+        mut target = try buffer.reserve(u8, mut heap, page.name.len + 5)
+        mut address = try buffer.reserve(u8, mut heap, page.name.len + 5)
+        try names.append_html_name(mut target, page.name)
+        try names.append_address(mut address, target)
+        try buffer.append(mut content, "<li><a href=\"")
+        try html.url(mut content, address)
+        try buffer.append(mut content, "\">")
+        try html.text(mut content, title_of(page))
+        try buffer.append(mut content, "</a></li>\n")
+    }
+    if site.pages.len > 0 { try buffer.append(mut content, "</ul>\n") }
+    return fill(site, "index.html", site.title, "", content)
+}

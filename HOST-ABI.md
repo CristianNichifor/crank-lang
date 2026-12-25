@@ -149,7 +149,7 @@ program order. `print` retains its existing capability-free diagnostic behavior;
 Both hosted Wasm backends use synchronous `env` imports for
 [`core:net`](docs/reference/net.md). The host supplies one channel per
 instance and retains control of any sockets. An instance without a grant gets
-`net.Error.NotGranted`. The library needs the `network` permission when a
+`net.Error.ConnectionNotGranted`. The library needs the `network` permission when a
 permissions table is present. Freestanding Wasm and component builds
 reject the import with E209. WASI Preview 1 uses the separate
 [WASI socket](#wasi-socket) adapter when explicitly enabled.
@@ -165,7 +165,7 @@ reject the import with E209. WASI Preview 1 uses the separate
 
 One claim attempt consumes the grant, including a failed attempt.
 A valid mode that differs from the guest request causes the guest to
-close the channel and report `NotGranted`. Modes 1 and 2 use the
+close the channel and report `ConnectionNotGranted`. Modes 1 and 2 use the
 [launcher protocol](core/net.crk) for endpoint negotiation. The host
 must validate the requested direction and exact numeric endpoints before
 opening a socket. Only mode 0 starts with application bytes.
@@ -185,7 +185,7 @@ The guest may close the channel once the operations finish. Runner
 cleanup releases an unclosed channel after the workers have stopped.
 
 A single read or write transfers at most 65,536 bytes. Counts can be
-short. A nonempty write returning zero fails with `WriteFailed`.
+short. A nonempty write returning zero fails with `ConnectionWriteFailed`.
 The guest skips empty transfers. Batch payloads are limited to 65,535
 bytes per command by their separate two-byte length field.
 
@@ -736,7 +736,7 @@ are imported only by a module with file calls:
 | `dir_mode` | the same for the directory that holds the last name, then `path_filestat_get` with that name |
 | `file_read_at` | `fd_pread` |
 | `file_read`, `file_write`, `file_close` | `fd_read`, `fd_write` until every byte is accepted, `fd_close` |
-| `file_sync` | `fd_sync`; its `badf`, Wasmtime's answer for any directory, is -13 |
+| `file_sync` | `fd_sync`; its `badf`, Wasmtime's answer for any directory, and its `perm`, the answer of `node:wasi` on Windows, are -13 |
 | `file_size`, `file_truncate` | the size field of `fd_filestat_get`, `fd_filestat_set_size` |
 | `file_modified_ns` | `fd_filestat_get` byte 48, regular files only, values above the signed maximum return -2 |
 | `file_kind` | filetype field of `fd_filestat_get` (4 regular, 0 unknown) |
@@ -770,6 +770,8 @@ A host that returns `nosys` or `notsup` for `fd_readdir` yields
 `Unavailable`. A refusal for lack of access or rights yields
 `PermissionDenied`. [Node 24.11.1 on Windows](https://github.com/nodejs/node/blob/v24.11.1/deps/uvwasi/src/uvwasi.c#L18-L20)
 disables this call. Use Wasmtime for WASI directory listings on Windows.
+There `file_truncate` also fails for a file that `dir_create` opened with how 2: Node
+gives such a file the right to append alone, and the module cannot open it again.
 The hosted Node directory adapter operates independently of WASI.
 
 Wasmtime resolves each name from the open directory, so nothing outside can be

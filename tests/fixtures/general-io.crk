@@ -9,40 +9,40 @@ fn receive(clock: time.Clock, received: mut usize, socket: mut net.GrantedConnec
     defer finish(mut done)
     let fresh = net.cancel_signal()
     let prefix = try net.read_grant_suspending(mut socket, mut bytes, ref fresh, clock, deadline)
-    if prefix != 1 { fail net.TransferError.ReadFailed }
+    if prefix != 1 { fail net.TransferError.ConnectionReadFailed }
     received = prefix
     let started = try net.write_grant_suspending(mut socket, view("S"), ref fresh, clock, deadline)
-    if started != 1 { fail net.TransferError.WriteFailed }
+    if started != 1 { fail net.TransferError.ConnectionWriteFailed }
     try net.read_exact_grant_suspending(mut socket, mut bytes[0..2], mut received, ref fresh, clock, deadline)
     let announced = try net.write_grant_suspending(mut socket, view("A"), ref fresh, clock, deadline)
-    if announced != 1 { fail net.TransferError.WriteFailed }
+    if announced != 1 { fail net.TransferError.ConnectionWriteFailed }
     try complete(mut socket, deadline, mut bytes, clock, ref stop, mut received)
 }
 
 fn complete(socket: mut net.GrantedConnection, deadline: time.Instant, bytes: mut []u8, clock: time.Clock, stop: ref net.CancelSignal, received: mut usize) -> net.TransferError!void {
     try net.read_exact_grant_suspending(mut socket, mut bytes, mut received, ref stop, clock, deadline)
     let sent = try net.write_grant_suspending(mut socket, view("Z"), ref stop, clock, deadline)
-    if sent != 1 { fail net.TransferError.WriteFailed }
+    if sent != 1 { fail net.TransferError.ConnectionWriteFailed }
 }
 
 fn control(socket: mut net.GrantedConnection, stop: ref net.CancelSignal, clock: time.Clock, deadline: time.Instant) -> net.TransferError!void {
     let fresh = net.cancel_signal()
     mut command = [1]u8 { 0 }
     let count = try net.read_grant_suspending(mut socket, mut command, ref fresh, clock, deadline)
-    if count != 1 { fail net.TransferError.ReadFailed }
+    if count != 1 { fail net.TransferError.ConnectionReadFailed }
     if command[0] == 'c' { net.request_cancel(ref stop) }
     let sent = try net.write_grant_suspending(mut socket, view("B"), ref fresh, clock, deadline)
-    if sent != 1 { fail net.TransferError.WriteFailed }
+    if sent != 1 { fail net.TransferError.ConnectionWriteFailed }
 }
 
 fn exchange(clock: time.Clock, peer: mut net.GrantedConnection, deadline: time.Instant) -> net.TransferError!void {
     let fresh = net.cancel_signal()
     for i in 0..2 {
         let sent = try net.write_grant_suspending(mut peer, view("!"), ref fresh, clock, deadline)
-        if sent != 1 { fail net.TransferError.WriteFailed }
+        if sent != 1 { fail net.TransferError.ConnectionWriteFailed }
         mut ack = [1]u8 { 0 }
         let count = try net.read_grant_suspending(mut peer, mut ack, ref fresh, clock, deadline)
-        if count != 1 or (i == 0 and ack[0] != '0') or (i == 1 and ack[0] != '1') { fail net.TransferError.ReadFailed }
+        if count != 1 or (i == 0 and ack[0] != '0') or (i == 1 and ack[0] != '1') { fail net.TransferError.ConnectionReadFailed }
     }
 }
 

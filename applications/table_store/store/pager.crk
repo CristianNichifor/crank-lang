@@ -1,0 +1,129 @@
+module store.pager
+
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:path"
+import "crc:checksum"
+import "pages:layout"
+import "store:failure"
+
+// Pages that were read, checked once and kept. A page can be in one of four frames, and the
+// one that was not used for the longest time makes room, so the memory has a fixed size.
+// The file only grows, so a frame stays right. When its end is cut off the numbers of those
+// pages are given again: only forget may lower pages, and it drops their frames.
+
+const WAYS: usize = 4
+const NONE: u32 = 0xFFFFFFFF
+
+type Slot { page: u32, used: u64, head: layout.Head }
+
+pub type Pager {
+    private file: host.FileAccess,
+    // One element: 8 KiB are too much for the stack.
+    private tables: Buffer(checksum.Tables),
+    private frames: Buffer(u8),
+    private slots: Buffer(Slot),
+    private clock: u64,
+    // The whole pages of the file. No frame holds a page from here on.
+    private pages: u32,
+}
+
+// Opens a file with this many bytes of memory for its pages. close ends it.
+pub fn open(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path, size: usize) -> failure.Error!Pager {
+    let sets = size / layout.PAGE / WAYS + 1
+    let tables = try buffer.fill(mut space, 1, checksum.new_tables())
+    let frames = try buffer.fill(mut space, sets * WAYS * layout.PAGE, 0 as u8)
+    let slots = try buffer.fill(mut space, sets * WAYS, Slot { page: NONE, used: 0, head: layout.NO_HEAD })
+    // Nothing may fail between this line and the record: a file has to be closed.
+    let file = try dir.open_read(folder, at)
+    return Pager { file: move file, tables: move tables, frames: move frames, slots: move slots, clock: 0, pages: 0 }
+}
+
+pub fn close(p: Pager) {
+    let file = move p.file
+    fs.discard(move file)
+}
+
+pub fn pages(p: ref Pager) -> u32 { return p.pages }
+
+// Takes in what was written behind the last page since.
+pub fn refresh(p: mut Pager) -> failure.Error!void {
+    let whole = try fs.size(p.file) / layout.PAGE as u64
+    if whole >= NONE as u64 { fail failure.Error.Full }
+    forget(mut p, whole as u32)
+    p.pages = whole as u32
+}
+
+// To be called before the file is cut to this many pages.
+pub fn forget(p: mut Pager, end: u32) {
+    if end >= p.pages { return }
+    p.pages = end
+    for slot in 0..p.slots.len {
+        if p.slots[slot].page != NONE and p.slots[slot].page >= end { p.slots[slot] = Slot { page: NONE, used: 0, head: layout.NO_HEAD } }
+    }
+}
+
+// Whether the file starts like one of ours, whatever else is wrong with it.
+pub fn is_ours(p: mut Pager) -> failure.Error!bool {
+    if p.pages == 0 { return false }
+    mut start = [layout.HEADER + layout.MAGIC_SIZE]u8 { repeat 0 }
+    try fs.read_exact_at(mut p.file, mut start, 0)
+    return layout.has_magic(start)
+}
+
+// The frame that holds this page. It stays until the next load.
+pub fn load(p: mut Pager, page: u32) -> failure.Error!usize {
+    let first = page as usize % (p.slots.len / WAYS) * WAYS
+    p.clock += 1
+    mut oldest = first
+    for slot in first..first + WAYS {
+        if p.slots[slot].page == page {
+            p.slots[slot].used = p.clock
+            return slot
+        }
+        if p.slots[slot].used < p.slots[oldest].used { oldest = slot }
+    }
+    if page >= p.pages { fail layout.damaged(page, layout.Why.Missing) }
+    p.slots[oldest] = Slot { page: NONE, used: 0, head: layout.NO_HEAD }
+    let start = oldest * layout.PAGE
+    try fs.read_exact_at(mut p.file, mut p.frames[start..start + layout.PAGE], page as u64 * layout.PAGE as u64)
+    let opened = try layout.open(p.tables[0], p.frames[start..start + layout.PAGE], page)
+    p.slots[oldest] = Slot { page, used: p.clock, head: opened }
+    return oldest
+}
+
+// The frame of a page of a tree, which has to be of this level.
+pub fn load_tree(p: mut Pager, page: u32, level: u32) -> failure.Error!usize {
+    let frame = try load(mut p, page)
+    let found = head(p, frame)
+    if (found.kind != layout.Kind.Leaf and found.kind != layout.Kind.Inner) or found.level != level { fail layout.damaged(page, layout.Why.Unexpected) }
+    return frame
+}
+
+pub fn head(p: ref Pager, frame: usize) -> layout.Head { return p.slots[frame].head }
+pub fn data(p: ref Pager, frame: usize) -> []u8 { return p.frames[frame * layout.PAGE..(frame + 1) * layout.PAGE] }
+
+// Adds the value of a cell of a leaf to out. leaf is a copy, since the frame of the leaf may
+// be needed for the value.
+pub fn append_value(p: mut Pager, leaf: []u8, index: usize, out: mut Buffer(u8)) -> failure.Error!void {
+    match layout.leaf_value(leaf, index) {
+        layout.Value.Near { start, end } { try buffer.append(mut out, leaf[start..end]) }
+        layout.Value.Far { first, size } { try append_far(mut p, first, size, mut out) }
+    }
+}
+
+pub fn append_far(p: mut Pager, first: u32, size: usize, out: mut Buffer(u8)) -> failure.Error!void {
+    mut left = size
+    mut page = first
+    while left > 0 {
+        let frame = try load(mut p, page)
+        mut part = left
+        if part > layout.ROOM { part = layout.ROOM }
+        let found = head(p, frame)
+        if found.kind != layout.Kind.Value or found.used != layout.HEADER + part { fail layout.damaged(page, layout.Why.Unexpected) }
+        try buffer.append(mut out, data(p, frame)[layout.HEADER..found.used])
+        left -= part
+        page += 1
+    }
+}

@@ -18,7 +18,6 @@ from crank_lang.backends.shared.backend_cleanup import owners_after
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from crank_lang.backends.shared.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from crank_lang.backends.shared.backend_arena import direct_heap_calls, uses_arena, uses_fixed_regions, reached_program
-from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, niche_tag
 from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
@@ -1168,7 +1167,6 @@ class FunctionEmitter:
         self.params = fn.attrs["params"]
         self.locals = []
         self.env = {p.value: i for i, p in enumerate(self.params)}
-        self.nonnegative_bindings = set()
         self.labels = []
 
     def numeric_in_place(self):
@@ -1711,9 +1709,6 @@ class FunctionEmitter:
             if name == "f32_from_bits": return code + OP["f32.reinterpret_i32"]
             if name in self.backend.functions: return code + self.backend.debug_call(n, self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token(n)
-            if name == "sqrt":
-                if never_negative(args[0], self.nonnegative_bindings): return code + OP[f"{ty.name}.sqrt"]
-                return code + self.numeric("sqrt", (ty.name,), n)
             if name == "assert_equal":
                 operand_type = args[0].attrs["resolved"].name
                 code += self.numeric("comparison", ("==", "i32" if operand_type == "bool" else operand_type), n)
@@ -1866,7 +1861,6 @@ class FunctionEmitter:
                 # The memory emitter delegates promoted scalar bindings here.
                 # Frame storage and borrowed aliases never take this path.
                 self.backend.dwarf_slots[id(n)] = slot
-            record_binding(n, self.nonnegative_bindings)
             if found is not None:
                 # A fresh local written only here: its range is the initializer's.
                 self.__dict__.setdefault("slot_ranges", {})[slot] = found

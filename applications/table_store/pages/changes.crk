@@ -1,0 +1,252 @@
+module pages.changes
+
+import "base:mem"
+import "core:bytes"
+import "core:map"
+import "core:sort_by"
+import "pages:layout"
+
+// The changes that are in no tree yet: those of the log and those that are being made. They
+// lie one after another in the form that they have in the log:
+//    0  u8   PUT, DELETE or DROP
+//    1  u8   length of the name of the table
+//    2  u16  length of the key, 0 for DROP
+//    4  u32  length of the value, 0 but for PUT
+//    8       the name, the key and the value
+
+pub const HEAD: usize = 8
+const PUT: u8 = 1
+const DELETE: u8 = 2
+const DROP: u8 = 3
+
+pub enum Act { Put, Delete, Drop }
+impl Equal for Act from fields
+
+pub error Error { include mem.Error, include map.Error, Broken = "a change in the log is broken" }
+
+// One change of a key. start is the start of the key, and before it are the name and the
+// head. The first eight bytes of the key decide most comparisons.
+type Item { prefix: u64, start: u32, table: u32 }
+
+// A table that has changes. dropped is 0, or the place after the last drop of the table.
+type Name { start: u32, size: u32, dropped: u32, rank: u32 }
+
+// The changes of one table, once they are sorted. dropped says that nothing which the
+// tree of the table holds is left.
+pub type Group { name: usize, first: usize, end: usize, dropped: bool }
+
+pub type Changes {
+    bytes: Buffer(u8),
+    private read: usize,
+    private items: Buffer(Item),
+    private names: Buffer(Name),
+    private known: map.Map(u32),
+    groups: Buffer(Group),
+}
+
+pub fn new(space: mut Allocator) -> Error!Changes {
+    return Changes {
+        bytes: try buffer.reserve(u8, mut space, 0),
+        read: 0,
+        items: try buffer.reserve(Item, mut space, 0),
+        names: try buffer.reserve(Name, mut space, 4),
+        known: try map.new(u32, mut space, 4),
+        groups: try buffer.reserve(Group, mut space, 0),
+    }
+}
+
+// Forgets all changes and keeps the storage.
+pub fn clear(c: mut Changes, space: mut Allocator) -> Error!void {
+    buffer.truncate(mut c.bytes, 0)
+    buffer.truncate(mut c.items, 0)
+    buffer.truncate(mut c.names, 0)
+    buffer.truncate(mut c.groups, 0)
+    c.known = try map.new(u32, mut space, 4)
+    c.read = 0
+}
+
+pub fn is_empty(c: ref Changes) -> bool { return c.bytes.len == 0 }
+
+// How many changes of keys there are.
+pub fn count(c: ref Changes) -> usize { return c.items.len }
+
+// The memory that the changes take.
+pub fn weight(c: ref Changes) -> usize { return c.bytes.len + c.items.len * 16 }
+
+pub fn put(c: mut Changes, table: []u8, key: []u8, value: []u8) -> Error!void { return add(mut c, PUT, table, key, value) }
+pub fn delete(c: mut Changes, table: []u8, key: []u8) -> Error!void { return add(mut c, DELETE, table, key, "") }
+pub fn drop_table(c: mut Changes, table: []u8) -> Error!void { return add(mut c, DROP, table, "", "") }
+
+fn add(c: mut Changes, act: u8, table: []u8, key: []u8, value: []u8) -> Error!void {
+    mut head = [HEAD]u8 { repeat 0 }
+    head[0] = act
+    head[1] = table.len as u8
+    bytes.write_le(u16, mut head, 2, key.len as u16)
+    bytes.write_le(u32, mut head, 4, value.len as u32)
+    try buffer.append(mut c.bytes, head)
+    try buffer.append(mut c.bytes, table)
+    try buffer.append(mut c.bytes, key)
+    try buffer.append(mut c.bytes, value)
+    return try read_new(mut c)
+}
+
+// Takes in the changes that were added to the end of bytes. They may come from a file, so
+// nothing about them is taken for granted.
+pub fn read_new(c: mut Changes) -> Error!void {
+    while c.read < c.bytes.len {
+        let at = c.read
+        if c.bytes.len - at < HEAD { fail Error.Broken }
+        let act = c.bytes[at]
+        let name = c.bytes[at + 1] as usize
+        let key = bytes.read_le(u16, c.bytes, at + 2) as usize
+        let value = bytes.read_le(u32, c.bytes, at + 4) as usize
+        if name == 0 or name > layout.LONGEST_TABLE or key > layout.LONGEST_KEY or value > layout.LONGEST_VALUE { fail Error.Broken }
+        if act < PUT or act > DROP or (key == 0) != (act == DROP) or (value > 0 and act != PUT) { fail Error.Broken }
+        let start = at + HEAD + name
+        let end = start + key + value
+        if end > c.bytes.len { fail Error.Broken }
+        let table = try table_number(mut c, at + HEAD, name)
+        if act == DROP { c.names[table].dropped = end as u32 } else {
+            let prefix = first_bytes(c.bytes[start..start + key])
+            try buffer.push(mut c.items, Item { prefix, start: start as u32, table: table as u32 })
+        }
+        c.read = end
+    }
+}
+
+fn table_number(c: mut Changes, start: usize, size: usize) -> Error!usize {
+    // Most changes are of the same table as the one before.
+    if c.items.len > 0 {
+        let last = c.items[c.items.len - 1].table as usize
+        if name_of(c, last) == c.bytes[start..start + size] { return last }
+    }
+    let next = c.names.len as u32
+    let number: u32 = map.get_or_add(mut c.known, c.bytes[start..start + size], next) catch |why| {
+        if why == map.Error.InvalidUtf8 { fail Error.Broken }
+        fail why
+    }
+    if number == next { try buffer.push(mut c.names, Name { start: start as u32, size: size as u32, dropped: 0, rank: 0 }) }
+    return number as usize
+}
+
+// Two keys whose first bytes differ are in the order of these numbers.
+fn first_bytes(key: []u8) -> u64 {
+    if key.len >= 8 { return bytes.read_be(u64, key, 0) }
+    if key.len == 0 { return 0 }
+    mut value: u64 = 0
+    for byte in key { value = value << 8 | byte as u64 }
+    return value << (64 - 8 * key.len) as u64
+}
+
+pub fn name_of(c: ref Changes, name: usize) -> []u8 {
+    let found = c.names[name]
+    return c.bytes[found.start as usize..(found.start + found.size) as usize]
+}
+
+fn head_of(c: ref Changes, item: ref Item) -> usize { return (item.start - c.names[item.table as usize].size) as usize - HEAD }
+
+fn item_key(c: ref Changes, item: ref Item) -> []u8 {
+    let start = item.start as usize
+    return c.bytes[start..start + bytes.read_le(u16, c.bytes, head_of(c, item) + 2) as usize]
+}
+
+pub fn key_of(c: ref Changes, index: usize) -> []u8 { return item_key(c, c.items[index]) }
+pub fn is_put(c: ref Changes, index: usize) -> bool { return c.bytes[head_of(c, c.items[index])] == PUT }
+
+pub fn value_of(c: ref Changes, index: usize) -> []u8 {
+    let item = c.items[index]
+    let head = head_of(c, item)
+    let start = item.start as usize + bytes.read_le(u16, c.bytes, head + 2) as usize
+    return c.bytes[start..start + bytes.read_le(u32, c.bytes, head + 4) as usize]
+}
+
+fn order(c: ref Changes, a: ref Item, b: ref Item) -> i32 {
+    if a.table != b.table { return c.names[a.table as usize].rank as i32 - c.names[b.table as usize].rank as i32 }
+    if a.prefix != b.prefix {
+        if a.prefix < b.prefix { return -1 }
+        return 1
+    }
+    return layout.compare(item_key(c, a), item_key(c, b))
+}
+
+// Brings the changes into the order of the tables and keys, and keeps the last one of each
+// key. More changes may be added afterwards, and then all are sorted again.
+pub fn sort(c: mut Changes, space: mut Allocator) -> Error!void {
+    mut ranks = try buffer.reserve(usize, mut space, c.names.len)
+    for name in 0..c.names.len { try buffer.push(mut ranks, name) }
+    sort_by.unstable(usize, mut ranks, fn [ref c](a, b) { return bytes.less(name_of(c, a), name_of(c, b)) })
+    for rank in 0..ranks.len { c.names[ranks[rank]].rank = rank as u32 }
+
+    mut items = try buffer.reserve(Item, mut space, c.items.len)
+    for item in c.items { if item.start >= c.names[item.table as usize].dropped { try buffer.push(mut items, item) } }
+    sort_by.unstable(Item, mut items, fn [ref c](a, b) {
+            let found = order(c, a, b)
+            return found < 0 or (found == 0 and a.start < b.start)
+    })
+    buffer.truncate(mut c.items, 0)
+    for at in 0..items.len {
+        if at + 1 < items.len and order(c, items[at], items[at + 1]) == 0 { continue }
+        try buffer.push(mut c.items, items[at])
+    }
+
+    buffer.truncate(mut c.groups, 0)
+    mut first: usize = 0
+    for name in ranks {
+        mut end = first
+        while end < c.items.len and c.items[end].table as usize == name { end += 1 }
+        try buffer.push(mut c.groups, Group { name, first, end, dropped: c.names[name].dropped > 0 })
+        first = end
+    }
+}
+
+// The changes of this table after sort. Without any there is an empty group.
+pub fn group_of(c: ref Changes, table: []u8) -> Group {
+    for group in c.groups { if name_of(c, group.name) == table { return group } }
+    return Group { name: 0, first: 0, end: 0, dropped: false }
+}
+
+// The first of the sorted changes from first to end whose key is not smaller than key.
+pub fn lower(c: ref Changes, first: usize, end: usize, key: []u8) -> usize {
+    let prefix = first_bytes(key)
+    mut low = first
+    mut high = end
+    while low < high {
+        let middle = (low + high) / 2
+        let item = c.items[middle]
+        if item.prefix < prefix or (item.prefix == prefix and layout.compare(item_key(c, item), key) < 0) { low = middle + 1 } else { high = middle }
+    }
+    return low
+}
+
+// What the sorted changes of a group say about a key.
+pub fn latest_sorted(c: ref Changes, group: Group, key: []u8) -> Latest {
+    let index = lower(c, group.first, group.end, key)
+    if index < group.end and key_of(c, index) == key {
+        if is_put(c, index) { return Latest.Put { index } }
+        return Latest.Gone
+    }
+    if group.dropped { return Latest.Gone }
+    return Latest.Unknown
+}
+
+// What the changes say about a key, sorted or not.
+pub enum Latest { Put { index: usize }, Gone, Unknown }
+impl Equal for Latest from fields
+
+pub fn latest(c: ref Changes, table: []u8, key: []u8) -> Latest {
+    let number = map.get(c.known, table) catch { return Latest.Unknown }
+    let prefix = first_bytes(key)
+    let dropped = c.names[number as usize].dropped
+    mut found = c.items.len
+    for index in 0..c.items.len {
+        let item = c.items[index]
+        if item.prefix != prefix or item.table != number or item.start < dropped { continue }
+        if (found == c.items.len or item.start > c.items[found].start) and item_key(c, item) == key { found = index }
+    }
+    if found < c.items.len {
+        if is_put(c, found) { return Latest.Put { index: found } }
+        return Latest.Gone
+    }
+    if dropped > 0 { return Latest.Gone }
+    return Latest.Unknown
+}

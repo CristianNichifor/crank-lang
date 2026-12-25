@@ -1,0 +1,103 @@
+module site.names
+
+import "base:mem"
+import "core:bytes"
+import "core:path"
+
+// Names of files beneath the folder of the site, with "/" between the parts, and the
+// addresses that lead from one to the other.
+
+pub fn is_page(name: []u8) -> bool { return bytes.ends_with(name, ".md") }
+
+// Adds the name of the file that a page becomes.
+pub fn append_html_name(out: mut Buffer(u8), name: []u8) -> mem.Error!void {
+    try buffer.append(mut out, name[0..name.len - 3])
+    try buffer.append(mut out, ".html")
+}
+
+// Adds what leads from a file to the top folder: "../" for each folder around it.
+pub fn append_way_up(out: mut Buffer(u8), name: []u8) -> mem.Error!void {
+    for byte in name { if byte == '/' { try buffer.append(mut out, "../") } }
+}
+
+fn digit_of(byte: u8) -> u8 {
+    match byte {
+        '0'..='9' { return byte - '0' }
+        'a'..='f' { return byte - 'a' + 10 }
+        'A'..='F' { return byte - 'A' + 10 }
+        _ { return 16 }
+    }
+}
+
+// address with the bytes that its %XX stand for.
+pub fn decoded(address: []u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, address.len)
+    mut at: usize = 0
+    while at < address.len {
+        if address[at] == '%' and at + 2 < address.len {
+            let high = digit_of(address[at + 1])
+            let low = digit_of(address[at + 2])
+            if high < 16 and low < 16 {
+                try buffer.push(mut out, high * 16 + low)
+                at += 3
+                continue
+            }
+        }
+        try buffer.push(mut out, address[at])
+        at += 1
+    }
+    return move out
+}
+
+const HEX: []u8 = "0123456789ABCDEF"
+
+// Adds a name as part of an address. What would end the path or start a scheme is written
+// as %XX; html.url does the same for bytes that no address may hold.
+pub fn append_address(out: mut Buffer(u8), name: []u8) -> mem.Error!void {
+    for byte in name {
+        match byte {
+            '%', '#', '?', ':' {
+                try buffer.push(mut out, '%')
+                try buffer.push(mut out, HEX[(byte >> 4) as usize])
+                try buffer.push(mut out, HEX[(byte & 15) as usize])
+            }
+            _ { try buffer.push(mut out, byte) }
+        }
+    }
+}
+
+// Where a way leads: name is empty for the top folder; above counts the folders that it
+// goes up beyond that.
+pub type Place { name: Buffer(u8), above: usize }
+
+// The place that way leads to from the folder of the page.
+pub fn follow(page: []u8, way: []u8) -> mem.Error!Place {
+    mut heap = system_allocator()
+    let folder = path.folder(page)
+    mut name = try buffer.reserve(u8, mut heap, folder.len + way.len + 1)
+    if folder != "." { try buffer.append(mut name, folder) }
+    mut above: usize = 0
+    let parts = bytes.split(way, '/')
+    for part in parts {
+        if part.len == 0 or part == "." { continue }
+        if part == ".." {
+            if name.len == 0 { above += 1 }
+            let shorter = last_slash(name)
+            buffer.truncate(mut name, shorter)
+            continue
+        }
+        if name.len > 0 { try buffer.push(mut name, '/') }
+        try buffer.append(mut name, part)
+    }
+    return Place { name: move name, above }
+}
+
+fn last_slash(name: []u8) -> usize {
+    mut at = name.len
+    while at > 0 {
+        at -= 1
+        if name[at] == '/' { return at }
+    }
+    return 0
+}

@@ -22,8 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 PROGRAM = 'examples/config-arena-report.crk'
 HASH = 'core.text.hash_bytes_unstable'
 VALIDATE = 'core.utf8.validate'
-PARSE = 'core.config_arena.parse'
-VALUES = 'core.config_arena.decode_value'
+# The parser was core:config_arena before it was core:config; an older tree has the first name.
+MODULES = ('core.config', 'core.config_arena')
+PARSE = frozenset(f'{module}.parse' for module in MODULES)
+VALUES = frozenset(f'{module}.decode_value' for module in MODULES)
 INDEX_MODULES = ('core.map', 'core.key_map')
 MANGLED = re.compile(r'^(?:m\d+__)?(.*?)(?:__ct_\d+)?$')
 FORMAT = 'unified.config-arena-counters.v1'
@@ -78,10 +80,10 @@ def counting_interpreter(interpreter, root):
             if not count:
                 return
             self.u8_by_function[self.stack[-1] if self.stack else '<entry>'] += count
-            if PARSE not in self.stack:
+            if PARSE.isdisjoint(self.stack):
                 phase = 'outside_parse'
             else:
-                phase = 'parse_values' if VALUES in self.stack else 'parse_keys'
+                phase = 'parse_keys' if VALUES.isdisjoint(self.stack) else 'parse_values'
             self.u8_by_phase[phase] += count
 
         def call(self, n):

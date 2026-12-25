@@ -1,0 +1,115 @@
+module markdown.tables
+
+import "base:mem"
+import "core:bytes"
+import "markdown:characters"
+import "markdown:document" as documents
+
+// Tables as GitHub writes them: a head, a row of dashes that says how many columns there
+// are, and rows. A cell ends at "|", also inside a code span; "\|" is a "|" in the cell.
+
+// The columns are document.aligns[first..first + columns]. No columns: no table.
+pub type Shape { first: usize, columns: usize }
+
+// source[start..end] without the blanks around it. more tells whether another cell follows.
+type Cell { start: usize, end: usize, next: usize, more: bool }
+
+fn row_start(source: []u8, from: usize, to: usize) -> usize {
+    let at = characters.skip_spaces(source[0..to], from)
+    if at < to and source[at] == '|' { return at + 1 }
+    return at
+}
+
+fn next_cell(source: []u8, from: usize, to: usize) -> Cell {
+    mut at = from
+    while at < to and source[at] != '|' {
+        if source[at] == '\\' and at + 1 < to and characters.is_punctuation(source[at + 1]) { at += 1 }
+        at += 1
+    }
+    let start = characters.skip_spaces(source[0..at], from)
+    let end = start + characters.trim_end(source[start..at]).len
+    let more = at < to and characters.skip_spaces(source[0..to], at + 1) < to
+    return Cell { start, end, next: at + 1, more }
+}
+
+pub fn count_cells(row: []u8) -> usize {
+    mut count: usize = 1
+    mut cell = next_cell(row, row_start(row, 0, row.len), row.len)
+    while cell.more {
+        cell = next_cell(row, cell.next, row.len)
+        count += 1
+    }
+    return count
+}
+
+// Reads one cell of the row of dashes: false when it is none.
+fn align_of(cell: []u8, align: mut documents.Align) -> bool {
+    mut start: usize = 0
+    mut end = cell.len
+    let left = end > 0 and cell[0] == ':'
+    if left { start = 1 }
+    let right = end > start and cell[end - 1] == ':'
+    if right { end -= 1 }
+    if start == end { return false }
+    for byte in cell[start..end] { if byte != '-' { return false } }
+    align = documents.Align.None
+    if left and right { align = documents.Align.Center }
+    else if left { align = documents.Align.Left }
+    else if right { align = documents.Align.Right }
+    return true
+}
+
+// The columns that a row of dashes gives, which are added to aligns.
+pub fn read_shape(row: []u8, aligns: mut Buffer(documents.Align)) -> mem.Error!Shape {
+    let none = Shape { first: 0, columns: 0 }
+    if bytes.until(row, '|', 0).len == row.len { return none }
+    let first = aligns.len
+    mut next = row_start(row, 0, row.len)
+    while true {
+        let cell = next_cell(row, next, row.len)
+        mut align = documents.Align.None
+        if !align_of(row[cell.start..cell.end], mut align) {
+            buffer.truncate(mut aligns, first)
+            return none
+        }
+        try buffer.push(mut aligns, align)
+        if !cell.more { return Shape { first, columns: aligns.len - first } }
+        next = cell.next
+    }
+}
+
+// Copies a cell and makes "\|" a "|".
+fn copy_cell(page: mut documents.Document, source: []u8, cell: Cell) -> mem.Error!void {
+    mut start = cell.start
+    mut at = start
+    while at < cell.end {
+        if source[at] == '\\' and at + 1 < cell.end {
+            if source[at + 1] == '|' {
+                try documents.copy(mut page, source, start, at)
+                start = at + 1
+            }
+            if characters.is_punctuation(source[at + 1]) { at += 1 }
+        }
+        at += 1
+    }
+    try documents.copy(mut page, source, start, cell.end)
+}
+
+// Adds the row source[from..to]. Cells beyond the columns are left out.
+pub fn add_row(page: mut documents.Document, source: []u8, from: usize, to: usize, shape: Shape, table: usize, header: bool) -> mem.Error!void {
+    let row = try documents.add_block(mut page, documents.Kind.Row { header }, table)
+    mut next = row_start(source, from, to)
+    for column in 0..shape.columns {
+        let cell = next_cell(source, next, to)
+        let last = !cell.more or column + 1 == shape.columns
+        mut spare: usize = 0
+        if last { spare = shape.columns - column - 1 }
+        let align = page.aligns[shape.first + column]
+        let at = try documents.add_block(mut page, documents.Kind.Cell { align, spare }, row)
+        try copy_cell(mut page, source, cell)
+        page.blocks[at].end = page.text.len
+        if last { break }
+        next = cell.next
+    }
+    let _end = try documents.add_block(mut page, documents.Kind.End, row)
+}

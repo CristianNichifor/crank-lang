@@ -4,11 +4,12 @@ import "core:http"
 import "core:http_stream"
 import "core:http_write"
 import "core:net"
+import "core:room_error"
 
 pub error Error {
     include net.Error,
     include http.Error,
-    NoRoom = "HTTP head exceeds output capacity",
+    include room_error.Error,
 }
 
 fn encode_error(why: http_write.Error) -> Error {

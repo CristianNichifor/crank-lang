@@ -1,0 +1,80 @@
+module store.audit
+
+import "pages:changes"
+import "pages:layout"
+import "store:failure"
+import "store:fold"
+import "store:pager" as pagers
+import "store:tables" as all_tables
+
+// Looks at every page of a file that counts, and at every key and value in the trees.
+
+// live is the number of pages that the trees need. The others hold what was replaced since.
+pub type Report { tables: u64, keys: u64, live: u64 }
+
+// tables is the tree of the tables, and end the number of pages that count.
+pub fn all(space: mut Allocator, p: mut pagers.Pager, tables: layout.Root, end: u32) -> failure.Error!Report {
+    for page in 0..end { let _frame = try pagers.load(mut p, page) }
+    mut report = Report { tables: 0, keys: 0, live: 0 }
+    report.tables = try tree(mut space, mut p, tables, mut report.live)
+    let none = try changes.new(mut space)
+    mut names = try all_tables.open(mut space, mut p, none, tables)
+    while try all_tables.next(mut names, mut p) {
+        let root = try fold.table_root(mut space, mut p, tables, all_tables.name(names))
+        report.keys += try tree(mut space, mut p, root, mut report.live)
+    }
+    return report
+}
+
+fn tree(space: mut Allocator, p: mut pagers.Pager, root: layout.Root, live: mut u64) -> failure.Error!u64 {
+    if root.page == 0 { return 0 }
+    mut keys: u64 = 0
+    try walk(mut space, mut p, root.page, root.level, "", "", mut keys, mut live)
+    if keys != root.keys { fail layout.damaged(root.page, layout.Why.Count) }
+    return keys
+}
+
+// All keys beneath the page have to be from low on and before high, which is empty when
+// there is no end. So no page can be met twice.
+fn walk(space: mut Allocator, p: mut pagers.Pager, page: u32, level: u32, low: []u8, high: []u8, keys: mut u64, live: mut u64) -> failure.Error!void {
+    let frame = try pagers.load_tree(mut p, page, level)
+    let count = pagers.head(p, frame).count
+    let held = try clone(mut space, pagers.data(p, frame))
+    live += 1
+    if !is_sorted(held, level, count, low, high) { fail layout.damaged(page, layout.Why.Order) }
+    if level == 0 {
+        keys += count as u64
+        return try values(mut space, mut p, held, count, mut live)
+    }
+    for index in 0..count {
+        let first = layout.inner_key(held, index)
+        let below = layout.child(held, index)
+        if index + 1 < count { try walk(mut space, mut p, below, level - 1, first, layout.inner_key(held, index + 1), mut keys, mut live) }
+        else { try walk(mut space, mut p, below, level - 1, first, high, mut keys, mut live) }
+    }
+}
+
+fn key_at(page: []u8, level: u32, index: usize) -> []u8 {
+    if level == 0 { return layout.leaf_key(page, index) }
+    return layout.inner_key(page, index)
+}
+
+fn is_sorted(page: []u8, level: u32, count: usize, low: []u8, high: []u8) -> bool {
+    if layout.compare(key_at(page, level, 0), low) < 0 { return false }
+    for index in 1..count { if layout.compare(key_at(page, level, index - 1), key_at(page, level, index)) >= 0 { return false } }
+    return high.len == 0 or layout.compare(key_at(page, level, count - 1), high) < 0
+}
+
+fn values(space: mut Allocator, p: mut pagers.Pager, leaf: []u8, count: usize, live: mut u64) -> failure.Error!void {
+    mut value = try buffer.reserve(u8, mut space, 0)
+    for index in 0..count {
+        match layout.leaf_value(leaf, index) {
+            layout.Value.Near { start: _, end: _ } {}
+            layout.Value.Far { first, size } {
+                buffer.truncate(mut value, 0)
+                try pagers.append_far(mut p, first, size, mut value)
+                live += layout.value_pages(size) as u64
+            }
+        }
+    }
+}

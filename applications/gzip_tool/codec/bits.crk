@@ -1,0 +1,53 @@
+module codec.bits
+
+import "codec:damage" as damages
+
+// Bits from the lowest one of each byte on, as deflate packs them, out of input that
+// arrives in pieces of any size.
+
+// A piece of the input. at is the first byte that was not taken, and ended says that
+// no piece follows.
+pub type Feed { data: []u8, at: usize, ended: bool }
+
+// held bits, the next one lowest; above them are zeros. taken counts the bytes that
+// went in.
+pub type Bits { held: u64, count: u64, taken: u64 }
+
+pub fn empty() -> Bits { return Bits { held: 0, count: 0, taken: 0 } }
+
+// Takes whole bytes until more than 56 bits are held or the piece is used up.
+pub fn fill(b: mut Bits, feed: mut Feed) {
+    while b.count <= 56 and feed.at < feed.data.len {
+        b.held = b.held | int.wrapping_shift_left(feed.data[feed.at] as u64, b.count)
+        b.count += 8
+        b.taken += 1
+        feed.at += 1
+    }
+}
+
+// Whether count bits are there, at most 56. If not, the piece is used up; when it was
+// the last one, the input is cut.
+pub fn has(b: mut Bits, feed: mut Feed, count: u64) -> damages.Damage!bool {
+    if b.count >= count { return true }
+    fill(mut b, mut feed)
+    if b.count >= count { return true }
+    if feed.ended { fail damages.Damage.Cut { at: b.taken } }
+    return false
+}
+
+pub fn take(b: mut Bits, count: u64) -> u64 {
+    let value = b.held & (1 << count) - 1
+    b.held = b.held >> count
+    b.count -= count
+    return value
+}
+
+// To the start of the next byte.
+pub fn align(b: mut Bits) {
+    let rest = b.count & 7
+    b.held = b.held >> rest
+    b.count -= rest
+}
+
+// The byte of the input that holds the next bit.
+pub fn place(b: ref Bits) -> u64 { return b.taken - (b.count + 7) / 8 }

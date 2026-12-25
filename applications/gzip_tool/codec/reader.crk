@@ -1,0 +1,182 @@
+module codec.reader
+
+import "base:mem"
+import "core:bytes"
+import "codec:bits"
+import "codec:checksum"
+import "codec:damage" as damages
+import "codec:inflate"
+
+// Reads gzip files, RFC 1952: members one after the other, each with a header, deflate
+// data and the checksum and size of its content. Zeros after the last one are passed
+// over, as tapes and Python's gzip have them.
+
+const LONGEST_NAME: usize = 255
+// Flags of the header. The lowest one says that the content may be text.
+const HEADER_SUM: u8 = 2
+const EXTRA: u8 = 4
+const NAME: u8 = 8
+const COMMENT: u8 = 16
+
+enum Stage { Start, Header, ExtraLength, Extra, Name, Comment, HeaderSum, Body, Trailer, Padding }
+
+pub type Reader {
+    private bits: bits.Bits,
+    private inflate: inflate.Inflater,
+    private tables: Buffer(checksum.Tables),
+    private stage: Stage,
+    private flags: u8,
+    // Bytes read of the header, and left of its extra field.
+    private read: u64,
+    private extra: u64,
+    private header_sum: u32,
+    private sum: u32,
+    private size: u64,
+    // Of all members, which together may not be larger than limit.
+    private total: u64,
+    private limit: u64,
+    private start: u64,
+    private name: Buffer(u8),
+}
+
+// What a member turned out to be. size and packed are in bytes, packed with the header.
+pub type Member { size: u64, packed: u64, sum: u32 }
+
+// Why a step ended: it needs the next piece, the caller has to take the output, a
+// member is complete, or the file is.
+pub enum Step { Input, Output, Member { member: Member }, End }
+
+pub fn new(space: mut Allocator, limit: u64) -> mem.Error!Reader {
+    return Reader {
+        bits: bits.empty(), inflate: try inflate.new(mut space), tables: try buffer.fill(mut space, 1, checksum.new_tables()),
+        stage: Stage.Start, flags: 0, read: 0, extra: 0, header_sum: 0,
+        sum: 0, size: 0, total: 0, limit, start: 0,
+        name: try buffer.reserve(u8, mut space, LONGEST_NAME),
+    }
+}
+
+pub fn output(r: ref Reader) -> []u8 { return inflate.output(r.inflate) }
+pub fn release(r: mut Reader) { inflate.release(mut r.inflate) }
+
+// The name in the header of this member, cut after 255 bytes, or nothing.
+pub fn name(r: ref Reader) -> []u8 { return view(r.name) }
+
+pub fn next(r: mut Reader, feed: mut bits.Feed) -> damages.Damage!Step {
+    while true {
+        if r.stage == Stage.Body {
+            let step = try inflate.run(mut r.inflate, mut r.bits, mut feed)
+            if step == inflate.Step.Input { return Step.Input }
+            if step == inflate.Step.End { r.stage = Stage.Trailer }
+            let part = inflate.output(r.inflate)
+            let size = part.len as u64
+            let sum = checksum.more(r.tables[0], r.sum, part)
+            r.sum = sum
+            r.size += size
+            r.total += size
+            if r.total > r.limit { fail damages.Damage.TooLarge { at: bits.place(r.bits) } }
+            if size > 0 { return Step.Output }
+        } else if r.stage == Stage.Trailer {
+            bits.align(mut r.bits)
+            if !try bits.has(mut r.bits, mut feed, 32) { return Step.Input }
+            let at = bits.place(r.bits)
+            if r.read == 0 {
+                if bits.take(mut r.bits, 32) != r.sum as u64 { fail damages.Damage.Sum { at } }
+                r.read = 4
+                continue
+            }
+            if bits.take(mut r.bits, 32) != r.size & 0xFFFFFFFF { fail damages.Damage.Size { at } }
+            let packed = bits.place(r.bits) - r.start
+            r.stage = Stage.Padding
+            return Step.Member { member: Member { size: r.size, packed, sum: r.sum } }
+        } else {
+            if r.bits.count == 0 and feed.at == feed.data.len {
+                if !feed.ended { return Step.Input }
+                if r.stage == Stage.Padding { return Step.End }
+            }
+            if !try bits.has(mut r.bits, mut feed, 8) { return Step.Input }
+            let at = bits.place(r.bits)
+            try header_byte(mut r, at, bits.take(mut r.bits, 8) as u8)
+        }
+    }
+}
+
+// The size of the header differs, so it is taken byte by byte.
+fn header_byte(r: mut Reader, at: u64, byte: u8) -> damages.Damage!void {
+    if r.stage == Stage.Padding {
+        if byte == 0 { return }
+        r.stage = Stage.Start
+    }
+    if r.stage == Stage.HeaderSum {
+        if byte != int.truncate(u8, r.header_sum >> r.read as u32 * 8) { fail damages.Damage.HeaderSum { at } }
+        r.read += 1
+        if r.read == 2 { start_body(mut r) }
+        return
+    }
+    if r.stage == Stage.Start {
+        r.start = at
+        r.read = 0
+        r.header_sum = 0
+        buffer.truncate(mut r.name, 0)
+        r.stage = Stage.Header
+    }
+    r.header_sum = checksum.more(r.tables[0], r.header_sum, [1]u8 { byte })
+    match r.stage {
+        Stage.Header {
+            if r.read == 0 and byte != 0x1F or r.read == 1 and byte != 0x8B { fail damages.Damage.Magic { at: r.start } }
+            if r.read == 2 and byte != 8 { fail damages.Damage.Method { at } }
+            if r.read == 3 {
+                if byte & 0xE0 != 0 { fail damages.Damage.Flags { at } }
+                r.flags = byte
+            }
+            r.read += 1
+            if r.read == 10 { after(mut r, Stage.Header) }
+        }
+        Stage.ExtraLength {
+            r.extra = r.extra | byte as u64 << r.read * 8
+            r.read += 1
+            if r.read == 2 {
+                if r.extra == 0 { after(mut r, Stage.Extra) } else { r.stage = Stage.Extra }
+            }
+        }
+        Stage.Extra {
+            r.extra -= 1
+            if r.extra == 0 { after(mut r, Stage.Extra) }
+        }
+        Stage.Name {
+            if byte == 0 { after(mut r, Stage.Name) } else if r.name.len < LONGEST_NAME {
+                buffer.push(mut r.name, byte) catch return
+            }
+        }
+        Stage.Comment { if byte == 0 { after(mut r, Stage.Comment) } }
+        _ {}
+    }
+}
+
+// The next part of the header that the flags name.
+fn after(r: mut Reader, done: Stage) {
+    r.read = 0
+    r.extra = 0
+    if done == Stage.Header and r.flags & EXTRA != 0 {
+        r.stage = Stage.ExtraLength
+        return
+    }
+    if (done == Stage.Header or done == Stage.Extra) and r.flags & NAME != 0 {
+        r.stage = Stage.Name
+        return
+    }
+    if done != Stage.Comment and r.flags & COMMENT != 0 {
+        r.stage = Stage.Comment
+        return
+    }
+    if r.flags & HEADER_SUM != 0 { r.stage = Stage.HeaderSum } else { start_body(mut r) }
+}
+
+fn start_body(r: mut Reader) {
+    inflate.restart(mut r.inflate)
+    r.sum = 0
+    r.size = 0
+    r.read = 0
+    r.stage = Stage.Body
+}
+
+impl Equal for Stage from fields

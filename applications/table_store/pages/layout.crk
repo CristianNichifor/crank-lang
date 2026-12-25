@@ -1,0 +1,292 @@
+module pages.layout
+
+import "core:bytes"
+import "crc:checksum"
+
+// A file is a row of pages of 4096 bytes. A page is written once, at the end of the file,
+// and never changed. All numbers are little-endian. Each page starts with a header:
+//    0  u32  CRC-32 of the bytes from 4 to the end of the page
+//    4  u8   kind
+//    5  u8   level of a tree page, a leaf has 0; for a log page FIRST and LAST
+//    6  u16  number of cells
+//    8  u32  number of the page
+//   12  u32  number of the checkpoint that was in force when the page was written
+//   16  u64  number of the change that the page belongs to
+//   24  u32  bytes used, with the header
+//   28  u32  0
+// A tree page goes on with the start of each cell (u16) and then the cells, sorted by key
+// and without a gap:
+//   leaf   key length u16, value length u32, key, then the value, or the number (u32) of
+//          the first of the value pages that hold it when the cell would be too long
+//   inner  page u32, key length u16, key: no key in that page or beneath it is smaller
+
+pub const PAGE: usize = 4096
+pub const HEADER: usize = 32
+pub const ROOM: usize = 4064
+pub const LONGEST_TABLE: usize = 64
+pub const LONGEST_KEY: usize = 512
+pub const LONGEST_VALUE: usize = 1048576
+pub const LEAF_CELL: usize = 6
+pub const INNER_CELL: usize = 6
+// A leaf cell with a value in it is at most this long, so four fit in a page.
+const LONGEST_CELL: usize = 1000
+// With at least three children in all inner pages but the last ones, 2^32 pages need less.
+pub const HIGHEST_LEVEL: u32 = 24
+// Changes are counted one by one, so an honest file never comes near.
+pub const LAST_CHANGE: u64 = 1 << 62
+
+pub enum Kind { Checkpoint, Leaf, Inner, Value, Log }
+impl Equal for Kind from fields
+
+pub enum Why { Missing, Checksum, Place, Shape, Unexpected, Order, Count, History }
+impl Equal for Why from fields
+
+pub error Error { Damaged { page: u32, why: Why } = "the file is damaged" }
+
+pub fn reason(why: Why) -> str {
+    match why {
+        Why.Missing { return "it is not in the file" }
+        Why.Checksum { return "its checksum is wrong" }
+        Why.Place { return "it belongs to another place" }
+        Why.Shape { return "its cells are broken" }
+        Why.Unexpected { return "it is not the kind of page that belongs there" }
+        Why.Order { return "its keys are not in order" }
+        Why.Count { return "the number of keys is wrong" }
+        Why.History { return "a finished change is broken" }
+    }
+}
+
+pub type Head { kind: Kind, level: u32, count: usize, number: u32, base: u32, change: u64, used: usize }
+
+pub const NO_HEAD: Head = Head { kind: Kind.Value, level: 0, count: 0, number: 0, base: 0, change: 0, used: 0 }
+
+fn kind_byte(kind: Kind) -> u8 {
+    match kind {
+        Kind.Checkpoint { return 1 }
+        Kind.Leaf { return 2 }
+        Kind.Inner { return 3 }
+        Kind.Value { return 4 }
+        Kind.Log { return 5 }
+    }
+}
+
+// Fills the header of a page whose other bytes are complete.
+pub fn seal(tables: ref checksum.Tables, page: mut []u8, head: Head) {
+    page[4] = kind_byte(head.kind)
+    page[5] = head.level as u8
+    bytes.write_le(u16, mut page, 6, head.count as u16)
+    bytes.write_le(u32, mut page, 8, head.number)
+    bytes.write_le(u32, mut page, 12, head.base)
+    bytes.write_le(u64, mut page, 16, head.change)
+    bytes.write_le(u32, mut page, 24, head.used as u32)
+    bytes.write_le(u32, mut page, 28, 0)
+    bytes.write_le(u32, mut page, 0, checksum.of(tables, page[4..PAGE]))
+}
+
+pub fn damaged(page: u32, why: Why) -> Error { return Error.Damaged { page, why } }
+
+// The header of the page that was read from the place of this number, after all of it was
+// checked: whoever has a head may read the cells without a surprise.
+pub fn open(tables: ref checksum.Tables, page: []u8, number: u32) -> Error!Head {
+    if page.len != PAGE { fail damaged(number, Why.Missing) }
+    if checksum.of(tables, page[4..PAGE]) != bytes.read_le(u32, page, 0) { fail damaged(number, Why.Checksum) }
+    mut kind = Kind.Checkpoint
+    match page[4] {
+        1 {}
+        2 { kind = Kind.Leaf }
+        3 { kind = Kind.Inner }
+        4 { kind = Kind.Value }
+        5 { kind = Kind.Log }
+        _ { fail damaged(number, Why.Unexpected) }
+    }
+    let head = Head {
+        kind,
+        level: page[5] as u32,
+        count: bytes.read_le(u16, page, 6) as usize,
+        number,
+        base: bytes.read_le(u32, page, 12),
+        change: bytes.read_le(u64, page, 16),
+        used: bytes.read_le(u32, page, 24) as usize,
+    }
+    let first = number == 0 and head.base == 0 and kind == Kind.Checkpoint
+    if bytes.read_le(u32, page, 8) != number or (head.base >= number and !first) { fail damaged(number, Why.Place) }
+    if head.used < HEADER or head.used > PAGE or head.change > LAST_CHANGE { fail damaged(number, Why.Shape) }
+    match kind {
+        Kind.Leaf { if head.level != 0 or !leaf_is_whole(page, head) { fail damaged(number, Why.Shape) } }
+        Kind.Inner { if head.level == 0 or head.level > HIGHEST_LEVEL or !inner_is_whole(page, head) { fail damaged(number, Why.Shape) } }
+        _ {}
+    }
+    return head
+}
+
+fn leaf_is_whole(page: []u8, head: Head) -> bool {
+    if head.count == 0 or HEADER + head.count * 2 > head.used { return false }
+    mut at = HEADER + head.count * 2
+    for index in 0..head.count {
+        if cell(page, index) != at or at + LEAF_CELL > head.used { return false }
+        let key = bytes.read_le(u16, page, at) as usize
+        let value = bytes.read_le(u32, page, at + 2) as usize
+        if key == 0 or key > LONGEST_KEY or value > LONGEST_VALUE { return false }
+        let far = !is_near(key, value)
+        at += leaf_size(key, value)
+        if at > head.used { return false }
+        if far {
+            let first = bytes.read_le(u32, page, at - 4)
+            if first == 0 or first >= head.number or value_pages(value) > (head.number - first) as usize { return false }
+        }
+    }
+    return at == head.used
+}
+
+fn inner_is_whole(page: []u8, head: Head) -> bool {
+    if head.count == 0 or HEADER + head.count * 2 > head.used { return false }
+    mut at = HEADER + head.count * 2
+    for index in 0..head.count {
+        if cell(page, index) != at or at + INNER_CELL > head.used { return false }
+        let below = bytes.read_le(u32, page, at)
+        let key = bytes.read_le(u16, page, at + 4) as usize
+        // A page is written after all that it names, so no walk can go in a circle.
+        if below == 0 or below >= head.number or key == 0 or key > LONGEST_KEY { return false }
+        at += INNER_CELL + key
+        if at > head.used { return false }
+    }
+    return at == head.used
+}
+
+// Whether the value is in the leaf and not in pages of its own.
+pub fn is_near(key: usize, value: usize) -> bool { return LEAF_CELL + key + value <= LONGEST_CELL }
+
+pub fn leaf_size(key: usize, value: usize) -> usize {
+    if is_near(key, value) { return LEAF_CELL + key + value }
+    return LEAF_CELL + key + 4
+}
+
+// How many pages a value takes that is not in its leaf.
+pub fn value_pages(value: usize) -> usize { return (value + ROOM - 1) / ROOM }
+
+fn cell(page: []u8, index: usize) -> usize { return bytes.read_le(u16, page, HEADER + index * 2) as usize }
+
+pub fn leaf_key(page: []u8, index: usize) -> []u8 {
+    let at = cell(page, index)
+    let start = at + LEAF_CELL
+    return page[start..start + bytes.read_le(u16, page, at) as usize]
+}
+
+// Where a value is: in the leaf, or in pages of its own from this one on.
+pub enum Value { Near { start: usize, end: usize }, Far { first: u32, size: usize } }
+
+pub fn leaf_value(page: []u8, index: usize) -> Value {
+    let at = cell(page, index)
+    let key = bytes.read_le(u16, page, at) as usize
+    let size = bytes.read_le(u32, page, at + 2) as usize
+    let start = at + LEAF_CELL + key
+    if is_near(key, size) { return Value.Near { start, end: start + size } }
+    return Value.Far { first: bytes.read_le(u32, page, start), size }
+}
+
+// The whole cell, to be copied into another leaf as it is.
+pub fn leaf_cell(page: []u8, index: usize) -> []u8 {
+    let at = cell(page, index)
+    return page[at..at + leaf_size(bytes.read_le(u16, page, at) as usize, bytes.read_le(u32, page, at + 2) as usize)]
+}
+
+pub fn child(page: []u8, index: usize) -> u32 { return bytes.read_le(u32, page, cell(page, index)) }
+
+pub fn inner_key(page: []u8, index: usize) -> []u8 {
+    let at = cell(page, index)
+    let start = at + INNER_CELL
+    return page[start..start + bytes.read_le(u16, page, at + 4) as usize]
+}
+
+// Below zero when left comes first, 0 when both are the same, else above zero.
+pub fn compare(left: []u8, right: []u8) -> i32 {
+    mut shared = left.len
+    if right.len < shared { shared = right.len }
+    mut at: usize = 0
+    while shared - at >= 8 {
+        let a = bytes.read_be(u64, left, at)
+        let b = bytes.read_be(u64, right, at)
+        if a != b {
+            if a < b { return -1 }
+            return 1
+        }
+        at += 8
+    }
+    while at < shared {
+        if left[at] != right[at] { return left[at] as i32 - right[at] as i32 }
+        at += 1
+    }
+    if left.len == right.len { return 0 }
+    if left.len < right.len { return -1 }
+    return 1
+}
+
+pub type Search { found: bool, index: usize }
+
+// The first cell of a leaf whose key is not smaller than key.
+pub fn find(page: []u8, count: usize, key: []u8) -> Search {
+    mut low: usize = 0
+    mut high = count
+    while low < high {
+        let middle = (low + high) / 2
+        let order = compare(leaf_key(page, middle), key)
+        if order == 0 { return Search { found: true, index: middle } }
+        if order < 0 { low = middle + 1 } else { high = middle }
+    }
+    return Search { found: false, index: low }
+}
+
+// The cell of an inner page that leads to key: the last one whose key is not greater, or
+// the first.
+pub fn find_child(page: []u8, count: usize, key: []u8) -> usize {
+    mut low: usize = 0
+    mut high = count
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if compare(inner_key(page, middle), key) <= 0 { low = middle } else { high = middle }
+    }
+    return low
+}
+
+// What a checkpoint says: the tree of the tables. Its keys are the names of the tables.
+pub type Root { page: u32, level: u32, keys: u64 }
+
+const MAGIC: str = "crank-table-store 1\n    "
+pub const MAGIC_SIZE: usize = 24
+const CHECKPOINT_SIZE: usize = 40
+
+// What follows the header of a checkpoint.
+pub fn checkpoint(tables: Root) -> [40]u8 {
+    mut data = [40]u8 { repeat 0 }
+    let magic = view(MAGIC)
+    for at in 0..magic.len { data[at] = magic[at] }
+    write_root(mut data[MAGIC_SIZE..], tables)
+    return data
+}
+
+pub fn has_magic(page: []u8) -> bool { return page.len >= HEADER and bytes.starts_with(page[HEADER..], MAGIC) }
+
+pub fn checkpoint_root(page: []u8, head: Head) -> Error!Root {
+    if !has_magic(page) or head.kind != Kind.Checkpoint or head.used != HEADER + CHECKPOINT_SIZE { fail damaged(head.number, Why.Unexpected) }
+    return read_root(page[HEADER + MAGIC_SIZE..head.used], head.number)
+}
+
+pub const ROOT_SIZE: usize = 16
+
+// A root is also the value of a table in the tree of the tables.
+pub fn write_root(out: mut []u8, root: Root) {
+    bytes.write_le(u32, mut out, 0, root.page)
+    bytes.write_le(u32, mut out, 4, root.level)
+    bytes.write_le(u64, mut out, 8, root.keys)
+}
+
+// number is the page that the root was read from. Page 0 stands for a tree without a key.
+pub fn read_root(data: []u8, number: u32) -> Error!Root {
+    if data.len != ROOT_SIZE { fail damaged(number, Why.Shape) }
+    let root = Root { page: bytes.read_le(u32, data, 0), level: bytes.read_le(u32, data, 4), keys: bytes.read_le(u64, data, 8) }
+    let sound = root.keys <= LAST_CHANGE and root.level <= HIGHEST_LEVEL and (root.page == 0) == (root.keys == 0)
+    if !sound or (root.page >= number and root.page != 0) { fail damaged(number, Why.Shape) }
+    return root
+}
+
+pub const NO_ROOT: Root = Root { page: 0, level: 0, keys: 0 }

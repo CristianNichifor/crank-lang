@@ -39,7 +39,7 @@ fn empty_bucket(comptime K: Type, comptime V: Type, comptime P: Type, allocator:
 ///     let four: i32 = 4
 ///     let five: i32 = 5
 ///     let square: i32 = try key_map.get(squares, four)
-///     print(key_map.len(squares), square, key_map.contains(mut squares, five))
+///     print(key_map.len(squares), square, key_map.contains(squares, five))
 /// }
 /// ```
 /// ```text
@@ -72,10 +72,10 @@ fn slot(active: usize, h: u64) -> usize {
     return (h & ((active - 1) as u64)) as usize
 }
 
-export fn contains(comptime K: Type, comptime V: Type, comptime P: Type, map: mut Map(K, V, P), key: ref K) -> bool {
+export fn contains(comptime K: Type, comptime V: Type, comptime P: Type, map: ref Map(K, V, P), key: ref K) -> bool {
     let h = key_hash(P, key)
     let b = slot(map.active, h)
-    for mut entry in map.buckets[b].items {
+    for entry in map.buckets[b].items {
         if entry.hash == h and key_equal(P, entry.key, key) { return true }
     }
     return false

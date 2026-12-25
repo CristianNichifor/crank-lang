@@ -317,6 +317,14 @@ def write(handle, data):
     return 0
 
 
+def truncate(handle, size):
+    if os.name == "nt":
+        from . import windows_dirs
+        windows_dirs.truncate(handle, size)
+    else:
+        os.ftruncate(handle, size)
+
+
 def sync(handle):
     try:
         if os.name == "nt" and stat.S_ISDIR(file_stat(handle).st_mode):

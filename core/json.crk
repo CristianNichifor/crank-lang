@@ -4,12 +4,13 @@ import "base:iter"
 import "core:utf8"
 import "core:option"
 import "core:format_digits"
+import "core:room_error"
 
 pub error Error {
     include utf8.Error,
+    include room_error.Error,
     InvalidSyntax = "invalid JSON syntax",
     NestingLimit = "JSON nesting limit exceeded",
-    NoRoom = "JSON output buffer full",
     OutOfRange = "JSON number out of range",
 }
 

@@ -1,0 +1,534 @@
+module markdown.blocks
+
+import "base:mem"
+import "core:bytes"
+import "markdown:characters"
+import "markdown:document" as documents
+import "markdown:tables"
+
+// The first pass over a page: lines to blocks, as chapter "Overview" of CommonMark's
+// appendix on parsing describes it. Raw HTML is ordinary text here, and there are no link
+// reference definitions.
+
+// Containers inside each other; a mark beyond that is text.
+const DEEPEST: usize = 100
+const TAB: usize = 4
+
+enum Leaf {
+    None,
+    Paragraph,
+    // indent is what the lines of the code lose in front.
+    Fence { mark: u8, length: usize, indent: usize },
+    // solid is the end of the code without the blank lines after it.
+    Indented { solid: usize },
+    Table { shape: tables.Shape },
+}
+
+// A container that is open. width is the columns that belong to the marker of an item;
+// mark tells lists apart.
+type Open { block: usize, children: usize, width: usize, mark: u8 }
+
+// Where the parser is in a line. column counts tabs as up to four; owed is the part of a
+// tab, in columns, that is still to be read.
+type Cursor { at: usize, end: usize, column: usize, owed: usize }
+
+type Parser {
+    source: []u8,
+    page: documents.Document,
+    open: Buffer(Open),
+    leaf: Leaf,
+    // The block that leaf is about.
+    current: usize,
+    lines: usize,
+    line: Cursor,
+    // How many containers the line before went on with, when it was blank after them and
+    // had no quote mark below; NONE when it was not blank.
+    blank: usize,
+}
+
+// The next character that is no blank, and the columns before it.
+type Indent { at: usize, columns: usize }
+
+fn indent_of(source: []u8, line: Cursor) -> Indent {
+    mut at = line.at
+    mut column = line.column + line.owed
+    if line.owed > 0 { at += 1 }
+    while at < line.end {
+        if source[at] == ' ' { column += 1 }
+        else if source[at] == '\t' { column += TAB - column % TAB }
+        else { break }
+        at += 1
+    }
+    return Indent { at, columns: column - line.column }
+}
+
+// Reads up to count columns of blanks.
+fn skip_columns(source: []u8, line: mut Cursor, count: usize) {
+    mut left = count
+    while left > 0 and line.at < line.end {
+        if line.owed == 0 {
+            if source[line.at] == ' ' { line.owed = 1 }
+            else if source[line.at] == '\t' { line.owed = TAB - line.column % TAB }
+            else { return }
+        }
+        mut step = left
+        if step > line.owed { step = line.owed }
+        line.owed -= step
+        line.column += step
+        left -= step
+        if line.owed == 0 { line.at += 1 }
+    }
+}
+
+fn skip_indent(source: []u8, line: mut Cursor) { skip_columns(source, mut line, (line.end - line.at) * TAB) }
+
+// Reads the characters of a marker, none of which is a tab.
+fn skip_mark(line: mut Cursor, count: usize) {
+    line.at += count
+    line.column += count
+}
+
+fn rest(p: ref Parser) -> []u8 { return p.source[p.line.at..p.line.end] }
+
+// The container around the next block.
+fn parent_of(p: ref Parser) -> usize {
+    if p.open.len == 0 { return documents.NONE }
+    return p.open[p.open.len - 1].block
+}
+
+fn add_block(p: mut Parser, kind: documents.Kind) -> mem.Error!usize {
+    let parent = parent_of(p)
+    return try documents.add_block(mut p.page, kind, parent)
+}
+
+fn finish_text(p: mut Parser, end: usize) { p.page.blocks[p.current].end = end }
+
+fn close_leaf(p: mut Parser) -> mem.Error!void {
+    match p.leaf {
+        Leaf.Paragraph {
+            let start = p.page.blocks[p.current].start
+            let text = characters.trim_end(p.page.text[start..p.page.text.len])
+            let end = start + text.len
+            finish_text(mut p, end)
+        }
+        Leaf.Fence { mark: _, length: _, indent: _ } {
+            finish_text(mut p, p.page.text.len)
+        }
+        Leaf.Indented { solid } { finish_text(mut p, solid) }
+        Leaf.Table { shape: _ } { try end_block(mut p, p.current) }
+        Leaf.None {}
+    }
+    p.leaf = Leaf.None
+}
+
+fn end_block(p: mut Parser, opened: usize) -> mem.Error!void {
+    let _end = try documents.add_block(mut p.page, documents.Kind.End, opened)
+}
+
+// Closes what is open beyond the first count containers.
+fn close_to(p: mut Parser, count: usize) -> mem.Error!void {
+    try close_leaf(mut p)
+    while p.open.len > count {
+        let last = p.open[p.open.len - 1].block
+        buffer.truncate(mut p.open, p.open.len - 1)
+        try end_block(mut p, last)
+    }
+}
+
+fn is_list(p: ref Parser, depth: usize) -> bool { return p.open[depth].mark != 0 and p.open[depth].width == 0 }
+
+// Blank lines between two things in an item, or between two items, make the list loose.
+fn count_child(p: mut Parser) {
+    if p.open.len == 0 { return }
+    let last = p.open.len - 1
+    if p.open[last].children > 0 and p.blank != documents.NONE and p.blank <= last {
+        mut list = last
+        if !is_list(p, last) and last > 0 { list = last - 1 }
+        if is_list(p, list) {
+            match p.page.blocks[p.open[list].block].kind {
+                documents.Kind.List { ordered, start, loose: _ } {
+                    p.page.blocks[p.open[list].block].kind = documents.Kind.List { ordered, start, loose: true }
+                }
+                _ {}
+            }
+        }
+    }
+    p.open[last].children += 1
+}
+
+// Starts a block that is no item in the first count containers, less a list at their end.
+fn start_block(p: mut Parser, count: usize, kind: documents.Kind) -> mem.Error!void {
+    try close_to(mut p, count)
+    if count > 0 and is_list(p, count - 1) { try close_to(mut p, count - 1) }
+    count_child(mut p)
+    p.current = try add_block(mut p, kind)
+}
+
+fn start_container(p: mut Parser, kind: documents.Kind, width: usize, mark: u8) -> mem.Error!void {
+    let block = try add_block(mut p, kind)
+    try buffer.push(mut p.open, Open { block, children: 0, width, mark })
+}
+
+fn copy(p: mut Parser, start: usize, end: usize) -> mem.Error!void {
+    try documents.copy(mut p.page, p.source, start, end)
+}
+
+// Adds the rest of the line as a line of code, without its first columns.
+fn add_code_line(p: mut Parser, columns: usize) -> mem.Error!void {
+    skip_columns(p.source, mut p.line, columns)
+    if p.line.owed > 0 {
+        for _step in 0..p.line.owed { try buffer.push(mut p.page.text, ' ') }
+        p.line.at += 1
+    }
+    try copy(mut p, p.line.at, p.line.end)
+    try buffer.push(mut p.page.text, '\n')
+}
+
+// The level of a heading that text starts with, or 0.
+fn heading_level(text: []u8) -> usize {
+    mut level: usize = 0
+    while level < text.len and text[level] == '#' { level += 1 }
+    if level > 6 or (level < text.len and !characters.is_space(text[level])) { return 0 }
+    return level
+}
+
+// text without the "#" at its end, when blanks part them from what is before.
+fn without_marks(text: []u8) -> []u8 {
+    mut end = text.len
+    while end > 0 and text[end - 1] == '#' { end -= 1 }
+    if end > 0 and !characters.is_space(text[end - 1]) { return text }
+    return characters.trim_end(text[0..end])
+}
+
+fn add_heading(p: mut Parser, count: usize, level: usize) -> mem.Error!void {
+    try start_block(mut p, count, documents.Kind.Heading { level: level as u8 })
+    let start = p.line.at + characters.skip_spaces(rest(p), level)
+    let end = start + without_marks(characters.trim_end(p.source[start..p.line.end])).len
+    try copy(mut p, start, end)
+    finish_text(mut p, p.page.text.len)
+}
+
+fn is_rule(text: []u8) -> bool {
+    mut marks: usize = 0
+    for byte in text {
+        if characters.is_space(byte) { continue }
+        if byte != text[0] { return false }
+        marks += 1
+    }
+    return marks >= 3 and (text[0] == '*' or text[0] == '-' or text[0] == '_')
+}
+
+// The length of the run of text[0] at the start of text.
+fn run_length(text: []u8) -> usize {
+    mut size: usize = 0
+    while size < text.len and text[size] == text[0] { size += 1 }
+    return size
+}
+
+// The marks of a fence that text starts with, or 0.
+fn fence_length(text: []u8) -> usize {
+    if text.len < 3 or (text[0] != '`' and text[0] != '~') { return 0 }
+    let size = run_length(text)
+    if size < 3 { return 0 }
+    if text[0] == '`' and bytes.until(text, '`', size).len < text.len - size { return 0 }
+    return size
+}
+
+fn closes_fence(text: []u8, mark: u8, length: usize) -> bool {
+    if text.len < length or text[0] != mark { return false }
+    let size = run_length(text)
+    return size >= length and characters.trim_end(text).len == size
+}
+
+fn start_fence(p: mut Parser, count: usize, length: usize, indent: usize) -> mem.Error!void {
+    let info = characters.trim_end(rest(p))
+    let mark = info[0]
+    let from = characters.skip_spaces(info, length)
+    let start = p.line.at + from
+    let stop = p.line.at + info.len
+    try start_block(mut p, count, documents.Kind.Rule)
+    try copy(mut p, start, stop)
+    p.page.blocks[p.current].kind = documents.Kind.Code { info: p.page.blocks[p.current].start }
+    p.page.blocks[p.current].start = p.page.text.len
+    p.leaf = Leaf.Fence { mark, length, indent }
+}
+
+// The level of the heading that a line of "=" or "-" makes of the paragraph before, or 0.
+fn underline_level(text: []u8) -> u8 {
+    let marks = characters.trim_end(text)
+    if marks.len == 0 or run_length(marks) != marks.len { return 0 }
+    match marks[0] {
+        '=' { return 1 }
+        '-' { return 2 }
+        _ { return 0 }
+    }
+}
+
+// The marker of an item: its length, and the number in front of the mark of an ordered one.
+type Marker { size: usize, mark: u8, start: u32 }
+
+const NO_MARKER: Marker = Marker { size: 0, mark: 0, start: 0 }
+
+fn marker_of(text: []u8) -> Marker {
+    if text.len == 0 { return NO_MARKER }
+    mut size: usize = 0
+    mut start: u32 = 0
+    match text[0] {
+        '-', '+', '*' {}
+        '0'..='9' {
+            while size < text.len and size < 9 and characters.is_digit(text[size]) {
+                start = start * 10 + (text[size] - '0') as u32
+                size += 1
+            }
+            if size == text.len or (text[size] != '.' and text[size] != ')') { return NO_MARKER }
+        }
+        _ { return NO_MARKER }
+    }
+    if size + 1 < text.len and !characters.is_space(text[size + 1]) { return NO_MARKER }
+    return Marker { size: size + 1, mark: text[size], start }
+}
+
+fn is_ordered(marker: Marker) -> bool { return marker.mark == '.' or marker.mark == ')' }
+
+fn start_item(p: mut Parser, count: usize, marker: Marker, indent: usize) -> mem.Error!void {
+    mut within = count
+    try close_to(mut p, within)
+    if within > 0 and is_list(p, within - 1) and p.open[within - 1].mark != marker.mark {
+        within -= 1
+        try close_to(mut p, within)
+    }
+    if within == 0 or !is_list(p, within - 1) {
+        count_child(mut p)
+        try start_container(mut p, documents.Kind.List { ordered: is_ordered(marker), start: marker.start, loose: false }, 0, marker.mark)
+    }
+    count_child(mut p)
+    skip_mark(mut p.line, marker.size)
+    let after = indent_of(p.source, p.line)
+    mut blanks = after.columns
+    if after.at == p.line.end or blanks > TAB { blanks = 1 }
+    skip_columns(p.source, mut p.line, blanks)
+    try start_container(mut p, documents.Kind.Item, indent + marker.size + blanks, marker.mark)
+}
+
+fn start_quote(p: mut Parser, count: usize) -> mem.Error!void {
+    try start_block(mut p, count, documents.Kind.Quote)
+    try buffer.push(mut p.open, Open { block: p.current, children: 0, width: 0, mark: 0 })
+    skip_quote_mark(mut p)
+}
+
+fn skip_quote_mark(p: mut Parser) {
+    skip_indent(p.source, mut p.line)
+    skip_mark(mut p.line, 1)
+    skip_columns(p.source, mut p.line, 1)
+}
+
+// How many of the open containers the line goes on with. Their marks are read, and quotes
+// becomes the number up to the last quote.
+fn go_on(p: mut Parser, quotes: mut usize) -> usize {
+    for depth in 0..p.open.len {
+        if is_list(p, depth) { continue }
+        let indent = indent_of(p.source, p.line)
+        let blank = indent.at == p.line.end
+        let width = p.open[depth].width
+        if width == 0 {
+            if blank or indent.columns >= TAB or p.source[indent.at] != '>' { return depth }
+            skip_quote_mark(mut p)
+            quotes = depth + 1
+        } else if blank {
+            if p.open[depth].children == 0 { return depth }
+            skip_indent(p.source, mut p.line)
+        } else if indent.columns >= width { skip_columns(p.source, mut p.line, width) }
+        else { return depth }
+    }
+    return p.open.len
+}
+
+fn in_paragraph(p: ref Parser) -> bool {
+    match p.leaf {
+        Leaf.Paragraph { return true }
+        _ { return false }
+    }
+}
+
+// Whether the line belongs to the code that is open, all of whose containers go on.
+fn add_to_code(p: mut Parser, quotes: usize) -> mem.Error!bool {
+    let indent = indent_of(p.source, p.line)
+    match p.leaf {
+        Leaf.Fence { mark, length, indent: outer } {
+            if indent.columns < TAB and closes_fence(p.source[indent.at..p.line.end], mark, length) { try close_leaf(mut p) }
+            else { try add_code_line(mut p, outer) }
+            return true
+        }
+        Leaf.Indented { solid: _ } {
+            let blank = indent.at == p.line.end
+            if !blank and indent.columns < TAB { return false }
+            try add_code_line(mut p, TAB)
+            if blank { p.blank = quotes } else { p.leaf = Leaf.Indented { solid: p.page.text.len } }
+            return true
+        }
+        _ { return false }
+    }
+}
+
+enum Step { Container, Done, Text }
+
+// Starts the block that the rest of the line begins with, in the first count containers.
+fn start_next(p: mut Parser, count: usize, goes_on: bool) -> mem.Error!Step {
+    let indent = indent_of(p.source, p.line)
+    if indent.at == p.line.end { return Step.Text }
+    if indent.columns >= TAB {
+        if in_paragraph(p) { return Step.Text }
+        try start_block(mut p, count, documents.Kind.Rule)
+        p.page.blocks[p.current].kind = documents.Kind.Code { info: p.page.text.len }
+        try add_code_line(mut p, TAB)
+        p.leaf = Leaf.Indented { solid: p.page.text.len }
+        return Step.Done
+    }
+    let text = p.source[indent.at..p.line.end]
+    let deep = count >= DEEPEST
+    match text[0] {
+        '>' {
+            if deep { return Step.Text }
+            try start_quote(mut p, count)
+            return Step.Container
+        }
+        '#' {
+            let level = heading_level(text)
+            if level == 0 { return Step.Text }
+            skip_indent(p.source, mut p.line)
+            try add_heading(mut p, count, level)
+            return Step.Done
+        }
+        '`', '~' {
+            let length = fence_length(text)
+            if length == 0 { return Step.Text }
+            skip_indent(p.source, mut p.line)
+            try start_fence(mut p, count, length, indent.columns)
+            return Step.Done
+        }
+        _ {}
+    }
+    if goes_on and in_paragraph(p) {
+        let level = underline_level(text)
+        if level > 0 {
+            p.page.blocks[p.current].kind = documents.Kind.Heading { level }
+            try close_leaf(mut p)
+            return Step.Done
+        }
+        if try start_table(mut p, indent.at) { return Step.Done }
+    }
+    // Not text again: a view of the line cannot live across a call that changes p.
+    let line = p.source[indent.at..p.line.end]
+    if is_rule(line) {
+        try start_block(mut p, count, documents.Kind.Rule)
+        return Step.Done
+    }
+    let marker = marker_of(line)
+    if marker.size == 0 or deep { return Step.Text }
+    if goes_on and in_paragraph(p) {
+        if characters.skip_spaces(line, marker.size) == line.len { return Step.Text }
+        if is_ordered(marker) and marker.start != 1 { return Step.Text }
+    }
+    skip_indent(p.source, mut p.line)
+    try start_item(mut p, count, marker, indent.columns)
+    return Step.Container
+}
+
+// A paragraph of one line becomes the head of a table when the line, from at on, is the row below it.
+fn start_table(p: mut Parser, at: usize) -> mem.Error!bool {
+    if p.lines != 1 { return false }
+    let shape = try tables.read_shape(p.source[at..p.line.end], mut p.page.aligns)
+    let start = p.page.blocks[p.current].start
+    if shape.columns == 0 or tables.count_cells(p.page.text[start..p.page.text.len]) != shape.columns { return false }
+    // The head is still the last thing in the text, and comes there again cell by cell.
+    let from = p.page.origins[p.page.origins.len - 1].at
+    let to = from + p.page.text.len - start
+    p.page.blocks[p.current].kind = documents.Kind.Table
+    p.page.blocks[p.current].end = start
+    try tables.add_row(mut p.page, p.source, from, to, shape, p.current, true)
+    p.leaf = Leaf.Table { shape }
+    return true
+}
+
+fn add_text(p: mut Parser, count: usize, goes_on: bool) -> mem.Error!void {
+    skip_indent(p.source, mut p.line)
+    let blank = p.line.at == p.line.end
+    if in_paragraph(p) and !blank {
+        // Also a line that has lost the marks of its containers.
+        try buffer.push(mut p.page.text, '\n')
+        try copy(mut p, p.line.at, p.line.end)
+        p.lines += 1
+        return
+    }
+    match p.leaf {
+        Leaf.Table { shape } {
+            if goes_on and !blank {
+                try tables.add_row(mut p.page, p.source, p.line.at, p.line.end, shape, p.current, false)
+                return
+            }
+        }
+        _ {}
+    }
+    if blank {
+        try close_to(mut p, count)
+        return
+    }
+    try start_block(mut p, count, documents.Kind.Paragraph)
+    try copy(mut p, p.line.at, p.line.end)
+    p.leaf = Leaf.Paragraph
+    p.lines = 1
+}
+
+fn add_line(p: mut Parser) -> mem.Error!void {
+    mut quotes: usize = 0
+    mut count = go_on(mut p, mut quotes)
+    mut goes_on = count == p.open.len
+    if goes_on {
+        let before = p.blank
+        p.blank = documents.NONE
+        if try add_to_code(mut p, quotes) { return }
+        p.blank = before
+    }
+    mut started = false
+    while true {
+        match try start_next(mut p, count, goes_on) {
+            Step.Done {
+                p.blank = documents.NONE
+                return
+            }
+            Step.Text { break }
+            Step.Container {
+                started = true
+                count = p.open.len
+                goes_on = true
+            }
+        }
+    }
+    let blank = indent_of(p.source, p.line).at == p.line.end
+    try add_text(mut p, count, goes_on)
+    p.blank = documents.NONE
+    if blank and !started { p.blank = quotes }
+}
+
+pub fn parse(source: []u8) -> mem.Error!documents.Document {
+    mut heap = system_allocator()
+    mut p = Parser {
+        source,
+        page: try documents.empty(),
+        open: try buffer.reserve(Open, mut heap, 16),
+        leaf: Leaf.None,
+        current: 0,
+        lines: 0,
+        line: Cursor { at: 0, end: 0, column: 0, owed: 0 },
+        blank: documents.NONE,
+    }
+    mut start: usize = 0
+    while start < p.source.len {
+        let end = start + bytes.until(p.source, '\n', start).len
+        p.line = Cursor { at: start, end, column: 0, owed: 0 }
+        try add_line(mut p)
+        start = end + 1
+    }
+    try close_to(mut p, 0)
+    return move p.page
+}

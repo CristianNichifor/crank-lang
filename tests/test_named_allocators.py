@@ -67,7 +67,7 @@ fn stored(allocator:mut Allocator)->pool.Error!i32 {
     assert_equal(try pool.remove(mut rows,third),1) assert(!pool.contains(rows,third)) assert_equal(pool.len(rows),2)
     let sum=(try pool.get(rows,first))+(try pool.get(rows,second))
     mut slots=try fixed_buffers.filled(i32,mut allocator,4,sum)
-    return fixed_buffers.get(mut slots,3) catch 0
+    return fixed_buffers.get(slots,3) catch 0
 }
 '''
 

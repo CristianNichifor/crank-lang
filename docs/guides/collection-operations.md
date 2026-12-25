@@ -1,6 +1,6 @@
 # Collection operations and shared membership
 
-`map.contains` of `core:map` and `set.has` of `core:set` take the collection
+`map.contains` of `core:map` and `set.contains` of `core:set` take the collection
 by shared reference. This page gives the operation table for the two modules
 and the edit for callers written against an older snapshot. The contracts
 are in the [map](../reference/map.md) and [set](../reference/set.md) references.
@@ -24,13 +24,13 @@ test "membership beside a held read" {
     mut heap = system_allocator()
     mut ages = try map.new(i32, mut heap, 4)
     try map.set(mut ages, "ada", 36)
-    mut seen = try set.create(mut heap, 4)
+    mut seen = try set.new(mut heap, 4)
     assert(try set.insert(mut seen, "ada"))
 
     let stored = try map.get_key_ref(ages, "ada")
     let live = live_allocations()
     assert(map.contains(ages, "ada") and !known(ages, "kurt"))
-    assert(set.has(seen, stored) and !set.has(seen, [1]u8 { 255 }))
+    assert(set.contains(seen, stored) and !set.contains(seen, [1]u8 { 255 }))
     assert_equal(live_allocations(), live)
     assert_equal(stored.len, 3)
 
@@ -52,9 +52,9 @@ argument is omitted. A row has two entries only when both do the same thing.
 
 | Task | `core:map` | `core:set` | Access | Notes |
 | --- | --- | --- | --- | --- |
-| Construct | `map.new(V, mut a, keys)` | `set.create(mut a, keys)` | allocates in `a` | Same limit and storage rule. A set is the keys of a `Map(bool)`. |
-| Size | `map.len(m)` | `set.size(s)` | shared | Same result. |
-| Membership | `map.contains(m, key)` | `set.has(s, key)` | shared | Same result. No allocation or validation. |
+| Construct | `map.new(V, mut a, keys)` | `set.new(mut a, keys)` | allocates in `a` | Same limit and storage rule. A set is the keys of a `Map(bool)`. |
+| Size | `map.len(m)` | `set.len(s)` | shared | Same result. |
+| Membership | `map.contains(m, key)` | `set.contains(s, key)` | shared | Same result. No allocation or validation. |
 | Borrow stored key | `map.get_key_ref(m, key)` | `set.get(s, key)` | shared | `key not found` when absent. The result retains the collection. |
 | Borrow stored value | `map.get(m, key)` | none | shared | `map.get` is not `set.get`: it lends the value, not the key. |
 | Insert only | `map.add(mut m, key, value)` | none | exclusive | A stored key is the error `duplicate key`. The offered value is dropped. |
@@ -71,24 +71,31 @@ value by move and copy the key bytes. `set.insert` copies the key bytes.
 `map.take`, `map.take_ordered` and `map.update` move a stored value out.
 Every other row lends or copies nothing that owns storage.
 
-No function was renamed. `new`/`create`, `len`/`size` and `contains`/`has`
-are pairs with one meaning and two spellings; both spellings stay.
+`new`, `len` and `contains` have these names in `core:map`, `core:key_map`,
+`core:set`, `core:key_set` and `core:bitset`.
 `set.insert` has no map equivalent, since `map.add` fails on a stored key and
 `map.set` replaces its value.
 
-`core:key_map` and `core:key_set` use the same names with a key policy. Their
-`key_map.contains` and `key_set.has` still take the collection as `mut`.
+`core:key_map` and `core:key_set` use the same names with a key policy.
 
 ## Migrating callers
 
-Delete `mut` before the collection argument of each `map.contains` and
-`set.has` call. Results, evaluation order and errors are unchanged.
+Delete `mut` before the collection argument of each `map.contains`,
+`set.contains`, `key_map.contains` and `key_set.contains` call, and before the first
+argument of `text.byte_at`, `text.eq_slice`, `text.hash_unstable`,
+`text_intern.find` and `fixed_buffers.get`. Results, evaluation order and errors are unchanged.
 
 | Before | After |
 | --- | --- |
 | `map.contains(mut m, key)` | `map.contains(m, key)` |
 | `map.contains(i32, mut m, key)` | `map.contains(i32, m, key)` |
-| `set.has(mut s, key)` | `set.has(s, key)` |
+| `set.create(mut a, keys)` | `set.new(mut a, keys)` |
+| `set.size(s)` | `set.len(s)` |
+| `set.has(mut s, key)`, `set.has(s, key)` | `set.contains(s, key)` |
+| `bitset.create(mut a, bits)` | `bitset.new(mut a, bits)` |
+| `bitset.count(ref s)` | `bitset.len(ref s)` |
+| `text.eq_slice(mut t, bytes)` | `text.eq_slice(t, bytes)` |
+| `text.hash_readonly(t)` | `text.hash_unstable(t)` |
 
 An unedited call is rejected, with the caret on `mut`:
 
@@ -99,8 +106,7 @@ error[E111]: Parameter map does not accept an explicit mut argument
 No spelling is accepted by both an older snapshot and this one, so edit the
 calls together with the toolchain change. Find candidate calls with
 `git grep -nE '(contains|has)[[:space:]]*[(]' -- '*.crk'`. Check which
-module each call uses, including renamed imports. Keep `mut` for
-`key_map.contains` and `key_set.has`. Run `crank check` on each entry file
+module each call uses, including renamed imports. Run `crank check` on each entry file
 and refresh project locks with `crank lock`.
 
 A function that took the collection as `mut` only to ask for membership can

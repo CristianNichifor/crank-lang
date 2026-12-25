@@ -1,0 +1,56 @@
+module site.template
+
+import "base:mem"
+import "core:bytes"
+
+// The frame of all pages: text with {{names}} for what differs.
+
+// Root leads from the page to the top folder; Contents is the list of its headings.
+pub enum Slot { Text, Title, Site, Root, Contents, Content }
+
+pub type Part { slot: Slot, start: usize, end: usize }
+
+pub type Template { text: Buffer(u8), parts: Buffer(Part) }
+
+// The name that starts at the byte at is none of those above, or has no end.
+pub error Error { include mem.Error, UnknownName { at: u32 } = "the template has an unknown {{name}}" }
+
+pub const DEFAULT: []u8 = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"viewport\" content=\"width=device-width\" />\n<title>{{title}}</title>\n<style>\nbody { max-width: 50em; margin: 2em auto; padding: 0 1em; font: 1em/1.5 sans-serif; }\npre { overflow-x: auto; background: #f4f4f4; padding: 0.7em; }\ntable { border-collapse: collapse; }\nth, td { border: 1px solid #ccc; padding: 0.2em 0.6em; }\n</style>\n</head>\n<body>\n<nav><a href=\"{{root}}index.html\">{{site}}</a></nav>\n<main>\n{{content}}</main>\n</body>\n</html>\n"
+
+fn slot_of(name: []u8) -> Slot {
+    if name == "title" { return Slot.Title }
+    if name == "site" { return Slot.Site }
+    if name == "root" { return Slot.Root }
+    if name == "contents" { return Slot.Contents }
+    if name == "content" { return Slot.Content }
+    return Slot.Text
+}
+
+fn is_text(slot: Slot) -> bool {
+    match slot {
+        Slot.Text { return true }
+        _ { return false }
+    }
+}
+
+pub fn read(text: Buffer(u8)) -> Error!Template {
+    mut heap = system_allocator()
+    mut parts = try buffer.reserve(Part, mut heap, 16)
+    mut start: usize = 0
+    mut at: usize = 0
+    while at + 1 < text.len {
+        if text[at] != '{' or text[at + 1] != '{' {
+            at += 1
+            continue
+        }
+        try buffer.push(mut parts, Part { slot: Slot.Text, start, end: at })
+        let name = bytes.until(text, '}', at + 2)
+        let slot = slot_of(name)
+        start = at + 2 + name.len + 2
+        if is_text(slot) or start > text.len or text[start - 1] != '}' { fail Error.UnknownName { at: at as u32 } }
+        try buffer.push(mut parts, Part { slot, start: at, end: start })
+        at = start
+    }
+    try buffer.push(mut parts, Part { slot: Slot.Text, start, end: text.len })
+    return Template { text: move text, parts: move parts }
+}

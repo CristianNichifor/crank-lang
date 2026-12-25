@@ -50,7 +50,7 @@ class WasmNumericTests(unittest.TestCase):
             requests += [("comparison", op, ty) for op in ("==", "!=", "<", "<=", ">", ">=")]
             requests += [("cast", ty, dst) for dst in TYPES]
             if ty.startswith("f"):
-                requests += [("sqrt", ty), ("negate", ty)]
+                requests += [("negate", ty)]
             for key in requests:
                 helper = getattr(numeric, key[0])(*key[1:])
                 name = "h" + str(len(cls.helpers))
@@ -255,15 +255,11 @@ process.stdout.write(JSON.stringify(results));
                         cases.append((("comparison", op, ty), (a, b), int(expected)))
         self.execute(cases)
 
-    def test_sqrt_and_negation_preserve_signed_zero(self):
+    def test_negation_preserves_signed_zero(self):
         cases = []
         for ty in ("f32", "f64"):
             for value in (0.0, -0.0, 4.0, 2.0, -1.0, math.inf, -math.inf, math.nan):
-                root = TRAP if value < 0 else math.sqrt(value)
-                if root != TRAP and ty == "f32":
-                    root = f32(root)
-                cases += [(("sqrt", ty), (value,), root),
-                          (("negate", ty), (value,), -value)]
+                cases.append((("negate", ty), (value,), -value))
         self.execute(cases)
 
 
@@ -279,7 +275,6 @@ class NumericApiTests(unittest.TestCase):
                         lambda: numeric.cast("bool", "i32"),
                         lambda: numeric.cast("i32", "isize"),
                         lambda: numeric.comparison("and", "i32"),
-                        lambda: numeric.sqrt("i32"),
                         lambda: numeric.negate("i64")):
             with self.assertRaises(ValueError):
                 request()

@@ -112,7 +112,7 @@ fn on_the_heap() -> map.Error!i32 {
     mut m = try map.new(i32, mut heap, 1)
     try map.add(i32, mut m, view([1]u8 {97}), 1)
     try map.add(i32, mut m, view([1]u8 {98}), 2)
-    mut s = try core_set.create(mut heap, 1)
+    mut s = try core_set.new(mut heap, 1)
     if !(try core_set.insert(mut s, view([1]u8 {97}))) { return 1 }
     if !(try core_set.insert(mut s, view([1]u8 {98}))) { return 2 }
     let base = live_allocations()
@@ -127,13 +127,13 @@ fn on_the_heap() -> map.Error!i32 {
         if map.contains(i32, m, k) { return 7 }
         i += 1
     }
-    if map.len(i32, m) != 2 or core_set.size(s) != 2 { return 8 }
+    if map.len(i32, m) != 2 or core_set.len(s) != 2 { return 8 }
     if map.add(i32, mut m, view([1]u8 {97}), 9) != dup() { return 9 }
     if live_allocations() != base { return 10 }
     try map.add(i32, mut m, view([2]u8 {195, 169}), 3)
     try map.set(i32, mut m, view([3]u8 {226, 130, 172}), 4)
     if !(try core_set.insert(mut s, view([2]u8 {195, 169}))) { return 11 }
-    if map.len(i32, m) != 4 or core_set.size(s) != 3 { return 12 }
+    if map.len(i32, m) != 4 or core_set.len(s) != 3 { return 12 }
     if !map.contains(i32, m, view([3]u8 {226, 130, 172})) { return 13 }
     return 0
 }
@@ -144,7 +144,7 @@ fn in_arena() -> Error!i32 {
     mut m = try map.new(i32, mut slabs, 1)
     try map.add(i32, mut m, view([1]u8 {97}), 1)
     try map.add(i32, mut m, view([1]u8 {98}), 2)
-    mut s = try core_set.create(mut slabs, 1)
+    mut s = try core_set.new(mut slabs, 1)
     if !(try core_set.insert(mut s, view([1]u8 {97}))) { return 21 }
     if !(try core_set.insert(mut s, view([1]u8 {98}))) { return 22 }
     let slab_room = arena_remaining(mut slabs)
@@ -162,7 +162,7 @@ fn in_arena() -> Error!i32 {
         if live_allocations() != base { return 28 }
         i += 1
     }
-    if map.len(i32, m) != 2 or core_set.size(s) != 2 { return 29 }
+    if map.len(i32, m) != 2 or core_set.len(s) != 2 { return 29 }
     if map.add(i32, mut m, view([1]u8 {97}), 9) != dup() { return 30 }
     if arena_remaining(mut keys) != key_room { return 31 }
     try map.add(i32, mut m, view([2]u8 {195, 169}), 3)
@@ -171,7 +171,7 @@ fn in_arena() -> Error!i32 {
     let t = try texts.from_slice(mut keys, view([3]u8 {226, 130, 172}))
     let bytes = texts.into_bytes(move t)
     if bytes.len != 3 or bytes[2] != 172 { return 33 }
-    if map.len(i32, m) != 4 or core_set.size(s) != 3 { return 34 }
+    if map.len(i32, m) != 4 or core_set.len(s) != 3 { return 34 }
     return 0
 }
 export extern "C" fn probe() -> i32 {
@@ -229,7 +229,7 @@ class MapTests(unittest.TestCase):
 fn text_hash(wire: []u8) -> core_text.Error!u64 {
     mut heap = system_allocator()
     mut t = try core_text.from_slice(mut heap, wire)
-    return core_text.hash_unstable(mut t)
+    return core_text.hash_unstable(t)
 }
 export extern "C" fn probe(word: u32, length: usize) -> u64 {
     let bytes = [6]u8 {
@@ -703,7 +703,7 @@ fn main() -> map.Error!void {
         cases = {
             'add': ('map', 'mut m = try map.new(i32, mut heap, 1)', 'try map.add(i32, mut m, k, 1)'),
             'set': ('map', 'mut m = try map.new(i32, mut heap, 1)', 'try map.set(i32, mut m, k, 1)'),
-            'insert': ('set', 'mut s = try set.create(mut heap, 1)', 'let added = try set.insert(mut s, k)'),
+            'insert': ('set', 'mut s = try set.new(mut heap, 1)', 'let added = try set.insert(mut s, k)'),
             'from_slice': ('text', 'mut a = try arena(mut heap, 8192)',
                            'let t = try text.from_slice(mut a, view(k))'),
         }

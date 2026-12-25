@@ -56,8 +56,8 @@ python3 -m tools.wasi_socket.run outputs/server/module.wasm --guest-listen 127.0
 ```
 
 The runner returns the guest exit code, including when a guest handles
-a setup error. A mismatched request gives `NotGranted`, a setup timeout
-gives `TimedOut` and other setup failures can give `OpenFailed`.
+a setup error. A mismatched request gives `ConnectionNotGranted`, a setup timeout
+gives `TimedOut` and other setup failures can give `ConnectionOpenFailed`.
 Use `--timeout SECONDS` for connection setup (default 10, maximum 86400).
 Application transfers with a live monotonic deadline use socket readiness
 and nonblocking I/O. Other transfers block. Use a supervising process to

@@ -1,0 +1,33 @@
+# crank.lock: written by "crank lock"; do not edit
+lock = 1
+compiler = "crank sha256:1f52aaa7a604befc6ef4a8141f8627185e07d10e3d446cce41dee65be672aea1"
+
+[[root]]
+name = "markdown"
+path = "markdown"
+tree = "sha256:8ce4f7913a3db44fd82d201d32bc164d6ae331641b6595c5be8715b4ffcdf412"
+files = [
+  ["blocks.crk", "sha256:75d63fd2d57ebf54a47e334a8ad501a1165bd36fcc06785157f6c3afad078952"],
+  ["characters.crk", "sha256:171093f16cf669c3f6f8d75dc15f125e946de4421dcb9ec535e74bd42793e70b"],
+  ["document.crk", "sha256:5e0784ae7945e59941aec2b3831f97deb6654a2dec034a6e59af7d4a1f0c992c"],
+  ["entities.crk", "sha256:ce20902253c7d469059926254a880bd888754a3dce7d3c2373f04e6f50908c38"],
+  ["headings.crk", "sha256:a83c427ca733dac9e13bbcb4292842059b0c1fcbea496e1e84c375c74e273b26"],
+  ["html.crk", "sha256:3ad08adca89b2341528a6eb37aed799599399b936a68dcc7da7dff1a9fb58325"],
+  ["inlines.crk", "sha256:d3bc658323246e10bcc6696e00f21fc44af472e379fe55d207f98815015e058d"],
+  ["render.crk", "sha256:95eb49d88be42cf48b7869805bbc788959d597ba41ea934ce9fb7f137b85d20e"],
+  ["source.crk", "sha256:eac2888a6be3908afdfa3a7606bc134832edba91fb4ab96c8a3d65598be3959d"],
+  ["symbols.crk", "sha256:6a6301f7dbee1da4802503fd3f0311508ab597faac7b5866904a05b992660a1b"],
+  ["tables.crk", "sha256:3d6c60c0bde33557a89ca4beb9315789ad71f7a19d220bcb928705a1630dd1a8"],
+  ["targets.crk", "sha256:022d3377192e6c285a3bde4d5456551dca99c8efef925f148d31cfca10d96fcf"],
+]
+
+[[root]]
+name = "site"
+path = "site"
+tree = "sha256:5868674e943a817f2023a0bdd89851f8af796ebb53e7ff684a7de0725299c190"
+files = [
+  ["links.crk", "sha256:d4f3499ceed43470885cd14ba16370d0e4e5f1ef7dee84b63cb981df0974a3b7"],
+  ["names.crk", "sha256:fcdf19c2d1664634eaa6088e9d1beb78e586debb55fc0843c7e3acc07ebece99"],
+  ["pages.crk", "sha256:bd9eb846af1bf9e12964eba9d3852f7cb874f995721ffc7a8ef4d400ed79c703"],
+  ["template.crk", "sha256:3883265e7f506baefa421b50629254dc151a47afa0edc3e919b97c2ec826a41d"],
+]

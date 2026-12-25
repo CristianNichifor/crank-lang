@@ -1,8 +1,10 @@
 module core.format_digits
 
+import "core:room_error"
+
 // Integer digit kernels. Each writes at out[at..] and returns the byte count.
 // The offset stands in for a mutable subslice, which the language does not
-// have yet. Too little room fails with "format: buffer full" and writes
+// have yet. Too little room fails with "output buffer full" and writes
 // nothing; at least the matching *_max() bytes of room cannot fail.
 // Maps onto base:format (freestanding: no allocation, no OS).
 
@@ -14,7 +16,7 @@ export fn u64_binary_max() -> usize { return 64 }
 export fn scalar_utf8_max() -> usize { return 4 }
 
 pub error Error {
-    NoRoom = "format: buffer full",
+    include room_error.Error,
     // A surrogate, or a value above U+10FFFF.
     InvalidScalar = "format: invalid scalar value",
 }

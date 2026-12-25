@@ -24,8 +24,8 @@ from test_config_program import oracle, vectors, diagnostic
 from tools.bench import benchmark_config_hashed as harness
 
 ROOT = Path(__file__).resolve().parents[1]
-HASHED = ROOT / 'examples/config-hashed-report.crk'
-LINEAR = ROOT / 'examples/config-report.crk'
+HASHED = ROOT / 'benchmarks/config-hashed/config-hashed-report.crk'
+LINEAR = ROOT / 'benchmarks/config/config-report.crk'
 OOM = (1, b'allocation failed\n')
 
 
@@ -233,7 +233,7 @@ class HashedConfigTests(unittest.TestCase):
     def test_only_duplicate_key_becomes_a_diagnostic(self):
         # Map.add's other errors must propagate as operational failures,
         # never be reported as duplicate-key. Read the parse body directly.
-        source = (ROOT / 'core/config_hashed.crk').read_text()
+        source = (ROOT / 'benchmarks/config-hashed/config_hashed.crk').read_text()
         body = source[source.index('export fn parse'):]
         self.assertEqual(body.count('add(mut index'), 1)
         self.assertIn('if added == duplicate_key() {', body)
@@ -247,8 +247,8 @@ class HashedConfigTests(unittest.TestCase):
         # The frozen linear program and ports are compared by hash in the gate
         # manifest; here only check that the hashed program does not import them.
         source = HASHED.read_text()
-        self.assertNotIn('import "core:config"\n', source)
-        self.assertIn('import "core:config_hashed"', source)
+        self.assertNotIn('config_linear', source)
+        self.assertIn('import config_hashed.', source)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,139 @@
+module applications.doc_site.checks
+
+import "base:mem"
+import "core:format"
+import "core:option"
+import "markdown:blocks"
+import "markdown:characters"
+import "markdown:document" as documents
+import "markdown:entities"
+import "markdown:headings"
+import "markdown:render"
+import "markdown:source" as sources
+import "project:options"
+import "site:links"
+import "site:names"
+import "site:pages"
+import "site:template" as templates
+
+// Whether the page text becomes wanted, with all addresses as they are written.
+fn becomes(text: []u8, wanted: []u8) -> headings.Error!bool {
+    mut heap = system_allocator()
+    let page = try blocks.parse(text)
+    let outline = try headings.outline_of(page)
+    mut out = try buffer.reserve(u8, mut heap, 256)
+    try render.page(mut out, page, outline, fn (link: render.Link) -> mem.Error!option.Option(Buffer(u8)) {
+            mut space = system_allocator()
+            return option.Option.Some(try clone(mut space, link.destination))
+    })
+    return view(out) == wanted
+}
+
+test "paragraphs, headings and rules" {
+    assert(try becomes("a\n  b  \nc\\\nd\n\n***\n", "<p>a\nb<br />\nc<br />\nd</p>\n<hr />\n"))
+    assert(try becomes("# A *b* #\nT\n---\n", "<h1 id=\"a-b\">A <em>b</em></h1>\n<h2 id=\"t\">T</h2>\n"))
+}
+
+test "lists and quotes inside each other" {
+    assert(try becomes("- a\n  1. b\n- c\n", "<ul>\n<li>a\n<ol>\n<li>b</li>\n</ol>\n</li>\n<li>c</li>\n</ul>\n"))
+    assert(try becomes("> - a\n>\n>   b\nc\n", "<blockquote>\n<ul>\n<li>\n<p>a</p>\n<p>b\nc</p>\n</li>\n</ul>\n</blockquote>\n"))
+}
+
+test "code keeps its text" {
+    assert(try becomes("```sh\n<a>\n\tb\n```\n", "<pre><code class=\"language-sh\">&lt;a&gt;\n\tb\n</code></pre>\n"))
+    assert(try becomes("`` a`b `` `*c*`", "<p><code>a`b</code> <code>*c*</code></p>\n"))
+}
+
+test "tables" {
+    assert(try becomes("a|b\n-|-:\n1\n", "<table>\n<thead>\n<tr>\n<th>a</th>\n<th align=\"right\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n<td colspan=\"1\"></td>\n</tr>\n</tbody>\n</table>\n"))
+}
+
+test "emphasis" {
+    assert(try becomes("***a** b* snake_case_word _x_", "<p><em><strong>a</strong> b</em> snake_case_word <em>x</em></p>\n"))
+    assert(try becomes("*a [b*](c)*", "<p><em>a <a href=\"c\">b*</a></em></p>\n"))
+}
+
+test "links, images and what must be escaped" {
+    assert(try becomes("[a & b](<c d> \"e\\\"f\") ![*g*](h)", "<p><a href=\"c%20d\" title=\"e&quot;f\">a &amp; b</a> <img src=\"h\" alt=\"g\" /></p>\n"))
+    assert(try becomes("<https://x.test/?a&b> <script>", "<p><a href=\"https://x.test/?a&amp;b\">https://x.test/?a&amp;b</a> &lt;script&gt;</p>\n"))
+}
+
+test "characters" {
+    assert_equal(characters.scalar_at("é", 0).value, 233)
+    let cut = [2]u8 { '\xe2', '\x82' }
+    let found = characters.scalar_at(cut, 0)
+    assert(!found.valid and found.size == 2)
+    assert(characters.class_of(8364) == characters.Class.Symbol)
+    assert(characters.class_of(931) == characters.Class.Letter)
+    assert_equal(entities.read("&#x41;b").value, 65)
+    assert_equal(entities.read("&nothing;").size, 0)
+}
+
+test "damage has a place" {
+    let raw = [6]u8 { 'a', '\r', '\n', 'b', '\xff', 'c' }
+    let read = try sources.read(raw)
+    assert(view(read.text) == view("a\nb\xef\xbf\xbdc"))
+    assert_equal(read.damage.line, 2)
+    assert_equal(read.damage.column, 2)
+}
+
+test "names of headings" {
+    let page = try blocks.parse("# Two words\n# Two words\n# É, `x_y`!\n")
+    let outline = try headings.outline_of(page)
+    assert(headings.name_of(outline, 0) == "two-words")
+    assert(headings.name_of(outline, 1) == "two-words-1")
+    assert(headings.name_of(outline, 2) == "é-x_y")
+}
+
+// Whether a link on page leads to address; None stands for a link that is left out.
+fn leads(index: ref links.Index, page: []u8, destination: []u8, address: []u8, fault: links.Fault) -> mem.Error!bool {
+    let links.Answer { address: found, fault: why } = try links.resolve(index, "https://x.test/", page, destination)
+    if why != fault { return false }
+    match move found {
+        option.Option.Some(text) { return view(text) == address }
+        option.Option.None { return address.len == 0 }
+    }
+}
+
+test "where links lead" {
+    mut index = try links.new_index()
+    let page = try blocks.parse("# One\n")
+    let outline = try headings.outline_of(page)
+    try links.add_page(mut index, "a.md", outline)
+    try links.add_page(mut index, "deep/README.md", outline)
+    try links.add_file(mut index, "logo.png")
+    let good = links.Fault.None
+    assert(try leads(index, "deep/README.md", "../a.md#one", "../a.html#one", good))
+    assert(try leads(index, "a.md", "deep/", "deep/README.html", good))
+    assert(try leads(index, "a.md", "logo.png", "logo.png", good))
+    assert(try leads(index, "a.md", "../src/x.c", "https://x.test/src/x.c", good))
+    assert(try leads(index, "a.md", "#two", "#two", links.Fault.Heading))
+    assert(try leads(index, "a.md", "b.md", "b.md", links.Fault.File))
+    assert(try leads(index, "a.md", "JavaScript:x", "", links.Fault.Scheme))
+}
+
+test "a whole page in its template" {
+    mut heap = system_allocator()
+    mut site = pages.Site {
+        title: try clone(mut heap, view("S")),
+        outside: try buffer.reserve(u8, mut heap, 0),
+        template: try templates.read(try clone(mut heap, view("{{root}}|{{title}}|{{contents}}|{{content}}"))),
+        index: try links.new_index(),
+        pages: try buffer.reserve(pages.Page, mut heap, 2),
+    }
+    mut report = pages.Report { folder: try clone(mut heap, view("in")), text: try buffer.reserve(u8, mut heap, 0), faults: 0 }
+    try pages.add_page(mut site, "d/a.md", "# T\n## <b>\n[x](y)", mut report)
+    let out = try pages.write_page(site, 0, mut report)
+    assert(view(out) == view("../|T|<li class=\"level-2\"><a href=\"#b\">&lt;b&gt;</a></li>\n|<h1 id=\"t\">T</h1>\n<h2 id=\"b\">&lt;b&gt;</h2>\n<p><a href=\"y\">x</a></p>\n"))
+    assert(view(report.text) == view("in/d/a.md:3:1: no such file: y\n"))
+}
+
+test "the arguments" {
+    let wanted = try options.parse("--title\0T\0in\0--\0--out\0")
+    assert(wanted.title.text == "T" and wanted.source.text == "in" and wanted.output.text == "--out")
+    let nested = options.parse("in\0in/out\0") catch |why| {
+        assert(why == options.Error.Nested)
+        return
+    }
+    assert(false)
+}

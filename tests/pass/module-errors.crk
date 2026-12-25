@@ -46,7 +46,7 @@ fn if_huge(yes: bool) -> usize {
 
 fn members() -> key_map.Error!bool {
     mut heap = system_allocator()
-    mut set = try key_set.create(u64, Number, mut heap, 1)
+    mut set = try key_set.new(u64, Number, mut heap, 1)
     let first = try key_set.insert(mut set, 5)
     let again = try key_set.insert(mut set, 5)
     return first and !again
@@ -74,9 +74,9 @@ fn symbols(step: i32) -> Failure!u32 {
     mut names = try text_intern.new(mut system, if_huge(false), 8)
     let first = try text_intern.intern(mut names, "one")
     let second = try text_intern.intern(mut names, "two")
-    if step == 1 { return try text_intern.find(mut names, "three") }
+    if step == 1 { return try text_intern.find(names, "three") }
     if step == 2 { return try text_intern.intern(mut names, [2]u8 {255, 1}) }
-    return try text_intern.find(mut names, "two")
+    return try text_intern.find(names, "two")
 }
 
 fn built(step: i32) -> Failure!usize {
