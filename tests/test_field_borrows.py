@@ -50,7 +50,9 @@ class FieldBorrowTests(unittest.TestCase):
                     'field-borrow-view-record.crk': ['3', '18', '43', '63', '7 7 5', '7'],
                     'range-loop-owner-return.crk': ['5', '4'],
                     'field-borrow-local-ref.crk': ['8', '63', '64', '3', '2'],
-                    'leaving-loop-returns-text.crk': ['2', '4', '33']}
+                    'leaving-loop-returns-text.crk': ['2', '4', '33'],
+                    'field-borrow-mut-slice.crk': ['3 3 4', '66 67 7', '4 9 5 5', '3', '12 10 11 6'],
+                    'inner-call-argument.crk': ['21 1 1', '21 2 2', '3 3', '404', '552', '5540', '22 4043 3', '253', '38016', '65 1', '42', '3']}
         for name, expected in fixtures.items():
             for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
                 with self.subTest(fixture=name, backend=backend):
@@ -93,7 +95,6 @@ class FieldBorrowTests(unittest.TestCase):
     def test_call_arguments_with_overlapping_paths_are_rejected(self):
         start = 'fn main() -> Error!void { mut heap = system_allocator() mut p = Pair { left: try buffer.fill(mut heap, 2, 1), right: try buffer.fill(mut heap, 2, 2), count: 0 } '
         for statement in ['show(mut p.count, p.count)', 'add(mut p.count, p.left[next(mut p)])',
-                          'try buffer.push(mut p.right, buffer.pop(mut p.right) catch 0)',
                           'for mut item in p.left { try buffer.push(mut p.left, item) }']:
             with self.subTest(statement=statement):
                 self.rejected('fn add(total: mut i32, by: i32) { total += by }\n'
@@ -101,26 +102,84 @@ class FieldBorrowTests(unittest.TestCase):
                               'fn next(p: mut Pair) -> usize { p.count += 1 return 0 }\n' + start + statement + ' return }\n',
                               ('E112', 'E172'))
 
+    def test_inner_calls_may_change_what_the_outer_call_lends(self):
+        types = ('type Part { own: Buffer(u8), at: usize }\ntype State { own: Buffer(u8), part: Part, at: usize, parts: Buffer(Part) }\n'
+                 'type Size { a: usize, b: bool }\n'
+                 'fn next(s: mut State) -> usize { s.at += 1 return s.at }\nfn size(s: mut State) -> Size { return Size { a: next(mut s), b: true } }\n'
+                 'fn head(s: mut State) -> Part { return buffer.swap_remove(mut s.parts, 0) }\n'
+                 'fn step(at: mut usize) -> usize { at += 1 return at }\nfn len(b: ref Buffer(u8)) -> usize { return b.len }\n'
+                 'fn text(s: mut State, n: usize) -> usize { return n }\n'
+                 'fn grow(b: mut Buffer(u8), n: usize) {}\nfn add(at: mut usize, n: usize) -> usize { at += n return at }\nfn sized(at: mut usize, n: Size) {}\n'
+                 'fn fill(b: mut []u8, n: usize) -> usize { return n }\nfn late(n: usize, b: mut Buffer(u8)) {}\n'
+                 'fn keep(at: mut usize, b: Part) {}\n'
+                 'fn seen(at: mut usize, b: ref Buffer(u8), n: usize) {}\nfn cell(b: mut u8, n: usize) {}\nfn eat(s: State) -> usize { return s.at }\n'
+                 'fn two(a: mut Buffer(u8), b: mut Buffer(u8)) -> usize { return 1 }\n')
+        for call in ['grow(mut s.own, next(mut s))', 'grow(mut s.part.own, next(mut s) + next(mut s))', 'add(mut s.at, step(mut s.at))',
+                     'add(mut s.at, add(mut s.part.at, next(mut s)))', 'sized(mut s.at, size(mut s))', 'late(next(mut s), mut s.own)',
+                     'add(mut s.at, add(mut s.part.at, len(s.own)))', 'add(mut s.at, fill(mut s.own[0..], s.at))',
+                     'buffer.push(mut s.own, next(mut s) as u8) catch return', 'add(mut s.at, step(mut s.parts[s.at].at))']:
+            with self.subTest(call=call):
+                self.compile(types + f'fn f(s: mut State) {{ {"" if "push" in call else "let _n = " if call.startswith("add") else ""}{call} }}\nfn main() {{}}\n')
+        for call in ['cell(mut s.own[0], next(mut s))', 'grow(mut s.parts[0].own, next(mut s))', 'let _n = fill(mut s.own, next(mut s))',
+                     'let _n = fill(mut s.own[0..], next(mut s))', 'seen(mut s.at, s.own, next(mut s))', 'keep(mut s.at, head(mut s))',
+                     'grow(mut s.own, two(mut s.own, mut s.own))', 'let _n = add(mut s.at, fill(mut s.own, next(mut s)))',
+                     'let v = view(s.own) grow(mut s.part.own, next(mut s)) print(v[0])', 'buffer.push(mut s.parts[0].own, next(mut s) as u8) catch return',
+                     'let _n = buffer.replace(mut s.own, 0, next(mut s) as u8)']:
+            with self.subTest(call=call):
+                self.rejected(types + f'fn f(s: mut State) {{ {call} }}\nfn main() {{}}\n', ('E112', 'E172'))
+        self.rejected(types + 'fn f(t: State) { mut s = move t grow(mut s.own, eat(move s)) }\nfn main() {}\n', ('E112', 'E160'))
+
+    def test_each_checker_alone_refuses_an_inner_call_that_moves_the_place(self):
+        from unittest import mock
+        from crank_lang.frontend.frontend import Checker
+        from crank_lang.semantics.origins import Origins
+        types = ('type Row { own: Buffer(u8), at: usize }\ntype State { own: Buffer(u8), rows: Buffer(Row), at: usize }\n'
+                 'fn next(s: mut State) -> usize { buffer.truncate(mut s.own, 0) s.at += 1 return s.at }\n'
+                 'fn grow(b: mut Buffer(u8), n: usize) {}\nfn cell(b: mut u8, n: usize) {}\nfn fill(b: mut []u8, n: usize) {}\n')
+        calls = {'cell(mut s.own[0], next(mut s))': 'E172', 'grow(mut s.rows[0].own, next(mut s))': 'E172', 'fill(mut s.own, next(mut s))': 'E172',
+                 'let row = mut s.rows[0] grow(mut row.own, next(mut s))': 'E172'}
+        whole = lambda _, node, parameter: Origins.place_identity(None, node)
+        for call, code in calls.items():
+            source = types + f'fn f(s: mut State) {{ {call} }}\nfn main() {{}}\n'
+            with self.subTest(call=call, without='origins'), mock.patch.object(Origins, 'fixed_owner', whole):
+                self.rejected(source, ('E112', 'E172'))
+            with self.subTest(call=call, without='checker'), mock.patch.object(Checker, 'lent_again', lambda *_: True):
+                self.rejected(source, (code,))
+
     def test_fields_beside_views_are_apart(self):
         types = ('type Part { text: []u8, own: Buffer(u8) }\ntype State { text: []u8, name: str, at: usize, own: Buffer(u8), part: Part }\n'
                  'type Writer { out: mut []u8, text: []u8, at: usize, own: Buffer(u8) }\n'
                  'fn grow(b: mut Buffer(u8), t: []u8) {}\nfn late(t: []u8, b: mut Buffer(u8)) {}\nfn move_on(at: mut usize, t: []u8) {}\n'
-                 'fn renew(part: mut Part, b: mut Buffer(u8)) {}\nfn named(at: mut usize, s: str) {}\n')
+                 'fn renew(part: mut Part, b: mut Buffer(u8)) {}\nfn named(at: mut usize, s: str) {}\n'
+                 'fn put(out: mut []u8, t: []u8) {}\nfn fill(out: mut []u8, at: mut usize) {}\nfn whole(w: mut Writer, t: []u8) {}\n')
         for call in ['grow(mut s.own, s.text)', 'late(s.text, mut s.own)', 'grow(mut s.own, s.part.text)', 'grow(mut s.part.own, s.part.text)',
                      'grow(mut s.own, s.part.own)', 'renew(mut s.part, mut s.own)', 'named(mut s.at, s.name)', 'late(s.text[s.at..], mut s.own)',
-                     'grow(mut s.own, s.text[1..])', 'move_on(mut s.at, s.text[0..s.text.len])', 'grow(mut w.own, w.text)', 'move_on(mut w.at, w.own)']:
+                     'grow(mut s.own, s.text[1..])', 'move_on(mut s.at, s.text[0..s.text.len])', 'grow(mut w.own, w.text)', 'move_on(mut w.at, w.own)',
+                     'grow(mut w.own, w.out)', 'move_on(mut w.at, w.out[0..])', 'put(mut w.out, w.text)', 'put(mut w.out[1..], w.own)', 'fill(mut w.out, mut w.at)']:
             with self.subTest(call=call):
                 self.compile(types + f'fn f(s: mut State, w: mut Writer) {{ {call} }}\nfn main() {{}}\n')
         for call in ['grow(mut s.own, s.own)', 'renew(mut s.part, mut s.part.own)', 'grow(mut s.part.own, s.part.own[1..])',
-                     'grow(mut w.own, w.out)', 'move_on(mut w.at, w.out[0..])', 'move_on(mut s.at, s.text[s.at..])']:
+                     'put(mut w.out, w.out)', 'put(mut w.out, w.out[1..])', 'whole(mut w, w.out)', 'move_on(mut s.at, s.text[s.at..])']:
             with self.subTest(call=call):
                 self.rejected(types + f'fn f(s: mut State, w: mut Writer) {{ {call} }}\nfn main() {{}}\n', ('E112', 'E172'))
 
-    def test_message_names_the_writable_view(self):
-        with self.assertRaises(Fault) as caught:
-            self.compile('type Writer { out: mut []u8, at: usize }\nfn put(out: mut []u8, at: mut usize) {}\n'
-                         'fn step(w: mut Writer) { put(mut w.out, mut w.at) }\nfn main() {}\n')
-        self.assertIn('w.out is a mut slice field', caught.exception.diagnostic.hint)
+    def test_no_other_field_reaches_what_a_mut_slice_field_writes(self):
+        types = ('type In { text: []u8 }\ntype Writer { out: mut []u8, text: []u8 }\ntype Deep { out: mut []u8, part: In }\n'
+                 'fn keep(out: mut []u8, text: []u8) -> Writer { return Writer { out, text } }\n')
+        for body, codes in {
+                'mut w = Writer { out: d[0..], text: d[0..] } w.out[0] = 1': ('E172',),
+                'mut w = Writer { out: d[0..2], text: d[1..3] } w.out[0] = 1': ('E172',),
+                'let v = d[0..] mut w = keep(mut d, v) w.out[0] = 1 print(w.text[0])': ('E172',),
+                'mut w = Deep { out: d[0..], part: In { text: e[0..] } } let v = d[0..] w.part = In { text: v } w.out[0] = 1': ('E172',),
+                'mut w = Writer { out: d[0..], text: e[0..] } let v = d[0..] w.text = v': ('E245',),
+                'mut w = Writer { out: d[0..], text: e[0..] } put(mut w.out, d[0..]) w.out[0] = 1': ('E112',),
+                'mut w = Writer { out: d[0..], text: e[0..] } put(mut d, w.text) w.out[0] = 1': ('E112',)}.items():
+            with self.subTest(body=body):
+                self.rejected(types + f'fn put(out: mut []u8, text: []u8) {{}}\nfn main() {{ mut d = [3]u8 {{ 1, 2, 3 }} let e = [3]u8 {{ 4, 5, 6 }} {body} }}\n', codes)
+        for call in ['w.part = In { text: view("ab") }', 'w.part = made(w.out)']:
+            source = types + f'fn made(t: []u8) -> In {{ return In {{ text: t }} }}\nfn f(w: mut Deep) {{ {call} }}\nfn main() {{}}\n'
+            with self.subTest(call=call):
+                self.rejected(source, ('E245',)) if 'made' in call else self.compile(source)
 
     def test_iteration_through_element_aliases_blocks_only_the_walked_path(self):
         types = ('type Holder { items: Buffer(Pair), tag: i32 }\nfn reset(h: mut Holder) { h.tag = 0 }\n'

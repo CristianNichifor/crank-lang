@@ -1,0 +1,7 @@
+// expect: E112
+// The result of the inner call is a view of what the outer call can change.
+type Parser { out: Buffer(u8), at: usize }
+fn head(out: ref Buffer(u8)) -> []u8 { return out[0..1] }
+fn push(out: mut Buffer(u8), text: []u8) {}
+fn step(p: mut Parser) { push(mut p.out, head(p.out)) }
+fn main() {}

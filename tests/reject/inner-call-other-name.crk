@@ -1,0 +1,13 @@
+// expect: E172
+// part names an element of parts, which the inner call may free.
+import "base:mem"
+
+type Part { own: Buffer(u8), at: usize }
+fn drop_last(parts: mut Buffer(Part)) -> usize { let _part = buffer.pop(mut parts) catch return 0
+    return 1 }
+fn add(at: mut usize, by: usize) { at += by }
+fn step(parts: mut Buffer(Part)) {
+    let part = mut parts[0]
+    add(mut part.at, drop_last(mut parts))
+}
+fn main() {}

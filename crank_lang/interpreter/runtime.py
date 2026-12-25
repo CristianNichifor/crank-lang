@@ -1881,6 +1881,10 @@ class Interpreter:
             self.adopt(destination, element)
         if name == "buffer.push":
             item = self.expr(args[1])
+            if n.attrs.get("settled_write"):
+                # The item may have replaced the buffer: it goes into the one that is there now.
+                destination = self.ref(place).get()
+                self.adopt(destination, element)
             self.consume(item)
             if not owns(destination.element_type, self.checker.records): item = copy.deepcopy(item)
             slot = destination.initialized
@@ -2047,6 +2051,13 @@ class Interpreter:
             else:
                 moved.append(self.expr(arg))
                 bindings[p.value] = Cell(copy.deepcopy(self.adapt(moved[-1], arg.attrs["resolved"], p.attrs["type"], arg)))
+        if n.attrs.get("settled_write"):
+            # A later argument may have replaced the record around a lent field: take the field as it is now.
+            for p, arg in zip(fn.attrs["params"], args):
+                if p.attrs["mutable"] and p.attrs["type"].name != "slice" and arg.children[0].kind == "member":
+                    bindings[p.value] = self.borrow_place(arg.children[0])
+            loans = [(bindings[p.value] if p.attrs["type"].name != "slice" else bindings[p.value].get(), bool(p.attrs["mutable"]))
+                     for p in fn.attrs["params"] if p.attrs["type"].name == "slice" or p.attrs.get("readonly") or p.attrs["mutable"]]
         # The callee owns its arguments only once every operand succeeded.
         for value in moved: self.consume(value)
         if not loans: return self.invoke(fn, bindings, mapping)

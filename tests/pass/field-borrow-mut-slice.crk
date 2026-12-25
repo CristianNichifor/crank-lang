@@ -1,0 +1,48 @@
+// A mut []T field lent beside other fields of its record: no other field reaches what it can write.
+import "base:mem"
+
+type Writer { out: mut []u8, text: []u8, at: usize, own: Buffer(u8), size: [2]u8 }
+type Halves { left: mut []u8, right: mut []u8, moves: usize }
+
+fn put(out: mut []u8, at: mut usize, value: u8) {
+    out[at] = value
+    at += 1
+}
+
+fn copy(out: mut []u8, text: []u8) { for i in 0..text.len { out[i] = text[i] } }
+fn exchange(left: mut []u8, right: mut []u8, moves: mut usize) {
+    for i in 0..left.len {
+        let kept = left[i]
+        left[i] = right[i]
+        right[i] = kept
+        moves += 1
+    }
+}
+
+fn fill(w: mut Writer) -> mem.Error!void {
+    put(mut w.out, mut w.at, 3)
+    put(mut w.out, mut w.at, 4)
+    print(w.out[0], w.at + 1, w.out[1])
+    copy(mut w.out, w.text)
+    print(w.out[0], w.out[1], w.out[2])
+    try buffer.append(mut w.own, w.out)
+    copy(mut w.out[2..], w.size[0..])
+    print(w.own.len, w.out[2], w.out[3], w.size[1])
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut bytes = [4]u8 { 1, 2, 7, 8 }
+    mut w = Writer { out: bytes[0..], text: view("BC"), at: 0, own: try buffer.reserve(mut heap, 1), size: [2]u8 { 9, 5 } }
+    try fill(mut w)
+    put(mut w.out, mut w.at, w.size[0])
+    print(w.at)
+    let middle = 2
+    mut half = Halves { left: bytes[0..middle], right: bytes[middle..], moves: 1 }
+    half.left[0] = 11
+    half.left[1] = 6
+    half.right[0] = 12
+    half.right[1] = 10
+    exchange(mut half.left, mut half.right, mut half.moves)
+    print(bytes[0], bytes[1], bytes[2], bytes[3])
+}

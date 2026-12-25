@@ -4532,35 +4532,18 @@ class Checker(ViewTypes):
         # Field paths name disjoint places when they differ at their first
         # divergence; an empty path is the whole root and overlaps everything.
         return bool(left) and bool(right) and any(a != b for a, b in zip(left, right))
-    def lent_whole(self, n):
-        """The field that lets a place reach more of its record than its own path, as
-        (spelling, reason), (None, "") when the type of the record decides, or None.
+    def lent_apart(self, n):
+        """Whether a field path of n's root reaches no more than its own part of it.
 
         A view field never points into the record that holds it (docs/reference/
         stored-views.md, slice 7), so no write of a sibling field changes, moves or
-        frees what it shows. A mut []T can be written through, and is lent with the
-        whole record."""
-        base, path = self.field_path(n)
+        frees what it shows. What a mut []T field can write is reached by no other
+        field either: origins.py refuses such a record (check_fields) and a new view
+        in it, and its fields are fixed when it is made (E245)."""
         ty = self.root_type(n)
-        if self.view_free(ty): return None
+        if self.view_free(ty): return True
         declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
-        if declaration is None or declaration.kind != "type": return None, ""
-        spelling = base.value
-        for part in path:
-            if not isinstance(ty, Ty) or self.value_declaration(ty) is None: break
-            field, ty = next(((f, held) for f, held in self.value_fields(ty) if f.value == part), (None, None))
-            if field is None: break
-            spelling += f".{part}"
-            if ty.name == "slice" and field.attrs.get("mutable"): return spelling, "a mut slice field"
-        if self.mut_view_record(ty): return spelling, "a record with a mut slice field"
-        return None if self.known_views(self.root_type(n)) else (None, "")
-    def whole_record_help(self, *places):
-        """The help for two fields of one record that a third fact keeps together, or ""."""
-        (left, one), (right, other) = map(self.field_path, places)
-        if left.kind != "name" or right.kind != "name" or left.value != right.value or not self.paths_disjoint(one, other): return ""
-        for spelling, reason in filter(None, map(self.lent_whole, places)):
-            if spelling: return f"{spelling} is {reason}, so it is lent with the whole of {left.value}. Pass {left.value} itself, or make two calls."
-        return ""
+        return declaration is not None and declaration.kind == "type" and self.known_views(ty)
     def known_views(self, root):
         """Whether a record is made of owners, plain values, str and slices only: no
         reference, no trait view and no type parameter, at any depth."""
@@ -4578,11 +4561,11 @@ class Checker(ViewTypes):
         return True
     def argument_field_path(self, n):
         # The field path of a call argument that names one place of its root, or
-        # () when the argument may reach the whole root (lent_whole). An index
+        # () when the argument may reach the whole root (lent_apart). An index
         # operand that reads the root is done before the callee starts, so it holds
         # nothing, but one that calls could change the root first.
         base, path = self.field_path(n)
-        if base.kind != "name" or not path or self.lent_whole(n) is not None: return ()
+        if base.kind != "name" or not path or not self.lent_apart(n): return ()
         node = n.children[0] if n.kind == "prefix" else n
         while node is not base:
             if any((base.value in self.read_roots(c) or self.mentions(c, base.value)) and not self.plain_operand(c) for c in node.children[1:]): return ()
@@ -6331,7 +6314,8 @@ class Checker(ViewTypes):
             expected = ty.elem if name == "buffer.push" else Ty("usize")
             self.expect_data(expected, argument)
             self.check_as(expected, argument)
-            self.mark_settled_read(argument, expected, self.shared_roots(place))
+            self.mark_settled_read(argument, expected, self.shared_roots(place), n,
+                                   [(place, ty)] if name == "buffer.push" else ())
             if name == "buffer.swap":
                 self.check_as(Ty("usize"), args[2])
                 self.mark_settled_read(args[2], Ty("usize"), self.shared_roots(place))
@@ -6604,7 +6588,7 @@ class Checker(ViewTypes):
         if self.dyn_views and fn.attrs.get("dyn_params"):
             from crank_lang.frontend.dyn_views import arguments
             arguments(self, fn, args)
-        mapping, accesses = {}, []
+        mapping, accesses, lenders = {}, [], []
         for p, arg in pairs:
             if p.attrs["comptime"]:
                 if p.attrs["type"] == _USIZE:
@@ -6691,28 +6675,31 @@ class Checker(ViewTypes):
             root = self.root(actual)
             # Include roots nested in expressions so f(mut x, x + 1) is conservative too.
             roots = self.shared_roots(actual)
-            lent = {r for r, _, _, was_mut, _ in accesses if was_mut}
+            lent = {access[0] for access in accesses if access[3]}
             settled = (not explicit and not readonly and not fn.attrs.get("foreign")
-                       and self.mark_settled_read(arg, want, lent))
+                       and self.mark_settled_read(arg, want, lent, n, lenders))
+            if explicit: lenders.append((actual, VOID if injected else want))
             path = self.argument_field_path(actual)
             if path: actual.attrs["field_place"] = True
             bounds = self.subslice_bounds(actual)
             for r in self.report_order(actual, roots):
                 here = bounds if bounds and r == bounds[0] else None
-                for old, old_place, old_path, was_mut, span in accesses:
+                for old, old_place, old_path, was_mut, span, taken in accesses:
                     if old != r or settled or not (explicit or was_mut): continue
-                    # Two fields of one record, also where r is what its views borrow (lent_whole).
+                    # Two fields of one record, also where r is what its views borrow (lent_apart).
                     if self.root(old_place) == root and self.paths_disjoint(path, old_path): continue
+                    # An inner call that made a new plain value is over: nothing of it stays in use.
+                    if not was_mut and taken is not None and self.made_plain(old_place, taken): continue
                     if here and span and disjoint_spans(here, span, self.active_slice_orders()):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg,
-                              self.whole_record_help(actual, old_place) or
-                              ("Make an explicit value copy before the call." if explicit and was_mut
-                               else "Bind the value with let before the call."))
+                              "Make an explicit value copy before the call." if explicit and was_mut
+                              else "Bind the value with let before the call.")
             if bounds: arg.attrs["subslice_span"] = True
-            accesses.extend((r, actual, path, explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
+            taken = None if explicit or readonly else want
+            accesses.extend((r, actual, path, explicit, bounds if bounds and r == bounds[0] else None, taken) for r in roots)
         if unbound: self.infer_result(fn, expected, mapping, unbound, sources, n)
         if unbound is not None: self.rewrite_inferred_call(n, name, params, args, mapping, unbound)
         constraints = fn.attrs.get("constraints", [])
@@ -7073,7 +7060,33 @@ class Checker(ViewTypes):
             binding = next((s[r] for s in reversed(self.scopes) if r in s), None)
             if binding is not None: roots |= binding.view_sources or frozenset()
         return roots
-    def mark_settled_read(self, argument, want, lent):
+    def fixed_place(self, n, ty):
+        """Whether a mut argument is a name or a field path without an index, passed as the address of
+        storage that no write of its root can move. A slice or a trait view is passed as what it
+        points to, and a type parameter may stand for one."""
+        if ty.name in {"slice", "ref", "Allocator", "void"} or ty.name.startswith(("dyn", "mutdyn$")) or ty.name in self.generics: return False
+        while n.kind == "member": n = n.children[0]
+        return n.kind == "name" and n.value != "context" and not n.attrs.get("capture")
+    def plain_data(self, ty):
+        """Numbers, bool, and arrays, records and enums of them: nothing owned, borrowed or pointed to."""
+        from crank_lang.semantics.ownership import affine
+        seen, pending = set(), [ty]
+        while pending:
+            ty = pending.pop()
+            if ty in seen: continue
+            seen.add(ty)
+            if not isinstance(ty, Ty) or ty.name in self.generics: return False
+            if ty.name == "array": pending.append(ty.elem)
+            elif ty.name not in NUMBERS and ty != BOOL:
+                declaration = self.value_declaration(ty)
+                if declaration is None or declaration.kind not in {"type", "enum"} or affine(ty, self.records): return False
+                pending += [held for _, held in self.value_fields(ty) if held != VOID]
+        return True
+    def made_plain(self, argument, want):
+        """Whether an argument is a call, or a try of one, whose result is plain_data."""
+        made = argument.children[0] if argument.kind == "prefix" and argument.value == "try" else argument
+        return made.kind == "call" and all(ty is not None and self.plain_data(ty) for ty in (want, argument.attrs.get("resolved")))
+    def mark_settled_read(self, argument, want, lent, call=None, lenders=()):
         """Whether a call argument may read the roots that earlier arguments lend as mut.
 
         A mut argument is only an address until the callee starts, and arguments
@@ -7082,17 +7095,28 @@ class Checker(ViewTypes):
         it cannot move or change them, which could leave the address stale. Forms
         not listed here are refused. A closure capture is refused too: it stands
         for the place, whose write during the call would go unseen. The mark
-        tells the origin checker, which still refuses every write of a lent root."""
+        tells the origin checker, which still refuses every write of a lent root.
+
+        An inner call may also change the root, as in push(mut p.out, next(mut p)),
+        when every earlier mut argument that reaches it is a fixed_place of the same
+        name (lenders): the root stays where it is, so the address stays right, and
+        the callee sees what the inner call left. settled_write tells the origin
+        checker. The result of a call may be any plain_data: it is a new value."""
         if argument.attrs.get("capture") or not lent: return False
-        for ty in (want, argument.attrs.get("resolved")):
-            if ty is None or ty.elem is not None or ty.name not in NUMBERS and ty != BOOL: return False
+        if any(ty is None or ty.elem is not None or ty.name not in NUMBERS and ty != BOOL for ty in (want, argument.attrs.get("resolved"))) \
+                and not self.made_plain(argument, want): return False
         if not lent & self.mentioned_roots(argument): return False
+        again = lenders if lenders and "task_spawn" not in call.attrs else ()
+        wrote = False
         pending = [argument]
         while pending:
             n = pending.pop()
             if "comptime_type" in n.attrs: continue
             if n.kind not in SETTLED_READ_KINDS or any(key.startswith(("raw_", "c_", "volatile_")) for key in n.attrs): return False
-            if n.kind == "prefix" and n.value not in {"-", "!", "try"} and lent & self.mentioned_roots(n.children[0]): return False
+            if n.kind == "prefix" and n.value not in {"-", "!", "try"} and lent & self.mentioned_roots(n.children[0]):
+                if n.value != "mut" or not again or not self.lent_again(n, again): return False
+                wrote = True
+            if n.kind in {"index", "slice"} and again and any(self.lends(c, self.mentioned_roots(n.children[0])) for c in n.children[1:]): return False
             if n.kind != "call":
                 pending.extend(n.children)
                 continue
@@ -7100,11 +7124,22 @@ class Checker(ViewTypes):
             if n.attrs.get("indirect") or callee.kind != "name": return False
             fn = self.functions.get(callee.value)
             if fn is None:
-                if callee.value not in SETTLED_READ_INTRINSICS: return False
+                if callee.value not in SETTLED_READ_INTRINSICS and not (again and callee.value in BUFFER_MUTATION_INTRINSICS): return False
             elif fn.attrs.get("foreign") or "context" in lent and fn.attrs["using"]: return False
             pending.extend(n.children[1:])
         argument.attrs["settled_read"] = True
+        if wrote: argument.attrs["settled_write"] = call.attrs["settled_write"] = True
         return True
+    def lent_again(self, n, lenders):
+        """Whether every earlier mut argument that shares a root with n is a fixed_place of the same name."""
+        base, _ = self.field_path(n)
+        if base.kind != "name" or base.attrs.get("capture"): return False
+        roots = self.mentioned_roots(n)
+        return all(self.fixed_place(place, ty) and self.root(place) == base.value
+                   for place, ty in lenders if roots & self.mentioned_roots(place))
+    def lends(self, n, roots):
+        """Whether a call in n takes a place of these roots as mut."""
+        return n.kind == "prefix" and n.value == "mut" and bool(roots & self.mentioned_roots(n)) or any(self.lends(c, roots) for c in n.children)
     def mentioned_roots(self, n):
         """shared_roots of every name in n, index operands included."""
         roots, pending = set(), [n]

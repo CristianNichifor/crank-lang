@@ -1,0 +1,7 @@
+// expect: E112
+// The inner call is judged by itself too: both of its arguments reach out.
+type Parser { out: Buffer(u8), at: usize }
+fn both(a: mut Buffer(u8), b: ref Buffer(u8)) -> usize { return b.len }
+fn add(at: mut usize, by: usize) { at += by }
+fn step(p: mut Parser) { add(mut p.at, both(mut p.out, p.out)) }
+fn main() {}

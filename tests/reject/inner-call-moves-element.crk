@@ -1,0 +1,9 @@
+// expect: E112
+// The element is found before the inner call moves the storage of the buffer.
+import "base:mem"
+
+type Parser { out: Buffer(u8), at: usize }
+fn next(p: mut Parser) -> mem.Error!u8 { try buffer.grow(mut p.out, 100) p.at += 1 return 7 }
+fn set(to: mut u8, by: u8) { to = by }
+fn step(p: mut Parser) -> mem.Error!void { set(mut p.out[0], try next(mut p)) }
+fn main() {}
