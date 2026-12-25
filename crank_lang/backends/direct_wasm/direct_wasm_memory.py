@@ -30,7 +30,7 @@ from crank_lang.backends.direct_wasm.direct_wasm import FunctionEmitter, IO_INTR
 from crank_lang.backends.direct_wasm import wasm_error_data
 from crank_lang.frontend.error_data import carries_data, result_carries_data
 from crank_lang.backends.shared.backend_layouts import niche_tag
-from crank_lang.backends.shared.place_addresses import address_taken_bindings, stable_view_bindings
+from crank_lang.semantics.place_addresses import address_taken_bindings, stable_view_bindings
 from crank_lang.backends.shared.backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
                              ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag, CallDrop)
 from crank_lang.backends.direct_wasm.wasm_allocator import CAP

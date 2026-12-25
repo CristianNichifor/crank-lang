@@ -9,6 +9,7 @@ from crank_lang.frontend.modules import ModuleLoader
 from crank_lang.ir.ir import lower
 from crank_lang.semantics import arena_provenance
 from crank_lang.semantics.arena_provenance import walk
+from crank_lang.semantics.interface_facts import calls_growth
 
 PROGRAM = """import "base:mem"
 
@@ -77,7 +78,7 @@ class Unshared(CBackend):
         return len(nodes), frozenset(self.ir.call_parts(n)[0] for n in nodes if n.kind == "call")
 
     def grows_storage(self, fn):
-        return CBackend.calls_growth(self.ir, fn)
+        return calls_growth(self.ir, fn)
 
     def small_predicate(self, fn):
         def leaf(callee):

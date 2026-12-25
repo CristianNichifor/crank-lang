@@ -6,6 +6,7 @@ import unittest
 
 from crank_lang.backends.c.backend import CBackend, SINGLE_CALL_INLINE_NODES
 from crank_lang.semantics.arena_provenance import walk
+from crank_lang.semantics.interface_facts import calls_growth
 from tools.bench.benchmark_semantic_session import compile_fresh_stable
 
 SOURCE = """
@@ -54,8 +55,8 @@ class FunctionShapeTest(unittest.TestCase):
         self.assertIn("fill", functions)
         for fn in functions.values():
             count, called = self.expected(fn)
-            self.assertEqual(backend.grows_storage(fn), CBackend.calls_growth(backend.ir, fn), fn.value)
-            self.assertEqual(CBackend.calls_growth(backend.ir, fn, called), CBackend.calls_growth(backend.ir, fn))
+            self.assertEqual(backend.grows_storage(fn), calls_growth(backend.ir, fn), fn.value)
+            self.assertEqual(calls_growth(backend.ir, fn, called), calls_growth(backend.ir, fn))
             if fn.value in single: self.assertLessEqual(count, SINGLE_CALL_INLINE_NODES)
             if backend.borrowed_lookup(fn): self.assertLessEqual(count, backend.LOOKUP_NODES)
         self.assertNotIn("twice", single)  # two call sites

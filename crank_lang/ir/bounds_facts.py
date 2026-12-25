@@ -1232,7 +1232,7 @@ def callee_result_bounds(call, ir, cache):
     if fn is None:
         return frozenset()
     if callee.value not in cache:
-        from crank_lang.backends.shared.place_addresses import address_taken_bindings
+        from crank_lang.semantics.place_addresses import address_taken_bindings
         cache[callee.value] = result_below_parameters(fn, address_taken_bindings(fn, ir))
     return cache[callee.value]
 

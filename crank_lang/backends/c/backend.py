@@ -1389,22 +1389,11 @@ class CBackend(NativeBoundsFacts):
         cache = self.__dict__.setdefault("_grows_storage", {})
         if fn.value not in cache:
             called, functions = self.function_shape(fn)[1], self.ir.functions
-            # calls_growth() with every walk it would make already done.
+            # interface_facts.calls_growth() with every walk it would make already done.
             cache[fn.value] = "buffer.grow" in called or (
                 ("buffer.push" in called or "buffer.append" in called)
                 and any("buffer.grow" in self.linkage_facts(functions[name])[2] for name in called if name in functions))
         return cache[fn.value]
-    @staticmethod
-    def calls_growth(ir, fn, called=None):
-        # called: the names fn's call nodes name, when the caller already walked fn.
-        from crank_lang.semantics.arena_provenance import walk
-        if called is None: called = {ir.call_parts(n)[0] for n in walk(fn) if n.kind == "call"}
-        if "buffer.grow" in called: return True
-        # An insert whose push grows by itself is still that slow path when it
-        # may also rebuild an index (core.map append, core.key_map append).
-        return bool(called & {"buffer.push", "buffer.append"}) and any(
-            n.kind == "call" and ir.call_parts(n)[0] == "buffer.grow"
-            for name in called if name in ir.functions for n in walk(ir.functions[name]))
     RECURSION_LEAF_NODES = 96
     def recursion_leaf(self, fn):
         """A fallible leaf that only functions in a call cycle call, with a mid-sized body.
@@ -4658,7 +4647,7 @@ class CBackend(NativeBoundsFacts):
                     if self.kept_checks is None:
                         self.kept_checks = []
                     first_check = len(self.kept_checks)
-                from crank_lang.backends.shared.place_addresses import address_taken_bindings
+                from crank_lang.semantics.place_addresses import address_taken_bindings
                 self.address_taken = address_taken_bindings(fn, self.ir, index=body_index)
                 self.reset_bounds_facts(fn, body_index)
                 self.shared_slices = {p.attrs["binding"] for p in fn.attrs["params"]

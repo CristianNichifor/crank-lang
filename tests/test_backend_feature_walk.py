@@ -44,7 +44,7 @@ class BackendFeatureWalkTests(unittest.TestCase):
                          [("b", 1), ("a", 2), ("c", 4)])
 
     def test_address_walk_reaches_fields_and_both_branches(self):
-        from crank_lang.backends.shared.place_addresses import address_taken_bindings
+        from crank_lang.semantics.place_addresses import address_taken_bindings
 
         def borrow(binding):
             name = Node("name", self.token, attrs={"binding": binding})

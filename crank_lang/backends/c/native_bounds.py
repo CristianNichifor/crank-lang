@@ -22,7 +22,7 @@ def _source_text(node):
 
 def _analysis():
     # Imported on first use; the walks are shared with the Direct Wasm emitter.
-    from crank_lang.backends.shared import place_addresses as memory
+    from crank_lang.semantics import place_addresses as memory
     return memory
 
 
