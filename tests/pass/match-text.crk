@@ -1,0 +1,127 @@
+// Strings as arms: a str or a []u8 is compared byte by byte, and the value is evaluated once.
+import "base:mem"
+import "core:text" as texts
+
+error Fault { include mem.Error, Refused }
+
+enum Word { Fn, Let, Mut, For, Else, Other }
+
+// Each arm of one word leaves: it stands where its word is found.
+fn word(text: []u8) -> Word {
+    match text {
+        "fn" { return Word.Fn }
+        "let" { return Word.Let }
+        "mut" { return Word.Mut }
+        "for" { return Word.For }
+        "else" { return Word.Else }
+        _ { return Word.Other }
+    }
+}
+
+type Options { count: bool, name: bool, rest: usize }
+
+// Few words: a chain.
+fn option(options: mut Options, text: str) {
+    match text {
+        "--" { options.rest += 1 }
+        "--count", "-c" { options.count = true }
+        "--name", "-n" { options.name = true }
+        _ {}
+    }
+}
+
+// Several words of one length and arms of several lengths: a search for the number of the arm.
+fn group(text: str) -> i32 {
+    mut found: i32 = 0
+    match text {
+        "a", "bb", "\x63cc" { found = 1 }
+        "", "abe" { found = 2 }
+        "b", "abc", "abd", "xbd", "é" { found = 3 }
+        "line\n", "\"", "\\" { return 4 }
+        "a text that is longer than two words" {}
+        "stop" { return -4 }
+        _ { found = -1 }
+    }
+    return found * 10
+}
+
+fn next(turns: mut i32) -> str {
+    turns += 1
+    return "two"
+}
+
+// An arm may change what the text was read from.
+fn change(b: mut Buffer(u8)) {
+    match view(b) {
+        "abc" { b[0] = 'z' }
+        "zbc", "ybc" { b[1] = 'z' }
+        "zzc" { for i in 0..b.len { b[i] = '.' } }
+        _ { for i in 0..b.len { b[i] = 'a' } }
+    }
+}
+
+fn length(b: Buffer(u8)) -> usize { return b.len }
+
+// Or move it.
+fn hand_over(b: Buffer(u8)) -> Fault!usize {
+    defer print("handed over")
+    match view(b) {
+        "one" { return length(move b) }
+        "two" { return length(move b) + 100 }
+        "six" { fail Fault.Refused }
+        _ {}
+    }
+    return b.len + 1000
+}
+
+fn scan(lines: str) -> i32 {
+    mut sum: i32 = 0
+    for at in 0..lines.len / 3 {
+        match view(lines)[at * 3..at * 3 + 3] {
+            "add" { sum += 1 }
+            "dec" { sum -= 1 }
+            "nop", "rem" { continue }
+            "end" { break }
+            _ { return -1 }
+        }
+        sum += 10
+    }
+    return sum
+}
+
+fn either(comptime T: Type, name: []u8, first: T, second: T) -> T {
+    match name {
+        "first" { return first }
+        _ { return second }
+    }
+}
+
+fn main() -> Fault!void {
+    for text in [7]str { "fn", "let", "mut", "for", "else", "els", "" } { print(word(view(text))) }
+    mut options = Options { count: false, name: false, rest: 0 }
+    for text in [5]str { "--", "-n", "-", "--count", "--" } { option(mut options, text) }
+    print(options.count, options.name, options.rest)
+    for text in [16]str { "a", "bb", "ccc", "", "abe", "b", "abc", "abd", "xbd", "é", "line\n", "\"", "\\", "stop", "a text that is longer than two words", "abf" } {
+        print(group(text))
+    }
+    mut turns: i32 = 0
+    match next(mut turns) {
+        "one", "two" { print("once", turns) }
+        _ { print("never", turns) }
+    }
+    mut heap = system_allocator()
+    mut b = try clone(mut heap, view("abc"))
+    for turn in 0..5 {
+        change(mut b)
+        print(b[0] as i32, b[1] as i32, b[2] as i32)
+    }
+    print(try hand_over(try clone(mut heap, view("two"))), hand_over(try clone(mut heap, view("six"))) catch 6, try hand_over(move b))
+    print(scan("addnopaddenddec"), scan("decxxx"), scan("remadd"))
+    print(either(i32, view("first"), 1, 2), either(str, view("last"), "one", "two"))
+    let owned = texts.from_bytes(try clone(mut heap, view("ok"))) catch |_e| { fail Fault.Refused }
+    match texts.as_bytes(owned) {
+        "ok" { print("text") }
+        _ { print("no text") }
+    }
+    print(live_allocations())
+}

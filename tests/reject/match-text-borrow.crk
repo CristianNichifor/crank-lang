@@ -1,0 +1,8 @@
+// expect: E704
+fn f(t: str) {
+    match borrow t {
+        "a" { print(1) }
+        _ {}
+    }
+}
+fn main() { f("a") }

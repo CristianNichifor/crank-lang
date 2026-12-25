@@ -163,6 +163,27 @@ fn f() { match a { E.A { x }, x {} } }
 fn f() { match a { E.A { x }, E.B { x }, {} } }
 fn f() { match a { E.A { x: F.B } {} } }
 fn f() { match a { _ {} E.A {} } }
+fn f() { match a { "a", _ {} } }
+fn f() { match a { "a" {} E.A {} } }
+fn f() { match a { E.A {} "a" {} } }
+fn f() { match a { E.A, "a" {} } }
+fn f() { match a { "a" {} 1 {} } }
+fn f() { match a { "a", true {} } }
+fn f() { match a { 1, "a" {} } }
+fn f() { match a { -1 {} "a" {} } }
+fn f() { match a { 1..="a" {} } }
+fn f() { match a { "a"..="b" {} } }
+fn f() { match a { "a".."b" {} } }
+fn f() { match a { "a\q" {} } }
+fn f() { match a { "a\q", 1 {} } }
+fn f() { match a { "a\q"..="b" {} } }
+fn f() { match a { "\xff" {} } }
+fn f() { match a { "a" + "b" {} } }
+fn f() { match a { "a" if b {} } }
+fn f() { match a { "a" {} N {} } }
+fn f() { match a { _ {} "a" {} } }
+fn f() { match borrow a { "a" {} } }
+fn f() { match a { "a", } }
 fn f() { g([]fn()) }
 fn f() { g([][]ref u8) }
 fn f() { g([]Buffer([2]u8)) }

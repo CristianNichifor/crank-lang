@@ -23,6 +23,9 @@ errors first. Literal ranges and missing cases inside nested patterns need
 manual arms. An empty match supports a simple named scrutinee when the
 enum name resolves directly.
 
+A match on text without its wildcard arm (E702) gets `_ { assert(false) }`: no list of
+texts is complete. A match on numbers needs a manual arm.
+
 The existing branch keeps its behavior after the edit.
 
 ```crk test

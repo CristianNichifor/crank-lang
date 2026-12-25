@@ -1,0 +1,8 @@
+// expect: E704
+fn f(b: ref Buffer(u8)) {
+    match b {
+        "a" { print(1) }
+        _ {}
+    }
+}
+fn main() {}

@@ -1,0 +1,9 @@
+// expect: E701
+fn f(t: str) -> i32 {
+    match t {
+        "a", "b" { return 1 }
+        "c", "a" { return 2 }
+        _ { return 3 }
+    }
+}
+fn main() { print(f("a")) }

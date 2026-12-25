@@ -102,6 +102,20 @@ test "enums" {
 }
 ```
 
+`match` also takes numbers and strings. A `str` or a `[]u8` needs `_` at the end.
+
+```crk test
+fn size(name: str) -> i32 {
+    match name {
+        "s", "small" { return 1 }
+        "l", "large" { return 3 }
+        _ { return 2 }
+    }
+}
+
+test "text" { assert_equal(size("large"), 3) }
+```
+
 ## 5. Errors
 
 An error is a value of an `error` enum. A function that returns `E!T` gives a `T` or an

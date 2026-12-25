@@ -24,7 +24,7 @@ DECLARATIONS = {"fn", "foreign_allocator", "type", "context", "enum"}
 # Where a declaration stands, and how its module spells it. Anything else that
 # the parser or the loader notes on a node is part of the interface, so a new
 # attribute changes hashes until it is listed here, and is never left out.
-_LEFT_OUT = {"token", "body_end", "rest_arm", "wildcard_arm", "module_id", "declaration_id", "export", "export_core", "named_fields"}
+_LEFT_OUT = {"token", "body_end", "first_arm", "rest_arm", "wildcard_arm", "module_id", "declaration_id", "export", "export_core", "named_fields"}
 # Locals that the parser and the loader make are named by their place in the source.
 _PLACED = re.compile(r"(@\w*?_|\w+__(?:start|end|cursor)_)\d+(?:_\d+)?")
 _WORD = re.compile(r"[\w@]+")

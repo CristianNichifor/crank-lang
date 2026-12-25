@@ -128,6 +128,17 @@ class WatchTests(unittest.TestCase):
             self.write("late.wasm.crk", "pub fn answer() -> i32 { return 42 }\n")))
         self.assertEqual(watch.play(), [(0, []), (1, ["main.crk"]), (0, ["late.crk"]), (1, ["late.crk"]), (1, ["late.crk"]), (1, ["late.wasm.crk"])])
 
+    def test_a_match_on_text(self):
+        words = ('pub fn word(t: []u8) -> i32 {\n    match t {\n        "aaa", "x" { return 1 }\n        "abb" { return 2 }\n'
+                 '        "acc" { return 3 }\n        _ { return 0 }\n    }\n}\n')
+        self.write("words.crk", words)()
+        self.entry.write_text('import words.{word}\nfn main() { match "a" { "a" { print(word(view("abb"))) } _ {} } }\n')
+        watch = Script(self, [self.entry], self.spaced(
+            self.write("words.crk", words.replace('"acc"', '"\\x61bb"')),
+            self.write("words.crk", words.replace("return 2", "return 7")),
+            self.write("words.crk", words.replace("        _ { return 0 }\n", ""))))
+        self.assertEqual(watch.play(), [(0, []), (1, ["words.crk"]), (0, ["words.crk"]), (1, ["words.crk"])])
+
     def test_a_file_per_target(self):
         (self.folder / "place.native.crk").write_text("pub fn place() -> i32 { return 1 }\n")
         (self.folder / "place.wasm.crk").write_text("pub fn place() -> i32 { return 2 }\n")

@@ -98,6 +98,26 @@ class MatchActions(unittest.TestCase):
                 self.assertIn("E192", [d["code"] for d in diagnostics])
                 self.assertEqual(self.actions(diagnostics), [])
 
+    def test_text_gets_its_wildcard_arm(self):
+        for source, wanted in (
+                ('fn f(t: str) {\r\n    match t {\r\n        "}", "a" { print("🌐") }\r\n    }\r\n}\r\n', "        _ { assert(false) }\r\n"),
+                ('fn f(t: []u8) { match t { "a" {} "b" {} } }', "\n    _ { assert(false) }\n")):
+            with self.subTest(source=source):
+                self.open(self.entry, source)
+                diagnostics = self.diagnostics()
+                self.assertEqual([d["code"] for d in diagnostics], ["E702"])
+                action, = self.actions(diagnostics)
+                uri = self.entry.as_uri()
+                edit, = action["edit"]["changes"][uri]
+                self.assertEqual(edit["newText"], wanted)
+                self.server.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": uri}, "contentChanges": [{"range": edit["range"], "text": edit["newText"]}]}})
+                self.assertEqual(self.diagnostics(), [])
+        # A match on numbers may cover its type without one.
+        self.open(self.entry, "fn f(n: i32) { match n { 1 {} } }")
+        self.assertEqual([d["code"] for d in self.diagnostics()], ["E702"])
+        self.assertEqual(self.actions(self.diagnostics()), [])
+
     def test_declines_synthetic_inner_match(self):
         self.open(self.entry, "enum Op { A, B } enum Token { Op(Op) } "
                               "fn f(t: Token) { match t { Token.Op(Op.A) {} } }")

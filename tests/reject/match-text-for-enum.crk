@@ -1,0 +1,9 @@
+// expect: E701
+enum E { A, B }
+fn f(t: E) {
+    match t {
+        "A" { print(1) }
+        _ {}
+    }
+}
+fn main() { f(E.A) }

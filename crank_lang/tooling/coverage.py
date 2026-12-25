@@ -7,6 +7,7 @@ left out.
 from pathlib import Path
 
 from crank_lang.frontend.frontend import Node
+from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.modules import BUNDLED_CORE
 from crank_lang.interpreter.runtime import Interpreter, Propagate
 
@@ -30,7 +31,7 @@ def is_catch_test(node):
 def is_branch(node):
     """An if that the source wrote as a choice: not the scope of a match or the step of a range loop."""
     return (node.kind == "if" and not node.attrs.get("latched") and not node.attrs.get("match_scope")
-            and not node.attrs.get("range_exit")
+            and not node.attrs.get("range_exit") and not node.attrs.get("text_search")
             and not is_catch_test(node) and bool(node.children) and node.children[0].kind != "literal")
 
 
@@ -97,11 +98,15 @@ class Sites:
             self.branch(node.attrs["body"], node.token, f"{at} error")
             self.branch(node.attrs["else"], node.token, f"{at} value")
         if is_arm_test(node):
-            if node.attrs.get("literal_arm"): self.synthetic.add(id(node.children[0]))
+            if node.attrs.get("literal_arm"): self.synthetic.update(id(part) for part in nodes_of(node.children))
             # The line of an arm runs when the arm is chosen, not when its tag is tested.
             self.arm_tests.add(id(node))
             self.branch(node.attrs["body"], node.token, "arm")
             # The last arm (or the wildcard) has no test of its own: it is what the else holds.
+            if "rest_arm" in node.attrs: self.branch(node.attrs["else"], node.attrs["rest_arm"], "arm")
+        elif node.attrs.get("text_search"):
+            # The search of a match on text (text_match.py): only the bodies of the arms are in the source.
+            if "first_arm" in node.attrs: self.branch(node.attrs["body"], node.attrs["first_arm"], "arm")
             if "rest_arm" in node.attrs: self.branch(node.attrs["else"], node.attrs["rest_arm"], "arm")
         elif is_branch(node):
             self.branch(node.attrs["body"], node.token, "then")

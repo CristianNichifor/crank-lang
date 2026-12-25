@@ -140,6 +140,8 @@ pub error Reason {
     WildcardArm = "E700: The wildcard arm _ must be the single last arm",
     WildcardAlone = "E700: The wildcard arm _ stands alone",
     LiteralArm = "E701: Literal arms cannot be mixed with variant arms",
+    TextArm = "E701: Text arms cannot be mixed with number or bool arms",
+    TextRange = "E701: A text arm takes no range",
     LiteralValue = "E701: Match arms take integer or bool literals",
     PatternNested = "E703: A field pattern binds a name; match the field's value in the arm body",
     BorrowLiteral = "E704: match borrow requires an enum value",
