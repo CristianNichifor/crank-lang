@@ -141,15 +141,20 @@ the secret of a long-lived map, copy it into a new one.
 
 ### 4. What the hash does not solve
 
-- **Removal has its own attack, also with a perfect hash.** When the key slab is
-  full and half of it is removed keys, `compact` finds each entry by where its key
-  *starts*, in the index as scratch space. Whoever chooses the key lengths chooses
-  those places. Measured: 24,576 keys of 4 bytes between 7,808 removed keys of 256
-  (2 MB sent), then one insert: 5,024 million instructions, 0.6 s. `core:map`
-  does the same. The prototype's `make_room` copies the live keys to a new slab in
-  entry order before `append` can compact: about 2 million. It is generic code that only
-  `core:keyed_map` calls. Price: it needs a second slab, so under a memory limit an
-  insert can fail with `OutOfMemory` where `core:map` would compact in place.
+- **Removal had its own attack, also with a perfect hash. Repaired in `core:map`.**
+  When the key slab is full and half of it is removed keys, `compact` moves the live
+  ones down. It found each entry by where its key *starts*, in the index as scratch
+  space, and whoever chooses the key lengths chooses those places. Measured: 24,576
+  keys of 4 bytes between 7,808 removed keys of 256 (2 MB sent), then one insert:
+  5,024 million instructions, 0.6 s. Now a key of four bytes or more lends its
+  first four to the number of its entry while the entry keeps those bytes, and a
+  shorter key waits in its entry whole. So `compact` is linear for any lengths,
+  needs no memory and leaves the index alone: 2.6 million. `core:keyed_map` gets this
+  with the shared code. The prototype's `make_room`, a copy into a second slab, is
+  not needed: under a memory limit it could fail where `core:map` compacts in place.
+- **A map at its memory limit.** When the key slab cannot grow, an insert without
+  room compacts for any number of removed bytes. A caller who removes and inserts
+  one short key in turn then makes each insert walk the whole map. The limits below bound it.
 - **Number and length of keys.** The hash makes the work linear, not the memory
   small. The server tests `keyed_map.len(m)` and `key.len` before it inserts and
   answers 4xx or drops the oldest. No limit argument in `new`: only the caller
@@ -196,18 +201,17 @@ against 36,264 bytes, Direct Wasm 11,481 against 9,097.
 | | Step | Proof |
 | --- | --- | --- |
 | K1 | `core:siphash` | vectors from CPython and the 2012 paper on four backends, each length 0 to 69; `ZeroKey`, `KeyLength`; no random import without `fresh`; freestanding build |
-| K2 | `core:keyed_map`, `make_room`, `pub(package)` in `core:map` | generated code of all `core:map` users as in 1; random operations against `core:map` on four backends; owning values, every failed allocation, sanitizers; instruction ceilings for the chosen keys and for the removal case |
+| K2 | `core:keyed_map`, `pub(package)` in `core:map` | generated code of all `core:map` users as in 1; random operations against `core:map` on four backends; owning values, every failed allocation, sanitizers; instruction ceilings for the chosen keys; the removal case is a test of `core:map` |
 | K3 | Reference pages, the plain-key example, the limits of 4, a warning in [map.md](../reference/map.md) | documentation tests |
 | K4 | First user: the server that keeps names from strangers | its load test with chosen keys |
 
-K1 merges alone. K2 without `make_room` would promise too much. No step needs a
-compiler change. Not proven yet: failed allocations, sanitizers, Windows and macOS.
+K1 merges alone. No step needs a compiler change. Not proven yet: failed allocations, sanitizers, Windows and macOS.
 
 ### 7. For the owner
 
 1. Build K1 to K3 now, or with the first server that needs them? Recommended: with it.
-2. Repair removal in `core:map` as well? Layout, lookup speed and seed would stay,
-   but its generated code changes. Recommended: yes, as a change of its own.
+2. Repair removal in `core:map` as well? Decided and built: layout, lookup speed and
+   seed stay.
 3. Is UTF-8 text enough for the keyed map at first? Recommended: yes.
 
 ## Measured cost of the seeded hash

@@ -1,0 +1,195 @@
+// Fixture for tests/test_map_compaction.py: maps whose removed keys leave many times.
+import "base:mem"
+import "core:map"
+import "core:text"
+
+error Error { include map.Error, include mem.ArenaError }
+
+// Four letters that count, before the filler that out holds. Some keys begin with a longer code point.
+fn spell(out: mut []u8, id: usize, first: u8, wide: bool) {
+    mut rest = id
+    mut i: usize = 0
+    while i < 4 and i < out.len {
+        out[i] = 'a' + (rest % 26) as u8
+        rest = rest / 26
+        i += 1
+    }
+    if out.len > 3 { out[3] = first + (id / 17576) as u8 }
+    if !wide or out.len < 2 { return }
+    let last = 128 + (id % 64) as u8
+    if out.len == 2 {
+        out[0] = 195
+        out[1] = last
+    } else if out.len == 3 {
+        out[0] = 226
+        out[1] = 130
+        out[2] = last
+    } else {
+        out[0] = 240
+        out[1] = 159
+        out[2] = 152
+        out[3] = last
+    }
+}
+
+fn size_of_key(kind: u32, id: usize) -> usize {
+    if kind == 0 { return ([8]usize { 0, 1, 2, 3, 4, 5, 8, 40 })[id % 8] }
+    if kind == 1 { return 1 }
+    if kind == 2 { return 4 }
+    if kind == 3 { return ([4]usize { 1, 3, 300, 2 })[id % 4] }
+    return ([4]usize { 65536, 3, 65535, 70000 })[id % 4]
+}
+
+fn fold(digest: u64, value: u64) -> u64 { return int.wrapping_mul(digest ^ value, 1099511628211) }
+
+// Every entry in order: value and key.
+fn contents(m: ref map.Map(u32)) -> u64 {
+    mut digest: u64 = 7
+    for entry in m {
+        digest = fold(digest, entry.value as u64)
+        digest = fold(digest, text.hash_bytes_unstable(map.key_of(m, entry)))
+    }
+    return digest
+}
+
+// One operation: the value taken or replaced, 0 for an absent key, 1 for a set.
+fn apply(m: mut map.Map(u32), what: usize, key: []u8, value: u32) -> map.Error!u32 {
+    if what == 0 {
+        try map.set(mut m, key, value)
+        return 1
+    }
+    if !map.contains(m, key) { return 0 }
+    if what == 1 { return try map.take(mut m, key) }
+    if what == 2 { return try map.take_ordered(mut m, key) }
+    if what == 3 { return try map.update(mut m, key, value) }
+    assert(map.remove(mut m, key))
+    return 2
+}
+
+type Turn { what: usize, id: usize, wide: bool }
+
+// Pseudorandom turns: 64 that mostly insert, then 64 that mostly remove.
+fn turn(state: mut u64, step: usize, keys: usize) -> Turn {
+    state = int.wrapping_add(int.wrapping_mul(state, 6364136223846793005), 1442695040888963407)
+    let drawn = (state >> 33) as usize
+    let grow = [8]usize { 0, 0, 0, 0, 0, 1, 2, 3 }
+    let shrink = [8]usize { 0, 0, 4, 4, 1, 1, 2, 3 }
+    mut what = grow[drawn % 8]
+    if step / 64 % 2 == 1 { what = shrink[drawn % 8] }
+    let id = drawn / 8 % keys
+    return Turn { what, id, wide: id % 5 == 0 }
+}
+
+// A refused insert is tried again: it must have left the map as it was.
+fn churn(kind: u32, seed: u32, steps: u32, keys: u32) -> Error!u64 {
+    mut heap = system_allocator()
+    mut raw = try buffer.fill(mut heap, 70000, 'z')
+    mut m = try map.new(u32, mut heap, 0)
+    mut state = seed as u64
+    mut digest: u64 = 1
+    for step in 0..steps as usize {
+        let next = turn(mut state, step, keys as usize)
+        let size = size_of_key(kind, next.id)
+        spell(mut raw[0..size], next.id, 'a', next.wide)
+        mut tries: usize = 0
+        while true {
+            let done = apply(mut m, next.what, raw[0..size], step as u32 + 10) catch |e| {
+                assert(e == map.Error.OutOfMemory and tries < 4)
+                tries += 1
+                continue
+            }
+            digest = fold(digest, done as u64)
+            break
+        }
+        if step % 16 == 15 { digest = fold(digest, contents(m)) }
+    }
+    return digest
+}
+
+export extern "C" fn churned(kind: u32, seed: u32, steps: u32, keys: u32) -> u32 {
+    // The storage at the start may be refused too.
+    for _try in 0..3 {
+        let digest = churn(kind, seed, steps, keys) catch { continue }
+        assert_equal(live_allocations(), 0)
+        return int.truncate(u32, digest ^ digest >> 32)
+    }
+    return 0
+}
+
+// The same turns in an arena that is too small, beside a map with room. How
+// often an insert was refused.
+fn squeeze(kind: u32, seed: u32, steps: u32, keys: u32, bytes: u32) -> Error!u32 {
+    mut heap = system_allocator()
+    mut raw = try buffer.fill(mut heap, 70000, 'z')
+    mut space = try arena(mut heap, bytes as usize)
+    mut tight = try map.new(u32, mut space, 0)
+    mut loose = try map.new(u32, mut heap, 0)
+    mut state = seed as u64
+    mut refused: u32 = 0
+    for step in 0..steps as usize {
+        let next = turn(mut state, step, keys as usize)
+        let size = size_of_key(kind, next.id)
+        spell(mut raw[0..size], next.id, 'a', next.wide)
+        let done = apply(mut tight, next.what, raw[0..size], step as u32 + 10) catch |e| {
+            assert(e == map.Error.OutOfMemory)
+            refused += 1
+            assert_equal(contents(tight), contents(loose))
+            continue
+        }
+        assert_equal(done, try apply(mut loose, next.what, raw[0..size], step as u32 + 10))
+        if step % 16 == 15 { assert_equal(contents(tight), contents(loose)) }
+    }
+    return refused
+}
+
+export extern "C" fn squeezed(kind: u32, seed: u32, steps: u32, keys: u32, bytes: u32) -> u32 {
+    let refused = squeeze(kind, seed, steps, keys, bytes) catch { return 4294967295 }
+    assert_equal(live_allocations(), 0)
+    return refused
+}
+
+// Layers of live keys and longer keys that all leave. When a layer has as many
+// bytes as the index has slots, the live keys of all layers start at the same
+// places of it. The last insert finds the key
+// slab full: last is 0 without it, 1 with it and 2 to read every key afterwards.
+fn pile(room: u32, layers: u32, live: u32, live_size: u32, gone: u32, gone_size: u32, last: u32) -> Error!u32 {
+    mut heap = system_allocator()
+    mut raw = try buffer.fill(mut heap, 70000, 'z')
+    mut m = try map.new(u32, mut heap, room as usize)
+    for layer in 0..layers {
+        for i in 0..live {
+            spell(mut raw[0..live_size as usize], (layer * live + i) as usize, 'a', false)
+            try map.add(mut m, raw[0..live_size as usize], layer * live + i)
+        }
+        for i in 0..gone {
+            spell(mut raw[0..gone_size as usize], (layer * gone + i) as usize, 'A', false)
+            try map.add(mut m, raw[0..gone_size as usize], 0)
+        }
+    }
+    for i in 0..layers * gone {
+        spell(mut raw[0..gone_size as usize], i as usize, 'A', false)
+        assert(map.remove(mut m, raw[0..gone_size as usize]))
+    }
+    if last == 0 { return map.len(m) as u32 }
+    try map.add(mut m, "one more", 0)
+    if last == 1 { return map.len(m) as u32 }
+    for i in 0..layers * live {
+        spell(mut raw[0..live_size as usize], i as usize, 'a', false)
+        assert_equal(try map.get(m, raw[0..live_size as usize]), i)
+    }
+    return map.len(m) as u32
+}
+
+export extern "C" fn piled(room: u32, layers: u32, live: u32, live_size: u32, gone: u32, gone_size: u32, last: u32) -> u32 {
+    let count = pile(room, layers, live, live_size, gone, gone_size, last) catch { return 0 }
+    assert_equal(live_allocations(), 0)
+    return count
+}
+
+fn main() {
+    for kind in 0..4 {
+        for seed in 1..4 { print(churned(kind as u32, seed as u32, 3000, 90)) }
+        assert(squeezed(kind as u32, 5, 3000, 90, [4]u32 { 1500, 700, 3000, 5000 }[kind as usize]) > 0)
+    }
+    print(churned(4, 1, 200, 12))
+}

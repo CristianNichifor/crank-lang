@@ -72,10 +72,11 @@ operation O(n) and n inserts O(n^2). Correctness never depends on the hash.
 All three removal operations close the gap in the index and in the entries, and leave
 the key's bytes behind, marked as removed. The bytes are reclaimed when the key
 slab is full, at least half of it belongs to removed keys, and the removed bytes
-are at least as many as the index has slots, so a map reserved for many keys
-does not walk its index for a few bytes. They are also reclaimed when the slab
-cannot grow. The live keys move down in place, with the index as scratch space,
-so this needs no second buffer. Until then the key slab holds the live bytes,
+are at least as many as the index has slots, so a map with many keys does not
+walk its entries for a few bytes. They are also reclaimed when the slab
+cannot grow. The live keys move down in place, in one walk over the entries and
+one over the key bytes, whatever the lengths of the keys: this needs no second
+buffer and leaves the index alone. Until then the key slab holds the live bytes,
 the removed bytes and its spare room.
 
 ## Growth and failure
