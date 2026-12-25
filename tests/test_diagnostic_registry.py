@@ -2,7 +2,8 @@
 
 The registry is section 3 of docs/design/design-order.md. A code is registered when
 it has a row in a "Code | Meaning" table or falls in a range of the "Assigned"
-column. The "Range" column is a reservation and registers nothing.
+column. The "Range" column is a reservation and registers nothing. The reverse
+holds too: a registered code that nothing raises is in the "State | Codes" table.
 """
 import io
 from pathlib import Path
@@ -66,6 +67,29 @@ def used():
     return found
 
 
+def unraised(text):
+    """Map each code of the "State | Codes" table to retired or reserved."""
+    states, inside = {}, False
+    for line in section(text).splitlines():
+        cells = [cell.strip() for cell in line.strip().strip('|').split('|')] if line.startswith('|') else ['']
+        if cells[:2] == ['State', 'Codes']:
+            inside = True
+        elif not cells[0]:
+            inside = False
+        elif inside and cells[0] in ('retired', 'reserved'):
+            states.update(dict.fromkeys(expand(cells[1]), cells[0]))
+    return states
+
+
+def raised():
+    """Codes in a string of the compiler or of the self-hosted parser. Tools only name codes."""
+    found = {code for code, name in used().items() if name == 'crank.py' or name.startswith('crank_lang/')}
+    for path in (ROOT / 'selfhost').glob('*.crk'):
+        for text in re.findall(r'"([^"\n]*)"', path.read_text()):
+            found |= {kind + number for kind, number in CODE.findall(text)}
+    return found
+
+
 def missing(text, found):
     covered = registered(text)
     return {code: name for code, name in sorted(found.items()) if code not in covered}
@@ -79,6 +103,16 @@ class DiagnosticRegistryTests(unittest.TestCase):
         self.assertEqual({}, absent, ''.join(
             f'\n{code} is used in {name} but has no row or assigned range in {REGISTRY.name} section 3'
             for code, name in absent.items()))
+
+    def test_every_registered_code_is_raised_or_marked(self):
+        text = REGISTRY.read_text()
+        states = unraised(text)
+        self.assertGreater(len(states), 40)
+        found = raised()
+        self.assertEqual([], sorted(registered(text) - found - set(states)),
+                         'registered, but nothing raises these and no State row marks them')
+        self.assertEqual([], sorted(set(states) & found), 'marked retired or reserved, but a source raises these')
+        self.assertEqual([], sorted(set(states) - registered(text)), 'marked, but not registered')
 
     def test_removed_row_is_detected(self):
         text = REGISTRY.read_text()

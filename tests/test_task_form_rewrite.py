@@ -64,7 +64,7 @@ ACCEPTED_SOURCES = {
 }
 # (code, message, line, column) of the one diagnostic each rejected source reports.
 EXPECTED_FAULTS = {'parallel without host': ('E309', 'task.parallel takes the Host capability: task.parallel(host)', 4, 33),
- 'cancel token as operand': ('E309', "This slice binds task.cancel_token(scope) with let at the top level of that scope's block", 5, 34),
+ 'cancel token as operand': ('E309', "task.cancel_token(scope) is bound with let at the top level of that scope's block", 5, 34),
  'cancel token outside its scope': ('E300', 'task.cancel_token names a task scope in lexical scope', 4, 9),
  'request cancel as value': ('E309', 'task.request_cancel(scope) is a statement of a task_scope block', 5, 39),
  'request cancel as operand': ('E309', 'task.request_cancel(scope) is a statement of a task_scope block', 5, 36),
@@ -72,11 +72,11 @@ EXPECTED_FAULTS = {'parallel without host': ('E309', 'task.parallel takes the Ho
  'spawn without try': ('E151', 'spawn is error-valued', 5, 17),
  'spawn without scope': ('E300', 'spawn requires an enclosing task_scope block', 4, 13),
  'spawn as operand outside scope': ('E300', 'spawn requires an enclosing task_scope block', 4, 13),
- 'nested spawn': ('E309', 'This slice binds a spawned task with let at the top level of its task_scope block', 5, 31),
+ 'nested spawn': ('E309', 'A spawned task is bound with let at the top level of its task_scope block', 5, 31),
  'join outside scope': ('E303', 'task.join consumes a handle of the enclosing task scope: task.join(move handle)', 4, 26),
  'join without move': ('E303', 'task.join consumes a handle of the enclosing task scope: task.join(move handle)', 6, 30),
  'join of another name': ('E303', 'task.join consumes a handle of the enclosing task scope: task.join(move handle)', 6, 30),
- 'nested join': ('E309', 'This slice joins a task at the top level of its task_scope block', 6, 40),
+ 'nested join': ('E309', 'A task is joined at the top level of its task_scope block', 6, 40),
  'scope leaves': ('E303', 'tasks cannot leave its task_scope block', 5, 17),
  'handle leaves': ('E303', 'a cannot leave its task_scope block', 6, 17),
  'handle leaves before a later join': ('E303', 'a cannot leave its task_scope block', 6, 17),
@@ -84,7 +84,7 @@ EXPECTED_FAULTS = {'parallel without host': ('E309', 'task.parallel takes the Ho
  'leak before request cancel': ('E303', 'tasks cannot leave its task_scope block', 5, 17),
  'bad policy': ('E309', 'A task scope is task.scope(executor, task.Policy.fail_fast or task.Policy.join_all)', 4, 38),
  'bad scope arity': ('E309', 'A task scope is task.scope(executor, task.Policy.fail_fast or task.Policy.join_all)', 4, 38),
- 'bad time member': ('E309', 'time.unknown is not a function of this slice', 4, 25)}
+ 'bad time member': ('E309', 'time.unknown is not a function', 4, 25)}
 
 
 def rewritten(source, module=task_forms):

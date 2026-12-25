@@ -1026,7 +1026,7 @@ def dyn_slice_argument(ty):
 
 
 def borrowed_type(ty):
-    """The two ephemeral borrowed descriptor forms admitted by this slice."""
+    """The two ephemeral borrowed descriptor forms the checker admits."""
     return isinstance(ty, Ty) and (ty.name == "ref" or (
         ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "ref"))
 
@@ -2049,7 +2049,7 @@ class Parser:
                 name = "task.Error"
                 return Ty("error", self.typ(), Ty(name)) if self.accept("!") else Ty(name)
             if member.text not in {"Cancel", "Executor"}:
-                raise Fault("E309", f"task.{member.text} is not a type of this slice", member,
+                raise Fault("E309", f"task.{member.text} is not a type", member,
                             "The task types are task.Cancel, task.Error and task.Executor.")
             _TASK_FORMS_PARSED[0] = True
             return TASK_CANCEL if member.text == "Cancel" else TASK_EXECUTOR
@@ -2062,7 +2062,7 @@ class Parser:
             member = self.ident()
             time_types = {"Clock": TIME_CLOCK, "Instant": TIME_INSTANT, "Duration": TIME_DURATION}
             if member.text not in time_types:
-                raise Fault("E309", f"time.{member.text} is not a type of this slice", member,
+                raise Fault("E309", f"time.{member.text} is not a type", member,
                             "The time types are time.Clock, time.Instant and time.Duration.")
             _TASK_FORMS_PARSED[0] = True
             return time_types[member.text]
