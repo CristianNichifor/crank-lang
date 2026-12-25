@@ -1,0 +1,6 @@
+// expect: E214
+import handles.{keep}
+
+fn main() -> i32 {
+    return 0
+}

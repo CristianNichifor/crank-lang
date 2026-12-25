@@ -303,6 +303,10 @@ class ModuleUnit(ModuleLoader):
         self.distinct_types |= tables["distinct_types"]
         if tables["host_symbols"] is not None: self.host_symbols = tables["host_symbols"]
 
+    def public_names(self):
+        """Those of this module: the others were checked as units of their own."""
+        return frozenset(self.modules[self.path].values())
+
     def discover(self, path, implicit_modules=()):
         self.trait_table = {}
         try: self.visit(path)

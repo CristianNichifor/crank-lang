@@ -1,0 +1,7 @@
+pub type Handle {
+    raw: MutPtr(u8),
+}
+
+export fn describe(handle: ref Handle) -> i32 {
+    return 1
+}

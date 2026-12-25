@@ -825,22 +825,30 @@ def check_exported_pointers(checker):
     a module boundary; a wrapper exposes slices, owners or extern "C" values
     (INTEROP-DESIGN A.2, UNSAFE-MODEL-DESIGN 4). extern "C" declarations are
     the C boundary itself and keep their pointers.
+
+    The loader clears "export" of an imported declaration, which is not part of
+    the program's surface; public_names has those of every module.
+
+    A private field of a type with a Cleanup impl may hold one: no other module can
+    read it or make such a value, and none can copy it, so it is released once.
     """
+    public = getattr(checker, "public_names", ())
     for n in checker.program.children:
-        if not n.attrs.get("export") or n.attrs.get("foreign"): continue
+        if not (n.attrs.get("export") or n.value in public) or n.attrs.get("foreign"): continue
         if n.kind == "fn":
             for p in n.attrs.get("params", []):
                 if mentions_raw_pointer(p.attrs.get("type")):
-                    checker.fail("E214", f"Exported function {n.value} takes a raw pointer in {p.value}", p,
+                    checker.fail("E214", f"Exported function {checker.type_name(n.value)} takes a raw pointer in {p.value}", p,
                                  "Keep the pointer inside the module: export a function over slices or owners.")
             if mentions_raw_pointer(n.attrs.get("return")):
-                checker.fail("E214", f"Exported function {n.value} returns a raw pointer", n,
+                checker.fail("E214", f"Exported function {checker.type_name(n.value)} returns a raw pointer", n,
                              "Keep the pointer inside the module: export a function over slices or owners.")
         elif n.kind == "type" and not n.attrs.get("c_layout"):
             for field in n.children:
-                if mentions_raw_pointer(field.attrs.get("type")):
-                    checker.fail("E214", f"Exported type {n.value} has the raw pointer field {field.value}", field,
-                                 "Keep the record private to the module, or store an index or handle instead.")
+                if mentions_raw_pointer(field.attrs.get("type")) and not (field.attrs.get("private") and n.attrs.get("drop")):
+                    checker.fail("E214", f"Exported type {checker.type_name(n.value)} has the raw pointer field {field.value}", field,
+                                 "Make the field private and implement cleanup.Cleanup for the type to release what it points to, "
+                                 "or keep the record private to the module.")
 
 
 def plain_pointee(ty):
