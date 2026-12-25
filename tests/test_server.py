@@ -1,0 +1,645 @@
+"""core:server: one loop for thousands of connections behind crank-stream --listen (slice S1 of large-servers-design.md).
+
+The cases are those of section 8 of the design. A case that needs a waiting client or a full table
+never sleeps for it: it asks the service, or waits for what the kernel reports."""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from tests.test_listener import HOST, LOCAL, LONG, connect, crank_stream, has_ipv6, read_all, reset, said
+from tools.connected_stream import _listen
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests/fixtures/server"
+LINUX = sys.platform == "linux"
+NIGHTLY = os.environ.get("CRANK_NIGHTLY") == "1"
+NO_GRANT = "open: the launcher granted no listener for a server"
+HIDDEN = "variable: environment variable not set"
+# As in tests/test_listener.py: one name twice, which no dictionary can hold.
+TWICE = """
+import ctypes, sys
+program, first, second = (word.encode() for word in sys.argv[1:4])
+words = (ctypes.c_char_p * 2)(program, None)
+entries = (ctypes.c_char_p * 3)(b"CRANK_SERVE=" + first, b"CRANK_SERVE=" + second, None)
+ctypes.CDLL(None, use_errno=True).execve(program, words, entries)
+sys.exit(99)
+"""
+
+# What the program holds without a client: the standard streams, the door, the queue and the bell.
+EMPTY = 6
+
+BUILDS = {}
+_folder = None
+
+
+def compiled(name, *flags, memory_limit=None):
+    """The program with the sanitizers, or with flags in place of them."""
+    from crank_lang.backends.c.backend import CBackend
+    folder = Path(_folder.name) / f"{name}-{len(BUILDS)}"
+    folder.mkdir()
+    emitter = CBackend(_listen.lowered(FIXTURES / f"{name}.crk")[0])
+    emitter.memory_limit = memory_limit
+    limit = f"#define UNI_MEMORY_LIMIT {memory_limit}ULL\n" if memory_limit else ""
+    (folder / "program.c").write_text(limit + emitter.generate()[0])
+    flags = flags or ("-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
+    subprocess.run(["clang", "-std=c11", *flags, folder / "program.c", "-lm", "-o", folder / "program"], check=True)
+    return folder / "program"
+
+
+def setUpModule():
+    """Each program is built once, with the address, undefined-behaviour and leak sanitizers."""
+    global _folder
+    if not LINUX or not shutil.which("clang"): return
+    _folder = tempfile.TemporaryDirectory(prefix="crank-server-")
+    for name in ("lines", "echo", "probe"): BUILDS[name] = compiled(name)
+    BUILDS["plain"] = compiled("lines", "-O2")
+    # Enough for the table and the clients of the tests, too little for one answer of 8 MB.
+    BUILDS["bounded"] = compiled("lines", "-O2", memory_limit=8_000_000)
+
+
+def tearDownModule():
+    if _folder is not None: _folder.cleanup()
+
+
+@contextmanager
+def served(name, *arguments, places=8, ranges=("127.0.0.0/8",), local=LOCAL, text=None, before=None, environment=None):
+    """The built program behind a listener on a port of the system. Gives (child, port).
+    before gets the port while the listener has no program yet: its clients wait at the door."""
+    family, address, _ = _listen.local_endpoint(f"[{local}]:0" if ":" in local else f"{local}:0")
+    with tempfile.TemporaryDirectory() as cwd, _listen.bound_listener(family, address, 0, places) as listener:
+        port = listener.getsockname()[1]
+        if text is None:
+            text = _listen.grant_text(listener.fileno(), places, address, port, _listen.peer_ranges(list(ranges), address))
+        if before is not None: before(port)
+        child = _listen.start(BUILDS[name], [str(word) for word in arguments], cwd, listener, text.format(fd=listener.fileno(), port=port),
+                              _listen.SERVER_VARIABLE, stdout=subprocess.PIPE, **(environment or {}))
+        with child:
+            listener.close()
+            try: yield child, port
+            finally:
+                if child.poll() is None: child.kill()
+                child.stdout.close()
+
+
+def ask(peer, line):
+    """Send one line and give the line that comes back."""
+    peer.sendall(line + b"\n")
+    return answer(peer)
+
+
+def answer(peer):
+    out = b""
+    while not out.endswith(b"\n"):
+        data = peer.recv(65536)
+        if not data: raise AssertionError(f"ended after {out[:80]!r}")
+        out += data
+    return out[:-1]
+
+
+def turns(peer):
+    return int(ask(peer, b"turns"))
+
+
+def descriptors(child):
+    return len(os.listdir(f"/proc/{child.pid}/fd"))
+
+
+def until(holds):
+    """Wait for a state of the program that nobody reports. LONG is no measure, only the end of a test that failed."""
+    end = time.monotonic() + LONG
+    while not holds():
+        if time.monotonic() > end: raise AssertionError("it never came to that")
+        time.sleep(0.01)
+
+
+def stopped(case, child):
+    """Ask the program to stop, and find that it ended well and leaked nothing."""
+    child.send_signal(signal.SIGTERM)
+    out, _ = child.communicate(timeout=LONG)
+    case.assertEqual((child.returncode, out), (0, b""))
+
+
+@contextmanager
+def crowd(case, port, size):
+    """So many connections at once, or a clear skip where the system does not allow them."""
+    import resource
+    needed = size + 200
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < needed: case.skipTest(f"needs {needed} open descriptors, the hard limit is {hard}")
+    if soft != resource.RLIM_INFINITY and soft < needed:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+        case.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+    peers = []
+    try:
+        for _ in range(size): peers.append(connect(port))
+        yield peers
+    finally:
+        for peer in peers: peer.close()
+
+
+class Launcher(unittest.TestCase):
+    """What crank-stream refuses before it binds anything."""
+    GRANT = ("--listen", "127.0.0.1:0", "--accept-from", "127.0.0.0/8", "--clock")
+
+    def refused(self, *arguments, source=FIXTURES / "echo.crk"):
+        done = crank_stream(*self.GRANT, *arguments, source)
+        self.assertNotEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("listening on", done.stderr)
+        return done.stderr
+
+    def test_counts(self):
+        for count in ("0", "10001", "-1"):
+            with self.subTest(count=count): self.assertIn("up to 10000", self.refused("--max-connections", count))
+        # The table of core:listener still has eight places.
+        self.assertIn("1 <= N <= 8 ", self.refused("--max-connections", "9", source=ROOT / "tests/fixtures/listener/echo-one.crk"))
+        self.assertIn("--stop-timeout is for core:server", self.refused("--max-connections", "2", "--stop-timeout", "3", source=ROOT / "tests/fixtures/listener/echo-one.crk"))
+
+    def test_other_backends(self):
+        for backend in ("interpreter", "wasm", "direct-wasm"):
+            with self.subTest(backend=backend): self.assertIn(_listen.NATIVE_ONLY, self.refused("--max-connections", "9", "--backend", backend))
+
+    def test_the_example_of_the_reference_is_the_one_that_runs(self):
+        self.assertIn("```crk\n" + (FIXTURES / "echo.crk").read_text(encoding="utf-8").strip() + "\n```\n", (ROOT / "docs/reference/server.md").read_text(encoding="utf-8"))
+
+    @unittest.skipIf(LINUX, "core:server runs here")
+    def test_other_systems(self):
+        self.assertIn("core:server runs on Linux only", self.refused("--max-connections", "9"))
+
+    @unittest.skipUnless(LINUX, "needs Linux")
+    def test_too_few_descriptors(self):
+        done = subprocess.run(["sh", "-c", 'ulimit -n 500 && exec "$@"', "sh", sys.executable, HOST, *self.GRANT, "--max-connections", "1000", FIXTURES / "echo.crk"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LONG)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("--max-connections 1000 needs 1064 open descriptors, and the hard limit is 500", done.stderr)
+
+    @unittest.skipUnless(LINUX, "needs Linux")
+    def test_a_signal_while_the_program_starts(self):
+        """It stops the program that has just started, and does not leave it behind."""
+        made = []
+
+        def start(*_):
+            made.append(subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"]))
+            signal.raise_signal(signal.SIGTERM)
+            return made[0]
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number)))
+        with mock.patch.object(_listen, "start", start), socket.socket() as listener, self.assertRaises(SystemExit) as ended:
+            _listen.launch("program", [], ".", listener, "", None)
+        self.assertEqual((ended.exception.code, made[0].returncode), (128 + signal.SIGTERM, -signal.SIGKILL))
+
+    def test_one_listener_for_one_module(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "both.crk"
+            source.write_text('import "core:listener"\nimport "core:server"\nfn one(system: Host) -> i32 {\n'
+                              '    let door = listener.open(move system) catch { return 1 }\n    listener.close(move door)\n    return 0\n}\n'
+                              'fn main(system: Host) -> i32 {\n    mut heap = system_allocator()\n    if time.now(time.test_clock()) != time.now(time.test_clock()) { return one(move system) }\n'
+                              '    let door = server.open(move system, mut heap) catch { return 1 }\n    server.close(move door)\n    return 0\n}\n')
+            self.assertIn("core:listener or core:server, not both", self.refused("--max-connections", "2", source=source))
+
+
+@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
+class Launch(unittest.TestCase):
+    """crank-stream itself, with a signal to it."""
+
+    @contextmanager
+    def launched(self, *options, source=FIXTURES / "lines.crk", arguments=()):
+        launcher = subprocess.Popen([sys.executable, HOST, "--listen", "127.0.0.1:0", "--accept-from", "127.0.0.0/8", "--max-connections", "300", "--clock",
+                                     *options, source, "--", *arguments], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        try:
+            line = launcher.stderr.readline()
+            found = re.fullmatch(r"crank-stream: listening on 127\.0\.0\.1:(\d+)\n", line)
+            self.assertTrue(found, line)
+            yield launcher, int(found.group(1))
+        finally:
+            if launcher.poll() is None: launcher.terminate()
+            launcher.communicate(timeout=LONG)
+
+    def test_the_example_of_the_design(self):
+        with self.launched(source=FIXTURES / "echo.crk") as (launcher, port), crowd(self, port, 250) as peers:
+            for at, peer in enumerate(peers): peer.sendall(b"%d\n" % at)
+            self.assertEqual([answer(peer) for peer in peers], [b"%d" % at for at in range(250)])
+            for peer in peers: peer.close()
+            launcher.terminate()
+            self.assertEqual((launcher.wait(timeout=LONG), launcher.stderr.read()), (0, ""))
+            with self.assertRaises(OSError): socket.create_connection((LOCAL, port), timeout=5).close()
+
+    def test_two_signals_and_an_answer_on_its_way(self):
+        """Nothing of the answer is lost, nobody new gets in, and the exit is clean long before the program is killed."""
+        with self.launched("--stop-timeout", str(LONG)) as (launcher, port), connect(port) as slow, connect(port) as half:
+            slow.sendall(b"big 9000000\n")
+            self.assertEqual(slow.recv(1), b"b")
+            ask(half, b"x")
+            half.sendall(b"a line that beg")
+            launcher.send_signal(signal.SIGTERM)
+
+            def shut():
+                try: socket.create_connection((LOCAL, port), timeout=LONG).close()
+                except ConnectionRefusedError: return True
+                except ConnectionResetError: pass
+                return False
+            until(shut)
+            launcher.send_signal(signal.SIGINT)
+            launcher.send_signal(signal.SIGTERM)
+            half.sendall(b"an\n")
+            self.assertEqual(answer(half), b"a line that began")
+            self.assertEqual(len(answer(slow)), 8999999)
+            slow.close()
+            half.close()
+            self.assertEqual((launcher.wait(timeout=LONG), launcher.stderr.read()), (0, ""))
+
+    def test_a_program_that_does_not_stop_is_killed(self):
+        with self.launched("--stop-timeout", "0.5") as (launcher, port), connect(port) as peer:
+            ask(peer, b"x")
+            launcher.terminate()
+            self.assertEqual(launcher.wait(timeout=LONG), 128 + signal.SIGKILL)
+            self.assertIn("did not stop within 0.5 s and was killed", launcher.stderr.read())
+            self.assertIn(read_all(peer), (b"", None))
+
+
+@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
+class Grant(unittest.TestCase):
+    """What the runtime takes as a grant."""
+
+    def test_the_variable_is_taken_and_hidden(self):
+        with served("probe", places=10000) as (child, port): self.assertEqual((said(child), child.returncode), ([HIDDEN, "open: 10000"], 0))
+
+    def test_without_the_grant_nothing_opens(self):
+        for variable in (None, _listen.VARIABLE):
+            with self.subTest(variable=variable), socket.create_server((LOCAL, 0)) as made:
+                environment = {name: value for name, value in os.environ.items() if name not in (_listen.VARIABLE, _listen.SERVER_VARIABLE)}
+                # The grant of core:listener is none for core:server.
+                if variable: environment[variable] = f"1,{made.fileno()},8,{made.getsockname()[1]},127.0.0.1,127.0.0.0/8"
+                done = subprocess.run([BUILDS["probe"]], stdin=subprocess.DEVNULL, capture_output=True, timeout=LONG, env=environment, pass_fds=(made.fileno(),))
+                self.assertEqual((done.returncode, done.stdout.decode().splitlines()), (3, [HIDDEN, NO_GRANT]))
+
+    def test_a_forged_variable_grants_nothing(self):
+        good = "1,{fd},8,{port},127.0.0.1,127.0.0.0/8"
+        forged = {
+            "another version": "2,{fd},8,{port},127.0.0.1,127.0.0.0/8",
+            "no place": "1,{fd},0,{port},127.0.0.1,127.0.0.0/8",
+            "too many places": "1,{fd},10001,{port},127.0.0.1,127.0.0.0/8",
+            "another port": "1,{fd},8,1,127.0.0.1,127.0.0.0/8",
+            "another address": "1,{fd},8,{port},127.0.0.2,127.0.0.0/8",
+            "no range": "1,{fd},8,{port},127.0.0.1",
+            "a range of the other family": "1,{fd},8,{port},127.0.0.1,::/0",
+            "a prefix too long": "1,{fd},8,{port},127.0.0.1,127.0.0.0/33",
+            "nine ranges": "1,{fd},8,{port},127.0.0.1" + ",127.0.0.0/8" * 9,
+            "more text": good + ",",
+            "a second grant": good + ";" + good,
+            "a sign": "1,+{fd},8,{port},127.0.0.1,127.0.0.0/8",
+            "a blank": " " + good,
+            "a standard stream": "1,1,8,{port},127.0.0.1,127.0.0.0/8",
+            "no descriptor": "1,999,8,{port},127.0.0.1,127.0.0.0/8",
+            "a number too large": "1,{fd},99999999999999999999,{port},127.0.0.1,127.0.0.0/8",
+            "too long": good + " " * 512,
+            "nothing": "",
+        }
+        for case, text in forged.items():
+            with self.subTest(case=case), served("probe", text=text) as (child, port):
+                self.assertEqual((said(child), child.returncode), ([HIDDEN, NO_GRANT], 3))
+        with served("probe", text=good) as (child, port): self.assertEqual((said(child)[-1], child.returncode), ("open: 8", 0))
+
+    def test_a_repeated_variable_grants_nothing(self):
+        with socket.create_server((LOCAL, 0)) as made:
+            good = f"1,{made.fileno()},8,{made.getsockname()[1]},127.0.0.1,127.0.0.0/8"
+            for first, second in ((good, good), (good, ""), ("", good)):
+                with self.subTest(first=bool(first), second=bool(second)):
+                    done = subprocess.run([sys.executable, "-I", "-c", TWICE, BUILDS["probe"], first, second], stdin=subprocess.DEVNULL,
+                                          capture_output=True, timeout=LONG, pass_fds=(made.fileno(),))
+                    self.assertEqual(done.stdout.decode().splitlines(), [HIDDEN, NO_GRANT], done.stderr)
+
+    def test_no_memory_for_the_table(self):
+        """The error of the allocator comes out of open, and the clients at the door are refused, not left waiting."""
+        with served("probe", "small", places=1000) as (child, port):
+            self.assertEqual((said(child), child.returncode), ([HIDDEN, "open: allocation failed"], 0))
+        # The memory limit of a build counts the table.
+        BUILDS["tiny"] = compiled("lines", "-O2", memory_limit=300_000)
+        with served("tiny", places=10000) as (child, port): self.assertEqual((said(child), child.returncode), (["open: allocation failed"], 3))
+
+    @unittest.skipUnless(shutil.which("nm"), "requires nm")
+    def test_a_built_program_cannot_open_a_socket(self):
+        listed = subprocess.run(["nm", "-u", BUILDS["plain"]], capture_output=True, text=True, check=True).stdout
+        wanted = {line.split()[-1].split("@")[0] for line in listed.splitlines() if line.strip()}
+        self.assertIn("accept4", wanted)
+        self.assertEqual(wanted & {"socket", "socketpair", "bind", "listen", "connect", "sendto", "sendmsg", "getaddrinfo"}, set())
+
+
+@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
+class Names(unittest.TestCase):
+    """What the name of a client is worth, and which deadline is the first."""
+
+    def probed(self, question, clients, places):
+        """What the probe says to this question, and what each client got."""
+        peers = []
+        try:
+            with served("probe", question, places=places, before=lambda port: peers.extend(connect(port) for _ in range(clients))) as (child, port):
+                for peer in peers: peer.sendall(b"here")
+                lines = said(child)
+                self.assertEqual(child.returncode, 0, lines)
+                self.assertEqual(lines[:2], [HIDDEN, f"open: {places}"])
+                return lines[2:], [read_all(peer) for peer in peers]
+        finally:
+            for peer in peers: peer.close()
+
+    def test_the_runtime_checks_names_and_tables_itself(self):
+        """What core:server never does: another turn, another table, a system that fails."""
+        with tempfile.TemporaryDirectory() as folder:
+            probe = Path(folder) / "table"
+            subprocess.run(["clang", "-std=c11", "-Wall", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", ROOT / "runtime/c",
+                            ROOT / "tests/support/server-table.c", "-o", probe], check=True)
+            done = subprocess.run([probe], capture_output=True, text=True, timeout=LONG)
+            self.assertEqual((done.returncode, done.stdout.splitlines()[-1]), (0, "all held"), done.stdout + done.stderr)
+
+    def test_an_old_event_of_the_same_list_does_nothing(self):
+        gone = "the name is not that of an open connection"
+        lines, got = self.probed("stale", 3, 4)
+        self.assertEqual(lines, ["same place: true open: 1", f"old read: {gone}", f"old write: {gone}", f"old finish: {gone}", f"old address: {gone}",
+                                 f"nobody: {gone}", "events: 0", "third write: 2"])
+        self.assertEqual(got[2], b"in")
+        self.assertTrue(all(one in (b"", None) for one in got[:2]), got)
+
+    def test_deadlines_agree_with_a_plain_list(self):
+        self.assertEqual(self.probed("deadlines", 64, 64)[0], ["reported: true open: 40", "all ended"])
+
+    def test_a_list_of_one_and_an_empty_list(self):
+        self.assertEqual(self.probed("short", 3, 8)[0], ["empty list: the system cannot wait for the connections", "all three reported"])
+
+
+@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
+class Service(unittest.TestCase):
+    """The attack cases of the design against a service of lines."""
+
+    def test_silent_clients_on_every_place_end_at_their_deadline(self):
+        with served("lines", 2000, places=100) as (child, port):
+            start = time.monotonic()
+            with crowd(self, port, 100) as silent, crowd(self, port, 100) as later:
+                for at, peer in enumerate(later): peer.sendall(b"%d\n" % at)
+                self.assertEqual([read_all(peer) for peer in silent], [b""] * 100)
+                self.assertGreater(time.monotonic() - start, 2)
+                self.assertEqual([answer(peer) for peer in later], [b"%d" % at for at in range(100)])
+            stopped(self, child)
+
+    def test_a_byte_now_and_then_gives_no_more_time(self):
+        with served("lines", 1000) as (child, port), connect(port) as peer, connect(port) as other:
+            start = time.monotonic()
+            with self.assertRaises(ConnectionError):
+                while True:
+                    peer.sendall(b"x")
+                    # The other one starts a line of its own each time, and stays.
+                    self.assertEqual(ask(other, b"here"), b"here")
+                    time.sleep(0.02)
+            self.assertGreater(time.monotonic() - start, 1)
+            other.close()
+            stopped(self, child)
+
+    def test_a_client_that_reads_nothing_is_not_read(self):
+        """Its answers stay under one block; its sending stops in TCP."""
+        def peak(): return int(re.search(r"VmHWM:\s+(\d+)", Path(f"/proc/{child.pid}/status").read_text())[1])
+        with served("plain") as (child, port), connect(port) as greedy, connect(port) as other:
+            ask(other, b"x" * 60000)
+            before = peak()
+            greedy.settimeout(1)
+            with self.assertRaises(TimeoutError):
+                for _ in range(4000): greedy.sendall(b"y" * 49999 + b"\n")
+            self.assertEqual(ask(other, b"still here"), b"still here")
+            self.assertLess(peak() - before, 2000)
+            for _ in range(100): turns(other)
+            first = turns(other)
+            for _ in range(100): turns(other)
+            # The client that takes nothing gives the loop no turn of its own.
+            self.assertLess(turns(other) - first, 300)
+            greedy.close()
+            other.close()
+            stopped(self, child)
+
+    def test_clients_that_reset_lose_no_place(self):
+        """Resets are at the door before the program runs, come while it runs, and in the middle of a line."""
+        def leave(port, size=300):
+            for turn in range(size):
+                peer = connect(port)
+                if turn % 3: peer.sendall(b"gone\n" if turn % 3 == 1 else b"go")
+                reset(peer)
+        with served("lines", places=20, before=lambda port: leave(port, 60)) as (child, port):
+            with connect(port) as peer: self.assertEqual(ask(peer, b"here"), b"here")
+            until(lambda: descriptors(child) == EMPTY)
+            storms = [threading.Thread(target=leave, args=(port,)) for _ in range(4)]
+            for storm in storms: storm.start()
+            for storm in storms: storm.join()
+            with crowd(self, port, 20) as peers:
+                for at, peer in enumerate(peers): peer.sendall(b"%d\n" % at)
+                self.assertEqual([answer(peer) for peer in peers], [b"%d" % at for at in range(20)])
+                self.assertEqual(descriptors(child), EMPTY + 20)
+            until(lambda: descriptors(child) == EMPTY)
+            stopped(self, child)
+
+    def fair(self, size):
+        """One client always has bytes ready; size others have one line each, all there before the next turn."""
+        with served("lines", places=size + 2) as (child, port), connect(port) as busy, connect(port) as clock, crowd(self, port, size) as peers:
+            for peer in peers: ask(peer, b"here")
+            stop = threading.Event()
+
+            def flood():
+                try:
+                    while not stop.is_set(): busy.sendall(b"more\n" * 2000)
+                    busy.shutdown(socket.SHUT_WR)
+                except OSError: pass
+            sender, taker = threading.Thread(target=flood), threading.Thread(target=read_all, args=(busy,))
+            sender.start()
+            taker.start()
+            try:
+                before = turns(clock)
+                child.send_signal(signal.SIGSTOP)
+                for peer in peers: peer.sendall(b"turns\n")
+                child.send_signal(signal.SIGCONT)
+                last = max(int(answer(peer)) for peer in peers)
+            finally:
+                child.send_signal(signal.SIGCONT)
+                stop.set()
+                sender.join()
+                taker.join()
+            return last - before, turns(clock)
+
+    def test_a_busy_client_holds_nobody_up(self):
+        """The list of the loop has 64 entries, so 1,000 clients need 16 turns. Turns between the question and the stop come on top."""
+        needed, _ = self.fair(1000)
+        self.assertGreaterEqual(needed, 1000 // 64)
+        self.assertLess(needed, 2000)
+
+    def test_a_full_table_does_not_make_the_loop_spin(self):
+        with served("lines", places=2) as (child, port), connect(port) as first, connect(port) as second:
+            ask(first, b"x")
+            ask(second, b"x")
+            with connect(port) as third:
+                third.sendall(b"third\n")
+                before = turns(first)
+                for _ in range(300): ask(second, b"x")
+                self.assertLessEqual(turns(first) - before, 700)
+                second.close()
+                self.assertEqual(answer(third), b"third")
+            first.close()
+            stopped(self, child)
+
+    def test_no_descriptor_left(self):
+        """The door rests, the loop does not spin, and the clients at the door get in when others leave."""
+        import resource
+        with served("lines", places=1000) as (child, port), connect(port) as first:
+            ask(first, b"x")
+            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (descriptors(child) + 10, 1064))
+            with crowd(self, port, 40) as peers:
+                for at, peer in enumerate(peers): peer.sendall(b"%d\n" % at)
+                self.assertEqual([answer(peer) for peer in peers[:10]], [b"%d" % at for at in range(10)])
+                start, before = time.monotonic(), turns(first)
+                for _ in range(300): ask(first, b"x")
+                # It looks at the door again ten times a second, each time in two turns.
+                self.assertLessEqual(turns(first) - before, 700 + 40 * (time.monotonic() - start))
+                for at, peer in enumerate(peers):
+                    if at >= 10: self.assertEqual(answer(peer), b"%d" % at)
+                    peer.close()
+            first.close()
+            stopped(self, child)
+
+    def test_descriptors_that_come_back_without_a_drop(self):
+        import resource
+        with served("lines", places=1000) as (child, port), connect(port) as first:
+            ask(first, b"x")
+            free = descriptors(child)
+            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (free, 1064))
+            with connect(port) as second:
+                second.sendall(b"second\n")
+                before = turns(first)
+                until(lambda: turns(first) > before + 5)
+                resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (1064, 1064))
+                self.assertEqual(answer(second), b"second")
+
+    def test_a_peer_outside_the_range_gets_nothing(self):
+        with served("lines", ranges=("10.0.0.0/8", "127.0.0.2/32"), places=2) as (child, port):
+            for _ in range(40):
+                with connect(port) as peer:
+                    try: peer.sendall(b"let me in\n")
+                    except ConnectionError: pass
+                    self.assertIn(read_all(peer), (b"", None))
+            with socket.create_connection((LOCAL, port), timeout=LONG, source_address=("127.0.0.2", 0)) as peer:
+                self.assertEqual(ask(peer, b"who"), b"127.0.0.2")
+            stopped(self, child)
+
+    @unittest.skipUnless(has_ipv6(), "requires ::1")
+    def test_ipv6(self):
+        with served("lines", local="::1", ranges=("::1/128",)) as (child, port):
+            with connect(port, "::1") as peer: self.assertEqual(ask(peer, b"who"), b"::1")
+            stopped(self, child)
+
+    def test_our_side_ends_first(self):
+        with served("lines") as (child, port):
+            with connect(port) as peer:
+                self.assertEqual(ask(peer, b"bye"), b"bye")
+                self.assertEqual(peer.recv(1), b"")
+                # The connection is still open for the client, whose bytes meet no reset.
+                for _ in range(20): peer.sendall(b"more" * 1000)
+                other = connect(port)
+                ask(other, b"x")
+                self.assertGreaterEqual(descriptors(child), EMPTY + 1)
+                other.close()
+            stopped(self, child)
+
+    def test_a_client_that_needs_too_much_memory_ends_alone(self):
+        with served("bounded", places=100) as (child, port), connect(port) as other:
+            ask(other, b"x")
+            for _ in range(5):
+                with connect(port) as peer:
+                    peer.sendall(b"big 8000000\n")
+                    self.assertIn(read_all(peer), (b"", None))
+                self.assertEqual(ask(other, b"here"), b"here")
+            other.close()
+            stopped(self, child)
+
+    def together(self, size):
+        """size clients at once, every one served, silent, and served again."""
+        with served("lines", places=size) as (child, port):
+            with crowd(self, port, size) as peers:
+                for turn in range(3):
+                    for at, peer in enumerate(peers): peer.sendall(b"%d-%d\n" % (turn, at))
+                    self.assertEqual([answer(peer) for peer in peers], [b"%d-%d" % (turn, at) for at in range(size)])
+                self.assertEqual(descriptors(child), EMPTY + size)
+                # Many leave at once, in no order of their places, and as many come.
+                for peer in peers[::3]: reset(peer)
+                peers[::3] = [connect(port) for _ in peers[::3]]
+                for at, peer in enumerate(peers): peer.sendall(b"%d\n" % at)
+                self.assertEqual([answer(peer) for peer in peers], [b"%d" % at for at in range(size)])
+            until(lambda: descriptors(child) == EMPTY)
+            stopped(self, child)
+
+    def test_a_thousand_at_once(self):
+        self.together(1000)
+
+    @unittest.skipUnless(NIGHTLY, "the nightly run sets CRANK_NIGHTLY=1")
+    def test_five_thousand_at_once(self):
+        self.together(5000)
+        needed, _ = self.fair(4998)
+        self.assertLess(needed, 10000)
+
+
+class Backends(unittest.TestCase):
+    """Where no server exists the program learns it, the same way everywhere."""
+
+    def said_on(self, backend, *flags):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "open.crk"
+            source.write_text('import "core:server"\nfn main(system: Host) -> i32 {\n    mut heap = system_allocator()\n'
+                              '    let door = server.open(move system, mut heap) catch |why| {\n        print(error_message(why))\n        return 3\n    }\n'
+                              '    server.close(move door)\n    return 0\n}\n')
+            done = subprocess.run([sys.executable, ROOT / "crank", "run", "--backend", backend, *flags, source], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LONG)
+        return done.returncode, done.stdout.splitlines()[:1]
+
+    ABSENT = (3, ["this backend cannot hold a server"])
+
+    def test_the_interpreter(self): self.assertEqual(self.said_on("interpreter"), self.ABSENT)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node")
+    def test_direct_wasm(self): self.assertEqual(self.said_on("direct-wasm"), self.ABSENT)
+
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "requires Clang and Node")
+    def test_clang_wasm(self): self.assertEqual(self.said_on("wasm"), self.ABSENT)
+
+    @unittest.skipUnless(shutil.which("clang"), "requires Clang")
+    def test_native_without_the_launcher(self):
+        self.assertEqual(self.said_on("native"), (3, [NO_GRANT.removeprefix("open: ")]) if LINUX else self.ABSENT)
+
+    def test_a_build_with_fixed_connections_has_no_server(self):
+        from crank_lang.backends.c.backend import CBackend
+        plain = CBackend(_listen.lowered(FIXTURES / "echo.crk")[0]).generate()[0]
+        self.assertIn("uni_serve_start(void)", plain)
+        emitter = CBackend(_listen.lowered(FIXTURES / "echo.crk")[0])
+        emitter._network_grants = (100,)
+        fixed = emitter.generate()[0]
+        self.assertNotIn("uni_serve_start(void)", fixed)
+        self.assertIn("reads -5 as NoBackend", fixed)
+
+    def test_wasi_is_refused_at_the_import(self):
+        from crank_lang.frontend.frontend import Fault
+        from crank_lang.frontend.modules import compile_path
+        from crank_lang.frontend.target_files import require_target
+        checker = compile_path(FIXTURES / "echo.crk", target="wasm")[1]
+        require_target(checker, "wasm")
+        for options in ({"wasi": True}, {"wasi": True, "wasi_socket": "grants"}, {"component": True}, {"profile": "freestanding"}):
+            with self.subTest(options=options), self.assertRaises(Fault) as refused: require_target(checker, "wasm", **options)
+            self.assertEqual(refused.exception.diagnostic.code, "E209")
+            self.assertIn("core:server", str(refused.exception))
+
+    def test_effects_name_listen_and_network(self):
+        done = subprocess.run([sys.executable, ROOT / "crank", "effects", FIXTURES / "echo.crk"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LONG)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for name in ("listen", "network"): self.assertRegex(done.stdout, rf'"{name}": \[\s*"main"')
+
+
+if __name__ == "__main__":
+    unittest.main()
