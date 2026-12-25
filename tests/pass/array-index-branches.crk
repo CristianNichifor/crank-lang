@@ -1,0 +1,90 @@
+// Several branches index one array with one proven index. Each must compute the address itself:
+// a branch cannot use what only another branch computed.
+enum Step { Low(u32), High(u32), Skip }
+
+fn choose(x: mut [4]u32, s: usize, first: bool) {
+    if s < 4 {
+        if first { x[s] = 8 } else { x[s] = 9 }
+    }
+}
+
+fn chain(x: mut [4]u32, s: usize, n: u32) -> u32 {
+    if s >= 4 { return 0 }
+    if n == 0 {
+        x[s] = 1
+    } else if n == 1 {
+        x[s] = 2
+    } else {
+        let old = x[s]
+        x[s] = old + 3
+    }
+    let now = x[s]
+    return now
+}
+
+fn matched(x: mut [4]u32, s: usize, step: Step) {
+    if s < 4 {
+        match step {
+            Step.Low(n) { x[s] = n }
+            Step.High(n) { x[s] = n * 100 }
+            Step.Skip { x[s] += 7 }
+        }
+    }
+}
+
+fn looped(x: mut [4]u32, odd: bool) -> u32 {
+    mut total: u32 = 0
+    for i in 0..4 {
+        if odd and i % 2 == 0 { continue }
+        if i == 1 { x[i] += 10 } else { x[i] += 20 }
+        let seen = x[i]
+        total += seen
+    }
+    return total
+}
+
+fn offset(x: mut [5]u32, i: usize, first: bool) -> u32 {
+    if i < 4 {
+        if first { x[i + 1] = 5 } else { x[i + 1] = 6 }
+        while first {
+            let inside = x[i + 1]
+            return inside
+        }
+        let after = x[i + 1]
+        return after
+    }
+    return 0
+}
+
+fn show(x: ref [4]u32) { print(x[0], x[1], x[2], x[3]) }
+
+test "every branch reaches its own element" {
+    for s in 0..4 {
+        mut x = [4]u32 { repeat 0 }
+        choose(mut x, s, false)
+        assert_equal(x[s], 9)
+        choose(mut x, s, true)
+        assert_equal(x[s], 8)
+        assert_equal(chain(mut x, s, 2), 11)
+        assert_equal(chain(mut x, s, 1), 2)
+        assert_equal(chain(mut x, s, 0), 1)
+        matched(mut x, s, Step.Skip)
+        assert_equal(x[s], 8)
+        matched(mut x, s, Step.High(3))
+        assert_equal(x[s], 300)
+        matched(mut x, s, Step.Low(3))
+        assert_equal(x[0] + x[1] + x[2] + x[3], 3)
+    }
+}
+
+fn main() {
+    mut x = [4]u32 { repeat 0 }
+    choose(mut x, 2, false)
+    show(x)
+    print(looped(mut x, false), looped(mut x, true))
+    show(x)
+    matched(mut x, 3, Step.High(2))
+    show(x)
+    mut y = [5]u32 { repeat 0 }
+    print(offset(mut y, 3, false), offset(mut y, 0, true), y[1], y[4])
+}
