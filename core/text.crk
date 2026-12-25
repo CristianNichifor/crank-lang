@@ -31,7 +31,7 @@ export fn from_bytes(source: Buffer(u8)) -> utf8.Error!Text {
 /// fn main() -> text.Error!void {
 ///     mut heap = system_allocator()
 ///     mut name = try text.from_slice(mut heap, "crank")
-///     print(text.len(name), text.eq_slice(mut name, "crank"), text.eq_slice(mut name, "cog"))
+///     print(text.len(name), text.eq_slice(name, "crank"), text.eq_slice(name, "cog"))
 /// }
 /// ```
 /// ```text
@@ -58,13 +58,13 @@ export fn bytes(s: str) -> []u8 {
     return view(s)
 }
 
-export fn byte_at(text: mut Text, index: usize) -> Error!u8 {
+export fn byte_at(text: ref Text, index: usize) -> Error!u8 {
     if index >= text.bytes.len { fail Error.IndexOutOfRange }
     return text.bytes[index]
 }
 
 // Compares raw bytes; the other side need not be valid UTF-8.
-export fn eq_slice(text: mut Text, other: []u8) -> bool {
+export fn eq_slice(text: ref Text, other: []u8) -> bool {
     if text.bytes.len != other.len { return false }
     return view(text.bytes) == other
 }
@@ -109,7 +109,8 @@ export fn hash_bytes_unstable(data: []u8) -> u64 {
     return mix(mix(h, word), 0)
 }
 
-export fn hash_unstable(text: mut Text) -> u64 {
+// The same hash of a Text, which is only read, so a key policy can name it.
+export fn hash_unstable(text: ref Text) -> u64 {
     return hash_bytes_unstable(view(text.bytes))
 }
 
@@ -118,12 +119,7 @@ export fn into_bytes(text: Text) -> Buffer(u8) {
     return move owned
 }
 
-// Read-only key-policy adapters. They borrow the owner without transferring its
-// bytes; their scalar results retain no view into the Text.
-export fn hash_readonly(text: ref Text) -> u64 {
-    return hash_bytes_unstable(view(text.bytes))
-}
-
+// Equality of two Texts: a key policy names it beside hash_unstable.
 export fn eq_readonly(a: ref Text, b: ref Text) -> bool {
     return view(a.bytes) == view(b.bytes)
 }

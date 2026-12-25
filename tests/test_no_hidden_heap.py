@@ -77,7 +77,7 @@ fn sequences(a:mut Allocator)->Error!i32 {
         let key=[2]u8 {65+(i as u8),66} try owned_list.push(mut numbers,i) let _row=try pool.insert(mut rows,i)
         try byte_builder.append_slice(mut builder,key) try text_builder.push_slice(mut line,key) let _symbol=try text_intern.intern(mut names,key)
     }
-    return (owned_list.len(numbers)+byte_builder.len(mut builder)) as i32+(try fixed_buffers.get(mut slots,2))
+    return (owned_list.len(numbers)+byte_builder.len(mut builder)) as i32+(try fixed_buffers.get(slots,2))
 }
 fn texts(a:mut Allocator)->Error!i32 {
     let copy=try text.from_slice(mut a,"abc") let file=try path.parse(mut a,"a/b") let both=try path.join(mut a,ref file,ref file)

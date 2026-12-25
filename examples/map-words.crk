@@ -92,7 +92,7 @@ fn main() -> ProgramError!void {
     print("collisions sum", try collisions(), "live", live_allocations())
     print("owning len", try owning(), "live", live_allocations())
     mut stored = try text.from_slice(mut heap, key(3))
-    assert_equal(text.hash_unstable(mut stored), text.hash_bytes_unstable(key(3)))
+    assert_equal(text.hash_unstable(stored), text.hash_bytes_unstable(key(3)))
     mut empty = try map.new(i32, mut heap, 0)
     print("empty", map.len(empty))
     too_large() catch print("too large")

@@ -24,11 +24,11 @@ fn main() -> text.Error!void {
     mut heap = system_allocator()
     mut named = Named { label: try label(104, 105), id: 7 }
     print(text.len(named.label))
-    print(try text.byte_at(mut named.label, 1))
-    print(text.eq_slice(mut named.label, [2]u8 {104, 105}))
+    print(try text.byte_at(named.label, 1))
+    print(text.eq_slice(named.label, [2]u8 {104, 105}))
     let invalid = label(255, 0) catch try label(63, 63)
     mut fallback = move invalid
-    print(try text.byte_at(mut fallback, 0))
+    print(try text.byte_at(fallback, 0))
     try utf8.validate([1]u8 {65})
     print(total([3]i32 {40, 2, 100}))
     print(views.trim_ascii([3]u8 {32, 65, 32}).len)

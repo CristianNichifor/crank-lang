@@ -229,7 +229,7 @@ class MapTests(unittest.TestCase):
 fn text_hash(wire: []u8) -> core_text.Error!u64 {
     mut heap = system_allocator()
     mut t = try core_text.from_slice(mut heap, wire)
-    return core_text.hash_unstable(mut t)
+    return core_text.hash_unstable(t)
 }
 export extern "C" fn probe(word: u32, length: usize) -> u64 {
     let bytes = [6]u8 {

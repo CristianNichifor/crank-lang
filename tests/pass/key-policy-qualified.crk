@@ -4,7 +4,7 @@ import "core:text"
 
 error Error { include key_map.Error, include text.Error }
 
-keypolicy TextKey(text.Text) { hash: text.hash_readonly, equal: text.eq_readonly }
+keypolicy TextKey(text.Text) { hash: text.hash_unstable, equal: text.eq_readonly }
 
 fn main() -> Error!void {
     mut heap = system_allocator()

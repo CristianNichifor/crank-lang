@@ -5,7 +5,7 @@ import test_arena_domains as helpers
 
 ROOT=Path(__file__).resolve().parents[1]
 POLICY='''import "core:text"
-fn hash_key(key:ref text.Text)->u64 {return text.hash_readonly(key)%4}
+fn hash_key(key:ref text.Text)->u64 {return text.hash_unstable(key)%4}
 fn same_key(a:ref text.Text,b:ref text.Text)->bool {return text.eq_readonly(a,b)}
 keypolicy TextKey(text.Text){hash:hash_key,equal:same_key}
 '''
@@ -54,9 +54,9 @@ fn allocation_error()->keyed.Error!void {fail keyed.Error.OutOfMemory}
             let key=try text.from_slice(mut a,view([1]u8{65}))
             try key_map.add(text.Text,i32,TextKey,mut table,move key,23)
             let query=try text.from_slice(mut a,view([1]u8{65}))
-            assert(key_map.contains(text.Text,i32,TextKey,mut table,query))
+            assert(key_map.contains(text.Text,i32,TextKey,table,query))
             assert_equal(try key_map.take(text.Text,i32,TextKey,mut table,query),23)
-            assert(!key_map.contains(text.Text,i32,TextKey,mut table,query))
+            assert(!key_map.contains(text.Text,i32,TextKey,table,query))
             arena_reset(mut a)
             assert_equal(arena_remaining(mut a),512)
             return 23

@@ -24,13 +24,13 @@ pub error Error { include text.Error, include utf8.Error, include mem.Error }
 
 fn check(t: mut text.Text, wire: []u8) -> Error!i32 {
     if text.len(t) != wire.len { return -10 }
-    if !text.eq_slice(mut t, wire) { return -11 }
+    if !text.eq_slice(t, wire) { return -11 }
     mut i: usize = 0
     while i < wire.len {
-        if (try text.byte_at(mut t, i)) != wire[i] { return -13 }
+        if (try text.byte_at(t, i)) != wire[i] { return -13 }
         i += 1
     }
-    if (text.byte_at(mut t, wire.len) catch 0) != 0 { return -14 }
+    if (text.byte_at(t, wire.len) catch 0) != 0 { return -14 }
     return 1
 }
 fn sliced(wire: []u8) -> Error!i32 {
@@ -95,7 +95,7 @@ fn run(bad: bool) -> ProgramError!i32 {
     } else {
         mut t = try text.from_bytes(move big)
         if text.len(t) != 90000 { return -6 }
-        if (try text.byte_at(mut t, 89999)) != 65 { return -9 }
+        if (try text.byte_at(t, 89999)) != 65 { return -9 }
     }
     if live_allocations() != 0 { return -7 }
     return 1

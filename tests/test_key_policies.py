@@ -114,7 +114,7 @@ fn main() { print(probe()) }
     def test_policy_identity_is_part_of_map_type(self):
         self.reject(POLICY+'''
 keypolicy Another(i32) { hash:hash_key,equal:equal_key }
-fn main()->Error!void { mut heap = system_allocator() mut m=try key_map.new(i32,i32,IntKey,mut heap,1) key_map.contains(i32,i32,Another,mut m,1) }
+fn main()->Error!void { mut heap = system_allocator() mut m=try key_map.new(i32,i32,IntKey,mut heap,1) key_map.contains(i32,i32,Another,m,1) }
 ''','E103')
 
     def test_composite_specialized_key_and_distinct_nominal_types(self):
@@ -152,7 +152,7 @@ fn work()->Error!i32 {
   let before=key_map.len(i32,i32,IntKey,m)
   if !added(mut m,i) {
    assert_equal(key_map.len(i32,i32,IntKey,m),before)
-   assert(!key_map.contains(i32,i32,IntKey,mut m,i))
+   assert(!key_map.contains(i32,i32,IntKey,m,i))
    try key_map.add(i32,i32,IntKey,mut m,i,i*10)
   }
   assert_equal(key_map.len(i32,i32,IntKey,m),before+1)
@@ -193,7 +193,7 @@ fn work()->Error!i32 {
   inserted+=1
  }
  assert(inserted>0 and inserted<100)
- mut j:i32=0 while j<inserted {assert(key_set.has(i32,IntKey,mut values,j)) j+=1}
+ mut j:i32=0 while j<inserted {assert(key_set.has(i32,IntKey,values,j)) j+=1}
  assert(!(try key_set.insert(i32,IntKey,mut values,0)))
  assert(key_set.size(i32,IntKey,values)==inserted as usize)
  assert(key_set.remove(i32,IntKey,mut values,0))

@@ -78,11 +78,11 @@ fn independent_slots() -> Error!i32 {
     mut heap = system_allocator()
     mut slots = try fixed_buffers.filled(Box(u8), mut heap, 2, seed)
     seed.value = 19
-    mut copy = try fixed_buffers.get(Box(u8), mut slots, 0)
+    mut copy = try fixed_buffers.get(Box(u8), slots, 0)
     copy.value = 27
     slots.storage[0].value = 31
-    assert_equal((try fixed_buffers.get(Box(u8), mut slots, 0)).value, 31)
-    assert_equal((try fixed_buffers.get(Box(u8), mut slots, 1)).value, 9)
+    assert_equal((try fixed_buffers.get(Box(u8), slots, 0)).value, 31)
+    assert_equal((try fixed_buffers.get(Box(u8), slots, 1)).value, 9)
     assert_equal(copy.value, 27)
     assert_equal(seed.value, 19)
     return 1

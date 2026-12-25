@@ -10,10 +10,10 @@ BOM and noncharacters are valid and failures are exactly `invalid UTF-8`.
 | --- | --- |
 | `from_bytes(bytes: Buffer(u8)) -> utf8.Error!Text` | Validates the consumed buffer, then moves it in. On failure the buffer is dropped once. |
 | `from_slice(source: []u8) -> text.Error!Text` | Validates before allocating, then copies. A failed validation allocates nothing; allocation failure is `allocation failed`. |
-| `len(text: mut Text) -> usize` | Byte length. |
+| `len(text: ref Text) -> usize` | Byte length. |
 | `as_bytes(text: ref Text) -> []u8` | Shares the validated bytes without copying or transferring ownership. The returned read-only view pins the Text and its storage domain. |
-| `byte_at(text: mut Text, index: usize) -> text.Error!u8` | The byte, or the recoverable error `index out of range`. |
-| `eq_slice(text: mut Text, other: []u8) -> bool` | Byte equality with any slice; `other` need not be UTF-8. |
+| `byte_at(text: ref Text, index: usize) -> text.Error!u8` | The byte, or the recoverable error `index out of range`. |
+| `eq_slice(text: ref Text, other: []u8) -> bool` | Byte equality with any slice; `other` need not be UTF-8. |
 | `into_bytes(text: Text) -> Buffer(u8)` | Consumes the text and returns its buffer by atomic record destructuring. |
 
 The existing scalar readers take `mut Text`, so call them as `len(mut t)`. A
@@ -69,7 +69,7 @@ constructor and out-of-range read, then at the one returned buffer after
 
 ## Internal hashing
 
-`hash_unstable(text: mut Text) -> u64` and `hash_bytes_unstable(bytes: []u8) -> u64`
+`hash_unstable(text: ref Text) -> u64` and `hash_bytes_unstable(bytes: []u8) -> u64`
 exist so library tables (see [docs/reference/map.md](map.md)) can hash keys they cannot read.
 They use a seeded multiply-mix built on the wrapping `u64` intrinsics: a key
 under eight bytes takes no loop (two four-byte `load_little_endian` reads that may overlap for

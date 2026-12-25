@@ -187,7 +187,7 @@ export extern "C" fn sample()->i32 { if yes() {return read()} return 0 }''',
     def test_fixed_buffer_owner_rejections_require_concrete_specialization(self):
         for body in (
             'import "base:mem"\nfn bad(x:Owner)->mem.Error!void { mut heap=system_allocator() let b=try fixed_buffers.filled(Owner,mut heap, 2,move x) return}',
-            'fn bad(b:mut fixed_buffers.FixedBuffer(Owner))->fixed_buffers.Error!Owner {return fixed_buffers.get(Owner,mut b,0)}',
+            'fn bad(b:mut fixed_buffers.FixedBuffer(Owner))->fixed_buffers.Error!Owner {return fixed_buffers.get(Owner,b,0)}',
         ):
             with self.subTest(body=body), tempfile.TemporaryDirectory() as temp:
                 path = Path(temp) / 'main.crk'

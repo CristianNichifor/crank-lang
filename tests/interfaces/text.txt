@@ -16,10 +16,9 @@ pub fn as_bytes(text: ref Text) -> []u8
     // result: view of text
 pub fn bytes(s: str) -> []u8
     // result: view of static data
-pub fn byte_at(text: mut Text, index: usize) -> Error!u8
-pub fn eq_slice(text: mut Text, other: []u8) -> bool
+pub fn byte_at(text: ref Text, index: usize) -> Error!u8
+pub fn eq_slice(text: ref Text, other: []u8) -> bool
 pub fn hash_bytes_unstable(data: []u8) -> u64
-pub fn hash_unstable(text: mut Text) -> u64
+pub fn hash_unstable(text: ref Text) -> u64
 pub fn into_bytes(text: Text) -> Buffer(u8)
-pub fn hash_readonly(text: ref Text) -> u64
 pub fn eq_readonly(a: ref Text, b: ref Text) -> bool
