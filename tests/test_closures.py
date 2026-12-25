@@ -27,6 +27,8 @@ REJECTS = {
     'closure-short-no-return.crk': 'E105',
     'closure-short-ref-write.crk': 'E110',
     'closure-short-escaping-untyped.crk': 'E234',
+    'closure-ref-then-grown.crk': 'E172',
+    'closure-mut-then-lent.crk': 'E112',
 }
 
 
@@ -77,6 +79,15 @@ class ClosureTests(unittest.TestCase):
                 with self.subTest(local=local):
                     result = subprocess.run([sys.executable, 'crank', 'run', str(root / 'main.crk')], cwd=ROOT, capture_output=True, text=True)
                     self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], [expected], result.stderr)
+
+    def test_captures_are_read_in_the_order_of_the_arguments(self):
+        fixture = ROOT / 'tests' / 'pass' / 'closure-captures-in-order.crk'
+        expected = fixture.read_text(encoding='utf-8').splitlines()[0].removeprefix('// expect: ')
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend, str(fixture)],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], [expected])
 
     def test_a_report_calls_every_literal_a_closure(self):
         from crank_lang.semantics.host_uses import readable

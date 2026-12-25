@@ -1,0 +1,38 @@
+// expect: 102 102 202 7 202 102 102
+// Arguments are evaluated from left to right, and the captures of a closure with them.
+error Error { include task.Error }
+
+type Pair { a: i32, b: [2]i32 }
+
+fn apply(f: ref fn(i32) -> i32, n: i32) -> i32 { return f(n) }
+fn after(n: i32, f: ref fn(i32) -> i32) -> i32 { return f(n) }
+fn both(f: ref fn(i32) -> i32, n: i32, g: ref fn(i32) -> i32) -> i32 { return f(n) + g(n) }
+fn step(x: mut i32) -> i32 {
+    x += 1
+    return x
+}
+
+fn spawned(x: mut i32) -> Error!i32 {
+    mut got = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let running = try spawn tasks, apply(fn [copy x](n) { return x * 100 + n }, step(mut x))
+        got = try task.join(move running)
+    }
+    return got
+}
+
+fn main() {
+    mut u = 1
+    mut v = 1
+    mut x = 1
+    mut y = 1
+    mut z = 1
+    mut w = 2
+    mut p = Pair { a: 1, b: [2]i32 { 5, 1 } }
+    print(apply(fn [copy x](n) { return x * 100 + n }, step(mut x)),
+        apply(fn [copy p](n) { return p.b[1] * 100 + n }, step(mut p.b[1])),
+        after(step(mut y), fn [copy y](n) { return y * 100 + n }),
+        both(fn [copy w](n) { return w }, step(mut w), fn [copy w](n) { return w + n - 1 }),
+        apply(fn [copy x](n) { return x * 100 + n }, step(mut z)),
+        apply(fn [copy u](n) { return u * 100 + n }, apply(fn [mut u](n) { u += n return u }, 1)), spawned(mut v) catch 0)
+}

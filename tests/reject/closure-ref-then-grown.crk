@@ -1,0 +1,15 @@
+// expect: E172
+// The closure is an argument before the one that moves the elements it reads.
+import "base:mem"
+
+fn apply(f: ref fn(i32) -> i32, n: i32) -> i32 { return f(n) }
+fn grow(b: mut Buffer(i32)) -> i32 {
+    b = buffer.fill(system_allocator(), 9, 1) catch return 0
+    return 1
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut b = try buffer.fill(mut heap, 2, 7)
+    print(apply(fn [ref b](n) { return b[0] + n }, grow(mut b)))
+}

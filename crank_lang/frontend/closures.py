@@ -215,6 +215,12 @@ def _function_name(checker, name):
     return name
 
 
+def place_root(node):
+    """The local that a place such as `mut p.items[0]` belongs to, or None."""
+    while node.kind in {"prefix", "member", "index", "slice"}: node = node.children[0]
+    return node.value if node.kind == "name" else None
+
+
 def _rename_hidden(hidden, names):
     """Give the parameter of a capture another name if the copied body has or reads one like it.
     `hidden` has, for each, its place in the names of its target and the parameter."""
@@ -575,7 +581,8 @@ def specialise_call(checker, n, expected=None):
     targets, extra_params, extra_args, kept, key, lifted_count = {}, [], [], [], [callee.value], 0
     if mapping: key.append(tuple((name, str(ty)) for name, ty in mapping.items()))
     renamed = []  # what _rename_hidden takes
-    for p, arg in zip(params, args):
+    placed = {}  # ref fn parameter -> the parameters of its captures, if they stand in its place
+    for position, (p, arg) in enumerate(zip(params, args)):
         if p.attrs["comptime"]:
             continue
         if not is_ref_fn_param(p):
@@ -609,16 +616,22 @@ def specialise_call(checker, n, expected=None):
             checker.functions[lifted.value] = lifted
             checker.chains.record(lifted.value, lifted.value, (), asking(checker), n.token)
             lifted_count += 1
-            names = []
+            names, here, given = [], extra_params, extra_args
+            # The captures go last, unless a later argument can change one: a literal reads them where it stands.
+            later = args[position + 1:] if captures else []
+            if any(a.kind not in {"name", "literal"} for a in later):
+                changed = {m.value if m.attrs.get("mode") == "mut" else place_root(m) for m in _nodes(later)
+                           if m.kind == "prefix" and m.value == "mut" or m.attrs.get("mode") == "mut"}
+                if not changed.isdisjoint(capture.value for capture, _ in captures): here, given = placed.setdefault(p.value, []), kept
             for capture, ty in captures:
                 hidden = f"{p.value}__{capture.value}"
                 mutable = capture.attrs["mode"] == "mut"
-                extra_params.append(_param(capture.token, hidden, ty, _by_address(capture.attrs["mode"], ty), mutable))
+                here.append(_param(capture.token, hidden, ty, _by_address(capture.attrs["mode"], ty), mutable))
                 # A scalar ref capture passes a copy, yet a task that has it still reads the variable (task_loans.lend).
-                if capture.attrs["mode"] == "ref": extra_params[-1].attrs["ref_capture"] = True
-                extra_args.append(_argument(capture.token, capture.value, mutable))
+                if capture.attrs["mode"] == "ref": here[-1].attrs["ref_capture"] = True
+                given.append(_argument(capture.token, capture.value, mutable))
                 mode = "mut" if mutable else "ref" if _by_address(capture.attrs["mode"], ty) else "copy"
-                renamed.append((names, len(names), extra_params[-1]))
+                renamed.append((names, len(names), here[-1]))
                 names.append((hidden, mode))
             targets[p.value] = (lifted.value, names, want)
         elif arg.kind == "name" and arg.value in checker.functions and not _in_scope(checker, arg.value):
@@ -645,8 +658,8 @@ def specialise_call(checker, n, expected=None):
     spec.attrs.pop("export", None)
     forget_declaration(spec)
     checker.__dict__.setdefault("display_names", {})[spec.value] = _display_name(checker, callee.value)
-    spec.attrs["params"] = [q for q in spec.attrs["params"]
-                            if q.value not in targets and not q.attrs["comptime"]] + extra_params
+    spec.attrs["params"] = [part for q in spec.attrs["params"] if not q.attrs["comptime"]
+                            for part in (placed.get(q.value, ()) if q.value in targets else (q,))] + extra_params
     if mapping:
         spec.attrs["instance"] = ", ".join(f"{name} = {ty}" for name, ty in mapping.items())
         _instantiate(checker, spec, mapping)
