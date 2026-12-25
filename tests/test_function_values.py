@@ -38,6 +38,15 @@ class FunctionValueTests(unittest.TestCase):
                 lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                 self.assertEqual(lines, EXPECTED)
 
+    def test_slices_of_function_values(self):
+        fixture = ROOT / 'tests' / 'pass' / 'function-values-in-slices.crk'
+        expected = fixture.read_text(encoding='utf-8').splitlines()[0].removeprefix('// expect: ')
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend, str(fixture)],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], [expected])
+
     def test_a_parameter_named_like_a_function_of_another_module(self):
         from crank_lang.backends.c.backend import CBackend
         from crank_lang.frontend.modules import compile_path

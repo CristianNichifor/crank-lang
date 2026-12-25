@@ -885,7 +885,7 @@ class CBackend(NativeBoundsFacts):
         return c_array_names(self.c_records)
     def declaration(self, rep, name):
         if isinstance(rep, Scalar): return f"{rep.ctype} {name}"
-        if isinstance(rep, Pointer) and rep.pointee.name == "fn" and rep.pointee.size is None:
+        if isinstance(rep, Pointer) and rep.const and rep.pointee.name == "fn" and rep.pointee.size is None:  # not the data of a slice of them
             signature = rep.pointee
             params = ", ".join(self.ctype(p) for p in signature.args) or "void"
             return f"{self.ctype(signature.elem)} (*{name})({params})"
