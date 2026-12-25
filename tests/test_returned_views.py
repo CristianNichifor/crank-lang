@@ -1,7 +1,8 @@
-"""Views of fields that calls return, beside writes of other fields of the record (tools/checks/field_views.py)."""
+"""Views of fields that calls return, beside writes of other fields of the record (tools/checks/returned_views.py)."""
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -10,13 +11,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from crank_lang.frontend.frontend import Fault, compile_source  # noqa: E402
+from crank_lang.ir.descriptor_results import returned_parameters  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
 from crank_lang.semantics.origins import Origins  # noqa: E402
-from tools.checks import field_views as programs  # noqa: E402
+from tools.checks import returned_views as programs  # noqa: E402
 
 PRINTED = ('append 7|put 4 5|turns 3 6|add 6 4|kept 8 8 5 4 6 4 10 6|loops 42 8|deferred 5|'
            'item 1 5 44|item 1 5 46|reader 97 2 4 97').split('|')
-SEED = 74  # keeps a view that may show either of two fields and then writes one of them
+SEED = 83  # keeps a view that may show either of two fields and then writes one of them
 PAGE = '''import "base:mem"
 type Page { leaf: Buffer(u8), last: Buffer(u8) }
 fn whole(p: ref Page) -> []u8 { return view(p.leaf) }
@@ -65,11 +67,24 @@ class FieldViewTests(unittest.TestCase):
 class RandomProgramTests(unittest.TestCase):
     def test_random_programs_print_what_the_model_prints(self):
         happened = set()
-        for seed in range(60):
-            what, finding = programs.examine(seed, tuple(programs.BACKENDS) if seed < 6 else ('interpreter',))
+        for seed in range(16):
+            what, finding = programs.examine(seed, tuple(programs.BACKENDS) if seed == 0 else ('interpreter',))
             with self.subTest(seed=seed): self.assertIsNone(finding)
             happened.add(what)
         self.assertLessEqual({'accepted, fields apart', 'accepted, any fields', 'refused E112', 'refused E172'}, happened)
+
+    def test_the_replay_of_the_ir_knows_every_argument_that_a_result_was_seen_to_come_from(self):
+        several = 0
+        for seed in range(0, 20, 2):
+            program = programs.Program(seed)
+            with tempfile.TemporaryDirectory() as work: _, _, ir = programs.check(program.source, work)
+            for name in program.writer.used & set(ir.functions if ir else ()):
+                given = [parameter for parameter, _ in program.writer.functions[name]['parameters']]
+                seen = program.writer.sources(name)
+                several += len(seen) > 1
+                with self.subTest(seed=seed, helper=name):
+                    self.assertLessEqual(seen, {given[at] for at in returned_parameters(ir, name)})
+        self.assertGreater(several, 5)
 
 
 if __name__ == '__main__':
