@@ -93,7 +93,8 @@ class HostUses:
             if kind not in known_nodes: uses.setdefault(UNKNOWN, (kind, node))
             if kind in _NAMING_NODES:
                 target = None
-                if kind == "record" or kind == "variant": self.made.setdefault(function.value, set()).add(attrs["resolved"].name)
+                if (kind == "record" or kind == "variant") and "resolved" in attrs:  # else its destruction stays in place
+                    self.made.setdefault(function.value, set()).add(attrs["resolved"].name)
                 elif kind == "unsafe": uses.setdefault("unsafe", ("unsafe", node))
                 elif kind == "function_ref": target = node.value
                 elif kind == "c_function": target = attrs["callee"]
@@ -133,6 +134,10 @@ class HostUses:
             for edge in self.direct(pending.pop())[1]:
                 if edge.target not in seen: seen.add(edge.target); pending.append(edge.target)
         return seen
+
+    def made_in(self, functions):
+        """The records and enums that literals of these functions make, each of which reachable() has read."""
+        return frozenset().union(*(made for name, made in self.made.items() if name in functions))
 
     def charged(self, starts):
         """use -> (chain, node in the first function): what the code of starts answers for.

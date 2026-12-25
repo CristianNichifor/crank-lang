@@ -183,6 +183,7 @@ class ProgramIR:
     module_names: tuple = ()  # by module number, for names in emitted C (stable_names.py)
     module_files: dict = field(default_factory=dict)  # source file -> the name of its module
     made_names: dict = field(default_factory=dict)  # generated name -> what it was made from
+    made_records: frozenset | None = None  # the records and enums that literals make, once a step left functions out (HostUses.made)
     imported: dict = field(default_factory=dict)  # function checked in its own module -> ImportedFunction (interface_facts.py)
     target_restricted_imports: dict = field(default_factory=dict)  # module -> import token for E209
 
@@ -889,8 +890,6 @@ class Lowerer:
             if has_drop is not None:
                 from crank_lang.semantics.ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)
-            from crank_lang.ir.destruction_functions import add_destruction_functions
-            add_destruction_functions(self.ir)
             from crank_lang.semantics.drop_calls import keep_effects_on_caller
             spawned = keep_effects_on_caller(self.ir) if spawns else ()
             if spawned: self.checker.warnings = in_source_order([*self.checker.warnings, *spawned])

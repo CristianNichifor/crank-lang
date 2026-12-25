@@ -1,7 +1,7 @@
 import "base:mem"
 
 // The destruction of these records has 22, 24, 98 and 100 steps, about the two limits of
-// crank_lang/ir/destruction_functions.py. Each value ends after its last use, before the end of its
+// crank_lang/backends/shared/backend_cleanup.py. Each value ends after its last use, before the end of its
 // function; what is allocated next takes its storage, and no later exit may free that again.
 error Stop { Late = "late", include mem.Error }
 

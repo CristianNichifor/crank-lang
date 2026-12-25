@@ -33,8 +33,9 @@ from crank_lang.backends.shared.backend_arena import (_ARENA_CALLS, _DICT, _LEAV
                                                       _other_storage)
 from crank_lang.ir.allocator_lowering import BORROWED, MAKING, system_heap_only
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
-from crank_lang.backends.shared.backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
+from crank_lang.backends.shared.backend_cleanup import (ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CallDrop, CleanupScheduler, Deferred, owners_after)
+from crank_lang.backends.shared.destruction_functions import with_destruction_functions
 from crank_lang.backends.shared.backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
@@ -483,10 +484,12 @@ def without_unused_library(ir):
     if not library: return ir
     from crank_lang.semantics.host_uses import HostUses
     callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get("callback")]
-    unused = set(library) - HostUses(ir).reachable([*(ir.functions.keys() - set(library)), *callbacks])
+    graph = HostUses(ir)
+    reached = graph.reachable([*(ir.functions.keys() - set(library)), *callbacks])
+    unused = set(library) - reached
     if not unused: return ir
     return replace(ir, functions={name: fn for name, fn in ir.functions.items() if name not in unused},
-                   task_functions=ir.task_functions - unused)
+                   task_functions=ir.task_functions - unused, made_records=graph.made_in(reached))
 
 
 def without_unused_random(ir):
@@ -624,6 +627,7 @@ class CBackend(NativeBoundsFacts):
             self.ir = self._survey.without_unused_random(self.ir)
         if audit:
             pass_verify.pruned_functions(ir, self.ir, "C backend pruning")
+        self.ir, self.destruction = with_destruction_functions(self.ir)
         if _producer_owned and not self.arena_enabled:
             # On compiler-owned IR, uses_arena covers every authority type and
             # authority/fixed-region call the narrower walks would recognize.
@@ -663,8 +667,7 @@ class CBackend(NativeBoundsFacts):
             if name not in external and not fn.attrs.get("c_symbol") and not fn.attrs.get("indirect_target")
             and fn.attrs["return"].name == "error"
             and fn.attrs["return"].elem.name in _HALF_WORD_RESULTS}
-        self.layouts = BackendLayouts(self.ir.records)
-        self.destruction = DestructionPlans(self.ir.records, self.ir.functions)
+        self.layouts = BackendLayouts(self.ir.records, self.destruction)
         self.types = {}
         # Spellings this emitter has already resolved, and the assertion lines
         # of a type's layout per target. Both hold only what the uncached path

@@ -340,16 +340,17 @@ def effective_live(ir, identities):
 def _arms_that_ignore(scope, records):
     """(body, tags, known) of each arm of a consuming match that ignores the owners in its variants.
 
-    tags are the variants of the arm that own; known says that it is one variant and has no other. The matched value is a hidden binding, which a pattern can only
-    read first in its arm. A match of one arm tests nothing, so its value ends with its last use as any other.
+    tags are the variants of the arm that own; known says that it is one variant and has no other. The matched
+    value is a hidden binding, which a pattern can only read first in its arm. A match of one arm tests nothing, so its value ends with its last use as any other.
     An enum with a Cleanup impl of its own ends whole, so no arm takes from it and each one ends it."""
     scrutinee = scope[0]
     if not (scrutinee.kind == "bind" and scrutinee.attrs.get("match_scrutinee")) or scrutinee.attrs.get("borrow_alias"): return
     record = records.get(scrutinee.attrs["resolved"].name)
     if record is None or record.kind != "enum": return
-    variants = set(range(1, len(record.children) + 1))
     whole = bool(record.attrs.get("drop"))
     owning = {tag for tag, variant in enumerate(record.children, 1) if whole or owns(variant.attrs["type"], records)}
+    if not owning: return
+    variants = set(range(1, len(record.children) + 1))
 
     def reads(node, kinds):
         return node.kind in kinds and node.children[0].value == scrutinee.value

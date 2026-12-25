@@ -6,7 +6,7 @@
 
 A record holds buffers, fixed arrays of owners, buffers of buffers, slabs, options, enums, other
 records, values with a Cleanup impl and references to values outside it, so many that its
-destruction has a number of steps about one of the limits of crank_lang/ir/destruction_functions.py.
+destruction has a number of steps about one of the limits of crank_lang/backends/shared/backend_cleanup.py.
 A function makes one, reads it for the last time before its end, and allocates again: what a second
 release of the old owners would free or overwrite is then in use. The value may be replaced, given
 away, made in a loop or taken out of an enum by an arm that two variants share. Each allocation and
@@ -21,7 +21,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
-from crank_lang.ir.destruction_functions import LONG, VERY_LONG  # noqa: E402
+from crank_lang.backends.shared.backend_cleanup import LONG, VERY_LONG  # noqa: E402
 from tools.checks import number_programs  # noqa: E402
 
 RECORDS, WAYS = 3, 4

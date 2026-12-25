@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
 from crank_lang.backends.c.backend import CBackend  # noqa: E402
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend  # noqa: E402
-from crank_lang.frontend.frontend import compile_source  # noqa: E402
+from crank_lang.backends.shared.backend_cleanup import DestructionPlans  # noqa: E402
+from crank_lang.backends.shared.destruction_functions import with_destruction_functions  # noqa: E402
+from crank_lang.frontend.frontend import Ty, compile_source  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
 from tools.checks import number_programs  # noqa: E402
 
@@ -24,7 +26,7 @@ CHECKS = '    try check(held.f0.len)\n    try check(held.f2.len)\n'  # one call 
 def functions_of(source):
     checker, faults = compile_source(source)[2:]
     assert not faults, [fault.message for fault in faults]
-    return checker, {name: function for name, function in lower(checker).functions.items() if 'destroys' in function.attrs}
+    return checker, {name: function for name, function in with_destruction_functions(lower(checker))[0].functions.items() if 'destroys' in function.attrs}
 
 
 def closures(count, exits, failing):
@@ -83,9 +85,12 @@ class DestructionFunctionTests(unittest.TestCase):
         source = LAST_USE.read_text(encoding='utf-8')
         checker, faults = compile_source(source)[2:]
         self.assertEqual(faults, [])
-        records = lower(checker).records
-        self.assertEqual([records[f'Steps{steps}'].attrs.get('destroyed_by', (None, None))[1] for steps in (22, 24, 98, 100)],
-                         [None, False, False, True])
+        program = lower(checker)
+        self.assertFalse([name for name in program.functions if name.startswith('__destroy_')])  # a check makes none
+        plans = with_destruction_functions(program)[1]
+        self.assertEqual([(plan.function, plan.always) for plan in (plans.plan(Ty(f'Steps{steps}')) for steps in (22, 24, 98, 100))],
+                         [(None, False), ('__destroy_Steps24', False), ('__destroy_Steps98', False), ('__destroy_Steps100', True)])
+        self.assertIsNone(DestructionPlans(program.records).plan(Ty('Steps100')).function)  # nor the interpreter
         expected = []
         for few, count in ((4, 6), (3, 7), (23, 25), (22, 26)):
             steps = 4 * few + 6 * (count - few) // 2
