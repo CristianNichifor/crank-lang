@@ -878,7 +878,8 @@ class Lowerer:
                 from crank_lang.semantics.ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)
             from crank_lang.semantics.drop_calls import keep_effects_on_caller
-            keep_effects_on_caller(self.ir)
+            spawned = keep_effects_on_caller(self.ir)
+            if spawned: self.checker.warnings = in_source_order([*self.checker.warnings, *spawned])
         with phase("literal validation"):
             for fn in self.ir.functions.values():
                 if self._function_reuse is None or not self._function_reuse.skip_literal_validation(fn):

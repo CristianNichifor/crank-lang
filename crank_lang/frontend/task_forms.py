@@ -16,6 +16,7 @@ from crank_lang.frontend.traits import source_name
 from crank_lang.frontend.frontend import core_module_path, BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, VOID, Fault, Node, Ty, is_host, made_token
 
 NOT_A_HANDLE = "task.join consumes a handle of the enclosing task scope: task.join(move handle)"
+SEQUENTIAL = "the scope has the executor task.sequential()"  # why a spawn runs on the caller
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
 _VARIANTS = {CANCELLED: "Cancelled", DEADLINE: "DeadlineExceeded"}  # of task.Error (compiler_enums/task.crk)
@@ -979,7 +980,7 @@ class _Rewriter:
         elif probed: mode = "checked" if checked else "plain"
         else: mode = ("tracked_checked" if checked else "tracked") if updates else "checked" if checked else "plain"
         token = call.token
-        if scope.executor is None: reason = "the scope has the executor task.sequential()"
+        if scope.executor is None: reason = SEQUENTIAL
         elif checked: reason = "a task before it can fail or cancel the scope, and then it does not run"
         elif mode != "plain" or updates: reason = "when it fails, a later task does not run"
         else: reason = self.why_on_caller(callee, call)

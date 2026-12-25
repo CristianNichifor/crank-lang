@@ -110,6 +110,91 @@ class BuildToolTests(unittest.TestCase):
                     for name, content in model.files.items():
                         self.assertEqual((self.folder / name).read_text(), content)
 
+    def test_several_jobs_make_the_same_files(self):
+        failures = 0
+        for seed in range(25):
+            rng = random.Random(seed + 1000)
+            targets = random_plan(rng, rng.randint(4, 14))
+            for old in self.folder.glob("*"):
+                if old.is_file(): old.unlink()
+            model = oracle.Builder({name: f"{name}\n" for name in SOURCES})
+            self.write(model.files)
+            for step in range(8):
+                changed = self.edit(rng, targets, model)
+                self.plan(targets)
+                jobs = rng.choice([2, 3, 8])
+                names = [t.name for t in rng.sample(targets, rng.randint(1, 2))] if rng.random() < 0.3 else []
+                with self.subTest(seed=seed, step=step, changed=changed, names=names, jobs=jobs):
+                    fails = any(line.endswith(": false\n") for line in model.dry_run(targets, names)[1].splitlines(True))
+                    status, said, errors = self.run_tool("--jobs", str(jobs), *names)
+                    self.assertIsNone(model.follow(targets, names, said, jobs), said)
+                    # A command that would fail may be out of the build after all: what it needs came out as before.
+                    self.assertEqual(status, int(": false\n" in said), errors)
+                    self.assertTrue(fails or not status)
+                    failures += status
+                    for name, content in model.files.items():
+                        self.assertEqual((self.folder / name).read_text(), content)
+                    if not status:
+                        self.assertEqual(self.run_tool("--jobs", str(jobs), *names), (0, "", ""))
+                        self.assertEqual(self.run_tool(*names), (0, "", ""))
+        self.assertGreater(failures, 5)
+
+    def test_jobs_run_together_and_never_too_many(self):
+        # Each waits until all three have begun, and says how many it saw.
+        (self.folder / "meet.py").write_text("""import os, sys, time
+me = sys.argv[1]
+open('on-' + me, 'w').close()
+print('begin', me, flush=True)
+def running(): return sum(n.startswith('on-') for n in os.listdir('.'))
+until, most = time.time() + 20, 0
+while most < 3 and time.time() < until:
+    most = running()
+    time.sleep(0.01)
+print('end', me, most)
+print('err', me, file=sys.stderr)
+""")
+        command = [sys.executable, "-I", "-S", "meet.py"]
+        self.plan([oracle.Target(f"t{n}", run=[*command, str(n)]) for n in range(3)] + [oracle.Target("last", ["t0", "t1", "t2"], run=["echo", "done"])])
+        status, said, errors = self.run_tool("--jobs", "3")
+        self.assertEqual(status, 0, errors)
+        lines = [line for line in said.splitlines() if line.startswith(("begin", "end"))]
+        order = [line.split()[1] for line in lines[::2]]
+        self.assertEqual(sorted(order), ["0", "1", "2"])
+        # Whole, one after the other.
+        self.assertEqual(lines, [line for me in order for line in (f"begin {me}", f"end {me} 3")])
+        self.assertEqual(errors, "".join(f"err {me}\n" for me in order))
+        self.assertTrue(said.endswith("last: echo done\ndone\n"), said)
+
+    def test_never_more_than_the_jobs_asked_for(self):
+        (self.folder / "count.py").write_text("""import os, sys, time
+open('on-' + sys.argv[1], 'w').close()
+time.sleep(0.1)
+print(sum(n.startswith('on-') for n in os.listdir('.')))
+os.unlink('on-' + sys.argv[1])
+""")
+        count = [sys.executable, "-I", "-S", "count.py"]
+        self.plan([oracle.Target(f"t{n}", run=[*count, str(n)]) for n in range(9)])
+        status, said, errors = self.run_tool("--jobs", "3")
+        self.assertEqual((status, errors), (0, ""))
+        seen = [int(line) for line in said.splitlines() if line.isdigit()]
+        self.assertEqual(len(seen), 9)
+        self.assertLessEqual(max(seen), 3)
+
+    def test_a_failure_with_several_jobs(self):
+        slow = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(0.5); print('slow')"]
+        self.plan([oracle.Target("a", run=["false"]), oracle.Target("b", run=slow), oracle.Target("c", run=["true"]), oracle.Target("d", ["b"], run=["true"])])
+        status, said, errors = self.run_tool("--jobs", "2")
+        self.assertEqual((status, errors), (1, "build_tool: a: the command ended with status 1\n"))
+        self.assertTrue(said.startswith("a: false\nb: ") and said.endswith("\nslow\n"), said)
+        # What ran beside it was kept.
+        self.plan([oracle.Target("b", run=slow)])
+        self.assertEqual(self.run_tool("--jobs", "2"), (0, "", ""))
+        self.plan([oracle.Target("a", run=["no-such-program"])])
+        self.assertEqual(self.run_tool("--jobs", "2"), (1, "a: no-such-program\n", "build_tool: no-such-program: program not found\n"))
+        self.plan([oracle.Target("a", outputs=["never"], run=["true"])])
+        self.assertEqual(self.run_tool("--jobs", "2"), (1, "a: true\n", "build_tool: never: no such file or directory\n"))
+        self.assertEqual([p.name for p in self.folder.glob("*crank-*")], [])
+
     def edit(self, rng, targets, model):
         made = [t for t in targets if t.outputs]
         kind = rng.choice(["nothing", "source", "same source", "output", "delete", "command", "fail", "repair"])
@@ -147,7 +232,7 @@ class BuildToolTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.folder.glob(".crank-*")], [])
 
     def test_wrong_calls(self):
-        for arguments, message in ((["--jobs", "2"], "usage: "), ([], "build.targets: no such file"), (["--file", "../x"], "../x: not a plain path")):
+        for arguments, message in ((["--jobs", "0"], "usage: "), ([], "build.targets: no such file"), (["--file", "../x"], "../x: not a plain path")):
             status, said, errors = self.run_tool(*arguments)
             self.assertEqual((status, said), (2, ""))
             self.assertTrue(errors.startswith("build_tool: " + message), errors)

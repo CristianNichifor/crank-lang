@@ -88,6 +88,7 @@ MEANINGS = {
     'E754': 'A field pattern takes apart a borrowed value.',
     'E817': 'The repeated build produced different artifacts under --reproduce-check.',
     'R011': 'Stack overflow.',
+    'W300': 'Every task of a parallel scope starts a program, so all run on the caller.',
     'W330': 'A binding with a Cleanup implementation is unused.',
     'W378': 'The raw offset or access may leave the allocation.',
     'E378': 'Strict unsafe checking rejected a raw offset or access extent.',

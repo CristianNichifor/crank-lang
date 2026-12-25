@@ -1316,7 +1316,8 @@ def run_command(folders, words=None, stored=None):
                                                                        compiler_jobs=compiler_jobs)
             diagnostics = unsafe_policy(args, checker, diagnostics)
             checker.include_tests = False
-            if not quiet: report_warnings(checker, source, args.file)
+            said = [] if quiet else render_warnings(checker, source, args.file)
+            for line in said: print(line, file=sys.stderr)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return None
@@ -1407,6 +1408,9 @@ def run_command(folders, words=None, stored=None):
                                      foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
                                      memory_limit=getattr(args, "memory_limit", None), component=args.component,
                                      build_facts=args.release or args.build_facts, compiler_jobs=compiler_jobs)
+            if not quiet:  # W300 and W330 are found when the program is lowered
+                for line in render_warnings(checker, source, args.file):
+                    if line not in said: print(line, file=sys.stderr)
             return artifacts
 
         def verified_build(args, *, quiet=False, compiler_jobs=1):

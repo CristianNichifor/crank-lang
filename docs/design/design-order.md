@@ -154,7 +154,7 @@ overlap. A design takes new codes only from its own range.
 | E270-E279 | context sets (X1) | none yet | reserved |
 | E280-E289 | sticky allocation (`docs/design-sticky-alloc`) | none | withdrawn: owner decision "one failure rule" drops deferred failure |
 | E290-E299 | collection imports (`feat/collections`) | E290-E299 | new; E296 (invalid `[collections]` table) is owned here, and `docs/tooling-design` only refers to it. E297-E299 are files for one target (language-gaps 4.7) |
-| E300-E309 | concurrency (D4, `docs/concurrency-design`) | E300-E308 | new; replaces E250-E269 |
+| E300-E309, W300-W309 | concurrency (D4, `docs/concurrency-design`) | E300-E308, W300 | new; replaces E250-E269 |
 | E310-E319, W310-W319 | typed errors (TE, `docs/typed-errors-design`) | E310-E316 | E317 released: C exports return error enums. W310 was never used; W311 went with the bridge it reported |
 | E320-E329 | interop: Wasm imports, foreign inputs, vendor packages (D5, `docs/interop-design`) | E320-E325 | new; moved from E310-E319, which typed errors owns. D5 also holds E213-E219 |
 | E330-E339, W330-W339 | cleanup (`docs/cleanup-design`) | E330-E334, W330 | new |

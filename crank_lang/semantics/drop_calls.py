@@ -6,7 +6,7 @@ calls asks this module for the missing edges. They are may-edges: ownership ends
 on some path, so a function counts as destroying every owner it holds, also one
 that it moves out on every path.
 """
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, Node, Ty, expression_children
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, Diagnostic, Node, Ty, expression_children
 from crank_lang.semantics.ownership import owns
 
 # These create or take over an owner, which a failing path may destroy.
@@ -98,13 +98,16 @@ def keep_effects_on_caller(ir):
     names in the source. This decides on the lowered program, where every call names the
     function it runs, also the calls of a trait method, an iteration, a closure and a Cleanup.
     It runs before the batches are closed (task_forms.end_batch); a spawn without the mark is
-    an ordinary call at its place in the source."""
-    drops, verdicts = DropCalls(ir), {}
-    for function in ir.functions.values(): _unmark(function.children, drops, verdicts)
+    an ordinary call at its place in the source.
+
+    Returns a warning W300 for each scope that cannot overlap because every task starts a program."""
+    drops, verdicts, warnings = DropCalls(ir), {}, []
+    for function in ir.functions.values(): _unmark(function.children, drops, verdicts, warnings)
+    return warnings
 
 
-def _unmark(body, drops, verdicts):
-    inline = set()
+def _unmark(body, drops, verdicts, warnings):
+    inline, spawns = set(), []
     for node in body:
         waited = node.attrs.get("task_wait")
         if waited and inline:
@@ -118,7 +121,35 @@ def _unmark(body, drops, verdicts):
                 del node.attrs["task_parallel"]
                 node.attrs["on_caller"] = reason  # task_report.py
                 inline.add(node.value)
-        for key in ("body", "else"): _unmark(node.attrs.get(key, ()), drops, verdicts)
+        if node.kind == "bind" and node.children[0].attrs.get("task_spawn"): spawns.append(node)
+        for key in ("body", "else"): _unmark(node.attrs.get(key, ()), drops, verdicts, warnings)
+    # The spawns of one scope stand in one block. A scope that asks for the caller gets no warning.
+    if len(spawns) < 2: return
+    from crank_lang.frontend.task_forms import SEQUENTIAL  # a program without tasks never loads it
+    if all("on_caller" in node.attrs and node.attrs["on_caller"] != SEQUENTIAL and _starts_program(node.children[0], drops.ir) for node in spawns):
+        warnings.append(Diagnostic("W300", "no task of this scope can run beside another: each starts a program (process.run) "
+                                   "and runs on the caller", spawns[0].children[0].token,
+                                   "process.children, process.start and process.wait_any run several programs at once; "
+                                   "with task.sequential() the scope says that it wants one after the other"))
+
+
+_PROGRAM_STARTS = frozenset({"host_process_run", "host_process_inherit", "host_process_pipeline", "host_process_start"})
+
+
+def _starts_program(call, ir):
+    """Whether this spawned call, or a function given to it, can reach the start of another program."""
+    pending, seen = [call], set()
+    while pending:
+        start = pending.pop()
+        for node in (start, *_nodes(start)):
+            name = node.value if node.kind == "function_ref" else ir.call_parts(node)[0] if node.kind == "call" and not node.attrs.get("indirect") else None
+            if name in _PROGRAM_STARTS: return True
+            if name not in ir.functions or name in seen: continue
+            seen.add(name)
+            if name in ir.imported:
+                if "process" in ir.imported[name].host: return True
+            else: pending.append(ir.functions[name])
+    return False
 
 
 def _spawn_on_caller(call, drops, verdicts):

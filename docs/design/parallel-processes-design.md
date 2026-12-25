@@ -1,6 +1,6 @@
 # Several child processes at once (design)
 
-Status: **approved** by the owner, 2026-12-24, with all recommendations of section 6. Slices 2 and 3 are built:
+Status: **approved** by the owner, 2026-12-24, with all recommendations of section 6. Slices 2 to 5 are built, the warning as W300:
 [several programs at once](../reference/process.md#several-programs-at-once). It answers the first gap that `applications/build_tool` found:
 no program in Crank can keep several commands running. Times were measured once on a busy Linux machine; sizes are estimates.
 
