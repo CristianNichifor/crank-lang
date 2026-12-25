@@ -1,0 +1,4 @@
+// expect: E144
+import "core:net"
+type Slots { taken: [2]net.GrantedConnection }
+fn main() {}
