@@ -110,6 +110,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Translating typed errors](reference/error-translation.md)
 - [Function effect summaries](reference/function-effects.md)
 - [Wrapping and saturating arithmetic on integer vectors](reference/simd-int.md)
+- [Elementary functions: powers, logarithms, trigonometry, rounding](reference/math.md)
 - [Floating-point vectors](reference/simd-float.md)
 - [Lane masks for 128-bit vectors](reference/simd-mask.md)
 - [Native C imports and borrowed byte slices](reference/c-interop.md)

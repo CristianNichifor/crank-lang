@@ -17,7 +17,8 @@ from dataclasses import dataclass, replace
 import re
 
 from crank_lang.frontend.frontend import Fault
-from crank_lang.frontend.modules import module_owners
+from crank_lang.frontend.modules import module_owners, trait_module
+from crank_lang.frontend.traits import meant_trait
 from crank_lang.incremental.module_store import Checked, ModuleStore
 from crank_lang.incremental.module_unit import WholeProgram
 
@@ -165,6 +166,13 @@ class FaultStore(ModuleStore):
         else: diagnostics = [self._told(diagnostic, visited) for diagnostic in found.diagnostics]
         return Refused(diagnostics, warnings, self.rechecked, None, loaded, list(visited))
 
+    def _meant_elsewhere(self):
+        """Whether a module that the faulty one does not reach declares a trait that a loop or == can mean."""
+        if self.found.path == self.entry: return False
+        near = {self.found.path, *self.modules[self.found.path].reach}
+        return any(meant_trait(trait) and trait_module(methods) is None for path, module in self.modules.items() if path not in near
+                   for trait, methods in module.tables["trait_table"].items())
+
     def _told(self, diagnostic, visited):
         """A diagnostic of the faulty module with the names that the whole program has."""
         path = str(self.found.path)
@@ -172,6 +180,8 @@ class FaultStore(ModuleStore):
         # The names of all functions are candidates for the hint; a unit has only those that it can reach.
         if diagnostic.code == "E101" and diagnostic.message.startswith("Unknown function ") and not diagnostic.message.endswith(" in this module"):
             raise WholeProgram("a hint from all functions")
+        # A loop or == that finds no trait here finds one that a module beside or above this one declares.
+        if diagnostic.code in {"E103", "E223", "E391"} and self._meant_elsewhere(): raise WholeProgram("a trait in another module")
         # A note at the import that is shadowed needs the tree of the other module.
         if diagnostic.code in {"E205", "E293"} and not diagnostic.notes: raise WholeProgram("a note in another module")
 

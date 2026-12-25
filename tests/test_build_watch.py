@@ -1,0 +1,275 @@
+"""crank build --watch: each round leaves what a new crank build makes, and a round that fails leaves the last program."""
+from contextlib import redirect_stderr
+import io
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+import crank  # noqa: E402
+from crank_lang.backends.c import backend  # noqa: E402
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
+from crank_lang.tooling import build_watch, check_watch  # noqa: E402
+from crank_lang.tooling.build_watch import Rounds  # noqa: E402
+from crank_lang.tooling.check_watch import GONE, SETTLES, SWEEP, Closed, captured  # noqa: E402
+
+PROGRAM = host_target().program_name
+LIB = "pub fn answer(x: i32) -> i32 {\n    let limit: i32 = 100\n    if x > limit { return limit }\n    return x + 1\n}\n"
+MAIN = 'import lib.{answer}\nfn main() { let value: i32 = 41 print(answer(value)) }\ntest "one" { assert_equal(answer(1), 2) }\n'
+
+
+def ordinary(command, *words):
+    done = subprocess.run([sys.executable, ROOT / "crank", command, *words], capture_output=True, text=True, timeout=300)
+    return done.returncode, done.stdout, done.stderr
+
+
+def printed(folder): return subprocess.run([folder / PROGRAM], capture_output=True, text=True, timeout=60).stdout.split()
+
+
+class Script(Rounds):
+    """A watch whose time is a list of steps, as in test_check_watch: each look at the files, or pause, does the next one."""
+
+    def __init__(self, entry, output, steps, *options):
+        self.words, self.steps, self.rounds, self.spare = ["build", "--watch", *map(str, options), "-o", str(output), str(entry)], iter(steps), [], 0
+        super().__init__(captured(crank.main, self.words), self.answered, sleep=self.step)
+
+    def step(self, seconds):
+        for act in self.steps:
+            if act is not None: act()
+            return
+        self.spare += 1
+        if self.spare > SETTLES + SWEEP: raise Closed
+
+    def answered(self, number, changed, watched, status, output, errors):
+        self.rounds.append(SimpleNamespace(status=status, changed=[Path(path).name for path in changed], output=output, errors=errors))
+
+    def play(self):
+        try: self.run()
+        except Closed: return self.rounds
+
+
+class RoundTests(unittest.TestCase):
+    def setUp(self):
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.folder = Path(held.name).resolve()
+        self.entry, self.out = self.folder / "main.crk", self.folder / "out"
+        self.save("lib.crk", LIB)
+        self.save("main.crk", MAIN)
+        self.seen = []
+
+    def save(self, name, text): (self.folder / name).write_text(text, encoding="utf-8")
+    def write(self, name, text): return lambda: self.save(name, text)
+    def look(self): self.seen.append(printed(self.out))
+
+    def spaced(self, *acts):
+        """Each edit with enough time for its answer, and then what the program prints."""
+        return [step for act in acts for step in (act, *[None] * (GONE + 3), self.look)]
+
+    def play(self, *acts, options=()):
+        rounds = Script(self.entry, self.out, self.spaced(*acts), *options).play()
+        self.assertTrue(rounds)
+        return rounds
+
+    def compare(self, *options):
+        fresh = self.folder / "fresh"
+        status, _, errors = ordinary("build", "--target", "native", "--native-artifact", "exe", "-o", fresh, *options, self.entry)
+        self.assertEqual(status, 0, errors)
+        for name in ("module.c", "module.h", "module.json"): self.assertEqual((self.out / name).read_text(), (fresh / name).read_text(), name)
+        self.assertEqual({path.name for path in self.out.iterdir()}, {path.name for path in fresh.iterdir()})
+        self.assertEqual(printed(self.out), printed(fresh))
+
+    def test_rounds_leave_what_a_new_build_makes(self):
+        for options in ((), ("--release",)):
+            with self.subTest(options):
+                self.setUp()
+                compare = lambda: self.compare(*options)
+                rounds = self.play(compare, self.write("lib.crk", LIB.replace("x + 1", "x + 2")), compare,
+                                   self.write("lib.crk", LIB.replace("i32", "i64")), self.write("main.crk", MAIN.replace("i32", "i64")), compare,
+                                   options=options)
+                self.assertEqual([(found.status, found.changed) for found in rounds], [(0, []), (0, ["lib.crk"]), (1, ["lib.crk"]), (0, ["main.crk"])])
+                self.assertEqual(self.seen, [["42"], ["43"], ["43"], ["43"], ["42"], ["42"]])
+                self.assertIn(str(self.out / PROGRAM), rounds[0].output.splitlines())
+                self.assertEqual("".join(found.errors for found in rounds if not found.status), "")
+
+    def test_an_error_is_that_of_a_check_and_the_last_program_stays(self):
+        two = LIB.replace("return limit", "return missing").replace("x + 1", "true")
+        expected = []
+        def check(): expected.append(ordinary("check", self.entry)[2])
+        rounds = self.play(self.write("lib.crk", two), check, self.write("lib.crk", "pub fn answer( {\n"), check, self.write("lib.crk", LIB.replace("+ 1", "+ 3")))
+        self.assertEqual([found.status for found in rounds], [0, 1, 1, 0])
+        self.assertEqual(self.seen, [["42"]] * 4 + [["44"]])
+        self.assertEqual(rounds[1].errors.count("error["), 2)
+        for found, errors in zip(rounds[1:3], expected, strict=True):
+            self.assertEqual(found.errors, "".join(line for line in errors.splitlines(True) if "interpreter steps" not in line))
+        self.compare()
+
+    def test_quick_saves_are_one_build_of_the_last_state(self):
+        saves = [self.write("lib.crk", LIB.replace("+ 1", f"+ {step}")) for step in range(2, 8)]
+        rounds = Script(self.entry, self.out, [*saves, *[None] * 5, self.look]).play()
+        self.assertEqual(([found.status for found in rounds], self.seen), ([0, 0], [["48"]]))
+
+    def test_a_save_during_a_build(self):
+        real, late = backend._build_artifacts, []
+        installed, install = [], Rounds.install
+        def edit():
+            self.save("lib.crk", LIB.replace("+ 1", "+ 4"))
+            late.append(self.write("lib.crk", LIB.replace("+ 1", "+ 5")))
+        def compile_slowly(*arguments, **options):
+            result = real(*arguments, **options)
+            if late: late.pop()()
+            return result
+        def seen(watch, staged, output):
+            result = install(watch, staged, output)
+            installed.append(printed(self.out))
+            return result
+        with mock.patch.object(backend, "_build_artifacts", compile_slowly), mock.patch.object(Rounds, "install", seen):
+            rounds = self.play(edit)
+        self.assertEqual([found.status for found in rounds], [0, 0])
+        self.assertEqual(installed, [["42"], ["46"]])  # never the program of the state between
+
+    def test_a_source_that_is_another_one_only_while_it_is_read(self):
+        note, turns = check_watch.Files.note, []
+        def noted(files, path):
+            new = str(path) not in files.held
+            note(files, path)
+            if new and Path(path).name == "lib.crk" and not turns:
+                turns.append(path)
+                self.save("lib.crk", LIB.replace("+ 1", "+ 2"))
+        real = Rounds.install
+        def back(watch, staged, output):
+            if len(turns) == 1:
+                turns.append(output)
+                self.save("lib.crk", LIB)
+            return real(watch, staged, output)
+        with mock.patch.object(check_watch.Files, "note", noted), mock.patch.object(Rounds, "install", back): rounds = self.play(lambda: None)
+        self.assertEqual(([found.status for found in rounds], self.seen[0]), ([0], ["42"]))
+
+    def test_two_saves_that_the_stamp_does_not_tell_apart(self):
+        """The next round, for another file, builds the second one too; a look that reads the files may find it once more."""
+        def edit():
+            self.save("lib.crk", LIB.replace("+ 1", "+ 2"))
+            self.save("main.crk", MAIN + "\n")
+        stamp = check_watch.stamp
+        with mock.patch.object(check_watch, "stamp", lambda path: (seen := stamp(path)) and seen[:4]): rounds = self.play(edit, self.look)
+        self.assertEqual(({found.status for found in rounds}, self.seen[0]), ({0}, ["43"]))
+
+    def test_a_deleted_and_a_moved_source(self):
+        def move(): os.replace(self.folder / "lib.crk", self.folder / "other.crk")
+        rounds = self.play((self.folder / "lib.crk").unlink, self.write("lib.crk", LIB), move, self.write("main.crk", MAIN.replace("import lib", "import other")),
+                           self.entry.unlink, self.write("main.crk", MAIN.replace("import lib", "import other").replace("41", "7")))
+        self.assertEqual([found.status for found in rounds], [0, 1, 0, 1, 0, 1, 0])
+        self.assertEqual(self.seen, [["42"]] * 5 + [["8"]])
+
+    def test_a_header_an_object_and_the_configuration(self):
+        def compiled(value):
+            self.save("work.c", f"int c_work(void) {{ return {value}; }}\n")
+            subprocess.run(["clang", "-c", *(() if os.name == "nt" else ("-fPIC",)), "work.c", "-o", "work.o"], cwd=self.folder, check=True, timeout=120)
+        compiled(5)
+        self.save("inner.h", "int c_work(void);\n")
+        self.save("work.h", '#include "inner.h"\n')
+        self.save("main.crk", 'extern "C" fn c_work() -> i32;\nfn main() { unsafe { print(c_work()) } }\n')
+        (self.folder / "crank.toml").write_text('[build]\nprofile = "hosted"\n')
+        rounds = self.play(self.write("inner.h", "long long c_work(void);\n"), self.write("inner.h", "int c_work(void); /* again */\n"), lambda: compiled(6),
+                           self.write("crank.toml", '[build]\nprofile = "none"\n'), self.write("crank.toml", '[build]\nmemory-limit = "1MiB"\n'),
+                           options=("--foreign-object", self.folder / "work.o", "--foreign-header", self.folder / "work.h"))
+        self.assertEqual([(found.status, found.changed) for found in rounds],
+                         [(0, []), (1, ["inner.h"]), (0, ["inner.h"]), (0, ["work.o"]), (1, ["crank.toml"]), (0, ["crank.toml"])])
+        self.assertIn("E213", rounds[1].errors)
+        self.assertEqual(self.seen, [["5"], ["5"], ["6"], ["6"], ["6"]])
+        self.assertIn("UNI_MEMORY_LIMIT", (self.out / "module.c").read_text())
+
+    def test_a_program_that_runs_is_replaced_or_named(self):
+        self.save("main.crk", 'import "core:host"\nimport "core:io"\nimport lib.{answer}\nfn main(system: host.Host) -> io.Error!void {\n'
+                  "    mut block = [8]u8 { repeat 0 }\n    let n = try io.read(system.stdin, mut block)\n    print(answer(41))\n}\n")
+        running = []
+        def start():
+            running.append(subprocess.Popen([self.out / PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
+            self.addCleanup(running[0].stdout.close)
+            self.addCleanup(running[0].kill)
+        def end(): self.assertEqual(running[0].communicate("x\n", timeout=60)[0].split(), ["42"])
+        source = LIB.replace("+ 1", "+ 2")
+        steps = [start, *[None] * 3, self.write("lib.crk", source), *[None] * 5, end, self.write("lib.crk", source), *[None] * 5]
+        rounds = Script(self.entry, self.out, steps).play()
+        self.assertEqual([found.status for found in rounds], [0, 1, 0] if os.name == "nt" else [0, 0], rounds)
+        self.assertEqual(subprocess.run([self.out / PROGRAM], input="x\n", capture_output=True, text=True, timeout=60).stdout.split(), ["43"])
+
+    def test_windows_keeps_a_running_program_until_a_later_save(self):
+        real, busy = Path.replace, [True]
+        def replace(path, target):
+            if path.name == PROGRAM and Path(target).exists() and busy: raise PermissionError(13, "Access is denied")
+            return real(path, target)
+        source = LIB.replace("+ 1", "+ 2")
+        def same_text_later():
+            busy.clear()
+            self.save("lib.crk", source)
+            os.utime(self.folder / "lib.crk", ns=(10**18, 10**18))
+        old = []
+        def keep(): old.append((self.out / "module.c").read_bytes())
+        with mock.patch.object(Path, "replace", replace), mock.patch.object(build_watch, "sys", SimpleNamespace(platform="win32")):
+            rounds = self.play(keep, self.write("lib.crk", source), keep, same_text_later)
+        self.assertEqual([(found.status, found.changed) for found in rounds], [(0, []), (1, ["lib.crk"]), (0, ["lib.crk"])])
+        self.assertIn(f"{PROGRAM} is in use, and Windows does not replace a program that runs", rounds[1].errors)
+        self.assertEqual((self.seen, old[0]), ([["42"]] * 3 + [["43"]], old[1]))
+
+
+class CommandTests(unittest.TestCase):
+    def setUp(self):
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.folder = Path(held.name).resolve()
+        self.entry = self.folder / "main.crk"
+        self.entry.write_text("fn main() { print(1) }\n")
+
+    def start(self):
+        process = subprocess.Popen([sys.executable, ROOT / "crank", "build", "--watch", "-o", self.folder / "out", self.entry], text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        for clean in (process.wait, process.stderr.close, process.stdout.close, process.kill): self.addCleanup(clean)
+        return process, self.round(process, 1)
+
+    def round(self, process, number):
+        lines = []
+        while not lines or not lines[-1].startswith(f"== round {number}: ") or "watching" not in lines[-1]:
+            lines.append(process.stdout.readline())
+            if not lines[-1]: self.fail(f"it ended: {lines}")
+        return lines
+
+    def test_an_edit_and_ctrl_c(self):
+        process, lines = self.start()
+        self.assertEqual((lines[0], str(self.folder / "out" / PROGRAM) + "\n" in lines), ("== round 1\n", True))
+        self.assertRegex(lines[-1], r"^== round 1: ok, watching \d+ paths\n$")
+        self.entry.write_text("fn main() { print(missing) }\n")
+        self.assertRegex(self.round(process, 2)[-1], "failed")
+        self.assertEqual(printed(self.folder / "out"), ["1"])
+        if os.name == "nt": return
+        process.send_signal(signal.SIGINT)
+        output, errors = process.communicate(timeout=60)
+        self.assertEqual((process.returncode, output, errors.count("error[")), (130, "", 1))
+
+    @unittest.skipUnless(hasattr(select, "poll"), "the system does not report a closed pipe")
+    def test_a_closed_pipe_ends_it_without_an_edit(self):
+        process, _ = self.start()
+        process.stdout.close()
+        self.assertEqual((process.wait(timeout=60), process.stderr.read()), (0, ""))
+
+    def test_options_that_are_refused(self):
+        for options in (("--target", "wasm"), ("--target", "both"), ("--native-artifact", "shared"), ("--emit", "c"), ("--profile", "freestanding"),
+                        ("--cache", "on"), ("--reproduce-check",), ("--wasi",), ("--component",), ("--wasm-backend", "direct")):
+            errors = io.StringIO()
+            with self.subTest(options), redirect_stderr(errors), self.assertRaises(SystemExit) as ended:
+                crank.main(["build", "--watch", *options, str(self.entry)])
+            self.assertEqual(ended.exception.code, 2)
+            self.assertRegex(errors.getvalue(), "error: --watch .*(leave out|without it)")
+
+
+if __name__ == "__main__":
+    unittest.main()

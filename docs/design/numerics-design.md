@@ -5,9 +5,10 @@ Status: partly built.
 - Built: the `int.*` functions and the narrow integers (#178, SPEC.md "Integer functions"), `0x`,
   `0o` and `0b` literals, `float.sqrt` and bit casts, `core:float` sums (SPEC.md "Float sum and dot
   library") and ten 128-bit vector shapes on all four backends (#242 to #251, SPEC.md "Explicit
-  SIMD"). A cast that reports is `int.convert`.
-- Not built: the other functions of `base:float` (rounding, minimum, saturating conversion to an
-  integer), `int.saturate`, `_` in numbers, `core:math` (N5) and 256-bit shapes (S4).
+  SIMD"). A cast that reports is `int.convert`. `core:math` (N5) with the functions of `f64`, also
+  rounding, minimum and maximum: [reference](../reference/math.md).
+- Not built: `base:float` as a module with intrinsics (rounding and minimum are in `core:math`; there
+  is no saturating conversion to an integer), `int.saturate`, `_` in numbers and 256-bit shapes (S4).
 
 Written 2026-12-10. "Today" and line numbers refer to origin/dev at 3db5a65.
 
@@ -219,7 +220,8 @@ backends agree bit for bit: `float.sqrt`, `float.abs`, `float.floor`,
 **F4. Transcendentals live in `core:math`, written in Crank.** `sin`, `exp`,
 `pow` and friends are not correctly rounded in any libm, and libms differ,
 so calling the host's would break parity. One Crank implementation compiled
-by all four backends is identical by construction.
+by all four backends is identical by construction. Built 2026-12-25, see
+[the reference](../reference/math.md) for its functions and measured errors.
 
 **F5. NaN.** Operations produce a quiet NaN; payload and sign bits are
 unspecified (SPEC.md:712); `f64_to_bits` or `f32_to_bits` of a computed NaN is

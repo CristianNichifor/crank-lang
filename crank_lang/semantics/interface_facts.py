@@ -35,6 +35,7 @@ class ImportedFunction:
     key_policy: bool    # key_policies.py: whether a key policy may call it
     projections: tuple = ()  # immutable returned slice transfers for descriptor replay
     apart: tuple = ()   # task_loans.py: pairs of parameters that must show different host tokens
+    starts_program: bool = False  # drop_calls.py: whether it can reach the start of another program
 
 
 def borrow_facts(origins, summary, slabs, ids, clears, projections=(), apart=()):

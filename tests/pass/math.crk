@@ -1,0 +1,266 @@
+// core:math gives the same bits on every backend. The rows are arguments and
+// results as bits, printed by `tools/checks/math_accuracy.py --rows`;
+// tests/test_core_math.py compares them with a reference of 60 digits.
+import "core:math"
+
+enum Op { Exp, Exp2, Expm1, Ln, Log2, Log10, Log1p, Sin, Cos, Tan, Asin, Acos, Atan, Sinh, Cosh, Tanh, Cbrt, Pow, Atan2, Hypot }
+
+type Row { op: Op, x: u64, y: u64, want: u64 }
+
+const ROWS: [162]Row = [162]Row {
+    Row { op: Op.Exp, x: 0x40862e42fefa39ef, y: 0x0, want: 0x7fefffffffffff2a },
+    Row { op: Op.Exp, x: 0xc0874910d52d3051, y: 0x0, want: 0x1 },
+    Row { op: Op.Exp, x: 0xc086240000000000, y: 0x0, want: 0xe6cf6d08897ac },
+    Row { op: Op.Exp, x: 0x3e112e0be826d695, y: 0x0, want: 0x3ff000000044b830 },
+    Row { op: Op.Exp, x: 0x407e7cf503efc452, y: 0x0, want: 0x6beb1c6983277eb8 },
+    Row { op: Op.Exp, x: 0x402414c3423c5fd7, y: 0x0, want: 0x40d66682f0c1d5cf },
+    Row { op: Op.Exp, x: 0xc0681a5e559d9814, y: 0x0, want: 0x2e8c1fd716aa63a8 },
+    Row { op: Op.Exp, x: 0xc041abd61e27a1d0, y: 0x0, want: 0x3cc0210a90157e6c },
+    Row { op: Op.Exp, x: 0x40862e3d70a3d70a, y: 0x0, want: 0x7fefe9ce5c4c52b4 },
+    Row { op: Op.Exp2, x: 0x408fffffffffffff, y: 0x0, want: 0x7feffffffffffd3a },
+    Row { op: Op.Exp2, x: 0xc090c60000000000, y: 0x0, want: 0x1 },
+    Row { op: Op.Exp2, x: 0xc08ff40000000000, y: 0x0, want: 0xb504f333f9de6 },
+    Row { op: Op.Exp2, x: 0x4085ff5231128570, y: 0x0, want: 0x6bee2c004a40eb01 },
+    Row { op: Op.Exp2, x: 0x402414c3423c5fd7, y: 0x0, want: 0x409074c43309cf08 },
+    Row { op: Op.Exp2, x: 0xc07159150ed0b3d2, y: 0x0, want: 0x2e95974c8533005c },
+    Row { op: Op.Exp2, x: 0xc0493d15a038a000, y: 0x0, want: 0x3cc6fccca7c53cf1 },
+    Row { op: Op.Exp2, x: 0x408ffffdf3b645a2, y: 0x0, want: 0x7feffa52de61c1b3 },
+    Row { op: Op.Expm1, x: 0x3ddb7cdfd9d7bdbb, y: 0x0, want: 0x3ddb7cdfd9dda4e3 },
+    Row { op: Op.Expm1, x: 0xbf70624dd2f1a9fc, y: 0x0, want: 0xbf7059ed3367cb0e },
+    Row { op: Op.Expm1, x: 0x40862e42fefa39ef, y: 0x0, want: 0x7fefffffffffff2a },
+    Row { op: Op.Expm1, x: 0x40829b1c6672ec1b, y: 0x0, want: 0x759f393f9dd22383 },
+    Row { op: Op.Expm1, x: 0x402414c3423c5fd7, y: 0x0, want: 0x40d66642f0c1d5cf },
+    Row { op: Op.Expm1, x: 0x406e9417c63c8416, y: 0x0, want: 0x55fe58b8704b06e6 },
+    Row { op: Op.Expm1, x: 0x40745c90080d3a8d, y: 0x0, want: 0x5d50189ad565ab28 },
+    Row { op: Op.Expm1, x: 0x40862e3d70a3d70a, y: 0x0, want: 0x7fefe9ce5c4c52b4 },
+    Row { op: Op.Ln, x: 0x3fefffffffffffff, y: 0x0, want: 0xbca0000000000000 },
+    Row { op: Op.Ln, x: 0x3ff0000000000001, y: 0x0, want: 0x3cafffffffffffff },
+    Row { op: Op.Ln, x: 0x1, y: 0x0, want: 0xc0874385446d71c3 },
+    Row { op: Op.Ln, x: 0x7fefffffffffffff, y: 0x0, want: 0x40862e42fefa39ef },
+    Row { op: Op.Ln, x: 0x3fefffe4f75fd1e5, y: 0x0, want: 0xbeeb08ab9969beed },
+    Row { op: Op.Ln, x: 0x3ff837cfc3f33b58, y: 0x0, want: 0x3fda874c9f270dd4 },
+    Row { op: Op.Ln, x: 0xc03935bf992e, y: 0x0, want: 0xc0863ba4ead96514 },
+    Row { op: Op.Ln, x: 0x4005b215fec1ae4b, y: 0x0, want: 0x3fefece9f3fa9a35 },
+    Row { op: Op.Ln, x: 0x3fefffffffff3dfc, y: 0x0, want: 0xbd98408000004985 },
+    Row { op: Op.Log2, x: 0x3fefffffffffffff, y: 0x0, want: 0xbca71547652b82fe },
+    Row { op: Op.Log2, x: 0x17b8, y: 0x0, want: 0xc09095ba69b8fa1b },
+    Row { op: Op.Log2, x: 0x3fefffe4f75fd1e5, y: 0x0, want: 0xbef3803557958aef },
+    Row { op: Op.Log2, x: 0x3ff837cfc3f33b58, y: 0x0, want: 0x3fe322e30cbda0ee },
+    Row { op: Op.Log2, x: 0xc03935bf992e, y: 0x0, want: 0xc09009a747a6c411 },
+    Row { op: Op.Log2, x: 0x4005b215fec1ae4b, y: 0x0, want: 0x3ff70782db7a7c14 },
+    Row { op: Op.Log2, x: 0x3fefffffffff3dfc, y: 0x0, want: 0xbda17e7c6fc8c2fb },
+    Row { op: Op.Log10, x: 0x3ff0000000000001, y: 0x0, want: 0x3c9bcb7b1526e50d },
+    Row { op: Op.Log10, x: 0x44b52d02c7e14af6, y: 0x0, want: 0x4037000000000000 },
+    Row { op: Op.Log10, x: 0x3fefffe4f75fd1e5, y: 0x0, want: 0xbed77b37c5389204 },
+    Row { op: Op.Log10, x: 0x3ff837cfc3f33b58, y: 0x0, want: 0x3fc70ad8fdf22001 },
+    Row { op: Op.Log10, x: 0xc03935bf992e, y: 0x0, want: 0xc0734fb3084d5148 },
+    Row { op: Op.Log10, x: 0x4005b215fec1ae4b, y: 0x0, want: 0x3fdbbae71dbcb90e },
+    Row { op: Op.Log10, x: 0x3fefffffffff3dfc, y: 0x0, want: 0xbd8510a273f40e0c },
+    Row { op: Op.Log1p, x: 0xbfefffffffffffff, y: 0x0, want: 0xc0425e4f7b2737fa },
+    Row { op: Op.Log1p, x: 0x3ddb7cdfd9d7bdbb, y: 0x0, want: 0x3ddb7cdfd9d1d693 },
+    Row { op: Op.Log1p, x: 0x3f70624dd2f1a9fc, y: 0x0, want: 0x3f7059f00cc2f7f8 },
+    Row { op: Op.Log1p, x: 0xbff0000000000000, y: 0x0, want: 0xfff0000000000000 },
+    Row { op: Op.Log1p, x: 0xbff0000000000000, y: 0x0, want: 0xfff0000000000000 },
+    Row { op: Op.Log1p, x: 0x3c618072e8f9c859, y: 0x0, want: 0x3c618072e8f9c859 },
+    Row { op: Op.Log1p, x: 0x41063ca828dd93a5, y: 0x0, want: 0x402839b05f9be8c3 },
+    Row { op: Op.Log1p, x: 0x3fc008a05b644434, y: 0x0, want: 0x3fbe365cf06662bb },
+    Row { op: Op.Sin, x: 0x400921fb54442d18, y: 0x0, want: 0x3ca1a62633145c07 },
+    Row { op: Op.Sin, x: 0x7506ac5b262ca1ff, y: 0x0, want: 0x3ff0000000000000 },
+    Row { op: Op.Sin, x: 0x4480f0cf064dd592, y: 0x0, want: 0xbfeb453ab76bf397 },
+    Row { op: Op.Sin, x: 0x7fefffffffffffff, y: 0x0, want: 0x3f7452fc98b34e97 },
+    Row { op: Op.Sin, x: 0x40efffffae147ae1, y: 0x0, want: 0x3fe6603f9a3e993e },
+    Row { op: Op.Sin, x: 0x40f0000028f5c28f, y: 0x0, want: 0x3fe5e9fc29cd4243 },
+    Row { op: Op.Sin, x: 0x401bcb716405cc6c, y: 0x0, want: 0x3fe3c21a57265902 },
+    Row { op: Op.Sin, x: 0x40e7b58e97fe508b, y: 0x0, want: 0x3d932ce17b682598 },
+    Row { op: Op.Sin, x: 0xc022ddb8ca888de0, y: 0x0, want: 0x3f80f120abb8376b },
+    Row { op: Op.Sin, x: 0x7156ec9d2937021c, y: 0x0, want: 0x3fe7fefac0425ad5 },
+    Row { op: Op.Sin, x: 0x4106ff715bd6b661, y: 0x0, want: 0x3e1351d8b434c729 },
+    Row { op: Op.Cos, x: 0x3ff921fb54442d18, y: 0x0, want: 0x3c91a62633145c07 },
+    Row { op: Op.Cos, x: 0x7506ac5b262ca1ff, y: 0x0, want: 0xbc214ae72e6ba22f },
+    Row { op: Op.Cos, x: 0xc480f0cf064dd592, y: 0x0, want: 0x3fe0be2cef01c8f4 },
+    Row { op: Op.Cos, x: 0x401bcb716405cc6c, y: 0x0, want: 0x3fe92bf28e144d52 },
+    Row { op: Op.Cos, x: 0x40e7b58e97fe508b, y: 0x0, want: 0x3ff0000000000000 },
+    Row { op: Op.Cos, x: 0xc022ddb8ca888de0, y: 0x0, want: 0xbfefffb83de28b61 },
+    Row { op: Op.Cos, x: 0x7156ec9d2937021c, y: 0x0, want: 0x3fe52ba7d5ee0717 },
+    Row { op: Op.Cos, x: 0x4106ff715bd6b661, y: 0x0, want: 0xbff0000000000000 },
+    Row { op: Op.Tan, x: 0x3ff921fb54442d18, y: 0x0, want: 0x434d02967c31cdb5 },
+    Row { op: Op.Tan, x: 0x7506ac5b262ca1ff, y: 0x0, want: 0xc3bd9ba9a7975636 },
+    Row { op: Op.Tan, x: 0x4480f0cf064dd592, y: 0x0, want: 0xbffa0f79c1b6b257 },
+    Row { op: Op.Tan, x: 0x401bcb716405cc6c, y: 0x0, want: 0x3fe91e377b97e1de },
+    Row { op: Op.Tan, x: 0x40e7b58e97fe508b, y: 0x0, want: 0x3d932ce17b682598 },
+    Row { op: Op.Tan, x: 0xc022ddb8ca888de0, y: 0x0, want: 0xbf80f146a9d35504 },
+    Row { op: Op.Tan, x: 0x7156ec9d2937021c, y: 0x0, want: 0x3ff222aa2ca9cb97 },
+    Row { op: Op.Tan, x: 0x4106ff715bd6b661, y: 0x0, want: 0xbe1351d8b434c729 },
+    Row { op: Op.Asin, x: 0x3fefffffffffffff, y: 0x0, want: 0x3ff921fb50442d18 },
+    Row { op: Op.Asin, x: 0x3e7ad7f29abcaf48, y: 0x0, want: 0x3e7ad7f29abcaf55 },
+    Row { op: Op.Asin, x: 0x3fe63c5ab66b09f0, y: 0x0, want: 0x3fe89562d30391d1 },
+    Row { op: Op.Asin, x: 0x3f6414c3423c5fd7, y: 0x0, want: 0x3f6414c493a44b16 },
+    Row { op: Op.Asin, x: 0xbfced18966c2c740, y: 0x0, want: 0xbfcf1fd29b38eff3 },
+    Row { op: Op.Asin, x: 0xbf98de9bf8be3880, y: 0x0, want: 0xbf98df3c3d88e25d },
+    Row { op: Op.Asin, x: 0x3ff0000000000000, y: 0x0, want: 0x3ff921fb54442d18 },
+    Row { op: Op.Acos, x: 0x3fefffffffffffff, y: 0x0, want: 0x3e50000000000000 },
+    Row { op: Op.Acos, x: 0xbfefffffffffffff, y: 0x0, want: 0x400921fb52442d18 },
+    Row { op: Op.Acos, x: 0x3e112e0be826d695, y: 0x0, want: 0x3ff921fb53ff74e9 },
+    Row { op: Op.Acos, x: 0x3fe63c5ab66b09f0, y: 0x0, want: 0x3fe9ae93d584c85f },
+    Row { op: Op.Acos, x: 0x3f6414c3423c5fd7, y: 0x0, want: 0x3ff917f0f1fa5af3 },
+    Row { op: Op.Acos, x: 0xbfced18966c2c740, y: 0x0, want: 0x3ffd05f5a7ab4b17 },
+    Row { op: Op.Acos, x: 0xbf98de9bf8be3880, y: 0x0, want: 0x3ff98578453a50a2 },
+    Row { op: Op.Acos, x: 0x3ff0000000000000, y: 0x0, want: 0x0 },
+    Row { op: Op.Atan, x: 0x3e7ad7f29abcaf48, y: 0x0, want: 0x3e7ad7f29abcaf2f },
+    Row { op: Op.Atan, x: 0x430c6bf526340000, y: 0x0, want: 0x3ff921fb54442d14 },
+    Row { op: Op.Atan, x: 0xbe9d8f16ad9ac27c, y: 0x0, want: 0xbe9d8f16ad9ac062 },
+    Row { op: Op.Atan, x: 0xc037311d8af1ca20, y: 0x0, want: 0xbff8717a351db132 },
+    Row { op: Op.Atan, x: 0xc127ce42c80e838f, y: 0x0, want: 0xbff921f9fc25ab12 },
+    Row { op: Op.Atan, x: 0xc00008a05b644434, y: 0x0, want: 0xbff1ba536e4311c3 },
+    Row { op: Op.Atan, x: 0x3fa9755d4de3fa85, y: 0x0, want: 0x3fa970004d490736 },
+    Row { op: Op.Sinh, x: 0x408633ce8fb9f87d, y: 0x0, want: 0x7feffffffffffd3b },
+    Row { op: Op.Sinh, x: 0x3e7ad7f29abcaf48, y: 0x0, want: 0x3e7ad7f29abcaf55 },
+    Row { op: Op.Sinh, x: 0x407edaeb7f000560, y: 0x0, want: 0x6c62cee2f7ed1e47 },
+    Row { op: Op.Sinh, x: 0x402414c3423c5fd7, y: 0x0, want: 0x40c66682f00afb4a },
+    Row { op: Op.Sinh, x: 0xc06561e7ca03ce48, y: 0x0, want: 0xcf4b9a6292704fd9 },
+    Row { op: Op.Sinh, x: 0xc0314145389332e0, y: 0x0, want: 0xc16db9d4dec35c9d },
+    Row { op: Op.Sinh, x: 0x408633c28f5c28f6, y: 0x0, want: 0x7fefd02278f9df9b },
+    Row { op: Op.Cosh, x: 0x408633ce8fb9f87d, y: 0x0, want: 0x7feffffffffffd3b },
+    Row { op: Op.Cosh, x: 0x3e7ad7f29abcaf48, y: 0x0, want: 0x3ff0000000000017 },
+    Row { op: Op.Cosh, x: 0x407edaeb7f000560, y: 0x0, want: 0x6c62cee2f7ed1e47 },
+    Row { op: Op.Cosh, x: 0x402414c3423c5fd7, y: 0x0, want: 0x40c66682f178b054 },
+    Row { op: Op.Cosh, x: 0xc06561e7ca03ce48, y: 0x0, want: 0x4f4b9a6292704fd9 },
+    Row { op: Op.Cosh, x: 0xc0314145389332e0, y: 0x0, want: 0x416db9d4dec35cae },
+    Row { op: Op.Cosh, x: 0x408633c28f5c28f6, y: 0x0, want: 0x7fefd02278f9df9b },
+    Row { op: Op.Tanh, x: 0x4035e66666666666, y: 0x0, want: 0x3ff0000000000000 },
+    Row { op: Op.Tanh, x: 0x3e7ad7f29abcaf48, y: 0x0, want: 0x3e7ad7f29abcaf2f },
+    Row { op: Op.Tanh, x: 0x402e92fcbad32da8, y: 0x0, want: 0x3feffffffffffc4b },
+    Row { op: Op.Tanh, x: 0x402414c3423c5fd7, y: 0x0, want: 0x3feffffffdf59243 },
+    Row { op: Op.Tanh, x: 0xc015300e76a5e8fc, y: 0x0, want: 0xbfefff96da8d2c16 },
+    Row { op: Op.Tanh, x: 0xbfe1190b3b02c6e0, y: 0x0, want: 0xbfdf4650323561af },
+    Row { op: Op.Tanh, x: 0x4036000000000000, y: 0x0, want: 0x3ff0000000000000 },
+    Row { op: Op.Cbrt, x: 0x1, y: 0x0, want: 0x2990000000000000 },
+    Row { op: Op.Cbrt, x: 0x3fb999999999999a, y: 0x0, want: 0x3fddb4c7760bcff3 },
+    Row { op: Op.Cbrt, x: 0xe1dd8f16ad9ac27c, y: 0x0, want: 0xcb3f2a29b6800fe8 },
+    Row { op: Op.Cbrt, x: 0x3c8c2ce6f4e623b1, y: 0x0, want: 0x3eceabb167b28f7d },
+    Row { op: Op.Cbrt, x: 0x3b18072e8f9c859, y: 0x0, want: 0x2bda2b5e16a3c73b },
+    Row { op: Op.Cbrt, x: 0xe249b810e7864993, y: 0x0, want: 0xcb62be1f6f2c38a0 },
+    Row { op: Op.Cbrt, x: 0x1d5b8b6d8f9a88fc, y: 0x0, want: 0x346829098b695855 },
+    Row { op: Op.Pow, x: 0x3ff0000000000001, y: 0x43c4d1120d7b1600, want: 0x7c00502174a9bef1 },
+    Row { op: Op.Pow, x: 0x3fe0000000000000, y: 0xc08ffc0000000000, want: 0x7fe6a09e667f3bcd },
+    Row { op: Op.Pow, x: 0x4000000000000000, y: 0xc090c80000000000, want: 0x1 },
+    Row { op: Op.Pow, x: 0xc008000000000000, y: 0x4040800000000000, want: 0xc333bfefa65abb83 },
+    Row { op: Op.Pow, x: 0x4024000000000000, y: 0x4073400000000000, want: 0x7fe1ccf385ebc8a0 },
+    Row { op: Op.Pow, x: 0x1a56e1fc2f8f359, y: 0x3ff11eb851eb851f, want: 0xca },
+    Row { op: Op.Pow, x: 0x40396c4a85822ca8, y: 0x40251a1aaca18db0, want: 0x43030ffd3fde5e06 },
+    Row { op: Op.Pow, x: 0x402db9e208350c42, y: 0xc00029b1251c3578, want: 0x3f718cdbefa5ff1c },
+    Row { op: Op.Pow, x: 0x3feffffffd011b87, y: 0xc2372628ef41c15e, want: 0x71f4b88aa6f15384 },
+    Row { op: Op.Pow, x: 0x3fefffffffffffff, y: 0xc3d62e42f837b4a2, want: 0x7fefffe4f5f6390d },
+    Row { op: Op.Pow, x: 0x3fefffffffffffff, y: 0x43d6231eb851eb86, want: 0x101a5ff6ed46b6 },
+    Row { op: Op.Atan2, x: 0x1a56e1fc2f8f359, y: 0x7e37e43c8800759c, want: 0x0 },
+    Row { op: Op.Atan2, x: 0xc008000000000000, y: 0xc010000000000000, want: 0xc003fc176b7a8560 },
+    Row { op: Op.Atan2, x: 0x1, y: 0x2, want: 0x3fddac670561bb4f },
+    Row { op: Op.Atan2, x: 0x7fe1ccf385ebc8a0, y: 0x7fac7b1f3cac7433, want: 0x3ff789bd2c160054 },
+    Row { op: Op.Atan2, x: 0x6c82265b1f236eb0, y: 0xec8140fb7c4efc89, want: 0x4002a5aaba675bb4 },
+    Row { op: Op.Atan2, x: 0xd377311d8af1ca20, y: 0xd2ffc25fd52de8bb, want: 0xbff937e4662d81d1 },
+    Row { op: Op.Atan2, x: 0x377d5f4b3ac79505, y: 0x37419a1f0e0fd071, want: 0x3ff7efb9a598b0b6 },
+    Row { op: Op.Atan2, x: 0x4bbcd447e2752052, y: 0x3507d4bec0b6dce, want: 0x3ff921fb54442d18 },
+    Row { op: Op.Atan2, x: 0xf0d025b413e0d828, y: 0xf108b50c612426a8, want: 0xc0087b0b821791d2 },
+    Row { op: Op.Hypot, x: 0x1, y: 0x1, want: 0x1 },
+    Row { op: Op.Hypot, x: 0x7fe1ccf385ebc8a0, y: 0x7fe1ccf385ebc8a0, want: 0x7fe92c80954c51f5 },
+    Row { op: Op.Hypot, x: 0x3739a252b281, y: 0x49a22dc398ac, want: 0x5c0ab9347ed7 },
+    Row { op: Op.Hypot, x: 0x3ff0000000000000, y: 0x3e112e0be826d695, want: 0x3ff0000000000000 },
+    Row { op: Op.Hypot, x: 0x6c82265b1f236eb0, y: 0xec8140fb7c4efc89, want: 0x6c890acccd7d3a11 },
+    Row { op: Op.Hypot, x: 0xd377311d8af1ca20, y: 0xd2ffc25fd52de8bb, want: 0x5377313349d52497 },
+    Row { op: Op.Hypot, x: 0x377d5f4b3ac79505, y: 0x37419a1f0e0fd071, want: 0x377d745c7b52cdbf },
+    Row { op: Op.Hypot, x: 0x4bbcd447e2752052, y: 0x3507d4bec0b6dce, want: 0x4bbcd447e2752052 },
+    Row { op: Op.Hypot, x: 0xf0d025b413e0d828, y: 0xf108b50c612426a8, want: 0x7108ca1e8442bb63 },
+}
+
+fn apply(op: Op, x: f64, y: f64) -> f64 {
+    match op {
+        Op.Exp { return math.exp(x) }
+        Op.Exp2 { return math.exp2(x) }
+        Op.Expm1 { return math.expm1(x) }
+        Op.Ln { return math.ln(x) }
+        Op.Log2 { return math.log2(x) }
+        Op.Log10 { return math.log10(x) }
+        Op.Log1p { return math.log1p(x) }
+        Op.Sin { return math.sin(x) }
+        Op.Cos { return math.cos(x) }
+        Op.Tan { return math.tan(x) }
+        Op.Asin { return math.asin(x) }
+        Op.Acos { return math.acos(x) }
+        Op.Atan { return math.atan(x) }
+        Op.Sinh { return math.sinh(x) }
+        Op.Cosh { return math.cosh(x) }
+        Op.Tanh { return math.tanh(x) }
+        Op.Cbrt { return math.cbrt(x) }
+        Op.Pow { return math.pow(x, y) }
+        Op.Atan2 { return math.atan2(x, y) }
+        Op.Hypot { return math.hypot(x, y) }
+    }
+}
+
+fn check(from: usize, to: usize) {
+    for i in from..to {
+        let row = ROWS[i]
+        let found = apply(row.op, f64_from_bits(row.x), f64_from_bits(row.y))
+        assert_equal(f64_to_bits(found), row.want)
+    }
+}
+
+test "fixed table, first half" { check(0, ROWS.len / 2) }
+test "fixed table, second half" { check(ROWS.len / 2, ROWS.len) }
+
+// Equality that tells 0.0 from -0.0 and takes every NaN for the same.
+fn same(a: f64, b: f64) -> bool {
+    if a != a or b != b { return a != a and b != b }
+    return f64_to_bits(a) == f64_to_bits(b)
+}
+
+test "whole numbers" {
+    assert(same(math.floor(-0.5), -1.0) and same(math.floor(0.5), 0.0) and same(math.floor(-0.0), -0.0))
+    assert(same(math.ceil(-0.5), -0.0) and same(math.ceil(0.5), 1.0) and same(math.ceil(-2.0), -2.0))
+    assert(same(math.trunc(-1.9), -1.0) and same(math.trunc(-0.9), -0.0))
+    assert(same(math.round(2.5), 3.0) and same(math.round(-2.5), -3.0))
+    assert(same(math.round(0.49999999999999994), 0.0) and same(math.round(4503599627370495.5), 4503599627370496.0))
+    assert(same(math.round_ties_even(2.5), 2.0) and same(math.round_ties_even(-0.5), -0.0))
+    assert(same(math.floor(9007199254740993.0), 9007199254740992.0))
+    assert(same(math.floor(-math.infinity()), -math.infinity()) and same(math.ceil(math.nan()), math.nan()))
+}
+
+test "signs and order" {
+    assert(same(math.abs(-0.0), 0.0) and same(math.copysign(3.0, -0.0), -3.0))
+    assert(same(math.min(0.0, -0.0), -0.0) and same(math.max(-0.0, 0.0), 0.0))
+    assert(same(math.min(1.0, math.nan()), math.nan()) and same(math.max(math.nan(), 1.0), math.nan()))
+    assert(same(math.min(-2.0, 1.0), -2.0) and same(math.max(-2.0, 1.0), 1.0))
+}
+
+test "fmod is exact" {
+    assert(same(math.fmod(-7.5, 2.0), -1.5) and same(math.fmod(-6.0, 2.0), -0.0) and same(math.fmod(1.0, -3.0), 1.0))
+    assert(same(math.fmod(1e308, 3.0), 2.0))
+    assert(same(math.fmod(5.0, math.infinity()), 5.0) and same(math.fmod(5.0, 0.0), math.nan()))
+}
+
+test "special values" {
+    let inf = math.infinity()
+    let nan = math.nan()
+    assert(same(math.exp(-inf), 0.0) and same(math.exp(inf), inf) and same(math.exp(710.0), inf) and same(math.exp(nan), nan))
+    assert(same(math.exp2(-1074.0), f64_from_bits(1)) and same(math.exp2(1024.0), inf) and same(math.expm1(-0.0), -0.0))
+    assert(same(math.ln(0.0), -inf) and same(math.ln(-0.0), -inf) and same(math.ln(-1.0), nan) and same(math.ln(1.0), 0.0))
+    assert(same(math.log2(8.0), 3.0) and same(math.log10(1000.0), 3.0) and same(math.log1p(-1.0), -inf) and same(math.log1p(-0.0), -0.0))
+    assert(same(math.sin(-0.0), -0.0) and same(math.sin(inf), nan) and same(math.cos(0.0), 1.0) and same(math.tan(-inf), nan))
+    assert(same(math.asin(1.0), math.half_pi()) and same(math.asin(1.1), nan) and same(math.acos(1.0), 0.0) and same(math.acos(-1.0), math.pi()))
+    assert(same(math.atan(-inf), -math.half_pi()) and same(math.atan2(0.0, -0.0), math.pi()) and same(math.atan2(-0.0, 0.0), -0.0))
+    assert(same(math.atan2(inf, -inf), 2.356194490192345) and same(math.atan2(-1.0, 0.0), -math.half_pi()) and same(math.atan2(-1.0, inf), -0.0))
+    assert(same(math.sinh(-inf), -inf) and same(math.cosh(-inf), inf) and same(math.tanh(-inf), -1.0) and same(math.sinh(-0.0), -0.0))
+    assert(same(math.cbrt(-27.0), -3.0) and same(math.cbrt(-0.0), -0.0) and same(math.hypot(3.0, -4.0), 5.0) and same(math.hypot(nan, -inf), inf))
+}
+
+test "powers" {
+    let inf = math.infinity()
+    let nan = math.nan()
+    assert(same(math.pow(nan, 0.0), 1.0) and same(math.pow(1.0, nan), 1.0) and same(math.pow(-1.0, inf), 1.0) and same(math.pow(nan, 1.0), nan))
+    assert(same(math.pow(-2.0, 3.0), -8.0) and same(math.pow(-2.0, 2.0), 4.0) and same(math.pow(-8.0, 0.5), nan))
+    assert(same(math.pow(-0.0, -3.0), -inf) and same(math.pow(-0.0, -2.0), inf) and same(math.pow(-0.0, 3.0), -0.0) and same(math.pow(0.0, 0.5), 0.0))
+    assert(same(math.pow(-inf, 3.0), -inf) and same(math.pow(-inf, -3.0), -0.0) and same(math.pow(0.5, inf), 0.0) and same(math.pow(0.5, -inf), inf))
+    assert(same(math.pow(10.0, 22.0), 1e22) and same(math.pow(-1.5, 1e300), inf) and same(math.pow(2.0, -2000.0), 0.0))
+}
+
+fn main() { print(math.sin(1.0), math.pow(2.0, 0.5)) }

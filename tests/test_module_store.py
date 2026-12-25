@@ -16,6 +16,7 @@ from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noq
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
 from crank_lang.semantics import host_uses  # noqa: E402
+from crank_lang.semantics.drop_calls import _starts_program  # noqa: E402
 from crank_lang.semantics.module_interface import Interface, compiled_by_importers  # noqa: E402
 from tests import test_permissions  # noqa: E402
 
@@ -524,7 +525,7 @@ class ModuleStoreTests(unittest.TestCase):
     def test_interfaces_are_those_of_the_whole_program(self):
         # The facts of a module from the facts of its imports, against the facts from all their bodies.
         # One store for all of them: it checks a module once, as after an edit of main.crk.
-        compared, store = set(), self.store
+        compared, started, store = set(), 0, self.store
         self.write("crank.toml", '[permissions]\nproject = []\n')  # the uses of the host are facts only under a table
         for path in sorted((ROOT / "core").glob("*.crk")):
             self.write("main.crk", f'import "core:{path.stem}" as it\nfn main() {{ }}\n')
@@ -532,13 +533,18 @@ class ModuleStoreTests(unittest.TestCase):
             for file, module in store.modules.items():
                 if file in compared or file.parent == self.folder: continue
                 compared.add(file)
-                expected = Interface(file).items
+                interface = Interface(file)
+                expected, ir = interface.items, lower(compile_path(file)[1])
+                starters = {interface.stable(called) for called, function in ir.functions.items() if _starts_program(function, ir)}
                 for name in module.forms:
                     found, item = module.facts_of(name), expected[module.stable(name)]
                     whole_facts = {"declared": {key: held for key, held in item["declared"].items() if key not in {"access", "facts"}}}
-                    if "borrow" in found: whole_facts |= {"borrow": item["borrow"], "host": item["effects"]["host"], "key_policy": item["effects"]["key_policy"]}
+                    if "borrow" in found: whole_facts |= {"borrow": item["borrow"], "host": item["effects"]["host"], "key_policy": item["effects"]["key_policy"],
+                                                              "starts_program": module.stable(name) in starters}
                     with self.subTest(file.stem, item=name): self.assertEqual({**found, "host": sorted(found["host"])} if "host" in found else found, whole_facts)
+                started += len(starters)
         self.assertGreater(len(compared), 30)
+        self.assertGreater(started, 3)  # those of core:process at least
 
     def test_a_table_of_permissions_gives_the_verdict_of_the_whole_program(self):
         stores, verdicts = {}, []

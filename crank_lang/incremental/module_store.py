@@ -25,10 +25,11 @@ from crank_lang.frontend.target_files import asked, file_target
 from crank_lang.incremental.module_unit import CheckedModule, ModuleUnit, WholeProgram
 from crank_lang.ir.ir import lower
 from crank_lang.ir.stable_names import module_names
+from crank_lang.semantics.drop_calls import PROGRAM_START
 from crank_lang.semantics.host_uses import Libraries, join_library_uses
 
 # Without one of these in the text of a module or of one below it, some passes over its unit have nothing to find.
-WORDS = (*_NATIVE_ONLY_SPELLINGS, *TEXT_INTRINSICS)
+WORDS = (*_NATIVE_ONLY_SPELLINGS, *TEXT_INTRINSICS, PROGRAM_START)
 _COMMENT = re.compile(r"//[^\n]*")
 SPARE_FILES = 64  # files that a store of a session may remember besides twice those of the program
 # own fn: which closures a call reaches follows from the whole program.
@@ -279,6 +280,11 @@ class ModuleStore:
         # A task holds the arenas that callers pass to the function around it (E172), so which function
         # passes which arena matters. Without an arena in the program there is nothing to hold.
         if any(module.asks_arenas for module in modules) and any(module.makes_arenas for module in modules): raise WholeProgram("arena of a task")
+        # A module that sees neither trait may still loop over the type or compare it.
+        meant = {}
+        for module in modules:
+            for name, ty, trait in module.meant:
+                if meant.setdefault((name, ty), trait) != trait: raise WholeProgram("two traits of one name")
         if self.permissions is not None:
             # One time.cancel_after makes every task.check of the program read the clock.
             arms = [_names_word("cancel_after", self.sources[module.path]) for module in modules]
