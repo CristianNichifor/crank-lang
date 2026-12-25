@@ -225,6 +225,19 @@ def _lacks_equal(ty, decls, equal_types):
     return ty.name
 
 
+def _may_call_equal(ty, decls, written):
+    """Whether == on this type may call an equal() that is written, here or in the module of an imported type."""
+    from crank_lang.frontend.frontend import _SCALAR_NAMES
+    seen, pending = set(), [ty]
+    while pending:
+        ty = pending.pop()
+        if ty is None or ty in seen or ty == VOID or ty.elem is not None or ty.args or ty.name in _SCALAR_NAMES or ty.name == "str": continue
+        seen.add(ty)
+        if ty.name in written or ty.name not in decls: return True
+        pending += [part.attrs.get("type") for part in decls[ty.name].children]
+    return False
+
+
 def _generic_equal_body(decl, head, trait, decls, sites, equal_types, report):
     """Use trait calls to check symbolic fields and preserve custom equality after specialization."""
     lines, missing = [], []
@@ -290,7 +303,7 @@ def _equal_body(decl, head, decls, equal_types, report, written=frozenset()):
     for v in decl.children:
         payload, tag = v.attrs["type"], f"{name}.{v.value}"
         types = [f.attrs["type"] for f in decls[payload.name].children] if "named_fields" in v.attrs else [payload]
-        custom = custom or any(_lacks_equal(t, decls, equal_types - written) is not None for t in types)
+        custom = custom or any(_may_call_equal(t, decls, written) for t in types)
         if payload == VOID:
             left, right, compared = tag, tag, "true"
         elif "named_fields" in v.attrs:
@@ -442,7 +455,27 @@ def _describe_body(decl, trait, decls, sites):
     return "\n".join(lines)
 
 
-def _from_fields(n, decls, equal_types, report, written=frozenset()):
+def _rename_locals(method, nodes):
+    """Give a generated method other names for the locals that the module declares or imports, which no local may
+    have (E205). Its text has no call, so each name in it that is spelled like a local is that local."""
+    declared = {n.value for n in nodes if n.kind != "import"}
+    imports = [n.value for n in nodes if n.kind == "import"]
+    bound = {p.value: p for p in method.attrs["params"]}
+    pending, found = [method], []
+    while pending:
+        node = pending.pop()
+        found.append(node)
+        fields = list(node.attrs["pattern"].values()) if "pattern" in node.attrs else []
+        bound.update({field.value: field for field in fields})
+        if node.kind == "arm" and node.attrs.get("payload_name"): bound[node.attrs["payload_name"]] = node
+        pending += [*node.children, *fields, *(c for key in ("params", "body", "else", "arms") for c in node.attrs.get(key, ()))]
+    taken = {name for name in bound if name in declared or any(name in text for text in imports)}
+    for node in found if taken else ():
+        if node.value in taken and (node.kind in {"name", "param"} or node is bound.get(node.value)): node.value = f"m00__{node.value}"
+        if node.kind == "arm" and node.attrs.get("payload_name") in taken: node.attrs["payload_name"] = f"m00__{node.attrs['payload_name']}"
+
+
+def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
     """Give an impl written from fields its generated methods; False after a diagnostic."""
     from crank_lang.frontend.frontend import Parser
     trait, head = n.value.rsplit(".", 1)[-1], n.attrs["self_type"]
@@ -483,7 +516,9 @@ def _from_fields(n, decls, equal_types, report, written=frozenset()):
     method = Parser(text, internal=True).program().children[0]
     _retarget(method, n.token, sites)
     # Only generated equality gets structural comparison privileges.
-    if trait == "Equal" and not n.attrs["generics"]: method.attrs["from_fields"] = True
+    if trait == "Equal" and not n.attrs["generics"]:
+        method.attrs["from_fields"] = True
+        _rename_locals(method, nodes)
     else: method.attrs["derived_trait"] = trait
     n.children = [method]
     return True
@@ -573,7 +608,7 @@ def expand(nodes, diagnostics, attrs):
             report("E220", "Only a generic impl takes bounds", n.token); continue
         elif self_type != Ty(self_type.name) or self_type.name == "Self":
             report("E220", "An impl head is a named type; a generic impl declares its parameters: impl(comptime T: Type)", n.token); continue
-        if n.attrs.get("from_fields") and not _from_fields(n, decls, equal_types, report, written): continue
+        if n.attrs.get("from_fields") and not _from_fields(n, decls, equal_types, report, written, nodes): continue
         key = (n.value, self_type.name)
         if key in implemented:
             report("E226", f"Conflicting impls of {n.value} for {self_type}", n.token); continue

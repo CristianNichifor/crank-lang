@@ -165,6 +165,22 @@ class CrossModuleTraitTests(unittest.TestCase):
         self.assertIn("Equal__Uid__equal", found)
         self.assertFalse([name for name in ir.functions if name.endswith("Equal__equal")])
 
+    def test_an_equality_from_fields_beside_functions_named_like_its_locals(self):
+        fixture = Path(__file__).parent / "pass" / "traits-from-fields-names.crk"
+        source = fixture.read_text(encoding="utf-8")
+        self.assertEqual(run_main(compile_source(source)), [source.splitlines()[0].removeprefix("// expect: ")])
+        imported = "import lib.{other}\ntype P { x: i32 }\nimpl Equal for P from fields\nfn main() { let a = P { x: 1 } print(a == a, other(3)) }\n"
+        self.assertEqual(run_main(compile_source(imported, {"lib.crk": "export fn other(n: i32) -> i32 { return n }\n"})), ["true 3"])
+
+    def test_an_equality_from_fields_uses_the_written_one_of_a_part(self):
+        fixture = Path(__file__).parent / "pass" / "traits-from-fields-written.crk"
+        source = fixture.read_text(encoding="utf-8")
+        self.assertEqual(run_main(compile_source(source)), source.splitlines()[0].removeprefix("// expect: ").split(" / "))
+        lib = "pub type D { v: i32 }\nimpl Equal for D { fn equal(self: ref Self, o: ref Self) -> bool { return self.v % 10 == o.v % 10 } }\n"
+        imported = ("import \"project:lib\"\nenum N { A(lib.D), C }\nimpl Equal for N from fields\n"
+                    "fn main() { print(N.A(lib.D { v: 1 }) == N.A(lib.D { v: 21 }), N.A(lib.D { v: 1 }) == N.A(lib.D { v: 2 }), N.C == N.C) }\n")
+        self.assertEqual(run_main(compile_source(imported, {"lib.crk": lib})), ["true false true"])
+
     def test_traits_resolve_by_declaration_not_spelling(self):
         other = ("module other\ntrait Equal { fn equal(self: ref Self) -> i32 }\n"
                  "impl Equal for i32 { fn equal(self: ref i32) -> i32 { return 9 } }\n"

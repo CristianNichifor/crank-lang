@@ -5405,9 +5405,12 @@ apply to the resolved type.
 
 One equality: `a == b` on a record or enum calls its `Equal` impl and `a != b`
 is the negation; a type without one is E223 (`impl Equal for T from fields`
-fixes it). A derived impl compiles to the built-in structural comparison, so
-its operands need no place. Scalars, text, slices and instances of generic data
-such as `Option(i32)` keep the built-in `==`.
+fixes it). A derived impl compares each part with `==`, so a part whose type has
+a written `equal` is compared with that method. Without such a part, at any
+depth, it compiles to the built-in structural comparison, and its operands need
+no place. Scalars, text, fixed arrays, slices and instances of generic data such
+as `Option(i32)` keep the built-in `==`: it compares their elements and payloads
+structurally, also inside a derived impl, and calls no written `equal`.
 
 `Equal` (`base:equal`, `trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }`)
 needs no import: like `Host` and `stdio`, every module outside `core` sees it
