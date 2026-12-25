@@ -71,7 +71,8 @@ class InstallBytecodeTests(unittest.TestCase):
         cls.plain = install.install(cls.home / 'plain')
         # Through the command line, with settings that must not move or rename the files.
         cls.prefix = cls.home / 'prefix'
-        env = dict(os.environ, PYTHONPYCACHEPREFIX=str(cls.prefix), SOURCE_DATE_EPOCH='1')
+        # Without PYTHONDONTWRITEBYTECODE Python keeps the -O bytecode of its own library there, where it has none yet.
+        env = dict(os.environ, PYTHONPYCACHEPREFIX=str(cls.prefix), SOURCE_DATE_EPOCH='1', PYTHONDONTWRITEBYTECODE='1')
         env.pop('PYTHONPATH', None)
         result = subprocess.run([sys.executable, '-O', install.ROOT / 'scripts/install.py', '--prewarm-bytecode',
                                  cls.home / 'warm'], env=env, text=True, capture_output=True, timeout=300)
