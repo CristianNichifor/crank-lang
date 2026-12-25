@@ -1,0 +1,26 @@
+// expect: 8 8 -9 18 -9 true true
+// The elements of a slice of function values are function values, also in native C.
+fn double(x: i32) -> i32 { return x * 2 }
+fn negate(x: i32) -> i32 { return 0 - x }
+
+fn at(all: []fn(i32) -> i32, i: usize) -> i32 {
+    let f = all[i]
+    return f(9)
+}
+
+fn set(all: mut []fn(i32) -> i32) { all[0] = negate }
+
+fn total(all: []fn(i32) -> i32) -> i32 {
+    mut sum = 0
+    for f in all { sum += f(4) }
+    return sum
+}
+
+fn main() {
+    mut all = [2]fn(i32) -> i32 { double, negate }
+    let twice = [1]fn(i32) -> i32 { double }
+    let first = at(all[0..1], 0)
+    let second = at(view(all), 1)
+    set(mut all[0..2])
+    print(total(view(twice)), total(twice[0..1]), second, first, at(view(all), 0), all[0] == negate, all[1] == negate)
+}

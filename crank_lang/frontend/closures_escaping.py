@@ -307,8 +307,9 @@ def check_creation(checker, n):
     ty = own_function_type(tuple(p.attrs["type"] for p in params), literal.attrs["return"])
     from crank_lang.frontend.error_handlers import failure_enum
     error = failure_enum(checker, "core.mem", "Error")
+    owned = tuple(checker.owns_value(p.attrs["type"]) or _mentions_own(p.attrs["type"]) for p in params)
     checker.escaping_records["creations"][n.attrs["escaping_id"]] = {
-        "captures": captures, "type": ty, "error": error}
+        "captures": captures, "type": ty, "error": error, "owned": owned}
     return Ty("error", ty, error)
 
 
@@ -562,6 +563,7 @@ class _Rewriter:
         self.records = records
         self.signatures = {}      # own fn Ty -> enum name
         self.variants = {}        # enum name -> [(variant, env, captures)]
+        self.owned = {}           # enum name -> whether each parameter is an owner, which a dispatcher moves on
         self.decls = []
         self.numbers = {}         # creation escaping_id -> literal number
         self.partial = {}         # enum name -> {tuple of literal numbers}
@@ -702,6 +704,7 @@ class _Rewriter:
         variant = f"Closure_{number}"
         body = f"closure_body_{number}"
         self.variants[enum].append((variant, env, captures, number))
+        self.owned[enum] = record["owned"]
         # The lifted body: owned captures are borrowed from the environment.
         params = [Node("param", token, name, attrs=_param_attrs(self.rename(cty), mode == "move"))
                   for name, mode, cty in captures]
@@ -715,13 +718,15 @@ class _Rewriter:
         capture_params = "".join(f", {name}: {self.spell(self.rename(cty))}" for name, _, cty in captures)
         values = ", ".join(f"{name}: {'move ' if mode == 'move' else ''}{name}" for name, mode, _ in captures)
         error = self.spell(record["error"]) if record["error"] else ""
+        names = {name for name, _, _ in captures}
+        space, environment = _other_name("space", names), _other_name("environment", names)
         if Ty(ty.name, ty.elem, ty.size, ty.args) in self.two_word:
-            self.two_word_creation(ty, enum, env, captures, number, error)
+            self.two_word_creation(ty, enum, env, captures, number, error, space, environment)
         else: self.decls.extend(self.parse(
-            f"fn closure_make_{number}(space: mut Arena{capture_params}) -> {error}!{enum} {{\n"
-            f"    mut environment = try buffer.reserve({env}, mut space, 1)\n"
-            f"    try buffer.push(mut environment, {env}{{{values}}})\n"
-            f"    return {enum}.{variant}(move environment)\n"
+            f"fn closure_make_{number}({space}: mut Arena{capture_params}) -> {error}!{enum} {{\n"
+            f"    mut {environment} = try buffer.reserve({env}, mut {space}, 1)\n"
+            f"    try buffer.push(mut {environment}, {env}{{{values}}})\n"
+            f"    return {enum}.{variant}(move {environment})\n"
             f"}}\n"))
         self.numbers[node.attrs["escaping_id"]] = number
         arguments = [place if place.kind == "prefix" and place.value == "mut"
@@ -733,7 +738,7 @@ class _Rewriter:
         node.attrs["names_function"] = f"closure_body_{number}"
         node.attrs.pop("escaping_id", None)
 
-    def two_word_creation(self, ty, enum, env, captures, number, error):
+    def two_word_creation(self, ty, enum, env, captures, number, error, space, environment):
         """closure_make_n for a two-word signature and the adapter its code word names.
 
         closure_entry_n(env, args...) reads the captures through the EnvPtr and
@@ -754,10 +759,10 @@ class _Rewriter:
             f"    {'return ' if ty.elem != VOID else ''}{call}\n"
             f"}}\n"))
         self.decls.extend(self.parse(
-            f"fn closure_make_{number}(space: mut Arena{capture_params}) -> {error}!{enum} {{\n"
-            f"    mut environment = try buffer.reserve({env}, mut space, 1)\n"
-            f"    try buffer.push(mut environment, {env}{{{values}}})\n"
-            f"    return {enum}{{code: closure_entry_{number}, env: closure_env_address(environment)}}\n"
+            f"fn closure_make_{number}({space}: mut Arena{capture_params}) -> {error}!{enum} {{\n"
+            f"    mut {environment} = try buffer.reserve({env}, mut {space}, 1)\n"
+            f"    try buffer.push(mut {environment}, {env}{{{values}}})\n"
+            f"    return {enum}{{code: closure_entry_{number}, env: closure_env_address({environment})}}\n"
             f"}}\n"))
 
     def call(self, node):
@@ -802,7 +807,7 @@ class _Rewriter:
             self.decls.extend(self.parse(f"enum {enum} {{\n{listing}\n}}\n"))
             index = enum[len("ClosureFn_"):]
             params = "".join(f", a{i}: {self.spell(self.rename(p))}" for i, p in enumerate(ty.args))
-            forwarded = ", ".join(f"a{i}" for i in range(len(ty.args)))
+            forwarded = ", ".join(f"{'move ' if owner else ''}a{i}" for i, owner in enumerate(self.owned[enum]))
             result = "" if ty.elem == VOID else f" -> {self.spell(self.rename(ty.elem))}"
             arms = []
             for variant, env, captures, number in variants:
@@ -876,6 +881,12 @@ class _Rewriter:
                 f"fn {name}(f: ref {enum}{params}){returns} {{\n{tests}"
                 f"    {keyword}closure_call_{index}(f{forwarded})\n"
                 f"}}\n"))
+
+
+def _other_name(name, captured):
+    """A name for a local of closure_make_n, whose parameters have the names of the captures."""
+    while name in captured: name += "_"
+    return name
 
 
 def _param_attrs(ty, readonly):
