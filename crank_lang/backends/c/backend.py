@@ -664,7 +664,7 @@ class CBackend(NativeBoundsFacts):
             and fn.attrs["return"].name == "error"
             and fn.attrs["return"].elem.name in _HALF_WORD_RESULTS}
         self.layouts = BackendLayouts(self.ir.records)
-        self.destruction = DestructionPlans(self.ir.records)
+        self.destruction = DestructionPlans(self.ir.records, self.ir.functions)
         self.types = {}
         # Spellings this emitter has already resolved, and the assertion lines
         # of a type's layout per target. Both hold only what the uncached path
