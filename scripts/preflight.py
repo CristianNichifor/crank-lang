@@ -133,7 +133,12 @@ def quick(base, budget, jobs, only_list=False):
     logs = ROOT / 'outputs' / 'preflight' / 'quick'
     shutil.rmtree(logs, ignore_errors=True)
     logs.mkdir(parents=True)
-    environment = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(ROOT), str(ROOT / 'tests')])}
+    # The compiler lists every folder above a source to find its crank.toml, and /tmp can hold tens of
+    # thousands of files. A folder for this run alone also takes along what a stopped test leaves behind.
+    shared = Path('/var/tmp')
+    scratch = tempfile.TemporaryDirectory(prefix='crank-', dir=shared if sys.platform == 'linux' and shared.is_dir() else None,
+                                          ignore_cleanup_errors=True)
+    environment = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(ROOT), str(ROOT / 'tests')]), 'TMPDIR': scratch.name}
     commands = [('format', gates(jobs, None)['format'][1]()[0])]
     for group, part, parts in test_selection.batches(picked, times, jobs):
         name = stem[group[0]] + (f'-and-{len(group) - 1}-more' if len(group) > 1 else '') + (f'-{part}' if part else '')
@@ -152,7 +157,7 @@ def quick(base, budget, jobs, only_list=False):
         return name, code, log
     started = time.monotonic()
     failed = 0
-    with ThreadPoolExecutor(jobs) as pool:
+    with scratch, ThreadPoolExecutor(jobs) as pool:
         for name, code, log in pool.map(run, commands):
             if code:
                 failed += 1
