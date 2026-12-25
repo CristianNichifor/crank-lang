@@ -380,6 +380,21 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(f"{place}: error[{code}]: Division by zero\n", run.stderr.decode())
 
+    def test_clang_wasi_debug_modules_write_an_exhausted_stack_to_stderr(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from check_wasi import wasi_command
+        source = self.directory / "wide.crk"
+        source.write_text(WIDE_ARGUMENTS.replace("b[7] = a[7] + n", "b[7] = n % 5")
+                          .replace("+ b[3]", "% 7 + b[3]").replace("deep(a, 20)", "deep(a, 100000000)"))
+        for optimize in (False, True):
+            with self.subTest(optimize=optimize):
+                output = self.directory / f"wasi-{optimize}"
+                build(checked(source), output, target="wasm", wasi=True, optimize=optimize)
+                run = command(wasi_command(output / "module.wasm"))
+                self.assertNotEqual(run.returncode, 0)
+                # A release build has no check in its functions, and leaves the fault to the host.
+                self.assertEqual(run.stderr.count(b"error[R011]: Stack overflow\n"), 0 if optimize else 1, run.stderr)
+
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_run_and_test_commands_show_the_report(self):
         source = self.directory / "commands.crk"

@@ -7,7 +7,7 @@ conservative about branches, loops, fields of the same root, and ambient context
 from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, dyn_loan_result, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from crank_lang.semantics.arena_provenance import scc_order
 from crank_lang.semantics.liveness import effective_live, expression_children
-from crank_lang.semantics.ownership import owns
+from crank_lang.semantics.ownership import affine, owns
 from crank_lang.semantics.task_loans import TaskTypes, every as every_node, check as check_task_loans, join as join_task, lend as lend_to_task
 
 TEMPORARY = -1
@@ -656,11 +656,11 @@ class Origins:
         return node.kind != "static_table"
 
     def move_writes(self, identity, ty, roots):
-        # Moving an owner with read-only views invalidates its own storage.
+        # Moving an owner or a host token with read-only views invalidates its own storage.
         # The referents are still read (and lent to the new owner). Keep the
         # whole-root check when either side can write through a shared view.
         if (identity not in self.view_records or not self.view_record(ty)
-                or not owns(ty, self.ir.records) or self.writes_through(ty)):
+                or not affine(ty, self.ir.records) or self.writes_through(ty)):
             return roots
         for other in self.live & self.active - {identity}:
             if other in self.redirects and roots & self.redirects[other][0]: return roots

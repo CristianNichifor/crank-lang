@@ -1359,8 +1359,11 @@ def _evaluate_constant(node, ty, values, evaluate):
     elif kind == "prefix" and node.value == "-" and len(node.children) == 1:
         operand = node.children[0]
         # A minus and its literal are one number: the lowest value of a type has no positive counterpart.
-        value = -(operand.value if operand.kind == "literal" and type(operand.value) is int
-                  else _evaluate_constant(operand, ty, values, evaluate))
+        value = (operand.value if operand.kind == "literal" and type(operand.value) is int
+                 else _evaluate_constant(operand, ty, values, evaluate))
+        if type(value) is not int:
+            raise Fault("E705", f"Operator - is not a constant operation on {'text' if type(value) is str else 'bool'}", node.token)
+        value = -value
     elif kind == "prefix" and node.value == "~" and ty.name in INTEGER_RANGES:
         value = sum(INTEGER_RANGES[ty.name]) - _evaluate_constant(node.children[0], ty, values, evaluate)
     elif kind == "binary" and len(node.children) == 2:
@@ -1768,10 +1771,25 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
         if aggregate(declaration):
             raise Fault("E705", f"Constant {name} is not a scalar; read it inside a function", site.token)
         evaluating.append(name)
-        try:
-            values[name] = _evaluate_constant(declaration.children[0], declaration.attrs["type"], declarations, evaluate)
+        # A constant may be read before the loop below reaches it, or after the loop refused it.
+        try: values[name] = _evaluate_constant(declaration.children[0], scalar_type(declaration), declarations, evaluate)
         finally: evaluating.pop()
         return values[name]
+
+    def declared_type(declaration):
+        """The type of a constant without aliases, or the Fault of one that no constant can have."""
+        ty = declaration.attrs["type"] = substitute_type(declaration.attrs["type"], declaration.token)
+        held = ty
+        while held.name == "array": held = held.elem
+        if is_token(held): raise Fault("E708", f"A constant cannot hold a {held}: {TOKEN_NUMBERS[held.size][1]}", declaration.token)
+        if held.name in _CONSTANT_OWNING_NAMES or held.name in {"slice", "ref"} and held != Ty("slice", Ty("u8")):
+            raise Fault("E708", f"A constant cannot hold the owning or capability type {held}", declaration.token)
+        return ty
+
+    def scalar_type(declaration):
+        ty = declared_type(declaration)
+        if not _scalar_constant(ty): raise _unsupported_constant(declaration)
+        return ty
 
     def substitute_type(ty, token, shadowed=frozenset()):
         if not isinstance(ty, Ty): return ty
@@ -1803,13 +1821,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
         except Fault as e: diagnostics.append(e.diagnostic)
     for name, declaration in declarations.items():
         try:
-            ty = substitute_type(declaration.attrs["type"], declaration.token)
-            declaration.attrs["type"] = ty
-            held = ty
-            while held.name == "array": held = held.elem
-            if is_token(held): raise Fault("E708", f"A constant cannot hold a {held}: {TOKEN_NUMBERS[held.size][1]}", declaration.token)
-            if held.name in _CONSTANT_OWNING_NAMES or held.name in {"slice", "ref"} and held != Ty("slice", Ty("u8")):
-                raise Fault("E708", f"A constant cannot hold the owning or capability type {held}", declaration.token)
+            ty = declared_type(declaration)
             if _aggregate_constant(ty):
                 from crank_lang.frontend.constant_values import function
                 tables[name] = StaticTable(name, None, (), f"{declaration.token.file}:{name}")
@@ -1820,7 +1832,6 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
                 if declaration.children[0].kind == "array": expand_repeat(declaration.children[0])
                 tables[name] = _evaluate_table(declaration, ty, declarations, evaluate)
                 continue
-            if not _scalar_constant(ty): raise _unsupported_constant(declaration)
             evaluate(name, declaration)
         except Fault as e: diagnostics.append(e.diagnostic)
 
@@ -1877,7 +1888,7 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
         if package_only: exports["package_constants"] = package_only
     # These refer to themselves and to each other, and would keep the
     # declarations of the module until a cyclic collection.
-    alias = evaluate = substitute_type = None
+    alias = evaluate = substitute_type = declared_type = scalar_type = None
     return kept
 
 
@@ -4720,6 +4731,15 @@ class Checker(ViewTypes):
                 view_sources=self.view_sources(source) if self.view_value(binding.attrs["type"]) else None)
             if self.index_sink is not None: self.index_declaration(binding.value, declared, binding)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
+    def unread_pattern(self, arm, payload):
+        """E190 when the body of an arm is only { field }, as in E.A { at }, E.B { at } { ... }."""
+        body = arm.children
+        if len(body) != 1 or body[0].kind != "expr" or body[0].children[0].kind != "name": return
+        name = body[0].children[0].value
+        if name in {field.value for field in self.nominal_declaration(payload, arm).children}:
+            self.fail("E190", f"{{ {name} }} is read as the body of this arm, not as the fields of {arm.value}", arm,
+                      f"Write one arm for each variant with fields, as in {arm.value} {{ {name} }} {{ ... }}; "
+                      "an arm that names several variants takes no fields.")
     def pattern_bindings(self, n, declaration, pattern, scope, root=None):
         """Check a field pattern against its record and type its bindings, in declaration order."""
         names = {f.value for f in declaration.children}
@@ -4975,6 +4995,7 @@ class Checker(ViewTypes):
                         if self.index_sink is not None: self.index_declaration(field.value, declared, field)
                     self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
                     continue
+                if payload != VOID and binding is None and "named_fields" in declaration.children[tag-1].attrs: self.unread_pattern(arm, payload)
                 if (payload == VOID) != (binding is None): self.fail("E190", "Payload variants require a binding (or _); unit variants have no binding",arm)
                 if binding in self.integer_params or binding in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
                 arm.attrs.update({"tag":tag,"type":payload})

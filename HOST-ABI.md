@@ -464,6 +464,8 @@ it with "Debug data" below when the module has it.
 its newline; a trap with no report keeps the engine's message and has no
 `trapReport`. A `--wasi` module also writes the line to file descriptor 2 before
 it traps, so any WASI host shows it.
+For an exhausted stack a Clang module does this in a debug build only, since it takes a check in
+each function; after a release build the host asks `trap_report`.
 
 Freestanding modules and `--no-trap` builds have neither the export nor any source
 path; a release module has no source path, and the export only for its stack. `--wasm-backend direct` accepts `--release` for this:

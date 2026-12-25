@@ -71,6 +71,31 @@ class MustConsumeTests(unittest.TestCase):
                 self.assertEqual(run.stdout, b"11800\n")
 
     @unittest.skipUnless(shutil.which("clang"), "Clang is required")
+    def test_the_help_for_a_token_beside_storage_can_be_followed(self):
+        """A deferred call moves a host token, but not a record that also owns a Buffer: the help says what to do."""
+        from tools.checks.conformance import checked
+        text = ('import "core:dir"\nimport "core:fs"\nimport "core:host" as core_host\n'
+                "type Side { name: Buffer(u8), root: core_host.DirectoryAccess }\n"
+                "fn end(side: Side) {\n    let Side { name: _name, root } = move side\n    dir.discard(move root)\n}\n"
+                "fn more() -> fs.Error!void {}\n"
+                "fn main(host: core_host.Host) -> fs.Error!void {\n    mut heap = system_allocator()\n"
+                '    let word = clone(mut heap, "a") catch return\n'
+                '    let side = Side { name: move word, root: try dir.open_path(host.anywhere, ".") }\nHERE    try more()\n}\n')
+        advice = "let Side { name, root } = move side"
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "main.crk"
+            for line, code in (("", "E331"), ("    defer end(move side)\n", "E160")):
+                with self.subTest(code):
+                    path.write_text(text.replace("HERE", line))
+                    with self.assertRaises(Fault) as raised: checked(path)
+                    found = raised.exception.diagnostic
+                    self.assertEqual(found.code, code)
+                    self.assertIn("in name", found.hint)
+                    self.assertIn(advice, found.hint)
+                    self.assertNotIn("fs.discard", found.hint)
+            path.write_text(text.replace("HERE", f"    {advice}\n    defer dir.discard(move root)\n    print(name.len)\n"))
+            self.assertIsNone(fault(path))
+
     def test_marker_emits_no_code(self):
         """Z6: the fixture with and without the marker emits the same C and the same Wasm."""
         from crank_lang.backends.c.backend import build

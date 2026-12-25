@@ -1,0 +1,27 @@
+// Two records with a host token and a view of the same storage: moving one does not touch what the other views.
+import "core:dir"
+import "core:fs"
+import "core:host" as core_host
+
+type Side { name: []u8, root: core_host.DirectoryAccess }
+
+fn end(side: Side) {
+    let Side { name, root } = move side
+    print("end", name.len, name[0])
+    dir.discard(move root)
+}
+
+fn open(host: ref core_host.Host, name: []u8) -> fs.Error!Side {
+    return Side { name, root: try dir.open_path(host.anywhere, ".") }
+}
+
+fn main(host: core_host.Host) -> fs.Error!void {
+    let names = [3]u8 { 'a', 'b', 'c' }
+    let old = try open(host, names[0..1])
+    defer end(move old)
+    let new = try open(host, names[0..2])
+    defer end(move new)
+    let last = try open(host, names[2..3])
+    end(move last)
+    print(old.name.len, new.name.len)
+}

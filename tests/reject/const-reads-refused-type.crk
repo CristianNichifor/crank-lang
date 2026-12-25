@@ -1,0 +1,5 @@
+// expect: E708
+// ZERO is refused where it is declared; reading it reports nothing else.
+const ZERO: ref i32 = 0
+const N: i32 = 10 / ZERO
+fn main() { print(N) }

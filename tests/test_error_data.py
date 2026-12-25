@@ -14,6 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+from crank_lang.frontend.frontend import compile_source  # noqa: E402
 from crank_lang.frontend.modules import compile_path  # noqa: E402
 from crank_lang.backends.c import wasm_tasks  # noqa: E402
 from crank_lang.backends.c.backend import CBackend  # noqa: E402
@@ -301,6 +302,16 @@ class EditorTests(Folder):
             self.assertEqual(found["range"]["start"], self.at(MAIN, "at: u8")["position"])
         found, = self.server.definition(self.at(MAIN, "token, wanted"))
         self.assertEqual(Path(found["uri"]).name, "lexer.crk")
+
+    def test_an_arm_for_several_variants_with_fields_says_what_is_wrong(self):
+        """The braces of the first variant read as a body there, so "a binding is required" would not help."""
+        for head in ("Bad.At { line }, Bad.After { line }", "Bad.At { line, column }, Bad.After { line, column }"):
+            with self.subTest(head):
+                found = compile_source("error Bad { At { line: u16, column: u16 }, After { line: u16, column: u16 }, Other }\n"
+                                        f"fn f(e: Bad) {{ match e {{ {head} {{ print(line) }} Bad.Other {{}} }} }}\nfn main() {{}}\n")[3][0]
+                self.assertEqual(found.code, "E190")
+                self.assertNotIn("require a binding", found.message)
+                self.assertIn("arm for each variant with", found.hint)
 
     def test_missing_arms_are_added_for_variants_with_data(self):
         text = MAIN.replace("        Failure.Own { at } { print(at) }\n", "")

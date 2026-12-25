@@ -105,6 +105,10 @@ SINGLE_CALL_INLINE_NODES = 120
 # Largest leaf body, in emitted C lines, copied into the native units that call
 # it so they can inline it.
 NATIVE_HEADER_INLINE_LINES = 200
+def reports_wasm_stack(emitter):
+    """Whether a Clang Wasm module names an exhausted stack: hosted, and without --no-trap."""
+    return emitter.wasm_stack_report or emitter.trap_reports and not emitter.release_reports
+
 def wasm_stack_report():
     return (Path(__file__).parents[3] / "runtime/c/c_wasm_stack_report.h").read_text()
 def watches_stack(emitter, *, profile, target="native", native_artifact=None, no_trap=False, emit=None):
@@ -5469,6 +5473,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         from crank_lang.backends.shared.wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
         if trap_reports: source = "#define UNI_TRAP_WASI 1\n" + source
+        # A check in each function: up to half as much time again in a program of small calls, so in debug builds alone.
+        if reports_wasm_stack(emitter) and not optimize: source += emitter.runtime_text("c_wasi_stack_report.h")
     if memory_limit is not None:
         # In the source, not only the command, so every build cache keys on it.
         define = f"#define UNI_MEMORY_LIMIT {memory_limit}ULL\n"
@@ -6302,10 +6308,11 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values() if "c_export" not in v)]
         # The stack is as large as Direct Wasm's, so both end in R011 at a similar depth.
         wasm_command.extend([f"-Wl,-z,stack-size={STACK_TOP}", f"-DUNI_WASM_STACK_BYTES={STACK_TOP}"])
-        if emitter.wasm_stack_report or emitter.trap_reports and not emitter.release_reports:
+        if reports_wasm_stack(emitter):
             # crank_trap_report tells an exhausted stack by its place at address 0. Behind
             # the data, where wasm-ld puts it, a deep stack would first overwrite the data.
             wasm_command.append("-Wl,--stack-first")
+            if wasi and not optimize: wasm_command.append("-finstrument-function-entry-bare")  # calls c_wasi_stack_report.h
         if emitter.region_only and wasm_memory_pages is None:
             wasm_command.append("-Wl,--no-growable-memory")
         if memory_limit is not None:
