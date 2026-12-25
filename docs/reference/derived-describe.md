@@ -28,6 +28,29 @@ test "render an event" {
 }
 ```
 
+`format.append` writes a description of any length to the end of a `Buffer(u8)`, so
+that nobody has to size a scratch:
+
+```crk test
+import "core:format"
+
+type Point { x: i32, y: i32 }
+
+impl format.Describe for Point from fields
+
+test "append a description" {
+    mut heap = system_allocator()
+    mut line = try buffer.reserve(u8, mut heap, 0)
+    try buffer.append(mut line, "at ")
+    try format.append(mut line, Point { x: 2, y: -7 })
+    assert_equal(line, "at Point { x: 2, y: -7 }")
+}
+```
+
+It calls `describe` again with more room as long as that fails with `NoRoom`, so a
+handwritten method must pass the error on and do nothing but write. A `NoRoom` of its
+own, from a scratch that is too small, ends as `OutOfMemory` once the buffer can grow no more.
+
 Records visit their fields in declaration order. An empty record prints
 `Empty { }`. Enums render only the active variant. A unit case renders
 as `Event.Stop`. A named payload uses braces as in `Event.At { x: 2, y: -7 }`.

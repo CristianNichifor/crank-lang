@@ -364,6 +364,7 @@ class Lowerer:
 
     def specialize(self, name, mapping, site=None):
         original = self.checker.functions[name]
+        if name in self.checker.unreached: raise RuntimeError(f"{name} was left out of the check, but the program calls it")
         signature = self.function_signatures[name]
         identity = (name, tuple((param.value, mapping[param.value])
                                 for param in signature.params if param.comptime))

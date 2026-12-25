@@ -445,7 +445,8 @@ allocation failures return language errors. Traps do not run cleanup.
 Stage 5 adds lexical `using`/`with` contexts, formatted `print`, and synchronous
 byte I/O through `core:io`. Internal calls pass a hidden context pointer.
 Unsupported lowering produces `W001`. Every concrete function is checked,
-including unused functions and dead branches; uninstantiated generic templates
+including unused functions and dead branches, except a function of a `core:` module
+that the program does not reach; uninstantiated generic templates
 remain outside concrete IR. Direct builds do not accept `--release`.
 
 Direct builds write `module.wasm`, `module.json`, and `module.ir.json`; they emit no
@@ -877,7 +878,8 @@ measure different costs.
 - `module.h`: C declarations for public scalar exports.
 - `module.json`: export names, symbols, and scalar signatures.
 - `module.ir.json`: checked, concrete typed IR with source locations; a file is named from
-  the folder of the root file, or as `core:bytes.crk`.
+  the folder of the root file, or as `core:bytes.crk`. Library functions that the program does
+  not reach are not in it.
 - `module.layouts.json`: internal native64/wasm32 sizes, alignments, and field offsets.
 - `module.c`: inspectable generated C.
 - `build.json`: the facts of a build, written by `--release` or `--build-facts`. A Wasm build records, under `wasm`, the Clang command

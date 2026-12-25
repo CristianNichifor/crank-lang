@@ -1,0 +1,99 @@
+import "base:mem"
+import "core:format"
+
+type Row { count: usize }
+
+impl format.Describe for Row {
+    fn describe(self: ref Row, out: mut format.Writer) -> format.Error!void { try format.repeat(mut out, 'x', self.count) }
+}
+
+type Named { name: str, row: Row, last: bool }
+
+impl format.Describe for Named from fields
+
+// Fails after it has written something.
+type Wrong { value: u32 }
+
+impl format.Describe for Wrong {
+    fn describe(self: ref Wrong, out: mut format.Writer) -> format.Error!void {
+        try format.byte(mut out, '!')
+        try format.scalar(mut out, self.value)
+    }
+}
+
+test "a description of any length follows what the buffer held" {
+    mut heap = system_allocator()
+    mut line = try buffer.reserve(u8, mut heap, 0)
+    for count in [8]usize { 0, 1, 31, 32, 33, 64, 65, 200 } {
+        buffer.truncate(mut line, 0)
+        try buffer.append(mut line, "ab")
+        try format.append(mut line, Row { count })
+        assert_equal(line.len, count + 2)
+        for at in 2..line.len { assert_equal(line[at], 'x') }
+        try format.append(mut line, count)
+    }
+    buffer.truncate(mut line, 0)
+    try format.append(mut line, Named { name: "a\"b", row: Row { count: 40 }, last: true })
+    assert_equal(line, "Named { name: \"a\\\"b\", row: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, last: true }")
+}
+
+test "numbers need no cast" {
+    mut heap = system_allocator()
+    mut line = try buffer.reserve(u8, mut heap, 0)
+    let small: i8 = -128
+    let size: usize = 18446744073709551615
+    try format.append(mut line, small)
+    try format.append(mut line, size)
+    try format.append(mut line, false)
+    assert_equal(line, "-12818446744073709551615false")
+}
+
+test "a failure leaves the buffer as it was" {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
+    mut line = try buffer.reserve(u8, mut space, 40)
+    try buffer.append(mut line, "ab")
+    mut why = format.AppendError.NoRoom
+    format.append(mut line, Wrong { value: 0xd800 }) catch |e| { why = e }
+    assert(why == format.AppendError.InvalidScalar)
+    assert_equal(line, "ab")
+    format.append(mut line, Row { count: 100 }) catch |e| { why = e }
+    assert(why == format.AppendError.OutOfMemory)
+    assert_equal(line, "ab")
+    try format.append(mut line, 7 as u8)
+    assert_equal(line, "ab7")
+}
+
+test "what fits in the spare capacity needs no memory" {
+    mut heap = system_allocator()
+    for spare in 1..32 {
+        mut space = try arena(mut heap, 80)
+        mut line = try buffer.reserve(u8, mut space, 64)
+        try buffer.extend(mut line, 64 - spare, 'a')
+        try format.append(mut line, 7 as u8)
+        assert_equal(line.len, 65 - spare)
+        assert_equal(line[64 - spare], '7')
+        assert_equal(line[63 - spare], 'a')
+        assert_equal(buffer.capacity(line), 64)
+    }
+    mut space = try arena(mut heap, 80)
+    mut line = try buffer.reserve(u8, mut space, 64)
+    try buffer.append(mut line, "ab")
+    try format.append(mut line, Row { count: 40 })
+    assert_equal(line, "abxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    buffer.truncate(mut line, 2)
+    try format.append(mut line, Row { count: 62 })
+    assert_equal(line.len, 64)
+    mut failed = false
+    buffer.truncate(mut line, 2)
+    format.append(mut line, Row { count: 63 }) catch |why| { failed = why == format.AppendError.OutOfMemory }
+    assert(failed)
+    assert_equal(line, "ab")
+}
+
+fn main() {
+    mut heap = system_allocator()
+    mut line = buffer.reserve(u8, mut heap, 0) catch return
+    format.append(mut line, Named { name: "rows", row: Row { count: 40 }, last: true }) catch return
+    print(line.len, line == "Named { name: \"rows\", row: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, last: true }")
+}

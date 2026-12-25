@@ -217,7 +217,8 @@ class ReachedRuntimeTests(unittest.TestCase):
                 code, names = self.build(NAMES_ERROR + "fn unused() {}\nfn main() { print(work(1) catch 0) }\n", *options)
                 self.assertIsNone(code, names)
                 self.assertLessEqual({"main", "work", "unused"}, names)
-                self.assertTrue([name for name in names if name.endswith("read_stream")])
+                # A function of core: that nothing reaches is not even lowered.
+                self.assertFalse([name for name in names if name.endswith("read_stream")])
 
     def test_a_program_without_a_root_keeps_every_function(self):
         for backend in self.backends(NAMES_ERROR):

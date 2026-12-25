@@ -1,0 +1,119 @@
+import "core:bytes"
+import "core:option"
+import "core:utf8"
+
+// tests/test_text_helpers.py sets the digests, which come from Python, and makes the
+// work smaller for the interpreter.
+const LONGEST: usize = 70
+const LEAD_STEP: usize = 1
+const OTHER_STEP: usize = 1
+const SCALAR_STEP: u32 = 1
+const CHARACTERS: u64 = 0
+const APPENDED: u64 = 0
+
+fn random(state: mut u64) -> u64 {
+    state = (state * 1103515245 + 12345) % 2147483648
+    return state >> 8
+}
+
+fn holds(set: []u8, byte: u8) -> bool {
+    for item in set { if item == byte { return true } }
+    return false
+}
+
+// The bytes that a search by words can confuse, and pairs of one bit apart.
+const KINDS: [12]u8 = [12]u8 { 0, 1, 2, 127, 128, 129, 254, 255, '<', '=', '>', ' ' }
+
+fn agree(part: []u8, set: []u8, from: usize) {
+    mut end = from
+    while end < part.len and !holds(set, part[end]) { end += 1 }
+    let found = bytes.until_any(part, set, from)
+    if from >= part.len { assert_equal(found.len, 0) } else { assert_equal(found, part[from..end]) }
+    end = from
+    while end < part.len and holds(set, part[end]) { end += 1 }
+    let same = bytes.while_any(part, set, from)
+    if from >= part.len { assert_equal(same.len, 0) } else { assert_equal(same, part[from..end]) }
+}
+
+test "the byte sets agree with byte loops at every length and alignment" {
+    mut data = [80]u8 { repeat 0 }
+    mut set = [12]u8 { repeat 0 }
+    mut state: u64 = 7
+    for start in 0..8 {
+        for count in 0..=LONGEST {
+            // Few kinds at first, so that matches are both near and far apart.
+            for mut byte in data {
+                byte = 'e'
+                if random(mut state) % (1 + count as u64) < 3 { byte = KINDS[random(mut state) % 12] }
+            }
+            for mut byte in set { byte = KINDS[random(mut state) % 12] }
+            let part = data[start..start + count]
+            for size in [4]usize { 0, 1, 4, 11 } {
+                agree(part, set[0..size], random(mut state) as usize % (count + 2))
+                agree(part, set[0..size], 0)
+                mut end = part.len
+                while end > 0 and holds(set[0..size], part[end - 1]) { end -= 1 }
+                assert_equal(bytes.trim_end(part, set[0..size]), part[0..end])
+            }
+            mut last = count
+            for at in 0..count { if part[at] == set[0] { last = at } }
+            assert_equal(option.unwrap_or(bytes.last_index_of(part, set[0]), count), last)
+        }
+    }
+}
+
+test "every byte is found alone and before every other" {
+    mut data = [16]u8 { repeat 0 }
+    for value in 0..256 {
+        let byte = value as u8
+        for other in 0..256 {
+            if other % OTHER_STEP != 0 or other == value { continue }
+            for mut item in data { item = other as u8 }
+            let at = (value + other) % 16
+            data[at] = byte
+            assert_equal(bytes.until_any(data, [1]u8 { byte }, 0).len, at)
+            assert_equal(bytes.until_any(data[0..at], [1]u8 { byte }, 0).len, at)
+        }
+    }
+}
+
+fn mix(digest: u64, value: u64) -> u64 { return int.wrapping_mul(digest ^ value, 1099511628211) }
+
+// What decode and next say about data[1..], whose neighbours are no part of it.
+fn say(digest: u64, data: []u8) -> u64 {
+    let text = data[1..data.len]
+    let step = utf8.next(text, 0) as u64
+    let found = utf8.decode(text, 0) catch return mix(digest, step)
+    assert_equal(found.size as u64, step)
+    return mix(digest, (found.value as u64 + 1) * 8 + step)
+}
+
+test "characters agree with Python" {
+    mut digest: u64 = 14695981039346656037
+    for lead in 0..256 {
+        if lead % LEAD_STEP != 0 { continue }
+        for second in 0..256 {
+            if second % OTHER_STEP != 0 { continue }
+            for tail in [6]u32 { 0x8080, 0xbfbf, 0x807f, 0x7f80, 0xc080, 0x80c0 } {
+                let data = [5]u8 { 0xe2, lead as u8, second as u8, (tail >> 8) as u8, (tail & 255) as u8 }
+                for size in 2..=5 { digest = say(digest, data[0..size]) }
+            }
+        }
+    }
+    assert_equal(digest, CHARACTERS)
+}
+
+test "appended characters agree with Python" {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, 8)
+    mut digest: u64 = 14695981039346656037
+    mut value: u32 = 0
+    while value < 0x110100 {
+        buffer.truncate(mut out, 0)
+        try utf8.append(mut out, value)
+        for byte in out { digest = mix(digest, byte as u64) }
+        digest = mix(digest, out.len as u64)
+        value += SCALAR_STEP
+    }
+    assert_equal(digest, APPENDED)
+}

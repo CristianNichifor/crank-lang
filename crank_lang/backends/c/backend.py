@@ -473,6 +473,23 @@ class _Survey:
             if row is None or row[0] is not function or row[5]: yield function
 
 
+def without_unused_library(ir):
+    """The program without the functions of core: that neither an entry nor another function of the program reaches.
+
+    What is left of them after the check are impls, which are found by their type. An unused function
+    of the program itself stays, with all that it calls. Returns ir itself without an entry.
+    """
+    if "main" not in ir.functions and not ir.tests and not ir.exports: return ir
+    library = [name for name, fn in ir.functions.items() if fn.attrs.get("core_module")]
+    if not library: return ir
+    from crank_lang.semantics.host_uses import HostUses
+    callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get("callback")]
+    unused = set(library) - HostUses(ir).reachable([*(ir.functions.keys() - set(library)), *callbacks])
+    if not unused: return ir
+    return replace(ir, functions={name: fn for name, fn in ir.functions.items() if name not in unused},
+                   task_functions=ir.task_functions - unused)
+
+
 def without_unused_random(ir):
     """Remove dead callers of the reserved entropy intrinsic before emitting C.
 
@@ -604,6 +621,7 @@ class CBackend(NativeBoundsFacts):
             used = self._survey.without_unused_arena(self.ir)
             if used is not self.ir: self.ir, self.arena_enabled = used, False
         if not whole:
+            if self.ir is self.program: self.ir = without_unused_library(self.ir)
             self.ir = self._survey.without_unused_random(self.ir)
         if audit:
             pass_verify.pruned_functions(ir, self.ir, "C backend pruning")

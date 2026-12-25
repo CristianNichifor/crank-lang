@@ -267,6 +267,63 @@ export fn append_u64(out: mut Buffer(u8), value: u64) -> mem.Error!void {
     try buffer.append(mut out, digits[0..count])
 }
 
+// What append fails with: OutOfMemory, or what a describe of the program fails with.
+pub error AppendError {
+    include Error,
+    include mem.Error,
+}
+
+/// Appends the description of value to out, which grows in its own allocator, so that
+/// nobody has to know its length. When that fails, out keeps what it held. describe
+/// runs again with more room as long as it fails with NoRoom, so it must pass that on
+/// and may do nothing but write. A NoRoom of its own, from a scratch that is too small,
+/// ends as OutOfMemory once out can grow no more, and out keeps that capacity.
+///
+/// ```crk test
+/// import "core:format"
+///
+/// type Point { x: i32, y: i32 }
+///
+/// impl format.Describe for Point from fields
+///
+/// fn main() -> format.AppendError!void {
+///     mut heap = system_allocator()
+///     mut line = try buffer.reserve(u8, mut heap, 16)
+///     let count: usize = 3
+///     try format.append(mut line, count)
+///     try buffer.append(mut line, " at ")
+///     try format.append(mut line, Point { x: 2, y: -7 })
+///     assert_equal(line, "3 at Point { x: 2, y: -7 }")
+/// }
+/// ```
+export fn append(comptime T: Type, out: mut Buffer(u8), value: ref T) -> AppendError!void where T: Describe {
+    let start = out.len
+    mut wanted: usize = 32
+    mut tried: usize = 0
+    while true {
+        // All room that out has is tried before it grows, and no more is cleared than wanted.
+        let spare = buffer.capacity(out) - start
+        mut size = wanted
+        if spare < wanted and spare > tried { size = spare }
+        try buffer.extend(mut out, size, 0)
+        let used = describe_into(mut out[start..], value) catch |why| {
+            buffer.truncate(mut out, start)
+            if why != Error.NoRoom { fail why }
+            tried = size
+            if size == wanted { wanted = int.checked_mul(wanted, 2) catch fail mem.Error.OutOfMemory }
+            continue
+        }
+        buffer.truncate(mut out, start + used)
+        return
+    }
+}
+
+fn describe_into(comptime T: Type, scratch: mut []u8, value: ref T) -> Error!usize where T: Describe {
+    mut w = Writer { out: scratch, used: 0 }
+    try Describe.describe(value, mut w)
+    return w.used
+}
+
 fn fill_not_ascii() -> Error!void { fail Error.FillNotAscii }
 
 // Unicode scalar values in UTF-8 bytes: every byte that is not a

@@ -39,7 +39,7 @@ class OwnedBuildTests(unittest.TestCase):
     def test_owned_build_artifacts_match_public_lowering(self):
         for path in CORPUS:
             with self.subTest(path=path):
-                _, checker, diagnostics, _ = compile_path(ROOT / path)
+                _, checker, diagnostics, _ = compile_path(ROOT / path, reached_only=True)
                 self.assertEqual(diagnostics, [])
                 public_c = c_output(CBackend(checker))
                 owned_c = c_output(CBackend(self.owned_checker(ROOT / path), _owned_lowering=True))

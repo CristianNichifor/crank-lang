@@ -1,0 +1,74 @@
+import "core:bytes"
+import "core:option"
+
+const NONE: u8 = 255
+
+test "until a byte of a set" {
+    assert_equal(bytes.until_any("a<b>c", "<>", 0), "a")
+    assert_equal(bytes.until_any("a<b>c", "<>", 1), "")
+    assert_equal(bytes.until_any("a<b>c", "<>", 2), "b")
+    assert_equal(bytes.until_any("a<b>c", "<>", 4), "c")
+    assert_equal(bytes.until_any("a<b>c", "<>", 5), "")
+    assert_equal(bytes.until_any("a<b>c", "<>", 18446744073709551615), "")
+    assert_equal(bytes.until_any("", "<>", 0), "")
+    assert_equal(bytes.until_any("a<b>c", "", 1), "<b>c")
+    assert_equal(bytes.until_any("no mark in more than one word", "<>", 3), "mark in more than one word")
+    // The word that the search reads holds zeros behind the last byte.
+    assert_equal(bytes.until_any("abc", "\x00", 0), "abc")
+    assert_equal(bytes.until_any("0123456789", "\x00", 1), "123456789")
+    assert_equal(bytes.until_any("0123456789\x00", "\x00", 9), "9")
+    // Subtraction borrows from the byte above a hit: 1 after 0, and 128 after 0.
+    assert_equal(bytes.until_any([3]u8 { 1, 0, 1 }, [1]u8 { 0 }, 0).len, 1)
+    assert_equal(bytes.until_any([3]u8 { 129, 128, 1 }, [2]u8 { 128, 0 }, 0).len, 1)
+}
+
+test "while bytes are of a set" {
+    assert_equal(bytes.while_any("a \t b", " \t", 1), " \t ")
+    assert_equal(bytes.while_any("a \t b", " \t", 0), "")
+    assert_equal(bytes.while_any("   ", " ", 1), "  ")
+    assert_equal(bytes.while_any("   ", " ", 3), "")
+    assert_equal(bytes.while_any("   ", " ", 18446744073709551615), "")
+    assert_equal(bytes.while_any("   ", "", 0), "")
+    assert_equal(bytes.while_any("", " ", 0), "")
+}
+
+test "the end of a slice" {
+    assert_equal(bytes.trim_end("## a ##", "#"), "## a ")
+    assert_equal(bytes.trim_end("## a ##", " #"), "## a")
+    assert_equal(bytes.trim_end("###", "#"), "")
+    assert_equal(bytes.trim_end("a ", ""), "a ")
+    assert_equal(bytes.trim_end("", " "), "")
+    assert_equal(option.unwrap_or(bytes.last_index_of("a/b/c", '/'), 9), 3)
+    assert_equal(option.unwrap_or(bytes.last_index_of("/abc", '/'), 9), 0)
+    assert_equal(option.unwrap_or(bytes.last_index_of("abc/", '/'), 9), 3)
+    assert_equal(option.unwrap_or(bytes.last_index_of("abc", '/'), 9), 9)
+    assert_equal(option.unwrap_or(bytes.last_index_of("", '/'), 9), 9)
+}
+
+fn digit(byte: u8, base: u8) -> u8 { return option.unwrap_or(bytes.digit_value(byte, base), NONE) }
+
+test "digits among all bytes" {
+    let digits: []u8 = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let capitals: []u8 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    mut found: usize = 0
+    for value in 0..256 {
+        let byte = value as u8
+        let largest = digit(byte, 36)
+        if largest != NONE {
+            assert(digits[largest as usize] == byte or capitals[largest as usize] == byte)
+            found += 1
+        }
+        for base in [5]u8 { 0, 2, 10, 16, 37 } {
+            if largest < base { assert_equal(digit(byte, base), largest) } else { assert_equal(digit(byte, base), NONE) }
+        }
+        // 1 has the digit 0 alone, and more than 36 is as 36.
+        assert_equal(digit(byte, 1) != NONE, byte == '0')
+        assert_equal(digit(byte, 200), largest)
+    }
+    assert_equal(found, 62)
+}
+
+fn main() {
+    print(bytes.until_any("name = value", " =", 0).len, bytes.while_any("name = value", " =", 4).len)
+    print(bytes.trim_end("line \t\n", " \t\n").len, digit('f', 16), digit('g', 16))
+}

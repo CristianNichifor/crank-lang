@@ -202,9 +202,9 @@ live in `base/` and have no `core:` spelling: `base:atomic`, `base:cleanup`,
 | `views.crk` | base | `base:slice` | slice helpers |
 | `fixed_buffers.crk` | base | `base:fixed_buffers` | fixed-capacity storage in the allocator it is given |
 | `byte_builder.crk` | core | `core:bytes/buffer` | growable byte buffer in the allocator it is given |
-| `bytes.crk` | core | `core:bytes` | byte parsing helpers |
+| `bytes.crk` | core | `core:bytes` | search, scanning and parsing helpers for bytes |
 | `text.crk` | core | `core:text` | validated UTF-8 text |
-| `utf8.crk` | core | `core:text/utf8` | validation |
+| `utf8.crk` | core | `core:text/utf8` | validation, one character at a position |
 | `owned_list.crk` | core | `core:collections/list` | |
 | `map.crk` | core | `core:collections/map` | |
 | `set.crk` | core | `core:collections/set` | |

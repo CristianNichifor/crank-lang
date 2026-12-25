@@ -1,5 +1,7 @@
 module core.utf8
 
+import "base:mem"
+
 pub error Error { InvalidUtf8 = "invalid UTF-8" }
 
 fn is_continuation(byte: u8) -> bool {
@@ -97,4 +99,93 @@ fn validate_mixed(bytes: []u8) -> Error!void {
             index += 1
         }
     }
+}
+
+// One character: its scalar value and how many bytes it takes.
+pub type Scalar { value: u32, size: usize }
+
+// The bytes at a position that belong together: a character, or when it is not whole
+// those that could have begun one, at least 1.
+type Sequence { value: u32, size: usize, whole: bool }
+
+fn sequence_at(data: []u8, at: usize) -> Sequence {
+    let lead = data[at]
+    if lead < 128 { return Sequence { value: lead as u32, size: 1, whole: true } }
+    if lead < 194 or lead > 244 { return Sequence { value: 0, size: 1, whole: false } }
+    mut width: usize = 2
+    if lead >= 240 { width = 4 }
+    else if lead >= 224 { width = 3 }
+    // As in validate_mixed: the second byte has narrower limits after four leads.
+    mut low: u8 = 128
+    mut high: u8 = 191
+    if lead == 224 { low = 160 }
+    if lead == 237 { high = 159 }
+    if lead == 240 { low = 144 }
+    if lead == 244 { high = 143 }
+    mut value = lead as u32 & 127 as u32 >> width as u32
+    for size in 1..width {
+        if size >= data.len - at { return Sequence { value: 0, size, whole: false } }
+        let byte = data[at + size]
+        if byte < low or byte > high { return Sequence { value: 0, size, whole: false } }
+        value = value << 6 | (byte & 63) as u32
+        low = 128
+        high = 191
+    }
+    return Sequence { value, size: width, whole: true }
+}
+
+/// The character that starts at data[at]. It fails when none does: next then gives
+/// the position after the broken bytes. Traps when at is not inside data.
+///
+/// ```crk test
+/// import "core:utf8"
+///
+/// fn main() {
+///     let text = [6]u8 { 'a', 0xe2, 0x82, 0xac, 0xff, 'b' }
+///     mut at: usize = 0
+///     while at < text.len {
+///         let found = utf8.decode(text, at) catch utf8.Scalar { value: 0xfffd, size: 0 }
+///         print(at, found.value, found.size)
+///         at = utf8.next(text, at)
+///     }
+/// }
+/// ```
+/// ```text
+/// 0 97 1
+/// 1 8364 3
+/// 4 65533 0
+/// 5 98 1
+/// ```
+export fn decode(data: []u8, at: usize) -> Error!Scalar {
+    let found = sequence_at(data, at)
+    if !found.whole { fail Error.InvalidUtf8 }
+    return Scalar { value: found.value, size: found.size }
+}
+
+// The position after the character at data[at]. Broken bytes are taken together as
+// the Unicode Standard and Python replace them by one U+FFFD: all that could have
+// begun a character, or one byte. Traps when at is not inside data.
+export fn next(data: []u8, at: usize) -> usize { return at + sequence_at(data, at).size }
+
+// Appends the UTF-8 of value to out, which grows in its own allocator. A value that is
+// no scalar value, a surrogate or one above U+10FFFF, becomes U+FFFD, so out stays valid;
+// format.scalar refuses it instead. When growth fails, out keeps what it held.
+export fn append(out: mut Buffer(u8), value: u32) -> mem.Error!void {
+    if value < 128 {
+        try buffer.push(mut out, value as u8)
+        return
+    }
+    mut scalar = value
+    if value > 0x10ffff or (value >= 0xd800 and value <= 0xdfff) { scalar = 0xfffd }
+    let last = (128 | scalar & 63) as u8
+    if scalar < 0x800 {
+        try buffer.append(mut out, [2]u8 { (192 | scalar >> 6) as u8, last })
+        return
+    }
+    let third = (128 | scalar >> 6 & 63) as u8
+    if scalar < 0x10000 {
+        try buffer.append(mut out, [3]u8 { (224 | scalar >> 12) as u8, third, last })
+        return
+    }
+    try buffer.append(mut out, [4]u8 { (240 | scalar >> 18) as u8, (128 | scalar >> 12 & 63) as u8, third, last })
 }
