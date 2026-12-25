@@ -1,0 +1,4 @@
+// expect: E122
+type Own { rows: Buffer(Buffer(u8)) }
+fn same(a: Id(Own), b: Id(Own)) -> bool { return a == b }
+fn main() { }

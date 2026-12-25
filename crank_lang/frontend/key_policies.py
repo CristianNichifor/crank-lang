@@ -108,6 +108,7 @@ def check_call(checker, node, name, arguments):
             if not dependent and policy.attrs.get('key_policy_readonly') and checker.owns_value(key_type):
                 checker.borrow_place(argument)
         result = Ty('u64') if name == 'key_hash' else BOOL
+    checker.rewritten = True  # lowering makes it an ordinary call
     node.attrs.update(key_policy_operation=name, key_policy_operand=policy_type,
                       key_policy_argument=key_type)
     return result

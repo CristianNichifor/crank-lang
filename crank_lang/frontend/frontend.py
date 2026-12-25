@@ -3466,7 +3466,7 @@ class Checker(ViewTypes):
 
     def exposes_private(self, ty, *, comparison=False, atomic_only=False, copying=False):
         """Find hidden fields for comparison, printing, or atomic storage checks."""
-        if ty.name in _PLAIN_SCALARS: return None
+        if ty.elem is None and ty.name in _PLAIN_SCALARS: return None
         return self.ask_type(Checker._find_private, ty, self.accessor(), comparison, atomic_only, copying)
     def _find_private(self, ty, accessor, comparison, atomic_only, copying):
         seen, pending = set(), [ty]
@@ -3827,7 +3827,7 @@ class Checker(ViewTypes):
         return result
 
     def contains_owning_buffer(self, ty, *, include_byte_builder=False):
-        if ty.name in _PLAIN_SCALARS: return False
+        if ty.elem is None and ty.name in _PLAIN_SCALARS: return False
         return self.ask_type(Checker._find_owning_buffer, ty, include_byte_builder)
     def _find_owning_buffer(self, ty, include_byte_builder, seen=None):
         if include_byte_builder and ty == BYTE_BUILDER:
@@ -5259,7 +5259,7 @@ class Checker(ViewTypes):
         return f"Take {parameter.value}: mut Buffer({self.type_display(parameter.attrs['type'].elem)}); buffer.swap exchanges two of its elements."
 
     def owns_value(self, ty):
-        if ty.name in {'slice', 'ref'} or ty.name in _PLAIN_SCALARS: return False
+        if ty.name in {'slice', 'ref'} or ty.elem is None and ty.name in _PLAIN_SCALARS: return False
         return self.ask_type(Checker._find_owner, ty)
     def _find_owner(self, ty):
         from crank_lang.semantics.ownership import owns
@@ -6833,7 +6833,9 @@ class Checker(ViewTypes):
                     # Two fields of one record, also where r is what its views borrow (lent_apart).
                     if self.root(old_place) == root and self.paths_disjoint(path, old_path): continue
                     # An inner call that made a new plain value is over: nothing of it stays in use.
-                    if not was_mut and taken is not None and self.made_plain(old_place, taken): continue
+                    if not was_mut and taken is not None and self.made_plain(old_place, taken):
+                        self.rewritten = True  # lowering makes a constructor or a wrap something else than a call
+                        continue
                     if here and span and disjoint_spans(here, span, self.active_slice_orders()):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True

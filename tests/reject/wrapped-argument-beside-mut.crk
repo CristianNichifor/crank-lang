@@ -1,0 +1,5 @@
+// expect: E112
+distinct type Deg = i32
+type R { n: i32 }
+fn put(s: Deg, r: mut R) { r.n = 2 }
+fn main() { mut r = R { n: 1 } put(Deg.wrap(r.n), mut r) }
