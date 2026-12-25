@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -244,7 +245,7 @@ def validate_shard_unions(phase, receipts):
             raise ValueError('units: shard occurrence union is incomplete or overlapping')
     elif phase == 'corpus':
         from tools.checks.conformance import corpus_inventory, _partition_corpus_inventory, DIRECT_REQUIRED
-        full=corpus_inventory(ROOT)
+        full=corpus_inventory(ROOT,jobs=os.cpu_count() or 1)
         task_union=[]; operation_union=[]; supported=set()
         for receipt in receipts:
             shard=_partition_corpus_inventory(full,receipt['shard_index'],receipt['shard_count'])
@@ -331,6 +332,10 @@ def validate(root, *, arch, machine, commit, run_id, attempt, unit_shards=1, cor
     except (OSError, subprocess.CalledProcessError) as error:
         errors.append(f'cannot derive checked-out source inventory: {error}')
     if errors: raise ValueError('; '.join(errors))
+    if 'units' in ran:
+        from scripts.ci_units import stale_times
+        if message := stale_times([receipt['unit_inventory'] for receipt in groups['units']]):
+            print(f'::notice title=Unit test times are stale::{message}')
     return {'format':'unified.ci-aggregate.v1','arch':arch,'machine':machine,
             'commit':commit,'source_hash':receipts[0]['source_hash'],
             'run_id':run_id,'attempt':attempt,

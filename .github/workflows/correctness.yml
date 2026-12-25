@@ -219,9 +219,12 @@ jobs:
           fi
           changed=$(git diff --name-only "$base"...HEAD | grep -Ev '^(docs/|LICENSE)|\.md$' || true)
           if [ -n "$changed" ]; then echo code=true; else echo code=false; fi >> "$GITHUB_OUTPUT"
+  # This job and the next two wait for a short Wasmtime job. The account appears to
+  # run at most 20 jobs at once, and the unit jobs, which decide the time of the
+  # run, should not queue behind these.
   kernel-k0:
     name: kernel K0 checks (x64)
-    needs: [code-changes, reuse]
+    needs: [code-changes, reuse, wasmtime-x64]
     if: ${{ !cancelled() && needs.code-changes.outputs.code == 'true' && needs.reuse.outputs.kernel != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -248,9 +251,6 @@ jobs:
       # family whose UBSan reads the same emitted C.
       - name: GCC UBSan over the differential corpus
         run: python tools/checks/kernel_k0_checks.py ubsan --jobs 4
-  # This job and the next wait for a short Wasmtime job. The account appears to
-  # run at most 20 jobs at once, and the unit jobs, which decide the time of the
-  # run, should not queue behind these.
   kernel-reproducible:
     name: kernel reproducible C (x64)
     needs: [code-changes, reuse, wasmtime-x64]
