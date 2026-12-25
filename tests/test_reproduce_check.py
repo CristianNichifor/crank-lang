@@ -4,6 +4,8 @@ import gc
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +16,7 @@ from crank_lang.backends.c.build_facts import BUILD_FACTS, FORMAT, check_reprodu
 from crank_lang.backends.direct_wasm import direct_wasm
 from crank_lang.backends.shared.build_files import digest_file
 from tests.test_build_facts import FILES
+from tests.test_c_exports import PIC
 
 
 class ReproduceCheckTests(unittest.TestCase):
@@ -55,6 +58,18 @@ class ReproduceCheckTests(unittest.TestCase):
         self.assertEqual(status, 0, error)
         self.assertTrue((self.output / "module.d").is_file())
         self.assertNotIn("module.d", json.loads((self.output / BUILD_FACTS).read_text())["outputs"])
+
+    @unittest.skipUnless(shutil.which("clang"), "needs Clang")
+    def test_a_program_with_c_code_repeats(self):
+        (self.root / "main.crk").write_text('extern "C" fn twice(x: i32) -> i32;\nfn main() { unsafe { print(twice(4)) } }\n')
+        (self.root / "twice.c").write_text("int twice(int x) { return 2 * x; }\n")
+        library = self.root / "twice.o"
+        subprocess.run(["clang", *PIC, "-c", str(self.root / "twice.c"), "-o", str(library)], check=True, timeout=60)
+        status, _, error = self.cli("--target", "native", "--foreign-object", str(library), "--reproduce-check")
+        self.assertEqual(status, 0, error)
+        outputs = json.loads((self.output / BUILD_FACTS).read_text())["outputs"]
+        self.assertIn("module.json", outputs)
+        self.assertNotIn("module.native.json", outputs)
 
     def test_edited_import_between_builds_fails_with_e817(self):
         original = direct_wasm.build

@@ -16,6 +16,8 @@ from crank_lang.backends.shared.build_files import TOOLS, digest_file, driver_tr
 
 FORMAT = "crank.build-facts.v1"
 BUILD_FACTS = "build.json"
+# They name folders of this machine: the make rule for make, the link receipt of a program with C code in its commands.
+_LOCAL_FILES = frozenset({"module.d", "module.native.json"})
 _COMPILER_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -166,11 +168,10 @@ _IDENTITY_KEYS = ("source_declaration_id", "function_instance_id")
 
 def write_build_facts(output, facts, inputs, artifacts, *, borrowed_dispatch=None, lock_sha256=None):
     """Write build.json into output and return its path; artifacts are the files the build wrote there."""
-    # module.d contains checkout-specific absolute paths for make.
     record = {"format": FORMAT, "compiler": compiler_version(), "compiler_sha256": compiler_sha256(),
               "locked": lock_sha256 is not None, "lock_sha256": lock_sha256, **facts, "inputs": inputs,
               "outputs": {path.name: digest_file(path) for path in map(Path, artifacts)
-                          if path.name != "module.d" and path.is_file()}}
+                          if path.name not in _LOCAL_FILES and path.is_file()}}
     if borrowed_dispatch is not None:
         selections = borrowed_dispatch if isinstance(borrowed_dispatch, tuple) else (borrowed_dispatch,)
         entries = [{"trait": s.trait, "records": s.records} for s in selections]
@@ -183,7 +184,7 @@ def write_build_facts(output, facts, inputs, artifacts, *, borrowed_dispatch=Non
 
 def _read_reproduction(artifacts):
     """Only open paths returned by the builder. Receipt names and commands are data."""
-    files = {path.name: path for path in map(Path, artifacts) if path.name != "module.d"}
+    files = {path.name: path for path in map(Path, artifacts) if path.name not in _LOCAL_FILES}
     try:
         raw = files.pop(BUILD_FACTS).read_bytes()
         record = json.loads(raw)
