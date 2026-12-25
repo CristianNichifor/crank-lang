@@ -178,6 +178,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Write structured JSON Lines logs](reference/log.md)
 - [TCP grants, connection requests and exact transfers](reference/net.md)
 - [A listener for services that stay up](reference/listener.md)
+- [A server for thousands of clients in one loop](reference/server.md)
 - [TCP reconnects and bounded dial retries](reference/tcp-client.md)
 - [UDP datagrams with one granted peer](reference/udp.md)
 - [Single-use DNS lookup grants](reference/dns.md)

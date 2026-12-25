@@ -1,10 +1,12 @@
 # Servers with thousands of connections
 
-Status: proposal.
+Status: partly built.
 
-- Not built: everything below. `core:server`, `--processes`, `--stop-timeout`, `--max-per-address`, `sync.change` and waiting channels
-  do not exist unless the text says "today".
-- The owner approved the design work on 2026-12-25. Building needs a new approval, slice by slice.
+- Built: slice S1, `core:server` on Linux with `--stop-timeout` ([reference](../reference/server.md)). Section 13 says what differs from
+  the text below.
+- Approved on 2026-12-25 and not built yet: slice S2, the HTTP service on it and `--max-per-address`.
+- Not approved: S3 to S9, and removing `keep`, `watch` and `wait` from `core:listener`. `--processes`, `sync.change` and waiting channels do
+  not exist.
 
 **Recommendation.** Add one module, `core:server`: one loop on one thread that holds up to 10,000 connections through the system's
 readiness queue (epoll first), with a deadline for each connection and memory that the program passes in. The launcher still binds and
@@ -102,7 +104,7 @@ close(door: Server)                                           // closes everythi
 
 ### A complete server
 
-This echo server passes `crank check` and builds natively against a stub with these signatures (measured). It has served no client.
+This echo server is [tests/fixtures/server/echo.crk](../../tests/fixtures/server/echo.crk). It was written before the module, against a stub, and runs unchanged.
 
 ```text
 import "base:mem"
@@ -339,7 +341,7 @@ Pull requests test 1,000 connections, a nightly run 5,000, both with sanitizers.
 
 ## 11. Not proven
 
-No prototype of `core:server` was built. Nothing was tried on macOS or Windows. Loopback hides slow networks. How evenly processes share
+Nothing was tried on macOS or Windows. Loopback hides slow networks. How evenly processes share
 clients is not measured. `sync.change` was tried for one fixed store without a real lock, not for every `T`.
 
 ## 12. Questions for the owner
@@ -350,3 +352,24 @@ clients is not measured. `sync.change` was tried for one fixed store without a r
 4. **Must a launch name the limit for one address, as it must name the range?** Recommended: yes for a range wider than loopback. Behind a
    proxy it is set to the number of connections.
 5. **Windows below build 20348 with at most 512 connections?** Recommended: yes, and refuse a larger number at launch.
+
+## 13. What was built, and what differs
+
+**S1.** One turn with one active client costs about 1,000 instructions in user space, with 0, 1,000 or 5,000 idle clients beside it
+(measured, the service of lines in `tests/fixtures/server`, release build). The table takes 52 bytes for each place and 4.2 KiB.
+
+- **How a mistake in the module is caught** (section 5 left this open). The sockets are in the memory of `Server`, but `core/server.crk` never reads one: it hands the
+  table to the runtime with the whole name of the peer. The runtime compares the name with the place, turn included, and the table with its size and the
+  address where it was made. So a wrong name, a copy of the table or another block of memory reaches no socket. Unprotected is only a write of the
+  module into the table itself; the module has none.
+- A name has 47 bits of turn, not 48, so that it stays positive as an `i64`. A place whose turns are used up is retired.
+- A peer that is watched for nothing leaves the system's queue. There, epoll would report its end for ever.
+- A peer is at most once in the events of a turn: an expired one that is ready too has both marks. A turn reports at most 256 ready and 128 expired
+  peers, however long the list is.
+- `accept` gives `Full` also when the process has no descriptor left. The door then rests until a `drop`, or for 100 ms.
+- When the system refuses to watch a peer (no memory, `max_user_watches`), the next `wait` reports it and its transfers give `Lost`.
+- The bell for a signal is an `eventfd`, not a pipe: one descriptor instead of two. It stays open to the end of the program, because
+  another thread may be in the handler while `close` runs.
+- At least 128 clients wait at the door, as with `core:listener`, also with fewer places. The receive buffer has no flag to raise it.
+- `--timeout` asks the program to stop as well, and kills it after `--stop-timeout`.
+- One grant variable of its own, `CRANK_SERVE`. A program may use `core:listener` or `core:server`; the launcher refuses both together.

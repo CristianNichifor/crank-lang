@@ -2261,6 +2261,25 @@ sees it, and at most N connections, 1 to 8, are open at once.
   E209 at the import, as for `core:net`.
 - A program without `core:listener` has the same generated code as without the module.
 
+[`core:server`](docs/reference/server.md) holds up to 10,000 clients in one loop, on Linux in native
+builds. The launcher and its flags are the same, with `--max-connections` up to 10000; no call opens a
+socket, binds, listens or connects.
+
+- `server.open(move host, mut allocator)` takes the listener and allocates its whole table from that
+  allocator; nothing is allocated later. A `Server` must be consumed by `server.close`,
+  which also closes every connection. `NoGrant` without the grant, `OutOfMemory` without room.
+- `accept` gives a copyable `Peer`, which cannot be made outside the module (E206). `read`, `write`,
+  `finish` and `address` take the server and the name; after `drop` the name is `Gone` for good, also
+  while its place has another client. `drop`, `watch` and `deadline` ignore such a name.
+- `wait` reports watched peers that are ready and peers whose deadline has passed, each at most once, whether
+  a client is at the door, and whether the service has to stop. SIGTERM and SIGINT ask it to stop between
+  `open` and `close`; they do not end the program then.
+- The permission is `listen`; `read`, `write` and `address` need `network`.
+- The interpreter, both Wasm backends, native builds for other systems, and native builds with connections fixed at
+  the build or with task I/O under `--parallel-io` give `NoBackend` from `open`. WASI, components and
+  freestanding Wasm are E209 at the import.
+- A program without `core:server` has the same generated code as without the module.
+
 Hosted launchers grant each of the following operations separately.
 
 - [DNS](docs/reference/dns.md) consumes a Host for one lookup of an
@@ -2929,7 +2948,7 @@ has one declaration in a small module that they include:
 | Module | Variant | Included by |
 | --- | --- | --- |
 | `core:room_error` | `NoRoom` `output buffer full` | `format_digits`, `json`, `binary`, `regex`, `unicode`, `net_address`, `http_write`, `http_exchange` |
-| `core:full_error` | `Full` `container full` | `deque`, `priority_queue`, `ordered_map`, `sync`, `listener` |
+| `core:full_error` | `Full` `container full` | `deque`, `priority_queue`, `ordered_map`, `sync`, `listener`, `server` |
 | `core:empty_error` | `Empty` `container empty` | `deque`, `sync` |
 | `core:index_error` | `IndexOutOfRange` `index out of range` | `text`, `deque`, `bitset` |
 | `core:missing_key_error` | `KeyNotFound` `key not found` | `key_error`, `ordered_map` |
@@ -3493,7 +3512,7 @@ codec = []
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
 | `process` | `process.run`, `process.start`, `run_limited`, `run_timeout`, `run_env_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
 | `network` | Request, claim, read, write or release the host-granted connection (`core:net`) |
-| `listen` | Take the listener that the launcher bound, accept a client, and move a connection into or out of its table (`core:listener`); the transfers on a client are `network` |
+| `listen` | Take the listener that the launcher bound, accept a client, and move a connection into or out of its table (`core:listener`); hold a server (`core:server`); the transfers on a client are `network` |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
