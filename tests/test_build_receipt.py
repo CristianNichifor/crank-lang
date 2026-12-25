@@ -46,7 +46,7 @@ class Receipts(unittest.TestCase):
         output, errors = io.StringIO(), io.StringIO()
         with patch.object(modules, "_compile_path_owned", wraps=modules._compile_path_owned) as compiled:
             with redirect_stdout(output), redirect_stderr(errors):
-                status = crank.main(["build", str(file or self.main), *self.options, "-o", str(self.output), *words])
+                status = crank.main(["build", str(file or self.main), *self.options, "--cache", "on", "-o", str(self.output), *words])
         return bool(compiled.call_count), status, output.getvalue(), errors.getvalue()
 
     def assert_builds(self, *words, status=0, file=None):
@@ -146,7 +146,7 @@ class SourceTests(Receipts):
         self.main.write_text('import "lib:more"\nimport "core:text"\nfn main() -> i32 { return more.twice(0) }\n')
         subprocess.run([sys.executable, str(ROOT / "crank"), "lock", str(self.root)], check=True, capture_output=True)
         for target in (self.options, *([[]] if shutil.which("clang") else [])):
-            done = subprocess.run([sys.executable, "-c", watch, str(ROOT), "build", str(self.main), "-o", str(self.output), *target],
+            done = subprocess.run([sys.executable, "-c", watch, str(ROOT), "build", str(self.main), "--cache", "on", "-o", str(self.output), *target],
                                   capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(done.returncode, 0, done.stderr)
             receipt = build_receipt.read(self.output / build_receipt.RECEIPT)
@@ -156,6 +156,103 @@ class SourceTests(Receipts):
             missing = [path for path in done.stderr.splitlines()
                        if path.startswith("/") and os.path.realpath(path) not in known and not path.startswith(allowed)]
             self.assertEqual(missing, [])
+
+
+def symlinks():
+    """Whether this system lets us make links; Windows often does not."""
+    with tempfile.TemporaryDirectory() as folder:
+        try: os.symlink("nowhere", Path(folder) / "link")
+        except (OSError, NotImplementedError): return False
+    return True
+
+
+@unittest.skipUnless(symlinks(), "links required")
+class LinkTests(Receipts):
+    """Two trees, one and two, whose programs differ, and a link that turns from one to the other."""
+
+    def setUp(self):
+        super().setUp()
+        for name, factor in (("one", 2), ("two", 5)):
+            (self.root / name / "below").mkdir(parents=True)
+            (self.root / name / "main.crk").write_text(MAIN.replace("twice(0)", f"twice({factor})"))
+            (self.root / name / "dep.crk").write_text(DEP)
+        self.link = self.root / "current"
+
+    def turned(self, target):
+        """A change that lets the link lead to target."""
+        def change():
+            self.link.unlink()
+            self.link.symlink_to(target)
+        return change
+
+    def check(self, main, before, after, *words):
+        self.main = main
+        self.link.symlink_to(before)
+        self.assert_changes(self.turned(after), *words)
+        cached = {path.name: path.read_bytes() for path in self.output.glob("module.*")}
+        self.assert_builds("--cache", "off", *words)
+        self.assertEqual({path.name: path.read_bytes() for path in self.output.glob("module.*")}, cached)
+
+    def test_a_link_in_the_source_path_is_an_input(self):
+        self.check(self.link / "main.crk", "one", "two")
+        self.link.unlink()
+        self.assert_builds(status=1)
+
+    @unittest.skipUnless(shutil.which("clang"), "Clang required")
+    def test_a_link_in_the_source_path_is_an_input_of_a_native_build(self):
+        self.options = ["--target", "native"]
+        self.check(self.link / "main.crk", "one", "two")
+
+    def test_a_source_that_is_a_link_is_an_input(self):
+        self.check(self.link, "one/main.crk", "two/main.crk")
+
+    def test_a_source_path_that_goes_up_from_a_link_is_an_input(self):
+        self.check(f"{self.link}/../main.crk", "one/below", "two/below")
+
+    def test_a_relative_source_path_is_followed(self):
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.root)
+        self.check(Path("current/main.crk"), "one", "two")
+
+    def test_a_collection_that_goes_up_from_a_link_is_an_input(self):
+        for name, factor in (("one", 2), ("two", 5)): (self.root / name / "math.crk").write_text(DEP.replace("* 2", f"* {factor}"))
+        self.main.write_text('import "lib:math" as math\nfn main() -> i32 { return math.twice(3) }\n')
+        (self.root / "crank.toml").write_text('[collections]\nlib = "current/.."\n')
+        self.check(self.main, "one/below", "two/below", "--unlocked")
+        (self.root / "crank.toml").unlink()
+        self.link.unlink()
+        self.check(self.main, "one/below", "two/below", "--unlocked", "--collection", f"lib={self.link}/..")
+
+    def test_a_source_path_that_turned_during_the_build_leaves_no_receipt(self):
+        self.link.symlink_to("one")
+        self.main = self.link / "main.crk"
+        real = modules.ModuleLoader.read_source
+        def turning(loader, path):
+            self.turned("two")()
+            return real(loader, path)
+        with patch.object(modules.ModuleLoader, "read_source", turning): self.assert_builds()
+        self.turned("one")()
+        self.assert_builds()
+
+    def test_a_configuration_that_leads_nowhere_is_refused(self):
+        self.settle()
+        (self.root / "crank.toml").symlink_to("absent")
+        self.assert_builds(status=1)
+
+    def test_hard_links_are_compared_by_what_they_hold(self):
+        other = self.root / "other.crk"
+        os.link(self.dep, other)
+        self.assert_changes(lambda: other.write_text(DEP.replace("* 2", "* 3")))
+        module, copy = self.output / "module.wasm", self.root / "copy.wasm"
+        os.link(module, copy)
+        self.assert_current()
+        self.assert_changes(lambda: copy.write_bytes(b"other"))
+        # A copy made of links is another output folder.
+        moved = self.root / "moved"
+        self.output.rename(moved)
+        shutil.copytree(moved, self.output, copy_function=os.link)
+        self.assert_builds()
 
 
 class RequestTests(Receipts):
@@ -197,6 +294,45 @@ class RequestTests(Receipts):
         build_receipt.write(path, receipt)
         self.assert_current()  # what --cache verify is for
         self.assertIn("differs", self.assert_builds("--cache", "verify", status=1)[3])
+
+    def claim(self, **changes):
+        """Leave a receipt that says something else than the last build."""
+        path = self.output / build_receipt.RECEIPT
+        build_receipt.write(path, build_receipt.read(path) | changes)
+
+    def test_verify_compares_what_a_build_says(self):
+        self.settle()
+        self.claim(said=[])
+        self.assertEqual(self.assert_current()[3], "")
+        self.assertIn("the warnings", self.assert_builds("--cache", "verify", status=1)[3])
+        self.assertFalse((self.output / build_receipt.RECEIPT).exists())
+
+    def test_verify_reports_a_build_that_now_fails_and_drops_the_receipt(self):
+        self.settle()
+        with patch.object(build_receipt.Recorder, "_holds", return_value=True):
+            self.dep.write_text("pub fn twice(")
+            self.assertIn("a new one fails", self.crank("--cache", "verify")[3])
+        self.dep.write_text(DEP)
+        self.assert_builds()
+
+    def test_a_program_that_fails_is_no_wrong_claim(self):
+        self.settle()
+        self.dep.write_text("pub fn twice(")
+        self.assertNotIn("a new one fails", self.assert_builds("--cache", "verify", status=1)[3])
+
+    def test_verify_wants_the_folder_for_itself(self):
+        import fcntl
+        self.settle()
+        handle = os.open(self.output, os.O_RDONLY)
+        self.addCleanup(os.close, handle)
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        self.assertIn("no other build uses", self.assert_builds("--cache", "verify", status=1)[3])
+
+    def test_the_umask_is_an_input(self):
+        self.settle()
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.assert_builds()
+        self.assert_current()
 
 
 class OutputTests(Receipts):
@@ -357,6 +493,63 @@ class ToolTests(Receipts):
     def test_removing_the_objects_asks_for_a_clean_build(self):
         self.assert_changes(lambda: shutil.rmtree(self.output / ".native-cache"))
 
+    def test_a_wasm_module_from_the_cache_may_be_executed_like_a_new_one(self):
+        self.main.write_text('export extern "C" fn add(a: i32, b: i32) -> i32 { return a + b }\n')
+        words, module = ["--target", "wasm", "--profile", "freestanding"], self.output / "module.wasm"
+        self.settle(*words)
+        self.assert_builds("--cache", "off", *words)
+        reused = module.stat().st_mode
+        shutil.rmtree(self.output)
+        self.assert_builds(*words)
+        self.assertEqual(module.stat().st_mode, reused)
+        module.unlink()
+        self.assert_builds(*words)
+        self.assertEqual(module.stat().st_mode, reused)
+        self.assert_builds("--cache", "verify", *words)
+
+    def test_a_program_that_lost_its_mode_is_linked_again(self):
+        program = self.output / "program"
+        self.settle()
+        mode = program.stat().st_mode
+        program.chmod(0o644)
+        self.assert_builds()
+        self.assertEqual(program.stat().st_mode, mode)
+
+    def test_verify_uses_no_object_of_an_earlier_build(self):
+        shared = self.root / "shared"
+        with patch.dict(os.environ, {"CRANK_NATIVE_OBJECT_CACHE": str(shared)}):
+            self.settle()
+            for words, reused in ((["--release"], False), ([], True), (["--cache", "verify"], False)):
+                self.assert_builds(*words)
+                units = json.loads((self.output / ".native-cache/build.json").read_text())["units"]
+                self.assertEqual(any(unit["reused"] for unit in units), reused, words)
+
+    def test_an_archiver_that_comes_first_on_the_path_is_an_input(self):
+        self.main.write_text('export extern "C" fn add(a: i32, b: i32) -> i32 { return a + b }\n')
+        self.assert_changes(lambda: self.wrap(self.tools / "llvm-ar", real=shutil.which("llvm-ar") or shutil.which("ar")), "--native-artifact", "static")
+
+    @unittest.skipUnless(symlinks(), "links required")
+    def test_a_link_to_another_compiler_is_an_input(self):
+        for name in ("old", "new"): self.wrap(self.root / name)
+        self.clang.unlink()
+        self.clang.symlink_to("../old")
+        def turn():
+            self.clang.unlink()
+            self.clang.symlink_to("../new")
+        self.assert_changes(turn)
+
+    def test_a_file_named_in_a_linker_option_is_an_input(self):
+        names = self.root / "names"
+        names.write_text("{ main; };\n")
+        self.wrap(self.clang, f'set -- -Wno-unused-command-line-argument "-Wl,--dynamic-list={names}" "$@"')
+        self.assert_changes(lambda: names.write_text("{ other; };\n"))
+        # More options in a file: what these name is not known here.
+        names.write_text("--as-needed\n")
+        self.wrap(self.clang, f'set -- -Wno-unused-command-line-argument "-Wl,@{names}" "$@"')
+        for _ in range(2):
+            time.sleep(2 * AGE)
+            self.assert_builds()
+
     def test_a_header_of_the_stack_watch_makes_its_object_again(self):
         header = self.headers / "ucontext.h"
         header.write_text("#include_next <ucontext.h>\n")
@@ -374,15 +567,16 @@ class TwoBuildsTests(Receipts):
         folders = ExitStack()
         self.addCleanup(folders.close)
         # The options of a real command: request() names some.
-        args = crank.command_parser("build")[0].parse_args(["build", str(self.main), *self.options, "-o", str(self.output)])
+        args = crank.command_parser("build")[0].parse_args(["build", str(self.main), *self.options, "--cache", "on", "-o", str(self.output)])
         recorder = build_receipt.recorder_for(args, folders)
-        recorder.watch()
+        with patch.object(recorder, "_current", return_value=None): recorder.repeat()
         return recorder
 
     def finish(self, recorder):
         file = self.output / "module.c"
         file.write_text("")
-        recorder.finish(self.output, [file], {}, tools=False, facts=False)
+        recorder._note(self.main)
+        recorder.finish(self.output, [file], {str(self.main): MAIN}, tools=False, facts=False)
         recorder.close()
         return build_receipt.read(self.output / build_receipt.RECEIPT) if (self.output / build_receipt.RECEIPT).exists() else None
 
@@ -426,7 +620,7 @@ class TwoBuildsTests(Receipts):
     def test_two_processes_leave_a_program_that_is_current_or_no_receipt(self):
         other = self.root / "other.crk"
         other.write_text("fn main() -> i32 { return 7 }\n")
-        def start(file): return subprocess.Popen([sys.executable, str(ROOT / "crank"), "build", str(file), *self.options, "-o", str(self.output)],
+        def start(file): return subprocess.Popen([sys.executable, str(ROOT / "crank"), "build", str(file), *self.options, "--cache", "on", "-o", str(self.output)],
                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(3):
             for process in [start(self.main), start(other)]: self.assertEqual(process.wait(), 0)
@@ -439,7 +633,7 @@ class OwnFolderTests(Receipts):
     def test_a_build_without_a_folder_is_current_too(self):
         from crank_lang.tooling import run_folders
         with patch.object(run_folders, "OUTPUTS", self.root / "outputs"), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            words = ["build", str(self.main), *self.options]
+            words = ["build", str(self.main), "--cache", "on", *self.options]
             with patch.object(modules, "_compile_path_owned", wraps=modules._compile_path_owned) as compiled:
                 counts = []
                 for _ in range(2):

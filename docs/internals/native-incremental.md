@@ -17,20 +17,29 @@ inputs changed. This is native object reuse, not incremental frontend checking o
 On Linux a successful `crank build` leaves `.crank-build.json` in its output
 directory: the inputs it read and the files it wrote. When all of them are as
 they were, the same command prints the same warnings and paths and stops before
-the compiler starts. `--cache off` always builds. `--cache verify` builds and
-fails if a build that would have been skipped now writes something else.
+the compiler starts. `--cache off` always builds. `--cache verify` removes the
+output's `.native-cache/`, uses no shared object, builds, and fails if a build
+that would have been skipped now fails, warns or writes something else. No other
+build may use the output directory at that time.
+
+A skipped build does not touch its outputs, so their times stay. After a source
+was only touched, `make` therefore runs the rule again each time; let the rule
+`touch` its target when that matters.
 
 - Read again and compared by SHA-256: each source, `crank.toml`, `crank.lock`,
   each name that was looked up and not found, and each output file.
-- Compared exactly: the options, the working and output directories, the
+- Compared exactly: the options, the file that the source path leads to through
+  links, the working and output directories, the umask, the
   environment (without `_`, `SHLVL`, `OLDPWD`, `COLUMNS` and `LINES`), the
-  Python version and what `clang -###` answers.
+  Python version, which programs `PATH` gives and the files behind them, and what
+  `clang -###` answers.
 - Compared by file identity, size, mode and times, not by content: the files of
   the compiler and its runtime, Clang, the linker and their libraries, C headers,
   the directories searched for them, and the libraries of the link.
 
 A build leaves no receipt when another build used the directory at the same
-time, when a tool or compiler file changed during the build or in the two
+time, when the linker reads options from a file, when a tool or compiler file
+changed during the build or in the two
 seconds before it, with `--release --unlocked`, `--target-cpu native`, foreign
 objects, headers, bitcode or libraries, `--check-items`, `--reproduce-check`,
 `--verify-ir`, `--reuse-direct` or `--wasm-memory-pages`, and while the compiler

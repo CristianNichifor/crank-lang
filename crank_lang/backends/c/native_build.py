@@ -327,7 +327,7 @@ class SharedObjectCache:
     def from_environment(cls):
         """The cache the user chose, or None. A folder that others can write is an error, not a bypass."""
         value = os.environ.get(OBJECT_CACHE_VARIABLE)
-        if not value: return None
+        if not value or TOOLS[0] is not None and TOOLS[0].anew: return None
         directory = Path(value)
         if not directory.is_absolute():
             raise ValueError(f"{OBJECT_CACHE_VARIABLE} must be an absolute path, not {value!r}")

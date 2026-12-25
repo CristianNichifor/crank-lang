@@ -1,10 +1,14 @@
 """Whether what crank build left in a folder is what the same command would write again.
 
+Paths are noted as they were asked for, joined to the working folder but not normalised: "link/.." and the
+folder above link are two places. What they lead to is noted beside them.
+
 A build that succeeds leaves RECEIPT in its output folder: every input it read and every file it wrote.
 The next build of the same command compares them, and when all are as they were it prints what that build
 printed and stops. Anything it cannot tell is a build. The inputs:
 
-- the options, the working folder, the output folder itself and the environment, except IGNORED_ENVIRONMENT
+- the options, the file that the source path leads to, the working folder, the output folder itself, the umask
+  and the environment, except IGNORED_ENVIRONMENT
 - Python, and every file of this compiler and its runtime
 - the content of each source, crank.toml and crank.lock, and what is there for each name that was looked
   up, also when that was nothing (target_files.ASKED, as for crank check --watch)
@@ -17,6 +21,7 @@ link, since a configuration file or another GCC changes that.
 
 Two builds may write into one folder at once. A receipt is then left by neither: see Recorder.begin.
 """
+from errno import ENOENT
 from hashlib import sha256
 import json
 import os
@@ -31,13 +36,15 @@ import time
 
 from crank_lang.backends.shared import build_files
 
-FORMAT = "crank.build-receipt.v1"
+FORMAT = "crank.build-receipt.v2"
 RECEIPT = ".crank-build.json"
 COMPILER = Path(__file__).resolve().parents[2]
 # Seconds. Longer than any step of the clock that a file system takes its times from.
 MARGIN = 2.0
 # What a shell changes between two commands, and the size of its window. No tool of a build reads them.
 IGNORED_ENVIRONMENT = frozenset({"_", "SHLVL", "OLDPWD", "COLUMNS", "LINES"})
+# The programs that a build looks up on PATH.
+SEARCHED = ("clang", "ld", "ld.lld", "wasm-ld", "llvm-ar", "ar")
 # Files that a build removes when it does not write them.
 OPTIONAL = ("build.json", "module.features.json", "module.no-trap.json", "module.profile.json", "module.memory.json")
 # Removing it is how one asks for a clean native build.
@@ -53,7 +60,10 @@ def supported(): return sys.platform == "linux"
 def content(path):
     """What a build can see of a path that it asked for."""
     try: seen = os.stat(path)
-    except (OSError, ValueError): return None
+    except ValueError: return None
+    except OSError as error:
+        # nearest_config refuses a crank.toml that leads nowhere and ignores one that is absent.
+        return ["nowhere", os.readlink(path)] if os.path.islink(path) else None if error.errno == ENOENT else ["unreadable", str(path), error.errno]
     try:
         place = os.path.realpath(path)
         if S_ISDIR(seen.st_mode):
@@ -98,15 +108,23 @@ def write(path, receipt):
     build_files.write_atomic(path, sha256(body.encode()).hexdigest() + "\n" + body)
 
 
-def request(options, folder):
-    """The digest of what was asked, of whom and where, or None for a command without receipts."""
+def request(options, entry, folder):
+    """The digest of what was asked, of whom and where, or None for a command without receipts.
+
+    entry is the file that the source path leads to: the compiler looks beside that one for modules."""
     if any(options[name] for name in UNRECORDED) or options["target_cpu"] == "native": return None
     if options["release"] and options["unlocked"]: return None  # it warns
     options = {name: value for name, value in options.items() if name != "compiler_jobs"}
     environment = {name: value for name, value in os.environ.items() if name not in IGNORED_ENVIRONMENT}
     at = os.stat(folder)
-    asked = [FORMAT, options, os.getcwd(), str(Path(folder).resolve()), at.st_dev, at.st_ino, environment, sys.version, sys.executable]
+    asked = [FORMAT, options, entry, build_files.umask(), os.getcwd(), str(Path(folder).resolve()), at.st_dev, at.st_ino, environment, sys.version, sys.executable]
     return sha256(json.dumps(asked, sort_keys=True, default=os.fspath).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def searched():
+    """{name: [what PATH gives, the file behind it]} for the programs of a build."""
+    found = {name: shutil.which(name) for name in SEARCHED}
+    return {name: path and [path, os.path.realpath(path)] for name, path in found.items()}
 
 
 def outputs_of(paths):
@@ -142,18 +160,28 @@ def _libraries(tools, loader):
 
 def _link_inputs(words):
     """The files that the linker is told to read by the command of a -### trace."""
+    if any(word.startswith("@") for word in words): return None  # a file with more options
     folders = [word[2:] for word in words if word.startswith("-L")]
-    found = {word for word in words if word.startswith("/")} | set(folders)
-    for name in {word[2:] for word in words if re.fullmatch(r"-l\w+", word)}:
-        for folder in folders:
-            for path in (f"{folder}/lib{name}.so", f"{folder}/lib{name}.a"):
-                if not os.path.isfile(path): continue
-                found.add(path)
-                # A small file is a linker script, which names more files.
-                if os.path.getsize(path) < 4096:
-                    with open(path, "rb") as stream: script = stream.read()
-                    if not script.startswith((b"\x7fELF", b"!<arch>")):
-                        found.update(re.findall(r"/[^\s()]+", re.sub(r"/\*.*?\*/", "", script.decode(errors="replace"), flags=re.DOTALL)))
+    found, pending = set(folders), list(words)
+    while pending:
+        word = pending.pop()
+        library = re.fullmatch(r"-l:?(.+)", word)
+        if library:
+            names = [library[1]] if word.startswith("-l:") else [f"lib{library[1]}.so", f"lib{library[1]}.a"]
+            paths = [f"{folder}/{name}" for folder in folders for name in names]
+        else:
+            # Also behind an option: --dynamic-list=FILE. A name without a folder is searched for in a script.
+            word = word.partition("=")[2] or word
+            if word.startswith("-"): continue
+            paths = [word] if word.startswith("/") else [os.path.abspath(word), *(f"{folder}/{word}" for folder in folders)]
+        for path in paths:
+            if path in found or not os.path.exists(path): continue
+            found.add(path)
+            # A small file can be a linker script, which names more files.
+            if not os.path.isfile(path) or os.path.getsize(path) >= 65536: continue
+            with open(path, "rb") as stream: script = stream.read()
+            if script.startswith((b"\x7fELF", b"!<arch>")): continue
+            pending += re.findall(r"[^\s(),;{}\"]+", re.sub(r"/\*.*?\*/", "", script.decode(errors="replace"), flags=re.DOTALL))
     return found
 
 
@@ -180,6 +208,7 @@ class Tools:
         self.compiler = self.trace = None
         # A Wasm module may include nothing, so that the scan happened is noted too.
         self.headers, self.programs, self.scanned, self.complete = set(), set(), False, True
+        self.anew = False  # whether no object of an earlier build may be used
 
     def traced(self, compiler, trace): self.compiler, self.trace = compiler, trace
 
@@ -206,8 +235,9 @@ class Tools:
             return next((path for folder in beside if os.path.isfile(path := os.path.join(folder, name))), None) or shutil.which(name) or name
         programs = {self.compiler, linker, *generators, *map(chosen, self.programs)}
         libraries = _libraries(programs, loader)
-        if libraries is None: return None
-        paths = named | beside | programs | libraries | self.headers | _link_inputs(words) | _searched(self.headers, compile_only)
+        inputs = _link_inputs(words)
+        if libraries is None or inputs is None: return None
+        paths = named | beside | programs | libraries | self.headers | inputs | _searched(self.headers, compile_only)
         return {path: stamp(path) for path in sorted(paths)}
 
 
@@ -219,7 +249,7 @@ def recorder_for(args, folders):
     mode = vars(args).pop("cache")
     if not supported(): return None
     recorder = Recorder(args, folders, "off" if active() else mode)  # a profile is one of a whole build
-    folders.callback(recorder.close)
+    folders.push(recorder.ended)
     # Without a name, the entry file is looked up.
     if args.file is None and recorder.mode != "off": recorder.watch()
     return recorder
@@ -232,8 +262,10 @@ class Recorder:
         self.args, self.options, self.folders, self.mode = args, dict(vars(args)), folders, mode
         self.started = time.time() - MARGIN
         self.asked, self.said, self.tools = {}, [], Tools()
+        self.tools.anew = mode == "verify"
+        self.place = self.entry = self.programs = None
         self.token = self.compiler = self.held = self.claimed = self.folder = None
-        self.alone, self.made = False, []
+        self.alone, self.cleaned, self.made = False, False, []
 
     def own_folder(self):
         """The folder of a build without -o, which this process then holds alone."""
@@ -245,12 +277,13 @@ class Recorder:
     def repeat(self):
         """Print what the last build printed, if its output is what this one would write."""
         if self.mode == "off": return False
+        self.entry = os.path.realpath(self.args.file)
         receipt = self._current()
         if receipt is not None and self.mode == "on":
             for line in receipt["said"]: print(line, file=sys.stderr)
             for path in receipt["printed"]: print(path)
             return True
-        if receipt is not None: self.claimed = receipt["outputs"]
+        self.claimed = receipt
         self.watch()
         return False
 
@@ -261,16 +294,17 @@ class Recorder:
                 from crank_lang.tooling.run_folders import build_path
                 if not (build_path(self.args.file) / RECEIPT).is_file(): return None
                 output = self.own_folder()
-            receipt = read(Path(output) / RECEIPT)
+            self.place = Path(output).absolute() / RECEIPT
+            receipt = read(self.place)
             return receipt if receipt is not None and self._holds(receipt, Path(output)) else None
         except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.SubprocessError): return None
 
     def _holds(self, receipt, output):
         """Whether nothing differs from what receipt says: the cheap questions first."""
-        if receipt["request"] != request(self.options, output): return False
+        if receipt["request"] != request(self.options, self.entry, output): return False
         if any(content(path) != seen for path, seen in receipt["asked"].items()): return False
         if any(stamp(path) != seen for path, seen in receipt["tools"].items()): return False
-        if any(shutil.which(name) != path for name, path in receipt["programs"].items()): return False
+        if receipt["programs"] is not None and searched() != receipt["programs"]: return False
         if any(os.path.lexists(output / name) for name in receipt["absent"]): return False
         if receipt["objects"] and not (output / OBJECTS / "build.json").is_file(): return False
         if self.compiler is None: self.compiler = compiler_state()
@@ -289,7 +323,16 @@ class Recorder:
         from crank_lang.frontend import target_files
         target_files.ASKED[0] = self._note
         build_files.TOOLS[0] = self.tools
+        self.working_folder, self.programs = os.getcwd(), searched()
         if self.compiler is None: self.compiler = compiler_state()
+
+    def ended(self, kind, error, trace):
+        """The end of the command, as the exit of a with statement."""
+        self.close()
+        if self.claimed is None or kind is not None and not issubclass(kind, Exception) or kind is RecursionError: return
+        # finish() was not reached: the command that was taken for done now fails.
+        self.place.unlink(missing_ok=True)
+        print("error: the last build was taken for current, but a new one fails; please report this", file=sys.stderr)
 
     def close(self):
         target_files = sys.modules.get("crank_lang.frontend.target_files")
@@ -298,15 +341,28 @@ class Recorder:
         self._leave()
 
     def _note(self, path):
-        path = os.path.abspath(path)
+        # Never os.path.abspath: it drops "link/.." without a look at where the link leads.
+        path = os.path.join(self.working_folder, path)
         if path not in self.asked: self.asked[path] = content(path)
 
     def begin(self, output):
         """Take back the receipt of output, before anything there changes."""
         self.token, self.receipt = os.urandom(16).hex(), Path(output) / RECEIPT
-        if self.folder is None: return self._begin_shared(Path(output))
-        build_files.write_atomic(self.receipt, self.token)
-        self.alone = True
+        if self.folder is None: self._begin_shared(Path(output))
+        else:
+            build_files.write_atomic(self.receipt, self.token)
+            self.alone = True
+            self._forget_objects(Path(output))
+        if self.mode == "verify" and not self.cleaned:
+            self.claimed = None
+            raise ValueError("--cache verify needs an output folder that it can write and that no other build uses")
+
+    def _forget_objects(self, output):
+        """For --cache verify: an object of the last build would only confirm itself. Nobody else is here."""
+        if self.mode != "verify": return
+        if (output / OBJECTS).is_symlink(): (output / OBJECTS).unlink()
+        elif (output / OBJECTS).exists(): shutil.rmtree(output / OBJECTS)
+        self.cleaned = True
 
     def _begin_shared(self, output):
         """begin for a folder that the user named, which other builds may use at the same time.
@@ -326,6 +382,7 @@ class Recorder:
                 self.alone = True
             except BlockingIOError: pass
             build_files.write_atomic(self.receipt, self.token)
+            if self.alone: self._forget_objects(output)
             # Another build can come between the two locks, and take itself for alone.
             fcntl.flock(self.held, fcntl.LOCK_SH)
             if self.receipt.read_text() != self.token:
@@ -353,15 +410,21 @@ class Recorder:
         sources maps the path of each module to the text that was compiled."""
         if self.mode == "off": return
         if self.claimed is not None:
-            made = outputs_of(artifacts)
-            wrong = [path for path in sorted(made.keys() | self.claimed.keys()) if made.get(path) != self.claimed.get(path)]
+            claimed, self.claimed, made = self.claimed, None, outputs_of(artifacts) or {}
+            wrong = [path for path in sorted(made.keys() | claimed["outputs"].keys()) if made.get(path) != claimed["outputs"].get(path)]
+            if self.said != claimed["said"]: wrong.append("the warnings")
+            if [str(path) for path in artifacts] != claimed["printed"]: wrong.append("the list of files")
             if wrong: raise ValueError("the last build was taken for current, but a new one differs; please report this:\n" + "\n".join(wrong))
         try: self._finish(Path(output), artifacts, sources, tools, facts)
         except (OSError, ValueError, IndexError, AttributeError, subprocess.SubprocessError): pass
 
     def _finish(self, output, artifacts, sources, tools, facts):
-        key, limit = request(self.options, output), int(self.started * 1e9)
+        # The source path may have led elsewhere while the program was compiled.
+        if os.path.realpath(self.args.file) != self.entry or self.entry not in sources: return
+        key, limit = request(self.options, self.entry, output), int(self.started * 1e9)
         if not self.alone or key is None or self.compiler[1] >= limit or not self._compiled(sources): return
+        if tools and (searched() != self.programs or self.programs["clang"] is None
+                      or os.path.realpath(self.tools.compiler or "") != self.programs["clang"][1]): return
         used = self.tools.state() if tools else {}
         if used is None or any(seen is not None and seen[-1] >= limit for seen in used.values()): return
         version = None
@@ -374,10 +437,9 @@ class Recorder:
         if self.receipt.read_text() != self.token: return
         written = outputs_of(artifacts)
         if written is None: return
-        names = {"clang", "ld", "ld.lld", "wasm-ld", *self.tools.programs} if tools else ()
         write(self.receipt, {
             "request": key, "asked": self.asked, "compiler": self.compiler[0], "tools": used,
-            "programs": {name: shutil.which(name) for name in sorted(names)},
+            "programs": self.programs if tools else None,
             "trace": [self.tools.compiler, self.tools.trace] if tools else None, "version": version,
             "outputs": written, "absent": [name for name in OPTIONAL if not os.path.lexists(output / name)],
             "objects": (output / OBJECTS / "build.json").is_file(), "printed": [str(path) for path in artifacts], "said": self.said})
