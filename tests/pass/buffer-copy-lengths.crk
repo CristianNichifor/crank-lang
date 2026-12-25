@@ -1,0 +1,45 @@
+// Copies and fills of every short length and a few long ones: a backend picks its way by length.
+import "base:mem"
+
+fn check(count: usize) -> mem.Error!void {
+    mut heap = system_allocator()
+    mut from = try buffer.fill(mut heap, count, 0 as u8)
+    for i in 0..count { from[i] = (i % 251) as u8 + 1 }
+    mut to = try buffer.fill(mut heap, 3, 9 as u8)
+    try buffer.append(mut to, from)
+    try buffer.extend(mut to, count, 7 as u8)
+    try buffer.append(mut to, from)
+    assert_equal(to.len, 3 + 3 * count)
+    for i in 0..3 { assert_equal(to[i], 9 as u8) }
+    for i in 0..count {
+        assert_equal(to[3 + i], from[i])
+        assert_equal(to[3 + count + i], 7 as u8)
+        assert_equal(to[3 + 2 * count + i], from[i])
+    }
+    let copy = try clone(mut heap, to)
+    assert(copy == to)
+
+    mut words = try buffer.fill(mut heap, count, 0 as u32)
+    for i in 0..count { words[i] = i as u32 * 65537 + 1 }
+    try buffer.extend(mut words, count, 0 as u32)
+    try buffer.extend(mut words, count, 5 as u32)
+    let same = try clone(mut heap, words)
+    try buffer.append(mut words, same)
+    for i in 0..count {
+        assert_equal(words[i], i as u32 * 65537 + 1)
+        assert_equal(words[count + i], 0 as u32)
+        assert_equal(words[2 * count + i], 5 as u32)
+        assert_equal(words[3 * count + i], words[i])
+    }
+}
+
+test "copies and fills of every length" {
+    for count in 0..36 { try check(count) }
+    try check(255)
+    try check(1000)
+}
+
+fn main() -> mem.Error!void {
+    for count in 0..20 { try check(count) }
+    print("copied")
+}
