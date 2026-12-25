@@ -66,6 +66,8 @@ _FIELD_KIND, _ENUM_MEMBER_KIND = 8, 22
 _COMPLETION_KINDS = {"fn": 3, "type": 22, "enum": 13, "context": 22, "foreign_allocator": 6, "trait": 8}
 _VARIABLE_COMPLETION = 6
 # Most project files references checks as entries when they are not open.
+# Saved files that decide what a program may read, call and link.
+_PROJECT_FILES = {"crank.toml", "crank.lock", "c-inputs.toml"}
 _WORKSPACE_FILE_LIMIT = 512
 _SEMANTIC_TOKEN_TYPES = ["function", "variable", "property", "type", "enum", "enumMember"]
 
@@ -1614,7 +1616,7 @@ class Server:
                 # The check of the save is also the one of the edits before it, unless they are in another file.
                 if self.unchecked.keys() <= {path}: self.unchecked.clear()
                 else: self._check_edits()
-            if Path(path).name.lower() in {"crank.toml", "crank.lock"}:
+            if Path(path).name.lower() in _PROJECT_FILES:
                 # The CLI consumes saved configuration. Unsaved config text
                 # is neither Crank source nor authority to change policy.
                 if method == "textDocument/didSave":
@@ -1640,7 +1642,7 @@ class Server:
             rediscover = False
             for change in params["changes"]:
                 file = path_from_uri(change["uri"])
-                if Path(file).name.lower() in {"crank.toml", "crank.lock"}:
+                if Path(file).name.lower() in _PROJECT_FILES or file.endswith((".o", ".a")):
                     rediscover = True
                 elif file.lower().endswith(SOURCE_SUFFIX):
                     if change.get("type") != 2:

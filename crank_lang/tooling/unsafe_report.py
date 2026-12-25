@@ -44,11 +44,11 @@ def collect(checker, linked=()):
     limits = None if permissions is None else dict(permissions.limits)
     places = {}
 
-    def add(kind, node, name=None, linked_file=None):
+    def add(kind, node, name=None, linked_file=None, library=None):
         token = None if node is None else node.token
         file = linked_file or getattr(token, "file", "") or ""
         line, column = (0, 0) if token is None else (token.line, token.col)
-        owner = PROJECT_COLLECTION if token is None else libraries.owner(file)
+        owner = library or (PROJECT_COLLECTION if token is None else libraries.owner(file))
         if NEEDS[kind] is None: package, allowed, permission = owner or os.path.basename(os.path.dirname(file)), True, NO_PERMISSION
         elif owner is None:
             package = os.path.basename(os.path.dirname(file))
@@ -62,7 +62,7 @@ def collect(checker, linked=()):
         entry = {"package": package, "file": file, "line": line, "column": column, "kind": kind,
                  "allowed": allowed, "permission": permission}
         if name is not None: entry["symbol"] = name
-        places[file, line, column, kind] = entry
+        places[file, line, column, kind, package] = entry
 
     for declaration in checker.program.children:
         attrs = declaration.attrs
@@ -72,6 +72,9 @@ def collect(checker, linked=()):
         _unsafe_blocks(declaration, blocks)
         for block in blocks: add("unsafe", block)
     for option, name in linked: add(option.lstrip("-"), None, linked_file=name)
+    for library in getattr(checker, "c_inputs", ()):
+        for system in library.inputs.systems: add("link-library", None, linked_file=system.name, library=library.name)
+        for file in library.inputs.files: add("foreign-object", None, linked_file=f"{library.name}:{file.path}", library=library.name)
     return {"schema": SCHEMA, "version": 1, "permissions": None if permissions is None else permissions.config,
             "places": [places[key] for key in sorted(places)]}
 

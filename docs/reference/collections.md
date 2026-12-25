@@ -115,6 +115,7 @@ Section 3 of `docs/design/tooling-design.md`, slice T-7.
 [package]
 name = "conofto"            # optional identifier
 allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
+allow-c = ["shared"]        # named roots whose C inputs may be linked
 ```
 
 - `crank lock [PATH]` writes `crank.lock` beside `crank.toml`: the SHA-256 of
@@ -142,9 +143,13 @@ allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
   This holds for a root that only a dependency imports. `--unlocked` does not
   switch it off. `[permissions]` still decides what an allowed root may call
   (E410): `allow-unsafe` admits the code, the permission admits the use.
+- A root with a `c-inputs.toml` links C objects or system libraries into the
+  program. The lock pins that file and the objects under `c-inputs`, and the
+  import that reaches the root is E805 unless `allow-c` lists it. `--unlocked`
+  switches off neither. The rules are in SPEC.md, "C inputs of a library".
 - A bad `[package]` table is E800: an unknown key, a value of the wrong type,
-  or an `allow-unsafe` entry that is `project`, listed twice or not a named
-  root.
+  or an `allow-unsafe` or `allow-c` entry that is `project`, listed twice or
+  not a named root.
 - Both checks apply to every program below a `crank.toml` that reads a named
   root, with or without `[package]`. A single file without a `crank.toml`,
   with roots from `--collection`, needs no lock and has no E805.
@@ -313,7 +318,9 @@ build for freestanding Wasm. The compiler driver stays outside `core:`.
 | E414 | a `crank.toml` that does not parse, cannot be read or is spelled in another case, or a bad `[permissions]` table (SPEC.md) |
 | E800 | a bad `[package]` table |
 | E802 | `crank.lock` missing or unreadable, a root or file missing from it, or a file digest that differs |
-| E805 | `unsafe` or `extern` in a named root that `allow-unsafe` does not list |
+| E805 | `unsafe` or `extern` in a named root that `allow-unsafe` does not list, or C inputs of one that `allow-c` does not list |
+| E823 | a bad `c-inputs.toml`, or an object it names that cannot be linked |
+| E824 | a build finds no system library, or no object for this target, that fits `c-inputs.toml` |
 
 E2xx blocks by feature: E201-E207 modules, E210-E219 C interop, E220-E239 traits, E240-E249 handles, E250-E269 concurrency, E270-E279 context sets, E280-E289 sticky allocation, E290-E296 collection imports, E297-E299 files for one target; E300-E309 is the `task_scope` concurrency proposal.
 
