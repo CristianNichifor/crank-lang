@@ -651,6 +651,9 @@ def emit_io(emitter, node, into=None):
 
     if name in CANCEL_IMPORTS:
         return emit_cancel(emitter, name, args)
+    if name == "host_net_listen":
+        # No listener in a Wasm module: core/listener.crk reads this as Unavailable. Its operand is a plain number.
+        return const(-5, "i32")
     if name in HOST_NETWORK_GRANT_INTRINSICS:
         if getattr(backend, "worker_network", False) != "slots" and getattr(backend, "wasi_socket", False) != "grants":
             return const(-1, "i32")

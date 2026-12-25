@@ -201,9 +201,10 @@ def output_closed():
     """A function that says whether the reader of standard output is gone, where the system can tell."""
     try:
         poller = select.poll()
-        poller.register(sys.stdout.fileno(), 0)  # errors and a hangup are always reported
+        # macOS reports a hangup of this end only to a caller who also asks whether it can write.
+        poller.register(sys.stdout.fileno(), select.POLLOUT)
     except (AttributeError, OSError, ValueError): return lambda: False
-    return lambda: bool(poller.poll(0))
+    return lambda: any(event & ~select.POLLOUT for _, event in poller.poll(0))
 
 
 def watch(command, words, as_json):

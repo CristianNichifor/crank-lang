@@ -129,7 +129,8 @@ sqlite = ["extern", "unsafe"]
 | `unsafe` | any `unsafe` block |
 
 The implemented permission list in SPEC.md also includes `process`,
-`network` for a preconnected stream, and `random` for host entropy.
+`network` for a preconnected stream, `listen` for a listener that the launcher
+bound, and `random` for host entropy.
 
 **Rule 3. With the table, every library is limited.** A missing line is an empty
 list. Without the table nothing is limited. `base:` and `core:` take no line:

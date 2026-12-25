@@ -2136,6 +2136,27 @@ insufficient read/write rights gives `NotGranted`. Combining any socket
 adapter with WASI filesystem operations is **E214**. Reachable network calls in freestanding
 native builds are **P001**.
 
+[`core:listener`](docs/reference/listener.md) is for a service that stays up. The launcher
+binds and listens (`crank-stream --listen LOCAL --accept-from RANGE --max-connections N`);
+the program takes the open listener with `listener.open(move host)` and can only accept:
+no call of the library or the runtime opens a socket, binds, listens or connects. There
+is no default range of peers, a peer outside every range is closed before the program
+sees it, and at most N connections, 1 to 8, are open at once.
+
+- `accept` and `accept_wait` give a `net.GrantedConnection`, which the calls of `core:net`
+  serve and which must be consumed. `keep` moves it into the table of the listener and
+  gives a copyable `Peer`; `read`, `write`, `close_peer`, `watch`, `wait` and `release`
+  take the listener and the name. A name that is closed, released, reused or made by
+  `nobody()` is `Gone`.
+- A `Listener` must be consumed by `listener.close`, which also closes what it keeps.
+- The permission is `listen`, beside `network`.
+- Native builds only. The interpreter and both Wasm backends give `Unavailable` from
+  `open`, and so does a native build with connections fixed at the build or with task
+  I/O under `--parallel-io`. A native program that the launcher did not start gets
+  `NotGranted`. WASI without a socket adapter, components and freestanding builds are
+  E209 at the import, as for `core:net`.
+- A program without `core:listener` has the same generated code as without the module.
+
 Hosted launchers grant each of the following operations separately.
 
 - [DNS](docs/reference/dns.md) consumes a Host for one lookup of an
@@ -3354,6 +3375,7 @@ codec = []
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
 | `process` | `process.run`, `process.start`, `run_limited`, `run_timeout`, `run_env_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
 | `network` | Request, claim, read, write or release the host-granted connection (`core:net`) |
+| `listen` | Take the listener that the launcher bound, accept a client, and move a connection into or out of its table (`core:listener`); the transfers on a client are `network` |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |

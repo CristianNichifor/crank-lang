@@ -1,0 +1,56 @@
+import "base:mem"
+import "core:map"
+import "core:net"
+import "core:net_address"
+import "project:endpoints"
+import "project:items"
+import "project:session"
+
+// The service at an address of its own, for one client after another. It runs under
+// crank-stream on all backends, and keeps the items in memory only.
+
+// net.Error and map.Error, which includes mem.Error, have no name in common.
+error Failure { include net.Error, include map.Error, BadEndpoint = "endpoints.crk has a bad address" }
+
+fn endpoint(text: str) -> Failure!net_address.Endpoint {
+    return net_address.parse_endpoint(view(text)) catch { fail Failure.BadEndpoint }
+}
+
+fn serve(space: mut Allocator, all: mut items.Items, group: mut net.Batch, block: mut []u8) -> Failure!void {
+    // net.receive takes no deadline, so the times of session never pass here: only the
+    // --timeout of the launcher ends a client that says nothing.
+    let now = time.now(time.test_clock())
+    mut client = try session.new(mut space, now)
+    while !session.over(client) {
+        if session.wants_to_send(client) {
+            let count = try net.send(mut group, session.to_send(client))
+            try session.taken(mut space, mut client, mut all, count, now)
+        } else {
+            let count = try net.receive(mut group, mut block)
+            try session.arrived(mut space, mut client, mut all, block[0..count], now)
+        }
+        items.forget_changes(mut all)
+    }
+}
+
+fn run(group: mut net.Batch) -> Failure!void {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    mut block = [4096]u8 { repeat 0 }
+    let local = try endpoint(endpoints.LOCAL)
+    for peer in endpoints.PEERS {
+        try net.accept_next(mut group, local, try endpoint(peer))
+        try serve(mut heap, mut all, mut group, mut block)
+        try net.disconnect(mut group)
+    }
+}
+
+fn main(system: Host) -> i32 {
+    mut group = net.batch(move system) catch return 77
+    defer net.discard_batch(move group)
+    run(mut group) catch |why| {
+        print("http_service:", error_message(why))
+        return 2
+    }
+    return 0
+}

@@ -1,0 +1,8 @@
+module applications.http_service.endpoints
+
+// Where listen.crk listens and which clients it takes, in this order. They are in the
+// source, because a program that crank-stream runs gets no arguments, no
+// environment and an empty standard input.
+
+pub const LOCAL: str = "127.0.0.1:8080"
+pub const PEERS: [2]str = [2]str { "127.0.0.1:43000", "127.0.0.1:43001" }

@@ -32,14 +32,17 @@ test "a chunk split across two reads" {
 The two arguments to `new` bound each decoded chunk and the entire decoded
 body in bytes. A size line contains 1 to 16 hexadecimal digits in either
 case followed by CRLF. Each nonempty payload ends in CRLF. A zero size and
-an empty line terminate the message. Whitespace in sizes, bare CR and bare LF
+an empty line terminate the message. Whitespace beside sizes, bare CR and bare LF
 are rejected.
 
 RFC 9112 obliges a recipient to ignore chunk extensions it does not know, and
 allows it to drop trailers. `new` refuses both with `Invalid`. A server uses
 `dropping_extras(chunk_limit, body_limit, extras_limit)`, which reads and drops
-them. The last argument bounds the bytes of extensions and trailer fields of
-one message together, without line ends. One byte more gives `ExtrasLimit`.
+them, also with spaces or tabs before the `;`. White space that anything else
+follows, as in `1 2` or before the line end, is refused: others could read
+another size. The last argument bounds the bytes of extensions, with that white
+space, and trailer fields of one message together, without line ends. One byte
+more gives `ExtrasLimit`.
 A trailer line needs a field name and a colon, and neither may hold a control
 byte other than a tab in its text. Trailers never reach the program.
 

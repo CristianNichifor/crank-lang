@@ -1,0 +1,121 @@
+module applications.http_service.checks
+
+import "base:mem"
+import "core:map"
+import "project:items"
+import "project:limits"
+import "project:session"
+import "wire:reply"
+import "wire:request"
+
+// Tests of all that needs no connection and no file.
+
+// What one client gets that writes text in pieces of so many bytes, and closes its side.
+fn talk(space: mut Allocator, all: mut items.Items, text: []u8, piece: usize) -> map.Error!Buffer(u8) {
+    let now = time.now(time.test_clock())
+    mut client = try session.new(mut space, now)
+    mut got = try buffer.reserve(u8, mut space, 0)
+    mut at: usize = 0
+    while !session.over(client) {
+        if session.wants_to_send(client) {
+            // One byte at a time, as a slow reader takes them.
+            try buffer.append(mut got, session.to_send(client)[0..1])
+            try session.taken(mut space, mut client, mut all, 1, now)
+            continue
+        }
+        assert(session.wants_to_read(client))
+        mut end = at + piece
+        if end > text.len { end = text.len }
+        try session.arrived(mut space, mut client, mut all, text[at..end], now)
+        at = end
+    }
+    return move got
+}
+
+fn assert_talk(text: []u8, expected: []u8) -> map.Error!void {
+    mut heap = system_allocator()
+    // Making the checksum tables takes most of the steps that the interpreter gives a test.
+    mut all = try items.new(mut heap)
+    for piece in [2]usize { 3, 1000 } {
+        let got = try talk(mut heap, mut all, text, piece)
+        assert_equal(view(got), expected)
+        assert_equal(items.count(all), 0)
+    }
+}
+
+test "requests behind one another" {
+    try assert_talk("GET /health HTTP/1.1\r\nHost: h\r\n\r\nHEAD /health HTTP/1.1\r\nHost: h\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n")
+}
+
+test "an item from its making to its end" {
+    try assert_talk("PUT /items/a HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n[1\r\n1\r\n]\r\n0\r\n\r\nGET /items/a HTTP/1.1\r\nHost: h\r\n\r\nDELETE /items/a HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{\"status\":\"created\"}HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 3\r\n\r\n[1]HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+}
+
+test "nothing after bytes that are no request is a request" {
+    try assert_talk("PUT /items/a HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /health HTTP/1.1\r\nHost: h\r\n\r\n",
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 29\r\nConnection: close\r\n\r\n{\"error\":\"malformed request\"}")
+}
+
+test "a client that waits is told once to go on" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut client = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut client, mut all, "PUT /items/a HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n", now)
+    assert_equal(session.to_send(client), "HTTP/1.1 100 Continue\r\n\r\n")
+    let count = session.to_send(client).len
+    try session.taken(mut heap, mut client, mut all, count, now)
+    assert(session.deadline(client) == now + time.from_millis(limits.REQUEST))
+    try session.arrived(mut heap, mut client, mut all, "1", now)
+    assert(!session.wants_to_send(client))
+    try session.arrived(mut heap, mut client, mut all, "2", now)
+    assert_equal(session.to_send(client)[0..12], "HTTP/1.1 201")
+}
+
+test "names are in the order of their bytes" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    for name in [4]str { "b", "a-2", "B", "a" } { try items.put(mut heap, mut all, view(name), "1") }
+    assert(try items.delete(mut all, "b"))
+    assert(!try items.delete(mut all, "b"))
+    mut out = try buffer.reserve(u8, mut heap, 0)
+    try items.list(mut heap, all, mut out)
+    assert_equal(view(out), "[\"B\",\"a\",\"a-2\"]")
+}
+
+test "a request that takes too long is refused and one that has not begun is not" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let start = time.now(time.test_clock())
+    mut idle = try session.new(mut heap, start)
+    assert(session.deadline(idle) == start + time.from_millis(limits.IDLE))
+    try session.expired(mut idle, start)
+    assert(session.over(idle))
+    mut slow = try session.new(mut heap, start)
+    try session.arrived(mut heap, mut slow, mut all, "GET", start)
+    assert(session.deadline(slow) == start + time.from_millis(limits.REQUEST))
+    // More bytes give no more time.
+    let later = start + time.from_millis(5)
+    try session.arrived(mut heap, mut slow, mut all, " /", later)
+    assert(session.deadline(slow) == start + time.from_millis(limits.REQUEST))
+    try session.expired(mut slow, later)
+    assert_equal(session.to_send(slow)[0..12], "HTTP/1.1 408")
+    assert(!session.wants_to_read(slow))
+}
+
+test "a refused client is heard until it closes" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut client = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut client, mut all, "nothing\r\n\r\n", now)
+    let count = session.to_send(client).len
+    try session.taken(mut heap, mut client, mut all, count, now)
+    assert(!session.over(client) and session.wants_to_read(client) and !session.wants_to_send(client))
+    try session.arrived(mut heap, mut client, mut all, "GET /health HTTP/1.1\r\nHost: h\r\n\r\n", now)
+    assert(!session.wants_to_send(client))
+    try session.arrived(mut heap, mut client, mut all, "", now)
+    assert(session.over(client))
+}

@@ -1,4 +1,5 @@
 """Request heads, chunked bodies and added fields against a model written from RFC 9110 and RFC 9112."""
+import ipaddress
 import os
 from pathlib import Path
 import random
@@ -15,7 +16,7 @@ ROOMY = (2000, 1000, 64, 1000)
 
 TOKEN = rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
 TEXT = rb'[\t\x20-\x7e\x80-\xff]*'
-HOST = re.compile(rb"(\[[0-9A-Fa-f:.]{2,}\]|(?:[\w.~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})+)(:[0-9]*)?", re.ASCII)
+HOST = re.compile(rb"(\[([0-9A-Fa-f:.]+)\]|(?:[\w.~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})+)(:[0-9]*)?", re.ASCII)
 LINE = re.compile(rb'(' + TOKEN + rb') ([!-"$-~]+) HTTP/([0-9])\.([0-9])')
 FIELD = re.compile(rb'(' + TOKEN + rb'):(' + TEXT + rb')')
 
@@ -31,6 +32,18 @@ STATUS = {'Invalid': 400, 'HeadLimit': 431, 'BodyLimit': 413, 'TargetLimit': 414
 def need(condition, why='Invalid'):
     if not condition:
         raise Refused(why)
+
+
+def authority(text):
+    """RFC 3986, 3.2.2 and 3.2.3, with a host that is not empty; IPvFuture is not known here."""
+    found = HOST.fullmatch(text)
+    if not found or not found[2]:
+        return bool(found)
+    try:
+        ipaddress.IPv6Address(found[2].decode())
+    except ValueError:
+        return False
+    return True
 
 
 def request(head, limits=ROOMY):
@@ -50,7 +63,7 @@ def request(head, limits=ROOMY):
     host = None
     if absolute:
         host, path = absolute[1], absolute[2] or b'/'
-        need(HOST.fullmatch(host))
+        need(authority(host))
     else:
         need(target[:1] == b'/' or target == b'*' and method == b'OPTIONS')
     # All lines up to the empty one, and nothing behind it.
@@ -69,7 +82,7 @@ def request(head, limits=ROOMY):
         name, value = field[1].lower(), field[2].strip(b' \t')
         if name == b'host':
             hosts.append(value)
-            need(len(hosts) == 1 and HOST.fullmatch(value))
+            need(len(hosts) == 1 and authority(value))
         elif name == b'content-length':
             lengths.append(value)
             need(len(lengths) == 1 and b'\t' not in field[2] and re.fullmatch(rb'[0-9]+', value))
@@ -127,15 +140,20 @@ def chunked_body(data, chunk_limit, body_limit, extras):
 
     while True:
         digits = b''
-        while (byte := take()) not in (b'\r', b';'):
+        while (byte := take()) not in (b'\r', b';', b' ', b'\t'):
             need(len(digits) < 16 and byte in b'0123456789abcdefABCDEF')
             digits += byte
             need(int(digits, 16) <= chunk_limit, 'ChunkLimit')
             need(int(digits, 16) <= body_limit - len(payload), 'BodyLimit')
         need(digits)
-        if byte == b';':
+        if byte != b'\r':
             need(extras is not None)
             drop()
+            # White space only before the semicolon (RFC 9112, 7.1.1).
+            while byte != b';':
+                byte = take()
+                need(byte in (b' ', b'\t', b';'))
+                drop()
             while (byte := take()) != b'\r':
                 need(re.fullmatch(TEXT, byte))
                 drop()
@@ -255,6 +273,14 @@ TABLE = [
     ('9112 3.2 a Host that is none', START + b'Host: a/b\r\n\r\n', 'Invalid'),
     ('9112 3.2 an empty Host', START + b'Host:\r\n\r\n', 'Invalid'),
     ('9110 7.2 IPv6 and a port', START + b'Host: [::1]:80\r\n\r\n', None),
+    *(('3986 3.2.2 ' + text, START + b'Host: [' + text.encode() + b']\r\n\r\n', why) for why, texts in (
+        (None, ('::', '1::', '1:2:3:4:5:6:7:8', '1:2:3:4:5:6:7::', 'FE80::a', '::1.2.3.4', '1:2:3:4:5:6:1.2.3.4', '1::ffff:0.0.0.255')),
+        ('Invalid', ('', ':', '1', '1:2', ':::', '1::2::3', '12345::', '1:2:3:4:5:6:7', '1:2:3:4:5:6:7:8:9', '1:2:3:4:5:6:7:8::', '1:', ':1', '::g',
+                     '1.2', '1.2.3.4', '::1.2.3', '::1.2.3.4.5', '::1.2.3.256', '::1.2.3.04', '::1.2.3.4:5', '::.1.2.3', '1:2:3:4:5:6:7:1.2.3.4',
+                     'v1.a', 'fe80::1%25eth0', ' ::1', '[::1]', 'here'))) for text in texts),
+    ('3986 3.2.2 no end', START + b'Host: [::1\r\n\r\n', 'Invalid'),
+    ('3986 3.2.2 text behind', START + b'Host: [::1]a\r\n\r\n', 'Invalid'),
+    ('9112 3.2.2 no address', b'GET http://[1.2]/ HTTP/1.1\r\n' + H + b'\r\n', 'Invalid'),
     ('9110 5.1 every token byte in a name', START + H + b"a!#$%&'*+-.^_`|~9: x\r\n\r\n", None),
     ('9110 5.5 tab and high bytes in a value', START + H + b'A: \xe9\tb \t\r\nB:\r\n\r\n', None),
     ('9110 5.5 NUL', START + H + b'A: \0\r\n\r\n', 'Invalid'),
@@ -291,7 +317,8 @@ TABLE = [
     ('9112 6 bytes behind the head', START + H + b'\r\nG', 'Invalid'),
 ]
 BODIES = [b'4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\nGET', b'4;a="b;c"\r\nWiki\r\n0;x\r\nX-Sum: 1\r\nEmpty:\r\n\r\n', b'0\r\n\r\n', b'00;\r\n\r\n',
-          b'2\r\nab\r\n0\r\nA: \xff\tb\r\n\r\n', b'a\r\n0123456789\r\n0\r\n\r\n', b'1 \r\na\r\n0\r\n\r\n', b'0x1\r\na\r\n0\r\n\r\n']
+          b'2\r\nab\r\n0\r\nA: \xff\tb\r\n\r\n', b'a\r\n0123456789\r\n0\r\n\r\n', b'1 \r\na\r\n0\r\n\r\n', b'1 \t;a\r\na\r\n0\t;\r\n\r\n',
+          b'1 2\r\na\r\n0\r\n\r\n', b'1\t\r\na\r\n0\r\n\r\n', b' 1;\r\na\r\n0\r\n\r\n', b' ;\r\n\r\n', b'0x1\r\na\r\n0\r\n\r\n']
 HEADS = [head for _, head, _ in TABLE]
 PIECES = [b'\r\n', b'\r', b'\n', b' ', b'\t', b':', b',', b';', b'\0', b'\x7f', b'\xff', b'0', b'/', b'?', b'#', b'*', b'chunked', b'close', b'HTTP/1.0',
           b'Content-Length: 5\r\n', b'Transfer-Encoding: chunked\r\n', b'Host: y\r\n', b'Expect: 100-continue\r\n', b'http://h', b'1001', b'%41', b'[::1]']
@@ -320,7 +347,7 @@ def random_body(rng):
     body = b''
     for _ in range(rng.randrange(4)):
         data = bytes(rng.randrange(256) for _ in range(rng.randrange(1, 20)))
-        body += b'%x' % len(data) + rng.choice((b'', b'', b';a', b';b="c d"')) + b'\r\n' + data + b'\r\n'
+        body += b'%x' % len(data) + rng.choice((b'', b'', b';a', b' \t;a', b';b="c d"')) + b'\r\n' + data + b'\r\n'
     return body + b'0\r\n' + rng.choice((b'', b'A: b\r\n', b'A:\r\nB: c\r\n')) + b'\r\n' + rng.choice((b'', b'GET'))
 
 
@@ -339,12 +366,29 @@ def random_cases(count, seed):
         if index % 4 == 0:
             body = random_body(rng) if index % 8 else rng.choice(BODIES)
             if rng.random() < .7:
-                body = damaged(rng, body, [b'\r\n', b'\r', b'\n', b';', b' ', b'0', b'f', b':', b'11111111111111111'])
+                body = damaged(rng, body, [b'\r\n', b'\r', b'\n', b';', b' ', b'\t', b'0', b'f', b':', b'11111111111111111'])
             yield Case('B', body, rng.choice((40, 40, 6)), rng.choice((99, 99, 4)), rng.choice((0, 1, 1)), rng.choice((60, 60, 12)))
             yield Case('S', head[:200], rng.choice((2000, len(head[:200]), 30)))
             name = rng.choice(names) if rng.random() < .7 else damaged(rng, b'X-Name', PIECES)[:40]
             value = rng.choice(values) if rng.random() < .7 else damaged(rng, b'some value', PIECES)[:80]
             yield Case('W', name + value, rng.choice((512, 60, 50)), len(name))
+
+
+def random_address(rng):
+    """An IPv6 address, or nearly one."""
+    group = lambda: '%x' % rng.randrange(16 ** rng.randrange(1, 5))
+    parts = [group() for _ in range(rng.choice((8, 8, 7, 9, rng.randrange(9))))]
+    if rng.random() < .4:
+        parts[-2:] = ['.'.join(str(rng.choice((0, 7, 10, 255, rng.randrange(300)))) for _ in range(rng.choice((4, 4, 4, 3, 5))))]
+    if rng.random() < .6:
+        at = rng.randrange(len(parts) + 1)
+        parts[at:at + rng.randrange(4)] = ['']
+        parts = ([''] if parts[0] == '' else []) + parts + ([''] if parts[-1] == '' else [])
+    text = ':'.join(parts)
+    if rng.random() < .3:
+        at = rng.randrange(len(text) + 1)
+        text = text[:at] + rng.choice(('', ':', '.', '0', 'F', 'g', '::')) + text[at + rng.randrange(2):]
+    return text.encode()
 
 
 def run(command, cases):
@@ -406,6 +450,16 @@ class Messages(unittest.TestCase):
             cases = [*random_cases(int(os.environ.get('CRANK_HTTP_CASES', 3000)), int(os.environ.get('CRANK_HTTP_SEED', 20261225)))]
             accepted = self.compare([program], cases)
             self.assertGreater(accepted, sum(case.kind == 'A' for case in cases) // 20)
+
+    def test_addresses_in_brackets(self):
+        """Against Python's ipaddress, in the Host field and in the target."""
+        rng = random.Random(int(os.environ.get('CRANK_HTTP_SEED', 20261225)))
+        cases = []
+        for index in range(int(os.environ.get('CRANK_HTTP_CASES', 10000))):
+            text = b'[' + random_address(rng) + b']' + rng.choice((b'', b':80'))
+            cases.append(Case('A', b'GET http://%s/ HTTP/1.1\r\nHost: x\r\n\r\n' % text if index % 2 else START + b'Host: %s\r\n\r\n' % text))
+        accepted = self.compare([sys.executable, ROOT / 'crank', 'run', '--backend', 'native', FIXTURE], cases)
+        self.assertGreater(min(accepted, len(cases) - accepted), len(cases) // 5)
 
     def test_every_byte_of_the_grammar(self):
         """Each byte in a method, a target, a host, a name and a value; and every prefix of a request."""

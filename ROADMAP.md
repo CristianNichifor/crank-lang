@@ -42,12 +42,13 @@ requests are built: ownership rules that accept more safe programs, one error pe
 mistake, [errors that carry data](docs/design/error-data-design.md) and
 [several child processes](docs/design/parallel-processes-design.md).
 
-Approved on 2026-12-25 and not merged yet:
+The third and the fourth are an [HTTP service](applications/http_service/README.md) and a
+[type checker](applications/type_checker/README.md). Two more requests are built: one `match`
+arm shared by several variants, and [`core:listener`](docs/reference/listener.md) for programs
+that serve connections. The listener is native only and off by default; of its
+[design](docs/design/listener-design.md) only the slices L1 and L2 are approved.
 
-1. Fields of type `ref T` in records.
-2. One `match` arm shared by several variants.
-3. A listener in `core:`, for programs that serve connections.
-4. An HTTP service as the third real program, and a type checker as the fourth.
+Approved on 2026-12-25 and not merged yet: fields of type `ref T` in records.
 
 Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-design.md),
 [text for enum variants](docs/design/enum-text-design.md), and a keyed hash for `core:map`

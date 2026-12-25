@@ -1,0 +1,645 @@
+"""applications/http_service agrees with a model of it, and holds against clients that mean harm."""
+from contextlib import contextmanager
+import http.client
+import os
+from pathlib import Path
+import random
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+from applications.http_service import oracle
+from tests.test_kv import record
+from tools.connected_stream import _listen
+
+ROOT = Path(__file__).resolve().parents[1]
+APPLICATION = ROOT / "applications/http_service"
+MAGIC = b"crank-kv 1\n"
+GET = b"GET %s HTTP/1.1\r\nHost: here\r\n\r\n"
+LONG = 60
+
+
+def copied(folder, name, text):
+    """A copy of the application in which one file is another."""
+    home = folder / "http_service"
+    shutil.copytree(APPLICATION, home, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(APPLICATION.parent / "kv/log", folder / "kv/log")
+    (home / name).write_text(text)
+    return home
+
+
+def compile_service(folder, source=APPLICATION / "main.crk", *, sanitize=False):
+    """The program, built into folder. Nothing of a listener is compiled in, so one build serves every test."""
+    typed, _ = _listen.lowered(Path(source))
+    if not sanitize: return _listen.built(typed, folder)
+    from crank_lang.backends.c.backend import CBackend
+    (folder / "program.c").write_text(CBackend(typed).generate()[0])
+    subprocess.run(["clang", "-std=c11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                    folder / "program.c", "-lm", "-o", folder / "program"], check=True)
+    return folder / "program"
+
+
+def put(name, body, *more):
+    head = [f"PUT /items/{name} HTTP/1.1", "Host: here", f"Content-Length: {len(body)}", *more, "", ""]
+    return "\r\n".join(head).encode() + body
+
+
+def chunked(name, body, sizes):
+    out, at = f"PUT /items/{name} HTTP/1.1\r\nHost: here\r\nTransfer-Encoding: chunked\r\n\r\n".encode(), 0
+    for size in sizes:
+        part = body[at:at + size]
+        if part: out += b"%x\r\n%s\r\n" % (len(part), part)
+        at += size
+    assert at >= len(body)
+    return out + b"0\r\n\r\n"
+
+
+def read_all(peer):
+    out = b""
+    while True:
+        try: data = peer.recv(65536)
+        except ConnectionResetError: raise AssertionError(f"reset after {out!r}") from None
+        if not data: return out
+        out += data
+
+
+def read_answer(peer, head_only=False):
+    """Exactly one answer."""
+    out = b""
+    while not out.endswith(b"\r\n\r\n"):
+        byte = peer.recv(1)
+        if not byte: raise AssertionError(f"ended after {out!r}")
+        out += byte
+    length = 0 if head_only else next((int(line[16:]) for line in out.split(b"\r\n") if line.startswith(b"Content-Length: ")), 0)
+    while length:
+        data = peer.recv(length)
+        if not data: raise AssertionError(f"ended after {out!r}")
+        out, length = out + data, length - len(data)
+    return out
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("clang"), "needs Linux and clang")
+class ServiceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        folder = Path(scratch.name)
+        # The second has short times and a short file; the third finds wrong memory accesses and leaks.
+        limits = (APPLICATION / "limits.crk").read_text()
+        for name, usual, short in (("REQUEST", 10000, 500), ("IDLE", 30000, 900), ("TAKE", 10000, 700), ("LINGER", 1000, 300)):
+            assert f"{name}: i64 = {usual}" in limits
+            limits = limits.replace(f"{name}: i64 = {usual}", f"{name}: i64 = {short}")
+        assert "FILE: usize = 50331648" in limits
+        limits = limits.replace("FILE: usize = 50331648", "FILE: usize = 200000")
+        hasty = copied(folder, "limits.crk", limits)
+        for name in ("plain", "hasty", "checked"): (folder / f"build-{name}").mkdir()
+        cls.plain = compile_service(folder / "build-plain")
+        cls.hasty = compile_service(folder / "build-hasty", hasty / "main.crk")
+        cls.checked = compile_service(folder / "build-checked", sanitize=True)
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.data = Path(scratch.name)
+        self.file = self.data / "items/items.kv"
+
+    @contextmanager
+    def listening(self, program=None, *arguments, places=8):
+        """The program behind a listener on a port of the system, for peers of 127.0.0.0/8. Gives (child, address) and a way to stop waiting."""
+        family, address, _ = _listen.local_endpoint("127.0.0.1:0")
+        with _listen.bound_listener(family, address, 0) as listener:
+            port = listener.getsockname()[1]
+            text = _listen.grant_text(listener.fileno(), places, address, port, _listen.peer_ranges(["127.0.0.0/8"], address))
+            started = []
+
+            def start():
+                started.append(_listen.start(program or self.plain, list(arguments), self.data, listener, text, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+                listener.close()
+                return started[0]
+            try: yield start, ("127.0.0.1", port)
+            finally:
+                for child in started:
+                    if child.poll() is None: child.kill()
+                    child.communicate()
+
+    @contextmanager
+    def service(self, clients, program=None, status=0, said=b""):
+        """That many connected clients, and the program that serves them and then ends."""
+        with self.listening(program, "--clients", str(clients)) as (start, address):
+            peers = []
+            try:
+                # They wait at the door before the program starts, so it finds them whatever it does first.
+                for _ in range(clients):
+                    peer = socket.create_connection(address, timeout=LONG)
+                    peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    peers.append(peer)
+                child = start()
+                yield peers, child
+                for peer in peers: peer.close()
+                out, err = child.communicate(timeout=LONG)
+                self.assertEqual((child.returncode, out, err), (status, said, b""))
+            finally:
+                for peer in peers: peer.close()
+
+    def check(self, cases, program=None):
+        """Each case is what one client writes, in parts; all answers are those of the model, one client after another."""
+        cases = list(cases)
+        for start in range(0, len(cases), 8):
+            some = cases[start:start + 8]
+            with self.service(len(some), program) as (peers, _):
+                for peer, parts in zip(peers, some):
+                    expected, _ = self.model.talk(b"".join(parts))
+                    try:
+                        for part in parts:
+                            peer.sendall(part)
+                            if len(parts) > 1: time.sleep(0.0005)
+                        peer.shutdown(socket.SHUT_WR)
+                    except (BrokenPipeError, ConnectionResetError): pass
+                    with self.subTest(parts=[part[:200] for part in parts][:4]): self.assertEqual(read_all(peer), expected)
+                    peer.close()
+
+    @property
+    def model(self):
+        if not hasattr(self, "_model"): self._model = oracle.Service()
+        return self._model
+
+    def random_value(self, rng):
+        return rng.choice([b"1", b" [1, 2]\n", b'{"a":{"b":null}}', b'"\xc3\xa9\\u00e9"', b"", b"{", b"nul", b"[1,]", b'"\xff"', b"01", b"-0.5e+3",
+                           b'"%s"' % (b"x" * rng.randrange(3000)), b'"%s"' % (b"y" * rng.choice([65534, 65533, 65000]))])
+
+    def random_request(self, rng):
+        """Method, path, body or None, whether it is chunked."""
+        path = rng.choice(["/health", "/items", "/items?all", "/", "/items/", "/items/a%20b", "/items/" + "n" * rng.choice([64, 65]),
+                           *(f"/items/{name}" for name in "abcdefgh" * 3)])
+        method = rng.choice(["GET", "GET", "HEAD", "PUT", "PUT", "PUT", "DELETE", "POST"])
+        return method, path, self.random_value(rng) if method == "PUT" or rng.random() < 0.1 else None, rng.random() < 0.4
+
+    def sequences(self, rng, program, rounds, steps):
+        for _ in range(rounds):
+            with self.service(4, program) as (peers, child):
+                clients = []
+                for peer in peers:
+                    client = http.client.HTTPConnection("here")
+                    client.sock, client.auto_open = peer, 0
+                    clients.append(client)
+                for _ in range(steps):
+                    method, path, body, cut = self.random_request(rng)
+                    client = rng.choice(clients)
+                    # http.client adds a length of 0 to a PUT without a body.
+                    framed = body is not None or method in ("PUT", "POST")
+                    if body and cut:
+                        at = rng.randrange(len(body) + 1)
+                        client.request(method, path, iter([part for part in (body[:at], body[at:]) if part]), encode_chunked=True,
+                                       headers={"Transfer-Encoding": "chunked"})
+                    else: client.request(method, path, body)
+                    expected, _ = self.model.ask(method, path, body or b"", framed=framed)
+                    answer = client.getresponse()
+                    head, _, text = expected.partition(b"\r\n\r\n")
+                    first, *fields = head.decode().split("\r\n")
+                    self.assertEqual((f"HTTP/1.1 {answer.status} {answer.reason}", [": ".join(field) for field in answer.getheaders()], answer.read()),
+                                     (first, fields, text), (method, path, body and body[:50]))
+            self.assertEqual(self.stored(), self.model.items)
+
+    def stored(self):
+        """The items as the file has them, read without the program."""
+        data, items = self.file.read_bytes(), {}
+        self.assertTrue(data.startswith(MAGIC))
+        at = len(MAGIC)
+        while at < len(data):
+            key, value = int.from_bytes(data[at + 4:at + 8], "little"), int.from_bytes(data[at + 8:at + 12], "little")
+            deleted, key = key >> 31, key & 0x7FFFFFFF
+            name, text = data[at + 16:at + 16 + key], data[at + 16 + key:at + 16 + key + value]
+            self.assertEqual(data[at:at + 16 + key + value], record(name, text, deleted))
+            if deleted: del items[name.decode()]
+            else: items[name.decode()] = text
+            at += 16 + key + value
+        return items
+
+    def test_random_requests_of_four_clients_agree_with_the_model(self):
+        self.sequences(random.Random(1), self.plain, 12, 120)
+
+    def test_random_requests_have_no_wrong_access_and_leak_nothing(self):
+        self.sequences(random.Random(2), self.checked, 4, 100)
+
+
+    HOSTILE = [
+        # Both ways to frame a body, a length twice, and what is no length (RFC 9112, 6.3).
+        *(b"PUT /items/s HTTP/1.1\r\nHost: here\r\n" + fields + b"\r\n\r\n0\r\n\r\nGET /items HTTP/1.1\r\nHost: here\r\n\r\n" for fields in (
+            b"Content-Length: 5\r\nTransfer-Encoding: chunked", b"Transfer-Encoding: chunked\r\nContent-Length: 5",
+            b"Content-Length: 5\r\nContent-Length: 5", b"Content-Length: 5\r\nContent-Length: 6", b"Content-Length: 5, 5",
+            b"Content-Length: +5", b"Content-Length: -5", b"Content-Length: 0x5", b"Content-Length: 5 5", b"Content-Length:",
+            b"Content-Length: 99999999999999999999999999", b"Content-Length: 65537", b"Content-Length : 5", b"Content-Length\t: 5",
+            b"Transfer-Encoding: chunked, chunked", b"Transfer-Encoding: gzip, chunked", b"Transfer-Encoding: identity",
+            b"Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked", b"Transfer-Encoding: xchunked", b"Transfer-Encoding:\x0bchunked",
+            b"Transfer-Encoding : chunked", b" Transfer-Encoding: chunked", b"X: y\r\n Transfer-Encoding: chunked", b"X: y\nTransfer-Encoding: chunked",
+            b"Transfer-Encoding: chunked\r\nTrailer: x", b"X: a\x00b", b"X: \xe9", b"X_Y: z", b"Expect: 100-continue", b"Connection: upgrade",
+            b"Host: there", b"X", b": x")),
+        # Wrong chunks.
+        *(b"PUT /items/c HTTP/1.1\r\nHost: here\r\nTransfer-Encoding: chunked\r\n\r\n" + body for body in (
+            b"1\r\n1\r\n0\r\n\r\n", b"1\r\n12\r\n0\r\n\r\n", b"2\r\n1\r\n0\r\n\r\n", b"1\n1\n0\n\n", b"\r\n", b"g\r\n", b" 1\r\n1\r\n", b"0x1\r\n",
+            b"1;x=y\r\n1\r\n0\r\n\r\n", b"-1\r\n", b"10001\r\n", b"ffffffffffffffff\r\n", b"10000000000000000\r\n", b"00000000000000001\r\n",
+            b"0000000000000001\r\n7\r\n0\r\n\r\n", b"0\r\nX: y\r\n\r\n", b"0\r\n\r\nGET / HTTP/1.1\r\nHost: here\r\n\r\n", b"1\r\n1\r\n0\r\n",
+            b"8000\r\n" + b" " * 0x8000 + b"\r\n8000\r\n" + b" " * 0x7FFF + b"1\r\n1\r\n1\r\n0\r\n\r\n",
+            b"8000\r\n" + b" " * 0x8000 + b"\r\n8000\r\n" + b" " * 0x7FFF + b"1\r\n0\r\n\r\n")),
+        # No request at all, or not one of this protocol.
+        b"", b"\r\n", b"\r\n\r\n", b"\n", b"x", b"GET", b"GET /health HTTP/1.1\r\n", b"GET /health\r\n\r\n", b"GET /health HTTP/1.0\r\n\r\n",
+        b"GET /health HTTP/2.0\r\nHost: here\r\n\r\n", b"GET  /health HTTP/1.1\r\nHost: here\r\n\r\n", b"get /health HTTP/1.1\r\nHost: here\r\n\r\n",
+        b"GET health HTTP/1.1\r\nHost: here\r\n\r\n", b"GET /he alth HTTP/1.1\r\nHost: here\r\n\r\n", b"GET /health HTTP/1.1\r\n\r\n",
+        b"GET /health HTTP/1.1\r\nHost:\r\n\r\n", b"GET http://here/health HTTP/1.1\r\nHost: here\r\n\r\n", b"OPTIONS * HTTP/1.1\r\nHost: here\r\n\r\n",
+        b"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03" + bytes(range(256)), b"\r\n" + GET % b"/health", b"\r\n\r\n" + GET % b"/health",
+        # Right ones behind one another, the last after "close", or without a length.
+        GET % b"/health" * 3, GET % b"/health" + b"GET /items HTTP/1.1\r\nHost: here\r\nConnection: close\r\n\r\n" + GET % b"/health",
+        b"PUT /items/n HTTP/1.1\r\nHost: here\r\n\r\n[1]", b"GET /health HTTP/1.1\r\nHost: here\r\nContent-Length: 3\r\n\r\nabc" + GET % b"/items",
+        b"POST /health HTTP/1.1\r\nHost: here\r\nContent-Length: 3\r\n\r\nabc" + GET % b"/items", b"FOO /items/n HTTP/1.1\r\nHost: here\r\n\r\n",
+        # What an ordinary client or a proxy may send as well (RFC 9110 and 9112): forms of the target, fields nobody knows, old versions.
+        *(line + b"\r\nHost: here\r\n\r\n" + GET % b"/items" for line in (
+            b"GET http://here/health HTTP/1.1", b"GET HTTP://here:80/items?x=/y HTTP/1.1", b"GET http://here HTTP/1.1", b"GET http://here?/health HTTP/1.1",
+            b"GET http:///health HTTP/1.1", b"GET http://me@here/health HTTP/1.1", b"GET http://here:x/health HTTP/1.1", b"GET https://here/health HTTP/1.1",
+            b"GET http://[1.2]/health HTTP/1.1", b"GET http://[::1]:80/health HTTP/1.1",
+            b"GET HTTPS://here/health HTTP/1.1", b"GET ftp://here/health HTTP/1.1", b"GET /health#x HTTP/1.1", b"GET /https:// HTTP/1.1",
+            b"OPTIONS http://here HTTP/1.1", b"GET * HTTP/1.1", b"OPTIONS *x HTTP/1.1", b"CONNECT here:80 HTTP/1.1", b"get /health HTTP/1.1",
+            b"M-SEARCH /health HTTP/1.1", b"G(T /health HTTP/1.1", b"GET /health HTTP/1.2", b"GET /health HTTP/3.0", b"GET /health HTTP/11", b"GET /health http/1.1",
+            b"GET /health HTTP/1.0", b"GET /health HTTP/1.1 ", b"GET /health\tHTTP/1.1")),
+        *(b"PUT /items/v HTTP/1.1\r\nHost: here\r\nContent-Length: 1\r\n" + fields + b"\r\n\r\n7" + GET % b"/items/v" for fields in (
+            b"X_Y: z", b"X: \xe9\t|", b"X:", b"X: a\x7f", b"X: a\rb", b"X\t: a", b": a", b"Connection: upgrade\r\nUpgrade: h2c", b"Connection: ,close , x",
+            b"Connection: x\r\nConnection: CLOSE", b"Connection: a b", b"Trailer: x", b"Expect: 100-Continue", b"Expect: x", b"Expect:",
+            b"Expect: x\r\nExpect: 100-continue")),
+        *(b"GET /health HTTP/1.1\r\nHost: " + host + b"\r\n\r\n" for host in (
+            b"here:80", b"here:", b":80", b"a b", b"a/b", b"a@b", b"%41", b"%4", b"[::1]:80", b"[::1", b"[]", b"[1.2]", b"[:::]", b"[1::2::3]", b"[::1.2.3]", b"[::1.2.3.4]", b"[12345::]", b"[1:2]",
+            b"[1:2:3:4:5:6:7:8]", b"[v1.a]", b"[fe80::1%25eth0]", b"a,b", b"\there\t")),
+        *(b"PUT /items/v HTTP/1.1\r\nHost: here\r\n" + fields + b"\r\n\r\n1\r\n7\r\n0\r\n\r\n" for fields in (
+            b"Transfer-Encoding: Chunked", b"Transfer-Encoding: chunked, gzip", b"Transfer-Encoding: gzip;q=1, chunked", b"Transfer-Encoding: , chunked",
+            b"Transfer-Encoding:\tchunked", b"Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked", b"Content-Length:\t5", b"Content-Length: 05")),
+        # HTTP/1.0 without a host, and with a coding that it does not have.
+        b"GET /health HTTP/1.0\r\n\r\n" + GET % b"/health", b"PUT /items/v HTTP/1.0\r\nExpect: x\r\nContent-Length: 1\r\n\r\n8",
+        b"PUT /items/v HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n7\r\n0\r\n\r\n",
+        # Chunk extensions and trailers are dropped, up to 4096 bytes of them in one request.
+        *(b"PUT /items/t HTTP/1.1\r\nHost: here\r\nTransfer-Encoding: chunked\r\n\r\n" + body + GET % b"/items/t" for body in (
+            b"1;a=\"b;c\"\r\n7\r\n0;x\r\nX: y\r\nContent-Length: 9\r\n\r\n", b"1;\n\r\n7\r\n0\r\n\r\n",
+            b"1 \t;a\r\n7\r\n0 ;\r\n\r\n", b"1 \r\n7\r\n0\r\n\r\n", b"1\t\r\n7\r\n0\r\n\r\n", b"1 2\r\n7\r\n0\r\n\r\n", b" 1\r\n7\r\n0\r\n\r\n",
+            b"1" + b" " * 4096 + b";\r\n7\r\n0\r\n\r\n", b"1\r\n7\r\n0\r\nX : y\r\n\r\n",
+            b"1\r\n7\r\n0\r\n X: y\r\n\r\n", b"1\r\n7\r\n0\r\nX: y\n\r\n", b"1\r\n7\r\n0\r\nX\r\n\r\n",
+            b"1;" + b"x" * 4095 + b"\r\n7\r\n0\r\n\r\n", b"1;" + b"x" * 4095 + b"\r\n7\r\n0;\r\n\r\n", b"1\r\n7\r\n0\r\nX:" + b"y" * 4095 + b"\r\n\r\n")),
+    ]
+
+    def test_hostile_bytes_get_the_answer_of_the_model(self):
+        for program in (self.plain, self.checked):
+            self._model = oracle.Service()
+            shutil.rmtree(self.data / "items", ignore_errors=True)
+            self.check([[case] for case in self.HOSTILE], program)
+
+    def test_random_damage_gets_the_answer_of_the_model(self):
+        rng = random.Random(3)
+        plain = put("a", b"[1, 2]", "X-Y: z") + chunked("b", b'{"k": "v"}', [3, 3, 30]) + GET % b"/items/a" + GET % b"/items"
+        rare = (b"\r\nPUT http://here:80/items/a?q HTTP/1.1\r\nHost: here\r\nConnection: a, b\r\nTransfer-Encoding: chunked\r\n\r\n1;x=y\r\n7\r\n0\r\nX: y\r\n\r\n"
+                + GET % b"/items/a" + b"GET /items HTTP/1.0\r\nX:\r\n\r\n")
+        cases = []
+        for turn in range(600):
+            data = bytearray(rare if turn % 3 == 2 else plain)
+            for _ in range(rng.randint(1, 3)):
+                at = rng.randrange(len(data))
+                kind = rng.randrange(3)
+                if kind == 0: data[at] = rng.choice(b"\r\n :0159afAGPT/\x00\xff,")
+                elif kind == 1: del data[at:at + rng.randint(1, 4)]
+                else: data[at:at] = data[max(0, at - rng.randint(1, 20)):at]
+            cases.append([bytes(data)])
+        self.check(cases)
+        self.check(cases[:80], self.checked)
+
+    def test_a_client_that_waits_is_told_to_go_on(self):
+        """RFC 9110, 10.1.1: at once and once, not after a part of the body, not for a body that is refused, and not to HTTP/1.0."""
+        waits, go_on = "Expect: 100-continue", b"HTTP/1.1 100 Continue\r\n\r\n"
+        for case, told, last in ((put("a", b"[1]", waits), True, 201), (chunked("a", b"[1]", [3]).replace(b"\r\n\r\n", b"\r\nExpect: 100-continue\r\n\r\n", 1), True, 204),
+                                 (put("a", b"[1]", waits).replace(b"HTTP/1.1", b"HTTP/1.0"), False, 204), (put("a", b"[1]", "Expect: other"), False, 417),
+                                 (put("a", b" " * 65537, waits), False, 413)):
+            head, _, body = case.partition(b"\r\n\r\n")
+            with self.subTest(head=head), self.service(1) as ([peer], _):
+                peer.sendall(head + b"\r\n\r\n")
+                if told: self.assertEqual(read_answer(peer), go_on)
+                if last < 400:
+                    for byte in body: peer.sendall(bytes([byte]))
+                self.assertTrue(read_answer(peer).startswith(b"HTTP/1.1 %d " % last))
+        with self.service(1) as ([peer], _):
+            peer.sendall(put("a", b"[1]", waits))
+            self.assertTrue(read_answer(peer).startswith(b"HTTP/1.1 204 "))
+
+    def test_a_request_may_be_cut_anywhere(self):
+        whole = (put("a", b"[1, 2]") + b"\r\n" + chunked("b", b'{"k": "v"}', [3, 3, 30]) + GET % b"/items/b"
+                 + b"DELETE /items/a HTTP/1.1\r\nhost: here\r\nCONNECTION: Close\r\n\r\n")
+        self.check([whole[:at], whole[at:]] for at in range(1, len(whole)))
+        self.check([[whole[at:at + 1] for at in range(len(whole))]])
+        rng = random.Random(4)
+        cases = []
+        for _ in range(24):
+            cuts = sorted(rng.sample(range(1, len(whole)), 6))
+            cases.append([whole[a:b] for a, b in zip([0, *cuts], [*cuts, len(whole)])])
+        self.check(cases, self.checked)
+        # Every beginning of it, as if the client went away.
+        self.check([whole[:at]] for at in range(1, len(whole), 3))
+
+    def test_the_limits_are_exact(self):
+        def head(size):
+            start, end = b"GET /health HTTP/1.1\r\nHost: here\r\nX: ", b"\r\n\r\n"
+            return start + b"y" * (size - len(start) - len(end)) + end
+        text = lambda size: b'"%s"' % (b"z" * (size - 2))
+        cases = [[head(8192) + GET % b"/items"], [head(8193)], [head(9000)], [b"y" * 20000], [b"GET /" + b"y" * 8192], [put("a", text(65536))],
+                 [put("a", text(65537))], [chunked("b", text(65536), [1000] * 66)], [chunked("b", text(65537), [1000] * 66)],
+                 [chunked("c", text(2000), [1] * 2000)], [put("n" * 64, b"1")], [put("n" * 65, b"1")], [put("d", b"[" * 64 + b"]" * 64)]]
+        for program in (self.plain, self.checked):
+            self._model = oracle.Service()
+            shutil.rmtree(self.data / "items", ignore_errors=True)
+            self.check(cases, program)
+        # core:json has at most 64 lists in one another.
+        with self.service(1) as ([peer], _):
+            peer.sendall(put("d", b"[" * 65 + b"]" * 65))
+            self.assertTrue(read_answer(peer).startswith(b"HTTP/1.1 400 "))
+
+    def test_there_is_room_for_so_many_items(self):
+        many = b"".join(put(f"i{number}", b"%d" % number) for number in range(503))
+        self.check([[many + put("i7", b"8") + b"DELETE /items/i7 HTTP/1.1\r\nHost: here\r\n\r\n" + put("x", b"1") + put("y", b"1") + GET % b"/items"]])
+        self.assertEqual(self.stored(), self.model.items)
+
+    def test_the_file_is_written_anew_before_it_is_too_long(self):
+        with self.service(1, self.hasty) as ([peer], _):
+            for turn in range(60):
+                case = put(f"i{turn % 7}", b'"%s"' % (b"%d" % (turn % 10) * 9000))
+                if turn % 10 == 9: case += f"DELETE /items/i{turn % 7} HTTP/1.1\r\nHost: here\r\n\r\n".encode()
+                peer.sendall(case)
+                expected, _ = self.model.talk(case)
+                self.assertEqual(b"".join(read_answer(peer) for _ in range(case.count(b"Host:"))), expected)
+                self.assertLessEqual(self.file.stat().st_size, 200000)
+            self.assertEqual(self.stored(), self.model.items)
+
+    def test_one_launch_listens_and_keeps_the_items_in_a_folder(self):
+        """crank-stream itself: the launcher binds, the program accepts and writes into --files."""
+        with subprocess.Popen([sys.executable, ROOT / "crank-stream", "--listen", "127.0.0.1:0", "--accept-from", "127.0.0.0/8", "--max-connections", "8",
+                               "--clock", "--files", self.data, APPLICATION / "main.crk", "--", "--clients", "2"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as launcher:
+            try:
+                address = launcher.stderr.readline().strip().removeprefix("crank-stream: listening on ")
+                for method, status, text in (("PUT", 201, b'{"status":"created"}'), ("GET", 200, b"[1]")):
+                    client = http.client.HTTPConnection(address, timeout=LONG)
+                    client.request(method, "/items/a", b"[1]" if method == "PUT" else None)
+                    answer = client.getresponse()
+                    self.assertEqual((answer.status, answer.read()), (status, text))
+                    self.assertEqual(self.stored(), {"a": b"[1]"})
+                    client.close()
+                self.assertEqual((launcher.wait(LONG), launcher.stdout.read(), launcher.stderr.read()), (0, "", ""))
+            finally:
+                if launcher.poll() is None: launcher.kill()
+
+    def test_thousands_of_clients_in_turn_and_many_at_once(self):
+        """3,000 connections one after another, then 2,400 from 24 threads on the eight places: no answer is wrong and no place is lost."""
+        turns, threads, rounds = 3000, 24, 100
+        with self.listening(None, "--clients", str(turns + threads * rounds + 16)) as (start, address):
+            child = start()
+
+            def eight_at_once():
+                """The open descriptors of the program while eight clients have an answer and stay."""
+                peers = [socket.create_connection(address, timeout=LONG) for _ in range(8)]
+                try:
+                    for peer in peers: peer.sendall(GET % b"/health")
+                    for peer in peers: self.assertEqual(read_answer(peer), oracle.answer(200, b'{"status":"ok"}'))
+                    return len(list(Path(f"/proc/{child.pid}/fd").iterdir()))
+                finally:
+                    for peer in peers: peer.close()
+            before = eight_at_once()
+
+            def ask(case, expected):
+                with socket.create_connection(address, timeout=LONG) as peer:
+                    peer.sendall(case)
+                    peer.shutdown(socket.SHUT_WR)
+                    return read_all(peer) == expected
+            for turn in range(turns):
+                case = put(f"t{turn % 40}", b"%d" % turn) if turn % 10 == 0 else GET % (b"/items/t%d" % (turn % 40)) + GET % b"/health"
+                self.assertTrue(ask(case, self.model.talk(case)[0]), turn)
+            bad = []
+
+            def clients(seed):
+                # Each thread has items of its own, so its answers do not depend on the others.
+                model = oracle.Service()
+                for turn in range(rounds):
+                    case = put(f"c{seed}-{turn % 3}", b'"%s"' % (b"v" * (seed * turn % 3000))) + GET % (b"/items/c%d-%d" % (seed, turn % 3))
+                    if turn % 7 == 6: case += b"DELETE /items/c%d-%d HTTP/1.1\r\nHost: here\r\n\r\n" % (seed, turn % 3)
+                    expected, _ = model.talk(case)
+                    try:
+                        if not ask(case, expected): bad.append((seed, turn))
+                    except OSError as why: bad.append((seed, turn, repr(why)))
+                with lock: self.model.items.update(model.items)
+            lock = threading.Lock()
+            workers = [threading.Thread(target=clients, args=(seed,)) for seed in range(threads)]
+            for worker in workers: worker.start()
+            for worker in workers: worker.join()
+            self.assertEqual(bad, [])
+            # All eight places are still there, and the program holds no descriptor more than at the start.
+            self.assertEqual(eight_at_once(), before)
+            out, err = child.communicate(timeout=LONG)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+        self.assertEqual(self.stored(), self.model.items)
+
+    def test_many_answers_wait_for_a_slow_reader(self):
+        """The client writes 300 requests before it reads, for more than the buffers between them hold."""
+        self.model.items["big"] = b'"%s"' % (b"b" * 60000)
+        with self.service(2) as ([peer, other], child):
+            peer.sendall(put("big", self.model.items["big"]))
+            read_answer(peer)
+            peer.sendall(GET % b"/items/big" * 300)
+            time.sleep(0.3)
+            other.sendall(GET % b"/health")
+            read_answer(other)
+            self.assertLess(self.peak(child), 12000)
+            expected, _ = self.model.ask("GET", "/items/big")
+            for _ in range(300): self.assertEqual(read_answer(peer), expected)
+
+    def test_a_client_that_only_writes_fills_no_memory(self):
+        long = b"GET /items/big HTTP/1.1\r\nHost: here\r\nX: " + b"x" * 8000 + b"\r\n\r\n"
+        with self.service(1) as ([peer], child):
+            peer.sendall(put("big", b'"%s"' % (b"b" * 60000)))
+            read_answer(peer)
+            peer.settimeout(1)
+            # Far more than the buffers of the system between the two hold.
+            with self.assertRaises(TimeoutError):
+                for _ in range(10000): peer.sendall(long)
+            self.assertLess(self.peak(child), 12000)
+
+    def peak(self, child):
+        """The most memory that the program had, in KiB."""
+        return int(next(line for line in Path(f"/proc/{child.pid}/status").read_text().splitlines() if line.startswith("VmHWM")).split()[1])
+
+    def test_nobody_waits_for_a_client_that_stops(self):
+        with self.service(8) as (peers, child):
+            peers[0].sendall(b"PUT /items/a HTTP/1.1\r\nHost: he")
+            peers[1].sendall(b"PUT /items/a HTTP/1.1\r\nHost: here\r\nContent-Length: 50\r\n\r\n[")
+            peers[2].sendall(b"PUT /items/a HTTP/1.1\r\nHost: here\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n[")
+            for turn in range(20):
+                for peer in peers[3:]:
+                    peer.sendall(put(f"t{turn}", b"1"))
+                    self.assertIn(read_answer(peer)[:12], (b"HTTP/1.1 201", b"HTTP/1.1 204"))
+            descriptors = lambda: len(list(Path(f"/proc/{child.pid}/fd").iterdir()))
+            before = descriptors()
+            # In no order of their slots; each connection is closed at once.
+            for number, slot in enumerate((4, 0, 7, 3, 1), 1):
+                peers[slot].close()
+                until = time.monotonic() + LONG
+                while descriptors() != before - number and time.monotonic() < until: time.sleep(0.01)
+                self.assertEqual(descriptors(), before - number)
+                peers[5].sendall(GET % b"/health")
+                read_answer(peers[5])
+            peers[2].sendall(b"1,2]\r\n0\r\n\r\n")
+            self.assertTrue(read_answer(peers[2]).startswith(b"HTTP/1.1 201 "))
+        self.assertEqual(self.stored()["a"], b"[1,2]")
+
+    def test_slow_clients_are_let_go(self):
+        with self.service(5, self.hasty) as (peers, child):
+            silent, head, body, taker, dripper = peers
+            start = time.monotonic()
+            head.sendall(b"GET /health HT")
+            body.sendall(put("a", b"[1, 2]")[:-1])
+            slow = oracle.refusal(408)
+            taker.sendall(put("big", b'"%s"' % (b"b" * 65000)))
+            read_answer(taker)
+            taker.sendall(GET % b"/items/big" * 400)
+            # A byte now and then does not make the time longer.
+            got = b""
+            for byte in GET % b"/health" + b"x" * 200:
+                try:
+                    dripper.sendall(bytes([byte]))
+                    dripper.setblocking(False)
+                    got += dripper.recv(1000)
+                except BlockingIOError: pass
+                except (BrokenPipeError, ConnectionResetError): break
+                finally: dripper.settimeout(LONG)
+                if got: break
+                time.sleep(0.05)
+            self.assertEqual(got, slow)
+            self.assertEqual(read_all(head), slow)
+            self.assertEqual(read_all(body), slow)
+            self.assertGreater(time.monotonic() - start, 0.5)
+            self.assertEqual(read_all(silent), b"")
+            self.assertGreater(time.monotonic() - start, 0.9)
+            # All connections end, also that of the client that takes nothing.
+            child.wait(LONG)
+        self.assertEqual(self.stored().keys(), {"big"})
+
+    def test_a_refused_client_can_read_the_answer(self):
+        """It is still writing when the answer comes; a reset would take the answer away."""
+        for _ in range(5):
+            with self.service(1) as ([peer], _):
+                peer.sendall(b"PUT /items/a HTTP/1.1\r\nHost: here\r\nContent-Length: 300000\r\n\r\n")
+                try:
+                    for _ in range(30): peer.sendall(b"z" * 10000)
+                    peer.shutdown(socket.SHUT_WR)
+                except (BrokenPipeError, ConnectionResetError): self.fail("the service closed while the client wrote")
+                self.assertEqual(read_all(peer), oracle.refusal(413))
+
+    def test_what_was_answered_survives_a_kill(self):
+        rng = random.Random(5)
+        items = {}
+        for turn in range(12):
+            with self.service(3, status=-signal.SIGKILL) as (peers, child):
+                sent = [None] * 3
+                for step in range(rng.randrange(40, 80)):
+                    slot = rng.randrange(3)
+                    if sent[slot]:
+                        read_answer(peers[slot])
+                        items[sent[slot][0]] = sent[slot][1]
+                    name, value = f"k{slot}-{rng.randrange(5)}", b'"%d-%d-%s"' % (turn, step, b"v" * rng.randrange(20000))
+                    peers[slot].sendall(put(name, value))
+                    sent[slot] = name, value
+                child.send_signal(signal.SIGKILL)
+                child.wait()
+            # The last request of each client may have been taken or not.
+            with self.service(1) as ([peer], _):
+                for name in sorted(items.keys() | {name for name, _ in sent}):
+                    peer.sendall(GET % f"/items/{name}".encode())
+                    answer = read_answer(peer)
+                    allowed = [b"HTTP/1.1 404 " if name not in items else oracle.answer(200, items[name])]
+                    allowed += [oracle.answer(200, value) for asked, value in sent if asked == name]
+                    self.assertTrue(any(answer.startswith(one) for one in allowed), (name, answer[:80]))
+                    if answer.startswith(b"HTTP/1.1 200 "): items[name] = answer.partition(b"\r\n\r\n")[2]
+
+    def test_a_file_that_ends_anywhere_in_the_last_record_is_taken_up(self):
+        first = MAGIC + record(b"a", b"1") + record(b"b", b"[2]") + record(b"a", b"3") + record(b"c", b"4") + record(b"c", b"", True)
+        last = record(b"b", b'"last"')
+        self.file.parent.mkdir()
+        for tail, value in [*((last[:cut], b"[2]") for cut in range(len(last))), (last, b'"last"'), (b"\0" * 100, b"[2]")]:
+            self.file.write_bytes(first + tail)
+            with self.service(1) as ([peer], _):
+                peer.sendall(GET % b"/items/b" + GET % b"/items")
+                self.assertEqual(read_answer(peer) + read_answer(peer), oracle.answer(200, value) + oracle.answer(200, b'["a","b"]'))
+            self.assertEqual(self.file.read_bytes(), MAGIC + record(b"a", b"3") + record(b"b", value))
+
+    def test_a_damaged_file_is_left_alone(self):
+        good = MAGIC + record(b"a", b"1") + record(b"b", b"2")
+        self.file.parent.mkdir()
+        for data, said in ((good[:15] + b"x" + good[16:], b"is damaged; nothing was changed"),
+                           (good + b"\0" * 20 + b"x", b"is damaged; nothing was changed"), (b"something else", b"is not a store"), (b"", b"is not a store")):
+            self.file.write_bytes(data)
+            with self.service(1, status=2, said=b"http_service: items.kv %s\n" % said) as ([peer], child): child.wait(LONG)
+            self.assertEqual(self.file.read_bytes(), data)
+
+    def test_nothing_is_answered_when_it_cannot_be_kept(self):
+        with self.service(2, status=2, said=b"http_service: permission denied\n") as ([peer, other], child):
+            peer.sendall(put("a", b"1"))
+            read_answer(peer)
+            self.file.chmod(0o400)
+            if os.access(self.file, os.W_OK): self.skipTest("this user may write to every file")
+            peer.sendall(put("a", b"2"))
+            self.assertEqual(read_all(peer), b"")
+            child.wait(LONG)
+        self.assertEqual(self.stored(), {"a": b"1"})
+
+    def connect(self, peer, address, host):
+        """Connect as soon as the program listens. After a refused attempt a socket can lose the port that it is bound to."""
+        listens = f"0100007F:{address[1]:04X} 00000000:0000 0A"
+        until = time.monotonic() + 120
+        while listens not in Path("/proc/net/tcp").read_text():
+            if host.poll() is not None: self.fail(f"crank-stream ended with {host.returncode}: {host.stderr.read()}")
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.05)
+        peer.settimeout(120)
+        peer.connect(address)
+
+    def test_it_listens_at_an_address_of_its_own_on_all_backends(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for backend in ("native", "interpreter", "wasm", "direct-wasm"):
+                if "wasm" in backend and not shutil.which("node"): continue
+                with self.subTest(backend=backend), socket.socket() as first, socket.socket() as second, socket.socket() as own:
+                    for one in (first, second): one.bind(("127.0.0.1", 0))
+                    # It is free until the program has started: below the ports that the system gives to connections, so that none of them takes it.
+                    for port in random.sample(range(20000, 32000), 100):
+                        try: own.bind(("127.0.0.1", port))
+                        except OSError: continue
+                        break
+                    names = [f"127.0.0.1:{one.getsockname()[1]}" for one in (first, second, own)]
+                    own_address = own.getsockname()
+                    own.close()
+                    home = copied(Path(folder) / backend, "endpoints.crk", 'module applications.http_service.endpoints\n'
+                                  f'pub const LOCAL: str = "{names[2]}"\npub const PEERS: [2]str = [2]str {{ "{names[0]}", "{names[1]}" }}\n')
+                    host = subprocess.Popen([sys.executable, ROOT / "crank-stream", home / "listen.crk", "--backend", backend, "--network", "--clock",
+                                             "--guest-listen", names[2], "--peer", names[0], "--also-peer", names[1], "--timeout", "120"],
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    model = oracle.Service()
+                    try:
+                        for peer, case in ((first, put("a", b"[1]") + GET % b"/items/a"),
+                                           (second, GET % b"/items" + chunked("b", b"[2]", [2, 2]) + b"GET /" + b"x" * 8192)):
+                            self.connect(peer, own_address, host)
+                            peer.sendall(case)
+                            expected, _ = model.talk(case)
+                            peer.shutdown(socket.SHUT_WR)
+                            self.assertEqual(read_all(peer), expected)
+                        self.assertEqual((host.wait(120), host.stdout.read(), host.stderr.read()), (0, b"", b""))
+                    finally:
+                        if host.poll() is None: host.kill()
+                        host.communicate()
+
+
+if __name__ == "__main__":
+    unittest.main()

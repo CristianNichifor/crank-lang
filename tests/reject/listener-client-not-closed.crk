@@ -1,0 +1,8 @@
+// expect: E331
+import "core:listener"
+
+fn main(system: Host) -> listener.Error!void {
+    mut door = try listener.open(move system)
+    defer listener.close(move door)
+    let client = try listener.accept(mut door)
+}

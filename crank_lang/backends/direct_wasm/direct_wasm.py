@@ -53,7 +53,7 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_pa
                  "host_file_read_cancel", "host_file_read_at_cancel", "host_file_write_cancel",
                  "host_stdin_read_cancel", "host_stream_write_cancel",
                  "allocator_read_stdin", "allocator_read_file", "host_random_fill",
-                 "os.args", "os.env"} | HOST_NETWORK_GRANT_INTRINSICS
+                 "os.args", "os.env", "host_net_listen"} | HOST_NETWORK_GRANT_INTRINSICS
 FLOAT_FORMATTER_MODULE = "core.format_float"
 PARSE_MODULE = Path(__file__).resolve().parents[3] / "core" / "parse.crk"
 

@@ -1,0 +1,41 @@
+import "core:listener"
+import "core:net"
+
+// Program 1.1 of docs/design/listener-design.md: one client at a time. Without a
+// call that ends the sending side alone, a client learns the end from the close.
+
+// Give back what the client sends, until it ends its side or is silent for five seconds.
+fn echo(client: mut net.GrantedConnection, stop: ref net.CancelSignal, clock: time.Clock) -> net.TransferError!void {
+    mut block = [4096]u8 { repeat 0 }
+    while true {
+        let limit = time.now(clock) + time.from_seconds(5)
+        let n = try net.read_grant_suspending(mut client, mut block, stop, clock, limit)
+        if n == 0 { break }
+        mut sent: usize = 0
+        try net.write_all_grant_suspending(mut client, block[0..n], mut sent, stop, clock, limit)
+    }
+}
+
+// Serve until nobody came for three seconds; without arguments, for ever.
+fn main(system: Host) -> i32 {
+    mut heap = system_allocator()
+    let clock = time.monotonic(system)
+    let stop = net.cancel_signal()
+    let words = os.args(system, mut heap) catch { return 5 }
+    mut door = listener.open(move system) catch |why| {
+        if why == listener.Error.Unavailable { return 7 }
+        return 3
+    }
+    defer listener.close(move door)
+    mut last = time.now(clock)
+    while words.len == 0 or time.now(clock) - last < time.from_seconds(3) {
+        mut client = listener.accept_wait(mut door, 1000) catch |why| {
+            if why == listener.Error.WouldBlock { continue }
+            return 4
+        }
+        defer net.discard_grant(move client)
+        echo(mut client, stop, clock) catch {}
+        last = time.now(clock)
+    }
+    return 0
+}
