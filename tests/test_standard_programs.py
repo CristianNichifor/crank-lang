@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.c.native_build import COFF, ELF
+from tests.program_runs import Interpreted, wasm_runs
 from tools.bench import benchmark_programs as bench
 
 TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
@@ -53,20 +54,35 @@ class StandardProgramTests(unittest.TestCase):
         for key, tool in (('rust', 'rustc'), ('go', 'go')):
             if not TOOLS[tool]:
                 commands.pop(key)
+        if 'zig' in commands and workload != 'nbody':
+            # Zig's optimizer takes half a minute for each port. One port is built as
+            # the benchmarks build it; Debug has the same safety checks as ReleaseSafe.
+            commands['zig'][commands['zig'].index('ReleaseSafe')] = 'Debug'
         for key, args in commands.items():
             (dest / key).mkdir(parents=True, exist_ok=True)
             bench.command(args, env=self.env, timeout=300)
         cases = [c for c in bench.GENERATORS[workload]() if c.name not in QUICK]
-        for case in cases:
+        runs = {key: wasm_runs(bench.artifact(dest, key), [case.data for case in cases], TOOLS['node'])
+                for key in commands if key in bench.WASM}
+        source = bench.source_path(workload)
+        interpreted, commanded = Interpreted(source, 200_000), False
+        for at, case in enumerate(cases):
             for key in commands:
                 with self.subTest(case=case.name, engine=key):
-                    bench.execute(dest, key, case, TOOLS)
+                    if key in runs:
+                        status, output, whole = runs[key][at]
+                        bench.check_outcome(case, status, output, key)
+                        self.assertTrue(whole, 'input not fully read')
+                    else: bench.execute(dest, key, case, TOOLS)
             if bench.interpreted(workload, case):
-                source = bench.source_path(workload)
-                run = subprocess.run([sys.executable, bench.ROOT / 'crank', 'run', source, '--steps', '200000'],
-                                     input=case.data, capture_output=True, timeout=120)
                 with self.subTest(case=case.name, engine='interpreter'):
-                    bench.check_outcome(case, run.returncode, run.stdout, 'interpreter')
+                    status, output, _ = interpreted.run(given=case.data)
+                    bench.check_outcome(case, status, output, 'interpreter')
+                    if not commanded:  # one case through the command itself
+                        run = subprocess.run([sys.executable, bench.ROOT / 'crank', 'run', source, '--steps', '200000'],
+                                             input=case.data, capture_output=True, timeout=120)
+                        bench.check_outcome(case, run.returncode, run.stdout, 'crank run')
+                        commanded = True
 
     def test_nbody(self):
         self.check_workload('nbody')

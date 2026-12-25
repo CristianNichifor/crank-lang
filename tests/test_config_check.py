@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 
+from tests.program_runs import Interpreted, wasm_runs
 from tools.bench import benchmark_programs as bench
 
 TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
@@ -65,17 +66,27 @@ class ConfigCheckTests(unittest.TestCase):
         cls.cases = {case.name: case for case in bench.config_check() if case.name != 'large'}
 
     def test_every_backend_matches_the_oracle(self):
-        for name, case in self.cases.items():
+        cases = list(self.cases.values())
+        runs = {key: wasm_runs(bench.artifact(self.folder, key), [case.data for case in cases], TOOLS['node'])
+                for key in ENGINES if key in bench.WASM}
+        for at, case in enumerate(cases):
             for key in ENGINES:
-                with self.subTest(case=name, engine=key):
-                    bench.execute(self.folder, key, case, TOOLS)
+                with self.subTest(case=case.name, engine=key):
+                    if key in runs:
+                        status, output, whole = runs[key][at]
+                        bench.check_outcome(case, status, output, key)
+                        self.assertTrue(whole, 'input not fully read')
+                    else: bench.execute(self.folder, key, case, TOOLS)
 
     def test_interpreter_matches_the_oracle(self):
+        interpreted = Interpreted(bench.source_path('config-check'), 20_000_000)
         for name in INTERPRETED:
             case = self.cases[name]
             with self.subTest(case=name):
-                run = crank('run', bench.source_path('config-check'), '--steps', '20000000', data=case.data)
-                bench.check_outcome(case, run.returncode, run.stdout, 'interpreter')
+                status, output, _ = interpreted.run(given=case.data)
+                bench.check_outcome(case, status, output, 'interpreter')
+        run = crank('run', bench.source_path('config-check'), '--steps', '20000000', data=case.data)
+        bench.check_outcome(case, run.returncode, run.stdout, 'crank run')
 
     def test_native_reads_the_named_file(self):
         good, bad = self.cases['good'], self.cases['wrong-types']
