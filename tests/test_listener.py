@@ -341,7 +341,7 @@ class Peers(unittest.TestCase):
             peers = [connect(port) for _ in range(3)]
             try:
                 lines = said(child)
-                self.assertEqual(lines[1:], ["open: granted", "capacity: 2", "third: every place of the listener is taken", "third after a close: 0"])
+                self.assertEqual(lines[1:], ["open: granted", "capacity: 2", "third: container full", "third after a close: 0"])
                 # Closing the listener ended the two it kept; the third had got its answer first.
                 self.assertEqual(sorted(read_all(peer) or b"" for peer in peers), [b"", b"", b"in"])
             finally:

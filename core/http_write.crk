@@ -1,10 +1,11 @@
 module core.http_write
 
 import "core:http_fields" as fields
+import "core:room_error"
 
 pub error Error {
     Invalid = "invalid or unsupported HTTP/1.1 field",
-    NoRoom = "HTTP head exceeds output capacity",
+    include room_error.Error,
 }
 
 fn authority(host: []u8) -> bool {

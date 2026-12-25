@@ -1,6 +1,7 @@
 module core.listener
 
 import "base:cleanup"
+import "core:full_error"
 import "core:host"
 import "core:net"
 
@@ -11,7 +12,7 @@ import "core:net"
 
 pub error Error {
     include net.ReadyError,
-    Full = "every place of the listener is taken",
+    include full_error.Error,
     Gone = "the name is not that of a connection the listener keeps",
     Unavailable = "this backend cannot hold a listener",
 }

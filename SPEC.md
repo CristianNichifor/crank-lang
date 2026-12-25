@@ -2911,8 +2911,8 @@ modules fail with has one declaration in a small module that they include:
 
 | Module | Variant | Included by |
 | --- | --- | --- |
-| `core:room_error` | `NoRoom` `output buffer full` | `format_digits`, `json`, `binary`, `regex`, `unicode`, `net_address` |
-| `core:full_error` | `Full` `container full` | `deque`, `priority_queue`, `ordered_map`, `sync` |
+| `core:room_error` | `NoRoom` `output buffer full` | `format_digits`, `json`, `binary`, `regex`, `unicode`, `net_address`, `http_write`, `http_exchange` |
+| `core:full_error` | `Full` `container full` | `deque`, `priority_queue`, `ordered_map`, `sync`, `listener` |
 | `core:empty_error` | `Empty` `container empty` | `deque`, `sync` |
 | `core:index_error` | `IndexOutOfRange` `index out of range` | `text`, `deque`, `bitset` |
 | `core:missing_key_error` | `KeyNotFound` `key not found` | `key_error`, `ordered_map` |

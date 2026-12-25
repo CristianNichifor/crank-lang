@@ -35,7 +35,8 @@ FIXTURES = {'typed-errors.crk': b'42\n-1\n-3\n0\n',
                                  b'13 2 AppError.InvalidSize MemError.InvalidSize\nLoadError.OutOfMemory 1\n',
             'shared-reason-errors.crk': b'Failure.NoRoom output buffer full\nFailure.NoRoom output buffer full\n'
                                         b'Failure.Full container full\nFailure.Empty container empty\n'
-                                        b'Failure.IndexOutOfRange index out of range\nFailure.KeyNotFound key not found\n',
+                                        b'Failure.IndexOutOfRange index out of range\nFailure.KeyNotFound key not found\n'
+                                        b'Failure.NoRoom output buffer full\n',
             'error-include-same-message.crk': b'1 StreamError.Closed stream closed\n3 StreamError.Broken stream closed\n'
                                               b'4 StreamError.Gone stream closed\n8\n',
             'error-include-diamond.crk':
