@@ -516,10 +516,6 @@ def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
             report("E220", "Description from fields requires Describe from core:format", n.token)
             return False
         module = n.value.rsplit(".", 1)[0]
-        if module in {"fn", "ref"}:
-            report("E220", f"Describe from fields cannot name its module {module}, which begins another type", n.token,
-                   'Import the module under another name, for example import "core:format".')
-            return False
         signature = f"describe(m00__self: ref {head}, m00__out: mut {module}.Writer) -> {module}.Error!void"
         body = _describe_body(decl, n.value, decls, sites)
     elif trait == "Hash":
@@ -537,7 +533,14 @@ def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
         body = _equal_body(decl, head, decls, equal_types, report, written)
         if body is None: return False
     text = f"fn {signature} {{\n{body} }}"
-    method = Parser(text, internal=True).program().children[0]
+    parser = Parser(text, internal=True)
+    methods = parser.program().children
+    if parser.diagnostics and "." in n.value:
+        # Only this name comes from the source as it is: ref.Writer, for one, is no name of a type.
+        report("E220", f"{trait} from fields cannot name its module {n.value.rsplit('.', 1)[0]}, which has another meaning in the generated method", n.token,
+               "Import the module under another name.")
+        return False
+    method = methods[0]
     _retarget(method, n.token, sites)
     # Only generated equality gets structural comparison privileges.
     if trait == "Equal" and not n.attrs["generics"]:
