@@ -537,9 +537,9 @@ def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
     methods = parser.program().children
     if parser.diagnostics and "." in n.value:
         # Only this name comes from the source as it is: ref.Writer, for one, is no name of a type.
-        report("E220", f"{trait} from fields cannot name its module {n.value.rsplit('.', 1)[0]}, which has another meaning in the generated method", n.token,
-               "Import the module under another name.")
-        return False
+        # Module resolution, which knows whether the name is one of an import, refuses the impl.
+        n.attrs["unspelled"] = True
+        return True
     method = methods[0]
     _retarget(method, n.token, sites)
     # Only generated equality gets structural comparison privileges.
@@ -576,7 +576,7 @@ def expand(nodes, diagnostics, attrs):
     An impl of a trait this module does not declare is left pending in
     attrs: only module resolution knows which declaration the name imports.
     """
-    def report(code, message, token, hint=""): diagnostics.append(Diagnostic(code, message, token, hint))
+    def report(code, message, token): diagnostics.append(Diagnostic(code, message, token, ""))
     traits, local_types = {}, set()
     for n in nodes:
         if n.kind in {"type", "enum", "context"}: local_types.add(n.value)
@@ -651,6 +651,7 @@ def expand(nodes, diagnostics, attrs):
             if not pending:
                 m = _marker(n, self_type)
                 m.attrs["trait_pending"] = ""
+                if n.attrs.get("unspelled"): m.attrs["derived_unspelled"] = True
                 pending.append(m); out.append(m)
             attrs.setdefault("pending_impls", []).append((n.value, self_type, n.token, pending))
             continue

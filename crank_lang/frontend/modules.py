@@ -783,6 +783,9 @@ class ModuleLoader:
                     self.error("E330", f"impl Cleanup for {self_type.name} belongs in the module that declares {self_type.name}", token)
                 self.error("E227", f"Orphan impl: neither {trait} nor {self_type.name} is declared in this module", token)
             required = self.trait_table[resolved]
+            if methods[0].attrs.get("derived_unspelled"):
+                self.error("E220", f"{trait} from fields cannot name its module {trait.split('.')[0]}, which has another meaning in the generated method",
+                           token, "Import the module under another name.")
             for method in methods:
                 name = method.attrs.pop("trait_pending")
                 if name not in required: self.error("E222", f"Trait {trait} has no method {name}", method.token)
