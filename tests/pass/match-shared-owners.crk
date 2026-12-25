@@ -164,6 +164,19 @@ fn beside(kind: i32) -> Error!i32 {
     return sum
 }
 
+enum Parcel { Empty, Small { file: File, n: u8 }, Large { n: u32, more: Buffer(u8), file: File } }
+
+// The shared arm that takes its fields comes last.
+fn last(kind: i32) -> mem.Error!i32 {
+    mut parcel = Parcel.Empty
+    if kind == 1 { parcel = Parcel.Small { file: try opened(70), n: 1 } }
+    if kind == 2 { parcel = Parcel.Large { n: 1, more: try made(3, 1), file: try opened(80) } }
+    match move parcel {
+        Parcel.Empty { return 0 }
+        Parcel.Small { file, n: _ }, Parcel.Large { n: _, more: _, file } { return file.id }
+    }
+}
+
 fn main() {
     for kind in 0 as i32..5 {
         for way in 0 as i32..6 {
@@ -185,5 +198,6 @@ fn main() {
     }
     for way in 0 as i32..4 { print(loops(way) catch 0) }
     print(pay(true) catch 0, pay(false) catch 0)
+    for kind in 0 as i32..3 { print(last(kind) catch -9) }
     print(live_allocations())
 }
