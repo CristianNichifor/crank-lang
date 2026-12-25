@@ -723,8 +723,8 @@ fn main() {{
             path = Path(directory) / "main.crk"
             for code, invalid in [
                 ("E110", "fn bad(x: ref Meter, t: ref Dispatch) { dispatch2(ref t, mut x) }"),
-                ("E112", "fn bad(x: mut Meter, t: ref Dispatch) { "
-                         "let n = dispatch0(ref t, mut x, dispatch0(ref t, mut x, 1)) }"),
+                ("E112", "fn bad(x: mut Buffer(Meter), t: ref Dispatch) { "
+                         "let n = dispatch0(ref t, mut x[0], dispatch0(ref t, mut x[0], 1)) }"),
             ]:
                 path.write_text(source + invalid + "\nfn main() {}")
                 with self.subTest(code=code), self.assertRaises(Fault) as caught:
