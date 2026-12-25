@@ -34,6 +34,7 @@ import tempfile
 import time
 
 from crank_lang.frontend import frontend
+from crank_lang.frontend.error_handlers import BUILTIN_FAILURES
 from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty
 from crank_lang.frontend.modules import (COMPILER_MODULES, PRELUDE_MODULES, ModuleLoader, _parse_module, bundled_core,
                                          file_target)
@@ -243,10 +244,18 @@ def _speculate(path, source):
         for latch, value in zip(_LATCHES, held): latch[0] = value
 
 
+def _failure_modules(source):
+    """The modules with the enums that the builtins called in source fail with, which no import line names."""
+    calls = {}
+    for name, (module, *_) in BUILTIN_FAILURES.items(): calls.setdefault(module, []).append(name + "(")
+    return [module.replace(".", ":") for module, spelled in sorted(calls.items())
+            if any(call in source and re.search(rf"\b{re.escape(call)}", source) for call in spelled)]
+
+
 def scout(entry, *, target=None, platform=None):
     """[(path, source)] of the modules that loading entry probably reads, in the order it asks for them.
 
-    Import lines only, found without a lexer. What cannot be read or resolved is left for the loader to report."""
+    Import lines, the prelude and the enums of builtins, found without a lexer. What cannot be read or resolved is left for the loader to report."""
     loader = ModuleLoader(target=target, platform=platform)
     entry = loader.real(entry)
     loader._entry = entry
@@ -262,6 +271,7 @@ def scout(entry, *, target=None, platform=None):
                  if not source[source.rfind("\n", 0, found.start()) + 1:found.start()].strip(" \t")]
         prelude = ("Equal",) if bundled_core(path) else PRELUDE_MODULES
         names += [PRELUDE_MODULES[name] for name in prelude if name in source and re.search(rf"\b{name}\b", source)]
+        names += _failure_modules(source)
         imports = []
         for name in dict.fromkeys(names):
             if name in COMPILER_MODULES: continue

@@ -127,7 +127,7 @@ class LoadTests(Case):
                 fault, parses = self.assert_same(ROOT / "applications" / name / "main.crk")
                 self.assertIsNone(fault)
                 self.assertGreater(parses.remote, 15)
-                self.assertLessEqual(parses.serial, 1)  # the enum file of a builtin has no import line
+                self.assertLessEqual(parses.serial, 1)  # the enum file of task has no import line
 
     def test_emitted_c_and_direct_wasm_are_identical(self):
         for name, found in bench.artifacts(ROOT / "applications/mini_lang/main.crk", 2).items():
