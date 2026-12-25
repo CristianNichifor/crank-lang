@@ -1,12 +1,13 @@
 module core.key_error
 
 import "base:mem"
+import "core:missing_key_error"
 
 // The failures of every keyed table. key_map.Error and map.Error include them
 // from here, so that core:map does not load core:key_map for its errors.
 pub error Error {
     include mem.Error,
-    KeyNotFound = "key not found",
+    include missing_key_error.Error,
     DuplicateKey = "duplicate key",
     // The limits of 1048576 buckets, and of the entry count.
     MapTooLarge = "map too large",

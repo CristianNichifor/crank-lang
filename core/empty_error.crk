@@ -1,0 +1,4 @@
+module core.empty_error
+
+// A container or channel that holds no item to hand out.
+pub error Error { Empty = "container empty" }

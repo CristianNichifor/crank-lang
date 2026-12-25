@@ -108,7 +108,7 @@ export fn scalar_utf8(out: mut []u8, scalar: u32) -> Error!usize
 ```
 
 - Each returns the number of bytes written at the start of `out`. Too small
-  a slice fails with `format: buffer full` and writes nothing. A slice of at
+  a slice fails with `output buffer full` and writes nothing. A slice of at
   least the matching `*_MAX` constant cannot fail; where the length is a
   compile-time constant the check is removed by the existing range proofs.
 - Non-decimal radices print the two's-complement bits of signed values with
@@ -174,7 +174,7 @@ export fn repeat(out: mut Writer, value: u8, count: usize) -> Error!void
   bytes (`F64_SHORTEST_MAX` rounded up), checked at construction when the
   length is constant and by a failing first write otherwise; a number is
   never split across a drain.
-- `slice_writer`: a full scratch fails with `format: buffer full`. Bytes
+- `slice_writer`: a full scratch fails with `output buffer full`. Bytes
   written before the failure stay; `written` returns them. Nothing is
   silently truncated.
 - `stream_writer`: a full scratch is written to the stream; the stream's
@@ -335,7 +335,7 @@ try format.write(mut w, "{}: {:>8} items, {:.2} ms, {?}\n", name, count, elapsed
   error values do not carry formatted text. This keeps the failure path free
   of allocation and matches typed errors section 4.6.
 - Errors produced here are ordinary error values with fixed messages:
-  `format: buffer full`, `format: invalid scalar value`,
+  `output buffer full`, `format: invalid scalar value`,
   `format: precision too large`, `format: fill is not ASCII`; sink errors
   pass through unchanged. No formatting operation traps beyond the existing
   checked rules. With typed errors these become `format.Error` variants with

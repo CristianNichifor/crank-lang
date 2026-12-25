@@ -3,6 +3,7 @@ module core.unicode
 import "core:unicode_data" as data
 import "core:format_digits"
 import "core:utf8"
+import "core:room_error"
 
 pub const VERSION: str = "16.0.0"
 
@@ -11,8 +12,8 @@ impl Equal for Transform from fields
 
 pub error Error {
     include utf8.Error,
+    include room_error.Error,
     ScratchFull = "Unicode scalar workspace full",
-    NoRoom = "Unicode byte output full",
 }
 
 // tools/gen_unicode.py stores four little-endian base-56 digits per integer.

@@ -1,11 +1,13 @@
 module core.binary
 
+import "core:room_error"
+
 pub enum Endian { Little, Big }
 impl Equal for Endian from fields
 
 pub error Error {
+    include room_error.Error,
     Truncated = "incomplete binary integer",
-    NoRoom = "binary output too short",
 }
 
 // Validate the whole field before computing any index or writing a byte.

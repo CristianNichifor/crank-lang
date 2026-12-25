@@ -2,11 +2,12 @@ module core.text
 
 import "base:mem"
 import "core:utf8"
+import "core:index_error"
 
 pub error Error {
     include mem.Error,
     include utf8.Error,
-    IndexOutOfRange = "index out of range",
+    include index_error.Error,
 }
 
 // Valid UTF-8 owned by this module. The field is private and every constructor

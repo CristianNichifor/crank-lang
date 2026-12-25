@@ -32,7 +32,7 @@ DIRECT_REQUIRED = {
     "tests/pass/view-payloads.crk", "tests/trap/view-payloads-bounds.crk",
     "tests/pass/option-views.crk", "tests/trap/option-views-bounds.crk",
     "tests/pass/syntax-mix-control.crk", "tests/pass/level-report.crk",
-    "tests/pass/error-include.crk", "tests/pass/error-include-same-message.crk",
+    "tests/pass/error-include.crk", "tests/pass/error-include-same-message.crk", "tests/pass/shared-reason-errors.crk",
     "tests/pass/error-void-calls.crk", "tests/trap/error-include-bounds.crk", "tests/pass/error-include-diamond.crk",
     "tests/pass/error-memory.crk", "tests/trap/error-memory-bounds.crk",
     "tests/pass/error-data.crk", "tests/pass/error-data-ranges.crk", "tests/pass/error-data-joined.crk",

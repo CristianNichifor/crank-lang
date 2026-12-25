@@ -1,0 +1,6 @@
+module core.room_error
+
+// Too little output space, shared by every core module that writes into a
+// caller's slice. Each includes this enum, so one program can include them all
+// and write the reason as Error.NoRoom of any of them.
+pub error Error { NoRoom = "output buffer full" }

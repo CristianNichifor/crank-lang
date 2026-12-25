@@ -1,0 +1,4 @@
+module core.full_error
+
+// A container of fixed capacity, or a channel, that takes no more items.
+pub error Error { Full = "container full" }
