@@ -123,9 +123,10 @@ def unchunk(data):
         if int(digits[:16] or b"0", 16) > BODY - len(body): raise Refused(413)
         if len(digits) > 16 or not digits and data: raise Refused(400)
         # Extensions are ignored and trailers dropped (RFC 9112, 7.1.1 and 7.1.2).
-        text = re.match(rb"(;[\t -~\x80-\xff]*)?", data[len(digits):])[0]
+        text = re.match(rb"[\t ]*(;[\t -~\x80-\xff]*)?", data[len(digits):])[0]
         dropped(len(text))
-        _, data = line_of(data, rb"[0-9A-Fa-f]*(;[\t -~\x80-\xff]*)?")
+        if not data[len(digits):].strip(b" \t"): raise Cut
+        _, data = line_of(data, rb"[0-9A-Fa-f]*([\t ]*;[\t -~\x80-\xff]*)?")
         count = int(digits, 16)
         if not count: break
         body += data[:count]

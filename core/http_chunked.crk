@@ -12,7 +12,7 @@ pub error Error {
     OutputTooSmall = "insufficient space for complete chunk",
 }
 
-enum Phase { Size, SizeLF, Data, DataCR, DataLF, FinalCR, FinalLF, Extension, TrailerName, TrailerValue, TrailerLF, Done, Failed }
+enum Phase { Size, SizeSpace, SizeLF, Data, DataCR, DataLF, FinalCR, FinalLF, Extension, TrailerName, TrailerValue, TrailerLF, Done, Failed }
 impl Equal for Phase from fields
 
 pub type Reader {
@@ -78,6 +78,9 @@ export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progr
             } else if b == ';' and reader.lenient and reader.digits > 0 {
                 try take_extra(mut reader)
                 phase = Phase.Extension
+            } else if (b == 32 or b == 9) and reader.lenient and reader.digits > 0 {
+                try take_extra(mut reader)
+                phase = Phase.SizeSpace
             } else {
                 if reader.digits == 16 { fail Error.Invalid }
                 let digit = try hex(b)
@@ -87,6 +90,11 @@ export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progr
                 if reader.remaining > reader.budget { fail Error.BodyLimit }
                 reader.digits += 1
             }
+        } else if phase == Phase.SizeSpace {
+            // Only before a semicolon (RFC 9112, 7.1.1): what else follows may be read as another size.
+            if b != ' ' and b != 9 and b != ';' { fail Error.Invalid }
+            try take_extra(mut reader)
+            if b == ';' { phase = Phase.Extension }
         } else if phase == Phase.SizeLF {
             if b != 10 { fail Error.Invalid }
             reader.digits = 0

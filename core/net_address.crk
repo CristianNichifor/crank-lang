@@ -33,14 +33,22 @@ fn decimal(data: []u8, limit: u32, invalid: Error) -> Error!u32 {
 /// 0..255, with no leading zero except the single digit zero.
 pub fn parse_ipv4(data: []u8) -> Error!IPv4Address {
     mut octets = [4]u8 { repeat 0 }
-    let parts = bytes.split(data, '.')
-    mut count: usize = 0
-    for part in parts {
-        if count == 4 { fail Error.InvalidAddress }
-        octets[count] = (try decimal(part, 255, Error.InvalidAddress)) as u8
-        count += 1
+    mut at: usize = 0
+    for i in 0..4 {
+        let start = at
+        mut value: u16 = 0
+        while at < data.len and data[at] != '.' {
+            let digit = data[at]
+            if digit < '0' or digit > '9' or at != start and value == 0 { fail Error.InvalidAddress }
+            value = value * 10 + (digit - '0') as u16
+            if value > 255 { fail Error.InvalidAddress }
+            at += 1
+        }
+        // A dot follows each octet but the last.
+        if at == start or (at < data.len) != (i < 3) { fail Error.InvalidAddress }
+        octets[i] = value as u8
+        at += 1
     }
-    if count != 4 { fail Error.InvalidAddress }
     return IPv4Address { octets }
 }
 
@@ -113,7 +121,8 @@ pub fn parse_ipv6(data: []u8) -> Error!IPv6Address {
             used += 4
             break
         }
-        bytes.write_be(u16, mut octets, used, word)
+        octets[used] = (word >> 8) as u8
+        octets[used + 1] = (word & 255) as u8
         used += 2
         if at == data.len { break }
         at += 1

@@ -99,7 +99,7 @@ fn rejected(head: []u8) -> bool {
 }
 
 test "drop extensions and trailers within one limit at any split" {
-    let wire = view("4;a=\"b;c\"\r\nWiki\r\n0 ;x\r\n\r\n")
+    let wire = view("4;a=\"b;c\"\r\nWiki\r\n0 \t;x\r\n\r\n")
     let whole = view("4;a=\"b\t\"\r\nWiki\r\n0;x\r\nX-Sum: 1\r\nEmpty:\r\n\r\nGET")
     for split in 0..whole.len - 3 {
         mut reader = chunks.dropping_extras(4, 4, 23)
@@ -110,8 +110,18 @@ test "drop extensions and trailers within one limit at any split" {
         assert(view(out) == view("Wiki"))
     }
     assert(dropped(whole, 22, chunks.Error.ExtrasLimit))
-    // White space before the semicolon is refused, also here.
-    assert(dropped(wire, 99, chunks.Error.Invalid))
+    // White space counts, and may only stand before a semicolon.
+    for split in 0..wire.len {
+        mut reader = chunks.dropping_extras(4, 4, 12)
+        mut out = [4]u8 { repeat 0 }
+        let a = try chunks.feed(mut reader, wire[0..split], mut out[0..])
+        let b = try chunks.feed(mut reader, wire[split..wire.len], mut out[a.written..])
+        assert(b.done and a.consumed + b.consumed == wire.len)
+    }
+    assert(dropped(wire, 11, chunks.Error.ExtrasLimit))
+    for size in [7]str { "1 2\r\n", "1 \r\n", "1\t\r\n", "1 \n;a\r\n", " 1\r\n", " ;a\r\n", "1 a;b\r\n" } {
+        assert(dropped(view(size), 99, chunks.Error.Invalid))
+    }
     assert(dropped("1;a\nb\r\n", 99, chunks.Error.Invalid))
     assert(dropped("1;a\rb\r\n", 99, chunks.Error.Invalid))
     assert(dropped(";a\r\n", 99, chunks.Error.Invalid))
