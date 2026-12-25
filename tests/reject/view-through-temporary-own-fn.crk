@@ -1,0 +1,20 @@
+// expect: E172
+// A call of an own fn evaluates all arguments before it starts, as every call does.
+import "base:mem"
+
+type Doc { text: Buffer(u8) }
+type Cursor { text: []u8, at: usize }
+fn cursor(text: []u8) -> Cursor { return Cursor { text, at: 0 } }
+fn rest(c: ref Cursor) -> []u8 { return c.text }
+fn make() -> mem.Error!Doc { mut heap = system_allocator() return Doc { text: try buffer.fill(mut heap, 3, 1 as u8) } }
+fn grow(d: mut Doc) -> usize { for _ in 0..40 { buffer.push(mut d.text, 200) catch return 0 } return 0 }
+error Error { include mem.Error, include mem.ArenaError }
+
+fn work() -> Error!void {
+    mut d = try make()
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 4096)
+    let show = try closure_in(mut space, fn [](v: []u8, n: usize) -> usize { print(v[0]) return n })
+    print(show(rest(cursor(view(d.text))), grow(mut d)))
+}
+fn main() { work() catch return }

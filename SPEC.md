@@ -1433,7 +1433,9 @@ allocation domains remain retained. See [owning slices](docs/reference/owning-sl
 
 A function may return `[]T` originating only from its read-only slice or `ref`
 parameters. For a ref-backed result to be stored or returned, the caller must supply an
-exact-type stable place, not a temporary expression or an argument adaptation. Returned views retain
+exact-type stable place, not a temporary expression or an argument adaptation. In
+`show(rest(cursor(view(d.text))), grow(mut d))` the cursor is a temporary: its view may be used
+within the statement, and it borrows `d` like the view it was made from (E172). Returned views retain
 the caller storage and its allocation-domain dependencies.
 The compiler infers a set of possible parameter origins, including across recursive
 calls and branches. Calls substitute the actual backing bindings for those origins.

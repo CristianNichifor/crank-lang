@@ -1003,7 +1003,8 @@ class Origins:
                     result.add(STATIC if index == STATIC else TEMPORARY)
                 elif function.attrs['params'][index].attrs.get('readonly') and not self.stable_ref_result_argument(
                         arguments[index], function.attrs['params'][index].attrs['type']):
-                    result.add(TEMPORARY)
+                    # The record ends with the call, but what its views show does not: a write must still see it.
+                    result.update(actual_origins[index] | {TEMPORARY})
                 else:
                     result.update(actual_origins[index] - (self.beside_view(arguments[index]) if self.rebinding else set()))
                     owner = self.place_identity(arguments[index])

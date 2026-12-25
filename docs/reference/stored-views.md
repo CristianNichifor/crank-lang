@@ -159,6 +159,10 @@ fallback adds its own. Nothing else changes about how long a view may live.**
   element, a capture or a context field (E120, E713).
 - A call given a view of a temporary returns a view of a temporary, which no
   binding may hold (E171), also where the union has not been taken apart yet.
+- A view that a call reads out of a temporary record, enum or result ends with
+  the statement too. Until then it borrows all that the temporary could show:
+  `show(rest(cursor(view(d.text))), grow(mut d))` is E172, and so is a loop over
+  `rest(cursor(view(d.text)))` whose body changes `d`. No task gets it (E304).
 - A `mut` record local is rebound only to a record over the origins it was
   built with (E245). `crank_lang/semantics/origins.py` compares origin sets, so a shadowed name, a
   `try`, a fallback or a generic `mut T` parameter cannot hide another source.

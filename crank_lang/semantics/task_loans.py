@@ -11,7 +11,7 @@ from crank_lang.frontend.c_interop import is_c_function, is_c_pointer
 from crank_lang.frontend.frontend import Fault, Token, Ty, borrowed_type, core_module_path, expression_children
 from crank_lang.frontend.traits import source_name
 
-CONTEXT, UNSAFE_BLOCK, STATIC = -2, -4, -5  # origins.py
+TEMPORARY, CONTEXT, UNSAFE_BLOCK, STATIC = -1, -2, -4, -5  # origins.py
 
 # place: the binding and field path lent, or None for all of root. task: (name of the handle, spawn number).
 @dataclass(frozen=True)
@@ -259,7 +259,8 @@ def lend(origins, node, function, arguments, roots):
         place, owner = place_of(origins, actual), origins.place_identity(actual)
         held = {root for root in reached if root >= 0}
         if by_address and owner is not None: held.add(owner)
-        if not held and STATIC not in reached and (ty.name == "slice" or origins.view_value(ty) or by_address and origins.keeps_storage(actual)):
+        shows_view = ty.name == "slice" or origins.view_value(ty)
+        if TEMPORARY in reached and shows_view or not held and STATIC not in reached and (shows_view or by_address and origins.keeps_storage(actual)):
             raise Fault("E304", "This value is not task.Givable: it ends with the statement, before the task does", argument.token,
                         "Bind it with let first and pass the local.")
         exclusive = (lent or origins.writes_through(ty)
