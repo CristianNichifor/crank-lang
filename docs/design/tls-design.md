@@ -3,7 +3,9 @@
 Status: proposal.
 
 - Not built: everything in sections 2 to 7. No module, option or package named here exists unless the text says "today".
-- The owner approved the design work on 2026-12-25. Building needs a new approval.
+- Approved by the owner on 2026-12-25: slices 0, 1 and 2, for Linux only, on the system's OpenSSL. Slices 3 to 6, and
+  with them the pinned archives for macOS and Windows, need a new approval. The client stays experimental until
+  somebody outside the project has reviewed it.
 
 **Recommendation.** Wrap **OpenSSL**, written against the functions of 3.0 and tested on 3.5 LTS. Ship it as a separate
 pinned library named `tls`, not as part of `core:`. Link the system's copy on Linux and a pinned static archive on
