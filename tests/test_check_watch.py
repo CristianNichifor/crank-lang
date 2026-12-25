@@ -161,6 +161,56 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn([name.lower() for name in changed], [["app", "crank.toml"], ["app"]])
 
+    def test_a_file_that_is_another_one_only_while_it_is_checked(self):
+        """middle.crk is right when it is noted and when the check ends, and wrong when the check reads it; or the other way round."""
+        wrong, path, note, changed = PRIVATE.replace("return a + 1", "return missing"), self.folder / "middle.crk", check_watch.Files.note, check_watch.Files.changed
+        for store in (True, False):
+            for held, read, status in ((PRIVATE, wrong, 0), (wrong, PRIVATE, 1)):
+                for later in (False, True):
+                    with self.subTest(store=store, status=status, later=later):
+                        path.write_text(MIDDLE if later else held)
+                        turns = iter([lambda: path.write_text(read), lambda: path.write_text(held)])
+                        ready = [not later]
+                        def noted(files, asked):
+                            new = str(asked) not in files.held
+                            note(files, asked)
+                            if new and ready[0] and Path(asked) == path: next(turns, lambda: None)()
+                        def back(files, read=False):
+                            # The second turn follows the check that saw the first one.
+                            if ready[0] and path.read_text() != held: next(turns, lambda: None)()
+                            return changed(files, read)
+                        def edit():
+                            path.write_text(held)
+                            ready[0] = True
+                        whole = mock.patch.object(Watch, "stored", lambda watch, file: (None, None))
+                        with mock.patch.object(check_watch.Files, "note", noted), mock.patch.object(check_watch.Files, "changed", back):
+                            if not store: whole.start()
+                            try: rounds = Script(self, [self.entry], self.spaced(edit) if later else []).play()
+                            finally:
+                                if not store: whole.stop()
+                        self.assertEqual([found for found, _ in rounds], [0, status] if later else [status])
+                        self.assertIsNone(next(turns, None))
+
+    def test_a_file_that_was_another_one_in_every_check_of_a_round(self):
+        """The round answers at last, and the next look asks again."""
+        wrong, path, tries = PRIVATE.replace("return a + 1", "return missing"), self.folder / "middle.crk", []
+        path.write_text(PRIVATE)
+        note = check_watch.Files.note
+        def noted(files, asked):
+            new = str(asked) not in files.held
+            note(files, asked)
+            if new and len(tries) < check_watch.RETRIES and Path(asked) == path: path.write_text(wrong)
+        real = captured(crank.main, ["check", "--watch", "--json", str(self.entry)])
+        def check(stored):
+            answer = real(stored)
+            tries.append(answer[0])
+            if len(tries) <= check_watch.RETRIES: path.write_text(PRIVATE)
+            return answer
+        watch = Script(self, [self.entry], [], compare=False)
+        watch.check = check
+        with mock.patch.object(check_watch.Files, "note", noted): rounds = watch.play()
+        self.assertEqual(rounds, [(1, []), (0, ["middle.crk"])])
+
     def test_a_folder_and_a_file_with_an_old_stamp_give_one_answer(self):
         # As a rename that only changes case does on Windows: the time of the change is not in the stamp.
         stamp, middle = check_watch.stamp, self.folder / "middle.crk"

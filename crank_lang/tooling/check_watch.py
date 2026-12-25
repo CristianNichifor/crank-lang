@@ -85,6 +85,12 @@ class Files:
         seen, known = stamp(path), self.before.get(path)
         self.held[path] = known if known is not None and known[0] == seen else (seen, content(path, seen))
 
+    def doubt(self):
+        """Take each file for changed that was written since it was noted, also when it holds again what it held:
+        the check may have read it in between."""
+        for path, (seen, held) in self.held.items():
+            if held is not None and held[0] == "file" and stamp(path) != seen: self.held[path] = None, ("unknown",)
+
     def changed(self, read=False):
         """{path: (stamp, content)} of what is no longer as it was. With read, equal stamps are not believed."""
         found = {}
@@ -149,6 +155,7 @@ class Watch:
                 _as_a_new_process()
                 self.files.forget(changed)
                 with self.files: answer = self.check(self.stored)
+                self.files.doubt()
                 moved = self.files.changed()
                 if not moved: break
                 # Files changed under the check, so it may have seen half of an edit.
