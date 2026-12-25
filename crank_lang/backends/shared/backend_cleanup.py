@@ -191,6 +191,15 @@ class DestructionPlans:
             return DestructionPlan(ty, False)
         raise ValueError(f'Unknown destruction type: {ty}')
 
+    def ignored(self, drop) -> tuple:
+        """What the drop at the start of an arm that ignores its owners ends: (tag, plan of its payload) if the arm
+        has one variant, else (None, plan of the matched enum)."""
+        plan, tags = self.plan(drop.attrs['type']), drop.attrs['arm_tags']
+        payloads = {action.tag: action.payload for action in plan.actions if isinstance(action, OnVariant)}
+        if drop.attrs['tag_known']: return tags[0], payloads[tags[0]]
+        if plan.always: return None, plan
+        return None, replace(plan, actions=tuple(action for action in plan.actions if not isinstance(action, OnVariant) or action.tag in tags))
+
     def calls_drop(self, ty) -> bool:
         """True when destroying ty runs a Cleanup body, so a second destruction is observable."""
         return bool(self.drop_functions(ty))

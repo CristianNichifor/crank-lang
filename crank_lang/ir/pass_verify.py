@@ -277,6 +277,13 @@ class CleanupEvidence:
         previous = None
         actions = []
         for node in [*body, None]:
+            if node is not None and node.kind == "drop" and "arm_tags" in node.attrs:
+                # An arm ends the owners it ignores before its body, which cannot name the matched value.
+                if previous is not None or actions:
+                    failure("drop insertion", name, node, "an arm ends the matched value after its first statement")
+                if any(other.attrs.get("binding") == node.attrs["binding"] for other in nodes(body) if other is not node):
+                    failure("drop insertion", name, node, "an arm ends the matched value and reads it")
+                continue
             if node is not None and node.kind == "drop" and node.attrs.get("automatic"):
                 if previous is None:
                     failure("drop insertion", name, node, "automatic cleanup has no predecessor statement")
