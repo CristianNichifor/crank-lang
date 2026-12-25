@@ -1,0 +1,11 @@
+// expect: E160
+// Deferred calls run in reverse order: print would read what end took.
+import "base:mem"
+
+fn end(value: Buffer(u8)) {}
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let a = try buffer(u8, mut heap, 3)
+    defer print(a.len)
+    defer end(move a)
+}

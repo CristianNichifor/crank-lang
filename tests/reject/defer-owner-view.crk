@@ -1,0 +1,13 @@
+// expect: E172
+// show runs after end, which took the storage that it reads.
+import "base:mem"
+
+fn end(value: Buffer(u8)) {}
+fn show(text: []u8) { print(text.len) }
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let a = try buffer(u8, mut heap, 3)
+    let text: []u8 = view(a)
+    defer show(text)
+    defer end(move a)
+}

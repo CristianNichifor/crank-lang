@@ -1,0 +1,18 @@
+// expect: E160
+// What a deferred call takes cannot be replaced before the end of the block, also where a mut local can.
+import "base:cleanup"
+
+type Loud { id: i64 }
+
+impl cleanup.Cleanup for Loud {
+    fn cleanup(self: mut Self) { print(self.id) }
+}
+
+fn end(value: Loud) {}
+
+fn main() {
+    mut a = Loud { id: 1 }
+    defer end(move a)
+    a = Loud { id: 2 }
+    print(a.id)
+}

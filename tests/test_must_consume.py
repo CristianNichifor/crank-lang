@@ -70,31 +70,36 @@ class MustConsumeTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, b"11800\n")
 
-    @unittest.skipUnless(shutil.which("clang"), "Clang is required")
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
     def test_the_help_for_a_token_beside_storage_can_be_followed(self):
-        """A deferred call moves a host token, but not a record that also owns a Buffer: the help says what to do."""
+        """A deferred call takes a record of a host token and a Buffer, and ends both on every exit."""
         from tools.checks.conformance import checked
+        from tools.checks.fuzz_differential import execute_checked
         text = ('import "core:dir"\nimport "core:fs"\nimport "core:host" as core_host\n'
                 "type Side { name: Buffer(u8), root: core_host.DirectoryAccess }\n"
-                "fn end(side: Side) {\n    let Side { name: _name, root } = move side\n    dir.discard(move root)\n}\n"
-                "fn more() -> fs.Error!void {}\n"
-                "fn main(host: core_host.Host) -> fs.Error!void {\n    mut heap = system_allocator()\n"
-                '    let word = clone(mut heap, "a") catch return\n'
-                '    let side = Side { name: move word, root: try dir.open_path(host.anywhere, ".") }\nHERE    try more()\n}\n')
-        advice = "let Side { name, root } = move side"
+                "fn release(side: Side) {\n    let Side { name, root } = move side\n    print(name.len)\n    dir.discard(move root)\n}\n"
+                "fn more(fails: bool) -> fs.Error!void { if fails { fail fs.Error.NotFound } }\n"
+                "fn work(host: ref core_host.Host, fails: bool) -> fs.Error!void {\n    mut heap = system_allocator()\n"
+                '    let word = clone(mut heap, "ab") catch return\n'
+                '    let side = Side { name: move word, root: try dir.open_path(host.anywhere, ".") }\nHERE    try more(fails)\n'
+                "    print(side.name[0])\n}\n"
+                "fn main(host: core_host.Host) -> fs.Error!void {\n    try work(ref host, false)\n"
+                '    work(ref host, true) catch |e| { print(e) }\n    print("live", live_allocations())\n}\n')
+        advice = "defer release(move side)"
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "main.crk"
-            for line, code in (("", "E331"), ("    defer end(move side)\n", "E160")):
-                with self.subTest(code):
-                    path.write_text(text.replace("HERE", line))
-                    with self.assertRaises(Fault) as raised: checked(path)
-                    found = raised.exception.diagnostic
-                    self.assertEqual(found.code, code)
-                    self.assertIn("in name", found.hint)
-                    self.assertIn(advice, found.hint)
-                    self.assertNotIn("fs.discard", found.hint)
-            path.write_text(text.replace("HERE", f"    {advice}\n    defer dir.discard(move root)\n    print(name.len)\n"))
-            self.assertIsNone(fault(path))
+            path.write_text(text.replace("HERE", ""))
+            with self.assertRaises(Fault) as raised: checked(path)
+            found = raised.exception.diagnostic
+            self.assertEqual(found.code, "E331")
+            self.assertIn(advice, found.hint)
+            self.assertNotIn("fs.discard", found.hint)
+            path.write_text(text.replace("HERE", f"    {advice}\n"))
+            results = execute_checked(checked(path), Path(root), False)
+            for name in ("interpreter", "native"):  # the Wasm runner of this check grants no folder
+                with self.subTest(backend=name):
+                    self.assertEqual((results[name]["status"], results[name]["output"].decode().splitlines()),
+                                     ("exit:0", ["97", "2", "2", "Error.NotFound", "live 0"]))
 
     def test_marker_emits_no_code(self):
         """Z6: the fixture with and without the marker emits the same C and the same Wasm."""

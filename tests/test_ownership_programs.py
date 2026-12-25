@@ -96,6 +96,24 @@ class CompilerTests(unittest.TestCase):
         for backend in programs.SHARED:
             self.assertGreater(counts['run on ' + backend], 0)
 
+    def test_a_deferred_call_that_takes_an_owner(self):
+        from crank_lang.backends.shared.backend_cleanup import CleanupScheduler
+        body = [let('x1', 'T', 1), let('x2', 'B', 2), ('defer', ('call', 'endT', (('move', 'x1'),))),
+                ('if', ('bit', 0), [('defer', ('call', 'endB', (('move', 'x2'),))), ('fail',)], []),
+                ('for', None, 'c1', 3, [let('x3', 'T', 3), ('defer', ('call', 'endT', (('move', 'x3'),))),
+                                        ('if', ('less', 'c1', 1), [('continue', None)], []), ('break', None)], None),
+                ('print', ('read', 'x1', 'T'))]
+        program = drive(('caught', ('call', 'f0', (('arg', 0),)), []), ('live',), functions={'f0': ([], 'void', True, body)})
+        three, one = 'p 3\n~T 3\nend 0\n', 'p 1\n~T 1\nend 0\n'
+        self.assertEqual(programs.judge(program, [1]), ('right', 'p 2\nend 0\n' + one + 'live 0\nend 0\n'))
+        self.assertEqual(programs.judge(program, [0]), ('right', three * 2 + 'p 1\n' + one + 'live 0\nend 0\n'))
+        with tempfile.TemporaryDirectory() as work:
+            self.assertIsNone(programs.examine(program, work, programs.BACKENDS, (0, 1)))
+            # A compiler that also destroys at the exit what the deferred call took.
+            with patch.object(CleanupScheduler, 'forget', lambda *_, **__: None):
+                for backend in ('native', 'direct-wasm'):
+                    self.assertEqual(programs.examine(program, work, [backend], (0, 1))[0], backend + ': cleanup runs twice')
+
     def test_a_compiler_that_forgets_a_move_is_found_and_the_program_shrinks(self):
         from crank_lang.ir import ownership_verify
         from crank_lang.semantics.ownership import Ownership

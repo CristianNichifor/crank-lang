@@ -1,0 +1,19 @@
+// expect: E332
+// A Cleanup value is taken on every path that goes on or on none.
+import "base:cleanup"
+
+type Loud { id: i64 }
+
+impl cleanup.Cleanup for Loud {
+    fn cleanup(self: mut Self) { print(self.id) }
+}
+
+fn end(value: Loud) {}
+
+fn work(early: bool) {
+    let a = Loud { id: 1 }
+    if early { defer end(move a) }
+    print(1)
+}
+
+fn main() { work(true) }

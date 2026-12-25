@@ -264,7 +264,8 @@ A test fails when it ends with more live allocations than it began with.
 
 ## Cleanup: `defer`, `Cleanup`, `MustConsume`
 
-- `defer call(...)` runs at block exit, error exits included.
+- `defer call(...)` runs at block exit, error exits included. `defer end(move x)`
+  hands `x` over there; until then `x` can be used, but not moved.
 - `impl cleanup.Cleanup for T { fn cleanup(self: mut Self) { ... } }` (after
   `import "base:cleanup"`) runs once when the value is destroyed; it cannot fail.
 - `impl cleanup.MustConsume for T {}` makes leaving a value unconsumed E331. It

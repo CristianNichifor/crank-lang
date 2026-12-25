@@ -1,0 +1,22 @@
+// expect: E715
+// The Cleanup of guard runs after the deferred call and reads what the call took.
+import "base:mem"
+import "base:cleanup"
+
+type Guard { text: []u8 }
+
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print(self.text[0]) }
+}
+
+fn end(value: Buffer(u8)) {}
+
+fn guard_of(text: []u8) -> Guard { return Guard { text } }
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let a = try buffer(u8, mut heap, 3)
+    let guard = guard_of(view(a))
+    defer end(move a)
+    if guard.text.len == 3 { return }
+    print(guard.text.len)
+}

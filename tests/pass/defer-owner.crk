@@ -1,0 +1,240 @@
+// A deferred call takes an owner: every way out of its block ends the owner once, there and nowhere else.
+import "base:mem"
+import "base:cleanup"
+
+type Box { bytes: Buffer(u8), id: i64 }
+type Loud { id: i64 }
+impl cleanup.Cleanup for Loud { fn cleanup(self: mut Self) { print("drop", self.id) } }
+type Must { bytes: Buffer(u8) }
+impl cleanup.MustConsume for Must {}
+type Guard { seen: []u8 }
+impl cleanup.Cleanup for Guard { fn cleanup(self: mut Self) { print("guard", self.seen[0]) } }
+enum Slot { Empty, Held(Buffer(u8)) }
+
+error Error { include mem.Error, Stop }
+
+fn bytes(n: usize) -> mem.Error!Buffer(u8) { mut heap = system_allocator() return try buffer(u8, mut heap, n) }
+fn box(id: i64) -> mem.Error!Box { return Box { bytes: try bytes(4), id } }
+fn end(value: Box) { print("end", value.id) }
+fn end_bytes(value: Buffer(u8)) { print("end", value.len) }
+fn end_loud(value: Loud) { print("end", value.id) }
+fn end_must(value: Must) { let Must { bytes: held } = move value print("end", held.len) }
+fn show(text: []u8) { print("show", text.len) }
+fn guard(text: []u8) -> Guard { return Guard { seen: text } }
+
+fn end_guard(value: Guard) { print("end guard", value.seen.len) }
+fn pick(a: Buffer(u8), b: Buffer(u8)) -> Buffer(u8) { print(b.len) return move a }
+fn taken(a: Buffer(u8)) -> bool { return a.len == 3 }
+
+fn step(how: i64, at: i64) -> Error!i64 {
+    if how == at { fail Error.Stop }
+    return at
+}
+
+fn exits(how: i64, given: Loud) -> Error!i64 {
+    defer end_loud(move given)
+    let early = try step(how, 0)
+    mut a = try box(1)
+    defer end(move a)
+    mut b = Loud { id: 2 }
+    defer print("before b")
+    let c = Must { bytes: try bytes(4) }
+    defer end_must(move c)
+    a.id += try step(how, 1)
+    a.bytes = try bytes(9)
+    for round in 0..4 as i64 {
+        let inner = Loud { id: 10 + round }
+        defer end_loud(move inner)
+        let other = try box(20 + round)
+        defer end(move other)
+        if round == 0 { continue }
+        if how == 2 { return inner.id }
+        if how == 3 and round == 2 { break }
+        b.id += try step(how, 4 + round)
+    }
+    if how == 8 {
+        defer end_loud(move b)
+        print("branch")
+        return try step(how, 8)
+    }
+    print("tail", b.id)
+    return a.id + early
+}
+
+fn temporary_ends() -> mem.Error!void {
+    let a = try bytes(3)
+    defer end_bytes(move a)
+    let n = guard(view(a)).seen.len
+    let c = try bytes(n)
+    print(c.len)
+}
+
+fn match_payload() -> mem.Error!void {
+    let a = Slot.Held(try bytes(3))
+    match move a {
+        Slot.Held(v) {
+            defer end_bytes(move v)
+            print(v.len)
+        }
+        Slot.Empty {
+            print(0)
+        }
+    }
+}
+
+fn cleanup_both() -> mem.Error!void {
+    let a = Loud { id: 1 }
+    if (try bytes(1)).len == 1 {
+        defer end_loud(move a)
+        print(1)
+    } else {
+        end_loud(move a)
+    }
+}
+
+fn cleanup_leaves() -> mem.Error!void {
+    let a = Loud { id: 1 }
+    let b = try bytes(1)
+    if b.len == 2 {
+        defer end_loud(move a)
+        return
+    }
+    print(a.id)
+}
+
+fn cleanup_return() -> mem.Error!void {
+    let a = Loud { id: 1 }
+    let b = try bytes(1)
+    if b.len == 1 {
+        defer end_loud(move a)
+        let c = try bytes(2)
+        if c.len == 2 {
+            return
+        }
+        print(3)
+    } else {
+        end_loud(move a)
+    }
+    print(2)
+}
+
+fn flat_branch() -> mem.Error!void {
+    for how in 0..2 {
+        let a = try bytes(3)
+        if how == 1 {
+            defer end_bytes(move a)
+            print(1)
+        }
+        print("after")
+    }
+}
+
+fn guard_taken() -> mem.Error!void {
+    mut a = try bytes(3)
+    defer end_bytes(move a)
+    let g = guard(view(a))
+    defer end_guard(move g)
+    let c = try bytes(1)
+    print(c.len, g.seen.len)
+}
+
+fn guard_last_use() -> mem.Error!void {
+    let a = try bytes(3)
+    let g = guard(view(a))
+    defer end_bytes(move a)
+    print(g.seen.len)
+}
+
+fn view_later() -> mem.Error!void {
+    let a = try bytes(3)
+    defer end_bytes(move a)
+    let seen: []u8 = view(a)
+    defer show(seen)
+    print(seen.len)
+}
+
+fn wrapped() -> mem.Error!void {
+    let a = try bytes(3)
+    let b = try bytes(2)
+    defer end(Box { bytes: pick(move a, move b), id: 4 })
+    print(a.len + b.len)
+}
+
+fn nested_scopes() -> mem.Error!void {
+    let a = Loud { id: 1 }
+    defer end_loud(move a)
+    if a.id == 1 {
+        let b = Loud { id: 2 }
+        defer end_loud(move b)
+        for i in 0..3 as i64 {
+            let c = Loud { id: 10 + i }
+            defer end_loud(move c)
+            if i == 1 {
+                break
+            }
+        }
+        print(b.id)
+    }
+    print(a.id)
+}
+
+fn conditional() -> mem.Error!void {
+    for how in 0..2 {
+        let a = try bytes(3)
+        let b = try bytes(5)
+        defer print(how == 1 and taken(move a), b.len)
+    }
+}
+
+fn must() -> mem.Error!void {
+    let a = Must { bytes: try bytes(1) }
+    defer end_must(move a)
+    let b = try bytes(3)
+    print(b.len)
+}
+
+fn changed() -> mem.Error!void {
+    mut a = try box(1)
+    defer end(move a)
+    a.id = 7
+    a.bytes = try bytes(9)
+    print(a.bytes.len)
+}
+
+fn main() -> mem.Error!void {
+    for how in 0..11 as i64 {
+        let got = exits(how, Loud { id: 100 }) catch |e| {
+            print("failed", how, e, live_allocations())
+            continue
+        }
+        print("got", how, got, live_allocations())
+    }
+    try temporary_ends()
+    print("temporary-ends", live_allocations())
+    try match_payload()
+    print("match-payload", live_allocations())
+    try cleanup_both()
+    print("cleanup-both", live_allocations())
+    try cleanup_leaves()
+    print("cleanup-leaves", live_allocations())
+    try cleanup_return()
+    print("cleanup-return", live_allocations())
+    try flat_branch()
+    print("flat-branch", live_allocations())
+    try guard_taken()
+    print("guard-taken", live_allocations())
+    try guard_last_use()
+    print("guard-last-use", live_allocations())
+    try view_later()
+    print("view-later", live_allocations())
+    try wrapped()
+    print("wrapped", live_allocations())
+    try nested_scopes()
+    print("nested-scopes", live_allocations())
+    try conditional()
+    print("conditional", live_allocations())
+    try must()
+    print("must", live_allocations())
+    try changed()
+    print("changed", live_allocations())
+}

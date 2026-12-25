@@ -916,7 +916,8 @@ one of two paths may get a value too, unless its type has a `Cleanup` impl or mu
 be consumed; those need the same state on every path (E332, E331, see "Infallible
 destruction" and "Values that must be consumed"). A view of the old value may not be
 used afterwards (E172), and a task that has it on loan must be joined first (E172).
-A pending deferred call reads the value that the name holds at the exit. An arena
+A pending deferred call that borrows the name reads the value it holds at the exit; a name that
+one takes (`defer end(move name)`) cannot get another value (E160). An arena
 itself cannot be replaced, since other owners may take their storage from it (E160).
 
 Replacing a whole owner through a `mut` parameter, a mutable alias or an element, or
@@ -1524,10 +1525,25 @@ Deferred calls run in reverse order before destruction of owners retained to tha
 declaration; values are evaluated at scope exit. A deferred call may not write or move storage
 that the code reached by that exit still views: what follows the block, the code after the loop
 for `break`, the next step for `continue` (E172, E715). Deferred calls must return void,
-cannot use `try`, and cannot transfer an existing owner (a host token is the
-exception, see "Values that must be consumed"). Runtime traps and process termination bypass guest owner cleanup and defers.
+and cannot use `try`. Runtime traps and process termination bypass guest owner cleanup and defers.
 A trap during a defer stops the remaining cleanup. Use a fresh instance when complete reclamation after a trap is required;
 stack reset on reentry does not reclaim abandoned owners.
+
+A deferred call may take a complete local or owned parameter: `defer end(move x)`,
+whether `x` owns storage, holds a host token or both. From that line to the end of the
+block, `x` can be read, lent and changed, but not moved or replaced (E160). At
+every exit of the block that follows the line the call takes the value `x` has then, in the place that the
+call has among the deferred calls, and `x` is not destroyed again. An exit
+before the line destroys `x` as usual. A call that is registered earlier runs later, so it cannot use `x`
+(E160). What a view of `x` reaches may not be used after the call: not by the code after the
+block, by a returned value, by a call registered earlier, or by a `Cleanup` that runs after the
+deferred calls (E172, E715).
+
+The block that holds the `defer` need not be the one that declares `x`. After that block `x` is
+moved, as by an ordinary move at its end: a branch takes it on its own path only,
+with E331 and E332 where the paths meet. A `defer` in a loop body cannot take an
+`x` declared outside the loop, whatever leaves the loop (E160): each
+iteration would take it again.
 
 ### Destruction order
 
@@ -1542,7 +1558,8 @@ each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds,
 2. Locals dying at the same statement: reverse declaration order.
 3. Scope exit (fall-through, `return`, `break`, `continue`, `try` propagation),
    per scope from inner to outer: deferred calls last in, first out, then the
-   remaining owners in reverse registration order.
+   remaining owners in reverse registration order. An owner that a deferred
+   call took is not among them.
 4. Record: owning fields in reverse declaration order.
 5. Enum: the active variant's payload, then the tag is cleared.
 6. Fixed array and buffer: elements by ascending index; a buffer then releases
@@ -1585,12 +1602,10 @@ into a record or enum payload, a callee, a task or the caller. A consuming
 leaving such a payload unbound (`_`, or a wildcard arm that covers it) is E331.
 An enum with a token payload is move-only, like a record with a token field.
 
-A deferred call may consume a host token: `defer fs.discard(move file)`. This
+A deferred call may consume such a value: `defer fs.discard(move file)`, or
+`defer close_side(move side)` for a record of a token and a `Buffer`. This
 discharges the obligation for every exit of the block, the error path included.
-Until the block ends the token stays usable but cannot be moved again (E160);
-after it the token is gone. A `defer` in a loop body cannot consume a token
-declared outside the loop (E160), and one in a branch consumes it on that path
-only. Any value that owns storage still cannot be moved by a `defer`.
+The rules are those of any owner that a deferred call takes ("Evaluation and cleanup").
 
 ### Infallible destruction
 
