@@ -48,26 +48,34 @@ class Transport(unittest.TestCase):
         subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-pthread", "-Wall", "-Wextra",
                         "-Werror", str(APP / "server.c"), str(APP / "transport" / "stub.c"),
                         "-o", str(server)], check=True)
-        with socket.socket() as a, socket.socket() as b:
-            a.bind((HOST, 0))
-            b.bind((HOST, 0))
-            cls.port, cls.extra = a.getsockname()[1], b.getsockname()[1]
-        cls.server = subprocess.Popen([server], env=dict(os.environ, HOST=HOST, PORT=str(cls.port),
-                                      EXTRA_PORT=str(cls.extra), WORKERS="4", MAX_INFLIGHT="64"))
-        cls.addClassCleanup(cls.shutdown)
-        for _ in range(100):
-            try:
-                cls.connect().close()
-                return
-            except ConnectionRefusedError:
-                time.sleep(0.02)
-        raise TimeoutError("reactor startup")
+        for _ in range(5):
+            with socket.socket() as a, socket.socket() as b:
+                a.bind((HOST, 0))
+                b.bind((HOST, 0))
+                cls.port, cls.extra = a.getsockname()[1], b.getsockname()[1]
+            cls.server = subprocess.Popen([server], env=dict(os.environ, HOST=HOST, PORT=str(cls.port),
+                                          EXTRA_PORT=str(cls.extra), WORKERS="4", MAX_INFLIGHT="64"))
+            until = time.monotonic() + 30
+            # It ends at once if another test took one of the ports in between.
+            while cls.server.poll() is None:
+                try:
+                    cls.connect().close()
+                except ConnectionRefusedError:
+                    if time.monotonic() > until:
+                        cls.server.kill()
+                        cls.server.wait()
+                        raise TimeoutError("reactor startup")
+                    time.sleep(0.02)
+                else:
+                    cls.addClassCleanup(cls.shutdown)
+                    return
+        raise RuntimeError(f"reactor exited with {cls.server.returncode}")
 
     @classmethod
     def shutdown(cls):
         cls.server.terminate()
         try:
-            code = cls.server.wait(5)
+            code = cls.server.wait(30)
             if code:
                 raise RuntimeError(f"server exited with {code}")
         finally:
@@ -77,7 +85,7 @@ class Transport(unittest.TestCase):
 
     @classmethod
     def connect(cls, port=None):
-        return socket.create_connection((HOST, port or cls.port), timeout=5)
+        return socket.create_connection((HOST, port or cls.port), timeout=30)
 
     def test_fragmented_body_pipeline_and_close(self):
         message = b"POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 6\r\n\r\n"

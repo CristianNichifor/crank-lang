@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -10,7 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts import ci_stream, ci_verify
 from tools.checks import conformance
@@ -42,7 +43,7 @@ class CIStreamTests(unittest.TestCase):
                              stdout_log=self.out_log, stderr_log=self.err_log,
                              stdout=kwargs.pop('stdout', io.BytesIO()),
                              stderr=kwargs.pop('stderr', io.BytesIO()),
-                             timeout=kwargs.pop('timeout', 8), **kwargs)
+                             timeout=kwargs.pop('timeout', 60), **kwargs)
 
     def test_both_streams_arrive_before_exit_and_complete_binary_logs_survive(self):
         stdout, stderr = ObservedBytes(b'early-out'), ObservedBytes(b'early-err')
@@ -66,14 +67,14 @@ os.write(2,b'E'*131072+b'last-err\\n')
         worker = threading.Thread(target=execute)
         worker.start()
         try:
-            self.assertTrue(stdout.seen.wait(3), 'stdout stayed buffered until exit')
-            self.assertTrue(stderr.seen.wait(3), 'stderr stayed buffered until exit')
+            self.assertTrue(stdout.seen.wait(30), 'stdout stayed buffered until exit')
+            self.assertTrue(stderr.seen.wait(30), 'stderr stayed buffered until exit')
             self.assertFalse(done.is_set(), 'child exited before release')
             self.assertEqual(self.out_log.read_bytes(), b'early-out\xff\x00\n')
             self.assertEqual(self.err_log.read_bytes(), b'early-err\xfe\x00\n')
         finally:
             gate.touch()
-            worker.join(10)
+            worker.join(30)
         self.assertFalse(worker.is_alive(), 'stream runner did not finish')
         self.assertEqual(errors, [])
         self.assertEqual(len(results), 1)
@@ -106,13 +107,13 @@ os.write(2,b'E'*131072+b'last-err\\n')
         worker = threading.Thread(target=execute)
         worker.start()
         try:
-            self.assertTrue(stderr.seen.wait(3), 'quiet phase gave no progress heartbeat')
+            self.assertTrue(stderr.seen.wait(30), 'quiet phase gave no progress heartbeat')
             self.assertTrue(worker.is_alive(), 'heartbeat arrived only after exit')
             self.assertEqual(self.out_log.read_bytes(), b'')
             self.assertEqual(self.err_log.read_bytes(), b'')
         finally:
             (self.root/'release').touch()
-            worker.join(10)
+            worker.join(30)
         self.assertFalse(worker.is_alive())
         self.assertEqual(errors, [])
         self.assertEqual(results[0].returncode, 0)
@@ -133,24 +134,30 @@ os.write(2,b'E'*131072+b'last-err\\n')
     def test_timeout_kills_descendant_after_leader_exits_with_open_pipes(self):
         pidfile = self.root / 'descendant.pid'
         descendant = "import os,time;from pathlib import Path;Path('descendant.pid').write_text(str(os.getpid()));print('descendant ready',flush=True);time.sleep(60)"
-        code = f"import subprocess,sys;subprocess.Popen([sys.executable,'-u','-c',{descendant!r}]);print('leader exits',flush=True)"
+        code = f"import os,subprocess,sys;subprocess.Popen([sys.executable,'-u','-c',{descendant!r}]);print('leader exits',os.getpid(),flush=True)"
+        def alive(pid):
+            try: return '\nState:\tZ' not in Path(f'/proc/{pid}/status').read_text()
+            except (FileNotFoundError, ProcessLookupError): return False
+        def clock():
+            """The time limit passes when both have said their word and the leader has ended, however long that takes."""
+            leader = re.search(rb'leader exits (\d+)\n', self.out_log.read_bytes()) if self.out_log.exists() else None
+            ready = leader and b'descendant ready\n' in self.out_log.read_bytes() and not alive(int(leader[1]))
+            return time.monotonic() + (60 if ready else 0)
         try:
             started = time.monotonic()
-            result = self.run_child(code, timeout=1.5)
+            with patch.object(ci_stream, 'time', Mock(monotonic=clock)):
+                result = self.run_child(code, timeout=40)
             self.assertEqual(result.returncode, 124)
             self.assertEqual(result.child_returncode, 0)
             self.assertTrue(result.timed_out)
             self.assertTrue(pidfile.exists(), 'descendant never reached probe')
             pid = int(pidfile.read_text())
             # The kill is sent, not yet done, when run_child returns.
-            def alive():
-                try: return '\nState:\tZ' not in Path(f'/proc/{pid}/status').read_text()
-                except (FileNotFoundError, ProcessLookupError): return False
-            limit = time.monotonic() + 5
-            while alive() and time.monotonic() < limit: time.sleep(0.01)
-            self.assertFalse(alive(), 'descendant survived process-group timeout')
+            limit = time.monotonic() + 30
+            while alive(pid) and time.monotonic() < limit: time.sleep(0.01)
+            self.assertFalse(alive(pid), 'descendant survived process-group timeout')
             self.assertLess(time.monotonic() - started, 50, 'descendant ended by itself')
-            self.assertIn(b'leader exits\n', self.out_log.read_bytes())
+            self.assertIn(b'leader exits ', self.out_log.read_bytes())
             self.assertIn(b'descendant ready\n', self.out_log.read_bytes())
         finally:
             # Clean up only this probe's descendant if a regression leaves it.

@@ -268,7 +268,9 @@ class SideEffectTests(Case):
         def work(parses, writer, memory, share):
             # Hold a.crk, so that the loader has to look ahead at z.crk meanwhile.
             number = parses._claim(share=share)
-            time.sleep(0.3)
+            until = time.monotonic() + 30
+            claimed = parallel_parse._ASKED.size + 2
+            while parses._table[claimed] != parallel_parse.LOADER and time.monotonic() < until: time.sleep(0.001)
             os.write(writer, parallel_parse._FRAME.pack(number, 0, 0, 0))
         for source, expected in (("export fn a( {}\n", Fault), ("export fn a() {}\n", ValueError)):
             self.write("a.crk", source)

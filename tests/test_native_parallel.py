@@ -137,14 +137,17 @@ class FakeCompilerTests(unittest.TestCase):
         return {path.name: path.read_bytes() for path in self.cache.iterdir()}
 
     def test_compiles_overlap_up_to_the_job_bound(self):
-        lock, active, peak = threading.Lock(), [0], [0]
+        changed, active, peak = threading.Condition(), [0], [0]
         def run(command, **kwargs):
-            with lock:
+            with changed:
                 active[0] += 1
                 peak[0] = max(peak[0], active[0])
-            time.sleep(0.05)
+                changed.notify_all()
+                # The first ones wait until three overlap, however late the threads start.
+                changed.wait_for(lambda: peak[0] >= 3, timeout=30)
+            time.sleep(0.05)  # time for a fourth one, which must not come
             self.compile_ok(command, **kwargs)
-            with lock:
+            with changed:
                 active[0] -= 1
         self.build(3, run)
         self.assertEqual(peak[0], 3)
