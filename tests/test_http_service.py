@@ -553,7 +553,7 @@ class ServiceTests(unittest.TestCase):
         listens = f"0100007F:{address[1]:04X} 00000000:0000 0A"
         until = time.monotonic() + 120
         while listens not in Path("/proc/net/tcp").read_text():
-            self.assertIsNone(host.poll())
+            if host.poll() is not None: self.fail(f"crank-stream ended with {host.returncode}: {host.stderr.read()}")
             self.assertLess(time.monotonic(), until)
             time.sleep(0.05)
         peer.settimeout(120)
@@ -564,7 +564,12 @@ class ServiceTests(unittest.TestCase):
             for backend in ("native", "interpreter", "wasm", "direct-wasm"):
                 if "wasm" in backend and not shutil.which("node"): continue
                 with self.subTest(backend=backend), socket.socket() as first, socket.socket() as second, socket.socket() as own:
-                    for one in (first, second, own): one.bind(("127.0.0.1", 0))
+                    for one in (first, second): one.bind(("127.0.0.1", 0))
+                    # It is free until the program has started: below the ports that the system gives to connections, so that none of them takes it.
+                    for port in random.sample(range(20000, 32000), 100):
+                        try: own.bind(("127.0.0.1", port))
+                        except OSError: continue
+                        break
                     names = [f"127.0.0.1:{one.getsockname()[1]}" for one in (first, second, own)]
                     own_address = own.getsockname()
                     own.close()
