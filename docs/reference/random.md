@@ -8,7 +8,8 @@ the caller owns the state and passes it as `mut`. A program that does not
 import it carries none of its code.
 
 The same seed gives the same sequence on the interpreter, native C, Clang Wasm
-and Direct Wasm. The generator is not for cryptography. Programs choose their
+and Direct Wasm. The generator is not for cryptography; hashes, tags and derived keys
+are in the experimental library [`libraries/crypto`](crypto.md). Programs choose their
 own seeds, including material obtained explicitly through the host capability
 below.
 

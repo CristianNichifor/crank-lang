@@ -1,0 +1,38 @@
+module crypto.sha512
+// SHA-512 (FIPS 180-4) by OpenSSL.
+
+import "base:c"
+import "crypto:digest" as digests
+import "crypto:library"
+
+/// What a hash can fail with.
+pub error Error { include library.Error }
+
+extern "C" fn SHA512(data: []u8, sum: MutPtr(u8)) -> NullableMutPtr(u8);
+
+/// The hash of all of `data`, which may be empty.
+pub fn digest(data: []u8) -> Error![64]u8 {
+    try library.ready()
+    mut sum = [64]u8 { repeat 0 }
+    // SAFETY: C reads data.len bytes and writes 64, the size of sum.
+    unsafe {
+        c.non_null(SHA512(data, c.pointer_of(mut sum))) catch { fail library.failure() }
+    }
+    return sum
+}
+
+/// A hash that is made piece by piece: `start`, `add` for each piece, `finish`.
+pub type Hash { private stream: digests.Stream }
+
+/// Begin a hash. It allocates in the C heap; dropping the value frees that.
+pub fn start() -> Error!Hash { return Hash { stream: try digests.start(digests.Kind.Sha512) } }
+
+/// Hash one more piece. How the data is cut makes no difference. After a failure no result can be had.
+pub fn add(hash: mut Hash, piece: []u8) -> Error!void { try digests.add(mut hash.stream, piece) }
+
+/// End the hash and return it.
+pub fn finish(hash: Hash) -> Error![64]u8 {
+    let stream = move hash.stream
+    let whole = try digests.finish(move stream)
+    return whole
+}
