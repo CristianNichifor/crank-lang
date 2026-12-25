@@ -30,8 +30,8 @@ class ClockComponentTests(CExportTestCase):
         wall = SOURCE.replace("time.now(clock) - start", "time.since_epoch(clock)")
         for backend in BACKENDS:
             with self.subTest(backend=backend):
-                self.assertIn("without imports except", self.build(backend, wall, status=1))
-                self.assertFalse((self.out / "module.component.wasm").exists())
+                self.assertIn("E217: this program calls its host for wall_ns,", self.build(backend, wall, status=1))
+                self.assertEqual(list(self.out.glob("module.*")), [])
 
     @unittest.skipUnless(importlib.util.find_spec("wasmtime"), "needs the wasmtime Python bindings")
     def test_clock_imports_and_timer_lifetime(self):

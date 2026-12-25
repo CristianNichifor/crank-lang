@@ -6543,8 +6543,11 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         artifacts.append(dest)
         if emitter.component:
             from crank_lang.backends.shared.wasm_clock_component import build_component
+            try: wrapped, wit = build_component(dest.read_bytes(), world)
+            except ValueError:  # E217 leaves no part of the refused build
+                for written in artifacts: written.unlink(missing_ok=True)
+                raise
             artifacts.append(output / "module.component.wasm")
-            wrapped, wit = build_component(dest.read_bytes(), world)
             artifacts[-1].write_bytes(wrapped)
             (output / "module.wit").write_text(wit)
         if emitter.profile == "freestanding" or wasm_memory_pages is not None:
