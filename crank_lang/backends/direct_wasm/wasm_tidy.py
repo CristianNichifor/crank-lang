@@ -6,8 +6,10 @@ can run is removed or moved:
 - instructions behind an unconditional branch, return or unreachable, up to
   the end or else that closes their region;
 - a block no branch targets, and a branch or return to the point that follows;
-- adjacent constant conversions, tests against zero, additions of zero and
-  values pushed only to be dropped;
+- adjacent constant conversions, tests against zero, additions of zero,
+  products with one, a u32 widened only to be compared with a constant, a
+  local read back directly behind its write and values pushed only to be
+  dropped;
 - writes of a local that no instruction reads.
 
 It then drops unused locals and groups the others by type, since
@@ -33,6 +35,10 @@ _DROP = 0x1a
 _I32_CONST, _I64_CONST, _I32_EQZ, _I64_EQZ = 0x41, 0x42, 0x45, 0x50
 _WRAP, _EXTEND_S, _EXTEND_U = 0xa7, 0xac, 0xad
 _ZERO = (b'\x41\x00', b'\x42\x00')
+_ONE = (b'\x41\x01', b'\x42\x01')
+_I32_MUL, _I64_MUL = 0x6c, 0x7e
+# i64 comparisons without a sign and what they are for i32: ne, lt, gt, le and ge.
+_INDEX_TESTS = {0x52: 0x47, 0x54: 0x49, 0x56: 0x4b, 0x58: 0x4d, 0x5a: 0x4f}
 _EQUAL_ZERO = {0x46: _I32_EQZ, 0x51: _I64_EQZ}
 # add, sub, or and xor of i32 and i64: a zero on the right changes nothing.
 _ZERO_IDENTITY = frozenset((0x6a, 0x6b, 0x72, 0x73, 0x7c, 0x7d, 0x84, 0x85))
@@ -41,7 +47,8 @@ _EFFECTS = {_DROP: (1, 0), 0x1b: (3, 1), GLOBAL_SET: (1, 0), 0x01: (0, 0), 0x3f:
 
 
 # The second instructions of the pairs _fold() rewrites; the rest pass through.
-_FOLDED = _ZERO_IDENTITY | frozenset((LOCAL_SET, LOCAL_TEE, _DROP, _WRAP, _EXTEND_S, _EXTEND_U, 0x46, 0x47, 0x51))
+_FOLDED = _ZERO_IDENTITY | frozenset((LOCAL_SET, LOCAL_TEE, _DROP, _WRAP, _EXTEND_S, _EXTEND_U, 0x46, 0x47, 0x51,
+                                         _I32_MUL, _I64_MUL, *_INDEX_TESTS))
 
 
 def _op(op):
@@ -187,6 +194,9 @@ def _fold(instructions):
     for at, item in enumerate(instructions):
         op, immediate, _ = item
         if op not in _FOLDED:
+            if op == LOCAL_GET and out and out[-1][0] == LOCAL_SET and out[-1][1] == immediate:
+                out[-1] = [LOCAL_TEE, immediate, bytes((LOCAL_TEE,)) + out[-1][2][1:]]
+                continue
             out.append(item)
             continue
         if op == LOCAL_SET or op == LOCAL_TEE:
@@ -221,6 +231,15 @@ def _fold(instructions):
             if before == _I32_CONST and (op == _EXTEND_S or _signed_leb(raw) >= 0):
                 out[-1] = [_I64_CONST, None, const(_signed_leb(raw), 'i64')]
                 continue
+        elif op == _I32_MUL or op == _I64_MUL:
+            if raw in _ONE:
+                out.pop()
+                continue
+        elif op in _INDEX_TESTS:
+            # A widened u32 against a constant that an i32 holds.
+            if before == _I64_CONST and len(out) > 1 and out[-2][0] == _EXTEND_U and 0 <= _signed_leb(raw) < 1 << 31:
+                out[-2:] = [[_I32_CONST, None, const(_signed_leb(raw), 'i32')]]
+                item = _op(_INDEX_TESTS[op])
         elif raw in _ZERO:
             if op in _EQUAL_ZERO:
                 out[-1] = _op(_EQUAL_ZERO[op])
