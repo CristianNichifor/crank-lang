@@ -2274,7 +2274,7 @@ socket, binds, listens or connects.
 - `wait` reports watched peers that are ready and peers whose deadline has passed, each at most once, whether
   a client is at the door, and whether the service has to stop. SIGTERM and SIGINT ask it to stop between
   `open` and `close`; they do not end the program then.
-- The permission is `listen`; `read`, `write` and `address` need `network`.
+- The permissions are `listen` and `clock`; `read`, `write` and `address` need `network`.
 - The interpreter, both Wasm backends, native builds for other systems, and native builds with connections fixed at
   the build or with task I/O under `--parallel-io` give `NoBackend` from `open`. WASI, components and
   freestanding Wasm are E209 at the import.

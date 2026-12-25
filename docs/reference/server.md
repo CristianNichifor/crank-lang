@@ -163,7 +163,7 @@ keeps no block for an idle one. With 5,000 clients, limit what all of them hold 
 
 SIGTERM and SIGINT end a `wait`, and it says `stopping` from then on. The door is closed: clients that nobody accepted yet are
 refused, and `accept` gives `Stopping`. The program finishes what it has, best with `end_all_by`, and ends. A second
-signal changes nothing. A signal to the launcher is passed on; after `--stop-timeout` (10 seconds unless given) it kills the program. Before
+signal changes nothing, at any time. A signal to the launcher is passed on; after `--stop-timeout` (10 seconds unless given) it kills the program. Before
 `open` and after `close` a signal ends the program at once, as usual.
 
 ## The grant
@@ -180,8 +180,8 @@ The flags are those of [core:listener](listener.md#the-grant), with these differ
 - The kernel holds about 64 KiB of unread bytes for a client.
 - There is no limit for one address yet: a single client may take every place. It comes with slice S2.
 
-A program uses `core:listener` or `core:server`, not both; the launcher refuses it. The permissions are `listen` for the server, and `network`
-for `read`, `write` and `address`. No call of the library or the runtime opens a socket, binds, listens or connects.
+A program uses `core:listener` or `core:server`, not both; the launcher refuses it. A [permissions] table must give the code that uses the server
+`listen` and `clock`, which `open` needs already, and `network` for `read`, `write` and `address`. Without one of them it is E410. No call of the library or the runtime opens a socket, binds, listens or connects.
 
 ## Backends and systems
 

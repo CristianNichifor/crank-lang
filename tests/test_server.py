@@ -695,6 +695,14 @@ class Backends(unittest.TestCase):
             self.assertEqual(refused.exception.diagnostic.code, "E209")
             self.assertIn("core:server", str(refused.exception))
 
+    def test_the_permissions_of_the_reference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder).resolve() / "open.crk"
+            source.write_text('import "core:server"\nfn main(system: Host) -> server.Error!void {\n    mut heap = system_allocator()\n'
+                              '    let door = try server.open(move system, mut heap)\n    server.close(move door)\n}\n')
+            self.assertEqual(_listen.lowered(source)[1], {"listen", "clock"})
+        self.assertEqual(_listen.lowered(FIXTURES / "echo.crk")[1], {"listen", "clock", "network"})
+
     def test_effects_name_listen_and_network(self):
         done = subprocess.run([sys.executable, ROOT / "crank", "effects", FIXTURES / "echo.crk"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LONG)
         self.assertEqual(done.returncode, 0, done.stderr)
