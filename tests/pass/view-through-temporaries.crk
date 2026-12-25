@@ -6,6 +6,8 @@ error Error { include mem.Error, No }
 
 type Doc { text: Buffer(u8) }
 type Cursor { text: []u8, at: usize }
+type Run { doc: ref Doc }
+type Book { front: Doc, back: Doc }
 type Two { left: []u8, right: []u8 }
 enum Token { Word([]u8), Pair { left: []u8, right: []u8 }, End }
 trait Text { fn text(self: ref Self) -> []u8 }
@@ -22,6 +24,9 @@ fn checked(text: []u8) -> Error!Cursor {
     return cursor(text)
 }
 fn rest(c: ref Cursor) -> []u8 { return c.text }
+fn run(doc: ref Doc) -> Run { return Run { doc: ref doc } }
+fn shown(r: ref Run) -> []u8 { return view(r.doc.text) }
+fn doc_of(r: ref Run) -> ref Doc { return r.doc }
 fn again(c: ref Cursor) -> Cursor { return cursor(c.text) }
 fn two(left: []u8, right: []u8) -> Two { return Two { left, right } }
 fn longer(t: ref Two) -> []u8 {
@@ -49,8 +54,15 @@ fn work() -> Error!void {
     show(rest(cursor("fixed")), grow(mut other))
     for x in rest(cursor(view(d.text))) { print(x, grow(mut other)) }
     print(rest(cursor(view(d.text)))[grow(mut other) - other.text.len])
+    // The same through a reference field; of a book only the page it refers to is held.
+    show(shown(run(d)), grow(mut other))
+    show(shown(Run { doc: ref d }), grow(mut other))
+    show(shown(run(doc_of(run(d)))), grow(mut other))
+    mut book = Book { front: try make(3), back: try make(4) }
+    for x in shown(run(book.front)) { print(x, grow(mut book.back)) }
     // The view is over when count returns, so d may be written.
     print(count(rest(cursor(view(d.text)))) + grow(mut d))
+    print(count(shown(run(d))) + grow(mut d))
     if rest(cursor(view(d.text)))[0] == 1 { print(grow(mut d)) }
     // A name keeps the record, so its view may be kept as well.
     let kept = cursor(view(d.text))

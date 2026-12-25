@@ -1110,14 +1110,14 @@ class Origins:
             for index in self.summaries[name]:
                 if index < 0:
                     result.add(STATIC if index == STATIC else TEMPORARY)
-                elif function.attrs['params'][index].attrs.get('readonly') and not self.stable_ref_result_argument(
-                        arguments[index], function.attrs['params'][index].attrs['type']):
-                    # The record ends with the call, but what its views show does not: a write must still see it.
-                    result.update(actual_origins[index] | {TEMPORARY})
                 else:
                     lent = actual_origins[index] - (self.beside_view(arguments[index]) if self.rebinding else set())
                     owner = self.place_identity(arguments[index])
                     if owner is not None and self.lends_itself(function, index, owner): lent = lent | {owner}
+                    parameter = function.attrs["params"][index].attrs
+                    if parameter.get("readonly") and not self.stable_ref_result_argument(arguments[index], parameter["type"]):
+                        # The record ends with the call, but what it shows does not: a write must still see it.
+                        lent = lent | {TEMPORARY}
                     result.update(lent)
                     if shown is None: continue
                     held = shown.get(index, {})

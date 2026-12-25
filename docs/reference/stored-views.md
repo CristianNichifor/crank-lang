@@ -178,6 +178,8 @@ fallback adds its own. Nothing else changes about how long a view may live.**
   the statement too. Until then it borrows all that the temporary could show:
   `show(rest(cursor(view(d.text))), grow(mut d))` is E172, and so is a loop over
   `rest(cursor(view(d.text)))` whose body changes `d`. No task gets it (E304).
+  The same holds through a reference field, as in `text(Run { doc: ref d })`;
+  for `ref book.front` made by a call it borrows that field only.
 - A `mut` record local is rebound only to a record over the origins it was
   built with (E245). `crank_lang/semantics/origins.py` compares origin sets, so a shadowed name, a
   `try`, a fallback or a generic `mut T` parameter cannot hide another source.
