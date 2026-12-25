@@ -16,6 +16,8 @@ from tests.test_wasi_files import missing_listing, wasi_command  # noqa: E402
 FIXTURE = ROOT / 'tests/fixtures/dir-entry.crk'
 BUILDS = {'native': (), 'wasm': ('--target', 'wasm'), 'direct-wasm': ('--target', 'wasm', '--wasm-backend', 'direct'),
           'wasi': ('--target', 'wasm', '--wasi'), 'direct-wasi': ('--target', 'wasm', '--wasi', '--wasm-backend', 'direct')}
+# Node needs the addon for folders there (SPEC.md, "Directories").
+NODE_OPENS_FOLDERS = sys.platform not in ('darwin', 'win32') or bool(os.environ.get('CRANK_NODE_DIR_ADDON'))
 FILE, LINK = 'Error.NotDirectory\n', 'Error.SymbolicLink\nError.SymbolicLink\n'
 
 
@@ -32,10 +34,10 @@ class DirEntryTests(unittest.TestCase):
             assert built.returncode == 0, built.stderr.decode()
 
     def commands(self, root, *arguments):
-        """(name, command) for the interpreter, the native program and four Wasm modules."""
+        """(name, command) for the interpreter, the native program and up to four Wasm modules."""
         yield 'interpreter', [sys.executable, ROOT / 'crank', 'run', '--steps', '100000000', FIXTURE, '--', *arguments]
         yield 'native', [self.folders['native'] / host_target().program_name, *arguments]
-        for name in ('wasm', 'direct-wasm'):
+        for name in ('wasm', 'direct-wasm') if NODE_OPENS_FOLDERS else ():
             yield name, ['node', ROOT / 'runtime/js/wasm-call.mjs', self.folders[name], '__run', *arguments]
         for name in ('wasi', 'direct-wasi'):
             command = wasi_command(self.folders[name] / 'module.wasm', arguments, folder=root)
