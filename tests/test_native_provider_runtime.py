@@ -1,11 +1,12 @@
 """Standalone native provider primitives. No compiler/frontend integration."""
 import os
-import resource
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+
+from crank_lang.tooling.child_process import no_core_dump
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = r'''
@@ -256,7 +257,7 @@ class NativeProviderRuntimeTests(unittest.TestCase):
                      "misaligned", "double", "underflow", "initialized"):
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary), case], capture_output=True,
-                                        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+                                        preexec_fn=no_core_dump)
                 self.assertEqual(result.returncode, -6, result.stderr.decode())
 
     def test_native_sanitizers(self):

@@ -13,6 +13,7 @@ from crank_lang.ir.ir import lower
 from crank_lang.ir.pass_verify import verification
 from crank_lang.interpreter.runtime import Interpreter, Result
 from crank_lang.backends.c.backend import build
+from crank_lang.tooling.child_process import no_core_dump
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -194,12 +195,6 @@ DIRECT_REQUIRED = {
     "tests/trap/range-reversed.crk", "tests/trap/shift-i32-width.crk",
     "tests/trap/shift-u8-width.crk", "tests/trap/zero-division.crk",
 }
-
-def no_core_dump():
-    """Save no core dumps of this process and its children: tests trap on purpose."""
-    try: import resource
-    except ImportError: return  # not a Unix system
-    resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
 
 def command(args, input=b"", timeout=15, env=None, cwd=None):
     return subprocess.run([str(a) for a in args],input=input,capture_output=True,timeout=timeout,
