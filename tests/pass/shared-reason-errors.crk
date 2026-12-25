@@ -2,7 +2,9 @@ import "core:binary"
 import "core:bitset"
 import "core:deque"
 import "core:format"
+import "core:http_write"
 import "core:json"
+import "core:listener"
 import "core:map"
 import "core:net_address"
 import "core:ordered_map"
@@ -18,7 +20,9 @@ error Failure {
     include bitset.Error,
     include deque.Error,
     include format.Error,
+    include http_write.Error,
     include json.Error,
+    include listener.Error,
     include map.Error,
     include net_address.Error,
     include ordered_map.Error,
@@ -68,6 +72,7 @@ fn run(step: i32) -> Failure!usize {
     if step == 1 { return try write_text(mut small) }
     if step == 2 { return try fill_queue(mut heap) }
     if step == 3 { return try take_job(mut heap) }
+    if step == 6 { return try http_write.response_head(200, "OK", 0, false, mut small) }
     if step == 4 { return try read_bit(mut heap) }
     return try look_up(mut heap)
 }
@@ -87,7 +92,7 @@ test "one variant whichever module fails" {
 }
 
 fn main() {
-    for step in 0..6 {
+    for step in 0..7 {
         let n = run(step as i32) catch |why| {
             print(error_name(why), error_message(why))
             continue
