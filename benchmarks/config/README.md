@@ -7,7 +7,7 @@ Go and Zig. The compiler is unchanged by this benchmark.
 
 Each implementation validates the entire UTF-8 input first, checks the same
 line grammar and diagnostic precedence, rejects duplicate `(section,key)`
-pairs with a linear prior-entry scan, and stores owned decoded section/key/value
+pairs with a linear prior-entry scan ([config_linear.crk](config_linear.crk) in Crank), and stores owned decoded section/key/value
 bytes in source order. Entry-table growth allocates a new table and relocates
 descriptors; it does not clone child allocations. The checksum reads the stored
 entries. Native runtimes, UTF-8 validation libraries, input buffering and

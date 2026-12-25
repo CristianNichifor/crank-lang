@@ -149,7 +149,7 @@ WORKLOAD = 'examples/config-arena-report.crk'
 WORKLOAD_MODULE = 'examples.config-arena-report.'
 ENTRY_LINE = re.compile(r'(?:'
                         r'import [\w.]+(?:\.\{[\w, ]*\})?'
-                        r'|import "[^"]*"'
+                        r'|import "[^"]*"(?: as \w+)?'  # the parser was core:config_arena before it was core:config
                         r'|fn main\((?:\w+: Host)?\) -> (?:\w+!)?\w+ \{'
                         r'|with IO = (?:IO \{\}|(?:[\w.]+\.)?stdio\(\w+\)) \{'
                         r')?')

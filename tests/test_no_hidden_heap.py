@@ -43,7 +43,6 @@ HEAP = {*ALLOCATOR_FORMS, 'read_stdin', 'arena', 'system_allocator', 'native_all
 EVERYTHING = '''import "base:mem"
 import "core:byte_builder"
 import "core:config"
-import "core:config_hashed"
 import "core:fixed_buffers"
 import "core:key_map"
 import "core:key_set"
@@ -81,7 +80,7 @@ fn sequences(a:mut Allocator)->Error!i32 {
 }
 fn texts(a:mut Allocator)->Error!i32 {
     let copy=try text.from_slice(mut a,"abc") let file=try path.parse(mut a,"a/b") let both=try path.join(mut a,ref file,ref file)
-    let plain=try config.parse(mut a,"[s]\\nk=\\"v\\"\\n") let hashed=try config_hashed.parse(mut a,"[s]\\nk=\\"v\\"\\n")
+    let plain=try config.parse(mut a,"[s]\\nk=\\"v\\"\\n")
     return text.as_bytes(copy).len as i32
 }
 '''

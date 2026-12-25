@@ -23,6 +23,11 @@ Write `float.sqrt(x)` for `sqrt(x)` (E384). It takes `f32` as well, and a number
 below zero gives NaN where `sqrt` trapped with R008: test `x < 0.0` first where
 that is a mistake. The trap name `negative_square_root` is gone.
 
+`core:config` is the parser that was `core:config_arena`: `config.parse` fails
+with `map.Error`, and `config.parse_located` with `config.Error` replaces
+`config_detail.parse`. `core:config_arena`, `core:config_hashed` and
+`core:config_detail` are gone.
+
 Remove the explicit `mut` argument from `map.contains` and `set.contains`. See
 the [migration examples](collection-operations.md#migrating-callers) for
 explicit type arguments and the operations that still need `mut`. Refresh

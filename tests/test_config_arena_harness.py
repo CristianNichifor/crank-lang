@@ -26,7 +26,7 @@ class ArenaHarnessTests(unittest.TestCase):
             source = ('examples/config-arena-report.crk' if variant in ('unified-native', *arena.WASM)
                       else 'benchmarks/config-arena/main.')
             self.assertTrue(any(source in argument for argument in command), variant)
-            self.assertFalse(any('examples/config-hashed-report.crk' in argument for argument in command))
+            self.assertFalse(any('benchmarks/config-hashed/config-hashed-report.crk' in argument for argument in command))
 
     def test_preflight_has_checked_fourth_calls_without_timing(self):
         variants = dict.fromkeys(('unified-native', 'direct-wasm', 'clang-wasm', 'c', 'rust', 'go', 'zig'))
@@ -58,7 +58,7 @@ class ArenaHarnessTests(unittest.TestCase):
 
     def test_source_pins_include_domains_rss_and_arena_tests(self):
         pins = arena.sources()
-        for source in ('runtime/c/c_arena_runtime.h', 'crank_lang/semantics/arena_provenance.py', 'core/config_arena.crk',
+        for source in ('runtime/c/c_arena_runtime.h', 'crank_lang/semantics/arena_provenance.py', 'core/config.crk',
                        'core/map.crk', 'core/text.crk', 'crank_lang/tooling/benchmark_rss.py', 'crank_lang/tooling/benchmark_rss.c',
                        'tests/test_config_rss.py', 'tests/test_benchmark_rss.py',
                        'tests/test_config_arena_harness.py', 'tests/test_nested_arena_domains.py',

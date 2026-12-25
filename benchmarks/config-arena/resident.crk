@@ -1,6 +1,6 @@
 // Benchmark-only evaluator: resident input acquisition and report formatting
 // belong to the host. A fresh parser Arena and all cleanup remain in each call.
-import "core:config_arena"
+import "core:config" as config_arena
 import "core:owned_list"
 import "core:map"
 import "base:mem"

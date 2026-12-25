@@ -124,7 +124,7 @@ These come from the owner and are not reopened:
 | S16 | Networking | sockets (POSIX) | `std::net` | `net`, `net/http` | `std.net`, `std.http` | **none** | none; GAPS 4.5: waits for concurrency | S9 |
 | S17 | Synchronisation (mutex, condition, once) | pthreads | `Mutex`, `RwLock`, `Condvar`, `OnceLock` | `sync` | `std.Thread.Mutex` etc. | **none** | none | S10 |
 | S18 | Float maths | `math.h` | `f64::sin` etc. | `math` | `std.math` | **dev**: IEEE operators | **br** `feat/numerics-n1` (`float.sqrt`) | S11 |
-| S19 | Parsing numbers from text | `strtol`, `strtod` | `str::parse` | `strconv` | `std.fmt.parseInt`, `parseFloat` | **dev**: in `core/config*.crk` for its own format only | none | S12 |
+| S19 | Parsing numbers from text | `strtol`, `strtod` | `str::parse` | `strconv` | `std.fmt.parseInt`, `parseFloat` | **dev**: in `core/config.crk` for its own format only | none | S12 |
 | S20 | Serialisation (JSON etc.) | none | crate `serde` | `encoding/json` | `std.json` | **dev**: `core/config.crk` (own format, docs/reports/config-format.md) | none | S13 |
 | S21 | Wasm system interface | n/a | `wasm32-wasip1/2` targets | `GOOS=wasip1` | `wasm32-wasi` | **dev**: own host ABI (HOST-ABI.md) | **br** `feat/wasi-p1` (`--wasi` emits WASI preview 1 command modules) | none once merged |
 

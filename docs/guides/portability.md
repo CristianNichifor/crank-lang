@@ -24,14 +24,14 @@ the runtime version actually used.
 Growable (no linear-memory ceiling; three rounds of every call on one instance):
 `storage-collections`, `owning-rows` (nested owners), `record-destructure`
 (atomic destructuring), `scoped-alias`, `text-validate`, `map-words`,
-`config-report` (linear duplicate scan) and `config-hashed-report` (hashed
-duplicate index). Both config programs run the valid sample and the malformed
+`benchmarks/config/config-report` (linear duplicate scan) and
+`benchmarks/config-hashed/config-hashed-report` (hashed duplicate index). Both config programs run the valid sample and the malformed
 sample, so a language-level error status (`1`, `error duplicate-key bytes 41 45`)
 is checked on the same instance that later returns success.
 
 Bounded (built with `--wasm-memory-pages`, never mixed with the growable group):
 - `bounded-memory` with a two-page ceiling: `__run`, `arena_probe` (7) and `live` (0).
-- `config-hashed-report` with a six-page ceiling (`bounded-oom`): a valid input,
+- `benchmarks/config-hashed/config-hashed-report` with a six-page ceiling (`bounded-oom`): a valid input,
   an input too large for the budget (`allocation failed`, status 1), the valid
   input again, the malformed input and the valid input once more, all on one
   instance and repeated three times. This exercises a language-level out-of-memory

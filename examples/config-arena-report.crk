@@ -1,6 +1,6 @@
 module examples.config_arena_report
 
-import "core:config_arena"
+import "core:config" as config_arena
 import "core:owned_list"
 import "core:host" as core_host
 import "core:map"
