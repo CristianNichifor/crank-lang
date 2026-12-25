@@ -88,17 +88,32 @@ class RewriteTests(unittest.TestCase):
                 (const(1 << 31, "i64") + b"\xa7", const(-(1 << 31), "i32")),
                 (local_get(0) + const(0, "i32") + b"\x46", local_get(0) + b"\x45"),
                 (local_get(0) + const(0, "i64") + b"\x51", local_get(0) + b"\x50"),
-                (local_get(0) + b"\xad\xa7", local_get(0))):
+                (local_get(0) + b"\xad\xa7", local_get(0)),
+                (local_get(0) + const(1, "i32") + OP["i32.mul"], local_get(0)),
+                (local_get(0) + b"\xad" + const((1 << 31) - 1, "i64") + OP["i64.le_u"],
+                 local_get(0) + const((1 << 31) - 1, "i32") + OP["i32.le_u"])):
             self.assertEqual(clean(code, results=1)[0], folded)
         # -1 zero-extends to another value, and 2 != 0 is 1 when it is stored.
         self.same(const(-1, "i32") + b"\xad", results=1)
         self.same(local_get(0) + const(0, "i32") + b"\x47", results=1)
+        # A constant that i32 holds as a negative number, a sign-extended operand and a signed test.
+        for code in (b"\xad" + const(1 << 31, "i64") + OP["i64.lt_u"], b"\xac" + const(8, "i64") + OP["i64.lt_u"],
+                     b"\xad" + const(8, "i64") + OP["i64.lt_s"]):
+            self.same(local_get(0) + code, results=1)
+
+    def test_a_local_read_right_behind_its_write_is_teed(self):
+        write = call(2) + local_set(2)
+        self.assertEqual(clean(write + local_get(2) + call(1) + local_get(2) + call(1), locals_=("i32",))[0],
+                         call(2) + local_tee(2) + call(1) + local_get(2) + call(1))
+        self.assertEqual(clean(write + local_get(2) + call(1), locals_=("i32",)), (call(2) + call(1), ()))
+        self.same(write + LOOP + local_get(2) + br_if(0) + END, locals_=("i32",))
 
     def test_locals_are_grouped_and_parameters_keep_their_index(self):
-        code = b"".join(local_get(0) + local_tee(slot) + DROP + local_get(slot) + call(1) for slot in (2, 3, 4, 6))
+        code = b"".join(local_get(0) + local_tee(slot) + DROP + call(2) + local_get(slot) + call(1)
+                        for slot in (2, 3, 4, 6))
         result, locals_ = clean(code, locals_=("i64", "i32", "i64", "f64", "i32"))
         self.assertEqual(locals_, ("i32", "i32", "i64", "i64"))
-        self.assertEqual(result, b"".join(local_get(0) + local_set(slot) + local_get(slot) + call(1)
+        self.assertEqual(result, b"".join(local_get(0) + local_set(slot) + call(2) + local_get(slot) + call(1)
                                           for slot in (4, 2, 5, 3)))
 
     def test_hot_locals_take_the_short_indices(self):

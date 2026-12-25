@@ -3,7 +3,7 @@
 A check needs its operands twice, so the emitter keeps an index and the base
 it indexes in locals. drop_decided_checks() removes a check that cannot fail
 and leaves those locals behind: written once, read once, a few instructions
-on. Three rewrites remove them. None adds an instruction, moves a store, a
+on. Four rewrites remove them. None adds an instruction, moves a store, a
 call or a trap, or changes what a load reads:
 
 forward_temporaries()     a value written to a local once and read once, later
@@ -11,6 +11,9 @@ forward_temporaries()     a value written to a local once and read once, later
                           read; the local goes.
 narrow_extended_locals()  an i64 local that only ever holds a widened i32 and
                           is only read to be wrapped again holds the i32.
+join_temporaries()        a temporary whose last use is a copy is written to the
+                          copy's local at once, and the test of a checked sum
+                          reads the operand that is at hand.
 float_offsets()           `base; i32.const c; i32.add; offset; i32.add` as the
                           address of a load or store gives c to the memarg.
 
@@ -20,6 +23,7 @@ declines is returned unchanged.
 """
 from collections import Counter
 
+from crank_lang.backends.shared.wasm_binary import const
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, FOLD_LIMIT,
                                                        GLOBAL_GET, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE,
                                                        LOOP, RETURN, UNREACHABLE, Unsupported, _encode_u32, _leb,
@@ -29,6 +33,11 @@ _CONTROL = frozenset((BLOCK, LOOP, IF, ELSE, END, BR, BR_IF, BR_TABLE, RETURN, U
 _CALL_INDIRECT, _MEMORY_GROW = 0x11, 0x40
 _I32_CONST, _I32_ADD = 0x41, 0x6a
 _WRAP, _EXTEND_S, _EXTEND_U = 0xa7, 0xac, 0xad
+_I64_AND, _I64_OR, _HIGH_HALF = 0x83, 0x84, const(-1 << 32, 'i64')
+_NONE = (None, None)
+_WRITE, _READ, _SUM = range(3)  # the plans of join_temporaries
+# Unsigned less-than and the sum whose overflow it tests.
+_SUM_TESTS = {0x49: _I32_ADD, 0x54: 0x7c}
 # Integer division and remainder trap on zero, and the plain float to integer
 # conversions on a value out of range: a temporary that holds one stays.
 _TRAPPING = frozenset((0x6d, 0x6e, 0x6f, 0x70, 0x7f, 0x80, 0x81, 0x82, *range(0xa8, 0xac), *range(0xae, 0xb2)))
@@ -150,6 +159,14 @@ def forward_temporaries(code):
     return forwarded
 
 
+def _keeps_high_half(instructions, at, local):
+    """Whether the read of local at at only carries its upper half into the widened i32 written back to it."""
+    return (1 <= at < len(instructions) - 4 and instructions[at][0] == LOCAL_GET and instructions[at][1] == local
+            and instructions[at + 1][2] == _HIGH_HALF and instructions[at + 2][0] == _I64_AND
+            and instructions[at + 3][0] == _I64_OR and instructions[at + 4][0] == LOCAL_SET
+            and instructions[at + 4][1] == local and instructions[at - 1][0] == _EXTEND_U)
+
+
 def narrow_extended_locals(code, params, locals_):
     """(code, locals) with each i64 local that only holds a widened i32 kept as that i32.
 
@@ -158,7 +175,12 @@ def narrow_extended_locals(code, params, locals_):
     read is directly followed by i32.wrap_i64. Wrapping a widened value gives
     the value back, so the widening and the wraps go: a new i32 local takes the
     writes, and a local.tee leaves the widening behind it for the value that
-    stays on the stack. A local never written reads as zero in both types."""
+    stays on the stack. A local never written reads as zero in both types.
+
+    A frame cell that holds the address of a slice keeps the upper half of its
+    word: `address; i64.extend_i32_u; local.get L; HIGH_HALF; i64.and; i64.or;
+    local.set L`. Where all other reads of L are wrapped nothing sees that
+    half, so the four instructions between the widening and the write go."""
     try:
         instructions = decode(code)
     except Unsupported:
@@ -171,27 +193,31 @@ def narrow_extended_locals(code, params, locals_):
         if locals_[local - params] != 'i64':
             refused.add(local)
         elif op == LOCAL_GET:
-            if at + 1 == count or instructions[at + 1][0] != _WRAP:
+            if at + 1 == count or instructions[at + 1][0] != _WRAP and not _keeps_high_half(instructions, at, local):
                 refused.add(local)
         else:
             before = instructions[at - 1][0] if at else None
+            if before == _I64_OR and at > 4 and _keeps_high_half(instructions, at - 4, local):
+                before = _EXTEND_U
             if before not in (_EXTEND_S, _EXTEND_U) or extended.setdefault(local, before) != before:
                 refused.add(local)
     chosen = {local: params + len(locals_) + index
               for index, local in enumerate(sorted(set(extended) - refused))}
     if not chosen:
         return code, locals_
-    out, skip = [], False
+    out, skip = [], 0
     for at, item in enumerate(instructions):
         if skip:
-            skip = False
+            skip -= 1
             continue
         op, local, _ = item
         if LOCAL_GET <= op <= LOCAL_TEE and local in chosen:
             renamed = [op, chosen[local], bytes((op,)) + _encode_u32(chosen[local])]
-            if op == LOCAL_GET:
+            if op == LOCAL_GET and instructions[at + 1][0] != _WRAP:
+                skip = 3  # the upper half: the write follows its widening
+            elif op == LOCAL_GET:
                 out.append(renamed)
-                skip = True  # the wrap
+                skip = 1  # the wrap
             else:
                 widening = out.pop()
                 out.append(renamed)
@@ -202,6 +228,193 @@ def narrow_extended_locals(code, params, locals_):
     narrowed = b''.join([part[2] for part in out])
     _remember(narrowed, out)
     return narrowed, tuple(locals_) + ('i32',) * len(chosen)
+
+
+def join_temporaries(code):
+    """code without the moves between locals that only hand a value on.
+
+    A straight line ends at every control instruction but a plain trap guard,
+    which falls through or ends the run. A local is a temporary when a write
+    in the same straight line precedes each of its reads. No path takes its
+    value elsewhere, so behind its last read in front of a write or of the end
+    of the line it is dead, and:
+    - `V; local.set T; ...; local.get T; local.set L`, with T dead behind the
+      copy and L not used from the write of T on, writes L at once. The reads of
+      T in between read L, and the copy goes.
+    - `local.get S; local.set T; ...; local.get T`, with no write of S in front
+      of the last read of T, reads S, and the copy goes.
+    - `A; B; local.set R; local.tee T; local.get R; add; local.tee S; local.get
+      T; lt_u`, with T dead behind it, becomes `A; B; local.tee R; add;
+      local.tee S; local.get R; lt_u`: an unsigned sum wraps exactly when it is
+      below one operand, and exactly when it is below the other. With a
+      constant for R the test reads the constant, and T goes. Without the write
+      of T the test reads the second operand too, which often lets S be T.
+    - `local.tee T` of a temporary that nothing reads goes.
+    Only locals change: no other instruction is added, removed or moved."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    # The ends of the lines, and the locals with a read that no write of the same line precedes.
+    written, carried, lines, guarded, count = set(), set(), [], 0, len(instructions)
+    for at, (op, local, raw) in enumerate(instructions):
+        if op > LOCAL_TEE:
+            continue
+        if op == LOCAL_GET:
+            if local not in written:
+                carried.add(local)
+        elif op > LOCAL_GET:
+            written.add(local)
+        elif op <= RETURN and at >= guarded:
+            if (op == IF and at + 2 < count and instructions[at + 1][0] == UNREACHABLE and raw == b'\x04\x40'
+                    and instructions[at + 2][0] == END):
+                guarded = at + 3
+            else:
+                lines.append(at)
+                written.clear()
+    lines.append(count)
+    dropped, start, changed = set(), 0, False
+    for stop in lines:
+        if stop - start > 2:
+            changed |= _join_line(instructions, start, stop, carried, dropped)
+        start = stop + 1
+    if not dropped and not changed:
+        return code
+    if dropped:
+        instructions = [item for at, item in enumerate(instructions) if at not in dropped]
+    joined = b''.join([item[2] for item in instructions])
+    _remember(joined, instructions)
+    return joined
+
+
+def _rename(instructions, at, local):
+    op = instructions[at][0]
+    instructions[at] = [op, local, bytes((op,)) + _encode_u32(local)]
+
+
+def _apply(instructions, dropped, plan):
+    """Carry out what join_temporaries planned for a temporary that turned out dead."""
+    kind, at, target, uses = plan
+    if kind == _SUM:
+        # at: the unsigned less-than behind the sum.
+        if instructions[at - 4][0] == LOCAL_GET:
+            dropped.update((at - 6, at - 4))
+            _rename(instructions, at - 5, target)
+            _rename(instructions, at - 1, target)
+        else:
+            dropped.add(at - 5)
+            instructions[at - 1] = instructions[at - 4]
+        return
+    for use in uses:
+        _rename(instructions, use, target)
+    if kind == _READ:
+        # at: the write of the copy.
+        dropped.add(at)
+        if instructions[at][0] == LOCAL_SET: dropped.add(at - 1)
+        return
+    # at: the read of the copy.
+    dropped.add(at)
+    op, _, raw = instructions[at + 1]
+    if op == LOCAL_SET: dropped.add(at + 1)
+    else: instructions[at + 1] = [LOCAL_GET, target, bytes((LOCAL_GET,)) + raw[1:]]
+
+
+def _join_line(instructions, start, stop, carried, dropped):
+    """Join the temporaries of one straight line; whether a sum test reads its other operand now.
+
+    used: where each local was last read or written, planned reads included.
+    uses: the write of a temporary and its reads. A local is in it only while
+    no plan touches that write. plans: what to do with a local once it is dead.
+    copies: a temporary that holds what another local holds, as a plan; its
+    source becomes None when that is written, and then no read may follow."""
+    used, uses, plans, copies, changed = {}, {}, {}, {}, False
+    for at in range(start, stop):
+        op, local, _ = instructions[at]
+        if op > LOCAL_TEE and op not in _SUM_TESTS:
+            continue
+        if op == LOCAL_GET:
+            if local in plans: del plans[local]
+            used[local] = at
+            known = uses.get(local)
+            if known is not None:
+                following = instructions[at + 1] if at + 1 < stop else _NONE
+                if ((following[0] == LOCAL_SET or following[0] == LOCAL_TEE) and following[1] != local
+                        and used.get(following[1], -1) < known[0]):
+                    plans[local] = _WRITE, at, following[1], known
+                    del uses[local]
+                else:
+                    known.append(at)
+            elif local in copies:
+                copy = copies[local]
+                if copy[0]:
+                    copy[3].append(at)
+                    used[copy[2]] = at
+                else:
+                    del copies[local]
+        elif op == LOCAL_SET or op == LOCAL_TEE:
+            if local in plans: _apply(instructions, dropped, plans.pop(local))
+            if local in copies: _apply(instructions, dropped, (_READ, *copies.pop(local)[1:]))
+            for copy in copies.values():
+                if copy[2] == local: copy[0] = False
+            used[local] = at
+            known = uses.pop(local, None)
+            if known is not None and len(known) == 1 and instructions[known[0]][0] == LOCAL_TEE:
+                dropped.add(known[0])
+            if local in carried:
+                continue
+            if at > start and instructions[at - 1][0] == LOCAL_GET and instructions[at - 1][1] != local:
+                source = instructions[at - 1][1]
+                plan = plans.get(source)
+                if (plan is None or plan[1] != at - 1) and source not in copies:
+                    uses.pop(source, None)
+                    copies[local] = [True, at, source, []]
+            else:
+                uses[local] = [at]
+        elif op > LOCAL_TEE and at - start >= 5:
+            first, second, add, total, test = instructions[at - 5:at]
+            kept, other = test[1], second[1]
+            if (test[0] != LOCAL_GET or total[0] != LOCAL_TEE or add[0] != _SUM_TESTS[op] or total[1] == kept
+                    or first[1] != kept or other == kept):
+                continue
+            constant = 0x41 <= second[0] <= 0x42
+            if not constant and (second[0] != LOCAL_GET or other == total[1]):
+                continue
+            if first[0] == LOCAL_GET:
+                if constant and len(second[2]) > 2:
+                    continue
+                # Read the second operand in the test, so that kept may be written by the sum.
+                instructions[at - 1] = second
+                changed = True
+                used[kept] = at - 5
+                for reads in (uses.get(kept), copies[kept][3] if kept in copies else None):
+                    if reads: reads.remove(at - 1)
+                if not constant:
+                    used[other] = at - 1
+                    if other in uses: uses[other].append(at - 1)
+                    elif other in copies:
+                        copy = copies[other]
+                        if copy[0]:
+                            copy[3].append(at - 1)
+                            used[copy[2]] = at - 1
+                        else:
+                            del copies[other]  # the sum went to its source
+            elif first[0] == LOCAL_TEE and uses.get(kept, _NONE)[0] == at - 5:
+                if constant:
+                    if len(second[2]) > 4: continue  # more bytes than the local takes
+                elif uses.get(other, _NONE)[0] == at - 6 and instructions[at - 6][0] == LOCAL_SET:
+                    del uses[other]
+                    used[other] = at - 1
+                else:
+                    continue
+                del uses[kept]
+                plans[kept] = _SUM, at, other, None
+    for plan in plans.values():
+        _apply(instructions, dropped, plan)
+    for copy in copies.values():
+        _apply(instructions, dropped, (_READ, *copy[1:]))
+    for known in uses.values():
+        if len(known) == 1 and instructions[known[0]][0] == LOCAL_TEE: dropped.add(known[0])
+    return changed
 
 
 def float_offsets(code):
