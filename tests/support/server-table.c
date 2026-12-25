@@ -60,9 +60,40 @@ static uni_u64 listed(int at, int field) { return table[words - 512 + 2 * at + f
 static int granted(int socket, const char *rest) {
     char text[256];
     uni_serve_stage = 0;
-    snprintf(text, sizeof text, "1,%d,%s", socket, rest);
+    snprintf(text, sizeof text, "2,%d,%s", socket, rest);
     uni_serve_grant(text);
     return uni_serve_stage;
+}
+
+/* One address may have two places of three. The places are filled by hand: this machine
+   has no second IPv6 network to come from. */
+static int one_address(void) {
+    static const unsigned char here6[16] = {0x20, 1, 0xd, 0xb8, 0, 1, 0, 2, 9}, near6[16] = {0x20, 1, 0xd, 0xb8, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1},
+        far6[16] = {0x20, 1, 0xd, 0xb8, 0, 1, 0, 3, 9}, here4[4] = {10, 0, 0, 1}, near4[4] = {10, 0, 0, 2};
+    uni_u64 filled[8 + 3 * 4] = {0}, live = (uni_u64)uni_serve_live << 32;
+    unsigned width = uni_listen_width, places = uni_serve_places;
+    uni_serve_places = 3;
+    uni_serve_each = 2;
+    uni_listen_width = 16;
+    memcpy(filled + 8 + 2, here6, 16);
+    memcpy(filled + 12 + 2, near6, 16);
+    memcpy(filled + 16 + 2, far6, 16);
+    filled[8 + 1] = filled[12 + 1] = filled[16 + 1] = live;
+    CHECK(uni_serve_crowded(filled, here6) && uni_serve_crowded(filled, near6) && !uni_serve_crowded(filled, far6));
+    /* A place without a client counts for nobody, though the address is still in it. */
+    filled[12 + 1] = 0;
+    CHECK(!uni_serve_crowded(filled, here6));
+    uni_listen_width = 4;
+    memset(filled, 0, sizeof filled);
+    memcpy(filled + 8 + 2, here4, 4);
+    memcpy(filled + 12 + 2, here4, 4);
+    filled[8 + 1] = filled[12 + 1] = filled[16 + 1] = live;
+    CHECK(uni_serve_crowded(filled, here4) && !uni_serve_crowded(filled, near4));
+    uni_serve_each = 3;
+    CHECK(!uni_serve_crowded(filled, here4));
+    uni_listen_width = width;
+    uni_serve_places = places;
+    return 0;
 }
 
 static int checks(void) {
@@ -74,11 +105,11 @@ static int checks(void) {
     here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     CHECK(!setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) && !bind(door, (struct sockaddr *)&here, sizeof here)
           && !listen(door, 16) && !getsockname(door, (struct sockaddr *)&here, &size));
-    snprintf(much, sizeof much, "10001,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
+    snprintf(much, sizeof much, "10001,1,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
     CHECK(!granted(door, much));
-    snprintf(much, sizeof much, "0,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
+    snprintf(much, sizeof much, "0,1,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
     CHECK(!granted(door, much) && uni_net_serve(0, table, 1, 0, 0) == -1 && ask(2, 0, 0) == -1);
-    snprintf(grant, sizeof grant, "3,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
+    snprintf(grant, sizeof grant, "3,3,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
     /* What the signals did before comes back at the end. */
     signal(SIGTERM, SIG_DFL);
     signal(SIGINT, SIG_IGN);
@@ -184,6 +215,7 @@ static int checks(void) {
     CHECK(eighth < 0 && uni_net_serve_write(table, words, (uni_u64)e, bytes, 1) == 1);
 
     CHECK(ask(6, 0, 0) == 0 && ask(6, 0, 0) == -1 && ask(8, (uni_u64)e, 0) == -1 && uni_net_serve_write(table, words, (uni_u64)e, bytes, 1) == -1);
+    if (one_address()) return 1;
     struct sigaction after;
     CHECK(!sigaction(SIGTERM, 0, &after) && after.sa_handler == SIG_DFL && !sigaction(SIGINT, 0, &after) && after.sa_handler == SIG_IGN);
     /* Every socket of the server is closed: the clients see the end. */
