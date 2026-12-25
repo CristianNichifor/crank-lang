@@ -1,0 +1,218 @@
+module applications.doc_site.main
+
+import "base:mem"
+import "core:bytes"
+import "core:dir"
+import "core:format"
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+import "core:map"
+import "core:path"
+import "markdown:headings"
+import "markdown:source" as sources
+import "project:options"
+import "site:links"
+import "site:names"
+import "site:pages"
+import "site:template" as templates
+
+// Turns a folder of Markdown into a folder of HTML. A file is written only when its bytes
+// change, and then by replacing it whole.
+
+error FileError { include fs.Error, include path.Error }
+
+error Failure {
+    include mem.Error,
+    include core_host.Error,
+    include fs.Error,
+    include io.Error,
+    include map.Error,
+    include path.Error,
+    include FileError,
+    include headings.Error,
+    include templates.Error,
+    include options.Error,
+}
+
+// What cannot be read or written, a line for each, and how many files were written.
+type Work { said: Buffer(u8), failed: usize, written: usize }
+
+fn complain(work: mut Work, folder: []u8, name: []u8, why: str) -> mem.Error!void {
+    work.failed += 1
+    try buffer.append(mut work.said, folder)
+    if name.len > 0 {
+        try buffer.append(mut work.said, "/")
+        try buffer.append(mut work.said, name)
+    }
+    try buffer.append(mut work.said, ": ")
+    try buffer.append(mut work.said, view(why))
+    try buffer.append(mut work.said, "\n")
+}
+
+fn read_file(root: ref core_host.DirectoryAccess, name: []u8) -> FileError!Buffer(u8) {
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, name)
+    return try dir.read_file(root, mut heap, at)
+}
+
+fn make_folder(root: ref core_host.DirectoryAccess, name: []u8) -> FileError!void {
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, name)
+    dir.create_dir(root, at) catch |why| { if why != fs.Error.AlreadyExists { fail why } }
+}
+
+fn make_folders(root: ref core_host.DirectoryAccess, name: []u8) -> FileError!void {
+    for at in 0..name.len { if name[at] == '/' { try make_folder(root, name[0..at]) } }
+}
+
+// Whether the file was written, which it is not when it has these bytes already.
+fn put_file(root: ref core_host.DirectoryAccess, name: []u8, content: []u8) -> FileError!bool {
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, name)
+    let old = dir.read_file(root, mut heap, at) catch |why| {
+        if why != fs.Error.NotFound { fail why }
+        try make_folders(root, name)
+        try dir.replace_file(root, at, content)
+        return true
+    }
+    if view(old) == content { return false }
+    try dir.replace_file(root, at, content)
+    return true
+}
+
+fn write(root: ref core_host.DirectoryAccess, wanted: options.Options, name: []u8, content: []u8, work: mut Work) -> mem.Error!void {
+    let written = put_file(root, name, content) catch |why| {
+        try complain(mut work, wanted.output.text, name, error_message(why))
+        return
+    }
+    if written { work.written += 1 }
+}
+
+// Reads all pages into site and gives the names of the other files, each ended by a NUL.
+fn read_all(root: ref core_host.DirectoryAccess, wanted: options.Options, site: mut pages.Site, report: mut pages.Report, work: mut Work) -> Failure!Buffer(u8) {
+    mut heap = system_allocator()
+    mut others = try buffer.reserve(u8, mut heap, 256)
+    mut walk = try dir.walk(mut heap, dir.Hidden.Skip)
+    while true {
+        match try dir.next_file(root, mut heap, mut walk) {
+            dir.Found.File { file } {
+                if !names.is_page(file) {
+                    try links.add_file(mut site.index, file)
+                    try buffer.append(mut others, file)
+                    try buffer.push(mut others, 0)
+                    continue
+                }
+                let raw = read_file(root, file) catch |why| {
+                    try complain(mut work, wanted.source.text, file, error_message(why))
+                    continue
+                }
+                try pages.add_page(mut site, file, raw, mut report)
+            }
+            dir.Found.Unread { folder, why } { try complain(mut work, wanted.source.text, folder, error_message(why)) }
+            dir.Found.End { return move others }
+        }
+    }
+}
+
+fn read_template(host: ref core_host.Host, name: []u8) -> Failure!templates.Template {
+    mut heap = system_allocator()
+    if name.len == 0 { return try templates.read(try clone(mut heap, templates.DEFAULT)) }
+    return try templates.read(try fs.read_path(host.anywhere, mut heap, name))
+}
+
+fn build(host: ref core_host.Host, wanted: options.Options, source: ref core_host.DirectoryAccess, output: ref core_host.DirectoryAccess) -> Failure!i32 {
+    mut heap = system_allocator()
+    mut site = pages.Site {
+        title: try clone(mut heap, wanted.title.text),
+        outside: try clone(mut heap, wanted.outside.text),
+        template: try read_template(host, wanted.template.text),
+        index: try links.new_index(),
+        pages: try buffer.reserve(pages.Page, mut heap, 64),
+    }
+    mut report = pages.Report { folder: try clone(mut heap, wanted.source.text), text: try buffer.reserve(u8, mut heap, 0), faults: 0 }
+    mut work = Work { said: try buffer.reserve(u8, mut heap, 0), failed: 0, written: 0 }
+    let others = try read_all(source, wanted, mut site, mut report, mut work)
+    for number in 0..site.pages.len {
+        let content = try pages.write_page(site, number, mut report)
+        try write(output, wanted, try html_name(site.pages[number].name), content, mut work)
+    }
+    if !map.contains(site.index.files, "index.md") { try write(output, wanted, "index.html", try pages.write_list(site), mut work) }
+    try copy_others(source, output, wanted, site, others, mut report, mut work)
+    try io.write_stream(host.stderr, report.text)
+    try io.write_stream(host.stderr, work.said)
+    try say_totals(host, site.pages.len, work.written, report.faults)
+    if work.failed > 0 { return 2 }
+    if report.faults > 0 { return 1 }
+    return 0
+}
+
+fn html_name(name: []u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, name.len + 5)
+    try names.append_html_name(mut out, name)
+    return move out
+}
+
+// Copies the files that are no pages, unless a page has their name.
+fn copy_others(source: ref core_host.DirectoryAccess, output: ref core_host.DirectoryAccess, wanted: options.Options, site: ref pages.Site, others: []u8, report: mut pages.Report, work: mut Work) -> Failure!void {
+    mut start: usize = 0
+    while start < others.len {
+        let name = bytes.until(others, 0, start)
+        start += name.len + 1
+        if try links.is_taken(site.index, name) {
+            try pages.add_fault(mut report, name, sources.Place { line: 0, column: 0 }, "a page becomes a file of this name", "")
+            continue
+        }
+        let content = read_file(source, name) catch |why| {
+            try complain(mut work, wanted.source.text, name, error_message(why))
+            continue
+        }
+        try write(output, wanted, name, content, mut work)
+    }
+}
+
+fn say_totals(host: ref core_host.Host, count: usize, written: usize, faults: usize) -> Failure!void {
+    mut heap = system_allocator()
+    mut line = try buffer.reserve(u8, mut heap, 64)
+    try format.append_u64(mut line, count as u64)
+    try buffer.append(mut line, " pages, ")
+    try format.append_u64(mut line, written as u64)
+    try buffer.append(mut line, " files written, ")
+    try format.append_u64(mut line, faults as u64)
+    try buffer.append(mut line, " faults\n")
+    try io.write_stream(host.stdout, line)
+}
+
+// Opens the folder that the user names, and makes it when it is not there.
+fn open_output(host: ref core_host.Host, name: []u8) -> Failure!core_host.DirectoryAccess {
+    return dir.open_path(host.anywhere, name) catch |why| {
+        if why != fs.Error.NotFound { fail why }
+        let above = try dir.open_path(host.anywhere, path.folder(name))
+        defer dir.discard(move above)
+        try make_folder(above, path.last(name))
+        return try dir.open_path(host.anywhere, name)
+    }
+}
+
+fn run(host: ref core_host.Host) -> Failure!i32 {
+    mut heap = system_allocator()
+    let arguments = try os.args(host, mut heap)
+    let wanted = try options.parse(arguments)
+    let source = try dir.open_path(host.anywhere, wanted.source.text)
+    defer dir.discard(move source)
+    let output = try open_output(host, wanted.output.text)
+    defer dir.discard(move output)
+    return try build(host, wanted, source, output)
+}
+
+// 0 when all is well, 1 when links are dead or text is damaged, 2 when a file could not
+// be read or written, or the program stopped.
+fn main(host: core_host.Host) -> Failure!i32 {
+    return run(host) catch |why| {
+        try io.write_stream(host.stderr, "doc_site: ")
+        try io.write_stream(host.stderr, view(error_message(why)))
+        try io.write_stream(host.stderr, "\n")
+        return 2
+    }
+}

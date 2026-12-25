@@ -1,0 +1,298 @@
+module markdown.render
+
+import "base:mem"
+import "core:format"
+import "core:option"
+import "markdown:characters"
+import "markdown:document" as documents
+import "markdown:headings"
+import "markdown:html"
+import "markdown:inlines"
+import "markdown:targets"
+
+// A page as HTML, with the line breaks of the examples in CommonMark.
+
+// A link or an image of the page; at is where it starts in the text of the document.
+pub type Link { destination: []u8, at: usize, image: bool }
+
+fn link_to(destination: []u8, at: usize, image: bool) -> Link { return Link { destination, at, image } }
+
+fn new_line(out: mut Buffer(u8)) -> mem.Error!void {
+    if out.len > 0 and out[out.len - 1] != '\n' { try buffer.push(mut out, '\n') }
+}
+
+fn add(out: mut Buffer(u8), markup: []u8) -> mem.Error!void { try buffer.append(mut out, markup) }
+
+fn add_number(out: mut Buffer(u8), before: []u8, value: u64, after: []u8) -> mem.Error!void {
+    try add(mut out, before)
+    try format.append_u64(mut out, value)
+    try add(mut out, after)
+}
+
+// What is open while the pieces of a block are written.
+type Inside {
+    // A link that has an address.
+    link: bool,
+    // Images around this place; the text in them has no markup, since it is an attribute.
+    images: usize,
+    // Whether the outermost of them has an address.
+    image: bool,
+}
+
+// Writes before and the address. resolve gives the address, or None when none may be
+// written; then before is left out too.
+fn add_address(out: mut Buffer(u8), before: []u8, link: Link, resolve: ref fn(Link) -> mem.Error!option.Option(Buffer(u8))) -> mem.Error!bool {
+    match try resolve(link) {
+        option.Option.Some(address) {
+            try add(mut out, before)
+            try html.url(mut out, address)
+            return true
+        }
+        option.Option.None { return false }
+    }
+}
+
+fn add_title(out: mut Buffer(u8), content: []u8, target: targets.Target) -> mem.Error!void {
+    if !target.titled { return }
+    mut heap = system_allocator()
+    mut title = try buffer.reserve(u8, mut heap, target.title_end - target.title_start)
+    try html.append_plain(mut title, content[target.title_start..target.title_end])
+    try add(mut out, " title=\"")
+    try html.text(mut out, title)
+    try add(mut out, "\"")
+}
+
+fn destination_of(content: []u8, target: targets.Target) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, target.end - target.start)
+    try html.append_plain(mut out, content[target.start..target.end])
+    return move out
+}
+
+fn add_code(out: mut Buffer(u8), content: []u8) -> mem.Error!void {
+    mut heap = system_allocator()
+    mut code = try buffer.reserve(u8, mut heap, content.len)
+    try html.append_code(mut code, content)
+    try html.text(mut out, code)
+}
+
+// Writes an address in "<...>", which starts at the given place of the document.
+fn add_autolink(out: mut Buffer(u8), address: []u8, mail: bool, at: usize, resolve: ref fn(Link) -> mem.Error!option.Option(Buffer(u8))) -> mem.Error!void {
+    mut heap = system_allocator()
+    mut destination = try buffer.reserve(u8, mut heap, address.len + 7)
+    if mail { try add(mut destination, "mailto:") }
+    try add(mut destination, address)
+    let linked = try add_address(mut out, "<a href=\"", link_to(destination, at, false), resolve)
+    if linked { try add(mut out, "\">") }
+    try html.text(mut out, address)
+    if linked { try add(mut out, "</a>") }
+}
+
+// Writes a mark of emphasis, which has no place in an attribute.
+fn add_tag(out: mut Buffer(u8), inside: Inside, tag: []u8) -> mem.Error!void {
+    if inside.images == 0 { try add(mut out, tag) }
+}
+
+// Writes the text of a block. base is where content starts in the text of the document.
+fn add_inlines(out: mut Buffer(u8), content: []u8, base: usize, resolve: ref fn(Link) -> mem.Error!option.Option(Buffer(u8))) -> mem.Error!void {
+    let parsed = try inlines.parse(content)
+    mut inside = Inside { link: false, images: 0, image: false }
+    for piece in parsed.pieces {
+        let part = content[piece.start..piece.end]
+        match piece.kind {
+            inlines.Kind.Text { try html.text(mut out, part) }
+            inlines.Kind.Character { value } {
+                mut heap = system_allocator()
+                mut character = try buffer.reserve(u8, mut heap, 4)
+                try characters.append_scalar(mut character, value)
+                try html.text(mut out, character)
+            }
+            inlines.Kind.Code {
+                try add_tag(mut out, inside, "<code>")
+                try add_code(mut out, part)
+                try add_tag(mut out, inside, "</code>")
+            }
+            inlines.Kind.LineEnd { try add(mut out, "\n") }
+            inlines.Kind.HardBreak {
+                try add_tag(mut out, inside, "<br />")
+                try add(mut out, "\n")
+            }
+            inlines.Kind.Nothing {}
+            inlines.Kind.EmphasisStart { try add_tag(mut out, inside, "<em>") }
+            inlines.Kind.EmphasisEnd { try add_tag(mut out, inside, "</em>") }
+            inlines.Kind.StrongStart { try add_tag(mut out, inside, "<strong>") }
+            inlines.Kind.StrongEnd { try add_tag(mut out, inside, "</strong>") }
+            inlines.Kind.LinkStart { link } {
+                if inside.images > 0 { continue }
+                let target = parsed.links[link]
+                let destination = try destination_of(content, target)
+                inside.link = try add_address(mut out, "<a href=\"", link_to(destination, base + target.at, false), resolve)
+                if inside.link {
+                    try add(mut out, "\"")
+                    try add_title(mut out, content, target)
+                    try add(mut out, ">")
+                }
+            }
+            inlines.Kind.LinkEnd {
+                if inside.images == 0 and inside.link {
+                    try add(mut out, "</a>")
+                    inside.link = false
+                }
+            }
+            inlines.Kind.ImageStart { link } {
+                if inside.images == 0 {
+                    let target = parsed.links[link]
+                    let destination = try destination_of(content, target)
+                    inside.image = try add_address(mut out, "<img src=\"", link_to(destination, base + target.at, true), resolve)
+                    if inside.image { try add(mut out, "\" alt=\"") }
+                }
+                inside.images += 1
+            }
+            inlines.Kind.ImageEnd { link } {
+                inside.images -= 1
+                if inside.images == 0 and inside.image {
+                    try add(mut out, "\"")
+                    try add_title(mut out, content, parsed.links[link])
+                    try add(mut out, " />")
+                }
+            }
+            inlines.Kind.Address { mail } {
+                // The "<" is one byte before; links hold no links.
+                if inside.link or inside.images > 0 { try html.text(mut out, part) }
+                else { try add_autolink(mut out, part, mail, base + piece.start - 1, resolve) }
+            }
+        }
+    }
+}
+
+fn add_code_block(out: mut Buffer(u8), document: ref documents.Document, block: documents.Block, info: usize) -> mem.Error!void {
+    try new_line(mut out)
+    try add(mut out, "<pre><code")
+    let language = until_blank(document.text[info..block.start])
+    // Code without a fence has its text where the info would be.
+    if language.len > 0 {
+        mut heap = system_allocator()
+        mut plain = try buffer.reserve(u8, mut heap, language.len)
+        try html.append_plain(mut plain, language)
+        try add(mut out, " class=\"language-")
+        try html.text(mut out, plain)
+        try add(mut out, "\"")
+    }
+    try add(mut out, ">")
+    try html.text(mut out, document.text[block.start..block.end])
+    try add(mut out, "</code></pre>\n")
+}
+
+fn until_blank(info: []u8) -> []u8 {
+    for at in 0..info.len { if characters.is_space(info[at]) { return info[0..at] } }
+    return info
+}
+
+fn add_cell(out: mut Buffer(u8), tag: []u8, content: []u8, base: usize, align: documents.Align, resolve: ref fn(Link) -> mem.Error!option.Option(Buffer(u8))) -> mem.Error!void {
+    try add(mut out, "<")
+    try add(mut out, tag)
+    match align {
+        documents.Align.None {}
+        documents.Align.Left { try add(mut out, " align=\"left\"") }
+        documents.Align.Center { try add(mut out, " align=\"center\"") }
+        documents.Align.Right { try add(mut out, " align=\"right\"") }
+    }
+    try add(mut out, ">")
+    try add_inlines(mut out, content, base, resolve)
+    try add(mut out, "</")
+    try add(mut out, tag)
+    try add(mut out, ">\n")
+}
+
+fn cell_tag(document: ref documents.Document, row: usize) -> []u8 {
+    match document.blocks[row].kind {
+        documents.Kind.Row { header } { if header { return "th" } }
+        _ {}
+    }
+    return "td"
+}
+
+fn end_container(out: mut Buffer(u8), document: ref documents.Document, opened: usize, next: usize) -> mem.Error!void {
+    match document.blocks[opened].kind {
+        documents.Kind.Quote {
+            try new_line(mut out)
+            try add(mut out, "</blockquote>\n")
+        }
+        documents.Kind.List { ordered, start: _, loose: _ } { if ordered { try add(mut out, "</ol>\n") } else { try add(mut out, "</ul>\n") } }
+        documents.Kind.Item { try add(mut out, "</li>\n") }
+        documents.Kind.Table {
+            if !follows_head(document, opened, next) { try add(mut out, "</tbody>\n") }
+            try add(mut out, "</table>\n")
+        }
+        documents.Kind.Row { header } {
+            try add(mut out, "</tr>\n")
+            if header { try add(mut out, "</thead>\n") }
+        }
+        _ {}
+    }
+}
+
+// Whether what stands before the block at is the end of the head of table.
+fn follows_head(document: ref documents.Document, table: usize, at: usize) -> bool {
+    return document.blocks[at - 1].parent == table + 1
+}
+
+pub fn page(out: mut Buffer(u8), document: ref documents.Document, outline: ref headings.Outline, resolve: ref fn(Link) -> mem.Error!option.Option(Buffer(u8))) -> mem.Error!void {
+    mut heading: usize = 0
+    for at in 0..document.blocks.len {
+        let block = document.blocks[at]
+        let content = document.text[block.start..block.end]
+        match block.kind {
+            documents.Kind.Paragraph {
+                if documents.is_tight(document, at) {
+                    try add_inlines(mut out, content, block.start, resolve)
+                    continue
+                }
+                try new_line(mut out)
+                try add(mut out, "<p>")
+                try add_inlines(mut out, content, block.start, resolve)
+                try add(mut out, "</p>\n")
+            }
+            documents.Kind.Heading { level } {
+                try new_line(mut out)
+                try add_number(mut out, "<h", level as u64, " id=\"")
+                try html.text(mut out, headings.name_of(outline, heading))
+                try add(mut out, "\">")
+                heading += 1
+                try add_inlines(mut out, content, block.start, resolve)
+                try add_number(mut out, "</h", level as u64, ">\n")
+            }
+            documents.Kind.Code { info } { try add_code_block(mut out, document, block, info) }
+            documents.Kind.Rule {
+                try new_line(mut out)
+                try add(mut out, "<hr />\n")
+            }
+            documents.Kind.Quote {
+                try new_line(mut out)
+                try add(mut out, "<blockquote>\n")
+            }
+            documents.Kind.List { ordered, start, loose: _ } {
+                try new_line(mut out)
+                if !ordered { try add(mut out, "<ul>\n") }
+                else if start == 1 { try add(mut out, "<ol>\n") }
+                else { try add_number(mut out, "<ol start=\"", start as u64, "\">\n") }
+            }
+            documents.Kind.Item { try add(mut out, "<li>") }
+            documents.Kind.Table {
+                try new_line(mut out)
+                try add(mut out, "<table>\n")
+            }
+            documents.Kind.Row { header } {
+                if header { try add(mut out, "<thead>\n") }
+                else if follows_head(document, block.parent, at) { try add(mut out, "<tbody>\n") }
+                try add(mut out, "<tr>\n")
+            }
+            documents.Kind.Cell { align, spare } {
+                try add_cell(mut out, cell_tag(document, block.parent), content, block.start, align, resolve)
+                // One wide cell for all that are missing keeps the page as short as its source.
+                if spare > 0 { try add_number(mut out, "<td colspan=\"", spare as u64, "\"></td>\n") }
+            }
+            documents.Kind.End { try end_container(mut out, document, block.parent, at) }
+        }
+    }
+}

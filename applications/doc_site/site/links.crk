@@ -1,0 +1,160 @@
+module site.links
+
+import "base:mem"
+import "core:bytes"
+import "core:map"
+import "core:option"
+import "core:set"
+import "markdown:characters"
+import "markdown:headings"
+import "markdown:targets"
+import "site:names"
+
+// Where the links of a page lead, and whether there is anything.
+
+pub type Index {
+    // The files of the site, and whether each is a page.
+    files: map.Map(bool),
+    // "page#name" for each heading.
+    anchors: set.Set,
+}
+
+pub fn new_index() -> headings.Error!Index {
+    mut heap = system_allocator()
+    return Index { files: try map.new(bool, mut heap, 64), anchors: try set.create(mut heap, 256) }
+}
+
+pub fn add_page(index: mut Index, name: []u8, outline: ref headings.Outline) -> headings.Error!void {
+    mut heap = system_allocator()
+    try map.add(mut index.files, name, true)
+    mut key = try buffer.reserve(u8, mut heap, name.len + 32)
+    try buffer.append(mut key, name)
+    try buffer.push(mut key, '#')
+    for at in 0..outline.headings.len {
+        buffer.truncate(mut key, name.len + 1)
+        try buffer.append(mut key, headings.name_of(outline, at))
+        let _new = try set.insert(mut index.anchors, key)
+    }
+}
+
+pub fn add_file(index: mut Index, name: []u8) -> map.Error!void { try map.add(mut index.files, name, false) }
+
+// Whether a file of this name comes from a page, or is the list of pages.
+pub fn is_taken(index: ref Index, name: []u8) -> mem.Error!bool {
+    if name == "index.html" { return true }
+    if !bytes.ends_with(name, ".html") { return false }
+    mut heap = system_allocator()
+    mut page = try clone(mut heap, name[0..name.len - 5])
+    try buffer.append(mut page, ".md")
+    return is_page(index, page)
+}
+
+// What is wrong with a link.
+pub enum Fault { None, Scheme, File, Heading }
+
+impl Equal for Fault from fields
+
+// address is None when the link must not be there at all.
+pub type Answer { address: option.Option(Buffer(u8)), fault: Fault }
+
+fn answer(address: Buffer(u8), fault: Fault) -> Answer {
+    return Answer { address: option.Option.Some(move address), fault }
+}
+
+// An address with a scheme can do more than lead somewhere, as "javascript:" does. These
+// are the ones that cannot.
+fn is_safe_scheme(address: []u8) -> bool {
+    return characters.starts_with_word(address, "https:") or characters.starts_with_word(address, "http:")
+    or characters.starts_with_word(address, "mailto:")
+}
+
+fn has_anchor(index: ref Index, page: []u8, name: []u8) -> mem.Error!bool {
+    mut heap = system_allocator()
+    mut key = try buffer.reserve(u8, mut heap, page.len + name.len + 1)
+    try buffer.append(mut key, page)
+    try buffer.push(mut key, '#')
+    try buffer.append(mut key, name)
+    return set.has(index.anchors, key)
+}
+
+// The first of the files that stand for a folder and are there.
+fn front_page(index: ref Index, folder: []u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut name = try buffer.reserve(u8, mut heap, folder.len + 10)
+    try buffer.append(mut name, folder)
+    if folder.len > 0 { try buffer.push(mut name, '/') }
+    let size = name.len
+    try buffer.append(mut name, "index.md")
+    if !map.contains(index.files, name) {
+        buffer.truncate(mut name, size)
+        try buffer.append(mut name, "README.md")
+    }
+    return move name
+}
+
+// The address of a file or folder outside of the site, in the folder around it.
+fn outside_address(outside: []u8, name: []u8, rest: []u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, outside.len + name.len + rest.len)
+    try buffer.append(mut out, outside)
+    try names.append_address(mut out, name)
+    try buffer.append(mut out, rest)
+    return move out
+}
+
+// What the destination of a link on page becomes. outside is the address of the folder
+// around the site, or empty.
+pub fn resolve(index: ref Index, outside: []u8, page: []u8, destination: []u8) -> mem.Error!Answer {
+    mut heap = system_allocator()
+    let elsewhere = targets.scheme_size(destination) > 0
+    if elsewhere and !is_safe_scheme(destination) { return Answer { address: option.Option.None, fault: Fault.Scheme } }
+    let written = try clone(mut heap, destination)
+    if elsewhere or bytes.starts_with(destination, "/") { return answer(move written, Fault.None) }
+    let before_anchor = bytes.until(destination, '#', 0)
+    let way = bytes.until(before_anchor, '?', 0)
+    let rest = destination[way.len..]
+    let anchor = destination[before_anchor.len..]
+    if way.len == 0 { return answer(move written, try check_anchor(index, page, anchor)) }
+    let plain = try names.decoded(way)
+    let place = try names.follow(page, plain)
+    if place.above > 0 {
+        if place.above > 1 { return answer(move written, Fault.File) }
+        if outside.len == 0 { return answer(move written, Fault.None) }
+        return answer(try outside_address(outside, place.name, rest), Fault.None)
+    }
+    mut address = try buffer.reserve(u8, mut heap, destination.len + 16)
+    if is_page(index, place.name) {
+        // The way as it was written, but to the file that the page becomes.
+        try names.append_address(mut address, plain[0..plain.len - 3])
+        try buffer.append(mut address, ".html")
+        try buffer.append(mut address, rest)
+        return answer(move address, try check_anchor(index, place.name, anchor))
+    }
+    if map.contains(index.files, place.name) { return answer(move written, Fault.None) }
+    let front = try front_page(index, place.name)
+    if !map.contains(index.files, front) {
+        // The list of pages is the front page of the top folder.
+        if place.name.len > 0 { return answer(move written, Fault.File) }
+        try names.append_way_up(mut address, page)
+        try buffer.append(mut address, "index.html")
+        return answer(move address, Fault.None)
+    }
+    try names.append_way_up(mut address, page)
+    try names.append_address(mut address, front[0..front.len - 3])
+    try buffer.append(mut address, ".html")
+    try buffer.append(mut address, rest)
+    return answer(move address, try check_anchor(index, front, anchor))
+}
+
+fn is_page(index: ref Index, name: []u8) -> bool {
+    let page = map.get(index.files, name) catch return false
+    return page
+}
+
+// anchor is empty or starts with "#"; "#" alone is the top of the page.
+fn check_anchor(index: ref Index, page: []u8, anchor: []u8) -> mem.Error!Fault {
+    if anchor.len < 2 { return Fault.None }
+    let name = try names.decoded(anchor[1..])
+    if try has_anchor(index, page, name) { return Fault.None }
+    return Fault.Heading
+}
