@@ -13,7 +13,7 @@ pub error Error {
     VariableNotSet = "environment variable not set",
 }
 
-// Host capability tokens (docs/STDLIB-DESIGN.md section 3). Leaves hold private
+// Host capability tokens (SPEC.md "Host capability tokens"). Leaves hold private
 // rights and, where needed, a handle. Only this module can build one,
 // and the only root is the Host argument of main, minted by the entry
 // adapter. Tokens are affine and rights only shrink: new = old & mask.

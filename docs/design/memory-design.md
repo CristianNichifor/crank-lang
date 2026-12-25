@@ -1,8 +1,16 @@
 # Memory design: allocators, bounds, profiles and failure
 
-Status: decided design, 2026-12-10. No compiler code changes with this
-document. It is the single design authority for phase 2 memory work and
-consolidates the documents listed under [Superseded documents](#superseded-documents).
+Status: built.
+
+- Built: steps 1 to 5: explicit allocators (SPEC.md "Borrowed allocator authority"),
+  `--memory-limit` on all backends (SPEC.md "Memory limit"), the `bounded` and `freestanding`
+  profiles with their evidence file (SPEC.md "Resource profiles"), and `IO` over real streams
+  (SPEC.md "Host capability tokens").
+- Not built: step 6, a proof that a reserve covers a push. It waits for a program with a measured
+  gain.
+
+Decided 2026-12-10. It is the single design authority for memory and consolidates the documents
+listed under [Superseded documents](#superseded-documents).
 
 Citation rule: every statement about current behaviour cites `file:line` in
 this repository on this branch, which is `origin/dev` (8578ae9) plus the
@@ -147,7 +155,7 @@ implemented):
   no `value.method()` call syntax.
 - Names are private by default. The visibility keyword becomes `pub`; today
   it is `export` (`crank_lang/frontend/modules.py:224`), kept as a temporary synonym during the
-  migration (`origin/feat/collections:docs/COLLECTIONS.md:68`).
+  migration (`docs/reference/collections.md`).
   `pub(package)` makes a name visible to its package, the directory, and
   generalizes today's `pub(package)` (`SPEC.md:530`).
 - Collection roots (`base:`, `core:`, `vendor:`, and any named root) are
@@ -401,4 +409,4 @@ target, a total-memory proof that includes stack depth.
 | `docs/reference/allocator-authority.md` | Reference for the implemented API. Design decisions are here (D1 to D3). |
 | `docs/reference/bounded-memory.md` | Reference for the Wasm page budget. The bound option and profile are decided here (D5). |
 | `docs/reference/arenas.md` | Reference for the implemented arena API and limits. Placement and failure model are decided here. |
-| `docs/STICKY-ALLOC-DESIGN.md` (branch `docs/design-sticky-alloc`, not on `dev`) | Rejected by D6. `feat/sticky-verify` and `perf/sticky-slab-proto` are not merged; their counts stay as evidence. |
+| The sticky allocation design (never reached `dev`) | Rejected by D6. `feat/sticky-verify` and `perf/sticky-slab-proto` are not merged; their counts stay as evidence. |

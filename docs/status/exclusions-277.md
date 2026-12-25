@@ -1,6 +1,8 @@
 # Release exclusion review for #277
 
-**F23 remains open.** This review covers the captured [#277](https://github.com/CristianNichifor/crank-lang/pull/277)
+Later result: [#290](qualification-290.md) closed F23 on 2026-12-23.
+
+**F23 remained open here.** This review covers the captured [#277](https://github.com/CristianNichifor/crank-lang/pull/277)
 tree `48800e1424b3588283a5b351bec077988c770e98` only. No exclusions were approved.
 The [full macOS run](https://github.com/CristianNichifor/crank-lang/actions/runs/51042949351)
 lost both shards to cancellation. The [release gate](../design/full-language.md#4-release-evidence)

@@ -134,7 +134,7 @@ class NativeCallbackTest(unittest.TestCase):
         self.assertEqual(result.stdout, '')
 
     def test_retained_callback_runs_inside_a_later_foreign_call(self):
-        # INTEROP-DESIGN 1.5 item 4: the later call is inside another foreign call.
+        # docs/design/interop-design.md 1.5 item 4: the later call is inside another foreign call.
         out = self.build(CALLBACK_RETAINED)
         result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)

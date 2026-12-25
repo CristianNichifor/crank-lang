@@ -1,9 +1,12 @@
 # Parts of one slice for several tasks
 
-Status: A built as a library function (`views.split_mut`), B open and not
-scheduled, C deferred until a program needs it. Builds on
-[Concurrency](concurrency-design.md), section 2.4, and
-[Stored views](../reference/stored-views.md).
+Status: partly built.
+
+- Built: part A as a library function, `views.split_mut` (#262, SPEC.md "Views").
+- Not built: part B, open and not scheduled, and part C, deferred until a program needs it.
+
+Builds on [Concurrency](concurrency-design.md), section 2.4, and [Stored
+views](../reference/stored-views.md).
 
 Two things were refused because the compiler could not see that they are safe:
 two `mut` halves of one buffer in one function (E172), and `spawn` in a loop

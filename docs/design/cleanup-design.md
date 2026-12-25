@@ -1,10 +1,17 @@
 # Cleanup design: one rule for destruction, defer and drop
 
-Status: design, 2026-12-10. Docs only. Current behaviour is cited as
-`file:line` against `origin/dev` at 3db5a65; other designs are cited as
-`branch:file:line`. External claims carry a URL and are marked **verified**
-(fetched 2026-12-10) or **unverified** (from memory). Nothing here was
-measured; section 9 states what must be measured, and how, before a slice lands.
+Status: partly built.
+
+- Built: `Cleanup`, `MustConsume` and one destruction order (#150), with E330 to E334 and W330:
+  SPEC.md "Destruction order", "Values that must be consumed" and "Infallible destruction". Task
+  scopes destroy results as SPEC.md "Structured tasks" says.
+- Not built: the bulk release of an arena without visiting its owners (slice S4) has no record of
+  being built or measured.
+
+Written 2026-12-10. Current behaviour is cited as `file:line` against `origin/dev` at 3db5a65.
+External claims carry a URL and are marked **verified** (fetched 2026-12-10) or **unverified** (from
+memory). Nothing here was measured; section 9 states what must be measured, and how, before a slice
+lands.
 
 ## 1. The rule
 
@@ -43,7 +50,7 @@ Everything below follows from that sentence:
    the value itself holds.
 5. **One failure rule.** Destruction is not a place where a program can fail.
    Every failure stays at a `try` line a reader can see
-   (`docs/memory-design:docs/MEMORY-DESIGN.md:22`, `:270`).
+   (`docs/design/memory-design.md`, `:270`).
 6. **Qualified calls, no hidden intent.** No `value.close()`, no guard
    objects whose only purpose is a side effect at an invisible point. Holding
    something to the end of a block is spelled `defer`.
@@ -132,7 +139,7 @@ arena region.
    (`vendor:`) has no way to release it.
 2. No rule for cleanup that can fail (flush, close, commit). D3 patched one
    type with E142 "`Writer` leaves scope without `flush` or `move`"
-   (`docs/design-order:docs/DESIGN-ORDER.md:152`); it is not a general rule.
+   (`docs/design/design-order.md`); it is not a general rule.
 3. Arena children pay a per-object release that a bulk free makes redundant.
 4. Task scopes add a new exit kind whose order is specified only in the
    concurrency design.
@@ -205,7 +212,7 @@ incidental:
   is the rollback.
 - A defer cannot move an owner (a host token is the exception, R5; since 2026-12-25 it can take any
   complete owner, SPEC.md "Evaluation and cleanup"), capture a `Task` or `task.Scope`
-  (`docs/concurrency-design:docs/CONCURRENCY-DESIGN.md:137`, E303) or name an
+  (`docs/design/concurrency-design.md`, E303) or name an
   authority (SPEC.md:842).
 - A defer registered after a `try` that failed never runs: registration
   is positional, as in every compared language.
@@ -267,7 +274,7 @@ destructor has no line. So:
   handle, discard buffered work). No second error is produced: the error
   already propagating is the one reported. This is the same stated loss as
   "the scope reports one error and drops the rest"
-  (`docs/concurrency-design:docs/CONCURRENCY-DESIGN.md:200-202`), not a
+  (`docs/design/concurrency-design.md`), not a
   deferred failure, because nothing is stored for later.
 - A **host token** (`File`, `DirectoryAccess`) has no plan and no `Cleanup` body, so an
   error path would leak its handle. There E331 applies to `try` and
@@ -312,7 +319,7 @@ D3's E142 is the first instance of this rule; `Writer` implements
 ### R7. Task scopes
 
 The concurrency design fixes the order
-(`docs/concurrency-design:docs/CONCURRENCY-DESIGN.md:161-166`, `:390-392`,
+(`docs/design/concurrency-design.md`,
 `:403-405`); this document adopts it as R2.9:
 
 1. At the closing brace of a `task_scope` block every unjoined task is
@@ -330,7 +337,7 @@ The concurrency design fixes the order
    (E331 at the closing brace otherwise), because the implicit join would
    destroy the result implicitly on a normal exit.
 6. Places lent `mut` to a failed scope keep the E308 rule
-   (`docs/concurrency-design:docs/CONCURRENCY-DESIGN.md:279-284`); their
+   (`docs/design/concurrency-design.md`); their
    destruction still runs.
 
 ### R8. Moved-from values
@@ -391,9 +398,9 @@ What Crank takes and why:
 
 | Design | Interaction |
 | --- | --- |
-| Memory (`docs/memory-design:docs/MEMORY-DESIGN.md`) | D6 one failure rule (:22, :270) is why `Cleanup` has no `try` and why R5 exists. Release follows the block's original domain (:52), so a plan needs no allocator argument. Reset checked against the emitted schedule (:56) is the proof input for R6.3. Exit criterion "cleanup back to zero live allocations, per backend" (:341) is this design's fixture oracle. `--memory-limit` is unaffected: destruction never allocates |
-| Concurrency (`docs/concurrency-design:docs/CONCURRENCY-DESIGN.md`) | R7 adopts its order (:161-166, :390-392) and "cleanup is not cancellable" (:403). E303 already bans capturing a task or scope in a defer. New: R7.5 (`MustConsume` results need an explicit join). `Cleanup` types need a row in its spawn type table (:235-236): movable into one task, never shared |
-| Collections (`feat/collections:docs/COLLECTIONS.md`) | `Cleanup` and `MustConsume` are declared in `base:` (no OS, freestanding). Consuming functions are called qualified: `try fs.close(move f)`; there is no `f.close()` (:42-49, E295). `vendor:` wrappers (:187) are the main `Cleanup` users. No existing `core/*.crk` file moves |
+| Memory (`docs/design/memory-design.md`) | D6 one failure rule (:22, :270) is why `Cleanup` has no `try` and why R5 exists. Release follows the block's original domain (:52), so a plan needs no allocator argument. Reset checked against the emitted schedule (:56) is the proof input for R6.3. Exit criterion "cleanup back to zero live allocations, per backend" (:341) is this design's fixture oracle. `--memory-limit` is unaffected: destruction never allocates |
+| Concurrency (`docs/design/concurrency-design.md`) | R7 adopts its order (:161-166, :390-392) and "cleanup is not cancellable" (:403). E303 already bans capturing a task or scope in a defer. New: R7.5 (`MustConsume` results need an explicit join). `Cleanup` types need a row in its spawn type table (:235-236): movable into one task, never shared |
+| Collections (`docs/reference/collections.md`) | `Cleanup` and `MustConsume` are declared in `base:` (no OS, freestanding). Consuming functions are called qualified: `try fs.close(move f)`; there is no `f.close()` (:42-49, E295). `vendor:` wrappers (:187) are the main `Cleanup` users. No existing `core/*.crk` file moves |
 | Traits (`feat/traits-2:SPEC.md:858-912`) | `Cleanup` is an ordinary static trait lowered to a direct call to `Trait__Type__method`; `MustConsume` is a method-less trait. Coherence (E226) gives at most one `Cleanup` per type. R4.4 is stricter than E227. Generic code may bound `T: MustConsume`; an unbounded `T` instantiated with a `MustConsume` type is checked after specialisation |
 | Handles (D2, E240-E245) | Clearing or destroying a slab is a bulk action like R6.1. Elements with a `Cleanup` impl are destroyed ascending (R2.6) before the storage goes; R6.3 elision applies when the element plan is trivial |
 | Capabilities (D3) | E142 becomes an instance of R5. E144 (no capability in storage) is what keeps `Cleanup` bodies effect-free |
@@ -449,7 +456,7 @@ result and not merged.
 
 ## 10. Diagnostics
 
-The registry at `docs/design-order:docs/DESIGN-ORDER.md:128-147` is stale.
+The registry at `docs/design/design-order.md` is stale.
 The coordinator assigned **E330-E339 and W330-W339** to cleanup
 (2026-12-10); E310-E319 belongs to typed errors. The registry is not edited
 by this branch; the owner adds the row.

@@ -1,9 +1,15 @@
 # Threads, Wasm threads and I/O inside tasks (design)
 
-This note covers the thread and task I/O work in phase B of the
-[roadmap](../../ROADMAP.md). Sections 1.1 and 3.1 describe current behavior.
-Section 3.2 documents the native file options and the proposed work on
-suspension. The build order below also includes unimplemented proposals.
+Status: partly built.
+
+- Built: T1, T2, T3a, W3 and S2; literal writes and mixed groups of T3b; cancellable reads and
+  [deadlines](#file-read-deadlines) of T4; Node workers of W1; and suspension on native socket
+  grants as a part of S1. Sections 1.1, 2.6 and 3.1 and the parts of 3.2 describe it, with [Wasm
+  workers](../reference/wasm-workers.md) and [channels](../reference/sync.md).
+- Not built: the rest of T3b, threads under Wasmtime (W1), a browser host (W2), blocking sockets
+  that a guest opens freely (N1) and general suspension (S1).
+
+This note covers the thread and task I/O work in phase B of the [roadmap](../../ROADMAP.md).
 
 It extends [Concurrency](concurrency-design.md) (strategies A, B and C, slices C1 to C8),
 [Shared atomic cells](shared-atomics-design.md), [Parts of one slice](parallel-parts-design.md)

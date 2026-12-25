@@ -1,13 +1,15 @@
 # Allocation domains: implementation boundary
 
-> **Superseded** by [docs/design/memory-design.md](memory-design.md) (2026-12-10), which is the design authority for allocators, memory bounds, profiles and the failure model.
+Status: superseded.
 
-Status: the bounded hosted flat-buffer slice is implemented and gated
-(1,084/1,084 conformance checks); see [the API and limits](../reference/arenas.md). Full allocator-capability
-and nested-library integration remain unimplemented. This document records the remaining
-proof obligations after the Set and Wasmtime checkpoint (`72f6f57`). It supersedes
-the scratch proposals wherever they claim header generations prevent stale
-pointer reuse or use liveness alone to authorize arena reset.
+- By: [memory design](memory-design.md), 2026-12-10, the authority for allocators, memory bounds,
+  profiles and the failure model.
+- Built: the hosted flat-buffer arena, SPEC.md "Allocation domains" and [its
+  limits](../reference/arenas.md).
+
+This document records the proof obligations after the Set and Wasmtime checkpoint (`72f6f57`). They
+remain the reference for the analysis. It supersedes the scratch proposals wherever they claim
+header generations prevent stale pointer reuse or use liveness alone to authorize arena reset.
 
 The goal is explicit allocation domains whose storage cannot outlive its arena,
 whose growth and destruction use the originating allocator, and whose reset

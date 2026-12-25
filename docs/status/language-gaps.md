@@ -439,8 +439,8 @@ parameter type the runner cannot supply.
 
 ### 4.9 Stability mechanism (E719, W700)
 
-1. The registry in docs/design/design-order.md becomes `docs/DIAGNOSTICS.md` on `dev`,
-   and a unit test fails if a code in the tree is missing from it.
+1. The registry in docs/design/design-order.md is the registry on `dev`,
+   and a unit test (`tests/test_diagnostic_registry.py`) fails if a code in the tree is missing from it.
 2. `deprecated("use core:fs.read_file") export fn ...` is the one
    deprecation form. A use is warning W700; it never changes behaviour.
    Open before 1.0: no message string; the body is a call to the new function,
@@ -580,7 +580,7 @@ existing benchmark set.
 
 | Slice | Content | Measurable exit |
 | --- | --- | --- |
-| G0 | Registry to `docs/DIAGNOSTICS.md` plus the test in 4.9 rule 1 | test fails when a code is removed from the registry; no count change |
+| G0 | Registry in docs/design/design-order.md plus the test in 4.9 rule 1 | test fails when a code is removed from the registry; no count change |
 | G1 | Wildcard arm (4.1 rule 1) | `selfhost/parser.crk` compiles with at least one exhaustive match rewritten to `_` and identical output on four backends; E700 reject tests; no count change |
 | G2 | Literal and range arms (4.1 rule 2) | `selfhost/lexer.crk` character classification rewritten as one `match`; Direct Wasm instruction count for the lexer benchmark not above the `if` chain it replaces |
 | G3 | Named-field variants and destructuring (4.3) | layouts JSON for a converted enum byte-identical to the single-record form; E752-E754 reject tests |

@@ -1,9 +1,16 @@
 # Atomics and the memory model
 
-Status: **proposal, nothing implemented.** Docs only, branch
-`docs/atomics-design`, written 2026-12-10 against `origin/dev` at 0833d20.
-Names, syntax and diagnostic numbers are frozen only when a slice lands with
-its SPEC.md text.
+Status: partly built.
+
+- Built: `base:atomic` ([base/atomic.crk](../../base/atomic.crk)) on all four backends with E760 to
+  E765, E767 and E768, SPEC.md "What tasks may share"; [cells that tasks
+  share](shared-atomics-design.md) and [shared memory in the Wasm
+  workers](../reference/wasm-workers.md).
+- Not built: the lock-free check E766, the litmus model of slice S4, and a mutex, once or wait and
+  notify (S6). `core:sync` has channels instead.
+
+Written 2026-12-10 against `origin/dev` at 0833d20. Section 9 records what was built and how it
+differs.
 
 This document fills the item that two designs in flight leave open:
 

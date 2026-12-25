@@ -1,8 +1,12 @@
 # Keyed table hash: the seed of core maps
 
-Status: proposal, waits for the owner. Landed: `hash_bytes_unstable`, a
-multiply-mix with a fixed seed. Nothing else here is built. The layout and the
-speed of `core:map` are decided and not part of this page.
+Status: proposal.
+
+- Not built: a keyed map. `core:map` keeps `hash_bytes_unstable`, a multiply-mix with a fixed seed:
+  the owner chose option A for it on 2026-12-25. A keyed map (option C) may come later as a type of
+  its own.
+
+The layout and the speed of `core:map` are decided and not part of this page.
 
 ## Problem
 

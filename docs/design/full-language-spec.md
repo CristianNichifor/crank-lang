@@ -1,10 +1,16 @@
 # Proposed language and verification rules
 
-**Draft for review.** [SPEC.md](../../SPEC.md) remains authoritative.
-Except where marked current, the spelling and behavior below are proposals.
-Do not teach them as accepted syntax or assign diagnostic numbers until the
-corresponding compiler, tooling and negative tests land together. The
-[delivery plan](full-language.md) defines the order of implementation.
+Status: partly built.
+
+- Built: [scoped teams](../reference/work.md#reusing-a-scoped-team), effect checks at the worker
+  border, [checked item documentation](../reference/checked-docs.md), IR verification and code
+  generation budgets. Each section says what is current.
+- Not built: `requires` and `ensures`, deferred by the [spelling decision](#spelling-decision).
+
+[SPEC.md](../../SPEC.md) remains authoritative. Except where marked current, the spelling and
+behavior below are proposals. Do not teach them as accepted syntax or assign diagnostic numbers
+until the corresponding compiler, tooling and negative tests land together. The [delivery
+plan](full-language.md) defines the order of implementation.
 
 ## Fit with the language principles
 

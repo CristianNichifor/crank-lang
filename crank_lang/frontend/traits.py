@@ -2,7 +2,7 @@
 
 An impl method becomes an ordinary function named Trait__Type__method before
 module resolution, so every later pass and every backend sees plain functions
-and direct calls. See docs/TRAITS-DESIGN.md (branch docs/design-traits).
+and direct calls. See SPEC.md "Static traits".
 """
 import copy
 import re

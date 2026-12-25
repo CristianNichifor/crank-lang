@@ -1,10 +1,12 @@
 # Host-provided random bytes
 
-Status: built, with option B of section 2 (`random.access`, `random.fill`). The
-current contract is in [SPEC.md](../../SPEC.md), "Random numbers library", and
-[HOST-ABI.md](../../HOST-ABI.md). The text below is the proposal as reviewed on
-`dev` at `07405efc` (#236). Why core maps do not take a seed from here:
-[keyed-hash.md](keyed-hash.md).
+Status: built.
+
+- Built: option B of section 2, `random.access` and `random.fill` (#242), SPEC.md "Random numbers
+  library" and [HOST-ABI.md](../../HOST-ABI.md).
+
+The text below is the proposal as reviewed on `dev` at `07405efc` (#236). Why core maps do not take
+a seed from here: [keyed-hash.md](keyed-hash.md).
 
 ## 1. Scope and existing code
 

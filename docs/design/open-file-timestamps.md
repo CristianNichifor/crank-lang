@@ -1,6 +1,9 @@
 # Modification time of an open file
 
-See [the public API](../reference/file-metadata.md) and [host ABI](../../HOST-ABI.md).
+Status: built.
+
+- Built: `fs.modified_ns` (#289), see [the public API](../reference/file-metadata.md) and [host
+  ABI](../../HOST-ABI.md).
 
 ## Representation
 

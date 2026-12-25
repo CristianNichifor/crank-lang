@@ -1,6 +1,11 @@
 # Open-file lock prototype
 
-Status — private prototype for review. The language API and host ABI are not yet settled.
+Status: parked.
+
+- Not built: a public API. The private helpers and their tests exist (`tests/test_file_locks.py`).
+
+Programs use [`core:file_lock`](../reference/file-lock.md) (#289), a lock by a marker file that all
+writers agree on. It is another mechanism than the one below.
 
 The prototype attempts one exclusive, advisory whole-file lock on a regular
 file. It uses the held descriptor and does not reopen a path, move the cursor,

@@ -1,7 +1,14 @@
 # Unsafe memory model (design)
 
-Status: design, 2026-12-10. Docs only; nothing here is implemented. Branch
-`docs/unsafe-model-design` from `origin/dev` at 3db5a65.
+Status: partly built.
+
+- Built: `unsafe` blocks, `Ptr` and `MutPtr`, `base:ptr` with `ptr.read_volatile` and
+  `ptr.write_volatile`, `base:c`, the interpreter traps R030 to R035, E374 for `core:`, W370, and
+  the site checks W378 and W379 with `--strict-unsafe` (#277): SPEC.md "base:c types, pointers and
+  callbacks".
+- Not built: `base:mmio` (S6) and `--check-unsafe` on compiled backends (S4).
+
+Written 2026-12-10 from `origin/dev` at 3db5a65. SPEC.md states current behaviour.
 
 Status note (2026-12-24): parts are now implemented, among them `unsafe` blocks, `base:ptr` (with
 `ptr.read_volatile` and `ptr.write_volatile`), `base:c` pointers and the interpreter's raw access
@@ -159,7 +166,7 @@ functions. An `unsafe` block that contains none of the five operations is
 
 Collections (owner decision 2026-12-10): `base:` and `vendor:` may contain
 `unsafe`; `core:` may not (**E374**), which keeps the standard library and
-the self-hosted compiler (DESIGN-ORDER principle 7, "uses no `unsafe`") inside
+the self-hosted compiler (docs/design/design-order.md principle 7, "uses no `unsafe`") inside
 the checked language. Application modules may, and D6 reports it per
 dependency (E805).
 

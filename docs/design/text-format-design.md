@@ -1,8 +1,16 @@
 # Text formatting and printing without hidden allocation
 
-Status: design, 2026-12-10. Docs only. Branch `docs/text-format-design` from
-`origin/dev` at 3db5a65. It refines section 4.3 of `docs/STDLIB-DESIGN.md`
-(branch `docs/design-stdlib`, lines 168-187) and replaces its names.
+Status: partly built.
+
+- Built: `core:format` (#151, SPEC.md "Format writer library"): integer kernels, a writer over
+  caller storage and padding (F1, F2), shortest floats (F4, `core/format_float.crk`), and
+  `format.Describe` with `from fields` ([derived descriptions](../reference/derived-describe.md)) in
+  place of `Display` and `Debug` (F3, F7).
+- Not built: floats with a fixed number of digits or an exponent (F5), a writer over a stream and
+  `format.write` with a checked format string (F6). The codes E340 to E345 are unused.
+
+Written 2026-12-10 from `origin/dev` at 3db5a65. It replaces the names of the first library design,
+which never reached `dev`.
 
 Evidence rule: claims about current behaviour cite `file:line` at 3db5a65, or
 name the branch. Claims about other languages carry a URL and are **unverified
@@ -72,7 +80,7 @@ Following the owner's collection layout:
 | --- | --- | --- |
 | `base:format` | Digit kernels into `mut []u8`: integers in radix 2, 8, 10, 16; shortest and fixed-precision floats; UTF-8 encode of one scalar; length bounds as constants | nothing: no OS, no allocator, no capability |
 | `core:format` | `Writer`, the sinks, traits `Display` and `Debug`, padding, escaping, the checked format string | `base:format`, `core:io` (`Stream`), `core:bytes/buffer` |
-| `core:io` | `Stream`: the stdin/stdout/stderr and file stream capability from D3 (`core.host.Stream` in `docs/STDLIB-DESIGN.md:92-111`), plus today's `read_all`/`write_all` | host |
+| `core:io` | `Stream`: the stdin/stdout/stderr and file stream capability from D3 (`core.host.Stream`, now SPEC.md "Host capability tokens"), plus today's `read_all`/`write_all` | host |
 
 New files are written as `core/format.crk` and `core/format_digits.crk`
 (the latter is the `base:format` row once files move). No existing
@@ -181,8 +189,7 @@ export fn repeat(out: mut Writer, value: u8, count: usize) -> Error!void
   when it fits in the scratch (always true for numbers and scalars).
 - **Flush is checked statically.** A `Writer` has no destructor. A function
   that creates a sinked writer and neither moves it out nor calls `flush` on
-  every non-error exit is rejected with E142, exactly as D3 defined it
-  (`docs/STDLIB-DESIGN.md:184-187`). `slice_writer` is exempt.
+  every non-error exit is rejected with E142, exactly as D3 defined it. `slice_writer` is exempt.
 - A `Writer` borrows its stream or `ByteBuilder` `mut` for its whole life, so
   two writers on one stream cannot interleave. Storing that borrow in a
   record depends on the stored-views rules of D2 (E240-E245 range in
@@ -396,7 +403,7 @@ What is taken and what is refused:
 | Concurrency (`docs/design/concurrency-design.md`, `docs/concurrency-design`) | A `Writer` holds an exclusive `mut` borrow, so it follows the spawn rules for `mut` places (its section 2.4): one task per writer, no shared stdout writer. Tasks format into their own scratch and hand finished slices to one owner. No lock is hidden in a stream. |
 | Collections (`docs/reference/collections.md`, `feat/collections`) | `import "core:format"` binds `format`; the split of section 3 follows its base/core rule (a base module importing core is rejected, lines 180-183). Collections get `Debug` impls in their own modules: `impl(comptime T: Type) Debug for List(T) where T: Debug`. |
 | Traits (`feat/traits-2`) | Needs only what is specified there: qualified trait calls, generic impls with bounds, impls for built-ins in the trait's module. `= derive` for `Debug` waits for D1's derive; until then `Debug` impls are hand-written. |
-| Stdlib D3 (`docs/STDLIB-DESIGN.md`, `docs/design-stdlib`) | Supersedes the names of its section 4.3 (`core.fmt`, `str`, `int`) and keeps its content: scratch-backed writer, digit generation in Crank source, E142. Its `fmt-ints` benchmark is slice F1's exit. |
+| Stdlib D3 (the first library design, never merged) | Supersedes the names of its section 4.3 (`core.fmt`, `str`, `int`) and keeps its content: scratch-backed writer, digit generation in Crank source, E142. Its `fmt-ints` benchmark is slice F1's exit. |
 | Typed errors (`docs/typed-errors-design`) | 4.7. The four messages become one `format.Error` enum. |
 | Handles and stored views (D2) | `Writer` storing a `mut` borrow of its sink needs D2's stored views; fallback in 4.2. |
 

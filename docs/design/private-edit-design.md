@@ -1,9 +1,16 @@
 # A private edit in 200 ms (design)
 
-Status: agreed, 2026-12-24. Only the benchmark of slice 1 is built, `tools/bench/benchmark_private_edits.py`. A prototype of slice 2 missed its bar the same day, so
-layer 2 waits and the order in section 8 changed. This continues slices F and G of
-[module interfaces](module-interfaces-design.md). Measurements are for commit 6ef25560. Those of the prototype
-came after #311, which made the check cheaper.
+Status: partly built.
+
+- Built: slices 1 (#315), 1b (#316), 3 (#322) and 4 (#323). Slices 3 and 4 are off by default and
+  serve no command. Edits of `crank check --watch` (#324) and of the language server (#327, #333)
+  are answered from the module store.
+- Not built: slice 5, the removal of the old sessions, and slice 2, whose prototype missed its bar.
+  The 200 ms goal is missed on two of three edits of kv (section 8).
+
+Agreed 2026-12-24. This continues slices F and G of [module
+interfaces](module-interfaces-design.md). Measurements are for commit 6ef25560. Those of the
+prototype came after #311, which made the check cheaper.
 
 **Recommendation.** Build the compiler session on the module store that `crank check --cache on`
 already uses, and keep it in memory. An edit then checks, lowers and emits one module. Reduce the fixed

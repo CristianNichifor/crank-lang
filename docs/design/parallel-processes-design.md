@@ -1,8 +1,16 @@
 # Several child processes at once (design)
 
-Status: **approved** by the owner, 2026-12-24, with all recommendations of section 6. Slices 2 to 5 are built, the warning as W300:
-[several programs at once](../reference/process.md#several-programs-at-once). It answers the first gap that `applications/build_tool` found:
-no program in Crank can keep several commands running. Times were measured once on a busy Linux machine; sizes are estimates.
+Status: built.
+
+- Built: slices 1 to 5: `process.Children` and the warning W300 (#332, [several programs at
+  once](../reference/process.md#several-programs-at-once)) and `--jobs` of `applications/build_tool`
+  (#333).
+- Not built: what section 5 leaves out until a program asks: a time budget for `wait_any`, stopping
+  one child, input for a child, process groups and `run_all`.
+
+Approved by the owner on 2026-12-24 with all recommendations of section 6. It answers the first gap
+that `applications/build_tool` found: no program in Crank could keep several commands running. Times
+were measured once on a busy Linux machine; sizes are estimates.
 
 **Proposal.** `core:process` gets an owner for running children, `process.Children`, with `start` and `wait_any`. One thread
 starts commands and takes back whichever ends first. Tasks, the pool and the syntax stay as they are.

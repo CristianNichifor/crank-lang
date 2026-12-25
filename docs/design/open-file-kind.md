@@ -1,7 +1,12 @@
 # Kind of an open file
 
-Status — proposed for review. The public API and host status contract require
-approval before implementation.
+Status: built.
+
+- Built: `fs.kind` with `Kind.Regular` and `Kind.Other` (#242), [core/fs.crk](../../core/fs.crk).
+  `fs.metadata` joins it with size and time ([file metadata](../reference/file-metadata.md)).
+
+The text below is the proposal that was reviewed first. The part about concurrent reads is in
+[threads and task I/O](threads-and-task-io.md#t3a-guarded-read-pairs).
 
 ## Motivation
 
@@ -13,7 +18,7 @@ such as FIFOs on native hosts. `dir.Kind` describes a name in a directory listin
 where a symbolic link is reported as a link. An open-file query describes the
 held object even after its original name has been moved or replaced.
 
-[Task I/O](threads-and-task-io.md#32-two-ways-to-wait-proposal) also requires
+[Task I/O](threads-and-task-io.md#32-two-ways-to-wait) also requires
 positive regular-file classification and reliable identity before dispatching
 independent reads. Both are currently missing from the task dispatch path.
 

@@ -1,6 +1,6 @@
 module core.format
 
-// Writer over caller scratch (docs/TEXT-FORMAT-DESIGN.md slice F2). The
+// Writer over caller scratch (docs/design/text-format-design.md slice F2). The
 // writer borrows its scratch from a parameter of the function that builds
 // it (stored views, SPEC.md), so it lives in that call and is never
 // returned:

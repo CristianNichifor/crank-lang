@@ -1,10 +1,13 @@
 # Lean 4 as an out-of-band verification oracle
 
-Status: research and feasibility, 2026-12-10. No code changes. Lean is not
-installed on the development machine (`which lean lake elan` found nothing),
-so nothing in this document was machine-checked; the Lean text below is an
-unchecked sketch. Claims marked *(unverified)* come from memory, not from a
-source fetched for this document.
+Status: proposal.
+
+- Not built: everything: there is no `proofs/` directory and no CI job for Lean.
+
+Research and feasibility, 2026-12-10. Lean was not installed on the development machine (`which lean
+lake elan` found nothing), so nothing in this document was machine-checked; the Lean text below is
+an unchecked sketch. Claims marked *(unverified)* come from memory, not from a source fetched for
+this document.
 
 ## Recommendation
 

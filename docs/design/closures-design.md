@@ -1,14 +1,17 @@
 # Closures design
 
-Status: slice 1 and the `mut` captures of slice 2 implemented (crank_lang/frontend/closures.py,
-SPEC.md "Closures"); thin values to `ref fn` are specialised like literals
-rather than passed through the two-word ABI. Slice 3 (escaping `own fn`) is
-implemented with an arena-resident environment and literal-flow
-devirtualisation (crank_lang/frontend/closures_escaping.py, section 3.4.1); its erased code word
-(function table, C function pointer) and slice 4 are design. Builds on the non-capturing function values in
-SPEC.md "Function values (slice 1)" and on TRAITS-DESIGN.md section 3
-(`docs/design-traits`), whose capture lists and codes E229-E231 it keeps.
-Section 8 is the slice plan.
+Status: partly built.
+
+- Built: slices 1 to 3, SPEC.md "Closures" and "Escaping closures": literals passed to `ref fn`,
+  `mut` captures and `own fn` in an arena (`crank_lang/frontend/closures.py`,
+  `closures_escaping.py`). Thin values to `ref fn` are specialised like literals and do not use the
+  two-word ABI.
+- Not built: the erased code word (function table, C function pointer) and slice 4, a task that runs
+  a closure.
+
+Builds on the function values in SPEC.md "Function values" and on the traits design of 2026-12-10,
+which never reached `dev` ("D1" below); its capture lists and codes E229-E231 are kept here. Section 8 is the
+slice plan.
 
 ## 1. Goals and constraints
 
@@ -69,7 +72,7 @@ analysis; they match the explicit-allocator rule.
   argument-overlap rule (SPEC "Static rules") then rejects `each(mut v,
   fn [ref v](...) {...})` with no new rule.
 - A closure value's origin set is the union of its captures' origins
-  (TRAITS-DESIGN 3.1, E230). For `ref fn` parameters the origin is always
+  (D1 section 3.1, E230). For `ref fn` parameters the origin is always
   live, because the closure dies when the call returns.
 - Inside the body, `ref` and `copy` captures are read-only (`copy`
   captures are immutable bindings; mutation is `mut`), `mut` captures are
@@ -81,7 +84,7 @@ analysis; they match the explicit-allocator rule.
 
 - **Non-escaping (`ref fn` with a literal argument): specialised.** The
   callee is specialised per closure literal, like a generic function with an
-  inferred `comptime F: Type` (TRAITS-DESIGN "impl Trait is the one place
+  inferred `comptime F: Type` (D1, "impl Trait is the one place
   the type argument is inferred"). The environment is a record in the
   caller's frame (Wasm: locals or the shadow stack only if a `ref` capture
   needs an address), the call `f(x)` is a direct call of the closure body
@@ -192,7 +195,7 @@ owner: it moves, cannot be copied, and its drop runs the environment's drop
 
 ### 3.6 Tasks
 
-`spawn` keeps taking a named call (DESIGN-ORDER resolution 7). Spawning a
+`spawn` keeps taking a named call (docs/design/design-order.md resolution 7). Spawning a
 closure is a later slice: every capture must pass the task sendability rule
 (E230 plus the type table), `ref`/`mut` captures must outlive the
 `task_scope`, and arena-backed environments follow the thread-affinity rule.
@@ -218,7 +221,7 @@ hand-written context but checked.
 
 ## 5. Diagnostics
 
-The task brief suggested E716-E719; they are taken (DESIGN-ORDER registry:
+The task brief suggested E716-E719; they are taken (docs/design/design-order.md registry:
 E717-E718 tests, E719 deprecation). Closures
 belong to the D1 range E220-E239, where E229-E231 already name them.
 

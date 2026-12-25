@@ -1,4 +1,4 @@
-"""Interpreter allocation model for base:ptr (UNSAFE-MODEL-DESIGN sections 5.3 and 7).
+"""Interpreter allocation model for base:ptr (docs/design/unsafe-model-design.md sections 5.3 and 7).
 
 Fixtures that behave the same on all four backends live in tests/pass and
 tests/trap; those whose trap only the interpreter can detect (bounds,

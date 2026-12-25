@@ -1,6 +1,16 @@
 # Language direction: what to take, what to refuse, how to replace code step by step
 
-Status: **research and proposal**, 2026-12-12, base a8dfd900. No compiler change.
+Status: partly built.
+
+- Built: items 1 to 3, 5, 7, 8 and 10 of the ranked plan: exports with data, C types in imports,
+  emitted C as a product, errors and traps at the border, permissions, compiled interfaces ([module
+  interfaces](module-interfaces-design.md)) and `crank bindgen`. Of item 11, the generated `ctypes`
+  file and [a wheel recipe](../guides/calling-crank.md#python-wheel).
+- Not built: item 6 in its first form ([keyed hash](keyed-hash.md)), item 9 (owned handles across
+  the border) and item 12 (compile-time calls and `Columns(T)`). `restrict` on slices of item 4
+  waits for its condition.
+
+Research and proposal, 2026-12-12, base a8dfd900.
 
 Scheduling update (2026-12-18): the [roadmap](../../ROADMAP.md#phases-ahead)
 supersedes the performance-first recommendations below. Explicit SIMD comes

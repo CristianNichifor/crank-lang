@@ -1,9 +1,12 @@
 # Small integers: `i8`, `i16`, `u16` (design)
 
-Status: accepted 2026-12-12 with the decisions of section 8; all slices are built.
-Line numbers refer to 99758001. This refines
-slices N2 and N4 of docs/design/numerics-design.md (rules W1 to W5, C3) and checklist item
-F11 of docs/status/completeness.md; where the two differ, section 8 decides.
+Status: built.
+
+- Built: all slices (#178), SPEC.md "Integer types" and "Integer functions".
+
+Accepted 2026-12-12 with the decisions of section 8. Line numbers refer to 99758001. This refines
+slices N2 and N4 of the [numerics design](numerics-design.md) (rules W1 to W5, C3) and item F11 of
+the [checklist](../status/completeness.md); where the two differ, section 8 decides.
 
 **probe** means a small program run with the compiler at 99758001. **prototype**
 means the same compiler in a scratch copy with the three types added to the

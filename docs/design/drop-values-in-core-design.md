@@ -1,9 +1,13 @@
 # Cleanup values in core: proposed lookup contract
 
-Status: proposal 1 built without tag equality (`get` returns `E!ref V`,
-`find` and `get_ref` deleted) and proposal 2 built (`E!mut V` results,
-`get_or_add`, `increment` deleted); proposal 3 not built. It extends
-[borrowed-results-design.md](borrowed-results-design.md).
+Status: partly built.
+
+- Built: proposal 1 without tag equality (`get` returns `E!ref V`; `find` and `get_ref` are gone)
+  and proposal 2 (`E!mut V` results and `get_or_add`; `increment` is gone): SPEC.md "Read-only views
+  and origins" and [core.map](../reference/map.md).
+- Not built: proposal 3, by decision: see [optional references](optional-references-design.md).
+
+It extends [borrowed results](borrowed-results-design.md).
 
 ## Problem
 

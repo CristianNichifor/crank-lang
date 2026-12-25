@@ -1,17 +1,18 @@
 # Concurrency: structured tasks and cancellation (phase 4 design)
 
-Status: **partly implemented.** Slices C1 (structured tasks) and C2
-(cancellation tokens) and live task deadlines are on `dev`: SPEC.md
-"Structured tasks (slice C1)", "Cancellation tokens (slice C2)" and "Clocks
-and deadlines" (deadlines: #126); `crank build --threads N` runs spawns on native
-threads, and the argument rules of C3 are checked: SPEC.md "What tasks may
-share", which is the text to follow where section 2.4 differs. The thread
-capability of C4 is built in a smaller form (section 5.2, "As built"). Open in C3:
-`Buffer(Task(T))`. Everything else from C4 onward is
-still a proposal: syntax, names and diagnostic numbers below are frozen only
-when a slice lands with its SPEC.md text. This
-document covers the phase 4 row of [the roadmap](../../ROADMAP.md): "Structured
-tasks with cancellation on all four backends".
+Status: partly built.
+
+- Built: C1 and C2 (SPEC.md "Structured tasks" and "Cancellation tokens"), the argument rules of C3
+  (SPEC.md "What tasks may share", which wins where section 2.4 differs), native threads with `crank
+  build --threads N` in the smaller form of section 5.2 "As built", deadlines (SPEC.md "Clocks and
+  deadlines"), cancellable file and stream calls, and the opt-in [Wasm
+  workers](../reference/wasm-workers.md).
+- Not built: `Buffer(Task(T))`, threads in ordinary Wasm builds, and the general suspension of C7
+  and C8. Native [socket grants](../reference/net.md#independent-native-grants) can suspend.
+
+Names, syntax and codes of the open parts are fixed only when a slice lands with its SPEC.md text.
+This document covers the phase 4 row of the first roadmap: "Structured tasks with cancellation on
+all four backends".
 
 It builds on these existing contracts and does not change them:
 

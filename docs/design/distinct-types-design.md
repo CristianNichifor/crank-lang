@@ -1,11 +1,15 @@
 # Distinct types: zero-cost nominal wrappers (design)
 
-Status: slice 1 implemented in crank_lang/frontend/distinct_types.py (SPEC.md, "Distinct
-types"), with the operation list and privacy rule W1-W2 of slice 2 and
-E405 for every print of a distinct value. Slices 2 (W4-W5, exports L3),
-3, 4 and 5 are design only. Elsewhere nothing here is implemented unless a
-"Today" paragraph says so with a file and line. Line numbers refer to
-branch `docs/status-2026-12-11` at 9b601f41.
+Status: partly built.
+
+- Built: slice 1, the operation list and privacy rules W1 and W2 of slice 2, and E405 for every
+  print (#144, `crank_lang/frontend/distinct_types.py`, SPEC.md "Distinct types"). `core:path` uses
+  it for `Path`.
+- Not built: rules W3 to W5 beyond SPEC.md, exports (L3, E406), generic distinct types (E402 today),
+  traits and forwarding impls (slice 3), printing by the declaring module (slice 4), and the use in
+  `core:text` and `core:time` (slice 5).
+
+Written 2026-12-11. Line numbers refer to branch `docs/status-2026-12-11` at 9b601f41.
 
 Evidence labels: **cited** means a file and line in this tree; **proposal**
 is this design's decision and is not in the tree; **estimate** is a target,

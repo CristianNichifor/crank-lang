@@ -1,7 +1,172 @@
 # Roadmap history
 
 Implementation history moved verbatim from [ROADMAP.md](../../ROADMAP.md) on
-2026-12-10 (relative links adjusted for this folder).
+2026-12-10 and 2026-12-25 (relative links adjusted for this folder).
+
+## State as of #267 (2026-12-21)
+
+The [backend and feature matrix](../status/production-readiness.md) compares
+the features merged through [#258](https://github.com/CristianNichifor/crank-lang/pull/258)
+with [#259](https://github.com/CristianNichifor/crank-lang/pull/259), merged as `af514bef`.
+[#260](https://github.com/CristianNichifor/crank-lang/pull/260) added scoped teams and ordered TCP batches.
+[#261](https://github.com/CristianNichifor/crank-lang/pull/261) added mixed file scheduling
+and streaming peer admission. Both merged after 34 checks passed per PR.
+[#262](https://github.com/CristianNichifor/crank-lang/pull/262) added Windows teams,
+hosted TCP grants, record calls and checked guard normalization.
+[#263](https://github.com/CristianNichifor/crank-lang/pull/263) added POSIX polling,
+WASI preconnected TCP, Windows ARM64 validation and additional proof checks.
+[#264](https://github.com/CristianNichifor/crank-lang/pull/264) added Windows IOCP peer scheduling,
+WASI guest TCP requests and slice proof validation.
+[#265](https://github.com/CristianNichifor/crank-lang/pull/265) merged the
+experimental Direct Wasm compute runner and further native platform work.
+[#266](https://github.com/CristianNichifor/crank-lang/pull/266) and
+[#267](https://github.com/CristianNichifor/crank-lang/pull/267) merged mixed
+native scheduling, worker I/O and hosted SIMD defaults. The
+[original checklist](../status/completeness.md) records the distinction
+between four-engine behavior, worker execution and platform coverage.
+
+## Order of the batches up to #290 (2026-12-23)
+
+The [general-purpose plan](../design/general-purpose.md) extends the
+[language release plan](../design/full-language.md) through G0–G5.
+See the [principles review](../design/full-language-spec.md#fit-with-the-language-principles) for syntax decisions.
+The [#290 qualification record](../status/qualification-290.md) closes G0
+and F23, the final entry on the [original checklist](../status/completeness.md).
+Phase A compares each workload against the measured baseline. It is paused since
+2026-12-24 for the [language work from real programs](../../ROADMAP.md#language-work-from-real-programs).
+Self-hosting follows both.
+
+| Order | Batch | Evidence required to move on |
+| --- | --- | --- |
+| 0 | Stabilize [#268](https://github.com/CristianNichifor/crank-lang/pull/268) | Complete. Merged as `46284ba7` after 31 PR checks and the Windows and macOS matrix passed. |
+| 1 | Language and execution (B) | A reusable scoped team usable from Crank, a written Wasm execution contract and checked effects at restricted boundaries. |
+| 2 | Host libraries (C) | Exercise cancellation, progress and grant isolation under backpressure. Close the named Windows and Wasm gaps in the plan. |
+| 3 | Compiler and developer tools (D) | Verified documentation, checked contracts, IR diagnostics and reproducible code generation budgets. |
+| 4 | Cross-platform release checks (E) | A single candidate passes the release matrix, all required examples and regression budgets. Record exclusions and close F23 with evidence. |
+| 5 | General-purpose development (G1–G5) | Complete the four [integrated batches](../design/general-purpose.md#delivery-order) and repeat G0 qualification on the final tree. |
+| 6 | Language work from real programs | Approved changes are merged with tests on all four backends, and a second real program written in Crank confirms what is still missing. |
+| 7 | Dedicated optimization (A), paused | Compare every pinned workload with C on retired instructions and elapsed time. Publish Wasm and competitor results separately. |
+| 8 | Incremental self-hosting (F) | Begin only after the release and performance gates pass. Keep Python as the comparison oracle during migration. |
+
+A2 supplied vector types and four-engine tests. Further packed lowering is
+performance work unless it fixes incorrect behavior. Ongoing count checks
+protect existing results throughout the language batches. Batch numbers
+describe dependencies, not reserved PR numbers. Proposed syntax belongs in
+the [draft specification](../design/full-language-spec.md) until implemented.
+
+## Status through #259 (2026-12-20)
+
+The latest merged changes on `dev` include the following.
+
+- [#242](https://github.com/CristianNichifor/crank-lang/pull/242) added
+  experimental integer vectors with scalar execution, OS entropy, open-file
+  kind, JSON validation and string output, byte regular expressions, numeric
+  IPv4 endpoints and `crank fuzz` for generated programs.
+- [#243](https://github.com/CristianNichifor/crank-lang/pull/243) added
+  derived equality for records containing vectors, an opt-in Direct Wasm
+  vector addition experiment, JSON traversal and decoding, and numeric IPv6
+  endpoint parsing.
+- [#244](https://github.com/CristianNichifor/crank-lang/pull/244) extended
+  JSON number parsing and serialization, added regex alternatives and
+  leftmost-longest byte offsets, and fixed process argument rollback.
+- [#245](https://github.com/CristianNichifor/crank-lang/pull/245) tightened
+  interpreter checks for raw pointer derivations, active loans and the
+  lifetime of by-value parameters.
+- [#246](https://github.com/CristianNichifor/crank-lang/pull/246) added
+  internal opt-in integer SIMD lowering for Direct Wasm and native wrapping
+  addition on 8-bit and 16-bit lanes.
+- [#247](https://github.com/CristianNichifor/crank-lang/pull/247) added
+  opt-in Direct Wasm floating-point vector lowering, module feature
+  metadata and a checksum workload. Scalar builds remain the default.
+  The original price proposal covered 51 instructions.
+- [#248](https://github.com/CristianNichifor/crank-lang/pull/248) added
+  private tests for guarded native file reads, cancellation and deadlines.
+  The [Wasm worker probe](../../tools/checks/wasm_thread_probe/README.md) exercises
+  shared memory, worker startup, refusal and cancellation.
+- [#249](https://github.com/CristianNichifor/crank-lang/pull/249) tested
+  positioned reads with cancellation and separate Wasm worker stacks
+  during cooperative shutdown. Its private WASI input component reads
+  bounded byte lists.
+- [#250](https://github.com/CristianNichifor/crank-lang/pull/250) added
+  typed lane masks, comparisons and selection for all ten vector shapes.
+  Native integer equality and wrapping addition now have opt-in vector
+  implementations across all supported widths. Scalar builds remain the
+  default while target coverage and instruction prices are under review.
+- [#251](https://github.com/CristianNichifor/crank-lang/pull/251) added
+  wrapping integer vector subtraction and multiplication, mask operations
+  and floating-point arithmetic. Native integer vector products and
+  differences remain opt-in.
+- [#252](https://github.com/CristianNichifor/crank-lang/pull/252) strengthened
+  generic trait checks, task safety and freestanding compilation.
+- [#253](https://github.com/CristianNichifor/crank-lang/pull/253) integrated
+  the compute-only Wasm worker command, file stream operations, a TCP host
+  with explicit grants and the borrowed dispatch compiler API.
+- [#254](https://github.com/CristianNichifor/crank-lang/pull/254) added
+  checked borrowed dispatch to `crank build`, native integer mask comparisons,
+  bounded frame forwarding, TCP idle timeouts and explicit macOS LTO.
+  See [production readiness checks](../status/production-readiness.md)
+  for runnable checks and remaining limits.
+- [#255](https://github.com/CristianNichifor/crank-lang/pull/255) added
+  application workloads, improved compiler and runtime paths and fixed
+  cancellation during queued builds.
+- [#256](https://github.com/CristianNichifor/crank-lang/pull/256) added
+  call-scoped shared trait views with multiple methods, guarded native
+  file reads, two Clang Wasm compute workers, Windows process capture and
+  TCP handoff, bounded WASI filters and opt-in native floating-point SIMD.
+- [#257](https://github.com/CristianNichifor/crank-lang/pull/257) added
+  exclusive trait parameters, scoped shared views, bounded typed channels,
+  up to eight Clang Wasm workers, single-read deadlines and guest access
+  to a preconnected stream on native and the interpreter.
+- [#258](https://github.com/CristianNichifor/crank-lang/pull/258) merged as
+  `038f953a`. It added plain record arguments and results for Clang Wasm
+  workers, exact TCP transfers with partial progress, application fuzz
+  replay and Direct Wasm debug locations for shared flat records.
+- [#259](https://github.com/CristianNichifor/crank-lang/pull/259) merged as
+  `af514bef`. It added guarded read groups, four-field record channels,
+  single-use TCP requests on POSIX, process wait budgets, field-derived
+  ordering and streaming JSON Lines.
+
+## Earlier milestones through #214 (2026-12-17)
+
+Selected changes since #183 (1c715d88, batch 9) through #214 (6b197024)
+include the following.
+
+- Batches 10-15 (#184-#192): files under WASI, debugger lines and reproducible
+  builds; named allocators and checked shared storage; `ref` cells in atomic
+  operations; `mut` results from `get_or_add`; batch 13 io, release stack
+  reports and kv.
+- Performance (#193, #194, #197, #203, #213): fewer instructions in word-count,
+  group-by, kv and log-summary; a shorter map insert path; `set` and `add`
+  reuse the empty slot of a missed probe; float-to-integer casts are range
+  checked without calling `trunc`.
+- Library (#201, #202): `core:fs` file size and resize on a file capability;
+  a seedable `core:random`.
+- Final names (#211, #214): `Equal`, `Ordered`, `Iterable`, `Cleanup`,
+  `DirectoryAccess`, `FileAccess`, `restrict`, dotted byte builder builtins,
+  traps named by words, new trap codes for invalid shifts and exhausted identity
+  tokens. No aliases; rename scripts are in `tools/rename/`.
+- Tests (#200): the ThreadSanitizer control is deterministic.
+- Docs and plans (#189, #195, #198, #204, #210, #212): F12 met and F22 dropped,
+  an agent quick reference, phases A to F, the final syntax proposal, accepted
+  lines cleared and the valid-text design parked, self-hosting gated on
+  threads, SIMD and three platforms.
+
+What is left before self-hosting: [docs/status/completeness.md](../status/completeness.md)
+and the phases below.
+
+## Old phase numbers
+
+The numbered phases 2 to 6 were replaced by the phases A to F of the
+[roadmap](../../ROADMAP.md#phases-ahead). Phase 2 (runtime and resource profiles) is met,
+see [resource profiles](../reference/resource-profiles.md),
+[bounded memory](../reference/bounded-memory.md) and [host ABI](../../HOST-ABI.md);
+phases 3 to 5 became C, B and D, and phase 6 became F.
+
+## Language work before self-hosting (2026-12-24)
+
+Owner decision: speed work is paused, and approved language features come before
+self-hosting. This replaced the rule to keep the language surface steady until after
+bootstrapping. The pause ended on 2026-12-25.
 
 ## Status and decisions (2026-12-10)
 

@@ -1,9 +1,13 @@
 # Typed errors
 
-Status: the language part is built, without `via` (4.5 c, slice T5), 2026-12-13.
-Written 2026-12-10 against `origin/dev` at 3db5a65; section 2 describes the
-language of that date. Costs not marked as shipped are **estimates**. The contract
-is SPEC.md, "Errors, capabilities, and allocation" and "Typed errors".
+Status: partly built.
+
+- Built: error enums, `E!T`, `include`, `catch |e|` and `match` (#145 to #182, SPEC.md "Typed
+  errors"), and since #331 [errors that carry data](error-data-design.md).
+- Not built: `via` (4.5 c, slice T5).
+
+Written 2026-12-10 against `origin/dev` at 3db5a65; section 2 describes the language of that date.
+Costs not marked as shipped are **estimates**.
 
 **The string error `!T` is removed** (owner, 2026-12-13; replaces TE-5). Every
 fallible function names its error enum, so a caller can tell errors apart, an

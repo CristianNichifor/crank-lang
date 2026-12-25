@@ -769,12 +769,12 @@ def is_id(ty):
     return ty.name == "u32" and ty.size == "id"
 
 
-# Nullable forms carry null as their empty state (INTEROP-DESIGN section 1.4).
+# Nullable forms carry null as their empty state (docs/design/interop-design.md section 1.4).
 RAW_POINTER_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr"))
 _PLAIN_SCALARS = frozenset(INTEGER_TYPES) | {"f32", "f64", "bool"}
 
 
-# base:ptr operations (UNSAFE-MODEL-DESIGN section 5.2). The import binds the
+# base:ptr operations (docs/design/unsafe-model-design.md section 5.2). The import binds the
 # ptr namespace to these intrinsic symbols; "@" keeps them out of source.
 PTR_INTRINSIC_PREFIX = "@ptr."
 PTR_OPERATIONS = ("null", "is_null", "address", "equal", "size_of", "align_of", "read", "write", "offset",
@@ -823,7 +823,7 @@ def check_exported_pointers(checker):
 
     Pointers carry no origin, so the checker cannot reason about them across
     a module boundary; a wrapper exposes slices, owners or extern "C" values
-    (INTEROP-DESIGN A.2, UNSAFE-MODEL-DESIGN 4). extern "C" declarations are
+    (docs/design/interop-design.md A.2, docs/design/unsafe-model-design.md 4). extern "C" declarations are
     the C boundary itself and keep their pointers.
 
     The loader clears "export" of an imported declaration, which is not part of
@@ -852,7 +852,7 @@ def check_exported_pointers(checker):
 
 
 def plain_pointee(ty):
-    """Plain data a raw pointer may address (UNSAFE-MODEL-DESIGN section 5.1)."""
+    """Plain data a raw pointer may address (docs/design/unsafe-model-design.md section 5.1)."""
     if not isinstance(ty, Ty): return False
     if ty.name in RAW_POINTER_TYPES:
         return len(ty.args) == 1 and plain_pointee(ty.args[0])
@@ -2355,7 +2355,7 @@ class Parser:
             if foreign:
                 attrs.update(foreign=True, foreign_abi="C", c_symbol=name)
                 if self.t.text == "{":
-                    # A body makes a C-callable callback (INTEROP-DESIGN section 1.5).
+                    # A body makes a C-callable callback (docs/design/interop-design.md section 1.5).
                     attrs["callback"] = True
                     return Node("fn", t, name, self.block(), attrs)
                 self.expect(";")
@@ -3334,7 +3334,7 @@ class Checker(ViewTypes):
         name = declaration.attrs.get("display_name", declaration.value)
         return re.sub(r"\bm\d+__", "", name)
     def capability_type(self, ty, *, payloads=False):
-        """True if ty holds a core.host token (docs/STDLIB-DESIGN.md section 3).
+        """True if ty holds a core.host token (SPEC.md "Host capability tokens").
 
         With payloads, one in an enum payload counts too. The traversal is iterative, so type depth never consumes host stack.
         """
@@ -5750,7 +5750,7 @@ class Checker(ViewTypes):
         """Lower ptr.of(ref place) and ptr.of_mut(mut place) to an address word.
 
         The place is a scalar local, field or element, or an array or slice
-        whose elements the pointer then addresses (UNSAFE-MODEL-DESIGN 5.2).
+        whose elements the pointer then addresses (docs/design/unsafe-model-design.md 5.2).
         Only the interpreter allocation model gives the address meaning yet;
         the compiled backends reject the "raw_source" cast with E130.
         """
@@ -5780,7 +5780,7 @@ class Checker(ViewTypes):
         """Hold a ptr.write pointer in a temporary when its order is observable.
 
         ptr.write evaluates the pointer, then the value, then the access check
-        (UNSAFE-MODEL-DESIGN section 5). The address-word lowering evaluates
+        (docs/design/unsafe-model-design.md section 5). The address-word lowering evaluates
         the value first, so when both operands can have effects the statement
         becomes unsafe { let @ptr_write_N = pointer; ptr.write(@ptr_write_N, value) }.
         Operands without effects keep the statement, so safe code and the

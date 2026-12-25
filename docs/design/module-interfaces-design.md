@@ -1,7 +1,17 @@
 # Module interfaces: check a module against its imports' interfaces (design)
 
-Status: proposal, 2026-12-13; slices A, B, C, E and most of D are built. The direction is approved (language direction plan, item 8);
-section 11 is open. Line numbers and measurements are for commit 624983f1.
+Status: partly built.
+
+- Built: slices A, B, C and E, and most of D: `crank check --cache on`
+  ([module_cache.py](../../crank_lang/incremental/module_cache.py)), `crank api`
+  ([guide](../guides/module-api.md)), `crank check --watch` (#324) and the language server (#327)
+  use it. Lowered modules (F, #322) and C per module (G, #323) exist, are off by default and serve
+  no command.
+- Not built: the rest of D: programs with C declarations or `own fn` are checked whole. The cache is
+  off by default.
+
+Written 2026-12-13. The direction is approved (language direction plan, item 8); section 11 records
+the open questions. Line numbers and measurements are for commit 624983f1.
 
 **Recommendation.** Write one interface per module: the checked declarations plus the
 facts the compiler infers from bodies. A module is checked and compiled from its own

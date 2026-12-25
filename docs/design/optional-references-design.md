@@ -1,8 +1,11 @@
 # Optional references: `Option(ref T)`
 
-Status: proposal, waits for the owner. Programs checked on 2026-12-24. For
-core lookups, [an earlier note](drop-values-in-core-design.md) (proposal 3) already
-says "do not build".
+Status: parked.
+
+- Not built: everything. The owner decided on 2026-12-25 not to build it (option A below).
+
+Look again when a real program loses speed or clarity to an index. Programs checked on 2026-12-24.
+For core lookups, [an earlier note](drop-values-in-core-design.md) (proposal 3) says the same.
 
 ## Problem
 

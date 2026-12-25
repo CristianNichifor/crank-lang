@@ -1,10 +1,16 @@
 # Crank language release plan
 
-**Release plan, 2026-12-21.** The baseline is [dev after #268](https://github.com/CristianNichifor/crank-lang/commit/46284ba7293cf548c642d592867911638134cc68).
-The [checklist](../status/completeness.md) records 24 met entries and one
-partial entry, F23. It is an inventory of prerequisites. The batches below
-define additional product commitments. They do not retroactively change
-what the first 24 criteria meant.
+Status: built.
+
+- Built: the batches below, closed by the [#290 qualification](../status/qualification-290.md) on
+  2026-12-23. The [evidence checker](../../scripts/check_release_evidence.py) stays in use for later
+  candidates.
+
+Release plan of 2026-12-21. The baseline is [dev after
+#268](https://github.com/CristianNichifor/crank-lang/commit/46284ba7293cf548c642d592867911638134cc68).
+At that point the [checklist](../status/completeness.md) recorded 24 met entries and one partial
+entry, F23. It is an inventory of prerequisites. The batches below define additional product
+commitments. They do not retroactively change what the first 24 criteria meant.
 
 A full language release means a developer can build the five checklist
 applications, diagnose ownership and host errors, check public assumptions,

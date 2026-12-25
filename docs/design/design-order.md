@@ -1,22 +1,24 @@
 # Design order, interface locks and diagnostic registry
 
-Status: cross-check of the six phase designs against
-`docs/PRINCIPLES.md` (branch `docs/principles`) and [ROADMAP.md](../../ROADMAP.md), 2026-12-10.
-Design only. The designs live on their own branches until merged. The numbered
-roadmap references below record the 2026-12-10 plan. For current scheduling,
-see the [revised phase order](../../ROADMAP.md#phases-ahead) (2026-12-18):
-feature work and portability precede dedicated performance optimization, which
-precedes self-hosting.
+Status: partly built.
+
+- Built: the diagnostic registry of section 3 is in force: `tests/test_diagnostic_registry.py`
+  compares it with the compiler. The status of each design is on its own page.
+- Not built: some codes that the registry reserves. The order of work below is replaced by the
+  [roadmap](../../ROADMAP.md#phases-ahead).
+
+Written 2026-12-10 as a cross-check of six phase designs against the project principles and the
+roadmap of that day. The branch names record where the designs were written.
 
 | Id | Design | Branch | ROADMAP phase |
 | --- | --- | --- | --- |
-| D1 | TRAITS-DESIGN.md (traits, closures) | `docs/design-traits` | 3 |
+| D1 | the traits and closures design, never merged; now SPEC.md "Static traits" and [closures](closures-design.md) | `docs/design-traits` | 3 |
 | D2 | docs/design/handles-design.md (slabs, pools, boxes, stored views) | `docs/design-handles` | next actions 5, 3 |
-| D3 | STDLIB-DESIGN.md (host capabilities, library) | `docs/design-stdlib` | 2, 3 |
+| D3 | the first library design, never merged; now SPEC.md "Host capability tokens" | `docs/design-stdlib` | 2, 3 |
 | D4 | docs/design/concurrency-design.md (structured tasks, `task_scope`) | `docs/concurrency-design` | 4 |
 | D5 | docs/design/interop-design.md (C layer, WASI, components, `vendor:` packages) | `docs/interop-design` | 5 |
 | TE | docs/design/typed-errors-design.md (error enums, `E!T`) | `docs/typed-errors-design` (implementation `feat/typed-errors`) | - |
-| D6 | TOOLING-SELFHOST-PLAN.md | `docs/design-tooling` | 6 |
+| D6 | the tooling and self-hosting plan, never merged; now [tooling](tooling-design.md) | `docs/design-tooling` | 6 |
 
 `Dn.m` below means slice `m` of the implementation plan in design `n`.
 D4 was first written on `docs/design-concurrency` (65a0f03, `scope`/`spawn`
