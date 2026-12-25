@@ -217,14 +217,14 @@ class Summary:
 
 
 def scc_order(functions, graph):
-    """Strongly connected components of functions, callees first, in a fixed order.
+    """Strongly connected components of functions, callees first, also within one as far as its cycles allow.
 
     Roots and edges follow function definition order, so the schedule never
     depends on string hashing (PYTHONHASHSEED).
     """
     order = {name: index for index, name in enumerate(functions)}
     edges = {name: sorted(graph[name], key=order.__getitem__) for name in functions}
-    index, low, stack, on_stack, components = {}, {}, [], set(), []
+    index, low, stack, on_stack, components, left = {}, {}, [], set(), [], {}
     for root in functions:
         if root in index: continue
         work = [(root, iter(edges[root]))]
@@ -239,13 +239,14 @@ def scc_order(functions, graph):
                 if callee in on_stack: low[name] = min(low[name], index[callee])
             else:
                 work.pop()
+                left[name] = len(left)
                 if work: low[work[-1][0]] = min(low[work[-1][0]], low[name])
                 if low[name] == index[name]:
                     component = []
                     while True:
                         member = stack.pop(); on_stack.discard(member); component.append(member)
                         if member == name: break
-                    components.append(sorted(component, key=order.__getitem__))
+                    components.append(sorted(component, key=left.__getitem__))
     return components
 
 
@@ -270,7 +271,7 @@ class ArenaProvenance:
         self.call_reads = defaultdict(set)  # of a spawned call: the arenas behind its views and refs
         self.received = defaultdict(set)
         self.sources = {}  # binding -> the (function, atom) pairs its value may come from
-        self.passed_at = {}  # (function, index, atom) -> the first call that passes it, for a message
+        self.passed_at = {}  # caller -> {(function, index, atom): the first call that passes it}, for a message
         for function in ir.functions.values():
             for param in function.attrs['params']:
                 self.scope_of[param.attrs['binding']] = (function.value,)
@@ -767,7 +768,7 @@ class ArenaProvenance:
                 for index, (param, value) in enumerate(zip(fn.attrs['params'], actuals)):
                     atoms = {(self.function_node.value, atom) for atom in value.atoms()}
                     self.received[name, index] |= atoms
-                    for atom in atoms: self.passed_at.setdefault((name, index, atom), node)
+                    for atom in atoms: self.passed_at[self.function_node.value].setdefault((name, index, atom), node)
                     if param.attrs['mutable'] or not (param.attrs.get('readonly') or param.attrs['type'].name == 'slice'):
                         self.call_allocators[id(node)] |= atoms
                     elif 'task_spawn' in node.attrs: self.call_reads[id(node)] |= atoms
@@ -1048,7 +1049,7 @@ class ArenaProvenance:
         budget fault there still raises at once, as in the unfolded schedule.
         """
         fn = self.ir.functions[name]
-        self.enforce = True
+        self.enforce, self.passed_at[name] = True, {}
         try:
             found = self.function(fn)
             faults.pop(name, None)
@@ -1062,28 +1063,26 @@ class ArenaProvenance:
     def converge(self, callers, graph, functions):
         """Summaries to a fixed point, with each function's enforcement folded in.
 
-        Components run callees first. A function outside a recursive component
-        sees only final callee summaries, so its single run is also its
-        enforcement run. A recursive component iterates to its fixed point and
-        then enforces each member once. Rejections are raised after every
-        summary converges, first in definition order, as before the fold.
+        Components run callees first. Whenever the summary of a callee grows, its
+        callers in the component run again, so the last run of each function saw
+        only final summaries: that is its enforcement run, and it replaces what
+        an earlier one rejected. Rejections are raised after every summary
+        converges, first in definition order, as before the fold.
         """
+        run = (lambda name: self.enforced(name, faults)) if self.fold_enforcement else (lambda name: self.function(self.ir.functions[name]))
         faults, updates = {}, 0
         for component in scc_order(functions, graph):
-            name = component[0]
-            if name in self.ir.imported: continue
-            if self.fold_enforcement and len(component) == 1 and name not in graph[name]:
-                updates += self.summaries[name].grow(self.enforced(name, faults))
-                continue
+            if component[0] in self.ir.imported: continue
             pending, queued = deque(component), set(component)
             while pending:
                 name = pending.popleft(); queued.remove(name)
-                if self.summaries[name].grow(self.function(self.ir.functions[name])):
+                if self.summaries[name].grow(run(name)):
                     updates += 1
                     if updates > MAX_UPDATES: fail(self.ir.functions[name], 'Owner summary fixed point exceeds the bounded work budget', 'E183')
                     for caller in component:
                         if caller in callers[name] and caller not in queued: pending.append(caller); queued.add(caller)
-            for name in component: self.enforced(name, faults)
+            if not self.fold_enforcement:
+                for name in component: self.enforced(name, faults)
         try:
             for name in functions:
                 if name in faults: raise faults[name]
@@ -1346,7 +1345,7 @@ class TaskAllocators:
         """Where the calls of this function bring in an arena of another one. The check takes all calls together."""
         function, parts = self.ir.functions[self.function], []
         for index, parameter in enumerate(function.attrs['params']):
-            calls = [self.passed_at[self.function, index, source].token
+            calls = [self.passed_at[source[0]][self.function, index, source].token
                      for source in self.received.get((self.function, index), ()) if arena in self.resolve(source)]
             lines = sorted({(token.file, token.line) for token in calls})
             if lines: parts.append(f"as {parameter.value} on line " + ", ".join(
