@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import crank
 from crank_lang.backends.c import native_build
-from crank_lang.frontend import modules
+from crank_lang.frontend import lockfile, modules
 from crank_lang.tooling import build_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +42,7 @@ class Receipts(unittest.TestCase):
         linked.start()
         self.addCleanup(linked.stop)
         self.addCleanup(modules._cli_collections.clear)
+        self.addCleanup(lockfile.set_unlocked, lockfile.unlocked())
         if gc.isenabled(): self.addCleanup(gc.enable)
         self.options = ["--target", "wasm", "--wasm-backend", "direct"]
 
