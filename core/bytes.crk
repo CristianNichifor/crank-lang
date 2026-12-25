@@ -246,7 +246,8 @@ export fn last_index_of(data: []u8, byte: u8) -> option.Option(usize) {
 }
 
 // The value of an ASCII digit in base, from 2 to 36, with letters of either case
-// from 10 on; none for any other byte.
+// from 10 on; none for any other byte. A larger base is as 36; 1 has the digit 0
+// alone and 0 has none.
 export fn digit_value(byte: u8, base: u8) -> option.Option(u8) {
     mut value: u8 = 255
     match byte {
@@ -257,12 +258,6 @@ export fn digit_value(byte: u8, base: u8) -> option.Option(u8) {
     }
     if value >= base { return option.Option(u8).None }
     return option.Option(u8).Some(value)
-}
-
-// byte with an ASCII capital as its small letter; every other byte as it is.
-export fn lower_ascii(byte: u8) -> u8 {
-    if byte >= 'A' and byte <= 'Z' { return byte + 32 }
-    return byte
 }
 
 // The two parts of a byte slice around its first separator, as borrowed views.
