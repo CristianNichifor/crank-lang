@@ -3139,6 +3139,7 @@ class Checker(ViewTypes):
         self.include_tests = True
         # Whether to leave the functions of core: modules that the program does not reach, which are then in unreached.
         self.reached_only, self.unreached = False, {}
+        self.backend_entries = frozenset()  # exports of the core: modules that a backend compiles in and calls itself
         self.diagnostics = []
         self.warnings = []
         self.scopes = [{}]
@@ -4467,6 +4468,7 @@ class Checker(ViewTypes):
         library = {n.value for n in found if n.kind == "fn" and n.attrs.get("core_module") and n.attrs["module_id"] != 0
                    and n.attrs.keys().isdisjoint(("trait_impl", "trait_dispatch", "constant"))}
         for policy in self.records.values(): library -= {policy.attrs.get("key_policy_hash"), policy.attrs.get("key_policy_equal")}
+        library -= self.backend_entries
         self.unreached = {name: self.functions[name] for name in library}
         reached, index = [], 0
         while reached or index < len(found):

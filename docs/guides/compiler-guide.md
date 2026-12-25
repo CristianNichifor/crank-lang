@@ -445,7 +445,8 @@ allocation failures return language errors. Traps do not run cleanup.
 Stage 5 adds lexical `using`/`with` contexts, formatted `print`, and synchronous
 byte I/O through `core:io`. Internal calls pass a hidden context pointer.
 Unsupported lowering produces `W001`. Every concrete function is checked,
-including unused functions and dead branches; uninstantiated generic templates
+including unused functions and dead branches, except a function of a `core:` module
+that the program does not reach; uninstantiated generic templates
 remain outside concrete IR. Direct builds do not accept `--release`.
 
 Direct builds write `module.wasm`, `module.json`, and `module.ir.json`; they emit no

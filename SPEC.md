@@ -3509,11 +3509,12 @@ after a trap. Host exceptions and invalid callback results do not run guest clea
 See HOST-ABI.md for signatures, failure conventions and adapter obligations.
 
 Every concrete function body and signature is checked, including unused functions
-and dead branches. Unsupported types, operations and public signatures produce
-`W001`. A function that `main`, the exports and the tests never reach is left out of
-the module, and so are the host imports that only it uses; a program without any of
-these keeps every function. Templates
-that are never instantiated are frontend-checked but have no concrete backend body.
+and dead branches. Only a function of a `core:` module that the program does not reach
+is left out, in a check, a build and a run on every backend. Unsupported types,
+operations and public signatures produce `W001`. A function that `main`, the exports
+and the tests never reach is left out of the module, and so are the host imports that
+only it uses; a program without any of these keeps every other function. Templates that
+are never instantiated are frontend-checked but have no concrete backend body.
 There is no silent fallback to Clang and no direct-backend release/optimization mode.
 
 The module uses scalar Wasm values, function-local slots, structured branches, and

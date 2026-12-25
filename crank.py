@@ -1465,7 +1465,8 @@ def run_command(folders, words=None, stored=None):
             ast = None
             checker, diagnostics, sources = _compile_path_owned(args.file, target=target, platform=platform,
                                                                 reached_only=not args.explain_generics)
-        else: ast, checker, diagnostics, sources = compile_path(args.file, target=target, platform=platform)
+        else: ast, checker, diagnostics, sources = compile_path(args.file, target=target, platform=platform,
+                                                                reached_only=args.command in {"run", "test"})
         if args.command == "check": diagnostics = check_target_imports(checker, diagnostics, target)
         diagnostics = unsafe_policy(args, checker, diagnostics)
         checker.testing = args.command == "test"  # crank test does not limit the project itself
@@ -1489,7 +1490,7 @@ def run_command(folders, words=None, stored=None):
             # A module with a file per target makes crank test --backend all compile a program for each.
             wasm_checker, wasm_folder = checker, folder
             if selected == "all" and checker.target_files:
-                _, wasm_checker, wasm_diagnostics, _ = compile_path(args.file, target="wasm")
+                _, wasm_checker, wasm_diagnostics, _ = compile_path(args.file, target="wasm", reached_only=True)
                 wasm_diagnostics = unsafe_policy(args, wasm_checker, wasm_diagnostics)
                 if wasm_diagnostics:
                     return refused(*(d.render(source, args.file) for d in wasm_diagnostics),

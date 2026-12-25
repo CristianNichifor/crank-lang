@@ -624,6 +624,7 @@ class ModuleLoader:
         self._config_folders = {}  # the table of nearest_config for this load: the entry is asked about several times
         self.modules = {}
         self.read_for_enum = False  # a module was read for the enum of a builtin, see drop_unimported
+        self.implicit_symbols = {}  # module of discover's implicit_modules -> its exported names
         self.unnamed_imports = set()  # modules that are part of the program although no import names them
         self.core_only = {}
         self.scopes = {}  # file -> (its namespaces, its imported names), for the names in a diagnostic
@@ -1631,6 +1632,7 @@ class ModuleLoader:
         checker.public_names = self.public_names()
         checker.index_sink = index_sink
         checker.reached_only = reached_only
+        checker.backend_entries = frozenset(name for symbols in self.implicit_symbols.values() for name in symbols.values())
         if imported is not None: checker.imported = imported
         checker.source_inputs = dict(self.sources)
         checker.source_byte_digests = dict(self.byte_digests)
@@ -1649,26 +1651,27 @@ class ModuleLoader:
         checker.module_imports = self._entry, tuple(self.imports)
         checker.permissions = self.permissions  # set last: checking own fn values replaces the state of the checker
         return checker, diagnostics
-    def load(self, path):
+    def load(self, path, *, reached_only=False):
         program = self.discover(path)
-        checker, diagnostics = self.check(program)
+        checker, diagnostics = self.check(program, **({"reached_only": True} if reached_only else {}))  # some loaders have a check of their own
         return program,checker,diagnostics,self.sources
 
-def compile_path(path, *, parse_cache=None, target=None, platform=None):
+def compile_path(path, *, parse_cache=None, target=None, platform=None, reached_only=False):
     """target selects among the files of a module that has one per target; without it the target
     in the name of the entry file, or native. platform (target_files.PLATFORMS) also refuses the
-    modules that its runtime does not have."""
-    return ModuleLoader(parse_cache=parse_cache, target=target, platform=platform).load(path)
+    modules that its runtime does not have. reached_only leaves out the functions of core: modules
+    that the program does not reach, for a caller that runs or builds it and reports on nothing else."""
+    return ModuleLoader(parse_cache=parse_cache, target=target, platform=platform).load(path, reached_only=reached_only)
 
 
-def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None, platform=None, *, compiler_jobs=1, reached_only=False):
+def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None, platform=None, *, compiler_jobs=1, reached_only=True):
     """Check a fresh no-cache parse whose AST the caller never sees.
 
     Generic data expansion may consume the parser's declaration graphs, as
     on the unexposed session path. The caller must lower the checker once
     with owned lowering and then discard it. compiler_jobs is an experiment: the
     most processes that may parse, this one included. reached_only leaves out the functions of core:
-    modules that the program does not reach, for a caller that wants its diagnostics alone.
+    modules that the program does not reach: lowering would only carry them to a backend that drops them.
     """
     loader = ModuleLoader(target=target, platform=platform)
     loader.library_name = library_name
