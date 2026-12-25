@@ -133,6 +133,55 @@ a `u32`. `try` and `include` carry the data along. Use the caller-owned record
 above for more, such as a line and a column of 64 bits each or a list of
 mistakes. SPEC.md, "Errors that carry data", has the rules.
 
+### Which element of a list failed
+
+A name is text and cannot go into an error. When it is an element of a list
+that the caller has, carry its index with the cause instead. No `mut`
+parameter has to record how far the callee came, and nothing is borrowed or
+allocated:
+
+```crk test
+error Cause { Empty = "empty value", TooLong = "value too long" }
+error BadWord { At { at: u32, why: Cause } }
+
+fn width(word: []u8) -> Cause!usize {
+    if word.len == 0 { fail Cause.Empty }
+    if word.len > 8 { fail Cause.TooLong }
+    return word.len
+}
+
+fn total(words: []str) -> BadWord!usize {
+    mut result: usize = 0
+    for at in 0..words.len {
+        result += width(view(words[at])) catch |why| fail BadWord.At { at: at as u32, why }
+    }
+    return result
+}
+
+fn main() {
+    let words = [3]str { "one", "two", "seventeen" }
+    let sum = total(words) catch |bad| {
+        match bad {
+            BadWord.At { at, why } {
+                print(words[at as usize], error_message(why))
+                return
+            }
+        }
+    }
+    print(sum)
+}
+```
+
+```text
+seventeen value too long
+```
+
+`BadWord` has this one variant and no other error enum includes it, so a caller
+cannot pass it on with `try`: it has to say which element that was, or `fail`
+with the cause alone. For the latter its error enum includes `Cause`.
+[The build tool](../../applications/build_tool/main.crk) names the file that
+it cannot read this way.
+
 ## Locating errors in a configuration file
 
 Use [the configuration validator](../../examples/config-location.crk) when

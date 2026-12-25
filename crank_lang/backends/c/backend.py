@@ -109,6 +109,32 @@ def reports_wasm_stack(emitter):
     """Whether a Clang Wasm module names an exhausted stack: hosted, and without --no-trap."""
     return emitter.wasm_stack_report or emitter.trap_reports and not emitter.release_reports
 
+DEBUG_RECURSION_STACK = 8 * STACK_TOP
+# IR nodes of a function whose debug frame is worth it. Smaller ones have frames of about 200 bytes or
+# less: 64 KiB hold hundreds, and far more would exhaust the engine's own stack first, which a WASI
+# host reports in its own words instead of R011.
+RECURSION_STACK_NODES = 32
+# In core: these quicksorts call themselves for the smaller part alone, so a few levels sort any slice.
+SHALLOW_RECURSION = frozenset({"sort.crk", "sort_by.crk"})
+
+def clang_wasm_stack(emitter, *, optimize, memory_limit=None, memory_pages=None):
+    """The bytes of C stack of a Clang Wasm module: as many as Direct Wasm has.
+
+    A debug build keeps each temporary of a function in the frame, which makes frames about seven times
+    as large as those of Direct Wasm. Its stack is eight times as large if a function of some size
+    recurses, and only then: elsewhere the pages would be paid for nothing. Memory that the caller
+    bounds is left as it is."""
+    if (optimize or emitter.profile != "hosted"
+            or memory_limit is not None or memory_pages is not None): return STACK_TOP
+    def shallow(fn): return fn.attrs.get("core_module") and Path(fn.token.file or "").name in SHALLOW_RECURSION
+    recursive = {name for name, fn in emitter.ir.functions.items()
+                 if emitter.linkage_facts(fn)[1] > RECURSION_STACK_NODES and emitter.cycle_member(name) and not shallow(fn)}
+    if not recursive: return STACK_TOP
+    from crank_lang.semantics.host_uses import HostUses, library_roots
+    # An imported module can hold recursion that this program never calls.
+    called = HostUses(emitter.ir).reachable(library_roots(emitter.ir)[1])
+    return STACK_TOP if recursive.isdisjoint(called) else DEBUG_RECURSION_STACK
+
 def wasm_stack_report():
     return (Path(__file__).parents[3] / "runtime/c/c_wasm_stack_report.h").read_text()
 def watches_stack(emitter, *, profile, target="native", native_artifact=None, no_trap=False, emit=None):
@@ -6306,8 +6332,9 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         wasm_command = [str(Path(compiler).absolute()), *common[1:-1], cfile.name, DEBUG_FOLDER, "--target=wasm32", "-ffreestanding", "-fno-builtin", "-nostdlib",
                         "-Wl,--no-entry", "-Wl,--export-memory",
                         *(f'-Wl,--export={v["symbol"]}' for v in manifest.values() if "c_export" not in v)]
-        # The stack is as large as Direct Wasm's, so both end in R011 at a similar depth.
-        wasm_command.extend([f"-Wl,-z,stack-size={STACK_TOP}", f"-DUNI_WASM_STACK_BYTES={STACK_TOP}"])
+        # Both Wasm backends end in R011 at a similar depth.
+        stack = clang_wasm_stack(emitter, optimize=optimize, memory_limit=memory_limit, memory_pages=wasm_memory_pages)
+        wasm_command.extend([f"-Wl,-z,stack-size={stack}", f"-DUNI_WASM_STACK_BYTES={stack}"])
         if reports_wasm_stack(emitter):
             # crank_trap_report tells an exhausted stack by its place at address 0. Behind
             # the data, where wasm-ld puts it, a deep stack would first overwrite the data.

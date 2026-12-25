@@ -45,6 +45,24 @@ fn main() {
 }
 """
 
+# A debug Clang frame of deep has 880 bytes, one of Direct Wasm 272.
+OWNED_RECURSION = """import "base:mem"
+fn deep(n: u32, name: []u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut text = try buffer.reserve(u8, mut heap, 8)
+    try buffer.append(mut text, "a")
+    if n > 0 {
+        let next = try deep(n - 1, text)
+        try buffer.append(mut text, next)
+    }
+    return move text
+}
+
+fn main() -> mem.Error!void {
+    print((try deep(DEPTH, "a")).len)
+}
+"""
+
 WORKER_RECURSION = """import "base:mem"
 error Error { include task.Error, include mem.Error }
 
@@ -154,7 +172,7 @@ class TrapReportTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_both_wasm_backends_share_one_stack_depth_band(self):
-        # Both stacks are 64 KiB: a few calls passing [200]i32 by value fit on each,
+        # Both stacks are 64 KiB here: a few calls passing [200]i32 by value fit on each,
         # and enough of them end with R011 on each (safety review, finding 5).
         for calls, expected in ((5, (0, b"21\n", b"")), (200, (1, b"", b"error[R011]: Stack overflow\n"))):
             source = self.directory / f"wide{calls}.crk"
@@ -164,6 +182,40 @@ class TrapReportTests(unittest.TestCase):
                     run = command([*WASM_CALL, directory, "__run"])
                     # Direct Wasm names the function that overflowed.
                     place = f"{source}:1:1: ".encode() if backend == "direct" and expected[2] else b""
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (*expected[:2], place + expected[2]))
+
+    def test_a_debug_clang_module_has_a_larger_stack_only_for_recursion(self):
+        from crank_lang.backends.shared.resource_profile import wasm_initial_pages
+        def pages(text, **options):
+            source = self.directory / "pages.crk"
+            source.write_text(text)
+            build(checked(source), self.directory / "pages", target="wasm", **options)
+            return wasm_initial_pages((self.directory / "pages/module.wasm").read_bytes())
+        owned = OWNED_RECURSION.replace("DEPTH", "10")
+        # The same function without the call to itself.
+        flat = owned.replace("try deep(n - 1, text)", "try clone(mut heap, text)")
+        self.assertEqual(pages(flat), 2)
+        self.assertEqual(pages(owned), 9)
+        self.assertEqual(pages(owned, optimize=True), 2)
+        # One page more for the bytes of the limit. Two pages hold the stack and the data.
+        self.assertEqual(pages(owned, memory_limit=32768), 3)
+        self.assertEqual(pages(owned, wasm_memory_pages=4), 4)
+        # The recursion of a sort is shallow, and that of config.parse counts only when it is called.
+        self.assertEqual(pages('import "core:sort"\nfn main() {\n    mut values = [3]i32 { 3, 1, 2 }\n'
+                               '    sort.unstable(i32, mut values)\n    print(values)\n}\n'), 2)
+        self.assertEqual(pages('import "core:config"\nfn main() { print(1) }\n'), 2)
+        # Frames as small as these fill the engine's stack first.
+        self.assertEqual(pages(RECURSION.replace("DEPTH", "10")), 2)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
+    def test_recursion_with_owners_is_as_deep_in_a_debug_clang_module(self):
+        for calls, expected in ((120, (0, b"121\n", b"")), (100000, (1, b"", b"error[R011]: Stack overflow\n"))):
+            source = self.directory / f"owned{calls}.crk"
+            source.write_text(OWNED_RECURSION.replace("DEPTH", str(calls)))
+            for backend, directory in self.wasm_modules(source):
+                with self.subTest(calls=calls, backend=backend):
+                    run = command([*WASM_CALL, directory, "__run"])
+                    place = f"{source}:2:1: ".encode() if backend == "direct" and expected[2] else b""
                     self.assertEqual((run.returncode, run.stdout, run.stderr), (*expected[:2], place + expected[2]))
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")

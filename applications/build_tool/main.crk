@@ -27,7 +27,17 @@ const CHUNK_BYTES: usize = 65536
 // What one of several commands writes to one stream beyond this is left out.
 const KEPT_BYTES: usize = 16777216
 
+// Why a file cannot be digested.
+error Cause {
+    include mem.Error,
+    include fs.Error,
+}
+
+// Which of a list of files that is, as an index into it: the caller has the list.
+error BadFile { Unreadable { at: u32, why: Cause } }
+
 error Failure {
+    include Cause,
     include mem.Error,
     include core_host.Error,
     include fs.Error,
@@ -57,9 +67,9 @@ fn complain(host: ref core_host.Host, name: []u8, why: []u8) -> Failure!void {
 }
 
 // The digest goes on with the content of a file, in pieces.
-fn file_digest(host: ref core_host.Host, before: u64, name: []u8) -> Failure!u64 {
+fn file_digest(host: ref core_host.Host, before: u64, name: []u8) -> Cause!u64 {
     mut heap = system_allocator()
-    let at = path.parse(mut heap, name) catch fail Failure.InvalidPath
+    let at = path.parse(mut heap, name) catch fail Cause.InvalidPath
     mut file = try dir.open_read(host.files, at)
     defer fs.discard(move file)
     mut chunk = try buffer.fill(mut heap, CHUNK_BYTES, 0 as u8)
@@ -81,29 +91,26 @@ type Build {
     ran: Buffer(bool),
 }
 
-// What goes into a target: its command, what it needs and its inputs.
-fn inputs_digest(host: ref core_host.Host, plan: ref read.Plan, build: ref Build, at: usize, blamed: mut usize) -> Failure!u64 {
+// What goes into a target but its inputs: its command and what it needs.
+fn recipe_digest(plan: ref read.Plan, build: ref Build, at: usize) -> map.Error!u64 {
     let target = ref plan.targets[at]
     mut result = digest.number(digest.START, target.command.len as u64)
     for word in target.command { result = digest.text(result, word.text) }
     for need in target.needs { result = digest.number(result, build.results[try map.get(plan.names, need.text)]) }
-    return files_digest(host, result, target.inputs, mut blamed)
+    return result
 }
 
-// An error says nothing about its file, so blamed is the one that was read last.
-fn files_digest(host: ref core_host.Host, before: u64, files: []model.Word, blamed: mut usize) -> Failure!u64 {
+fn files_digest(host: ref core_host.Host, before: u64, files: []model.Word) -> BadFile!u64 {
     mut result = before
     for at in 0..files.len {
-        blamed = at
-        result = try file_digest(host, result, files[at].text)
+        result = file_digest(host, result, files[at].text) catch |why| fail BadFile.Unreadable { at: at as u32, why }
     }
     return result
 }
 
 fn is_fresh(host: ref core_host.Host, plan: ref read.Plan, build: ref Build, at: usize, inputs: u64) -> bool {
     let record = map.get(build.records, plan.targets[at].name.text) catch return false
-    mut blamed: usize = 0
-    let outputs = files_digest(host, digest.START, plan.targets[at].outputs, mut blamed) catch return false
+    let outputs = files_digest(host, digest.START, plan.targets[at].outputs) catch return false
     return record.inputs == inputs and record.outputs == outputs
 }
 
@@ -154,10 +161,14 @@ impl Equal for Before from fields
 // Whether the command of a target has to run. What goes into it is in inputs.
 fn look_at(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: usize, inputs: mut u64) -> Failure!Before {
     let target = ref plan.targets[at]
-    mut blamed: usize = 0
-    inputs = inputs_digest(host, plan, build, at, mut blamed) catch |why| {
-        try complain(host, target.inputs[blamed].text, view(error_message(why)))
-        return Before.Unreadable
+    let recipe = try recipe_digest(plan, build, at)
+    inputs = files_digest(host, recipe, target.inputs) catch |bad| {
+        match bad {
+            BadFile.Unreadable { at: file, why } {
+                try complain(host, target.inputs[file as usize].text, view(error_message(why)))
+                return Before.Unreadable
+            }
+        }
     }
     if target.command.len == 0 or is_fresh(host, plan, build, at, inputs) {
         build.results[at] = try seen(plan, build, at, inputs)
@@ -172,10 +183,13 @@ fn look_at(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: 
 // Takes down what a command made. False when an output is not there.
 fn take_down(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: usize, inputs: u64) -> Failure!bool {
     let target = ref plan.targets[at]
-    mut blamed: usize = 0
-    let outputs = files_digest(host, digest.START, target.outputs, mut blamed) catch |why| {
-        try complain(host, target.outputs[blamed].text, view(error_message(why)))
-        return false
+    let outputs = files_digest(host, digest.START, target.outputs) catch |bad| {
+        match bad {
+            BadFile.Unreadable { at: file, why } {
+                try complain(host, target.outputs[file as usize].text, view(error_message(why)))
+                return false
+            }
+        }
     }
     try map.add(mut build.records, target.name.text, digest.Record { inputs, outputs })
     build.results[at] = try seen(plan, build, at, inputs)
@@ -371,8 +385,11 @@ fn dry_run(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, orde
             if build.ran[try map.get(plan.names, need.text)] { runs = true }
         }
         if !runs {
-            mut blamed: usize = 0
-            let inputs = try inputs_digest(host, plan, build, at, mut blamed)
+            // A dry run names no file, only why one cannot be read.
+            let recipe = try recipe_digest(plan, build, at)
+            let inputs = files_digest(host, recipe, target.inputs) catch |bad| {
+                match bad { BadFile.Unreadable { at: _, why } { fail why } }
+            }
             runs = target.command.len > 0 and !is_fresh(host, plan, build, at, inputs)
             if !runs { build.results[at] = try seen(plan, build, at, inputs) }
         }

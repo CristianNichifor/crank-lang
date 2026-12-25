@@ -467,6 +467,15 @@ it traps, so any WASI host shows it.
 For an exhausted stack a Clang module does this in a debug build only, since it takes a check in
 each function; after a release build the host asks `trap_report`.
 
+Both backends reserve a stack of 64 KiB in `memory`. A debug Clang module keeps
+every temporary of a function in its frame, so its frames are about seven times
+as large as those of Direct Wasm. A hosted one in which a function of more than a
+few lines calls itself, directly or through others, therefore has a stack of 512
+KiB, and starts with 7 more pages. The recursion in `core:sort` and
+`core:sort_by` is shallow and does not count. A `--release` module, one with `--memory-limit`
+or `--wasm-memory-pages` and a freestanding one keep 64 KiB. `stack_size` in
+`build.json` states it.
+
 Freestanding modules and `--no-trap` builds have neither the export nor any source
 path; a release module has no source path, and the export only for its stack. `--wasm-backend direct` accepts `--release` for this:
 it selects no other optimization. A driver that calls `direct_wasm.build` gets
