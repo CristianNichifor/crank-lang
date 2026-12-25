@@ -286,9 +286,10 @@ static __attribute__((unused)) void uni_fill_any(void *to, uni_u8 byte, uni_u64 
     if (count > 128) __builtin_memset(at, byte, (__SIZE_TYPE__)count);
     else if (count >= 8) {
         uni_u64 word = byte * 0x0101010101010101ull;
+        uni_u8 *last = at + count - 8;
 #pragma clang loop unroll(disable)
-        for (uni_u64 i = 0; i + 8 < count; i += 8) __builtin_memcpy(at + i, &word, 8);
-        __builtin_memcpy(at + count - 8, &word, 8);
+        for (; at < last; at += 8) __builtin_memcpy(at, &word, 8);
+        __builtin_memcpy(last, &word, 8);
     } else
 #pragma clang loop unroll(disable)
         for (uni_u64 i = 0; i < count; ++i) at[i] = byte;
