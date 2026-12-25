@@ -5321,8 +5321,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _network_grants=None, _windows_network_grants=None, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
-          compiler_jobs=1):
+          compiler_jobs=1, _publish=None):
     """Compile a checked program into output; returns the files written and the export manifest.
+
+    _publish(staged, output) is for a native build that must leave the last one in place until all of the new
+    one is there (crank build --watch): it moves the staged files into output and returns their places.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
     a debug build does not, since its evidence is for the program that is shipped.
@@ -5663,7 +5666,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                                    "profile": profile, "optimize": bool(optimize), "no_trap": bool(no_trap),
                                    "compile": emitter.freestanding_command}
         return with_build_facts(artifacts), manifest
-    if (foreign and not outside) or foreign_inputs or bitcode_inputs or libraries or foreign_headers:
+    if (foreign and not outside) or foreign_inputs or bitcode_inputs or libraries or foreign_headers or _publish is not None:
         staging_parent = output.parent
         while not staging_parent.is_dir():
             staging_parent = staging_parent.parent
@@ -5683,7 +5686,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             output.mkdir(parents=True, exist_ok=True)
             from crank_lang.backends.c.native_build import publish_cache
             publish_cache(staging, output)
-            artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
+            if _publish is not None: artifacts = _publish(staged, output)
+            else: artifacts = [artifact.replace(output / artifact.name) for artifact in staged]
         if bounded:
             artifacts.append(write_bounded_evidence(output, target=target, memory_limit=memory_limit,
                                                     artifacts=artifacts))

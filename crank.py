@@ -543,7 +543,7 @@ def collection_arguments(parser):
                         help="Skip the crank.lock check of named roots for this one command (E802)")
 
 def main(words=None, stored=None):
-    """Run the command in words, or in sys.argv. stored is for a round of crank check --watch: see check_from_cache."""
+    """Run the command in words, or in sys.argv. stored is for a round of --watch: see check_from_cache and build_watch.Rounds."""
     try:
         with ExitStack() as folders: return run_command(folders, words, stored)
     except RecursionError:
@@ -742,8 +742,12 @@ def command_parser(only=None):
                         "made last time; off builds; verify builds and compares (default: %(default)s)")
     s.add_argument("--check-items", action="store_true",
                    help="Validate item documentation in the built source modules without running examples")
-    s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",
-                   help="windows-msvc is for --emit c alone: the C is checked for the runtime that MSVC compiles")
+    s.add_argument("--watch", action="store_true",
+                   help="Stay and build the native program again whenever a file that it was made from changes, until Ctrl-C. "
+                        "The last program stays in place until the next one is complete")
+    s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"],
+                   help="Default: both, and native with --watch; "
+                        "windows-msvc is for --emit c alone: the C is checked for the runtime that MSVC compiles")
     collection_arguments(s)
     s.add_argument("--profile", choices=["hosted", "bounded", "freestanding"],
                    help="Bounded is hosted under a required --memory-limit; freestanding requires "
@@ -1044,6 +1048,16 @@ def run_command(folders, words=None, stored=None):
             from crank_lang.tooling.check_watch import watch
             return watch(main, words, as_json=args.json)
         args.cache = "on"  # one round: the answer of --cache on, from the store in memory
+    if args.command == "build":
+        if args.watch:
+            from crank_lang.tooling import build_watch
+            if stored is None:
+                if reason := build_watch.refusal(args): p.error(reason)
+                return build_watch.watch(main, words)
+            args.target = "native"
+            args.native_artifact = "exe"
+        elif args.target is None: args.target = "both"
+        del args.watch  # it names no other result
     native_lines = None
 
     def finish(result):
@@ -1281,6 +1295,7 @@ def run_command(folders, words=None, stored=None):
         if stored is not None:
             from crank_lang.frontend.target_files import asked
             asked(args.file)
+            if args.command == "build": stored.note_inputs(args)
         source = Path(args.file).read_text()
         if args.command == "run-wasm-workers":
             if args.wasm_backend == "direct":
@@ -1425,7 +1440,8 @@ def run_command(folders, words=None, stored=None):
                                      foreign_headers=args.foreign_header, no_trap=args.no_trap,
                                      foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
                                      memory_limit=getattr(args, "memory_limit", None), component=args.component,
-                                     build_facts=args.release or args.build_facts, compiler_jobs=compiler_jobs)
+                                     build_facts=args.release or args.build_facts, compiler_jobs=compiler_jobs,
+                                     _publish=None if stored is None else stored.install)
             if not quiet:  # W300 and W330 are found when the program is lowered
                 late = [line for line in render_warnings(checker, source, args.file) if line not in said]
                 for line in late: print(line, file=sys.stderr)

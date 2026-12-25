@@ -64,6 +64,7 @@ class Files:
 
     def __init__(self):
         self.held, self.before = {}, {}  # path -> (stamp, content)
+        self.any_save = False  # whether a file that was saved again with the same content counts as changed
 
     def forget(self, paths):
         """Read these again when they are asked for, whatever their stamps say."""
@@ -98,7 +99,7 @@ class Files:
             seen = stamp(path)
             if seen == held[0] and (not read or seen is None): continue
             now = seen, content(path, seen)
-            if now[1] != held[1]: found[path] = now
+            if now[1] != held[1] or self.any_save and seen != held[0] and now[1][0] == "file": found[path] = now
             elif seen != held[0]: self.held[path] = now
         return found
 
@@ -216,7 +217,12 @@ def output_closed():
 
 def watch(command, words, as_json):
     """Run crank check --watch until Ctrl-C or until nobody reads the output."""
-    try: Watch(captured(command, words), publish_json if as_json else publish_text, closed=output_closed()).run()
+    return stay(Watch(captured(command, words), publish_json if as_json else publish_text, closed=output_closed()))
+
+
+def stay(watch):
+    """Run a watch to its end, and return the status of the command."""
+    try: watch.run()
     except KeyboardInterrupt: return 130
     except (Closed, BrokenPipeError):
         # Python flushes both streams at exit, and must not find the closed pipe there.

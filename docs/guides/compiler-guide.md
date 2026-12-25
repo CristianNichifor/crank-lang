@@ -142,6 +142,38 @@ read one line:
   checks the whole program.
 - The compiler itself is not watched. Start the command again after an update.
 
+### Build on every save
+
+`./crank build FILE --watch -o OUT` builds the native program once, stays, and
+builds it again when a file that it was made from changes. It watches, answers
+and ends as `crank check --watch` does. It does not start the program.
+
+```text
+== round 1
+out/module.c
+...
+out/program
+== round 1: ok, watching 103 paths
+== round 2: store.crk changed
+store.crk:267:29: error[E101]: Unknown name 'missing'
+...
+== round 2: failed, watching 103 paths
+```
+
+- It takes the options of `crank build --target native --native-artifact exe`,
+  `--release` included, and makes the same files.
+- The files in `OUT` are replaced when the new program is complete. After an
+  edit with an error they stay those of the last good build.
+- Foreign objects, bitcode, headers and the headers that those include are
+  watched too. System headers and link libraries are not.
+- Each round checks and lowers the whole program, as a new `crank build` does,
+  and shows the errors before any C is compiled. It saves the start of the
+  compiler. Clang compiles only the parts of the C that changed.
+- `--cache`, `--reproduce-check`, `--emit c`, the freestanding profile and all
+  options for Wasm are refused.
+- Windows does not replace a program that runs. The round then fails and names
+  the file, and the next save after the program has ended builds it again.
+
 For statement and branch coverage on the interpreter, run
 `./crank test tests/fixtures/coverage/main.crk --coverage`. To observe
 the code that Clang runs, use the native test runner.
