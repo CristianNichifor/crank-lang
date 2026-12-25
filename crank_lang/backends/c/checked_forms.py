@@ -11,7 +11,7 @@ from crank_lang.integer_types import INTEGER_TYPES
 
 # C computes narrower types in int, so only these keep their own arithmetic.
 WIDE_UNSIGNED = frozenset({"u32", "u64", "usize"})
-SUM_BELOW, SUM_AT_MOST = "+<", "+<="
+SUM_BELOW, SUM_AT_MOST, SHORT_SHIFT = "+<", "+<=", "<<short"
 
 
 def _plain_read(node):
@@ -62,8 +62,44 @@ def storage_key(node):
     return None
 
 
-def helper_text(ty, form, ctype, overflow, site_parameter):
+def largest(node):
+    """An upper bound of an unsigned value, from literals, masks, widening casts and shifts by a literal."""
+    ty = INTEGER_TYPES.get(getattr(node.attrs.get("resolved"), "name", None))
+    if ty is None or ty.signed: return None
+    if node.kind == "literal":
+        return node.value if type(node.value) is int and 0 <= node.value <= ty.high else ty.high
+    if node.kind == "cast" and len(node.children) == 1:
+        inner = largest(node.children[0])
+        return ty.high if inner is None else min(ty.high, inner)
+    if node.kind == "binary" and node.value == "&":
+        return min(ty.high, *(ty.high if bound is None else bound for bound in map(largest, node.children)))
+    if node.kind == "binary" and node.value == ">>":
+        count, bound = node.children[1], largest(node.children[0])
+        if count.kind == "literal" and type(count.value) is int and 0 <= count.value < ty.bits and bound is not None:
+            return bound >> count.value
+    return ty.high
+
+
+def shift_room(node):
+    """(largest value, most count) when a count up to the second loses no bit of any value up to the first, else None.
+
+    A literal count is one test already."""
+    value, count = node.children
+    ty = getattr(node.attrs.get("resolved"), "name", None)
+    if ty not in WIDE_UNSIGNED or count.kind == "literal": return None
+    most = largest(value)
+    if most is None: return None
+    room = INTEGER_TYPES[ty].bits - max(1, most.bit_length())
+    return (most, room) if room else None
+
+
+def helper_text(ty, form, ctype, overflow, site_parameter, site):
     """(C name, definition) of the helper for `form` in type `ty`."""
+    if form == SHORT_SHIFT:
+        # The first test also says that `most` bounds a, so a wrong bound would only cost time.
+        name = f"uni_short_shl_{ty}"
+        return name, (f"static {ctype} {name}({ctype} a, {ctype} b, {ctype} most, {ctype} room{site_parameter}) {{ "
+                      f"if (a <= most && b <= room) return ({ctype})(a << b); return uni_checked_{ty}_shl(a, b{site}); }}")
     # a + k does not wrap and lies below end exactly when k < end and a < end - k, and that
     # difference cannot wrap. Else the sum traps, or it is not below.
     relation, name = ("<", f"uni_sum_below_{ty}") if form == SUM_BELOW else ("<=", f"uni_sum_at_most_{ty}")

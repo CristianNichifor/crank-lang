@@ -2676,6 +2676,11 @@ class CBackend(NativeBoundsFacts):
         plan = plan_arithmetic(op, ty.name)
         if plan.checks or plan.min_neg_one_result is not None:
             self.helpers.add((ty.name, op))
+            room = checked_forms.shift_room(node) if op == "<<" and node.kind == "binary" and not self.no_trap else None
+            if room is not None:
+                self.helpers.add((ty.name, checked_forms.SHORT_SHIFT))
+                most, count = (self.numeric_literal(value, ty) for value in room)
+                return f"uni_short_shl_{ty.name}({a}, {b}, {most}, {count}{self.site_argument()})"
             return f"uni_checked_{ty.name}_{plan.kind.value}({a}, {b}{self.site_argument()})"
         if (self.bounds_audit_function is not None and ty.name in INTEGER_TYPES
                 and op in {"+", "-", "*", "/", "%", "<<", ">>"}):
@@ -4539,7 +4544,7 @@ class CBackend(NativeBoundsFacts):
         return "\n".join(lines)
     def helper_source(self):
         texts = self.helper_texts = {}  # by C name
-        forms = {checked_forms.SUM_BELOW, checked_forms.SUM_AT_MOST}
+        forms = {checked_forms.SUM_BELOW, checked_forms.SUM_AT_MOST, checked_forms.SHORT_SHIFT}
         arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY and helper not in CLANG_BUILTINS and helper[1] not in forms)
         texts.update((f"uni_{kind}_{name}", text) for (kind, name), text in CLANG_BUILTINS.items() if (kind, name) in self.helpers)
         if WIDE_MULTIPLY in self.helpers or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in arithmetic):
@@ -4609,7 +4614,8 @@ class CBackend(NativeBoundsFacts):
             texts[name] = f"static {c} {name}({c} a, {c} b{site_parameter}) {{ {body} }}"
         for ty, form in sorted(helper for helper in self.helpers if helper[1] in forms):
             overflow = f'uni_trap_at("R002", "Integer overflow for {ty}", uni_site)' if self.trap_reports else "uni_trap()"
-            name, text = checked_forms.helper_text(ty, form, CTYPES[ty], overflow, " UNI_SITE_PARAMETER" if self.trap_reports else "")
+            name, text = checked_forms.helper_text(ty, form, CTYPES[ty], overflow, " UNI_SITE_PARAMETER" if self.trap_reports else "",
+                                                   " UNI_AT(uni_site)" if self.trap_reports else "")
             texts[name] = text
         return "\n".join(texts.values())
     def foreign_header(self):

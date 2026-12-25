@@ -80,6 +80,19 @@ def cases():
                             total = x + offset
                             value = "R002" if total > top else str(relation(*((y, total) if shape == 1 else (total, y)))).lower()
                             found.append((text, f"{name}({x}, {y})", value))
+        bits = top.bit_length()
+        for label, spelled, most in (("byte", "x as u8", 255), ("mask", f"(x & 4095)", 4095), ("part", f"(x >> {bits - 9})", 511),
+                                     ("bit", "1", 1), ("all", "x", top)):
+            name = f"s_{ty}_{label}"
+            value_type = "" if label in {"mask", "part", "all"} else f" as {ty}"
+            text = f"fn {name}(x: {ty}, count: {ty}) -> {ty} {{ return {spelled}{value_type} << count }}"
+            for value in {0, 1, most // 2 + 1, most}:
+                x = value << (bits - 9) if label == "part" else value
+                if label == "bit": value = 1
+                room = bits - value.bit_length()
+                for count in {0, 1, bits - most.bit_length(), min(top, bits - most.bit_length() + 1), room, room + 1, bits - 1, bits, top}:
+                    result = "R007" if count >= bits else "R002" if value << count > top else str(value << count)
+                    found.append((text, f"{name}({x}, {count})", result))
     return found
 
 
@@ -145,6 +158,17 @@ class CheckedFormShapeTests(unittest.TestCase):
         self.assertNotIn("uni_sum_", probe("high -= 2"))
         self.assertIn("uni_sum_below_usize(", probe("low += 2"))
         self.assertIn("uni_sum_below_usize(", probe("low += 2  high -= 2"))
+
+    def test_shift_room(self):
+        def probe(value, ty="u64"):
+            text = emitted(f"module shapes\nexport fn probe(x: u64, y: u32, b: u8, count: {ty}) -> {ty} {{ return {value} << count }}\n")
+            return "uni_short_shl_" in text
+        self.assertTrue(probe("b as u64"))
+        self.assertTrue(probe("y as u64"))
+        self.assertTrue(probe("(x & 7)"))
+        self.assertTrue(probe("(y & 7)", "u32"))
+        self.assertFalse(probe("x"))
+        self.assertFalse(probe("y", "u32"))
 
     def test_a_wrong_claim_about_a_comparison_is_refused(self):
         original = checked_forms.compared_sum
