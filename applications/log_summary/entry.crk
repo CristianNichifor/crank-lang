@@ -56,9 +56,11 @@ fn has_shape(text: []u8, shape: []u8) -> bool {
 }
 
 fn is_error(level: []u8) -> Error!bool {
-    if level == "ERROR" { return true }
-    if level == "INFO" or level == "WARN" or level == "DEBUG" { return false }
-    fail Error.BadLevel
+    match level {
+        "ERROR" { return true }
+        "INFO", "WARN", "DEBUG" { return false }
+        _ { fail Error.BadLevel }
+    }
 }
 
 fn is_name(text: []u8) -> bool {

@@ -43,10 +43,12 @@ pub fn from_arguments(arguments: []u8) -> Error!Command {
     let verb = bytes.until(arguments, 0, verb_at)
     let key_at = verb_at + verb.len + 1
     if key_at == arguments.len {
-        if verb == "list" { return Command.List }
-        if verb == "compact" { return Command.Compact }
-        if verb == "batch" { return Command.Batch }
-        fail Error.Usage
+        match verb {
+            "list" { return Command.List }
+            "compact" { return Command.Compact }
+            "batch" { return Command.Batch }
+            _ { fail Error.Usage }
+        }
     }
     let key = bytes.until(arguments, 0, key_at)
     let value_at = key_at + key.len + 1

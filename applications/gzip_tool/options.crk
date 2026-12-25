@@ -20,10 +20,13 @@ const LIMIT: u64 = 1 << 30
 pub fn parse(arguments: []u8) -> Error!Options {
     let word = bytes.until(arguments, 0, 0)
     mut options = Options { command: Command.Compress, level: 2, limit: LIMIT, files: word.len + 1 }
-    if word == "expand" { options.command = Command.Expand }
-    else if word == "test" { options.command = Command.Test }
-    else if word == "list" { options.command = Command.List }
-    else if word != "compress" { fail Error.Usage }
+    match word {
+        "compress" {}
+        "expand" { options.command = Command.Expand }
+        "test" { options.command = Command.Test }
+        "list" { options.command = Command.List }
+        _ { fail Error.Usage }
+    }
     mut wanted = "--limit"
     if options.command == Command.Compress { wanted = "--level" }
     while options.files < arguments.len {
