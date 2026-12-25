@@ -927,8 +927,8 @@ measure different costs.
   of every file written. Keys are sorted and it holds no time and no folder, so the same
   compiler, Clang, sources and options write the same bytes anywhere. The inputs also list
   the files of `runtime/c` that the program holds, as `runtime:c_runtime.h`. The make
-  rule `module.d` and the link receipt `module.native.json` name real folders and have no digest; a debug `module.c` names source
-  folders, so its digest follows them.
+  rule `module.d` and the link receipt `module.native.json` name real folders and have no
+  digest; a debug `module.c` names source folders, so its digest follows them.
 
 For repeated builds in a trusted output directory with a single writer, run
 `./crank build examples/word-count.crk --target wasm --wasm-backend direct --release --reuse-direct -o outputs/words`.
