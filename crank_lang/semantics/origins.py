@@ -1082,7 +1082,7 @@ class Origins:
             self.settled, self.rewritten = outer_settled, outer_rewritten
         self.partial, self.held_partial, self.waiting = outer_partial, outer_held_partial, outer_waiting
         self.keeps_view = outer_keeps
-        if function and self.token_pairs.active: self.token_pairs.call(node, function, arguments, actual_origins)
+        if function and self.token_pairs.active: self.token_pairs.call(self, node, function, arguments, actual_origins)
         if self.enforce and "task_spawn" in node.attrs: lend_to_task(self, node, function, arguments, actual_origins)
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
@@ -1737,7 +1737,7 @@ class Origins:
             if name not in self.ir.imported and name not in checked: self.analyze_function(function)
             if name in self.summaries:
                 function.attrs["return_origins"] = sorted(self.summaries[name])
-        if self.token_pairs.active: self.token_pairs.settle()
+        if self.token_pairs.active: self.token_pairs.settle(self)
         self.ir.analysis_stats["origin_summary_iterations"] = iterations
         self.ir.analysis_stats["view_returning_functions"] = len(self.summaries)
 
