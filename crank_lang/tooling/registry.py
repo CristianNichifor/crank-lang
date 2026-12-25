@@ -36,6 +36,8 @@ def _copy_sources(root, stage, *, publishing):
                 pending.append(path)
                 continue
             _plain(path, False)
+            if path.parent == root and path.name.lower() == "c-inputs.toml":
+                raise ValueError("this library brings C inputs (c-inputs.toml), which a registry does not hold: keep it in a local folder")
             if publishing and not path.name.lower().endswith(".crk"):
                 continue
             key = path.relative_to(root).as_posix()

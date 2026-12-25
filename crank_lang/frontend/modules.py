@@ -649,6 +649,7 @@ class ModuleLoader:
         self._entry = None
         self._named_collections = None
         self.lock_sha256 = None
+        self.c_inputs = ()  # c_inputs.Library of each root that links C, in link order
         self.byte_digests = {}  # original bytes for named roots and translated newlines
         self.permissions = None
         self.library_name = None  # --library-name; the stem of the entry file without it
@@ -1621,10 +1622,17 @@ class ModuleLoader:
                     for file, text in others.items():
                         interfaces[file] = (text, at)
             try:
+                brought = []
                 self.lock_sha256 = check_pinned(self._entry, self.imports, self._named_collections,
-                                                self.sources, self.byte_digests, interfaces=interfaces)
+                                                self.sources, self.byte_digests, interfaces=interfaces, c_inputs=brought)
+                self.c_inputs = tuple(brought)
             except ConfigError as error: raise error.fault(token) from None
+            if self.c_inputs and self.permissions is not None:
+                from crank_lang.frontend.permissions import require_extern
+                for library in self.c_inputs:
+                    require_extern(self.permissions, f"linking the C inputs of {library.name}", library.name, library.name)
         program=Node("program",token,children=self.units)
+        if self.c_inputs: program.attrs["c_inputs"] = self.c_inputs
         if getattr(self, "has_simd", False): program.attrs["has_simd"] = True
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
@@ -1653,6 +1661,7 @@ class ModuleLoader:
         checker.source_inputs = dict(self.sources)
         checker.source_byte_digests = dict(self.byte_digests)
         checker.lock_sha256 = self.lock_sha256
+        checker.c_inputs = self.c_inputs
         checker.module_scopes = self.scopes
         # What the backends compare with the target they emit for (target_files.require_target).
         checker.target_restricted_imports = dict(self.target_restricted_imports)

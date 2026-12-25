@@ -68,6 +68,22 @@ none of the options of the other modes, and leaves them as they are.
 
 Run the tests with `python3 -m unittest tests.test_listener tests.test_server`.
 
+## Allow a library that uses C
+
+A guest with `extern` or `unsafe` is refused. `--allow-c NAME` lets one library of the
+guest use both, and link the [C inputs](../../SPEC.md#c-inputs-of-a-library) it brings.
+Repeat it for each such library. It needs `--backend native`, also with `--listen`, and
+the guest's own `crank.toml` must accept the library with `allow-c` and `allow-unsafe`.
+
+```sh
+./crank-stream --connect 127.0.0.1:9000 --peer 127.0.0.1:9000 --backend native --allow-c fast guest.crk
+```
+
+C and `unsafe` in the guest itself, or in a library that is not named, stay refused; C also
+in code that nothing calls. **C is not limited by the other grants:** it can open files and
+connections that the guest was not given. Allow only a library that you trust with
+everything the launcher's user can do.
+
 ## Grant a typed connection
 
 Add `--network` to any mode for a program using

@@ -75,6 +75,7 @@ def add_command(name, path, *, update=False, origin=None):
     # Validate the original policy first. A dangling grant must never become active.
     package = lockfile.read_package(config, roots, loaded)
     permissions.parse_permissions(entry, config, before)
+    roots_before = frozenset(roots)
     root = modules._checked_collection_table({name: modules._collection_directory(name, path)})[name]
     if root == project or root in project.parents:
         raise ValueError("a dependency cannot contain the project")
@@ -121,6 +122,11 @@ def add_command(name, path, *, update=False, origin=None):
             raise ValueError(f"unstable source or link outside {root}: {relative}")
         if (not package or name not in package.allow_unsafe) and lockfile.unsafe_word(raw.decode("utf-8")):
             raise ValueError(f"{name}:{relative} needs review under [package] allow-unsafe")
+    if pins[name]["inputs"] and (not package or name not in package.allow_c):
+        from crank_lang.frontend.c_inputs import acceptance, read_inputs
+        entry_line = "" if name in roots_before else f'write {name} = "{lockfile.relative_root(root, project) or root.as_posix()}" in [collections], then '
+        raise ValueError(f"{name} links C code into the program: {'; '.join(read_inputs(root).texts())}. After reviewing it, "
+                         f"{entry_line}{acceptance(package, name, config)}, and run crank lock")
     if previous is not None and lockfile._parse_lock(lock, previous.decode("utf-8"))[0] != lockfile.compiler_identity():
         raise ValueError("compiler pin changed, review and run crank lock first")
     if before != after or previous != text.encode("utf-8"):

@@ -183,8 +183,8 @@ The wrapper clears it, calls, and reads the result with no waiting in between, s
   deadline, then calls again. C never waits, never sees a descriptor and cannot connect anywhere.
 - A program needs the grants it needs for plain TCP: the peer from the launcher, `network`, `clock`, and `files` for the
   roots. **TLS adds no authority.** The name in `connect` chooses which certificate is accepted, not where to connect.
-- **`crank-stream` refuses such a program today**: "stream program has forbidden effects: extern, unsafe" (probe). It
-  also has no way to pass a C library to the build. Slice 0 needs a launch option that allows C explicitly.
+- **`crank-stream` refuses such a program** ("stream program has forbidden effects: extern, unsafe") unless
+  `--allow-c NAME` names the library, which slice 0 adds. C is then not limited by the other grants.
 - Each C object is a private pointer in a type with `Cleanup` ([C handles](c-handles-design.md), option A). The
   compiler then refuses a copy (E160) and a forgotten end of the stream (E331); both were checked on stubs without C.
 - The trap "the parent closes first" does not exist here: a session [counts as a user of its

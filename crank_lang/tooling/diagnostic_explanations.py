@@ -102,6 +102,7 @@ TRAITS = 'borrowed-dispatch.md'
 ABI = 'c-interop.md'
 WORKERS = 'wasm-workers.md'
 LOOPS = 'iteration.md'
+C_INPUTS = 'collections.md'
 PROFILE = 'resource-profiles.md'
 BASICS = 'agent-quick-reference.md'
 
@@ -160,6 +161,8 @@ GUIDANCE = {
     'E820': ('checked-docs.md', 'Place the /// block directly above a top-level declaration without a blank line. Use // for local notes.'),
     'E821': ('checked-docs.md', 'Check the spelling and visibility of the linked name or member. Use a code span for literal brackets.'),
     'E822': ('checked-docs.md', 'Use a named scalar or string constant inside braces. Put literal examples or runtime expressions in a code span.'),
+    'E823': (C_INPUTS, 'Compare the file with the rules. Only its author should change c-inputs.toml or the objects it names.'),
+    'E824': (C_INPUTS, 'Install the development package of the system library in a version that the library was written for.'),
     'P001': (PROFILE, 'Follow calls from the entry point to the hosted operation. Remove it from reachable freestanding code or choose a hosted build.'),
     'R004': (LOOPS, 'Check that each index is below the collection length and each slice has ordered endpoints within the same collection.'),
 }

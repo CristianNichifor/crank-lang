@@ -45,6 +45,8 @@ def _snapshot(url, rev, repo, stage):
         mode, kind, oid = header.split()
         if mode not in (b"100644", b"100755") or kind != b"blob":
             raise ValueError("Git collections cannot contain symlinks or submodules")
+        if path.lower() == b"c-inputs.toml":
+            raise ValueError("this library brings C inputs (c-inputs.toml), which crank add copies from no repository: keep it in a local folder")
         if not path.lower().endswith(b".crk"):
             continue
         name = path.decode()

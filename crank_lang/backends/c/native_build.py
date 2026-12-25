@@ -107,7 +107,7 @@ class NativeTarget:
 
     def library_options(self, libraries):
         """Pass the recorded SDK stub directly, preserving input order and repeats."""
-        return [item["path"] if self.format == "macho" and item["path"].endswith(".tbd")
+        return [item["path"] if item.get("exact") or self.format == "macho" and item["path"].endswith(".tbd")
                 else f"-l{item['name']}" for item in libraries]
 
     def math_library(self):
@@ -1051,6 +1051,90 @@ def link_library_inputs(names, compiler):
 
 # SHT_LLVM_LINKER_OPTIONS and SHT_LLVM_DEPENDENT_LIBRARIES
 _ELF_LINKER_REQUESTS = frozenset({0x6fff4c01, 0x6fff4c04})
+
+
+def c_input_target():
+    """The name of this host in c-inputs.toml, or None where no library may bring C."""
+    import platform
+    import sys
+    from crank_lang.frontend.c_inputs import TARGETS
+    machine = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(platform.machine().lower())
+    return target if sys.platform == "linux" and (target := f"{machine}-linux") in TARGETS else None
+
+
+def c_input_files(libraries, target):
+    """The objects of the accepted libraries for this target, in link order, as foreign_object_inputs records them."""
+    from crank_lang.frontend.frontend import Fault
+    found = []
+    for library in libraries:
+        files = [item for item in library.inputs.files if item.target == target]
+        if library.inputs.files and not files:
+            raise Fault("E824", f"{library.name} has no C input for {target}: its files are for "
+                        + ", ".join(sorted({item.target for item in library.inputs.files})), library.token)
+        pinned = dict(library.inputs.digests)
+        for item in files:
+            try: [record] = foreign_object_inputs([Path(library.root) / item.path])
+            except (OSError, ValueError) as error: raise Fault("E823", f"C input {library.name}:{item.path}: {error}", library.token) from None
+            if "sha256:" + record["sha256"] != pinned[item.path]:
+                raise ValueError(f"C input changed during build: {library.name}:{item.path}")
+            found.append({**record, "library": library.name, "version": item.version, "license": item.license})
+    return found
+
+
+def c_input_systems(libraries, compiler):
+    """The system libraries of the accepted libraries. The linker gets exactly the file that was looked at."""
+    from crank_lang.frontend.frontend import Fault
+    found = {}
+    for library in libraries:
+        for item in library.inputs.systems:
+            wanted = f"{library.name} wants {' or '.join(item.soname) or 'libc'}"
+            if item.name not in found:
+                file = f"lib{item.name}.so"
+                path = Path(run([compiler, f"-print-file-name={file}"], check=True, capture_output=True, text=True, timeout=60).stdout.strip())
+                if not path.is_absolute():
+                    raise Fault("E824", f"the system has no {file} to link: {wanted}", library.token,
+                                f"Install the development package of {item.name}, for example lib{item.name}-dev on Debian and Ubuntu.")
+                resolved = path.resolve(strict=True)
+                data = resolved.read_bytes()
+                # libc.so may be a linker script, so the driver finds libc itself.
+                soname = None if item.name == "c" else elf_soname(data)
+                found[item.name] = {"name": item.name, "path": str(path), "resolved_path": str(resolved), "sha256": sha256(data).hexdigest(),
+                                    "exact": item.name != "c", "soname": soname, "libraries": []}
+            record = found[item.name]
+            if item.name != "c" and record["soname"] not in item.soname:
+                raise Fault("E824", f"{record['path']} is {record['soname'] or 'no shared library with a SONAME for this machine'}, and {wanted}", library.token,
+                            f"Install a version of {item.name} that {library.name} was written for.")
+            record["libraries"].append({"library": library.name, "version": item.version, "license": item.license})
+    return list(found.values())
+
+
+def elf_soname(data):
+    """DT_SONAME of a shared ELF library for this machine, or None for any other file."""
+    import platform
+    import struct
+    import sys
+    machine = {"x86_64": 62, "aarch64": 183}.get(platform.machine())
+    endian = "<" if sys.byteorder == "little" else ">"
+    try:
+        if data[:7] != b"\x7fELF\x02" + (b"\x01" if endian == "<" else b"\x02") + b"\x01": return None
+        if struct.unpack_from(endian + "HH", data, 16) != (3, machine): return None
+        table, = struct.unpack_from(endian + "Q", data, 32)
+        size, count = struct.unpack_from(endian + "HH", data, 54)
+        parts = [struct.unpack_from(endian + "IIQQQQ", data, table + size * index) for index in range(count)]
+        entries = {}
+        for kind, _, offset, _, _, length in parts:
+            if kind != 2: continue  # PT_DYNAMIC
+            for start in range(offset, offset + length, 16):
+                tag, value = struct.unpack_from(endian + "QQ", data, start)
+                if tag == 0: break
+                entries.setdefault(tag, value)
+        strings, name = entries[5], entries[14]  # DT_STRTAB, DT_SONAME
+        for kind, _, offset, address, _, length in parts:
+            if kind == 1 and address <= strings < address + length:  # PT_LOAD
+                start = offset + strings - address + name
+                return data[start:data.index(b"\0", start)].decode("ascii")
+    except (struct.error, KeyError, ValueError): pass
+    return None
 
 
 def _validate_native_elf(data, expected, invocation):

@@ -274,7 +274,7 @@ line of `[permissions]` in `crank.toml` that allows it:
 | `extern` | an `extern "C" fn` declaration | `"extern"` |
 | `callback` | an `extern "C" fn` with a body, which C calls by its symbol | `"extern"` |
 | `export` | an `export extern "C" fn` | none |
-| `foreign-object`, `foreign-bitcode`, `link-library` | a native input given with the option of that name; counts for `project` | `"extern"` |
+| `foreign-object`, `foreign-bitcode`, `link-library` | a native input given with the option of that name; counts for `project`, or for the library whose `c-inputs.toml` names it | `"extern"` |
 
 The list is read from the source, so it includes functions that nothing
 calls, which E410 never refuses. Code in `base:` and `core:` counts for the

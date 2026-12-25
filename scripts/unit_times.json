@@ -40,6 +40,7 @@
 "test_c_export_host_gaps": 38,
 "test_c_export_host_gaps.HostGapTests.test_names_in_the_header_are_checked": 12,
 "test_c_exports": 30,
+"test_c_inputs": 45,
 "test_c_exports.HostTests.test_go": 8,
 "test_c_exports.HostTests.test_zig": 6,
 "test_c_exports_wasm": 6,

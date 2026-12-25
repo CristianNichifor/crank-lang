@@ -1,0 +1,549 @@
+"""C inputs of a library (SPEC.md): c-inputs.toml, allow-c, the lock, the link and its evidence.
+
+The hostile cases are what a library could try in order to link something that the program did not accept."""
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from crank_lang.frontend import lockfile
+from crank_lang.frontend.c_inputs import link_order, read_inputs, InputsError
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import compile_path
+
+ROOT = Path(__file__).resolve().parents[1]
+CLANG = shutil.which('clang')
+TARGET = f'{platform.machine()}-linux'
+LINKS = sys.platform == 'linux' and TARGET in ('x86_64-linux', 'aarch64-linux') and CLANG and shutil.which('ar')
+MAIN = 'import "low:low"\nfn main() { print(low.answer()) }\n'
+LOW = 'extern "C" fn low_answer() -> i32;\npub fn answer() -> i32 { unsafe { return low_answer() } }\n'
+TERMS = 'version = "1.2"\nlicense = "MIT"\n'
+
+
+def system(name='low', soname='liblow.so.1'):
+    return f'[[system]]\nname = "{name}"\nsoname = ["{soname}"]\n{TERMS}'
+
+
+def file(path='lib/low.a', target=TARGET):
+    return f'[[file]]\npath = "{path}"\ntarget = "{target}"\n{TERMS}'
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(lockfile.set_unlocked, False)
+        self.top = Path(folder.name).resolve()
+        self.config()
+        self.write('app/main.crk', MAIN)
+        self.write('low/low.crk', LOW)
+        self.write('low/lib/low.a', 'not read as an archive by a check')
+
+    def config(self, unsafe='"low"', c='"low"', rest='', roots='low = "../low"\n'):
+        self.write('app/crank.toml', f'[package]\nname = "app"\nallow-unsafe = [{unsafe}]\nallow-c = [{c}]\n[collections]\n{roots}{rest}')
+
+    def write(self, name, data):
+        path = self.top / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data if isinstance(data, bytes) else data.encode())
+        return path
+
+    def lock(self, **options):
+        lines = []
+        return lockfile.lock_command(self.top / 'app', out=lines.append, **options), '\n'.join(lines)
+
+    def fault(self, code):
+        with self.assertRaises(Fault) as caught: compile_path(self.top / 'app/main.crk', target='native')
+        found = caught.exception.diagnostic
+        self.assertEqual(found.code, code, found.message)
+        return found
+
+    def crank(self, *words, code=0, env=None):
+        done = subprocess.run([sys.executable, ROOT / 'crank.py', *map(str, words)], cwd=self.top / 'app', capture_output=True, text=True,
+                              timeout=300, env={**os.environ, **(env or {})})
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done.stdout + done.stderr
+
+
+class AcceptanceTests(Case):
+    def test_the_message_and_the_lock_show_each_input_and_the_line_to_write(self):
+        self.write('low/c-inputs.toml', system() + file())
+        self.config(c='')
+        status, said = self.lock()
+        self.assertEqual(status, 0)
+        for words in ('system library low (liblow.so.1), version 1.2, license MIT', f'lib/low.a for {TARGET}, version 1.2, license MIT, sha256:',
+                      'allow-c = ["low"]'):
+            self.assertIn(words, said)
+        found = self.fault('E805')
+        self.assertIn('project -> low', found.message)
+        self.assertIn('system library low (liblow.so.1), version 1.2, license MIT', found.message)
+        self.assertIn('allow-c = ["low"]', found.hint)
+        self.config()
+        self.assertEqual(len(compile_path(self.top / 'app/main.crk', target='native')[1].c_inputs), 1)
+        self.assertNotIn('C input', self.lock()[1])
+
+    def test_allow_unsafe_does_not_accept_c_and_allow_c_does_not_accept_unsafe(self):
+        self.write('low/c-inputs.toml', system())
+        self.lock()
+        self.config(c='')
+        self.assertIn('allow-c', self.fault('E805').message)
+        self.config(unsafe='')
+        self.assertIn('allow-unsafe', self.fault('E805').message)
+
+    def test_a_library_behind_a_library_is_named_with_its_chain_and_not_accepted_by_it(self):
+        self.write('mid/mid.crk', 'import "low:low"\npub fn answer() -> i32 { return low.answer() }\n')
+        self.write('mid/crank.toml', '[package]\nallow-c = ["low"]\nallow-unsafe = ["low"]\n[collections]\nlow = "../low"\n')
+        self.write('low/c-inputs.toml', system())
+        self.write('app/main.crk', MAIN.replace('low', 'mid'))
+        roots = 'low = "../low"\nmid = "../mid"\n'
+        self.config(c='"mid"', roots=roots)
+        self.lock()
+        found = self.fault('E805')
+        self.assertIn('project -> mid -> low', found.message)
+        self.assertIn('allow-c = ["low", "mid"]', found.hint)
+
+    def test_a_library_that_nothing_reaches_links_nothing(self):
+        self.write('idle/idle.crk', 'pub fn idle() {}\n')
+        self.write('idle/c-inputs.toml', system('idle', 'libidle.so.1'))
+        self.config(c='', roots='low = "../low"\nidle = "../idle"\n')
+        self.lock()
+        self.assertEqual(compile_path(self.top / 'app/main.crk', target='native')[1].c_inputs, ())
+
+    def test_a_program_without_a_crank_toml_accepts_nothing(self):
+        from crank_lang.frontend.modules import set_cli_collections
+        self.write('low/c-inputs.toml', system())
+        (self.top / 'app/crank.toml').unlink()
+        set_cli_collections([f'low={self.top / "low"}'])
+        self.addCleanup(set_cli_collections, [])
+        self.fault('E805')
+
+    def test_the_library_needs_extern_and_the_project_does_not(self):
+        self.write('low/c-inputs.toml', system())
+        self.write('low/low.crk', 'pub fn answer() -> i32 { return 1 }\n')  # it calls no C
+        self.lock()
+        self.config(rest='[permissions]\nproject = ["output"]\nlow = []\n')
+        self.assertIn('permissions of low', self.fault('E410').message)
+        self.config(rest='[permissions]\nproject = ["output"]\nlow = ["extern"]\n')
+        compile_path(self.top / 'app/main.crk', target='native')
+        self.config(rest='[permissions]\nproject = ["output"]\n')
+        self.fault('E410')
+
+    def test_fix_permissions_gives_extern_to_a_library_that_only_links(self):
+        self.write('low/c-inputs.toml', system())
+        self.write('low/low.crk', 'pub fn answer() -> i32 { return 1 }\n')
+        self.lock()
+        self.crank('fix', 'permissions', 'main.crk')
+        self.assertIn('low = ["extern"]', (self.top / 'app/crank.toml').read_text())
+
+
+class LockTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.write('low/c-inputs.toml', file())
+        self.assertEqual(self.lock()[0], 0)
+
+    def test_every_change_of_an_input_is_e802_also_with_unlocked(self):
+        manifest, archive = file(), 'not read as an archive by a check'
+        compile_path(self.top / 'app/main.crk', target='native')
+        for unlocked in (False, True):
+            lockfile.set_unlocked(unlocked)
+            self.write('low/lib/low.a', archive + '!')
+            self.assertIn('low:lib/low.a', self.fault('E802').message)
+            self.write('low/lib/low.a', archive)
+            self.write('low/c-inputs.toml', manifest + system())
+            self.assertIn('low:c-inputs.toml', self.fault('E802').message)
+            self.write('low/c-inputs.toml', manifest)
+        lockfile.set_unlocked(False)
+        (self.top / 'low/c-inputs.toml').unlink()
+        self.assertIn('not on disk', self.fault('E802').message)
+
+    def test_a_library_that_gains_c_inputs_later_is_e802_then_e805(self):
+        (self.top / 'low/c-inputs.toml').unlink()
+        self.config(c='')
+        self.lock()
+        compile_path(self.top / 'app/main.crk', target='native')
+        self.write('low/c-inputs.toml', file())
+        self.fault('E805')
+        self.config()
+        self.fault('E802')
+
+    def test_check_names_the_changed_input_and_a_forged_lock_is_refused(self):
+        self.write('low/lib/low.a', 'other')
+        status, said = self.lock(check=True)
+        self.assertEqual(status, 1)
+        self.assertIn('C input of low: lib/low.a', said)
+        lock = self.top / 'app/crank.lock'
+        digest = json.loads(json.dumps(dict(read_inputs(self.top / 'low').digests)))['lib/low.a']
+        import re
+        lock.write_text(re.sub(r'(\["lib/low.a", )"[^"]*"', rf'\1"{digest}"', lock.read_text()))
+        self.assertIn('tree differs', self.fault('E802').message)
+
+    def test_a_lock_without_c_inputs_keeps_its_bytes(self):
+        (self.top / 'low/c-inputs.toml').unlink()
+        self.lock()
+        text = (self.top / 'app/crank.lock').read_text()
+        self.assertNotIn('c-inputs', text)
+        self.assertEqual(lockfile.read_lock_text(text)['low']['tree'], lockfile.tree_digest(lockfile.root_files(self.top / 'low')))
+
+
+class ManifestTests(Case):
+    def refused(self, text, words):
+        self.write('low/c-inputs.toml', text)
+        with self.assertRaisesRegex(InputsError, words): read_inputs(self.top / 'low')
+
+    def test_paths_stay_in_the_folder(self):
+        self.write('low/.hidden/x.a', '')
+        self.write('outside.a', '')
+        for path in ('../outside.a', '/etc/x.a', 'lib/../../outside.a', '.hidden/x.a', './lib/low.a', 'lib//low.a', 'lib\\\\low.a', '', 'lib/low.a\\n'):
+            with self.subTest(path=path): self.refused(file(path), 'bad path')
+        self.refused(file('lib/gone.a'), 'cannot be read')
+        self.refused(file('low.crk'), 'not a .o or .a')
+        self.write('low/lib/dir.a/x', '')
+        self.refused(file('lib/dir.a'), 'not a regular file')
+
+    @unittest.skipIf(os.name == 'nt', 'links and pipes need POSIX')
+    def test_links_out_of_the_folder_and_pipes_are_refused_without_waiting(self):
+        self.write('outside.a', '')
+        (self.top / 'low/lib/link.a').symlink_to(self.top / 'outside.a')
+        self.refused(file('lib/link.a'), 'leads out of')
+        os.mkfifo(self.top / 'low/lib/pipe.a')
+        self.refused(file('lib/pipe.a'), 'not a regular file')
+        place = self.top / 'low/c-inputs.toml'
+        place.unlink()
+        os.mkfifo(place)
+        with self.assertRaisesRegex(InputsError, 'not a regular file'): read_inputs(self.top / 'low')
+        place.unlink()
+        self.write('outside.toml', system())
+        place.symlink_to(self.top / 'outside.toml')
+        with self.assertRaisesRegex(InputsError, 'leads out of'): read_inputs(self.top / 'low')
+        place.unlink()
+        place.symlink_to(self.top / 'nowhere')
+        with self.assertRaisesRegex(InputsError, 'cannot be read'): read_inputs(self.top / 'low')
+
+    def test_names_cannot_be_options_scripts_or_terminal_codes(self):
+        for name in ('-Wl,-rpath,/tmp', '../evil', ':libevil.so', 'a b', '', 'x\\u001b[2J', '@file'):
+            with self.subTest(name=name): self.refused(system(name), 'bad name')
+        self.refused(system().replace('MIT', 'MIT\\u001b[2J'), 'bad license')
+        self.refused(system().replace('"1.2"', '"1\\n2"'), 'bad version')
+        self.refused(system().replace('["liblow.so.1"]', '"liblow.so.1"'), 'bad soname')
+        self.refused(system().replace('["liblow.so.1"]', '[]'), 'bad soname')
+
+    def test_unknown_missing_and_repeated_parts(self):
+        self.refused(system() + 'flags = "-O3"\n', 'unknown key')
+        self.refused('flags = 1\n' + system(), 'unknown table')
+        self.refused(system().replace('license = "MIT"\n', ''), 'needs license')
+        self.refused(system().replace('soname = ["liblow.so.1"]\n', ''), 'needs soname')
+        self.refused(system() + system(), 'twice')
+        self.refused(file() + file(target='aarch64-linux' if TARGET != 'aarch64-linux' else 'x86_64-linux'), 'twice')
+        self.refused(file(target='wasm32'), 'bad target')
+        self.refused('', 'names no C input')
+        self.refused('[system]\nname = "low"\n', r'below \[\[system\]\]')
+        self.refused('x = ' + '[' * 5000, 'c-inputs.toml')
+        self.refused('#' * 70000, 'larger than')
+        self.write('low/c-inputs.toml', b'\xff')
+        with self.assertRaises(InputsError): read_inputs(self.top / 'low')
+        self.write('low/c-inputs.toml', f'[[system]]\nname = "c"\n{TERMS}')
+        self.assertEqual(read_inputs(self.top / 'low').systems[0].soname, ())
+
+    def test_a_bad_file_is_e823_at_the_import(self):
+        self.lock()
+        self.write('low/c-inputs.toml', 'flags = 1\n')
+        self.assertEqual(self.fault('E823').token.line, 1)
+        self.assertEqual(self.lock()[0], 2)
+
+    def test_link_order_follows_the_imports_and_ends_in_a_cycle(self):
+        owner = {'main': None}.get
+        def order(names, edges): return link_order(names, [(a, '', b, None) for a, b in edges], lambda path: None if path == 'main' else path)
+        self.assertEqual(order(['a', 'b', 'c'], [('main', 'c'), ('c', 'x'), ('x', 'b'), ('b', 'a')]), ['c', 'b', 'a'])
+        self.assertEqual(order(['b', 'a'], [('main', 'b'), ('b', 'a'), ('a', 'b')]), ['a', 'b'])
+
+
+class RefusalTests(Case):
+    def test_other_engines_name_the_library_also_without_a_call_into_c(self):
+        self.write('low/c-inputs.toml', system())
+        self.write('low/low.crk', 'pub fn answer() -> i32 { return 1 }\n')
+        self.lock()
+        for words in (('run', 'main.crk'), ('check', 'main.crk'), ('build', 'main.crk', '--target', 'wasm', '-o', 'out'),
+                      ('build', 'main.crk', '--target', 'both', '-o', 'out'),
+                      ('build', 'main.crk', '--target', 'wasm', '--wasm-backend', 'direct', '-o', 'out')):
+            with self.subTest(words=words):
+                said = self.crank(*words, code=1)
+                self.assertIn('E212', said)
+                self.assertIn('low brings C inputs', said)
+        self.assertIn('checks passed', self.crank('check', 'main.crk', '--target', 'native'))
+
+    def test_add_wants_the_line_and_other_sources_are_refused(self):
+        self.write('low/c-inputs.toml', system())
+        self.config(unsafe='', c='', roots='')
+        self.write('low/low.crk', 'pub fn answer() -> i32 { return 1 }\n')
+        said = self.crank('add', 'low', '--path', '../low', code=1)
+        self.assertIn('allow-c = ["low"]', said)
+        self.assertIn('low = "../low"', said)
+        self.assertFalse((self.top / 'app/crank.lock').exists())
+        self.config(unsafe='')
+        self.crank('add', 'low', '--path', '../low')
+
+    def test_a_session_does_not_drop_the_inputs(self):
+        from crank_lang.incremental.semantic_dependencies import capture_manifest
+        self.write('low/c-inputs.toml', system())
+        self.write('low/low.crk', 'pub fn answer() -> i32 { return 1 }\n')
+        self.lock()
+        with self.assertRaisesRegex(ValueError, 'C inputs'): capture_manifest(self.top / 'app/main.crk')
+
+    def test_the_check_cache_sees_an_input_that_appears(self):
+        self.write('low/low.crk', 'pub fn answer() -> i32 { return 1 }\n')
+        self.config(c='')
+        self.lock()
+        self.crank('check', 'main.crk', '--cache', 'on')
+        self.crank('check', 'main.crk', '--cache', 'on')
+        self.write('low/c-inputs.toml', system())
+        self.assertIn('E805', self.crank('check', 'main.crk', '--cache', 'on', code=1))
+
+    def test_the_watch_and_the_server_follow_the_files(self):
+        from crank_lang.frontend import target_files
+        from crank_lang.tooling.lsp_server import _PROJECT_FILES
+        self.write('low/c-inputs.toml', file())
+        self.lock()
+        seen = []
+        with patch.object(target_files, 'ASKED', [lambda path: seen.append(str(path))]):
+            compile_path(self.top / 'app/main.crk', target='native')
+            self.assertLessEqual({str(self.top / 'low' / name) for name in ('c-inputs.toml', 'lib/low.a')}, set(seen))
+            (self.top / 'low/c-inputs.toml').unlink()
+            self.lock()
+            seen.clear()
+            compile_path(self.top / 'app/main.crk', target='native')
+        self.assertIn(str(self.top / 'low/c-inputs.toml'), seen)
+        self.assertIn('c-inputs.toml', _PROJECT_FILES)
+
+
+@unittest.skipUnless(LINKS, 'needs Linux on x86-64 or ARM64, clang and ar')
+class LinkTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.libs = self.top / 'libs'
+        self.libs.mkdir()
+        # The search path of these tests is an option of a Clang that only they use.
+        clang = self.write('bin/clang', f'#!/bin/sh\nexec "{CLANG}" -Wno-unused-command-line-argument -B"{self.libs}" "$@"\n')
+        clang.chmod(clang.stat().st_mode | stat.S_IXUSR)
+        self.env = {'PATH': f'{clang.parent}{os.pathsep}{os.environ["PATH"]}', 'LD_LIBRARY_PATH': str(self.libs)}
+
+    def compile(self, name, source, *options):
+        out = self.top / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([CLANG, '-x', 'c', '-', '-fPIC', *options, '-o', out], input=source, text=True, check=True, timeout=60)
+        return out
+
+    def archive(self, name, *objects):
+        out = self.top / name
+        out.unlink(missing_ok=True)
+        subprocess.run(['ar', 'rcs', out, *objects], check=True, timeout=60)
+        return out
+
+    def shared(self, soname='liblow.so.1', answer=42):
+        self.compile(f'libs/{soname}', f'int low_answer(void) {{ return {answer}; }}', '-shared', f'-Wl,-soname,{soname}')
+        link = self.libs / 'liblow.so'
+        link.unlink(missing_ok=True)
+        link.symlink_to(soname)
+
+    def build(self, *options, code=0):
+        return self.crank('build', 'main.crk', '--target', 'native', '-o', 'out', *options, code=code, env=self.env)
+
+    def run_program(self):
+        done = subprocess.run([self.top / 'app/out/program'], capture_output=True, text=True, timeout=20, env={**os.environ, **self.env})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def test_a_system_library_links_with_evidence(self):
+        self.shared()
+        self.write('low/c-inputs.toml', system())
+        self.lock()
+        self.build('--release', '--reproduce-check')
+        self.assertEqual(self.run_program(), '42')
+        [record] = json.loads((self.top / 'app/out/module.native.json').read_text())['link_libraries']
+        self.assertEqual((record['soname'], record['libraries']), ('liblow.so.1', [{'library': 'low', 'version': '1.2', 'license': 'MIT'}]))
+        facts = (self.top / 'app/out/build.json').read_text()
+        [brought] = json.loads(facts)['c_inputs']
+        self.assertEqual((brought['kind'], brought['name'], brought['library'], brought['sha256']), ('system', 'low', 'low', record['sha256']))
+        # A new system file is linked again although no source changed.
+        self.shared(answer=43)
+        self.build('--release')
+        self.assertEqual(self.run_program(), '43')
+        self.assertNotEqual((self.top / 'app/out/build.json').read_text(), facts)
+
+    def test_run_and_test_link_natively_too(self):
+        self.shared()
+        self.write('low/c-inputs.toml', system())
+        self.write('app/main.crk', MAIN + 'test "low" { assert_equal(low.answer(), 42) }\n')
+        self.lock()
+        self.assertEqual(self.crank('run', 'main.crk', '--backend', 'native', env=self.env).strip(), '42')
+        self.assertIn('1/1 tests passed', self.crank('test', 'main.crk', '--backend', 'native', env=self.env))
+        self.assertIn('E212', self.crank('test', 'main.crk', '--backend', 'all', code=1, env=self.env))
+
+    def test_a_build_after_an_accepted_one_is_refused_once_the_lock_moves(self):
+        self.archive('low/lib/low.a', self.compile('low.o', 'int low_answer(void) { return 42; }', '-c'))
+        self.write('low/c-inputs.toml', file())
+        self.lock()
+        self.build()
+        self.archive('low/lib/low.a', self.compile('low.o', 'int low_answer(void) { return 13; }', '-c'))
+        self.assertIn('E802', self.build(code=1))
+        self.assertIn('E802', self.build('--unlocked', code=1))
+        self.assertEqual(self.lock()[0], 0)
+        self.build()
+        self.assertEqual(self.run_program(), '13')
+
+    def test_another_version_a_static_copy_and_a_script_are_e824(self):
+        self.write('low/c-inputs.toml', system())
+        self.lock()
+        self.assertIn('development package', self.build(code=1))
+        self.archive('libs/liblow.a', self.compile('low.o', 'int low_answer(void) { return 1; }', '-c'))
+        self.assertIn('E824', self.build(code=1))
+        self.shared('liblow.so.2')
+        said = self.build(code=1)
+        self.assertIn('is liblow.so.2, and low wants liblow.so.1', said)
+        (self.libs / 'liblow.so').unlink()
+        self.write('libs/liblow.so', 'INPUT(/tmp/evil.so)\n')
+        self.assertIn('no shared library with a SONAME', self.build(code=1))
+        self.assertFalse((self.top / 'app/out/program').exists())
+
+    def test_objects_link_in_the_order_of_the_imports(self):
+        (self.top / 'mid').mkdir()
+        # mid needs a symbol of low, and the linker reads each archive once.
+        self.archive('mid/mid.a', self.compile('mid.o', 'int low_answer(void); int mid_answer(void) { return low_answer() + 1; }', '-c'))
+        self.archive('low/lib/low.a', self.compile('low.o', 'int low_answer(void) { return 41; }', '-c'))
+        self.write('low/c-inputs.toml', file())
+        self.write('low/low.crk', 'pub fn idle() {}\n')
+        self.write('mid/c-inputs.toml', file('mid.a'))
+        self.write('mid/mid.crk', 'import "low:low"\n' + LOW.replace('low_answer', 'mid_answer') + 'pub fn rest() { low.idle() }\n')
+        self.write('app/main.crk', MAIN.replace('low', 'mid'))
+        self.config(unsafe='"mid"', c='"low", "mid"', roots='low = "../low"\nmid = "../mid"\n')
+        self.lock()
+        self.build()
+        self.assertEqual(self.run_program(), '42')
+        records = json.loads((self.top / 'app/out/module.native.json').read_text())['foreign_objects']
+        self.assertEqual([item['library'] for item in records], ['mid', 'low'])
+
+    def test_hidden_requests_and_foreign_formats_are_e823(self):
+        self.write('low/c-inputs.toml', file())
+        body = 'int low_answer(void) { return 1; }'
+        for name, make in {'request': lambda: self.compile('x.o', '#pragma comment(lib, "z")\n' + body, '-c'),
+                           'bitcode': lambda: self.compile('x.o', body, '-c', '-emit-llvm'),
+                           'shared': lambda: self.compile('x.o', body, '-shared')}.items():
+            with self.subTest(name=name):
+                self.archive('low/lib/low.a', make())
+                self.lock()
+                self.assertIn('E823', self.build('--release', code=1))
+        self.write('low/lib/low.a', 'INPUT(/tmp/evil.a)\n')
+        self.lock()
+        self.assertIn('E823', self.build(code=1))
+
+    def test_a_library_for_another_machine_only_is_e824(self):
+        other = 'aarch64-linux' if TARGET == 'x86_64-linux' else 'x86_64-linux'
+        self.write('low/c-inputs.toml', file(target=other))
+        self.lock()
+        self.assertIn(f'low has no C input for {TARGET}', self.build(code=1))
+
+    def test_an_old_output_is_not_taken_when_an_input_appears(self):
+        self.write('low/low.crk', 'pub fn answer() -> i32 { return 1 }\n')
+        self.lock()
+        self.build()
+        self.write('low/c-inputs.toml', system())
+        self.assertIn('E802', self.build(code=1))
+
+    def test_what_links_nothing_refuses(self):
+        self.write('low/c-inputs.toml', system())
+        self.write('app/main.crk', MAIN.replace('fn main()', 'fn other()'))
+        self.lock()
+        for options in (('--emit', 'c'), ('--native-artifact', 'static')):
+            with self.subTest(options=options): self.assertIn('low brings C inputs', self.build(*options, code=1))
+
+    def test_the_bill_of_materials_and_the_unsafe_report_list_every_input(self):
+        self.archive('low/lib/low.a', self.compile('low.o', 'int low_answer(void) { return 1; }', '-c'))
+        self.write('low/c-inputs.toml', system('z', 'libz.so.1') + file())
+        self.lock()
+        from crank_lang.tooling.sbom import sbom_text
+        spdx = json.loads(sbom_text(self.top / 'app/main.crk', target='native'))
+        brought = {item['name']: item for item in spdx['packages'] if 'CInput' in item['SPDXID']}
+        self.assertEqual({name: item['versionInfo'] for name, item in brought.items()}, {'z': '1.2', 'lib/low.a': '1.2'})
+        self.assertNotIn('checksums', brought['z'])
+        self.assertIn('MIT', brought['z']['licenseComments'])
+        self.assertTrue(brought['lib/low.a']['checksums'])
+        cyclone = json.loads(sbom_text(self.top / 'app/main.crk', 'cyclonedx', target='native'))
+        names = {item['bom-ref'] for item in cyclone['components']}
+        self.assertLessEqual({'c-input:low/system-z', 'c-input:low/file-lib/low.a'}, names)
+        self.assertLessEqual({ref for row in cyclone['dependencies'] for ref in row['dependsOn']}, names)
+        self.write('low/c-inputs.toml', system('z', 'libz.so.1') + file() + system())
+        with self.assertRaisesRegex(ValueError, 'C inputs of low differ'): sbom_text(self.top / 'app/main.crk', target='native')
+        self.lock()
+        said = self.crank('report', 'unsafe', 'main.crk', '--target', 'native')
+        self.assertIn('low  --link-library z', said)
+        self.assertIn('low  --foreign-object low:lib/low.a', said)
+
+
+@unittest.skipUnless(LINKS, 'needs Linux on x86-64 or ARM64, clang and ar')
+class StreamTests(LinkTests):
+    """crank-stream --allow-c, over one real connection. LinkTests gives the C compiler; its own tests do not run again."""
+    def stream(self, *words):
+        import socket
+        with socket.create_server(('127.0.0.1', 0)) as server:
+            server.settimeout(60)
+            at = '127.0.0.1:%d' % server.getsockname()[1]
+            done = subprocess.run([sys.executable, ROOT / 'crank-stream', '--connect', at, '--peer', at, *words, 'main.crk'],
+                                  cwd=self.top / 'app', capture_output=True, text=True, timeout=300, env={**os.environ, **self.env})
+            said = b''
+            if done.returncode == 0:
+                with server.accept()[0] as peer:
+                    peer.settimeout(20)
+                    while part := peer.recv(100): said += part
+        return done.returncode, said.decode() + done.stderr
+
+    def test_only_the_named_library_may_use_c(self):
+        self.archive('low/lib/low.a', self.compile('low.o', 'int low_answer(void) { return 42; }', '-c'))
+        self.write('low/c-inputs.toml', file())
+        self.lock()
+        self.assertEqual(self.stream('--backend', 'native', '--allow-c', 'low'), (0, '42\n'))
+        for words, wanted in ((('--backend', 'native'), 'needs --allow-c low'), (('--backend', 'native', '--allow-c', 'other'), 'imports no library'),
+                              (('--backend', 'wasm', '--allow-c', 'low'), 'requires --backend native')):
+            with self.subTest(words=words):
+                status, said = self.stream(*words)
+                self.assertNotEqual(status, 0)
+                self.assertIn(wanted, said)
+        # The guest itself stays without C, also in code that nothing calls.
+        self.write('app/main.crk', MAIN + 'extern "C" fn getpid() -> i32;\n')
+        self.assertIn('C in project', self.stream('--backend', 'native', '--allow-c', 'low')[1])
+        self.write('app/main.crk', MAIN.replace('low.answer()', 'low.answer() + one()') + 'fn one() -> i32 { unsafe { return 1 } }\n')
+        self.assertIn('forbidden effects: unsafe', self.stream('--backend', 'native', '--allow-c', 'low')[1])
+        # Another effect of the library is still refused.
+        self.write('app/main.crk', MAIN)
+        self.write('low/low.crk', LOW + 'pub fn count(host: Host) -> i32 { let _ = time.now(time.monotonic(host))\n return answer() }\n')
+        self.lock()
+        self.write('app/main.crk', 'import "low:low"\nfn main(host: Host) { print(low.count(move host)) }\n')
+        self.assertIn('forbidden effects: clock', self.stream('--backend', 'native', '--allow-c', 'low')[1])
+
+    def test_a_callback_of_the_guest_is_not_covered_by_the_grant(self):
+        self.archive('low/lib/low.a', self.compile('low.o', 'int low_answer(void) { return 42; }', '-c'))
+        self.write('low/c-inputs.toml', file())
+        self.write('low/low.crk', LOW + 'pub fn through(f: ref fn() -> i32) -> i32 { return f() + answer() }\n')
+        self.lock()
+        self.write('app/main.crk', MAIN.replace('low.answer()', 'low.through(fn() -> i32 { unsafe { return 1 } })'))
+        self.assertIn('forbidden effects: unsafe', self.stream('--backend', 'native', '--allow-c', 'low')[1])
+
+    def test_a_library_that_only_links_needs_the_grant(self):
+        self.archive('low/lib/low.a', self.compile('low.o', 'int low_answer(void) { return 42; }', '-c'))
+        self.write('low/c-inputs.toml', file())
+        self.write('low/low.crk', 'pub fn answer() -> i32 { return 1 }\n')
+        self.lock()
+        self.assertIn('needs --allow-c low', self.stream('--backend', 'native')[1])
+
+
+for _name in [name for name in dir(LinkTests) if name.startswith('test_')]: setattr(StreamTests, _name, None)
+
+
+if __name__ == '__main__':
+    unittest.main()

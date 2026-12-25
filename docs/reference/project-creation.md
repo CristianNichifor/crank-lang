@@ -45,6 +45,20 @@ needs no lockfile. Neither command initializes version control, downloads
 packages or runs code. Existing source files under the new manifest now
 use its permissions and project root unless a closer manifest applies.
 
+A library that brings C is linked only after you accept it. The new
+`crank.toml` accepts none. For a library `fast` in a folder beside the project:
+
+```toml
+[package]
+name = "hello_world"
+allow-c = ["fast"]
+
+[collections]
+fast = "../fast"
+```
+
+See [add a local dependency](../guides/local-dependencies.md#a-library-that-brings-c).
+
 ## Directory behavior
 
 - `new` creates one directory under an existing parent. An existing

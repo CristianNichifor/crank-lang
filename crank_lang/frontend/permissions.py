@@ -157,17 +157,20 @@ def parse_permissions(entry, config, raw=None, token=None):
     return Permissions(str(config), tuple(sorted(limits)), tuple((name, str(root)) for name, root in roots.items()))
 
 
-def require_extern(permissions, option, name):
-    """E410 for an option that adds native code when project may not use extern.
+def require_extern(permissions, what, name, library=None):
+    """E410 for native code that is linked in for a library, or for project, that may not use extern.
 
     An object or a library runs code as it loads, without a call in the program."""
     from crank_lang.frontend.modules import PROJECT_COLLECTION
-    if permissions is None or "extern" in dict(permissions.limits).get(PROJECT_COLLECTION, ()): return
+    owner = library or PROJECT_COLLECTION
+    listed = dict(permissions.limits) if permissions is not None else {owner: ("extern",)}
+    if "extern" in listed.get(owner, ()): return
     from pathlib import Path
     config = Path(permissions.config)
-    raise Fault("E410", f"{option} {name} uses extern, which the permissions of {PROJECT_COLLECTION} do not allow",
-                _place(config, read_config(config)[0], PROJECT_COLLECTION),
-                f'Add "extern" to {PROJECT_COLLECTION} in [permissions] of {config}, or link nothing.')
+    raise Fault("E410", (what if library else f"{what} {name}") + f" uses extern, which the permissions of {owner} do not allow",
+                _place(config, read_config(config)[0], owner if owner in listed else SECTION),
+                f'Add "extern" to {owner} in [permissions] of {config}, or '
+                + (f"remove the imports that reach {owner}." if library else "link nothing."))
 
 
 def enforce(ir, permissions, libraries, *, testing=False):

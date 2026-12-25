@@ -33,9 +33,11 @@ from crank_lang.semantics.host_uses import HostUses
 if __package__:
     from ._readiness import schedule
     from ._names import _name, endpoint, named_target
+    from ._allow_c import native_owners, used_effects
 else:  # crank-stream imports run from this directory, independent of any installed tools package.
     from _readiness import schedule
     from _names import _name, endpoint, named_target
+    from _allow_c import native_owners, used_effects
 
 CHUNK = 65536
 
@@ -548,17 +550,17 @@ def granted_stream(fd, peer, accept_local, timeout, shared_mode=None, *, parent=
 
 
 def program(path, target, network=False, scratch=False, clock=False, parallel_io=False, *,
-            worker_file_reads=False):
+            worker_file_reads=False, allow_c=()):
     _, checker, diagnostics, _ = compile_path(path, target=target)
     if diagnostics:
         raise ValueError(f'{diagnostics[0].code}: {diagnostics[0].message}')
     checker.program_only = True
     checker.include_tests = False
+    owners = native_owners(checker) if allow_c else frozenset()
     typed = lower(checker)
     if 'main' not in typed.functions:
         raise ValueError('a main function is required')
-    graph = HostUses(typed)
-    used = {effect for fn in graph.reachable(['main']) for effect in graph.direct(fn)[0]}
+    used = used_effects(HostUses(typed), checker, owners, allow_c)
     if network and 'network' not in used:
         raise PermissionError('--network requires a program using core:net')
     if not network and 'network' in used:
@@ -572,14 +574,14 @@ def program(path, target, network=False, scratch=False, clock=False, parallel_io
         denied.discard('files')
     if worker_file_reads:
         denied.discard('anywhere')
-    if denied or typed.source_native_only_token is not None:
+    if denied or not allow_c and typed.source_native_only_token is not None:
         raise PermissionError('stream program has forbidden effects: ' +
                               ', '.join(sorted(denied) or ['native-only feature']))
     return typed
 
 
 def command(path, backend, folder, pipes=None, request=False, scratch=False, clock=False, *,
-            parallel_io_threads=None, workers=None, read_files=()):
+            parallel_io_threads=None, workers=None, read_files=(), allow_c=()):
     if workers is not None and (backend not in ('wasm', 'direct-wasm') or pipes is None or scratch):
         raise ValueError('Wasm workers require a network grant')
     if read_files and workers is None:
@@ -593,7 +595,7 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
         return [sys.executable, '-I', HERE / 'interpret.py', path, *mode, *map(str, pipes or ())]
     target = 'native' if backend == 'native' else 'wasm'
     typed = program(path, target, pipes is not None, scratch, clock,
-                    parallel_io_threads is not None or workers is not None, worker_file_reads=bool(read_files))
+                    parallel_io_threads is not None or workers is not None, worker_file_reads=bool(read_files), allow_c=allow_c)
     if workers is not None:
         return worker_command(typed, backend, folder, pipes, workers, read_files, request)
     if backend == 'direct-wasm':
@@ -1010,7 +1012,7 @@ def run_granted_slots(args, path):
     """Launch with validated sockets and optional worker file grants."""
     workers = getattr(args, 'workers', None)
     typed = program(path, 'wasm' if workers else 'native', network=True, clock=args.clock,
-                    parallel_io=args.parallel_io or bool(workers), worker_file_reads=bool(workers and args.read_file))
+                    parallel_io=args.parallel_io or bool(workers), worker_file_reads=bool(workers and args.read_file), allow_c=getattr(args, 'allow_c', ()))
     descriptors = []
     streams = []
     grants = [(args.fd, args.peer)]
@@ -1081,7 +1083,7 @@ def run_windows_granted_slots(args, path):
                          time.monotonic() + args.timeout, capacity=8 * (4096 + 2))
     workers = getattr(args, 'workers', None)
     typed = program(path, 'wasm' if workers else 'native', network=True, clock=args.clock,
-                    parallel_io=args.parallel_io or bool(workers), worker_file_reads=bool(workers and args.read_file))
+                    parallel_io=args.parallel_io or bool(workers), worker_file_reads=bool(workers and args.read_file), allow_c=getattr(args, 'allow_c', ()))
     with ExitStack() as session:
         streams = []
         identities = set()
@@ -1199,6 +1201,7 @@ def prepare_session(args, path, session, request):
                 for fd in handles:
                     os.set_blocking(fd, False)
     options = {'parallel_io_threads': args.threads} if getattr(args, 'parallel_io', False) else {}
+    if getattr(args, 'allow_c', ()): options['allow_c'] = args.allow_c
     if workers is not None:
         options.update(workers=workers, read_files=args.read_file)
     argv = command(path, args.backend, Path(tmp), handles, request, scratch, clock, **options)
@@ -1409,6 +1412,8 @@ def main():
     parser.add_argument('--next-peer', action='append', metavar='PEER',
                         help='accept one more exact peer in order (7 additional grants, or 31 with --peer-workers)')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
+    parser.add_argument('--allow-c', action='append', default=[], metavar='NAME',
+                        help='let this library of the guest use C and unsafe code, which no other grant then limits (native only, repeatable)')
     parser.add_argument('--parallel-io', action='store_true', help='schedule independent native guest I/O')
     parser.add_argument('--threads', type=int, help='native guest caller and worker thread budget')
     parser.add_argument('--workers', type=int, metavar='N', help='Node Wasm workers for a TCP grant (1 to 8)')
@@ -1420,6 +1425,8 @@ def main():
     parser.add_argument('--idle-timeout', type=float,
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
+    if args.allow_c and args.backend != 'native':
+        parser.error('--allow-c requires --backend native')
     if args.grant_fd:
         if (len(args.grant_fd) > 7 or sys.platform not in ('linux', 'darwin')
                 or (args.backend != 'native' and not args.workers)

@@ -1447,7 +1447,8 @@ def run_command(folders, words=None, stored=None):
                 late = [line for line in render_warnings(checker, source, args.file) if line not in said]
                 for line in late: print(line, file=sys.stderr)
                 said += late
-            if recorder is not None and not quiet:
+            # What the linker finds for a library of the system is not in a receipt, so such a build runs again.
+            if recorder is not None and not quiet and not getattr(checker, "c_inputs", ()):
                 recorder.finish(args.output, artifacts, checker.source_inputs,
                                 tools=args.wasm_backend != "direct" and not args.emit,
                                 facts=(args.release or args.build_facts))

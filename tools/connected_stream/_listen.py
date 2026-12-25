@@ -114,22 +114,22 @@ def allow_descriptors(places):
     resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
 
 
-def lowered(path):
+def lowered(path, allow_c=()):
     """The checked program and the host facilities that main can reach."""
     if __package__:
-        from .run import compile_path, lower, HostUses
+        from .run import compile_path, lower, native_owners, used_effects, HostUses
     else:
-        from run import compile_path, lower, HostUses
+        from run import compile_path, lower, native_owners, used_effects, HostUses
     _, checker, diagnostics, _ = compile_path(path, target='native')
     if diagnostics:
         raise ValueError(f'{diagnostics[0].code}: {diagnostics[0].message}')
     checker.program_only = True
     checker.include_tests = False
+    owners = native_owners(checker) if allow_c else frozenset()
     typed = lower(checker)
     if 'main' not in typed.functions:
         raise ValueError('a main function is required')
-    graph = HostUses(typed)
-    return typed, {effect for fn in graph.reachable(['main']) for effect in graph.direct(fn)[0]}
+    return typed, used_effects(HostUses(typed), checker, owners, allow_c)
 
 
 def serves(typed):
@@ -145,10 +145,10 @@ def serves(typed):
     return 'host_net_serve' in found
 
 
-def checked_program(path, clock, files, check=lambda server: None):
+def checked_program(path, clock, files, check=lambda server: None, allow_c=()):
     """The lowered program, refused unless it uses a listener and nothing that was not granted.
     check hears whether the listener is that of core:server, before the other permissions."""
-    typed, used = lowered(path)
+    typed, used = lowered(path, allow_c)
     if 'listen' not in used:
         raise PermissionError('--listen requires a program using core:listener or core:server')
     check(serves(typed))
@@ -157,7 +157,7 @@ def checked_program(path, clock, files, check=lambda server: None):
     if clock: allowed.add('clock')
     if files: allowed.add('files')
     denied = used - allowed
-    if denied or typed.source_native_only_token is not None:
+    if denied or not allow_c and typed.source_native_only_token is not None:
         raise PermissionError('stream program has forbidden effects: ' + ', '.join(sorted(denied) or ['native-only feature']))
     return typed
 
@@ -306,6 +306,8 @@ def parser():
     folder.add_argument('--files', type=Path, metavar='DIR', help='an existing folder as the working directory of the program')
     folder.add_argument('--scratch-files', action='store_true', help='an empty folder that is removed afterwards')
     made.add_argument('--clock', action='store_true', help='grant the clocks')
+    made.add_argument('--allow-c', action='append', default=[], metavar='NAME',
+                      help='let this library of the program use C and unsafe code, which no other grant then limits (repeatable)')
     made.add_argument('--network', action='store_true', help='implied by --listen')
     made.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='native')
     made.add_argument('--timeout', type=float, help='stop the program after so many seconds; without it, never')
@@ -361,7 +363,7 @@ def main(argv):
 
     try:
         path = args.source.resolve()
-        typed = checked_program(path, args.clock, args.files is not None or args.scratch_files, check)
+        typed = checked_program(path, args.clock, args.files is not None or args.scratch_files, check, args.allow_c)
         with ExitStack() as session:
             folder = Path(session.enter_context(guest_directory()))
             program = built(typed, folder)
