@@ -127,8 +127,6 @@ class CallCountAnalysisTests(unittest.TestCase):
     def test_a_local_cannot_shadow_the_counted_function(self):
         # Calls only ever resolve to module functions, and no local may reuse
         # one's name, so the callee of a counted call cannot be rebound.
-        from crank_lang.ir.ir import lower
-        from crank_lang.interpreter.runtime import Interpreter
         with TemporaryDirectory() as tmp:
             source = Path(tmp, 'shadow.crk')
             source.write_text(SHADOWED)
@@ -136,13 +134,10 @@ class CallCountAnalysisTests(unittest.TestCase):
                                    capture_output=True, text=True, timeout=60)
         self.assertNotEqual(check.returncode, 0)
         self.assertIn('E205', check.stdout + check.stderr)
-        # Without the module loader the local is accepted, and the call still
-        # resolves to the function: both analyses keep seeing the same callee.
-        checker, diagnostics = checked(SHADOWED)
-        self.assertFalse(diagnostics)
-        self.assertEqual(len(Interpreter(checker).call_count_sums(checker.functions['count'])), 1)
-        ir = lower(checker)
-        self.assertEqual(len(call_count_additions(ir.functions['count'], ir.functions, ir.call_parts)), 1)
+        # Without the module loader the checker refuses the call itself: a local
+        # of that name never stands for the function.
+        _, diagnostics = checked(SHADOWED)
+        self.assertEqual([d.code for d in diagnostics], ['E101'])
 
     def test_unchecked_addition_wraps(self):
         top = (1 << 63) - 1

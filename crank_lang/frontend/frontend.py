@@ -3276,6 +3276,7 @@ class Checker(ViewTypes):
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
             if name in scope: return scope[name]
+        name = self.function_display(name)  # an imported module hides the functions of the entry under such a name
         if name in self.handler_names:
             self.fail("E314", f"{name!r} is bound only inside its catch handler", node, "Use the error in the handler, or copy what the rest needs into a variable there.")
         names = [k for s in self.scopes for k in s if not k.startswith("@")]
@@ -4020,8 +4021,12 @@ class Checker(ViewTypes):
     def check(self):
         found = self.check_program()
         if not found: found.extend(self.refused_joins)  # in a body that is not checked, such as an unused generic one
-        for diagnostic in [*found, *self.warnings] if getattr(self, "data", None) is not None else ():
-            diagnostic.message, diagnostic.hint = self.data.readable(diagnostic.message), self.data.readable(diagnostic.hint)
+        if found or self.warnings:
+            data = getattr(self, "data", None)
+            if data is None:  # a fault of the task forms or of an included error enum, before any type has an instance
+                from crank_lang.frontend.generic_data import GenericData
+                data = GenericData(Node("program", self.program.token))
+            for diagnostic in [*found, *self.warnings]: data.spell(diagnostic)
         return found
     def check_program(self):
         if _ESCAPING_PARSED[0] and not getattr(self, "escaping_done", False) and not getattr(self, "escaping_probe", False):
@@ -4759,7 +4764,7 @@ class Checker(ViewTypes):
         """E190 when the body of an arm is only { field }, as in E.A { at }, E.B { at } { ... }."""
         body = arm.children
         if len(body) != 1 or body[0].kind != "expr" or body[0].children[0].kind != "name": return
-        name = body[0].children[0].value
+        name = self.function_display(body[0].children[0].value)
         if name in {field.value for field in self.nominal_declaration(payload, arm).children}:
             self.fail("E190", f"{{ {name} }} is read as the body of this arm, not as the fields of {arm.value}", arm,
                       f"Write one arm for each variant with fields, as in {arm.value} {{ {name} }} {{ ... }}; "
@@ -6170,6 +6175,8 @@ class Checker(ViewTypes):
             if is_function_type(binding.ty):
                 callee.attrs["resolved"] = binding.ty
                 return self.indirect_call(n, binding.ty)
+            # In an imported module a local may have the name of a function of the entry, which that module cannot see.
+            if callee.value in self.functions: self.fail("E101", f"Unknown function {callee.value}", n)
         name, args = self.call_parts(n)
         n.attrs["callee"] = name
         if name == "error_message" or name == "error_name":

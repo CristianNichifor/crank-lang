@@ -1,4 +1,5 @@
 """Conformance across typed-IR interpretation, native code, and core Wasm."""
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import json
 import os
@@ -283,8 +284,13 @@ def _corpus_program(path):
     return ir
 
 
-def corpus_inventory(root=ROOT):
-    """Plan corpus fixture and operation identities without running guests."""
+def _corpus_test_names(path):
+    """The embedded tests of one corpus program, compiled to find them."""
+    return [test.attrs.get("test_name", str(test)) for test in _corpus_program(path).tests]
+
+
+def corpus_inventory(root=ROOT, jobs=1):
+    """Plan corpus fixture and operation identities without running guests; jobs processes compile the programs."""
     reject_paths=[*sorted((root/"examples"/"invalid").glob("*.crk")),
                   *sorted((root/"tests"/"reject").rglob("main.crk")),
                   *sorted((root/"tests"/"reject").glob("*.crk"))]
@@ -294,15 +300,20 @@ def corpus_inventory(root=ROOT):
     tasks=["corpus:native-c-import-sanitizers"]
     tasks += ["corpus:reject:"+str(path.relative_to(root)) for path in reject_paths]
     operations=[]
-    for path in [*paths, *trap_paths]:
-        ir=_corpus_program(path); label=str(path.relative_to(root)); kind="trap" if path in trap_paths else "positive"
+    programs=[*paths, *trap_paths]
+    if jobs > 1:
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            test_names=list(pool.map(_corpus_test_names, programs, chunksize=8))
+    else:
+        test_names=map(_corpus_test_names, programs)
+    for path, names in zip(programs, test_names, strict=True):
+        label=str(path.relative_to(root)); kind="trap" if path in trap_paths else "positive"
         tasks.append(f"corpus:{kind}:{label}")
         operations.extend([f"corpus:{kind}:{label}:direct:{mode}" for mode in ("debug", "release")])
         if kind == "positive":
             operations.extend([f"corpus:{kind}:{label}:main:{mode}" for mode in ("debug", "release")])
             operations.append(f"corpus:{kind}:{label}:sanitizer")
-            for ordinal, test in enumerate(ir.tests):
-                name=test.attrs.get("test_name", str(test))
+            for ordinal, name in enumerate(names):
                 operations.extend(f"corpus:{kind}:{label}:embedded:{ordinal}:{name}:{mode}" for mode in ("debug", "release"))
         else:
             operations.extend([f"corpus:{kind}:{label}:runtime:{mode}" for mode in ("debug", "release")])

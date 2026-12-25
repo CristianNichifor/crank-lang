@@ -457,10 +457,11 @@ class NetworkGuestTests(unittest.TestCase):
     def test_accepted_connection_session_timeout_releases_peer(self):
         with listening() as (server, client, local, peer):
             client.connect(server.getsockname())
-            with launch(server, peer, 'interpreter', self.source, timeout=2, accept_local=local,
+            # The session starts before the program is compiled, which takes over a second on a busy machine.
+            with launch(server, peer, 'interpreter', self.source, timeout=6, accept_local=local,
                         network=True) as host:
                 self.assertEqual(receive(client, 6), b'ready\n')
-                out, err = host.communicate(timeout=10)
+                out, err = host.communicate(timeout=20)
                 self.assertEqual((host.returncode, out), (1, b''))
                 self.assertIn(b'timed out', err)
                 self.assertEqual(client.recv(1), b'')

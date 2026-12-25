@@ -922,9 +922,14 @@ class _Rewriter:
             inner_loops = (*(loops or ()), statement.attrs.get("label")) if statement.kind in _LOOPS else loops
             for inner in _nested(statement): self.check_exits(inner, inner_loops)
 
+    def called_function(self, call):
+        """The function that a direct call names, else None."""
+        if call.kind != "call" or call.children[0].kind != "name" or "names_local" in call.children[0].attrs: return None
+        return self.functions.get(call.children[0].value)
+
     def spawn_fallible(self, spawn):
         call = spawn.children[0]
-        callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
+        callee = self.called_function(call)
         return callee is None or callee.attrs["return"].name == "error"
 
     def joins_used_as_values(self, body):
@@ -956,7 +961,7 @@ class _Rewriter:
         or bool handle is probed in place, so the flag stays a plain local;
         another handle type passes the flag by mut to a tracking wrapper."""
         call = spawn.children[0]
-        callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
+        callee = self.called_function(call)
         if callee is None:
             raise Fault("E301", "spawn takes a direct call to a named function", call.token)
         if callee.attrs.get("dyn_params"):
@@ -1027,7 +1032,7 @@ class _Rewriter:
         for statement in body[start:]:
             call = _spawn_call(statement)
             if call is None: break
-            callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
+            callee = self.called_function(call)
             if callee is None or len(call.children) - 1 != len(callee.attrs["params"]): continue
             if any(p.attrs["comptime"] for p in callee.attrs["params"]) or self.why_on_caller(callee, call): continue
             costs.append(self.spawn_cost(callee, call))

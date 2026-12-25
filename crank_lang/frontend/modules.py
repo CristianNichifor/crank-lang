@@ -17,7 +17,7 @@ from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX
 from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_MODULE_TYPES, C_OPERATIONS
 from crank_lang.frontend.target_files import TARGET_RESTRICTED_MODULES, PLATFORMS, TARGETS, asked, require_platform_module, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
 from crank_lang.semantics.affine import Affine
-from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, entry_place, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
+from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, entry_place, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS, _STATEMENT_BINDERS, _statement_bindings
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 # The namespace pass of ModuleLoader.visit tests a node's kind against these sets once.
@@ -561,6 +561,31 @@ def _restamp(node, token):
     for child in node.children: _restamp(child, token)
 
 
+def _walk_names(nodes, scope, visit):
+    """Call visit(node, scope, called) for each name that nodes read; the owner in owner.member is left out.
+
+    nodes are the statements of a block, or any other nodes. scope has the names that parameters, let,
+    destructuring, for and match bindings declare there; a compile-time one is False, for it is no value."""
+    for n in nodes:
+        attrs, inner, children = n.attrs, scope, n.children
+        if n.kind == "name": visit(n, scope, False)
+        elif n.kind == "call" and children[0].kind == "name":
+            visit(children[0], scope, True)
+            children = children[1:]
+        elif n.kind == "member" and children[0].kind == "name": children = ()
+        if n.kind == "arm": inner = scope | dict.fromkeys([attrs["payload_name"], *(b.value for b in attrs.get("pattern", {}).values())], True)
+        elif "params" in attrs:
+            inner = (scope | {p.value: not p.attrs.get("comptime") for p in attrs["params"]}
+                     | dict.fromkeys([*(p.value for p in attrs.get("type_params", ())), *attrs.get("trait_types", ())], False))
+        # The binding of a for and the name of a task scope are visible in the body, not in the expression before it.
+        _walk_names(children, inner, visit)
+        if n.kind in {"for", "task_scope"}: inner = scope | {n.value: n.kind == "for"}
+        for key in ("body", "else", "arms"):
+            if attrs.get(key): _walk_names(attrs[key], inner, visit)
+        if attrs.get("fields"): _walk_names(attrs["fields"].values(), inner, visit)
+        if n.kind in _STATEMENT_BINDERS: scope = scope | dict.fromkeys(_statement_bindings(n), True)
+
+
 def _validate_vector_alias(loader, target, lanes, token):
     if target.name == "@simd.Vector":
         if lanes.get(target.elem) != target.size:
@@ -614,6 +639,7 @@ class ModuleLoader:
         self.type_spellings = {}
         self.type_operands = {}
         self.runtime_arity = {}
+        self.entry_functions = frozenset()
         self.enums = set()
         # Distinct type names: Name.wrap(x) is a type operation, not a method call.
         self.distinct_types = set()
@@ -852,6 +878,7 @@ class ModuleLoader:
                 name if entry else f"m{index}__{name}")
             for name, node in decls.items()
         }
+        if entry: self.entry_functions = frozenset(name for name, node in decls.items() if node.kind == "fn")
         public = {name:renamed[name] for name,n in decls.items() if n.attrs.get("export")}
         exported_constants = program.attrs.get("exported_constants", {})
         pending_constants = program.attrs.get("pending_constants", {})
@@ -1278,9 +1305,13 @@ class ModuleLoader:
         known_methods = {method for methods in self.trait_table.values() for method in methods}
         def check_function_operands(callee, arguments, parameters, strict, name=None):
             if name is None: name = mapping.get(callee.value)
-            if (strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in callables
-                    and callee.value not in NUMERIC_INTRINSICS and callee.value not in trait_methods and callee.value != "dyn"):
-                self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
+            if (strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in RAW_POINTER_TYPES
+                    and callee.value not in NUMERIC_INTRINSICS and callee.value not in trait_methods and callee.value != "dyn"
+                    and not calls_local(callee)):
+                if callee.value in {"wrapping_add", "wrapping_mul"}: self.error("E384", f"{callee.value} is spelled int.{callee.value}", callee.token)
+                import difflib  # only a failed lookup needs suggestions
+                hint = difflib.get_close_matches(callee.value, [name for name, symbol in mapping.items() if symbol in self.runtime_arity], n=1)
+                self.error("E101", f"Unknown function {callee.value} in this module", callee.token, f"Did you mean {hint[0]}?" if hint else "")
             operands = self.type_operands.get(name, ())
             # A call that omits its whole comptime block has no type operands to resolve.
             if operands and len(arguments) == self.runtime_arity[name]: return
@@ -1292,12 +1323,20 @@ class ModuleLoader:
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
         certifying = has_calls = False
-        # Parameters of function type are called by name; they are locals, not
-        # module functions, so the strict unknown-function check skips them.
-        callables = set()
+        # The callees of the current declaration that name a local, found once one of them is no known function.
+        declaration = local_callees = None
+        def calls_local(callee):
+            nonlocal local_callees
+            if local_callees is None:
+                local_callees = found = set()
+                _walk_names([declaration], {}, lambda n, scope, called: found.add(id(n)) if called and scope.get(n.value) else None)
+            if id(callee) not in local_callees: return False
+            # The functions of the entry keep their names, so the passes that look a callee up by its name need to know.
+            if callee.value in self.entry_functions: callee.attrs["names_local"] = True
+            return True
         def is_enum(name): return mapping.get(name, name) in self.enums
         def rewrite(n, parameters=frozenset(), strict=not entry, *, _call_head=False, _callee=False):
-            nonlocal certifying, has_calls, callables
+            nonlocal certifying, has_calls
             # One read of the kind chooses the work of this node. A name, the commonest node, is done
             # after one test, and a node without attributes reads none. The order of every check of
             # one node is the order it had when each kind was tested in turn.
@@ -1308,8 +1347,6 @@ class ModuleLoader:
                     kind = n.kind
             elif kind == "call" and len(n.children) == 1: construct_unit(n, is_enum)
             attrs = n.attrs
-            if kind == "fn":
-                callables = {param.value for param in attrs["params"] if param.attrs["type"].name == "fn"}
             if attrs and attrs.get("type_params"):
                 parameters = {param.value for param in attrs["type_params"]}
                 strict = True
@@ -1431,6 +1468,13 @@ class ModuleLoader:
                 if n.kind == "import": continue
                 replace_constant_names(n, constant_imports,
                                        lambda t, hidden, token=n.token: substitute_constant_sizes(t, constant_imports, token, hidden))
+        # A function of the entry keeps its name, so a read of that name where nothing here declares it gets one that
+        # nothing has. Bundled modules read no such name.
+        unseen = frozenset()
+        if self.entry_functions and not entry and not in_bundled_folder:
+            unseen = self.entry_functions.intersection(re.findall(r"\w+", source)) - mapping.keys() - namespaces.keys() - TYPES - RESERVED_DECLARATIONS
+        def hide(n, scope, called):
+            if n.value in unseen and not called and n.value not in scope: n.value = f"m{index}__{n.value}"
         # Import names are not runtime namespace objects. A local binding may not
         # shadow a module declaration/import; this keeps resolution unambiguous.
         for n in program.children:
@@ -1446,7 +1490,9 @@ class ModuleLoader:
             original = n.value
             certifying = certify_node is not None and n.kind == "fn"
             has_calls = False
+            declaration, local_callees = n, None
             rewrite(n)
+            if unseen: _walk_names([n], {}, hide)
             if certifying:
                 candidates = self._scalar_call_bodies if has_calls else self._closed_source_bodies
                 candidates.add(id(n))

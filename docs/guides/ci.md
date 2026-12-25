@@ -15,9 +15,9 @@ has cores and starts the next when one ends. Each shard writes its own receipt
 and detail directory, so the aggregate checks exactly what it would if every
 shard had its own job.
 
-The account appears to run at most 20 jobs at once. `kernel reproducible C` and
-`kernel check cache` therefore wait for a short Wasmtime job, so that the unit
-jobs do not queue behind them.
+The account appears to run at most 20 jobs at once. The three kernel jobs
+therefore wait for a short Wasmtime job, so that the unit jobs do not queue
+behind them.
 
 - **Units:** all 48 shards independently perform full unittest discovery, then
   run the tests `divide` in `scripts/ci_units.py` gives them. It works by the
@@ -445,13 +445,15 @@ in ten failed CI runs it picked 8. The weights were chosen on the same data, so
 expect somewhat less.
 
 `scripts/unit_times.json` lists only the slow modules, and the single tests of more
-than 20 seconds. CI divides its unit shards by the same file. A new module counts as
+than 5 seconds. CI divides its unit shards by the same file. A new module counts as
 fast until measured, and a stale entry can only waste time or leave a slow
-module to CI. The ARM64 runners are the more even ones, so take the times there. Refresh the file from the unit receipts of a CI run, which record
-the time of each test:
+module to CI. When the times no longer fit, the `correctness` jobs say so in a
+notice; that never fails a run. The x64 jobs end last, so the file holds x64
+times. One runner can be 1.8 times as slow as another, so refresh the file from
+the unit receipts of about six runs, of which it takes the median of each test:
 
 ```sh
-gh run download RUN --pattern 'correctness-units-*-arm64-*' --dir DIR
+gh run download RUN --pattern 'correctness-units-*-x64-*' --dir DIR/RUN   # for each run
 python3 scripts/test_selection.py --refresh DIR
 ```
 

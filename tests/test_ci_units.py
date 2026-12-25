@@ -189,6 +189,17 @@ class DivisionTests(unittest.TestCase):
             with self.subTest(times):
                 self.assertEqual(set(self.loads(times)[0]), set(range(4)))
 
+    def test_stale_times_are_reported_in_proportion(self):
+        from scripts.ci_units import stale_times
+
+        def receipts(**seconds):
+            return [{'outcomes': [{'raw_id': f'{module}.Case.test_x', 'seconds': spent}]} for module, spent in seconds.items()]
+        times = {'test_a': 60, 'test_b': 30}
+        # A runner that is twice as slow for every test is no reason to refresh, and neither are receipts without times.
+        self.assertIsNone(stale_times(receipts(test_a=120, test_b=60), times))
+        self.assertIsNone(stale_times(receipts(test_a=None), times))
+        self.assertIn('test_new (90 s, listed as 3 s)', stale_times(receipts(test_a=60, test_b=30, test_new=90), times))
+
     def test_an_unusable_file_counts_as_no_times(self):
         from scripts.ci_units import TIMES, load_times
         with tempfile.TemporaryDirectory() as folder:

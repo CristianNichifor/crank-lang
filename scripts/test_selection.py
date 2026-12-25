@@ -14,9 +14,9 @@ compiler module, and a file few modules reach counts more than one that all of t
 
 `unit_times.json` lists only the slow modules and the long tests; CI divides its unit shards by it. A module missing there counts as fast, and an entry of a module that no
 longer exists has no effect, so a stale file costs time or a slow module, never a wrong result. Refresh it from the
-unit receipts of a CI run (they record each test's time) or of a local run:
+unit receipts of several CI runs, which record each test's time; the median of the runs counts:
 
-    gh run download RUN --pattern 'correctness-units-*-arm64-*' --dir DIR
+    gh run download RUN --pattern 'correctness-units-*-x64-*' --dir DIR/RUN
     python3 scripts/test_selection.py --refresh DIR
 """
 import argparse
@@ -25,6 +25,7 @@ import json
 import math
 from pathlib import Path
 import re
+import statistics
 import subprocess
 import sys
 import unittest
@@ -37,7 +38,10 @@ from scripts.ci_units import ASSUMED_SECONDS, TIMES, flatten, load_times  # noqa
 ROOT = Path(__file__).resolve().parents[1]
 FAST_SECONDS = 5
 # A single test is listed from here on, so that CI can put the long ones of one module on several shards.
-LONG_TEST_SECONDS = 20
+LONG_TEST_SECONDS = 5
+# The times are those of the x64 runners, whose jobs end last. The ARM64 runners need this much less, and the local
+# check counts in their seconds.
+X64_SLOWDOWN = 1.4
 # A use with one more file in between counts this much less.
 DECAY = 0.3
 PART_SECONDS = 30
@@ -172,7 +176,7 @@ def select(root, base, budget, jobs):
     files = Files(root)
     tests = sorted(name for name in files.names if re.fullmatch(r'tests/test_\w+\.py', name))
     changed = changed_files(root, base)
-    times = load_times(root)
+    times = {name: seconds / X64_SLOWDOWN for name, seconds in load_times(root).items()}
     scores = relation(files, tests, changed)
     picked, left = plan(tests, set(changed), times, scores, budget, jobs)
     return {'tests': tests, 'changed': changed, 'times': times, 'scores': scores, 'picked': picked, 'left': left}
@@ -205,16 +209,21 @@ def run_part(names, part, parts):
 
 
 def refresh(root, folder):
-    """Rewrite the times from the unit receipts under folder; the modules it does not mention keep theirs."""
-    seconds = defaultdict(float)
+    """Rewrite the times from the unit receipts under folder; the modules it does not mention keep theirs.
+
+    A test counts with the median of its times: one run says little, since the runners differ by up to 1.8 times.
+    """
+    measured = defaultdict(list)
     for path in Path(folder).rglob('unit.receipt.json'):
         for outcome in json.loads(path.read_text(encoding='utf-8')).get('outcomes', []):
             if 'seconds' in outcome:
-                name = outcome['raw_id'].removeprefix('tests.')
-                seconds[name.split('.')[0]] += outcome['seconds']
-                seconds[name] += outcome['seconds']
-    if not seconds:
+                measured[outcome['raw_id'].removeprefix('tests.')].append(outcome['seconds'])
+    if not measured:
         raise SystemExit(f'no unit receipt with times under {folder}')
+    seconds = defaultdict(float)
+    for name, spent in measured.items():
+        seconds[name] = statistics.median(spent)
+        seconds[name.split('.')[0]] += seconds[name]
     return write_times(root, seconds)
 
 

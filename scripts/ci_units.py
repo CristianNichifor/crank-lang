@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 TIMES = 'scripts/unit_times.json'
 # What a module that unit_times.json does not list is taken to cost.
 ASSUMED_SECONDS = 1.5
+# stale_times speaks up when this share of the time is in other modules than the file says. On eight runs, times of
+# the other seven were off by 0.09 to 0.13, and a table that had gone stale by 0.16 to 0.19.
+STALE_SHARE = 0.15
 
 
 def load_times(root=ROOT):
@@ -71,6 +74,32 @@ def divide(names, shard_count, times):
         for index in group:
             owner[index] = shard
     return owner
+
+
+def stale_times(receipts, times=None):
+    """What to tell when unit_times.json no longer fits the times in the receipts of all shards, else None.
+
+    Only for information: stale times make the shards uneven, never incomplete. The file is compared in proportion,
+    so a runner that is slower for every test does not count.
+    """
+    times = load_times() if times is None else times
+    measured = defaultdict(float)
+    for receipt in receipts:
+        for outcome in receipt.get('outcomes', ()):
+            measured[outcome['raw_id'].split('.')[0]] += outcome.get('seconds') or 0
+    total = sum(measured.values())
+    if not total:
+        return None
+    listed = {module: times.get(module, ASSUMED_SECONDS) for module in measured}
+    scale = total / sum(listed.values())
+    gaps = {module: spent - scale * listed[module] for module, spent in measured.items()}
+    share = sum(map(abs, gaps.values())) / 2 / total
+    if share < STALE_SHARE:
+        return None
+    worst = sorted(gaps, key=lambda module: (-abs(gaps[module]), module))[:5]
+    return (f'{share:.0%} of the test time is in other modules than {TIMES} says, most in '
+            + ', '.join(f'{module} ({measured[module]:.0f} s, listed as {scale * listed[module]:.0f} s)' for module in worst)
+            + '. docs/guides/ci.md says how to refresh it.')
 
 
 def flatten(suite):

@@ -74,7 +74,8 @@ class SelectionTests(unittest.TestCase):
                                                            'test_faster.A.one': 30}),
                       'tests/test_kept.py': '', 'tests/test_faster.py': '', 'tests/test_slow.py': ''})
         for shard, outcomes in enumerate(([('test_slow.A.one', 4), ('test_faster.A.one', 1)],
-                                          [('test_slow.A.two', 25), ('test_slow.A.old', None)])):
+                                          [('test_slow.A.two', 25), ('test_slow.A.old', None)],
+                                          [('test_slow.A.two', 90)], [('test_slow.A.two', 24)])):
             path = self.root / f'receipts/{shard}/unit.receipt.json'
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({'outcomes': [

@@ -35,6 +35,20 @@ class CorpusShardInventoryTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, r"missing\.crk: corpus fixture requires fn main"):
                         plan(*args)
 
+    def test_several_processes_plan_the_same_corpus(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("examples/cli/main.crk", *(f"tests/{kind}/{number}.crk" for kind in ("pass", "trap") for number in range(9))):
+                program = root / name
+                program.parent.mkdir(parents=True, exist_ok=True)
+                program.write_text(f'fn main() {{ }}\ntest "{name}" {{ assert(true) }}\n')
+            plan = conformance.corpus_inventory(root)
+            self.assertIn(f"corpus:positive:{Path('tests/pass/8.crk')}:embedded:0:tests/pass/8.crk:debug", plan["operations"])
+            self.assertEqual(conformance.corpus_inventory(root, jobs=2), plan)
+            (root / "tests/trap/8.crk").write_text('test "only" { assert(true) }\n')
+            with self.assertRaisesRegex(ValueError, r"8\.crk: corpus fixture requires fn main"):
+                conformance.corpus_inventory(root, jobs=2)
+
     def test_four_shards_cover_each_fixture_and_operation_once(self):
         full, shards = full_plan(), shard_plans()
         for field in ('tasks', 'operations'):
