@@ -226,7 +226,10 @@ def _lift(checker, literal, want, number):
         if mode == "move":
             checker.fail("E232", "Capture mode move is not available yet", capture,
                          "Non-escaping closures capture with ref, copy or mut.")
-        ty = checker.lookup(capture.value, capture).ty
+        binding = checker.lookup(capture.value, capture)
+        ty = binding.ty
+        # As in any other argument, a borrowed reference stands for its pointee; a copy takes the reference.
+        if ty.name == "ref" and (mode == "ref" or mode == "mut" and binding.writable_result): ty = ty.elem
         if ty.name in checker.dyn_views or checker.exclusive_record(ty):
             checker.fail("E171", "A borrowed trait view cannot be captured", capture)
         if mode == "copy" and checker.owns_value(ty):

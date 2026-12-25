@@ -39,6 +39,15 @@ class ClosureTests(unittest.TestCase):
                 lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                 self.assertEqual(lines, EXPECTED)
 
+    def test_captures_a_local_that_is_a_reference(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend,
+                                         str(ROOT / 'tests' / 'pass' / 'closure-reference-local.crk')],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
+                self.assertEqual(lines, ['71', '67', '13', '7', '11', '5 7'])
+
     def test_aggregate_and_error_signatures(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):

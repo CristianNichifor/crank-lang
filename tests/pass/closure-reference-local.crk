@@ -1,0 +1,30 @@
+// A local that is a reference is captured like the place it names: ref borrows the pointee.
+import "base:mem"
+
+error Error { include mem.Error, Out }
+type Inner { id: i32, data: Buffer(i32) }
+type Outer { count: i32, inner: Inner }
+
+fn inner(o: ref Outer) -> ref Inner { return ref o.inner }
+fn data(o: ref Outer) -> ref Buffer(i32) { return ref o.inner.data }
+fn count(o: ref Outer) -> ref i32 { return ref o.count }
+fn writable(o: mut Outer) -> Error!mut Inner { return mut o.inner }
+fn once(f: ref fn(i32) -> i32, n: i32) -> i32 { return f(n) }
+fn twice(f: ref fn(i32) -> i32, n: i32) -> i32 { return once(f, n) + once(f, n + 1) }
+
+fn run() -> Error!void {
+    mut heap = system_allocator()
+    mut o = Outer { count: 1, inner: Inner { id: 3, data: try buffer.fill(mut heap, 2, 30 as i32) } }
+    let r = inner(ref o)
+    let d = data(ref o)
+    let c = count(ref o)
+    print(twice(fn [ref r](n: i32) -> i32 { return r.id + r.data[1] + n }, 2))
+    print(twice(fn [ref d, ref c](n: i32) -> i32 { return d[0] + c + n }, 2))
+    print(twice(fn [copy r, copy c](n: i32) -> i32 { return r.id + c + n }, 2))
+    o.count = 5
+    let x = mut try writable(mut o)
+    print(once(fn [mut x](n: i32) -> i32 { x.id += n return x.id }, 4))
+    print(once(fn [ref x](n: i32) -> i32 { return x.id + n }, 4))
+    print(o.count, o.inner.id)
+}
+fn main() { run() catch |e| print(error_message(e)) }
