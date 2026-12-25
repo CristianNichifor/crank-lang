@@ -48,23 +48,25 @@ none of the options of the other modes, and leaves them as they are.
 - `--accept-from RANGE` is required, up to 8 times: an `ADDRESS/LENGTH` range of the
   family of `LOCAL`. There is no default; anyone is typed as `0.0.0.0/0` (IPv6: `::/0`). A
   peer outside every range is closed before the program sees it.
-- `--max-connections N` is required, from 1 to 8: the connections that are open at once.
+- `--max-connections N` is required: the connections that are open at once, from 1 to 8, or
+  up to 10,000 for a program with [core:server](../../docs/reference/server.md), on Linux.
 - Port 0 takes a free port. Once it listens the launcher prints
   `crank-stream: listening on ADDRESS:PORT` on stderr.
 - `--files DIR` makes an existing folder the working directory, `--scratch-files` an empty
   one that is removed afterwards. `--clock` grants the clocks. The words after `--` are the
   arguments of `os.args`. Nothing else is granted: a program with any other effect, or
-  without `core:listener`, is refused before the launcher binds.
+  without `core:listener` or `core:server`, is refused before the launcher binds.
 - `--backend native` is the default here and the only one. The other backends have no
   listener (`listener.open` gives `ListenerUnavailable` there) and are refused with that message.
 - There is no session timeout unless `--timeout SECONDS` (at most 86400) is given; then
   the program is killed and the status is 1. Stopping the launcher kills the program too.
-  A clean stop that lets clients finish is not built yet.
-- The launcher's environment goes to the program with one more variable, `CRANK_LISTEN`,
+- A program with `core:server` is asked to stop with SIGTERM in both cases and gets `--stop-timeout SECONDS`,
+  10 without it, to let its clients finish.
+- The launcher's environment goes to the program with one more variable, `CRANK_LISTEN` or `CRANK_SERVE`,
   that the program's runtime removes before `main`. On Linux and macOS the socket is an
   inherited descriptor; on Windows its `socket.share` record goes through a private pipe.
 
-Run the tests with `python3 -m unittest tests.test_listener`.
+Run the tests with `python3 -m unittest tests.test_listener tests.test_server`.
 
 ## Grant a typed connection
 
