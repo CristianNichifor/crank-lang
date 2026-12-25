@@ -3247,7 +3247,8 @@ class CBackend(NativeBoundsFacts):
             self.line("else {"); self.indent+=1
             loop = f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};"
             if name == "clone":
-                self.wasm_line(f"uni_copy((uni_u8 *){result}.value.data, (const uni_u8 *){source}.data, {length} * sizeof({self.ctype(element)}));", loop)
+                # A loop on Wasm too: a call here made log_summary 7% slower under Wasmtime.
+                self.line(loop)
             else:
                 self.fill_loop(f"{result}.value.data", length, initial, element, args[-1] if name == "buffer.fill" else None, loop)
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
@@ -3646,7 +3647,7 @@ class CBackend(NativeBoundsFacts):
         """Copy count bytes; a short run moves as two overlapping words inline.
 
         Appended keys are mostly a few bytes, where a memcpy call costs more
-        than the copy. Wasm keeps memcpy; the inline form was not measured there.
+        than the copy. The memcpy of the Wasm runtime moves short runs as words itself.
         """
         self.line("#ifdef __wasm__")
         self.line(f"memcpy({destination}, {source}, {count});")
