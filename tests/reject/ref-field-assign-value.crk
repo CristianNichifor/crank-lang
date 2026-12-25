@@ -1,0 +1,12 @@
+// expect: E245
+// Nothing is written through a reference field, also not a whole value.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn main() {
+    mut o = Options { depth: 2 }
+    mut p = Pick { item: ref o }
+    p.item = Options { depth: 5 }
+    print(o.depth)
+}

@@ -1,0 +1,5 @@
+// expect: E172
+// A record field is not mut: the binding of the record decides what may be written.
+type Counter { n: mut u64 }
+
+fn main() { }

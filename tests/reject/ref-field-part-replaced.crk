@@ -1,0 +1,14 @@
+// expect: E715
+// A record that refers to a part of a value borrows the whole value.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+type Build { plan: Options, count: u64 }
+
+fn main() {
+    mut build = Build { plan: Options { depth: 1 }, count: 0 }
+    let p = Pick { item: ref build.plan }
+    build.count = 4
+    print(p.item.depth)
+}

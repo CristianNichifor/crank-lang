@@ -1,0 +1,15 @@
+// expect: E237
+// Equality from fields is refused for a record that holds a reference one record down.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+impl Equal for Pick {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self.item.depth == other.item.depth }
+}
+
+type Outer { pick: Pick, n: u64 }
+
+impl Equal for Outer from fields
+
+fn main() { }

@@ -1,0 +1,9 @@
+// expect: E172
+// An enum payload is not a reference.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+enum Found { Some(ref Options), None }
+
+fn main() { }

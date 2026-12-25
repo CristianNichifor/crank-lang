@@ -1,0 +1,16 @@
+// expect: E172
+// A task reads the source; the record that another task gets counts as a writer of it.
+type Bits { data: []u8, at: usize }
+fn take(b: mut Bits) -> task.Error!u32 {
+    b.at += 1
+    return b.data[0] as u32
+}
+fn first(data: []u8) -> task.Error!u32 { return data[0] as u32 }
+fn f(data: []u8) -> task.Error!void {
+    mut b = Bits { data, at: 0 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let _a = try spawn tasks, first(data)
+        let _b = try spawn tasks, take(mut b)
+    }
+}
+fn main() {}

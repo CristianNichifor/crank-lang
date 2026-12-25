@@ -1,0 +1,11 @@
+// expect: E193
+// A record that holds a reference has no printed form.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn main() {
+    let o = Options { depth: 2 }
+    let p = Pick { item: ref o }
+    print(p)
+}

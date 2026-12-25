@@ -1,0 +1,18 @@
+// expect: E715
+// An element lent by for mut is not written while a record refers to it.
+import "base:mem"
+
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut list = try buffer.reserve(Options, mut heap, 1)
+    try buffer.push(mut list, Options { depth: 5 })
+    for mut item in list {
+        let p = Pick { item: ref item }
+        item.depth = 3
+        print(p.item.depth)
+    }
+}

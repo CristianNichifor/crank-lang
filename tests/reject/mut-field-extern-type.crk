@@ -1,0 +1,5 @@
+// expect: E172
+// mut before the field of a C record is an error too.
+extern "C" type Raw { n: mut i32 }
+
+fn main() { }

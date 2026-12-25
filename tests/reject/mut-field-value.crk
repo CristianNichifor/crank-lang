@@ -1,0 +1,7 @@
+// expect: E172
+// mut before a field type that is no view was read and ignored: it is an error, so the spelling stays free.
+type Machine { id: u64 }
+
+type Worker { machine: mut Machine }
+
+fn main() { }

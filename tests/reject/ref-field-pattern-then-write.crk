@@ -1,0 +1,16 @@
+// expect: E172
+// A reference taken out of a record by a pattern borrows what the record borrowed.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+type Two { a: ref Options, b: ref Options }
+
+fn main() {
+    mut first = Options { depth: 1 }
+    let second = Options { depth: 2 }
+    let t = Two { a: ref first, b: ref second }
+    let Two { a, b } = t
+    first.depth = 4
+    print(a.depth + b.depth)
+}

@@ -1,0 +1,10 @@
+// expect: E112
+// The literal would take the buffer out of what the call lends.
+type Tree { bytes: Buffer(u8) }
+enum Held { None, Own(Buffer(u8)) }
+fn change(t: mut Tree, held: Held) { buffer.truncate(mut t.bytes, 0) }
+fn f(tree: Tree) {
+    mut t = move tree
+    change(mut t, Held.Own(move t.bytes))
+}
+fn main() {}

@@ -1,0 +1,13 @@
+// expect: E172
+// A push changes the length that seen shows, as buffer.push does.
+import "base:mem"
+
+error Error { include mem.Error, include mem.SlabError }
+type Options { depth: u64 }
+fn main() -> Error!void {
+    mut heap = system_allocator()
+    mut all = try slab_reserve(Options, mut heap, 2)
+    let seen = ref all
+    let id = try slab_push(mut all, Options { depth: 4 })
+    print(seen.len, all[id].depth)
+}

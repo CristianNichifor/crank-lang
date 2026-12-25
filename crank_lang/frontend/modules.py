@@ -1233,7 +1233,8 @@ class ModuleLoader:
                 known = True
             else:
                 # T.Item, an associated type of a type parameter, stays as written.
-                name = t.name if t.name in parameters else mapping.get(t.name, t.name)
+                # A type with an element is one of the compiler's own forms: a declaration named slice is not []T.
+                name = t.name if t.elem is not None or t.name in parameters else mapping.get(t.name, t.name)
                 known = (t.name in parameters or t.name in mapping or t.name in builtin_types
                          or t.elem is not None or t.name in resolved_symbols
                          or t.name in RAW_POINTER_TYPES or t.name in {"Opaque", "CFn"}

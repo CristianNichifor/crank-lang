@@ -1,0 +1,11 @@
+// expect: E713
+// A record that holds a reference is not an element of an array.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn main() {
+    let o = Options { depth: 2 }
+    let all = [1]Pick { Pick { item: ref o } }
+    print(all[0].item.depth)
+}

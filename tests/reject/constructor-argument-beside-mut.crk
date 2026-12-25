@@ -1,5 +1,5 @@
 // expect: E112
-enum Shape { Dot, Square(i32) }
-type R { n: i32 }
-fn put(s: Shape, r: mut R) { r.n = 2 }
-fn main() { mut r = R { n: 1 } put(Shape.Square(r.n), mut r) }
+enum Shape { Dot, Line([]i32) }
+type R { all: [2]i32 }
+fn put(s: Shape, r: mut R) { r.all[0] = 2 }
+fn main() { mut r = R { all: [2]i32 { 1, 3 } } put(Shape.Line(r.all[0..]), mut r) }

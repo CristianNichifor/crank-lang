@@ -1,0 +1,16 @@
+// expect: E172
+// Two view fields may show the same streams, and a stream belongs to one task at a time.
+import "core:host"
+
+error Error { include task.Error }
+type Out { streams: []host.Stream }
+type Two { a: Out, b: Out }
+fn say(out: Out) -> bool { return host.can_write(out.streams[0]) }
+fn go(streams: []host.Stream, ex: task.Executor) -> Error!void {
+    let two = Two { a: Out { streams }, b: Out { streams } }
+    try task_scope tasks = task.scope(ex, task.Policy.join_all) {
+        let left = try spawn tasks, say(two.a)
+        let right = try spawn tasks, say(two.b)
+    }
+}
+fn main() { }

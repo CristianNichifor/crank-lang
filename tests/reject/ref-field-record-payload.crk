@@ -1,0 +1,9 @@
+// expect: E172
+// A record that holds a reference is not a payload: it would be an optional reference.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+enum Found { Some(Pick), None }
+
+fn main() { }

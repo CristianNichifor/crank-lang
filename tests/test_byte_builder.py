@@ -285,14 +285,19 @@ error Error { include mem.Error }
             ('print(b)', 'E193'),
             ('mut heap=system_allocator() let dup=try clone(mut heap, b)', 'E103'),
             ('let r=token(ByteBuilder)', 'E130'),
-            ('try byte_builder.append_slice(mut state.sink,tail(state.input))', 'E112'),
-            ('let aliased=tail(state.input) try byte_builder.append_slice(mut state.sink,aliased)', 'E172'),
-            ('try byte_builder.append_slice(mut state.sink,tail(state.input)[0..0])', 'E112'),
         ]:
             with self.subTest(body=body):
                 with self.assertRaises(Fault) as err:
                     self.program(declarations + f'fn test_it(b:ByteBuilder,state:mut State)->Error!void {{{body} return}}')
                 self.assertEqual(err.exception.diagnostic.code, code)
+        # A call that gets one field shows that field only, and no slice can show what a builder holds.
+        self.program(declarations + """fn test_it(state:mut State)->Error!void {
+            try byte_builder.append_slice(mut state.sink,tail(state.input))
+            let aliased=tail(state.input)
+            try byte_builder.append_slice(mut state.sink,aliased)
+            try byte_builder.append_slice(mut state.sink,tail(state.input)[0..0])
+            return
+        }""")
 
     def test_descriptor_layout_cleanup_and_resource_profile(self):
         byte_builder = Ty('ByteBuilder')

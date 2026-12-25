@@ -1,0 +1,25 @@
+// expect: E715
+// On the early return the guard ends after the deferred call that took its pack.
+import "base:cleanup"
+import "base:mem"
+
+type Pack { items: Buffer(u8), n: u64 }
+type Keep { pack: ref Pack }
+fn pack(n: u8) -> mem.Error!Pack {
+    mut heap = system_allocator()
+    return Pack { items: try buffer.fill(mut heap, 3, n), n: n as u64 }
+}
+fn end(p: Pack) { print("end", p.n) }
+fn show(k: Keep) { print(k.pack.items[0]) }
+type Guard { pack: ref Pack, n: u64 }
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("guard", self.pack.items[0]) }
+}
+fn work(leave: bool) -> mem.Error!u64 {
+    let p = try pack(1)
+    defer end(move p)
+    let guard = Guard { pack: ref p, n: 1 }
+    if leave { return 5 }
+    return guard.n
+}
+fn main() -> mem.Error!void { print(try work(true)) }

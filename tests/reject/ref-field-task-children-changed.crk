@@ -1,0 +1,16 @@
+// expect: E172
+// A task reads the running programs through a record while the spawner would change them.
+import "core:process"
+
+error Error { include task.Error }
+type Run { children: ref process.Children }
+fn count(run: Run) -> usize { return process.count(run.children) }
+fn stop(children: mut process.Children) { }
+fn go(children: mut process.Children, ex: task.Executor) -> Error!void {
+    let run = Run { children: ref children }
+    try task_scope tasks = task.scope(ex, task.Policy.join_all) {
+        let a = try spawn tasks, count(run)
+        stop(mut children)
+    }
+}
+fn main() { }

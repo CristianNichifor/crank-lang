@@ -1,0 +1,14 @@
+// expect: E715
+// A write in a later round of a loop still meets the record of the round before.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn main() {
+    mut o = Options { depth: 2 }
+    let p = Pick { item: ref o }
+    for i in 0..3 {
+        print(p.item.depth)
+        o.depth += 1
+    }
+}

@@ -1,0 +1,9 @@
+// expect: E714
+// Also a ref parameter is written with ref in a reference field.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn make(o: ref Options) -> Pick { return Pick { item: o } }
+
+fn main() { }

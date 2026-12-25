@@ -1,0 +1,9 @@
+// expect: E237
+// Equality from fields would compare references, which have no identity: write equal() by hand.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+impl Equal for Pick from fields
+
+fn main() { }

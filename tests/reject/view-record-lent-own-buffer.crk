@@ -1,0 +1,21 @@
+// expect: E172
+// The slice shows the buffer inside the record, which the call can move.
+import "base:mem"
+
+type Reader { text: []u8, at: usize, kept: Buffer(u8), last: [2]u8 }
+fn step(r: mut Reader) -> mem.Error!void {
+    r.last[0] = r.text[r.at]
+    r.at += 1
+    try buffer.push(mut r.kept, r.last[0])
+}
+fn new(text: []u8) -> mem.Error!Reader {
+    mut heap = system_allocator()
+    return Reader { text, at: 0, kept: try buffer.reserve(u8, mut heap, 1), last: [2]u8 { 0, 0 } }
+}
+fn read(text: []u8) -> mem.Error!void {
+    mut r = try new(text)
+    let kept = view(r.kept)
+    try step(mut r)
+    print(kept.len, text.len)
+}
+fn main() {}

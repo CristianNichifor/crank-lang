@@ -1,0 +1,9 @@
+// expect: E112
+// The first argument is the address of an element, which the call inside the literal frees.
+type Point { x: u32, y: u32 }
+type Tree { points: Buffer(Point) }
+enum Kind { None, Number(u32) }
+fn next(t: mut Tree) -> u32 { buffer.truncate(mut t.points, 0) return 1 }
+fn change(point: mut Point, kind: Kind) { point.x = 1 }
+fn f(t: mut Tree) { change(mut t.points[0], Kind.Number(next(mut t))) }
+fn main() {}

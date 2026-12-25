@@ -1,0 +1,123 @@
+// A place of a plain record, array or enum is passed by value: it is copied before the callee starts, which
+// overwrites the place here before it prints the copy.
+import "base:mem"
+import "core:option"
+type Ident { at: u32 }
+type Point { x: u32, y: u32 }
+type Big { id: Ident, grid: [40]u32, at: Point }
+enum Kind { None, Number(u32), At(Point) }
+enum Tag { One, Two, Three }
+type Item { file: Ident, name: Ident, kind: Kind, tag: Tag, at: Point, big: Big }
+type Tree { items: Buffer(Item), points: Buffer(Point), out: Buffer(u32), ids: [4]Ident, at: Point, kind: Kind, tag: Tag, big: Big, file: option.Option(Ident), count: u32 }
+type Reader { text: []u8, tree: Tree, id: Ident }
+fn big(n: u32) -> Big { mut b = Big { id: Ident { at: n }, grid: [40]u32 { repeat n }, at: Point { x: n, y: n + 1 } } b.grid[39] = n + 7 return b }
+fn item(n: u32) -> Item { return Item { file: Ident { at: n }, name: Ident { at: n + 1 }, kind: Kind.At(Point { x: n, y: 2 }), tag: Tag.Two, at: Point { x: n + 2, y: n + 3 }, big: big(n) } }
+fn made(n: u32) -> mem.Error!Tree {
+    mut heap = system_allocator()
+    mut first = try buffer.reserve(Item, mut heap, 3)
+    mut second = try buffer.reserve(Point, mut heap, 2)
+    for i in 0..3 { try buffer.push(mut first, item(n + i as u32 * 100)) }
+    for i in 0..2 { try buffer.push(mut second, Point { x: n + i as u32, y: n }) }
+    return Tree { items: move first, points: move second, out: try buffer.fill(mut heap, 2, n), ids: [4]Ident { Ident { at: 1 }, Ident { at: 2 }, Ident { at: 3 }, Ident { at: n } },
+        at: Point { x: n, y: n + 9 }, kind: Kind.Number(n), tag: Tag.Three, big: big(n), file: option.Option.Some(Ident { at: n }), count: 0 }
+}
+fn wipe(t: mut Tree) {
+    mut heap = system_allocator()
+    for mut one in t.items { one = item(7000) }
+    for mut one in t.points { one = Point { x: 7001, y: 7002 } }
+    t.items = buffer.reserve(Item, mut heap, 1) catch return
+    t.points = buffer.reserve(Point, mut heap, 1) catch return
+    t.ids = [4]Ident { repeat Ident { at: 7003 } }
+    t.at = Point { x: 7004, y: 7005 }
+    t.kind = Kind.Number(7006)
+    t.tag = Tag.One
+    t.big = big(7007)
+    t.file = option.Option.Some(Ident { at: 7008 })
+}
+fn kind_of(k: Kind) -> u32 { match k { Kind.None { return 0 } Kind.Number(n) { return n } Kind.At(q) { return q.x * 10000 + q.y } } }
+fn tag_of(k: Tag) -> u32 { match k { Tag.One { return 1 } Tag.Two { return 2 } Tag.Three { return 3 } } }
+fn id(t: mut Tree, one: Ident) { wipe(mut t) print("id", one.at) }
+fn two(t: mut Tree, a: Ident, k: Kind, g: Tag, b: Ident) { wipe(mut t) print("two", a.at, kind_of(k), tag_of(g), b.at) }
+fn point(t: mut Tree, q: Point) { wipe(mut t) print("point", q.x, q.y) }
+fn large(t: mut Tree, b: Big) { wipe(mut t) print("big", b.id.at, b.grid[0], b.grid[39], b.at.y) }
+fn list(t: mut Tree, ids: [4]Ident) { wipe(mut t) print("ids", ids[0].at, ids[3].at) }
+fn maybe(t: mut Tree, m: option.Option(Ident)) { wipe(mut t) print("maybe", option.unwrap_or(Ident, m, Ident { at: 3 }).at) }
+fn passed(t: mut Tree, q: Point, b: Big) { point(mut t, q) large(mut t, b) print(q.x, b.grid[1]) }
+fn at(t: ref Tree, i: usize) -> Item { return t.items[i] }
+fn place(t: ref Tree, i: usize) -> ref Item { return ref t.items[i] }
+fn next(t: mut Tree) -> u32 { t.at.x += 1 t.count += 1 t.kind = Kind.None t.big.grid[0] += 1 t.items[1].at.y = 5 return t.count }
+fn after(out: mut Buffer(u32), q: Point, n: u32, k: Kind, m: u32, b: Big, c: Point) { out[0] = 0 print("after", q.x, n, kind_of(k), m, b.grid[0], c.y) }
+fn change(q: mut Point, r: Point) { q.x = r.y q.y = r.x }
+fn grow(q: mut Point, b: Big) { q = Point { x: 0, y: 0 } q.x = b.at.y }
+fn inside(b: mut Big, q: Point, full: Big) { b = big(1) b.at = q b.grid[2] = full.grid[39] }
+fn elem(all: mut [4]Ident, one: Ident) { all[0].at = 77 all[1].at = one.at }
+fn bits(all: mut []Point, one: Point) { all[0].x = 78 all[0].y = one.x }
+fn items(all: mut Buffer(Item), one: Item) -> mem.Error!void { buffer.truncate(mut all, 0) for _ in 0..3 { try buffer.push(mut all, one) } }
+fn points(all: mut Buffer(Point), one: Point) -> mem.Error!void { buffer.truncate(mut all, 0) for _ in 0..3 { try buffer.push(mut all, one) } }
+fn read(r: mut Reader, one: Ident, q: Point) { r.id.at = 0 wipe(mut r.tree) print("read", one.at, q.x) }
+
+fn whole(i: usize) -> mem.Error!void {
+    mut t = try made(20)
+    id(mut t, t.items[i].file)
+    t = try made(21)
+    id(mut t, at(t, i).file)
+    t = try made(22)
+    id(mut t, place(t, i).name)
+    t = try made(23)
+    two(mut t, t.items[i].file, t.items[i].kind, t.items[i].tag, t.ids[i])
+    t = try made(24)
+    two(mut t, t.big.id, t.kind, t.tag, t.ids[3])
+    t = try made(25)
+    point(mut t, t.at)
+    t = try made(26)
+    point(mut t, t.items[i].big.at)
+    t = try made(27)
+    large(mut t, t.big)
+    t = try made(28)
+    large(mut t, t.items[i].big)
+    t = try made(29)
+    list(mut t, t.ids)
+    t = try made(30)
+    maybe(mut t, t.file)
+    t = try made(31)
+    passed(mut t, t.points[i], t.items[i].big)
+    t = try made(32)
+    after(mut t.out, t.at, next(mut t), t.kind, next(mut t), t.big, t.items[1].at)
+    t = try made(33)
+    t.kind = Kind.Number(5)
+    after(mut t.out, t.items[1].at, 1, t.kind, next(mut t), t.big, t.items[1].at)
+}
+fn parts(i: usize) -> mem.Error!void {
+    mut t = try made(40)
+    change(mut t.at, t.at)
+    change(mut t.items[i].at, t.items[i].at)
+    change(mut t.points[0], t.points[1])
+    grow(mut t.items[i].big.at, t.items[i].big)
+    print(t.at.x, t.at.y, t.items[i].at.x, t.items[i].at.y, t.points[0].x, t.points[0].y, t.items[i].big.at.x)
+    inside(mut t.big, t.big.at, t.big)
+    print(t.big.at.x, t.big.at.y, t.big.grid[2])
+    elem(mut t.ids, t.ids[0])
+    bits(mut t.points, t.points[0])
+    print(t.ids[1].at, t.points[0].x, t.points[0].y)
+    // The element is read before the buffer grows and frees the block it was in.
+    for _ in 0..9 { try buffer.push(mut t.items, t.items[i]) try buffer.push(mut t.points, t.points[0]) }
+    print(t.items[11].big.grid[39], t.points[10].y)
+    let old = buffer.replace(mut t.items, 0, t.items[i])
+    let same = buffer.replace(mut t.items, 2, t.items[2])
+    print(old.file.at, t.items[0].file.at, same.file.at, t.items[2].file.at)
+    t.points[1].x = 91
+    try buffer.extend(mut t.points, 40, t.points[1])
+    print(t.points[50].x)
+    try items(mut t.items, t.items[2])
+    print(t.items.len, t.items[2].big.grid[39])
+    try points(mut t.points, t.points[1])
+    print(t.points[2].x)
+}
+fn main() -> mem.Error!void {
+    try whole(1)
+    try parts(1)
+    let text = [2]u8 { 1, 2 }
+    let shown = view(text)
+    mut r = Reader { text: shown, tree: try made(50), id: Ident { at: 6 } }
+    read(mut r, r.id, r.tree.points[1])
+}

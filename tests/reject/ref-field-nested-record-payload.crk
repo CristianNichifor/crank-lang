@@ -1,0 +1,11 @@
+// expect: E172
+// A record is not a payload when a record inside it holds a reference.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+type Outer { pick: Pick, n: u64 }
+
+enum Found { Some(Outer), None }
+
+fn main() { }

@@ -1,0 +1,9 @@
+// expect: E325
+// A record that holds a reference has no C form.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+export extern "C" fn probe(p: Pick) -> i32 { return 1 }
+
+fn main() { }

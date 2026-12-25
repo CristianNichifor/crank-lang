@@ -1,0 +1,10 @@
+// expect: E172
+// The record holds a view of the bytes that the callee changes.
+type Tree { bytes: Buffer(u8) }
+type Label { text: []u8, n: usize }
+fn change(t: mut Tree, label: Label) { buffer.truncate(mut t.bytes, 0) }
+fn f(t: mut Tree) {
+    let text = view(t.bytes)
+    change(mut t, Label { text, n: 1 })
+}
+fn main() {}

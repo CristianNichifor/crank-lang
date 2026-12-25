@@ -1,0 +1,9 @@
+// expect: E112
+// The index of a read may not shrink the buffer that is read.
+type Point { x: u32, y: u32 }
+type Tree { points: Buffer(Point), count: u32 }
+enum Kind { None, Number(u32) }
+fn next(t: mut Tree) -> usize { buffer.truncate(mut t.points, 0) return 0 }
+fn change(t: mut Tree, kind: Kind) { t.count = 0 }
+fn f(t: mut Tree) { change(mut t, Kind.Number(t.points[next(mut t)].x)) }
+fn main() {}

@@ -1,0 +1,42 @@
+// expect: E172
+// A record made in the argument of a spawned call is read until the join.
+import "base:mem"
+
+error Error { include mem.Error, include task.Error, No }
+
+type Machine { id: u64, names: Buffer(u8) }
+
+type Options { depth: u64 }
+
+type Run { machine: ref Machine, options: ref Options }
+
+fn new_machine(id: u64) -> Error!Machine {
+    mut heap = system_allocator()
+    mut names = try buffer.reserve(u8, mut heap, 4)
+    try buffer.push(mut names, id as u8)
+    return Machine { id, names: move names }
+}
+
+fn go(run: ref Run) -> u64 { return run.machine.id + run.options.depth }
+
+fn make(machine: ref Machine, options: ref Options) -> Run { return Run { machine: ref machine, options: ref options } }
+
+fn poke(machine: mut Machine) { machine.id = 0 }
+
+fn by_value(run: Run) -> u64 { return run.machine.id }
+
+fn eat(machine: Machine) { }
+
+fn work(executor: task.Executor) -> Error!u64 {
+    let m = try new_machine(1)
+    let o = Options { depth: 2 }
+    mut total: u64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, by_value(Run { machine: ref m, options: ref o })
+        eat(move m)
+        total = try task.join(move a)
+    }
+    return total
+}
+
+fn main() { print(work(task.sequential()) catch 0) }

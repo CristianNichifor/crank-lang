@@ -1,0 +1,15 @@
+// expect: E245
+// A record declared before a loop cannot be set to refer to the element of each round.
+import "base:mem"
+
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn last(list: ref Buffer(Options), first: ref Options) -> u64 {
+    mut keep = Pick { item: ref first }
+    for item in list { keep = Pick { item: ref item } }
+    return keep.item.depth
+}
+
+fn main() { }

@@ -1,0 +1,5 @@
+// expect: E172
+// A generic record holds no reference yet.
+type Box(comptime T: Type) { item: ref T }
+
+fn main() { }

@@ -1,0 +1,11 @@
+// expect: E245
+// A nested record cannot be rebuilt to refer to a part of the record around it.
+type Options { depth: u64 }
+
+type Inner { r: ref Options }
+
+type Outer { own: Options, inner: Inner }
+
+fn tie(out: mut Outer) { out.inner = Inner { r: ref out.own } }
+
+fn main() { }

@@ -175,6 +175,7 @@ class ProgramIR:
     binding_info: dict = field(default_factory=dict)
     analysis_stats: dict = field(default_factory=dict)
     task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
+    tokens_apart: dict = field(default_factory=dict)  # a function -> pairs of parameters that must show different host tokens (task_loans.py)
     arena_parameters: set = field(default_factory=set)  # functions whose callers decide which arenas a task holds
     source_native_only_token: object | None = None
     closure_environments: dict = field(default_factory=dict)  # closure signature -> its environment records

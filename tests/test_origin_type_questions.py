@@ -122,7 +122,7 @@ class OriginRepeatedWorkTest(unittest.TestCase):
     def test_intrinsic_sets_are_the_ones_each_call_built(self):
         self.assertEqual(origins.FIRST_ARGUMENT_MUTATORS, (
             BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"})
-            | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder.with_capacity_in", "bytes_move", "store_little_endian"}))
+            | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder.with_capacity_in", "slab_push", "slab_clear", "bytes_move", "store_little_endian"}))
         for name in ("arena", "arena_from_address", "system_allocator"):
             self.assertNotIn(name, origins.FIRST_ARGUMENT_MUTATORS)
         self.assertEqual(origins.INSPECTING_INTRINSICS, {

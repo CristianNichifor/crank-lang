@@ -442,12 +442,14 @@ The arguments of one call apply the same rule. A `mut` argument that names a
 field path of a record (`mut p.right`) holds only that path for the
 call, so another argument may read, view, or mutably pass, a place whose path
 diverges from it (`p.left[0]`, a `[]i32` view of `p.left`, `mut p.count`, or
-the element of an active `for mut item in p.left`). Places under an element
+the element of an active `for mut item in p.left`). What a call returns, a slice
+or a `ref`, reaches the paths of the call's arguments: `put(mut p.last, key(p.leaf, 2))`
+is accepted, and `put(mut p.last, whole(p))` is not, since `whole` may return any part of `p`. Places under an element
 alias compare at the innermost alias both share, so `add(mut pair.count,
-pair.left[0])` and `swap(mut item, mut p.count)` are admitted. Paths are tracked only for
-the call's own arguments: a call nested inside an argument sees each outer
-root whole, unless it is an inner call that may change the root (below). An argument that reaches the whole root (`p`), the same or a
-prefix path overlaps, unless it is a settled read (below): E112 in the
+pair.left[0])` and `swap(mut item, mut p.count)` are admitted. What an outer
+call lends as `mut` keeps its path for the calls nested in its later arguments. What
+it holds read-only they see whole. An inner call that may change the root has a
+rule of its own (below). An argument that reaches the whole root (`p`), the same or a prefix path overlaps, unless it is a settled read (below): E112 in the
 checker, E172 in the origin checker.
 
 The same holds for a record with view fields: `scan(mut p.tokens, p.text)` lends
@@ -471,30 +473,38 @@ holds that path until its last use, and a `mut` result holds the paths of its
 arguments (`let notes = mut notes_of(mut build.plan)` holds `build.plan`). Places
 whose path diverges (`build.records`) can be written and lent meanwhile. The
 same field, a prefix of it and the whole record keep E172 or, for a `mut` result, E715.
-A slice local (`let bytes = view(p.tokens)`) still holds the whole root.
+A slice local holds paths too: that of its place (`let bytes = view(p.tokens)`), or
+those of the arguments that the call it comes from can return. The same goes for a
+`ref` that a call returns and for a read-only `for` over such a view. A record made
+from the view holds the whole root.
 
 A `mut` argument is only an address until the callee starts. Arguments are
 evaluated left to right, so the place, its index operands and its bounds check
 come first, and then every later argument still sees the old value. A later
 argument may therefore read the lent root when it is a settled read:
 `buffer.push(mut xs, xs.len)`, `take(mut r, r.end)`,
-`add(mut xs[1], sum(view(xs)))`. All of these must hold:
+`add(mut xs[1], sum(view(xs)))`, `declare(mut t, Entry.Module(t.items[i].file))`,
+`move_to(mut t, t.items[i].at)`. All of these must hold:
 
-- its value and its parameter are a plain number or `bool`, passed by value.
-  Views, `ref` parameters, records, arrays and closure captures of the root
-  stay in use during the call and are refused;
+- its value and its parameter are plain data, passed by value: a number, a `bool`,
+  or an array, record or enum of them. The argument is copied before the callee
+  starts. A distinct type counts as its base. Views, `ref` parameters, values that
+  own something and closure captures of the root stay in use during the call and
+  are refused;
 - evaluating it only reads the root, or changes it in an inner call (below). It
   has no `move` of the root, and no call that could change it through a `using`
   context;
-- it is made of names, literals, fields, indexing, operators, casts, `try`,
-  `catch` with a plain fallback, and direct calls. Raw pointer operations,
-  foreign calls and calls of function values are refused.
+- it is made of names, literals (also of plain records, arrays and enums), fields,
+  indexing, operators, casts, `try`, `catch` with a plain fallback, and direct calls.
+  Raw pointer operations, foreign calls and calls of function values are refused.
 
 `Checker.mark_settled_read` decides this for both checkers, so they agree. A
-type parameter is not a plain number inside a generic body (E112); a buffer
+type parameter is not plain data inside a generic body (E112); a buffer
 intrinsic there is judged for each instance (E172). The order counts: a `mut`
-argument after a read of its root (`take(r.end, mut r)`) still overlaps. For
-every refused argument, bind the value with `let` before the call.
+argument after a read of its root (`take(r.end, mut r)`) still overlaps. Only a
+new plain value may come before it: the result of a call, an enum constructor or
+a literal of a record or an array (`put(Shape.Square(r.n), mut r)`). For every
+refused argument, bind the value with `let` before the call.
 
 An inner call may also take the lent root as `mut`:
 `push(mut p.out, try next(mut p))`, `buffer.push(mut p.out, next(mut p))`,
@@ -520,7 +530,12 @@ that parameter. No other argument may share its root except through disjoint
 field paths, provably disjoint subslices or a settled read that finishes
 before the call (E112). This includes roots nested in argument expressions
 and the `using` context. No read-only view of the root may remain live
-(E172). Bare slice views cannot be stored in mutable bindings (E170).
+(E172). Lending a local record that holds only plain data, storage of its own and
+read-only views writes the record, never the bytes that its views show. Other
+views of those bytes may be live, as `data` is in
+`while b.at < data.len { take(mut b) }` for a `b` made over `data`. The bytes
+stay pinned while `b` or a view of them is live.
+Bare slice views cannot be stored in mutable bindings (E170).
 View fields in records pin their backing storage while the record is live.
 Returned fields follow the origin rules below (E120, E245, E713, E714,
 E715, [stored views](docs/reference/stored-views.md)). There are no mutable
@@ -1380,6 +1395,27 @@ expression that fails (E172). A mutable alias keeps the value it points into ali
 It is stored in no array, buffer, context or closure, and a record with a `mut []T`
 field in no other value (E713, E122) (docs/reference/stored-views.md, slice 7).
 
+A field of a record that is not generic may be a reference, `item: ref T`, to a storable
+`T` that holds no view and no reference. The field is filled with `ref place` when the
+record is made, as in `Run { machine: ref m, options: ref o }`: a bare name, a temporary
+and a constant are refused, and the help shows the form (E714). It is fixed from then on
+(E245). The record is view-carrying and every rule above holds for it. It borrows each
+place its fields name as a whole: while the record is live, and while a reference, a view
+or a part taken out of it is live, also by a pattern, the place is not written, moved,
+replaced or lent `mut` (E715, E172, E112). It is returned only when it borrows `ref` and
+read-only slice parameters (E713), tasks may read through it, and nothing is written,
+moved or lent `mut` through the field. A call whose result holds a reference borrows
+every `ref` argument, also a number or a `bool`, which such a parameter takes by address.
+The record is no enum payload and no type argument, also not through a record that holds
+it, an alias, a distinct type or an inferred type argument (E172): an optional reference
+is not part of the language. A reference has no identity. The record is not printed
+(E193); `==` needs an `Equal` impl written by hand (E223), which compares what the
+references refer to; `impl Equal`, `Hash`, `Ordered` or `Describe` `from fields` is refused
+for a record that reaches a reference (E237), and so are `assert_equal` and the built-in
+`==` on it (E172). `mut` before a field type that is no view is an error (E172): only
+`mut []T` and `mut dyn Trait` fields and the fields of a context are written through
+(docs/reference/stored-views.md, "Reference fields").
+
 `match borrow PLACE` requires a stable local/parameter or scoped alias, with
 optional field/index projections. Its address and indices evaluate once. Calls,
 move/try temporaries and ambient contexts cannot serve as borrow roots. `borrow`
@@ -1457,8 +1493,9 @@ is a pointer payload, never a copy of T. Reference locals are immutable; shared
 copies keep the same roots. Projections and ref-parameter forwarding read the
 pointee; scalar arithmetic/inspection can copy scalar values. Mutation and owner
 transfer through a reference are rejected. Whole `E!ref T` printing and equality
-are rejected; no pointer identity API is defined. References cannot be stored in
-records, arrays, buffers or arbitrary enum payloads or passed as generic storage
+are rejected; no pointer identity API is defined. A record that is not generic may
+hold a reference in a field ("reference fields" above). References cannot be stored in
+generic records, arrays, buffers or enum payloads or passed as generic storage
 type arguments. Nested reference wrappers and public reference exports are excluded. A
 function with exactly one `mut` parameter may return `E!mut T`: each return is
 `return mut PLACE` rooted at that parameter (E393 otherwise, also for a second
@@ -4146,8 +4183,11 @@ the `Buffer(T)` layout and an id the `u32` layout on every backend.
 - `slab_reserve(T, mut allocator, capacity) -> mem.Error!Slab(T)` allocates;
   `slab_push(mut slab, value) -> mem.SlabError!Id(T)` appends and fails with `SlabFull` (`slab full`)
   at capacity, leaving the length and every existing id unchanged.
+- `slab_push` is a write to the slab, as `buffer.push` is to a buffer: no reference to the slab or an
+  element may be used after it (E172, E715).
 - `slab[id]` is a place (read, write, field access); `slab.len` is a
-  `usize`; `slab_clear(mut slab)` sets the length to zero.
+  `usize`; `slab_clear(mut slab)` sets the length to zero. It is a write to every element:
+  no reference to one may be used after it (E172, E715).
 - Only `slab_push` creates an id. An id has no literal, no cast and no
   arithmetic; `==` and `!=` compare ids, and `id_index(id) -> usize` reads
   the index for printing and hashing. `print` rejects an id and any value
@@ -5075,9 +5115,14 @@ not run, so it ends no loan.
 | `move` of an owner | nothing: the caller no longer has it |
 | a view, `ref`, a `ref` capture, a record or enum that holds a view | read the same storage; changing or moving it is E172 |
 | `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
-| a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
+| a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` and through another view or reference field of the same record |
 | `host.DirectoryAccess`, `host.AnywhereAccess` or `host.ProcessAccess`, which only start a path or a program (`impl task.Shareable` in `core/host.crk`) | use it too |
 | `ref atomic.AtomicCell(T)`, or a `ref` to a record that holds one | load, store, swap, compare-exchange and add to the cell too; every other field stays read-only |
+
+A call may not give one such token twice to a function that uses the two parameters in
+tasks that run at once, itself or through its own calls: `both(out, out)` is E172 at the
+call. The compiler keeps the pairs of parameters with the function, so the function is
+accepted and calls with two different tokens stay legal.
 
 Two properties of a type name these rules. Both live in `base:task`, and the compiler
 derives both from the fields; a program does not write `impl` for them:

@@ -1,0 +1,11 @@
+// expect: E245
+// A callee cannot make its mut parameter refer to another place: the caller would not pin it.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+type State { n: u64, env: ref Options }
+
+fn tie(s: mut State, o: ref Options) { s = State { n: 1, env: ref o } }
+
+fn main() { }

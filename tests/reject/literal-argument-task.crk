@@ -1,0 +1,14 @@
+// expect: E112
+// The arguments of a spawned task may read what it borrows, but not change it.
+enum Kind { None, Number(i64) }
+fn bump(total: mut i64, by: Kind) -> task.Error!i64 { total += 1 return total }
+fn next(total: mut i64) -> i64 { total += 1 return total }
+fn spawned() -> task.Error!i64 {
+    mut total: i64 = 3
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let _a = try spawn tasks, bump(mut total, Kind.Number(total))
+        let _b = try spawn tasks, bump(mut total, Kind.Number(next(mut total)))
+    }
+    return total
+}
+fn main() { print(spawned() catch -1) }

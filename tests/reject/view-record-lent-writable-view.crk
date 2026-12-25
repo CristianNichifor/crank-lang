@@ -1,0 +1,13 @@
+// expect: E172
+// This record can write one of the arrays it shows, so neither may be read through another name.
+type Copy { from: []u8, to: mut []u8, at: usize }
+fn step(c: mut Copy) {
+    c.to[c.at] = c.from[c.at]
+    c.at += 1
+}
+fn f(from: []u8, to: mut []u8) {
+    mut c = Copy { from, to: to[0..], at: 0 }
+    step(mut c)
+    print(from[0])
+}
+fn main() {}

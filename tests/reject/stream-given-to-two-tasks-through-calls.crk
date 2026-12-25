@@ -1,0 +1,18 @@
+// expect: E172
+// The tasks are two calls further on, and the callers in between change the order.
+import "core:host"
+
+error Error { include task.Error }
+fn say(stream: ref host.Stream) -> bool { return host.can_write(stream) }
+fn both(left: ref host.Stream, right: ref host.Stream, ex: task.Executor) -> Error!void {
+    try task_scope tasks = task.scope(ex, task.Policy.join_all) {
+        let a = try spawn tasks, say(left)
+        let b = try spawn tasks, say(right)
+    }
+}
+fn turned(first: ref host.Stream, n: u64, second: ref host.Stream, ex: task.Executor) -> Error!void {
+    if n > 0 { try turned(second, n - 1, first, ex) return }
+    try both(second, first, ex)
+}
+fn go(stream: ref host.Stream, ex: task.Executor) -> Error!void { try turned(stream, 3, stream, ex) }
+fn main() { }

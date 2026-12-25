@@ -19,6 +19,7 @@ class Loan:
     root: int
     place: tuple | None
     exclusive: bool
+    token: bool  # holds a host token, which one task uses at a time
     task: tuple
     origin: Token = field(compare=False)  # diagnostic only, never changes loan identity
 
@@ -83,6 +84,10 @@ class TaskTypes:
         record = self.records.get(ty.name)
         return (record is not None and bool(record.attrs.get("capability")) and not record.attrs.get("shareable")
                 and any(field.attrs.get("private") for field in record.children))
+
+    def shown_token(self, ty):
+        """A view, reference or closure through which a host token is reached: another one may show the same token."""
+        return (ty.name in {"ref", "slice"} or ty.name in self.environments) and self.holds(ty, TaskTypes.host_token) is not None
 
 
 def not_givable(types, ty, found):
@@ -238,6 +243,107 @@ def view_field(origins, place):
     return field is not None and (field.attrs["type"].name == "slice" or origins.view_value(field.attrs["type"]))
 
 
+def step_type(origins, place, count):
+    """The type of place after count steps of its path, or None."""
+    ty = origins.info[place[0]]["type"]
+    for step in place[1][:count]:
+        if isinstance(step, str):
+            while ty is not None and ty.name not in origins.ir.records: ty = ty.elem
+            ty = ty and next((field.attrs["type"] for field in origins.ir.records[ty.name].children if field.value == step), None)
+        else:
+            while ty is not None and ty.name == "ref": ty = ty.elem
+            ty = ty and ty.elem
+        if ty is None: return None
+    return ty
+
+
+def tokens_apart(origins, left, right):
+    """Whether two places that are apart also show different host tokens. Two read-only fields of a record may
+    show one stream, so the places must part inside one binding, and no part may reach a token through a view."""
+    outer = origins.place_chain(right)
+    for a in origins.place_chain(left):
+        for b in outer:
+            if a[0] != b[0]: continue
+            count = next((at for at, (x, y) in enumerate(zip(a[1], b[1]), 1) if x != y), None)
+            if count is None: return False
+            parts = [step_type(origins, place, count) for place in (a, b)]
+            return all(ty is not None and origins.task_types.holds(ty, TaskTypes.shown_token) is None for ty in parts)
+    return False
+
+
+class TokenPairs:
+    """The parameters of a function that must show different host tokens: a task holds what one shows while other
+    code of the function, or another task, uses the other. Two parameters are two roots to the function, so only
+    its caller can see that both show one token. A pair goes on to the callers that pass parameters of their own."""
+    def __init__(self, origins):
+        self.pairs, self.calls, self.positions = {}, {}, {}  # not origins: a cycle would keep the program of a finished request
+        self.active = any(origins.task_types.host_token(Ty(name)) for name in origins.ir.records)
+
+    def token(self, origins, root):
+        return root >= 0 and origins.task_types.holds(origins.info[root]["type"], TaskTypes.host_token) is not None
+
+    def parameters(self, origins, roots):
+        """The positions of the parameters of this function among roots."""
+        info = origins.info
+        return {info[root]["parameter"] for root in roots if self.token(origins, root) and info[root]["kind"] == "parameter"}
+
+    def beside(self, origins, roots):
+        """What is read or written here is used while tasks hold their loans."""
+        used, held = self.parameters(origins, roots), self.parameters(origins, {loan.root for loan in origins.task_loans if loan.token})
+        found = {(min(a, b), max(a, b)) for a in used for b in held if a != b}
+        if found: self.pairs.setdefault(origins.function.value, set()).update(found)
+
+    def call(self, origins, node, function, arguments, reached):
+        """Remember where each argument that shows a host token leads: a pair of the callee may be found later."""
+        name = function.value
+        positions = self.positions.get(name)
+        if positions is None:
+            positions = self.positions[name] = [index for index, parameter in enumerate(function.attrs["params"]) if not parameter.attrs["comptime"]
+                and origins.task_types.holds(parameter.attrs["type"], TaskTypes.host_token) is not None]
+        if len(positions) < 2 or len(arguments) != len(function.attrs["params"]): return
+        shown = {}
+        for index in positions:
+            actual = arguments[index]
+            while actual.kind == "prefix" and actual.value in {"mut", "ref", "move"}: actual = actual.children[0]
+            owner = origins.place_identity(actual)
+            shown[index] = place_of(origins, actual), {root for root in reached[index] | {owner} - {None} if self.token(origins, root)}
+        call = self.calls.setdefault(origins.function.value, {}).setdefault(id(node), (node, name, arguments, {}))[3]
+        for a in positions:
+            for b in positions:
+                if a >= b: continue
+                (left, left_roots), (right, right_roots) = shown[a], shown[b]
+                apart = left is not None and right is not None and tokens_apart(origins, left, right)
+                same, passed = call.setdefault((a, b), (set(), set()))
+                if not apart: same |= left_roots & right_roots
+                passed |= {(min(x, y), max(x, y)) for x in self.parameters(origins, left_roots) for y in self.parameters(origins, right_roots) if x != y}
+
+    def settle(self, origins):
+        """Carry the pairs from callees to callers, then refuse a call that gives one token twice."""
+        ir = origins.ir
+        for name, facts in ir.imported.items():
+            if facts.apart: self.pairs[name] = set(facts.apart)
+        grown = bool(self.pairs)
+        while grown:
+            grown = False
+            for caller, calls in self.calls.items():
+                for _, callee, _, shown in calls.values():
+                    found = {pair for wanted in self.pairs.get(callee, ()) if wanted in shown for pair in shown[wanted][1]}
+                    if not found <= self.pairs.get(caller, set()):
+                        self.pairs.setdefault(caller, set()).update(found)
+                        grown = True
+        for name in self.pairs: ir.tokens_apart[name] = tuple(sorted(self.pairs[name]))
+        for caller in ir.functions:
+            for node, callee, arguments, shown in self.calls.get(caller, {}).values():
+                for a, b in sorted(self.pairs.get(callee, ())):
+                    if not shown.get((a, b), ((),))[0]: continue
+                    first, second = (ir.functions[callee].attrs["params"][index] for index in (a, b))
+                    root = origins.info[min(shown[a, b][0])]["name"]
+                    raise Fault("E172", f"The function called here uses {spelled(first.value)} and {spelled(second.value)} in tasks that run at once, "
+                                f"and both may be the same host token of {root}, which has a position", arguments[b].token,
+                                "Give each task a token of its own, or do the work one after the other.",
+                                notes=(("The other argument is here", arguments[a].token),))
+
+
 def lend(origins, node, function, arguments, roots):
     """Check the arguments of a spawned call and hold what they reach for the task."""
     from crank_lang.frontend.task_forms import FLAG
@@ -263,16 +369,16 @@ def lend(origins, node, function, arguments, roots):
         if TEMPORARY in reached and shows_view or not held and STATIC not in reached and (shows_view or by_address and origins.keeps_storage(actual)):
             raise Fault("E304", "This value is not task.Givable: it ends with the statement, before the task does", argument.token,
                         "Bind it with let first and pass the local.")
-        exclusive = (lent or origins.writes_through(ty)
-                     or origins.task_types.holds(ty, TaskTypes.host_token) is not None)
+        token = origins.task_types.holds(ty, TaskTypes.host_token) is not None
+        exclusive = lent or origins.writes_through(ty) or token
         for root in held:
             known = place is not None and place[1] and (  # an element alias of a loop names one element for the whole scope
                 place[0] in origins.iterations and root in {place[0], *origins.views.get(place[0], ())}
                 or place[0] == root and root not in origins.views or root in origins.reached_roots(place)
                 or view_field(origins, place))
-            loans.append(Loan(root, place if known else None, exclusive, task, argument.token))
+            loans.append(Loan(root, place if known else None, exclusive, token, task, argument.token))
         # An allocator_of local: its owner stays as it is, but others may read it.
-        loans += [Loan(root, None, False, task, argument.token) for root in origins.allocator_owners.get(owner, ()) if root >= 0]
+        loans += [Loan(root, None, False, False, task, argument.token) for root in origins.allocator_owners.get(owner, ()) if root >= 0]
     origins.task_loans = (*origins.task_loans, *loans)
     origins.ir.task_functions.add(origins.function.value)
     node.attrs["task_holds"] = sorted({loan.root for loan in loans})  # arena_provenance.py and the life of the handle
@@ -287,11 +393,15 @@ def check(origins, roots, node, write):
     identity = origins.place_identity(node)
     roots = roots | ({identity} - {None})
     place = place_of(origins, node)
+    touched = origins.place_nodes.get(id(node), node).attrs.get("resolved")
+    reads_token = touched is None or origins.task_types.holds(touched, TaskTypes.host_token) is not None
+    if reads_token: origins.token_pairs.beside(origins, roots)
     for loan in sorted(origins.task_loans, key=lambda loan: loan.root != identity):  # names the place itself if it can
         if loan.root not in roots or not (write or loan.exclusive): continue
         # Indices on opposite sides of a descriptor rebind have different bases.
         held_place = None if loan in origins.rebound_task_loans else loan.place
-        if place is not None and held_place is not None and origins.places_apart(place, held_place): continue
+        if place is not None and held_place is not None and origins.places_apart(place, held_place):
+            if not loan.token or not reads_token or tokens_apart(origins, place, held_place): continue
         root, path = held_place or (loan.root, ())
         name = origins.info[root]["name"] + "".join(f".{part}" if isinstance(part, str) else f"[{part}]" for part in path)
         task = loan.task[0]

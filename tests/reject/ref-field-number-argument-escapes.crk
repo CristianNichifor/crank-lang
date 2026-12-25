@@ -1,0 +1,14 @@
+// expect: E713
+// A reference to a number in a local record cannot leave, also when all the views of that record are static.
+type Cursor { text: []u8, at: usize }
+
+type At { n: ref usize }
+
+fn make(n: ref usize) -> At { return At { n: ref n } }
+
+fn bad() -> At {
+    let cursor = Cursor { text: "abc", at: 3 }
+    return make(cursor.at)
+}
+
+fn main() { }

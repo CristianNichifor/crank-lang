@@ -1,0 +1,12 @@
+// expect: E715
+// The source may be read beside the record, but not written.
+type Bits { data: []u8, at: usize }
+fn take(b: mut Bits) { b.at += 1 }
+fn renew(b: mut Bits) { b = Bits { data: "new", at: 0 } }
+fn main() {
+    mut bytes = [2]u8 { 1, 2 }
+    mut b = Bits { data: bytes[0..], at: 0 }
+    take(mut b)
+    bytes[0] = 3
+    print(b.data[0])
+}

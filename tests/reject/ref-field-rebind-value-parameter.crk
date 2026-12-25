@@ -1,0 +1,9 @@
+// expect: E245
+// A mut parameter is not set to a record that another parameter holds.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn set(p: mut Pick, other: Pick) { p = other }
+
+fn main() { }

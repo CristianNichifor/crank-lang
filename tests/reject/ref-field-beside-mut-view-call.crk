@@ -1,0 +1,12 @@
+// expect: E112
+// A call that makes such a record cannot be given a value and a writable view of it.
+type Pair { all: ref [4]u8, out: mut []u8 }
+
+fn pair(all: ref [4]u8, out: mut []u8) -> Pair { return Pair { all: ref all, out } }
+
+fn main() {
+    mut bytes = [4]u8 { 1, 2, 3, 4 }
+    mut p = pair(bytes, mut bytes[0..])
+    p.out[0] = 9
+    print(p.all[0])
+}

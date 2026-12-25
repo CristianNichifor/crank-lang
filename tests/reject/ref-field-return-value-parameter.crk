@@ -1,0 +1,9 @@
+// expect: E713
+// A parameter passed by value ends with the call, so a returned record cannot refer to it.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn bad(o: Options) -> Pick { return Pick { item: ref o } }
+
+fn main() { }

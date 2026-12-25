@@ -1,0 +1,14 @@
+// expect: E715
+// A push changes the length that a record sees through its reference.
+import "base:mem"
+
+error Error { include mem.Error, include mem.SlabError }
+type Options { depth: u64 }
+type Pick { all: ref Slab(Options) }
+fn main() -> Error!void {
+    mut heap = system_allocator()
+    mut all = try slab_reserve(Options, mut heap, 2)
+    let pick = Pick { all: ref all }
+    let id = try slab_push(mut all, Options { depth: 4 })
+    print(pick.all.len, all[id].depth)
+}

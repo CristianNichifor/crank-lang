@@ -1,0 +1,15 @@
+// expect: E172
+// The caller may have built both fields over one stream.
+import "core:host"
+
+error Error { include task.Error }
+type Out { stream: ref host.Stream }
+type Two { a: Out, b: Out }
+fn say(out: Out) -> bool { return host.can_write(out.stream) }
+fn go(two: Two, ex: task.Executor) -> Error!void {
+    try task_scope tasks = task.scope(ex, task.Policy.join_all) {
+        let left = try spawn tasks, say(two.a)
+        let right = try spawn tasks, say(two.b)
+    }
+}
+fn main() { }

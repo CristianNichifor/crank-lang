@@ -1,0 +1,10 @@
+// expect: E172
+// No field of a record reaches what a mut view field of it can write.
+type Pair { all: ref [4]u8, out: mut []u8 }
+
+fn main() {
+    mut bytes = [4]u8 { 1, 2, 3, 4 }
+    mut p = Pair { all: ref bytes, out: bytes[0..] }
+    p.out[0] = 9
+    print(p.all[0])
+}

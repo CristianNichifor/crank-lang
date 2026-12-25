@@ -1,0 +1,9 @@
+// expect: E713
+// A record that holds a reference is not an element of a view.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn sum(all: []Pick) -> u64 { return all.len as u64 }
+
+fn main() { }

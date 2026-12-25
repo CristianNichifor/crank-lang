@@ -1,0 +1,13 @@
+// expect: E245
+// A local record cannot be rebuilt by a call over its own number.
+type Count { count: u64, r: ref u64 }
+
+fn make(count: u64, n: ref u64) -> Count { return Count { count, r: ref n } }
+
+fn main() {
+    let n: u64 = 3
+    mut c = make(7, n)
+    c = make(1, c.count)
+    c.count = 9
+    print(c.r)
+}

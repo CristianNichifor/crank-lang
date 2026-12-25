@@ -241,7 +241,7 @@ def _may_call_equal(ty, decls, written):
 def _equal_advice(name, owner, decls):
     """How a field of type name in owner can be compared. == does not apply to a distinct type, with or without an impl."""
     if decls[name].attrs.get("distinct"): return f"write equal() for {owner} by hand"
-    return f"add impl Equal for {name} from fields, or write equal() by hand"
+    return f"add impl Equal for {name} from fields, or write equal() by hand (only by hand if {name} holds a reference)"
 
 
 def _distinct_advice(trait, name, decl):
@@ -725,6 +725,30 @@ def _check_derived_equal(checker, derived, equal_impls):
     checker.diagnostics.append(Diagnostic("E229", message, derived.token, ""))
 
 
+def refuse_derived_references(checker):
+    """E237 for an impl from fields of a record that reaches a reference, which has no identity to
+    compare, order, hash or describe (SPEC.md, "Reference fields"). The type may be from another module."""
+    methods = {"Describe": "describe", "Equal": "equal", "Hash": "hash", "Ordered": "less"}
+    for fn in checker.functions.values():
+        trait = "Equal" if fn.attrs.get("from_fields") else fn.attrs.get("derived_trait")
+        if trait is None: continue
+        head = impl_self_type(fn)
+        record = checker.data.templates.get(head.name) or checker.records.get(head.name)
+        if record is None or record.kind != "type": continue
+        # A generic record names its references only through a plain record: ref T and Box(T) hold none.
+        field = next((f for f in record.children if f.attrs["type"].name == "ref" or f.attrs["type"].name in checker.records
+                      and not f.attrs["type"].args and checker.holds_reference(f.attrs["type"])), None)
+        if field is None: continue
+        ty = field.attrs["type"]
+        what = "is a reference" if ty.name == "ref" else f"has type {show(checker, ty)}, which holds a reference"
+        checker.diagnostics.append(Diagnostic(
+            "E237", f"Field {field.value} of {show(checker, head)} {what}, so {trait} cannot be implemented from fields; "
+            f"write {methods[trait]}() by hand and read what the reference refers to", field.token, ""))
+        # The generated body and the need for Equal would only repeat this error.
+        fn.attrs["instance_checked"] = True
+        fn.attrs.pop("derived_trait", None)
+
+
 def index(checker):
     """Impl and dispatcher tables, built once module resolution is done."""
     methods, dispatch, heads = {}, {}, {}
@@ -748,6 +772,7 @@ def index(checker):
         if tag: dispatch[tag] = fn
     checker.trait_methods, checker.trait_dispatch = methods, dispatch
     refuse_task_property_impls(checker)
+    refuse_derived_references(checker)
     if "cleanup" in methods:
         # A Cleanup type owns even with no owning field, and every ownership question
         # the body checker asks (copy, replace, capture, element kind) needs to know.

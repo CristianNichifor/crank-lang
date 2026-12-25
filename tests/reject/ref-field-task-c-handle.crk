@@ -1,0 +1,15 @@
+// expect: E304
+// The record refers to a C handle, and nothing says that two threads may use it.
+import "base:c"
+
+error Error { include task.Error }
+extern "C" type Db;
+type Store { db: MutPtr(Db) }
+type Run { store: ref Store, n: u64 }
+fn size(run: Run) -> u64 { return run.n }
+fn go(run: Run, ex: task.Executor) -> Error!void {
+    try task_scope tasks = task.scope(ex, task.Policy.join_all) {
+        let a = try spawn tasks, size(run)
+    }
+}
+fn main() { }

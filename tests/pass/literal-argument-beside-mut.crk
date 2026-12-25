@@ -1,0 +1,157 @@
+// A record, array or enum literal copies its parts, so a later argument may build one from what an earlier
+// argument lends as mut. Each callee overwrites and frees what the literal was read from before it prints it.
+import "base:mem"
+import "core:option"
+
+type Point { x: u32, y: u32 }
+type Span { start: u32, at: Point, size: [3]u32 }
+enum Kind { None, Number(u32), Pair { a: u32, b: u32 }, At(Point), Sizes([3]u32), Wide(Span) }
+type Node { value: u32, kind: Kind, at: Point }
+type Tree { nodes: Buffer(Node), others: Buffer(Node), sizes: Buffer(u32), count: u32, at: Point, fixed: [3]u32, kind: Kind }
+type Reader { text: []u8, nodes: Buffer(Node), at: u32 }
+
+fn show(kind: Kind) {
+    match kind {
+        Kind.None { print("none") }
+        Kind.Number(n) { print("number", n) }
+        Kind.Pair { a, b } { print("pair", a, b) }
+        Kind.At(q) { print("at", q.x, q.y) }
+        Kind.Sizes(s) { print("sizes", s[0], s[1], s[2]) }
+        Kind.Wide(w) { print("wide", w.start, w.at.x, w.at.y, w.size[2]) }
+    }
+}
+fn node(value: u32) -> Node { return Node { value, kind: Kind.Number(value + 1), at: Point { x: value + 2, y: value + 3 } } }
+fn filled(n: usize, value: u32) -> mem.Error!Buffer(Node) {
+    mut heap = system_allocator()
+    mut nodes = try buffer.reserve(Node, mut heap, n)
+    for i in 0..n { try buffer.push(mut nodes, node(value + i as u32 * 10)) }
+    return move nodes
+}
+// Writes and frees everything that the argument was read from, before the argument is used.
+fn wipe(tree: mut Tree) {
+    tree.nodes = filled(1, 900) catch return
+    tree.others = filled(1, 900) catch return
+    tree.count = 901
+    tree.at = Point { x: 902, y: 903 }
+    tree.fixed = [3]u32 { 904, 905, 906 }
+    tree.kind = Kind.None
+}
+fn put(tree: mut Tree, kind: Kind) { wipe(mut tree) show(kind) }
+fn put_point(tree: mut Tree, q: Point) { wipe(mut tree) print("point", q.x, q.y) }
+fn put_span(tree: mut Tree, s: Span) { wipe(mut tree) print("span", s.start, s.at.x, s.at.y, s.size[0], s.size[1], s.size[2]) }
+fn put_sizes(tree: mut Tree, s: [3]u32) { wipe(mut tree) print("array", s[0], s[1], s[2]) }
+fn put_some(tree: mut Tree, s: option.Option(u32)) { wipe(mut tree) print("some", option.unwrap_or(u32, s, 7)) }
+fn put_two(tree: mut Tree, a: Kind, n: u32, b: Kind) { wipe(mut tree) show(a) print(n) show(b) }
+fn put_node(nodes: mut Buffer(Node), kind: Kind) { nodes[0] = node(1) buffer.truncate(mut nodes, 0) show(kind) }
+fn change(one: mut Node, kind: Kind) { one = node(500) show(kind) one.kind = kind }
+fn turn(q: mut Point, r: Point) { q.x = r.y q.y = r.x }
+fn both(a: mut Point, r: Point, b: mut Point, s: Point) { a.x = 0 b.x = 0 a = s b = r }
+fn scalar(n: mut u32, kind: Kind) { n = 77 show(kind) }
+fn first(nodes: ref Buffer(Node), i: usize) -> Node { return nodes[i] }
+fn at_of(nodes: ref Buffer(Node), i: usize) -> mem.Error!Node { return nodes[i] }
+fn step(tree: mut Tree) -> u32 { tree.count += 1 return tree.count }
+fn grow(tree: mut Tree) -> u32 { tree.nodes = filled(5, 100) catch return 0 return tree.nodes[4].value }
+fn put_in(nodes: mut Buffer(Node), kind: Kind) { print(nodes.len) nodes[0].kind = kind show(nodes[0].kind) }
+
+fn start() -> mem.Error!Tree {
+    mut heap = system_allocator()
+    return Tree { nodes: try filled(3, 10), others: try filled(3, 50), sizes: try buffer.fill(mut heap, 3, 4 as u32),
+        count: 5, at: Point { x: 6, y: 7 }, fixed: [3]u32 { 1, 2, 3 }, kind: Kind.Pair { a: 8, b: 9 } }
+}
+
+fn trees(i: usize) -> mem.Error!void {
+    mut a = try start()
+    put(mut a, Kind.Number(a.nodes[i].value))
+    mut b = try start()
+    put(mut b, Kind.Pair { b: b.count, a: b.nodes[i].at.y })
+    mut c = try start()
+    put(mut c, Kind.At(c.nodes[i].at))
+    mut d = try start()
+    put(mut d, Kind.At(d.at))
+    mut e = try start()
+    put(mut e, Kind.Sizes(e.fixed))
+    mut f = try start()
+    put(mut f, Kind.Wide(Span { start: f.count, at: f.others[i].at, size: f.fixed }))
+    mut g = try start()
+    put_point(mut g, Point { x: g.at.y, y: g.at.x })
+    mut h = try start()
+    put_span(mut h, Span { start: h.nodes.len as u32, at: h.at, size: [3]u32 { h.count, h.fixed[2], h.sizes[i] } })
+    mut j = try start()
+    put_sizes(mut j, [3]u32 { j.count, j.fixed[1], j.nodes[i].value })
+    mut k = try start()
+    put_some(mut k, option.Option.Some(k.count))
+    mut l = try start()
+    put_point(mut l, first(l.nodes, i).at)
+    mut m = try start()
+    put(mut m, (try at_of(m.nodes, i)).kind)
+    mut n = try start()
+    put_two(mut n, Kind.At(n.at), n.count, Kind.Number(first(n.others, i).value))
+    mut o = try start()
+    put(mut o, Kind.At(first(o.nodes, i).at))
+}
+
+fn elements(i: usize) -> mem.Error!void {
+    mut a = try start()
+    put_node(mut a.nodes, Kind.At(a.nodes[i].at))
+    mut b = try start()
+    change(mut b.nodes[i], Kind.Pair { a: b.nodes[i].value, b: b.nodes[0].value })
+    show(b.nodes[i].kind)
+    turn(mut b.at, Point { x: b.at.x, y: b.at.y })
+    print(b.at.x, b.at.y)
+    turn(mut b.nodes[i].at, Point { x: b.nodes[i].at.x, y: b.nodes[i].at.y })
+    print(b.nodes[i].at.x, b.nodes[i].at.y)
+    both(mut b.at, Point { x: b.at.y, y: b.at.x }, mut b.nodes[0].at, Point { x: b.nodes[0].at.y, y: b.at.x })
+    print(b.at.x, b.at.y, b.nodes[0].at.x, b.nodes[0].at.y)
+    // The item is made before the buffer grows or loses the element that it was read from.
+    for _ in 0..6 { try buffer.push(mut b.nodes, Node { value: b.nodes[i].value + 1, kind: Kind.At(b.nodes[i].at), at: b.nodes[0].at }) }
+    show(b.nodes[8].kind)
+    let old = buffer.replace(mut b.nodes, i, Node { value: b.nodes[i].at.x, kind: Kind.Number(b.nodes[i].value), at: Point { x: b.nodes[i].at.y, y: b.nodes[i].value } })
+    print(old.value, b.nodes[i].value, b.nodes[i].at.x, b.nodes[i].at.y)
+    show(b.nodes[i].kind)
+    mut n: u32 = 3
+    scalar(mut n, Kind.Pair { a: n, b: n + 1 })
+    print(n)
+}
+
+// A call inside the literal changes the tree before the outer call starts.
+fn inner() -> mem.Error!void {
+    mut a = try start()
+    put_in(mut a.nodes, Kind.Number(grow(mut a)))
+    put_in(mut a.nodes, Kind.Pair { a: step(mut a), b: a.count })
+    put_in(mut a.nodes, Kind.Pair { b: a.count, a: step(mut a) + a.count })
+    put_in(mut a.nodes, Kind.Wide(Span { start: grow(mut a), at: a.at, size: [3]u32 { step(mut a), step(mut a), a.count } }))
+    scalar(mut a.count, Kind.Pair { a: step(mut a), b: step(mut a) })
+    print(a.count)
+    try buffer.push(mut a.nodes, Node { value: grow(mut a), kind: Kind.None, at: a.nodes[4].at })
+    print(a.nodes.len, a.nodes[5].value, a.nodes[5].at.x)
+}
+
+fn views(text: []u8, i: usize) -> mem.Error!void {
+    mut r = Reader { text, nodes: try filled(3, 10), at: 1 }
+    look(mut r, Kind.Pair { a: r.nodes[i].value, b: r.text[r.at as usize] as u32 })
+}
+fn look(r: mut Reader, kind: Kind) { r.at = 9 r.nodes = filled(1, 1) catch return show(kind) }
+
+// The inner call changes its own number and reads the length that the outer call lends.
+type Place { x: usize }
+fn added(n: mut usize, by: usize) -> usize {
+    n += by
+    return n
+}
+fn places() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut points = try buffer.reserve(Place, mut heap, 1)
+    mut n: usize = 1
+    try buffer.push(mut points, Place { x: added(mut n, n + points.len) })
+    try buffer.push(mut points, Place { x: added(mut n, n + points.len) })
+    print("places", points[0].x, points[1].x, points.len, n)
+}
+
+fn main() -> mem.Error!void {
+    try trees(1)
+    try elements(1)
+    try inner()
+    try views("abc", 2)
+    try places()
+    assert_equal(live_allocations(), 0)
+}

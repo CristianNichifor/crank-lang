@@ -697,8 +697,10 @@ NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INT
 # new one cannot be known to one pass and missing from another (tests/test_builtin_registry.py).
 FLOAT_BITS_INTRINSICS = frozenset({"f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits"})
 PURE_SCALAR_INTRINSICS = NUMERIC_INTRINSICS | FLOAT_BITS_INTRINSICS | {"sqrt"}
-# What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
+# What a plain argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
+# The literals of a new value, which may stand there when their type is plain_data.
+_NEW_VALUES = frozenset({"record", "array", "variant"})
 SETTLED_READ_INTRINSICS = having("settled_read")
 RESERVED_DECLARATIONS = TYPES | having("reserved")
 
@@ -1145,6 +1147,16 @@ def expression_children(node):
         if fields:
             return [*node.children, *fields.values()]
     return node.children
+
+
+# A let ends the read of a number, but a view that is bound still refers to the storage.
+KEPT_VIEW = "A let does not help here: the view would still refer to this storage. Pass only the field that is read, or copy what the view shows first."
+
+
+def operand_nodes(node):
+    """The children of a checked expression, and the values of the fields of a record literal."""
+    fields = node.attrs.get("fields") if node.kind == "record" else None
+    return [*node.children, *fields.values()] if fields else node.children
 
 
 # Token kinds in match order, each with the pattern of its spellings.
@@ -3024,7 +3036,7 @@ def entry_result(ty):
     return (ty.elem if ty.name == "error" else ty) in {VOID, Ty("i32")}
 
 def holds_view(root, declaration_of, fields_of, known):
-    """Whether a record or enum reaches a slice or borrowed trait field, through
+    """Whether a record or enum reaches a slice, reference or borrowed trait field, through
     records and enums at any depth. A container is not entered: it stores no view.
     known keeps the answers per type; one that met a name without a declaration
     (a type parameter, an instance still to come) is not kept. The walk has its own
@@ -3040,7 +3052,7 @@ def holds_view(root, declaration_of, fields_of, known):
             if declaration is None: complete = False
             elif declaration.kind in {"type", "enum"}:
                 for field, held in fields_of(ty):
-                    if held.name == "slice" or field.attrs.get("dyn_trait"): found = True
+                    if held.name == "slice" or held.name == "ref" or field.attrs.get("dyn_trait"): found = True
                     elif (held.elem is None and held not in parents and held.name not in TYPES
                           and held.name not in RAW_POINTER_TYPES):
                         parents[held] = ty
@@ -3065,6 +3077,21 @@ class ViewTypes:
         return declaration is not None and declaration.kind == "type" and self.holds_view(ty)
     def holds_view(self, ty):
         return holds_view(ty, self.value_declaration, self.value_fields, self.__dict__.setdefault("_views_held", {}))
+    def holds_reference(self, ty):
+        """Whether a record reaches a ref T field, through records by value at any depth. Such a record is
+        no payload and no type argument, which would be an optional reference by another name."""
+        known = self.__dict__.setdefault("_references_held", {})
+        if ty not in known:
+            found, seen, pending = False, set(), [ty]
+            while pending and not found:
+                held = pending.pop()
+                if not isinstance(held, Ty) or held in seen: continue
+                seen.add(held)
+                # A container is not entered: it stores no such record (E713).
+                if held.name == "ref": found = True
+                elif held.elem is None and self.holds_view(held): pending += [part for _, part in self.value_fields(held)]
+            known[ty] = found
+        return known[ty]
     def mut_view_record(self, ty):
         """A record with at least one writable slice field."""
         return self.view_record(ty) and any(held.name == "slice" and field.attrs.get("mutable") for field, held in self.value_fields(ty))
@@ -3276,6 +3303,23 @@ class Checker(ViewTypes):
         binding = self.lookup(n.value, n)
         if binding.borrowed_alias or binding.ty.name not in {"slice", "array"}: return None
         return n.value
+    def mut_field(self, field):
+        """mut before a field type that is no view: it was read and ignored, and the spelling is kept free."""
+        held = self.type_display(field.attrs["type"])
+        self.fail("E172", f"A record cannot hold mut {held}", field,
+                  f"Only a view may be writable, as in {field.value}: mut []T or {field.value}: mut dyn Trait. "
+                  + (f"A reference field only reads: write {field.value}: {held}." if field.attrs["type"].name == "ref"
+                     else f"Write {field.value}: {held} to store the value itself."))
+    def reference_field(self, field, value):
+        """A reference field is filled with ref and a place: the literal shows what it borrows."""
+        place = value.children[0] if value.kind == "prefix" and value.value == "ref" else None
+        if place is not None and self.field_path(place)[0].kind == "name": return
+        named = value.kind == "name" or value.kind == "member" and self.root(value) is not None
+        self.fail("E714", f"Reference field {field.value} must borrow a named place with ref", value,
+                  f"Write {field.value}: ref {self.place_text(value)}." if named and place is None
+                  else f"Bind the value to a local first, as in let kept = ..., then write {field.value}: ref kept.")
+    def place_text(self, n):
+        return n.value if n.kind == "name" else f"{self.place_text(n.children[0])}.{n.value}"
     def view_result(self, ty):
         """Fallible views borrow the storage of their success value."""
         return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and self.view_value(ty.elem)
@@ -3289,12 +3333,21 @@ class Checker(ViewTypes):
             # and from what they borrow. A number lends nothing, and a read-only
             # view never comes from a mut argument (origins.returned_parameter).
             readonly = not self.returns_mut_view_record(n.attrs.get("resolved"))
-            def lends(a):
+            # A reference field of the result may point at a number that a ref parameter took.
+            made = n.attrs.get("resolved")
+            pointed = made is not None and self.holds_reference(made.elem if made.name == "error" else made)
+            callee = self.functions.get(n.children[0].value) if n.children[0].kind == "name" and "indirect" not in n.attrs else None
+            params = callee.attrs["params"] if callee is not None and len(callee.attrs["params"]) == len(n.children) - 1 else ()
+            def lends(at, a):
                 # A comptime type argument such as i64 names a type, not storage.
-                if "comptime_type" in a.attrs: return False
+                if "comptime_type" in a.attrs or readonly and a.kind == "prefix" and a.value == "mut": return False
                 ty = a.attrs.get("resolved")
-                return not (ty is not None and (ty.name in NUMBERS or ty == BOOL) or readonly and a.kind == "prefix" and a.value == "mut")
-            return frozenset().union(*(self.shared_roots(a) for a in n.children[1:] if lends(a)))
+                if ty is None: return True
+                if not pointed and (ty.name in NUMBERS or ty == BOOL): return False
+                # A parameter by value takes a copy, and nothing in plain data shows other storage.
+                return not (params and not params[at].attrs.get("readonly") and not params[at].attrs["mutable"]
+                            and params[at].attrs["type"].name != "ref" and self.plain_data(ty))
+            return frozenset().union(*(self.shared_roots(a) for at, a in enumerate(n.children[1:]) if lends(at, a)))
         if n.kind == "name":
             binding = self.lookup(n.value, n)
             return frozenset({n.value}) if binding.view_sources is None else binding.view_sources
@@ -3449,8 +3502,9 @@ class Checker(ViewTypes):
                 return fn.value
         if self.current is not None and self.current.attrs.get("trait_impl", ("", ""))[1] == "equal": return None
         shown = source_name(ty.name)
-        self.fail("E223", f"{shown} does not implement Equal, so == cannot compare it",
-                  site, f"Add impl Equal for {shown} from fields, or write the impl by hand.")
+        self.fail("E223", f"{shown} does not implement Equal, so == cannot compare it", site,
+                  f"Write impl Equal for {shown} by hand and compare what its references refer to." if self.holds_reference(ty)
+                  else f"Add impl Equal for {shown} from fields, or write the impl by hand.")
 
     def has_written_equality(self, ty):
         """Whether == on a part of this record or enum calls an equal() that the program wrote."""
@@ -3469,6 +3523,11 @@ class Checker(ViewTypes):
                 pending.append(inner)
         return False
 
+    def reject_reference_comparison(self, ty, site):
+        """Built-in equality compares fields, and a reference field has no identity to compare."""
+        if self.holds_reference(ty):
+            self.fail("E172", f"{self.type_display(ty)} holds a reference, which has no built-in equality", site,
+                      "Compare the values it refers to, or write impl Equal by hand.")
     def exposes_private(self, ty, *, comparison=False, atomic_only=False, copying=False):
         """Find hidden fields for comparison, printing, or atomic storage checks."""
         if ty.elem is None and ty.name in _PLAIN_SCALARS: return None
@@ -4135,6 +4194,9 @@ class Checker(ViewTypes):
                 from crank_lang.frontend.error_handlers import add_text_functions
                 add_text_functions(self.program)
             if self.index_sink is not None: self.index_sink.declared(self.program)
+            if "reserved_declarations" in self.program.attrs or any(n.value in RESERVED_DECLARATIONS for n in self.program.children):
+                from crank_lang.frontend.reserved_names import set_aside
+                self.diagnostics.extend(set_aside(self.program, RESERVED_DECLARATIONS))
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
             self.chains = InstanceChains(self.data, _function_spelling(self))
@@ -4148,8 +4210,6 @@ class Checker(ViewTypes):
         names = set()
         for n in self.program.children:
             if n.kind in {"fn", "foreign_allocator", "type", "context", "enum"}:
-                if n.value in RESERVED_DECLARATIONS and not (n.value == "IO" and n.attrs.get("intrinsic")):
-                    self.diagnostics.append(Diagnostic("E104", f"Reserved declaration name {n.value}", n.token)); continue
                 if n.value in names:
                     self.diagnostics.append(Diagnostic("E104", f"Duplicate declaration {n.value}", n.token)); continue
                 names.add(n.value)
@@ -4233,7 +4293,10 @@ class Checker(ViewTypes):
         for n in self.records.values():
             seen = set()
             if n.attrs.get("c_layout"):
-                try: validate_c_layout(n, c_records)
+                try:
+                    for f in n.children:
+                        if f.attrs.get("mutable"): self.mut_field(f)
+                    validate_c_layout(n, c_records)
                 except Fault as e:
                     if not any(d.token is e.diagnostic.token for d in self.diagnostics): self.diagnostics.append(e.diagnostic)
                 continue
@@ -4250,6 +4313,16 @@ class Checker(ViewTypes):
                     # Stored views (docs/reference/stored-views.md): a record field or a payload may be a view.
                     view_field = (n.kind in {"type", "enum"} and f.attrs["type"].name == "slice" and f.attrs["type"].elem is not None
                                   and not self.owns_value(f.attrs["type"].elem))
+                    if n.kind == "type" and f.attrs["mutable"] and f.attrs["type"].name != "slice": self.mut_field(f)
+                    if f.attrs["type"].name == "ref":
+                        # References in records (docs/reference/stored-views.md, "Reference fields").
+                        if n.kind != "type":
+                            self.fail("E172", f"Only a record can hold a reference, not {'an enum payload' if n.kind == 'enum' else 'a context'}", f,
+                                      "Keep the reference in a parameter or a local, or store the value itself.")
+                        view_field = True
+                    elif n.kind == "enum" and self.holds_reference(f.attrs["type"]):
+                        self.fail("E172", f"{self.type_display(f.attrs['type'])} holds a reference and cannot be a payload", f,
+                                  "An optional reference is not part of the language: keep the record in a local or a parameter.")
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
                     if self.index_sink is not None and n.kind == "type":
                         self.index_sink.annotation(f.token, f.value, self.nominal_declarations(f.attrs["type"]))
@@ -4709,6 +4782,44 @@ class Checker(ViewTypes):
             if any((base.value in self.read_roots(c) or self.mentions(c, base.value)) and not self.plain_operand(c) for c in node.children[1:]): return ()
             node = node.children[0]
         return path
+    def shown_places(self, n):
+        """The field places, as (name, path), that an argument reaches: its own, or for a call that
+        returns a slice or a ref those of all its arguments. An empty path is the whole value."""
+        found, pending = [], [n]
+        while pending:
+            item = pending.pop()
+            if "comptime_type" in item.attrs: continue
+            if item.kind == "prefix" and item.value in {"ref", "try"}:
+                pending.append(item.children[0])
+                continue
+            path = self.argument_field_path(item)
+            if path:
+                found.append((self.field_path(item)[0].value, path))
+                continue
+            base = item
+            while base.kind in {"member", "index", "slice", "deref"} or base.kind == "prefix" and base.value == "try": base = base.children[0]
+            if base.kind == "call" and not base.attrs.get("indirect") and base.children[0].kind == "name" and self.shows(base) and (
+                    base.children[0].value == "view" or base.children[0].value in self.functions):
+                pending += base.children[1:]
+                while item is not base:  # its index operands
+                    pending += item.children[1:]
+                    item = item.children[0]
+            elif item.kind in {"binary", "cast"} and self.plain_operand(item): pending += item.children
+            elif item.kind != "literal": found += [(root, ()) for root in self.mentioned_roots(item)]
+        return found
+    def shown_apart(self, left, right, root):
+        """Whether two arguments reach root, or what it lends, only through different fields of one record."""
+        if self.root(left) is not None and self.root(right) is not None: return False
+        def through(n):
+            for name, path in self.shown_places(n):
+                binding = self.slice_binding(name)
+                if name == root or binding is not None and root in (binding.view_sources or ()): yield name, path
+        first, second = list(through(left)), list(through(right))
+        return bool(first) and bool(second) and all(a[0] == b[0] and self.paths_disjoint(a[1], b[1]) for a in first for b in second)
+    def shows(self, n):
+        """Whether the value of an argument is a slice or a ref, which keeps its storage borrowed."""
+        ty = n.attrs.get("resolved")
+        return isinstance(ty, Ty) and (ty.name == "slice" or bool(borrowed_type(ty)) or ty.name == "error" and isinstance(ty.elem, Ty) and (ty.elem.name == "slice" or bool(borrowed_type(ty.elem))))
     def plain_operand(self, n):
         """An index operand made of names, literals, fields and arithmetic only."""
         return n.kind in {"name", "literal", "member", "binary", "cast"} and not any(
@@ -4978,6 +5089,7 @@ class Checker(ViewTypes):
             self.expect_type(want, ty, n.children[0])
             self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
+            if want.name == "slice" and init.kind in {"slice", "member", "index"} and self.argument_field_path(init): init.attrs["field_place"] = True
             sources = self.view_sources(init) if self.view_value(want) or self.view_result(want) else None
             # Resolve the source before introducing a potentially shadowing name.
             source = (self.slice_binding(init.value) if init.kind == "name" and not n.attrs["mutable"]
@@ -5027,6 +5139,9 @@ class Checker(ViewTypes):
             self.check_projection(left, ty, owning_ok=field)
             if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
                 self.fail("E245", f"View field {left.value} is fixed at construction", left)
+            if left.kind == "member" and ty.name == "ref":
+                self.fail("E245", f"Reference field {left.value} is fixed at construction", left,
+                          "Build a new record where the other place is in scope.")
             self.mutable(left, owning_ok=field)
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
@@ -5228,6 +5343,7 @@ class Checker(ViewTypes):
             root = self.root(source)
             if root and self.field_path(source)[1] and self.view_free(self.root_type(source)):
                 n.attrs["disjoint_fields"] = True
+            elif not n.attrs["mutable"] and self.argument_field_path(source): source.attrs["field_place"] = True
             old_iteration = self.active_iteration.copy()
             if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed and not in_place)) and root:
                 if n.value == root: self.fail("E112", "Mutable iteration variable must differ from its collection", n)
@@ -5480,6 +5596,7 @@ class Checker(ViewTypes):
                         self.fail("E171", f"Initialize a trait field with dyn(Trait, {mode} value)", init)
                     argument(self, f, init, [init], [f])
                     init.attrs["dyn_local"] = True
+                if f.attrs["type"].name == "ref": self.reference_field(f, fields[f.value])
                 self.expect_data(f.attrs["type"], fields[f.value])
                 self.check_as(f.attrs["type"], fields[f.value])
             if self.index_sink is not None:
@@ -5492,6 +5609,8 @@ class Checker(ViewTypes):
                     loan = value.children[1]
                     sources.add(loan.children[0].value if f.attrs.get("dyn_mut") else loan.value)
                 if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
+                # The record borrows the place a reference field names, and what that place borrows.
+                if f.attrs["type"].name == "ref": sources |= self.shared_roots(value.children[0])
                 if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
                 if source is None and _static_view(value):
@@ -5716,6 +5835,7 @@ class Checker(ViewTypes):
                 if n.value == "==": n.kind, n.value, n.children, n.attrs = "call", None, call.children, {}
                 else: n.children, n.value = [call, Node("literal", n.token, False)], "=="
                 return self.expr(n)
+            if n.value in {"==", "!="} and at.name in self.records: self.reject_reference_comparison(at, n)
             if n.value in {"==", "!="} and at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
                 if at.elem is not None: self.expect_type(at.elem, bt.elem, b)  # a bare slice is an unknown type
                 return BOOL
@@ -6413,6 +6533,7 @@ class Checker(ViewTypes):
             # mutable place, so no write can reach the read-only data.
             if ty.name == "str": return _BYTE_VIEW
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
+            if self.argument_field_path(args[0]): args[0].attrs["field_place"] = True
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
         if name in {"slab_push", "slab_clear"}:
@@ -6431,6 +6552,7 @@ class Checker(ViewTypes):
                 return VOID
             self.expect_data(ty.elem, args[1])
             self.check_as(ty.elem, args[1])
+            self.mark_settled_read(args[1], ty.elem, self.shared_roots(place), n, [(place, ty)])  # as for buffer.push
             return Ty("error", id_type(ty.elem))
         if name == "id_index":
             if len(args) != 1:
@@ -6709,6 +6831,7 @@ class Checker(ViewTypes):
                 if any(self.contains_owning_buffer(ty, include_byte_builder=True) for ty in types):
                     self.fail("E122", "Cannot compare values containing ByteBuilder or owning buffer elements", n)
                 left, right = types
+                if left.name in self.records: self.reject_reference_comparison(left, n)
                 if left.name != right.name and left.name in _VIEWED_NAMES and right.name in _VIEWED_NAMES:
                     # As with ==, storage of different kinds compares element by element.
                     left, right = left.elem, right.elem
@@ -6862,16 +6985,16 @@ class Checker(ViewTypes):
                     if old != r or settled or not (explicit or was_mut): continue
                     # Two fields of one record, also where r is what its views borrow (lent_apart).
                     if self.root(old_place) == root and self.paths_disjoint(path, old_path): continue
+                    if self.shown_apart(actual, old_place, r): continue
                     # An inner call that made a new plain value is over: nothing of it stays in use.
-                    if not was_mut and taken is not None and self.made_plain(old_place, taken):
-                        self.rewritten = True  # lowering makes a constructor or a wrap something else than a call
-                        continue
+                    if not was_mut and taken is not None and self.made_plain(old_place, taken): continue
                     if here and span and disjoint_spans(here, span, self.active_slice_orders()):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg,
                               "Make an explicit value copy before the call." if explicit and was_mut
+                              else KEPT_VIEW if self.shows(actual) or not explicit and self.shows(old_place)
                               else "Bind the value with let before the call.")
             if bounds: arg.attrs["subslice_span"] = True
             taken = None if explicit or readonly else want
@@ -7116,7 +7239,7 @@ class Checker(ViewTypes):
                 root, path = self.root(place), self.argument_field_path(place)
                 for r in self.report_order(argument, self.shared_roots(argument)):
                     own = self.argument_field_path(argument) if r == self.root(argument) else ()
-                    if r == root and not self.paths_disjoint(own, path):
+                    if r == root and not self.paths_disjoint(own, path) and not self.shown_apart(argument, place, r):
                         self.fail("E112", f"Overlapping access to {r!r} in call to {name}", argument,
                                   "Make an explicit value copy before the call.")
             else:
@@ -7265,16 +7388,20 @@ class Checker(ViewTypes):
                 pending += [held for _, held in self.value_fields(ty) if held != VOID]
         return True
     def made_plain(self, argument, want):
-        """Whether an argument is a call, or a try of one, whose result is plain_data."""
+        """Whether an argument makes a new value of plain_data: a call, a try of one, or a literal.
+        Lowering turns a constructor into such a literal, and a wrap or unwrap into its operand."""
         made = argument.children[0] if argument.kind == "prefix" and argument.value == "try" else argument
-        return made.kind == "call" and all(ty is not None and self.plain_data(ty) for ty in (want, argument.attrs.get("resolved")))
+        while made.attrs.get("distinct_operation") in {"wrap", "unwrap"}: made = made.children[1]
+        return (made.kind == "call" or made.kind in _NEW_VALUES) and all(
+            ty is not None and self.plain_data(ty) for ty in (want, argument.attrs.get("resolved")))
     def mark_settled_read(self, argument, want, lent, call=None, lenders=()):
         """Whether a call argument may read the roots that earlier arguments lend as mut.
 
         A mut argument is only an address until the callee starts, and arguments
-        are evaluated left to right. So the read is sound when nothing of its
-        value can point into those roots (a plain number or bool) and evaluating
-        it cannot move or change them, which could leave the address stale. Forms
+        are evaluated left to right, each into a value of its own. So the read is
+        sound when nothing of its value can point into those roots (plain_data, a
+        record too: it is copied) and evaluating it cannot move or change them,
+        which could leave the address stale. Forms
         not listed here are refused. A closure capture is refused too: it stands
         for the place, whose write during the call would go unseen. The mark
         tells the origin checker, which still refuses every write of a lent root.
@@ -7283,17 +7410,21 @@ class Checker(ViewTypes):
         when every earlier mut argument that reaches it is a fixed_place of the same
         name (lenders): the root stays where it is, so the address stays right, and
         the callee sees what the inner call left. settled_write tells the origin
-        checker. The result of a call may be any plain_data: it is a new value."""
+        checker."""
         if argument.attrs.get("capture") or not lent: return False
-        if any(ty is None or ty.elem is not None or ty.name not in NUMBERS and ty != BOOL for ty in (want, argument.attrs.get("resolved"))) \
-                and not self.made_plain(argument, want): return False
         if not lent & self.mentioned_roots(argument): return False
+        if any(ty is None or not self.plain_data(ty) for ty in (want, argument.attrs.get("resolved"))): return False
         again = lenders if lenders and "task_spawn" not in call.attrs else ()
         wrote = False
         pending = [argument]
         while pending:
             n = pending.pop()
             if "comptime_type" in n.attrs: continue
+            if n.kind in _NEW_VALUES or n.kind == "call" and "enum_constructor" in n.attrs or n.attrs.get("distinct_operation") in {"wrap", "unwrap"}:
+                # The parts are copied into it. The callee of such a call is a type, no operand.
+                if not self.plain_data(n.attrs["resolved"]): return False
+                pending.extend(operand_nodes(n)[n.kind == "call":])
+                continue
             if n.kind not in SETTLED_READ_KINDS or any(key.startswith(("raw_", "c_", "volatile_")) for key in n.attrs): return False
             if n.kind == "prefix" and n.value not in {"-", "!", "try"} and lent & self.mentioned_roots(n.children[0]):
                 if n.value != "mut" or not again or not self.lent_again(n, again): return False
@@ -7321,14 +7452,14 @@ class Checker(ViewTypes):
                    for place, ty in lenders if roots & self.mentioned_roots(place))
     def lends(self, n, roots):
         """Whether a call in n takes a place of these roots as mut."""
-        return n.kind == "prefix" and n.value == "mut" and bool(roots & self.mentioned_roots(n)) or any(self.lends(c, roots) for c in n.children)
+        return n.kind == "prefix" and n.value == "mut" and bool(roots & self.mentioned_roots(n)) or any(self.lends(c, roots) for c in operand_nodes(n))
     def mentioned_roots(self, n):
         """shared_roots of every name in n, index operands included."""
         roots, pending = set(), [n]
         while pending:
             item = pending.pop()
             if item.kind == "name": roots |= self.shared_roots(item)
-            pending.extend(item.children)
+            pending.extend(operand_nodes(item))
         return roots
     def report_order(self, n, roots):
         """roots in a stable order for diagnostics: the names written in n, in
@@ -7349,8 +7480,10 @@ class Checker(ViewTypes):
     def read_roots(self, n):
         root = self.root(n)
         if root: return {root}
-        result = set()
-        for c in n.children: result |= self.read_roots(c)
+        result, children = set(), n.children
+        # The name of a function is no storage.
+        if n.kind == "call" and children and children[0].kind == "name" and self.slice_binding(children[0].value) is None: children = children[1:]
+        for c in children: result |= self.read_roots(c)
         return result
 
 def compile_source(source):

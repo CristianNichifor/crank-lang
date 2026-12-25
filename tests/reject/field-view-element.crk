@@ -1,0 +1,24 @@
+// expect: E172
+// Two elements of one field are not told apart.
+import "base:mem"
+
+type Page { leaf: Buffer(u8), last: Buffer(u8), n: usize }
+fn key(leaf: []u8, n: usize) -> []u8 { return leaf[0..n] }
+fn longer(a: []u8, b: []u8) -> []u8 {
+    if a.len > b.len { return a }
+    return b
+}
+fn whole(p: ref Page) -> []u8 { return view(p.leaf) }
+fn put(b: mut Buffer(u8), v: []u8) {
+    buffer.truncate(mut b, 0)
+    print(v.len)
+}
+fn lend(p: mut Page) { buffer.truncate(mut p.leaf, 0) }
+type Rows { rows: [2][2]u8, n: usize }
+fn f(p: mut Page) {
+    mut rows = Rows { rows: [2][2]u8 { [2]u8 { 1, 2 }, [2]u8 { 3, 4 } }, n: p.n }
+    let first = key(rows.rows[0][0..2], 1)
+    rows.rows[1][0] = 1
+    print(first.len)
+}
+fn main() {}

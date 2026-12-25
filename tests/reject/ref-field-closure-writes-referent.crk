@@ -1,0 +1,14 @@
+// expect: E715
+// A closure cannot write what a record that is used after it refers to.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn each(n: u64, f: ref fn(u64)) { for i in 0..n { f(i) } }
+
+fn main() {
+    mut o = Options { depth: 1 }
+    let p = Pick { item: ref o }
+    each(3, fn [mut o](i) { o.depth += i })
+    print(p.item.depth)
+}

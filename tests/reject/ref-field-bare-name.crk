@@ -1,0 +1,11 @@
+// expect: E714
+// A reference field is filled with ref and a place, so the literal shows what is borrowed.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn main() {
+    let o = Options { depth: 2 }
+    let p = Pick { item: o }
+    print(p.item.depth)
+}

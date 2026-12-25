@@ -1,0 +1,5 @@
+// expect: E172
+// A reference field refers to a storable type, not to a view.
+type Bytes { text: ref []u8 }
+
+fn main() { }

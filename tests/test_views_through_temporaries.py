@@ -14,6 +14,8 @@ HEAD = """import "base:mem"
 error Error { include mem.Error, No }
 type Doc { text: Buffer(u8) }
 type Cur { s: []u8, n: u64 }
+type Run { doc: ref Doc }
+type Job { run: Run, n: u64 }
 type Two { a: []u8, b: []u8 }
 type Nest { c: Cur, d: Cur }
 type Of(comptime T: Type) { s: []T }
@@ -42,6 +44,13 @@ trait Shown { fn shown(self: ref Self) -> []u8 }
 impl Shown for Cur { fn shown(self: ref Self) -> []u8 { return self.s } }
 impl Shown for Doc { fn shown(self: ref Self) -> []u8 { return view(self.text) } }
 fn through(x: ref dyn Shown) -> []u8 { return Shown.shown(x) }
+fn run(doc: ref Doc) -> Run { return Run { doc: ref doc } }
+fn bytes(r: ref Run) -> []u8 { return view(r.doc.text) }
+fn doc_of(r: ref Run) -> ref Doc { return r.doc }
+fn all_of(d: ref Doc) -> []u8 { return view(d.text) }
+fn job(doc: ref Doc) -> Job { return Job { run: run(doc), n: 1 } }
+fn run_of(j: ref Job) -> Run { return Run { doc: ref j.run.doc } }
+fn may_run(doc: ref Doc, n: u64) -> Error!Run { if n == 0 { fail Error.No } return run(doc) }
 fn grow(d: mut Doc) -> usize { for _ in 0..40 { buffer.push(mut d.text, 200) catch return 0 } return 0 }
 fn show(v: []u8, n: usize) { print(v[0], n) }
 fn make() -> Error!Doc { mut heap = system_allocator() return Doc { text: try buffer.fill(mut heap, 3, 1 as u8) } }
@@ -66,6 +75,11 @@ WAYS = {
     "mutual recursion": f"even(cur({SHOWN}), 3)",
     "a trait method": f"Shown.shown(cur({SHOWN}))",
     "a trait view": "text(cur(through(dyn(Shown, ref d))))",
+    "a reference field": "bytes(run(d))",
+    "a literal with a reference": "bytes(Run { doc: ref d })",
+    "a reference out of a record": "all_of(doc_of(run(d)))",
+    "a record in a record": "bytes(run_of(job(d)))",
+    "try of a reference field": "bytes(try may_run(d, 1))",
 }
 
 

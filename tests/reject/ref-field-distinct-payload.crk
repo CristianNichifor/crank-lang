@@ -1,0 +1,13 @@
+// expect: E172
+// A distinct type over a record that holds a reference is not a type argument.
+import "core:option"
+
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+distinct type Chosen = Pick
+
+fn find(o: ref Options) -> option.Option(Chosen) { return option.Option(Chosen).None }
+
+fn main() { }

@@ -1,0 +1,16 @@
+// expect: E172
+// The index grows the document that a temporary record referred to.
+import "base:mem"
+
+type Doc { text: Buffer(u8) }
+type Run { doc: ref Doc }
+fn run(doc: ref Doc) -> Run { return Run { doc: ref doc } }
+fn text(r: ref Run) -> []u8 { return view(r.doc.text) }
+fn make() -> mem.Error!Doc { mut heap = system_allocator() return Doc { text: try buffer.fill(mut heap, 3, 1 as u8) } }
+fn grow(d: mut Doc) -> usize { for _ in 0..40 { buffer.push(mut d.text, 200) catch return 0 } return 0 }
+
+fn work() -> mem.Error!void {
+    mut d = try make()
+    print(text(run(d))[grow(mut d)])
+}
+fn main() { work() catch return }

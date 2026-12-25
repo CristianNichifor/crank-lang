@@ -1,10 +1,11 @@
 // expect: E172
 import "base:mem"
 
-type Point { x: usize }
+// Only a record of plain data may be built from what the call lends: this one owns a buffer.
+type Point { x: usize, own: Buffer(u8) }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
     mut points = try buffer.reserve(Point, mut heap, 1)
-    try buffer.push(mut points, Point { x: points.len })
+    try buffer.push(mut points, Point { x: points.len, own: try buffer.fill(mut heap, 1, 1 as u8) })
     return
 }

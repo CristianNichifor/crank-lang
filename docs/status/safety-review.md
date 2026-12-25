@@ -108,6 +108,42 @@ At 911f9447, 6,300 generated tests gave the interpreter's result on Direct
 Wasm, 4,048 of them also on native debug. The same generators report findings
 6 and 8 on f31bb101.
 
+## Random calls that read what they lend
+
+`tools/checks/plain_arguments.py` writes random calls that lend a place as `mut`
+and read the same variable in a later argument: places, literals and results of
+calls, some with an inner call that changes the variable, and some with new values
+before the `mut`. Its own model gives the expected output or the reason for a refusal.
+`tests/test_plain_arguments.py` runs a fixed set of seeds. On 2026-12-25 it ran 1,000
+programs on the interpreter, native with sanitizers, release, Clang Wasm and Direct
+Wasm: 735 accepted, 265 refused, no finding.
+
+## Random records lent beside views of the same bytes
+
+`tools/checks/view_records.py` writes random programs that lend, change and
+replace records with read-only views while other views of the same storage, or of
+storage inside the record, are used later. Its model knows for each view whether its
+storage was written since, and what each read prints. `tests/test_view_records.py`
+runs a fixed set of seeds, and shows that a rule without the record's own storage
+is found. On 2026-12-25 it ran 1,000 programs on the interpreter, native with
+sanitizers, release, Clang Wasm and Direct Wasm: 672 accepted, 328 refused, no finding.
+
+## Random views that calls return, beside writes
+
+`tools/checks/returned_views.py` writes random helpers (branches, loops, calls of each
+other, direct and mutual recursion, error results) and a caller that keeps the slices and
+`ref`s they return, writes fields, arrays, buffers and whole records, and reads again. Half
+of the programs aim at what a kept view shows, a quarter only at other fields. Its model
+knows for each view whether its storage was written since, and what each read prints.
+`tests/test_returned_views.py` runs a fixed set of seeds, shows that a rule that looks at one
+of two fields is found, and compares what the opt-in replay of the IR (`--verify-ir`) says
+about each helper with what the model saw. On 2026-12-25 it ran
+1,200 programs on the interpreter, native with sanitizers, release, Clang Wasm and Direct
+Wasm (424 accepted, 776 refused) and 6,000 more through the checks only: no finding.
+
+The replay has a budget for each view and stops with an error when helpers are nested too
+deep for it: 1 of those 6,000. Such a program is right and compiles without `--verify-ir`.
+
 ## Random programs about ownership
 
 `tools/checks/ownership_programs.py` writes random programs about moves, partial

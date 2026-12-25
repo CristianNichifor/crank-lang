@@ -1,0 +1,34 @@
+// expect: E112
+// A call cannot take a record and write what the record refers to.
+import "base:mem"
+
+error Error { include mem.Error, No }
+
+type Machine { id: u64, names: Buffer(u8) }
+
+type Options { depth: u64 }
+
+type Run { machine: ref Machine, options: ref Options }
+
+fn new_machine(id: u64) -> Error!Machine {
+    mut heap = system_allocator()
+    mut names = try buffer.reserve(u8, mut heap, 4)
+    try buffer.push(mut names, id as u8)
+    return Machine { id, names: move names }
+}
+
+fn go(run: ref Run) -> u64 { return run.machine.id + run.options.depth }
+
+fn eat(machine: Machine) { }
+
+fn both(run: ref Run, machine: mut Machine) -> u64 {
+    machine.id = 5
+    return run.machine.id
+}
+
+fn main() -> Error!void {
+    mut m = try new_machine(1)
+    let o = Options { depth: 2 }
+    let r = Run { machine: ref m, options: ref o }
+    print(both(r, mut m))
+}

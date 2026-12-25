@@ -1,0 +1,20 @@
+// expect: E112
+// A function that gets the record may return any part of it.
+import "base:mem"
+
+type Page { leaf: Buffer(u8), last: Buffer(u8), n: usize }
+fn key(leaf: []u8, n: usize) -> []u8 { return leaf[0..n] }
+fn longer(a: []u8, b: []u8) -> []u8 {
+    if a.len > b.len { return a }
+    return b
+}
+fn whole(p: ref Page) -> []u8 { return view(p.leaf) }
+fn put(b: mut Buffer(u8), v: []u8) {
+    buffer.truncate(mut b, 0)
+    print(v.len)
+}
+fn lend(p: mut Page) { buffer.truncate(mut p.leaf, 0) }
+fn f(p: mut Page) {
+    put(mut p.last, whole(p))
+}
+fn main() {}

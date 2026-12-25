@@ -72,6 +72,21 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
   scope), its origins are pinned: writing or `mut`-passing them other than
   through the record itself is E715. Two live records over one root cannot
   both write it, and a read-only record sees no writes behind it.
+- **Lending the record.** `take(mut b)`, `b.at += 1` and `b = other` write the local
+  record `b`, not the bytes that its read-only views show. So the source, a slice taken
+  from `b.data` and another record over the same source stay usable beside it, also
+  when the callee replaces the views of `b`: what was read before is a copy. This holds
+  if `b` is made of numbers, `bool`, `str`, read-only slices of plain elements, and
+  records, enums, arrays and buffers of these. A slice of the record's own array or
+  buffer, a `ref` to one of its fields, a borrowed payload and a loop over one of its
+  views still refuse the lend (E172, E715). So does any other view when the record has a
+  `mut []T` field, a trait view, an atomic cell, a closure or an allocator. A `mut`
+  parameter is not covered: one id stands for the record and for what its views borrow.
+- **Views of one field.** `let first = key(view(p.leaf), 2)` holds `p.leaf`, so
+  `p.last` may be written and lent meanwhile. The summary of `key` says which
+  arguments can come back; if several can, the slice holds the path of each. An
+  argument that is the whole record (`key_of(p)`), an index with a call in it and a
+  record made from the view hold all of `p`. Elements of one field are not told apart.
 - **Taking a record apart.** A view field bound by a destructuring `let` keeps
   the record's origins, and so does a moved record. An owned or inline field
   (`Buffer(T)`, `[N]T`, a record) lives in the record: a view of it has the
@@ -163,6 +178,8 @@ fallback adds its own. Nothing else changes about how long a view may live.**
   the statement too. Until then it borrows all that the temporary could show:
   `show(rest(cursor(view(d.text))), grow(mut d))` is E172, and so is a loop over
   `rest(cursor(view(d.text)))` whose body changes `d`. No task gets it (E304).
+  The same holds through a reference field, as in `text(Run { doc: ref d })`;
+  for `ref book.front` made by a call it borrows that field only.
 - A `mut` record local is rebound only to a record over the origins it was
   built with (E245). `crank_lang/semantics/origins.py` compares origin sets, so a shadowed name, a
   `try`, a fallback or a generic `mut T` parameter cannot hide another source.
@@ -247,10 +264,81 @@ origins of the whole, so a value over two texts pins both.
   writer. So is a view-carrying value in a context, a closure environment, an array
   or a `Buffer` (E713, E122), also in a generic type that nothing uses.
 
+## Reference fields
+
+`type Run { machine: ref Machine, options: ref Options }`: a field of a record that is
+not generic may be a reference (slices 0 and 1 of
+[references in records](../design/references-in-records-design.md)).
+
+**A reference field borrows the place it names, as a whole, for as long as the record
+is live. The record is view-carrying, and every rule on this page holds for it.**
+
+- The field type is `ref T` for a storable `T` that holds no view and no reference
+  (E172): nest that record by value instead. There is no `mut ref T`, no `[N]ref T`,
+  no reference in an enum payload, an error, a context, a generic record or an
+  `extern "C"` type (E172, E310, E213).
+- The field is filled with `ref place`: a local, a parameter, a field path or an
+  element, as in `Pick { item: ref list[0] }`. A bare name is E714 and its help shows
+  the form, `Write item: ref o.` A temporary or a constant is no place (E714): bind it
+  to a local first. A call that builds the record cannot take a temporary either (E122, E171).
+  The index in `ref list[at()]` runs once, in the written order of the fields, and is checked there.
+- The field is fixed (E245). The whole record is set again only to borrow what it
+  borrowed before; through a `mut` parameter not at all, and never to refer to a part of
+  itself: `s = State { box: .., r: ref s.box }`, `s.r = ref s.box` and
+  `s = make(s.count)` are E245.
+- While the record is live, and while anything read, copied or matched out of it is
+  live, the places it names are not written, moved, replaced or lent `mut` (E715, E172,
+  E112). `ref build.plan` borrows all of `build`. A record whose `Cleanup` reads a
+  reference is live until it is destroyed. So an owner gets no other value
+  (`p = try pack(2)`), loses no field (`let items = move p.items`) and is taken by no
+  deferred call that runs before the last use of the record (`defer end(move p)`), and a
+  slab is neither cleared nor pushed to. The statement of the last use counts too: `p = try pack(size(keep))`
+  is E715; read `size(keep)` into a local first.
+- It is returned only when it borrows `ref` and read-only slice parameters (E713). A
+  record passed by value is not handed back. Two tasks may read through one record; the
+  spawner does not write what it refers to before the join (E172), and a joined task
+  gives no such record back (E171). A host token with a position, such as `host.Stream`,
+  belongs to one task at a time. Two references or views of one record may show the same
+  token, so no second task uses another field that reaches one (E172), also when the two
+  fields show different tokens: bind two records then.
+- A call whose result holds a reference borrows every `ref` argument, also a number or
+  a `bool`: `fn count(n: ref u64) -> Count` takes `n` by address. Numbers, bools, and
+  records, enums and arrays of them that are passed by value lend nothing.
+- Reading goes through the field: `run.machine.id`, `run.machine.names[0..]`,
+  `let k = run.machine`, a pattern. Nothing is written, moved or lent `mut` through it
+  (E110, E122, E103).
+- The record is a local, a parameter, a result, the value of an error union or a field of
+  another record that is not generic. It is no enum payload and no type argument, written
+  or inferred, also not through a record that holds it, an alias or a distinct type
+  (E172): that would be an optional reference, which is not part of the language. It is
+  no element, no capture of a closure that escapes and no trait view (E713, E122, E228),
+  and it has no C form (E325).
+- A reference has no identity. The record is not printed (E193). `==` needs an `Equal`
+  impl written by hand, which compares what the references refer to (E223). `from fields`
+  is refused for `Equal`, `Hash`, `Ordered` and `Describe` when the record reaches a
+  reference at any depth (E237); `assert_equal` and the built-in `==` on such a record
+  are E172.
+- `mut` before a field type that is no view was read and ignored. It is an error now
+  (E172), so the spelling stays free: `out: mut []u8`, `sink: mut dyn Write` and the
+  fields of a context keep their meaning.
+
+Not built: fields lent apart when one of them is a reference, as in
+`emit(mut s.out, s.env)` (E112; copy what the call needs to a local first), generic
+records with a reference field, and a bare name as initialiser. Stricter than needed:
+a record over a place stays live to its last use even if it is set again in between,
+and `assert_equal` refuses a record that has an `Equal` impl written by hand.
+
+An enum behind a reference is matched in a function that takes it by `ref`: `match borrow h.e`
+is E190, as for a local `let e = ref x`.
+
+Examples are in [`reference-fields`](../../tests/pass/reference-fields.crk) and
+[`reference-fields-owners`](../../tests/pass/reference-fields-owners.crk); each refused
+form is one `tests/reject/ref-field-*.crk` or `mut-field-*.crk`.
+
 ## Lowering and cost
 
-A view field is the existing `(ptr, len)` slice descriptor, already laid out
-in records by every backend. A mutable subslice argument is a fresh
+A reference field is one pointer, as a `ref T` local is. A view field is the existing
+`(ptr, len)` slice descriptor, already laid out in records by every backend. A mutable subslice argument is a fresh
 descriptor passed by value, as `mut []T` parameters already are. Programs
 without view fields or subslice arguments compile to the same code.
 
@@ -275,6 +363,7 @@ are in [tests/reject](../../tests/reject). The names below omit `.crk`.
 | Enum | Read-only payloads in `view-payloads` | Writable record payload in `view-payload-mut-field` |
 | Option | Slices and read-only records in `option-views` | Writing the original storage after extraction in `view-option-record-write` |
 | Typed result | Read-only views in `view-results` and writable records in `fallible-writers` | Pending loan, owner move, second loan and local escape in `view-result-mut-stale`, `view-result-mut-move`, `view-result-mut-reborrow` and `view-result-mut-local` |
+| Reference field | Calls, results, nesting, elements, a writer, `Cleanup` and tasks in `reference-fields`; owners replaced, taken apart and deferred in `reference-fields-owners` | One form each in `ref-field-*` and `mut-field-*` |
 | Collections | Borrowing a buffer range in `fallible-writers` and static rows in `constant-table-views` | Storing borrowed descriptors in ordinary arrays or buffers in `generic-view-in-array` and `generic-view-in-buffer` |
 
 A pending result cannot itself be a field or mutable binding. A successful

@@ -1,0 +1,9 @@
+// expect: E172
+// A reference field does not refer to a record that holds views or references: nest that record by value.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+type Outer { pick: ref Pick }
+
+fn main() { }

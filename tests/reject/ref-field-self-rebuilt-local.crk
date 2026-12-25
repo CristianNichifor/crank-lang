@@ -1,0 +1,13 @@
+// expect: E245
+// A record cannot be rebuilt to refer to a part of itself.
+type Options { depth: u64 }
+
+type Slot { box: Options, r: ref Options }
+
+fn main() {
+    let o = Options { depth: 1 }
+    mut s = Slot { box: Options { depth: 2 }, r: ref o }
+    s = Slot { box: Options { depth: 3 }, r: ref s.box }
+    s.box = Options { depth: 4 }
+    print(s.r.depth)
+}

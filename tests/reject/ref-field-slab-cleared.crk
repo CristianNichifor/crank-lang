@@ -1,0 +1,16 @@
+// expect: E715
+// After slab_clear the next push writes to the element that pick refers to.
+import "base:mem"
+
+error Error { include mem.Error, include mem.SlabError }
+type Options { depth: u64 }
+type Pick { item: ref Options }
+fn main() -> Error!void {
+    mut heap = system_allocator()
+    mut all = try slab_reserve(Options, mut heap, 2)
+    let id = try slab_push(mut all, Options { depth: 4 })
+    let pick = Pick { item: ref all[id] }
+    slab_clear(mut all)
+    let next = try slab_push(mut all, Options { depth: 9 })
+    print(pick.item.depth, all[next].depth)
+}

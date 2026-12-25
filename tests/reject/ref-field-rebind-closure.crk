@@ -1,0 +1,17 @@
+// expect: E245
+// A closure cannot set a captured record to refer to its own parameter.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn each(f: ref fn(Pick)) {
+    let inner = Options { depth: 3 }
+    f(Pick { item: ref inner })
+}
+
+fn main() {
+    let o = Options { depth: 2 }
+    mut kept = Pick { item: ref o }
+    each(fn [mut kept](p) { kept = p })
+    print(kept.item.depth)
+}

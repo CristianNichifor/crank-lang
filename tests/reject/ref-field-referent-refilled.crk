@@ -1,0 +1,19 @@
+// expect: E715
+// The pack that keep refers to is gone, also if the name has a value again.
+import "base:mem"
+
+type Pack { items: Buffer(u8), n: u64 }
+type Keep { pack: ref Pack }
+fn pack(n: u8) -> mem.Error!Pack {
+    mut heap = system_allocator()
+    return Pack { items: try buffer.fill(mut heap, 3, n), n: n as u64 }
+}
+fn end(p: Pack) { print("end", p.n) }
+fn show(k: Keep) { print(k.pack.items[0]) }
+fn main() -> mem.Error!void {
+    mut p = try pack(1)
+    let keep = Keep { pack: ref p }
+    end(move p)
+    p = try pack(2)
+    show(keep)
+}

@@ -1,0 +1,15 @@
+// expect: E715
+// An element that a record refers to is not replaced through the mut view.
+import "base:mem"
+
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn work(items: mut []Options) -> u64 {
+    let p = Pick { item: ref items[0] }
+    items[0] = Options { depth: 9 }
+    return p.item.depth
+}
+
+fn main() { }

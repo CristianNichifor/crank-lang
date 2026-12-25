@@ -1,0 +1,14 @@
+// expect: E715
+// A record that a closure built over a captured value borrows that value.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn call(f: ref fn() -> Pick) -> Pick { return f() }
+
+fn main() {
+    mut o = Options { depth: 1 }
+    let p = call(fn [ref o]() -> Pick { return Pick { item: ref o } })
+    o.depth = 5
+    print(p.item.depth)
+}

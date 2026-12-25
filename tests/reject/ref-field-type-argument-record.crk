@@ -1,0 +1,13 @@
+// expect: E172
+// A generic record does not take a record that holds a reference.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+type Box(comptime T: Type) { item: T }
+
+fn main() {
+    let o = Options { depth: 1 }
+    let b = Box(Pick) { item: Pick { item: ref o } }
+    print(b.item.item.depth)
+}

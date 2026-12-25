@@ -114,9 +114,10 @@ and `compact` puts a new one in its place.
 | the index, the records that wait for a write, the new file of `compact` | the heap | they grow, or have no honest fixed bound below 64 MiB; an arena gives no room back |
 
 Files end by `defer fs.discard`, because `FileAccess` is `MustConsume`. The lock ends by
-`defer` too and not by a `Cleanup` type: deleting it needs `ref DirectoryAccess`, a record cannot
-hold a `ref` (E172, `tests/reject/capability-drop-guard.crk`), and `drop` gets nothing but
-the value.
+`defer` too and not by a `Cleanup` type: deleting it needs `ref DirectoryAccess`, a record could not
+hold a `ref` when this was written, and `drop` gets nothing but the value. A record may hold one now
+(`tests/pass/reference-fields.crk`; `tests/reject/capability-drop-guard.crk` is a guard that is still
+refused), so a guard is possible; the program was not changed.
 
 ## Against C
 

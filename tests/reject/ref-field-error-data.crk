@@ -1,0 +1,9 @@
+// expect: E310
+// An error carries no reference.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+error Bad { Missing { item: ref Options } }
+
+fn main() { }

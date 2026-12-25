@@ -143,9 +143,16 @@ class GenericData(ViewTypes):
             declaration = self.declarations.get(ty.name)
             if declaration is None or declaration.kind not in _DATA_DECLARATIONS or ty.name in self.templates:
                 self.fail("E130", f"{ty} is not an admitted generic data argument", node)
+            if declaration.kind == "type" and self.holds_reference(ty):
+                # It would be an optional reference under another name (docs/reference/stored-views.md).
+                raise Fault("E172", f"{self.source_name(declaration)} holds a reference and cannot be a type argument", node.token,
+                            "Keep the record in a local or a parameter, or pass the values it refers to.")
 
     def check_field_type(self, ty, parameters, node, view_ok=False):
         if ty.name == "@simd.Vector": return
+        if ty.name == "ref" and node.kind == "field":
+            raise Fault("E172", "Only a record that is not generic can hold a reference", node.token,
+                        "Keep the reference in a parameter or a local, or declare the record for one type.")
         if mentions_ref(ty): self.fail("E172", "Borrowed results cannot be stored in fields or variant payloads", node)
         if ty.name in {"Arena", "NativeAllocator", "Allocator", "SystemAllocator"}:
             self.fail("E172", f"{ty.name} cannot be stored in generic records or enums", node)
@@ -251,6 +258,10 @@ class GenericData(ViewTypes):
                 names.add(field.value)
                 ty = field.attrs["type"]
                 if field.attrs.get("dyn_trait"): continue  # Checked with the declared trait slots.
+                if field.attrs.get("mutable") and ty.name != "slice":
+                    raise Fault("E172", f"A record cannot hold mut {ty}", field.token,
+                                f"Only a view may be writable, as in {field.value}: mut []T or {field.value}: mut dyn Trait. "
+                                f"Write {field.value}: {ty} to store the value itself.")
                 if declaration.kind != "enum" or ty != VOID:
                     self.check_field_type(ty, parameters, field, view_ok=True)
 

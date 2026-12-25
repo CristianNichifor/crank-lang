@@ -1,0 +1,9 @@
+// expect: E172
+// A variant with named fields holds no reference.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+enum Found { Some { item: ref Options }, None }
+
+fn main() { }

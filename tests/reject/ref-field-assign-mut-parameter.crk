@@ -1,0 +1,26 @@
+// expect: E245
+// A callee cannot set a reference field of its mut parameter: the caller knows only what the record borrowed before.
+import "base:mem"
+
+error Error { include mem.Error, No }
+
+type Machine { id: u64, names: Buffer(u8) }
+
+type Options { depth: u64 }
+
+type Run { machine: ref Machine, options: ref Options }
+
+fn new_machine(id: u64) -> Error!Machine {
+    mut heap = system_allocator()
+    mut names = try buffer.reserve(u8, mut heap, 4)
+    try buffer.push(mut names, id as u8)
+    return Machine { id, names: move names }
+}
+
+fn go(run: ref Run) -> u64 { return run.machine.id + run.options.depth }
+
+fn eat(machine: Machine) { }
+
+fn set(run: mut Run, machine: ref Machine) { run.machine = ref machine }
+
+fn main() { }
