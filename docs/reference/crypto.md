@@ -45,7 +45,8 @@ crypto = "../crypto"
 | `hkdf.derive_bytes(ref key, salt, label, mut out)` | the same bytes in your own slice |
 
 Every call can fail, so each needs `try` or `catch`. The checks return `Error!void`, not a `bool`:
-a result that is forgotten does not compile, and `try` stops at a wrong tag.
+`try` stops at a wrong tag, and a bare call does not compile (E151). **Never store the result of a check:**
+`let ok = hmac.check(..)` compiles without a warning, and the program goes on with a wrong tag.
 
 - `mem.Error.OutOfMemory`: the C heap has no room.
 - `WrongVersion`: the libcrypto that was loaded is not version 3. Every call looks before it does
@@ -55,7 +56,11 @@ a result that is forgotten does not compile, and `try` stops at a wrong tag.
 
 HKDF gives 1 to 8,160 bytes for one label (RFC 5869), else `BadLength`. The label is required, so
 that two uses of a key get two keys: `NoLabel` if it is empty, `LabelTooLong` over 1,024 bytes, which is the most
-that OpenSSL 3.0 takes. The salt may be empty and has at most 65,536 bytes.
+that OpenSSL 3.0 takes. The salt may be empty and has at most 65,536 bytes. Salt comes before label; the
+two exchanged give another key and no error. When `derive_bytes` fails inside OpenSSL, `out` is all zeros.
+
+**A password is not a key.** People choose passwords that can be guessed, and these functions are fast. Do not make a key
+from one, and do not store passwords with `sha256`, `hmac` or `hkdf`: that needs a slow password hash, which this library does not have.
 
 ## The checksum of a file, in pieces
 
@@ -179,9 +184,11 @@ fn main() -> Error!void {
 - The bytes of a `Key` are in one block of the C heap. A move copies the pointer, a copy is refused
   (E160), and no call gives the bytes back. The block is overwritten and freed when the key is
   dropped, also on a path that fails. OpenSSL wipes its own copies.
-- **Not wiped:** the bytes you made the key from, what `derive_bytes` wrote, registers and spilled values, swap and
+- **Not wiped:** the bytes you made the key from, what `derive_bytes` wrote, tags (`hmac.check` leaves the right one
+  on the stack, also after `WrongTag`), registers and spilled values, swap and
   core dumps. A trap ends the program without cleanup.
 - A `Key` and an unfinished hash hold a C pointer, so they stay in the task that made them (E304).
+  A parallel task cannot call this library at all (E305).
 
 ## Cost
 
@@ -203,7 +210,8 @@ key again, while `openssl speed` keeps both. `hkdf.derive` of 32 bytes takes abo
   length and not on where the first different byte is. A different length ends at once, so **the length of
   a secret is not secret**. The time of hashes, tags and derivations depends on the lengths too.
 - **Crank itself promises nothing.** The compiler may turn arithmetic on your own bytes into a
-  branch, and `==` on slices stops at the first difference. Do not compare secrets with `==`.
+  branch, and `==` on slices stops at the first difference. Do not compare secrets or tags with `==`; it
+  compiles.
 - OpenSSL does not count attackers on the same machine or physical measurements, and so neither does this library.
 
 ## What OpenSSL does by itself
@@ -213,7 +221,9 @@ This happens below the permissions of Crank; a program that allows the C of this
 - It allocates in the C heap, which `--memory-limit` and `live_allocations` do not count.
 - It registers a cleanup that runs when the program exits.
 - It reads some environment variables, such as `OPENSSL_ia32cap`, which selects its code for the
-  processor. On Ubuntu it also looks for `/proc/sys/crypto/fips_enabled`.
+  processor. On Ubuntu it also looks for `/proc/sys/crypto/fips_enabled` and `OPENSSL_FORCE_FIPS_MODE`. With
+  that mode on and no FIPS module every call gives `LibraryFailed`, and a module is loaded from the folder in
+  `OPENSSL_MODULES`. Who sets the environment of a program can run code in it, as with `LD_LIBRARY_PATH`.
 - It does **not** read its configuration file or `OPENSSL_CONF`: the library switches that off. So a rule that
   the system sets there is not followed. If other C code in the program starts OpenSSL
   first, that code decides.
