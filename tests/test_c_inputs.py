@@ -320,7 +320,9 @@ class ObjectTests(unittest.TestCase):
             for binding in (1, 2, 10): self.refused('belongs to', names=[name], binding=binding)
             self.assertEqual(self.names(elf([name], binding=0)), [])  # a local one is seen by nobody else
         self.refused('with a version', names=['malloc@@GLIBC_2.2.5'])
-        self.refused('unusual name', names=['a\x1b[2J'])
+        # Somebody reads these names before accepting the library: no control characters, spaces or words.
+        for name in ('a\x1b[2J', '__\x9b2J', '__(reviewed,safe)', '__caf\xe9'): self.refused('unusual name', names=[name])
+        self.assertEqual(self.names(elf(['_ZN3low3getEv', 'a.b$c'])), ['_ZN3low3getEv', 'a.b$c'])
         self.assertEqual(self.names(elf(['pick'], symbol_type=10)), ['pick'])  # an IFUNC is C that runs early, as a constructor
 
     def test_a_table_that_does_not_hold_together_is_refused(self):
@@ -332,8 +334,8 @@ class ObjectTests(unittest.TestCase):
 
     def test_the_names_of_the_c_library_are_known(self):
         from crank_lang.backends.c.c_input_objects import replaced_names
-        self.assertEqual(replaced_names(['malloc', 'low_answer', '__errno_location', '_ZN3low3getEv', 'fwrite', 'environ']),
-                         ['__errno_location', 'environ', 'fwrite', 'malloc'])
+        self.assertEqual(replaced_names(['malloc', 'low_answer', '__errno_location', '_ZN3low3getEv', 'fwrite', 'environ', '_setjmp', 'atexit']),
+                         ['atexit', 'environ', 'fwrite', 'malloc', '__errno_location', '_setjmp'])
 
 
 class RefusalTests(Case):

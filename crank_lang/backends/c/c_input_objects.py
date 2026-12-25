@@ -5,9 +5,11 @@ here, is refused. Nothing asks the host, so crank lock checks the files of every
 from pathlib import Path
 import re
 
-from crank_lang.backends.c.libc_names import NAMES as LIBC
+from crank_lang.backends.c.libc_names import NAMES
 from crank_lang.backends.c.native_build import _validate_native_archive, _validate_native_elf, elf_contents, elf_defined
 
+# Every program links these from libc_nonshared.a, so libc.so does not export them.
+LIBC = NAMES | {"atexit", "at_quick_exit", "pthread_atfork"}
 _KINDS = {"x86_64-linux": (2, 62), "aarch64-linux": (2, 183)}
 _GNU_STACK = ".note.GNU-stack"
 _WRITE, _ALLOC, _EXEC = 1, 2, 4
@@ -49,7 +51,8 @@ def _check(data, kind, place):
     if sum(form == _SYMBOLS for _, form, _ in sections) > 1: raise ValueError(f"Foreign member has two symbol tables: {place}")
     for name, binding, _, section in symbols:
         if not binding or not section or not name: continue
-        if re.search(r"[\x00-\x20\x7f@]", name): raise ValueError(f"Foreign member defines a symbol with a version or an unusual name: {ascii(name)[:80]} in {place}")
+        # crank lock prints these names to somebody who decides on them: only what C, C++ and Rust compilers write.
+        if not re.fullmatch(r"[A-Za-z0-9_.$]+", name): raise ValueError(f"Foreign member defines a symbol with a version or an unusual name: {ascii(name)[:80]} in {place}")
         if _RESERVED.fullmatch(name):
             raise ValueError(f"Foreign member defines {ascii(name)[1:-1][:80]}, which belongs to the start of the program, the Crank runtime or the linker: {place}")
 
@@ -65,8 +68,11 @@ def defined_names(data, path, target):
 
 
 def replaced_names(names):
-    """Those of the names that the C library has too: the whole program then uses the ones of the object."""
-    return sorted(name for name in names if name in LIBC or re.match(r"__|_[A-Z]", name) and not name.startswith("_Z"))
+    """Those of the names that the C library has too, or may have: the whole program then uses the ones of the object.
+
+    The public ones come first. C reserves the global names with an underscore in front for the C library."""
+    return sorted((name for name in names if name in LIBC or name.startswith("_") and not name.startswith("_Z")),
+                  key=lambda name: (name not in LIBC, name))
 
 
 def replaced_in(root, inputs):
