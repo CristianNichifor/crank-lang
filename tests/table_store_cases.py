@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from applications.table_store import oracle  # noqa: E402
 from check_wasi import wasi_command  # noqa: E402
+from test_dir_entries import NODE_OPENS_FOLDERS  # noqa: E402
 
 APPLICATION = ROOT / "applications/table_store"
 PROGRAM = "program.exe" if sys.platform == "win32" else "program"
@@ -169,6 +170,8 @@ class Store:
         interpreted = Interpreted() if "interpreter" in ways else None
         for way in ways:
             with self.subTest(way):
+                if way in WASM and not NODE_OPENS_FOLDERS:
+                    self.skipTest("descriptor-relative directory operations need the opt-in Node addon")
                 self.file.unlink(missing_ok=True)
                 for words, *expected in STEPS:
                     given = GIVEN.get(words[0], b"")
