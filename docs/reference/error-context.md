@@ -197,10 +197,10 @@ has been released.
 line 4 column 1 offset 41 duplicate key
 ```
 
-`config_detail.parse(mut allocator, input, mut place)` uses the
+`config.parse_located(mut allocator, input, mut place)` uses the
 [configuration grammar](../reports/config-format.md) and returns the same
 owned entries in source order. The caller supplies a
-`config_detail.Location`. On a format error it records the zero-based
+`config.Location`. On a format error it records the zero-based
 byte offset and one-based line and byte column. Each LF starts a line,
 including the LF of CRLF. A tab counts as one byte. An error at the end of
 a line can point just beyond the final byte of content.
@@ -208,25 +208,25 @@ a line can point just beyond the final byte of content.
 | Error | Position |
 | --- | --- |
 | `InvalidUtf8` | First byte of the first invalid or incomplete sequence, even if a syntax error appears earlier |
-| `Syntax` | Start of the syntax diagnostic from `config.parse` |
+| `Syntax` | Start of the diagnostic span that `config.parse` returns |
 | `InvalidEscape` | Backslash of the invalid escape |
 | `DuplicateKey` | First byte of the repeated key |
 
 Successful parsing and `OutOfMemory` leave the record untouched. Create a
-fresh `config_detail.location()` before each independent load if line zero
+fresh `config.location()` before each independent load if line zero
 will signal a failure without a location. Computing a position rereads the
 prefix only on format errors. Invalid UTF-8 also requires a scan to find
 the invalid sequence because the original diagnostic covers the whole file.
 
 ```crk test
-import "core:config_detail"
+import "core:config"
 
 test "find a duplicate key across sections" {
     mut heap = system_allocator()
-    mut place = config_detail.location()
+    mut place = config.location()
     let data = "[db]\nport=\"1\"\n[db]\n  port=\"2\""
-    config_detail.parse(mut heap, view(data), mut place) catch |why| {
-        assert(why == config_detail.Error.DuplicateKey)
+    config.parse_located(mut heap, view(data), mut place) catch |why| {
+        assert(why == config.Error.DuplicateKey)
         assert_equal(place.line, 4)
         assert_equal(place.column, 3)
         return

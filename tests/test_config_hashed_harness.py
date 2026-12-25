@@ -27,10 +27,10 @@ class HashedHarnessTests(unittest.TestCase):
         commands = hashed.build_commands(Path('/tmp/hashed-harness-test'), tools)
         self.assertEqual(set(commands), set(linear.build_commands(Path('/tmp/unused'), tools)))
         for name, command in commands.items():
-            source = 'examples/config-hashed-report.crk' if name in ('unified-native', *hashed.WASM) else 'benchmarks/config-hashed/main.'
+            source = 'benchmarks/config-hashed/config-hashed-report.crk' if name in ('unified-native', *hashed.WASM) else 'benchmarks/config-hashed/main.'
             command = [Path(arg).as_posix() for arg in command]
             self.assertTrue(any(source in arg for arg in command), name)
-            self.assertFalse(any('examples/config-report.crk' in arg or 'benchmarks/config/main.' in arg for arg in command))
+            self.assertFalse(any('benchmarks/config/config-report.crk' in arg or 'benchmarks/config/main.' in arg for arg in command))
 
     def test_collision_cases_and_failure_precedence(self):
         cases = hashed.collision_cases()

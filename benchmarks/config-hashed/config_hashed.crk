@@ -1,4 +1,6 @@
-module core.config_hashed
+// The parser with a hashed index in the default heap. An input of the benchmark
+// that compares three parsers; programs use core:config.
+module config_hashed
 
 import "base:mem"
 import "core:byte_builder"

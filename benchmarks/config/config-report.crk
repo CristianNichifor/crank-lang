@@ -1,12 +1,12 @@
-module examples.config_hashed_report
+module config_report
 
-import "core:config_hashed"
+import config_linear.{Diagnostic, DiagnosticKind, Entry, ParseResult, parse}
 import "core:owned_list"
 import "core:host" as core_host
-import "core:map"
+import "base:mem"
 import "core:io"
 
-error Error { include map.Error, include io.Error }
+error Error { include mem.Error, include io.Error }
 
 type Summary {
     entries: usize,
@@ -16,7 +16,7 @@ type Summary {
     digest: u32
 }
 
-enum ReportResult { Ready(Summary), Invalid(config_hashed.Diagnostic) }
+enum ReportResult { Ready(Summary), Invalid(Diagnostic) }
 
 fn fold_field(seed: u32, bytes: []u8) -> u32 {
     mut digest = seed
@@ -24,7 +24,7 @@ fn fold_field(seed: u32, bytes: []u8) -> u32 {
     return (digest * 257) % 65521
 }
 
-fn summarize(entries: owned_list.List(config_hashed.Entry)) -> Summary {
+fn summarize(entries: owned_list.List(Entry)) -> Summary {
     mut summary = Summary {
         entries: entries.storage.len,
         section_bytes: 0,
@@ -46,19 +46,19 @@ fn summarize(entries: owned_list.List(config_hashed.Entry)) -> Summary {
 fn read_report() -> Error!ReportResult using IO {
     mut heap = system_allocator()
     let input = try io.read_all(mut heap)
-    let parsed = try config_hashed.parse(mut heap, input)
+    let parsed = try parse(mut heap, input)
     match move parsed {
-        config_hashed.ParseResult.Parsed(entries) { return ReportResult.Ready(summarize(move entries)) }
-        config_hashed.ParseResult.Invalid(problem) { return ReportResult.Invalid(problem) }
+        ParseResult.Parsed(entries) { return ReportResult.Ready(summarize(move entries)) }
+        ParseResult.Invalid(problem) { return ReportResult.Invalid(problem) }
     }
 }
 
-fn diagnostic_name(kind: config_hashed.DiagnosticKind) -> str {
+fn diagnostic_name(kind: DiagnosticKind) -> str {
     match kind {
-        config_hashed.DiagnosticKind.InvalidUtf8 { return "invalid-utf8" }
-        config_hashed.DiagnosticKind.Syntax { return "syntax" }
-        config_hashed.DiagnosticKind.InvalidEscape { return "invalid-escape" }
-        config_hashed.DiagnosticKind.DuplicateKey { return "duplicate-key" }
+        DiagnosticKind.InvalidUtf8 { return "invalid-utf8" }
+        DiagnosticKind.Syntax { return "syntax" }
+        DiagnosticKind.InvalidEscape { return "invalid-escape" }
+        DiagnosticKind.DuplicateKey { return "duplicate-key" }
     }
 }
 

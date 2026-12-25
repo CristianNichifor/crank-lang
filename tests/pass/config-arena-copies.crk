@@ -1,4 +1,4 @@
-import "core:config_arena"
+import "core:config"
 import "core:map"
 import "base:mem"
 
@@ -18,7 +18,7 @@ fn line(doc: mut Buffer(u8), key: str, body: []u8) -> mem.Error!void {
 }
 
 // Every owned field is copied whole and keeps its exact reservation.
-fn exact(row: ref config_arena.Entry, section: str, key: str, value: []u8) {
+fn exact(row: ref config.Entry, section: str, key: str, value: []u8) {
     assert(view(row.section) == view(section))
     assert(view(row.key) == view(key))
     assert(view(row.value) == value)
@@ -39,9 +39,9 @@ fn copies(space: mut Arena) -> Error!usize {
     try line(mut doc, "k3", [4]u8 {97, 98, 92, 92})
     try line(mut doc, "k4", [7]u8 {97, 92, 34, 98, 92, 92, 99})
     try line(mut doc, "k5", [2]u8 {92, 114})
-    let parsed = try config_arena.parse(mut space, doc)
+    let parsed = try config.parse(mut space, doc)
     match move parsed {
-        config_arena.ParseResult.Parsed(rows) {
+        config.ParseResult.Parsed(rows) {
             assert_equal(rows.storage.len, 6)
             exact(ref rows.storage[0], "", "k0", [0]u8 {})
             exact(ref rows.storage[1], "s", "k1", [5]u8 {112, 108, 97, 105, 110})
@@ -51,19 +51,19 @@ fn copies(space: mut Arena) -> Error!usize {
             exact(ref rows.storage[5], "s", "k5", [1]u8 {13})
             return rows.storage.len
         }
-        config_arena.ParseResult.Invalid(problem) { fail Error.UnexpectedDiagnostic }
+        config.ParseResult.Invalid(problem) { fail Error.UnexpectedDiagnostic }
     }
 }
 
-fn rejected(space: mut Arena, body: []u8, kind: config_arena.DiagnosticKind, start: usize, end: usize) -> Error!void {
+fn rejected(space: mut Arena, body: []u8, kind: config.DiagnosticKind, start: usize, end: usize) -> Error!void {
     mut heap = system_allocator()
     mut doc = try buffer.reserve(u8, mut heap, 32)
     try buffer.append(mut doc, view("ok = \"x\"\nk = \""))
     try buffer.append(mut doc, body)
-    let parsed = try config_arena.parse(mut space, doc)
+    let parsed = try config.parse(mut space, doc)
     match move parsed {
-        config_arena.ParseResult.Parsed(rows) { assert(false) }
-        config_arena.ParseResult.Invalid(problem) {
+        config.ParseResult.Parsed(rows) { assert(false) }
+        config.ParseResult.Invalid(problem) {
             assert_equal(problem.kind, kind)
             assert_equal(problem.start, start)
             assert_equal(problem.end, end)
@@ -78,10 +78,10 @@ fn work() -> Error!i32 {
     let used = 8192 - arena_remaining(mut space)
     arena_reset(mut space)
     // Unknown escape, escape cut off by the line end, control byte, missing quote.
-    try rejected(mut space, [4]u8 {97, 92, 113, 34}, config_arena.DiagnosticKind.InvalidEscape, 15, 17)
-    try rejected(mut space, [2]u8 {97, 92}, config_arena.DiagnosticKind.InvalidEscape, 15, 16)
-    try rejected(mut space, [3]u8 {97, 7, 34}, config_arena.DiagnosticKind.Syntax, 15, 16)
-    try rejected(mut space, [2]u8 {97, 98}, config_arena.DiagnosticKind.Syntax, 16, 16)
+    try rejected(mut space, [4]u8 {97, 92, 113, 34}, config.DiagnosticKind.InvalidEscape, 15, 17)
+    try rejected(mut space, [2]u8 {97, 92}, config.DiagnosticKind.InvalidEscape, 15, 16)
+    try rejected(mut space, [3]u8 {97, 7, 34}, config.DiagnosticKind.Syntax, 15, 16)
+    try rejected(mut space, [2]u8 {97, 98}, config.DiagnosticKind.Syntax, 16, 16)
     arena_reset(mut space)
     assert_equal(arena_remaining(mut space), 8192)
     return used as i32

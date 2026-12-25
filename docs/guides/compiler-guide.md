@@ -705,9 +705,9 @@ an immutable Text type or protect bytes from later mutation.
 The [configuration parser](../reports/config-format.md) combines UTF-8 validation,
 ByteBuilder decoding and an owned List into a source-library application. It supports
 sections and quoted values, reports typed original-byte spans, and rejects duplicate
-section/key pairs. Run `./crank run examples/config-report.crk < examples/config/sample.cfg`.
-This deliberately small format is not TOML. Duplicate detection currently scans
-prior entries and has quadratic worst-case work; performance measurements remain pending.
+section/key pairs. Run `./crank run examples/config-arena-report.crk < examples/config/sample.cfg`.
+This deliberately small format is not TOML. An index finds
+duplicate keys, so the work does not grow with the square of the entries.
 
 ### Read-only views without lifetime annotations
 

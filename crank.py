@@ -386,7 +386,7 @@ def early_failure(args, messages, issues=(), warnings=(), started=None):
 
 # What an example reads from standard input in crank demo and crank play; any other finds it empty.
 EXAMPLE_INPUT = {
-    **dict.fromkeys(("config-report", "config-arena-report", "config-hashed-report"), "config/sample.cfg"),
+    "config-arena-report": "config/sample.cfg",
     **dict.fromkeys(("direct-capabilities", "identifier-intern", "record-buffer", "utf8-echo", "word-count"), "cli/sample.txt"),
 }
 

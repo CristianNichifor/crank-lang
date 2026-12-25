@@ -2821,13 +2821,13 @@ The bundled modules that allocate or write into given space fail with few enums:
 
 | Enum | Variants | Fails with it |
 | --- | --- | --- |
-| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:byte_builder`, `core:text_builder`, `core:config`, `format.drain_to_byte_builder`, `format.append_u64`, `path.join`, `pool.new` |
+| `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:byte_builder`, `core:text_builder`, `format.drain_to_byte_builder`, `format.append_u64`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
 | `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `utf8_stream.finish`, `text.from_bytes`, `text_builder.finish` |
 | `utf8_stream.Error` | `utf8.Error`, `StreamTooLong` | `utf8_stream.feed` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text` |
 | `key_map.Error` | `mem.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:key_map`, `core:key_set` |
-| `map.Error` | those of `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, the `parse` of `core:config_arena` and `core:config_hashed` |
+| `map.Error` | those of `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, `config.parse` |
 | `pool.Error` | `mem.Error`, `PoolFull`, `InvalidHandle` | the rest of `core:pool` |
 | `path.Error` | `mem.Error`, `PathEscapes`, `InvalidSegment` | `path.parse` |
 | `text_intern.Error` | `mem.Error`, `utf8.Error`, `InternerTooLarge`, `UnknownSymbol` | `core:text_intern` |
@@ -4690,17 +4690,19 @@ overflow the earliest frames are retained and `truncated` becomes true.
 
 ## Configuration reference library
 
-`core.config.parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult` demonstrates library composition
+`core.config.parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult` demonstrates library composition
 without additional language syntax. It validates UTF-8 first, parses a strict
 sectioned quoted-value format, and returns either owned source-order entries or
 a typed diagnostic with original-byte half-open spans. Allocation failures use
 the outer error union. Results retain no borrow of the input. The [format and
 report protocol](docs/reports/config-format.md) define syntax, precedence and output;
 this is not a TOML implementation or a persistent validated Text abstraction.
+An index finds duplicate keys. It and the entries live in `space`, so an arena
+holds both.
 
-`core:config_detail` offers the same parser with a caller-owned location.
-Its `parse(allocator: mut Allocator, input: []u8, place: mut Location) -> Error!owned_list.List(config.Entry)`
-returns owned entries. Success and `OutOfMemory` leave `place` unchanged.
+`config.parse_located(space: mut Allocator, input: []u8, place: mut Location) -> Error!owned_list.List(Entry)`
+is the same parser with a caller-owned location. `config.Error` is `map.Error`
+with `Syntax` and `InvalidEscape`. It returns owned entries. Success and `OutOfMemory` leave `place` unchanged.
 `Syntax`, `InvalidEscape` and `DuplicateKey` set it to the diagnostic start.
 `InvalidUtf8` sets it to the first byte of the first invalid or incomplete
 sequence. The copied fields are zero-based `offset: usize` and one-based

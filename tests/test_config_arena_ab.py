@@ -145,7 +145,7 @@ class ScheduleTests(unittest.TestCase):
                 '        config_arena.ParseResult.Parsed(v) { return v }\n'
                 '    }\n'
                 '}\n')
-        qualified = (base.replace('import "core:config_arena"', 'import "core:config_arena"')
+        qualified = (base.replace('import "core:config_arena"', 'import "core:config" as config_arena')
                      .replace('import "core:owned_list"', 'import "core:owned_list"')
                      .replace('owned_list.List(u8)', 'owned_list.List(u8)').replace('match parse', 'match config_arena.parse')
                      .replace('config_arena.ParseResult.Parsed', 'config_arena.ParseResult.Parsed'))

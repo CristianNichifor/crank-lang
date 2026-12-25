@@ -132,7 +132,7 @@ class ArenaConfigTests(unittest.TestCase):
         # Whole-input validation still owns the parser diagnostic, the
         # slice-keyed map entry points still reject invalid keys, and the
         # owned-key insert the index uses validates its moved buffer.
-        source = '''import "core:config_arena"
+        source = '''import "core:config"
 import "core:map"
 import "base:mem"
 
@@ -146,11 +146,11 @@ pub error ProgramError {
 fn invalid_utf8()->map.Error!void {fail map.Error.InvalidUtf8}
 fn duplicate()->map.Error!void {fail map.Error.DuplicateKey}
 fn rejected(space:mut Arena,input:[]u8)->ProgramError!usize {
-    let parsed=try config_arena.parse(mut space,input)
+    let parsed=try config.parse(mut space,input)
     match move parsed {
-        config_arena.ParseResult.Parsed(rows) { fail ProgramError.AcceptedInvalidUTF8 }
-        config_arena.ParseResult.Invalid(problem) {
-            assert_equal(problem.kind,config_arena.DiagnosticKind.InvalidUtf8)
+        config.ParseResult.Parsed(rows) { fail ProgramError.AcceptedInvalidUTF8 }
+        config.ParseResult.Invalid(problem) {
+            assert_equal(problem.kind,config.DiagnosticKind.InvalidUtf8)
             assert_equal(problem.start,0)
             assert_equal(problem.end,input.len)
             return 1

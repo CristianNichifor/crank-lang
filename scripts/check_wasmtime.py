@@ -157,14 +157,14 @@ GROWABLE = [
     ('examples/map-words.crk',
      b'grow sum 1226 live 0\ncollisions sum 36 live 0\nduplicate, live same true\n'
      b'invalid key, live same true\nowning len 6 live 0\nempty 0\ntoo large\n'),
-    ('examples/config-report.crk', CONFIG_FILES),
-    ('examples/config-hashed-report.crk', CONFIG_FILES),
+    ('benchmarks/config/config-report.crk', CONFIG_FILES),
+    ('benchmarks/config-hashed/config-hashed-report.crk', CONFIG_FILES),
 ]
 # A fixed linear-memory ceiling (--wasm-memory-pages). Kept apart from the growable corpus.
 BOUNDED = [
     ('examples/bounded-memory.crk', 2, [('__run', 0, b''), ('arena_probe', 7, b''), ('live', 0, b'')]),
 ]
-BOUNDED_OOM = ('examples/config-hashed-report.crk', 6)
+BOUNDED_OOM = ('benchmarks/config-hashed/config-hashed-report.crk', 6)
 FOUNDATIONS = [
     ('tests/pass/fixed-region.crk', b'47\n', 47),
     ('tests/pass/key-policy.crk', b'38\n', 38),

@@ -400,7 +400,7 @@ pA owns the parser contract (`docs/reports/config-hashed.md`). The linear parser
 - **Ports.** The C, Rust, Go and Zig ports, built with the exact harness commands, match the oracle on the collision and precedence documents. This test builds four toolchains and runs only with `UNIFIED_PORT_TESTS=1`, which `scripts/ci_tool_tests.py` sets in the CI job `kernel reproducible C (x64)`. The harness's seven-variant verify checks the ports on all 223 inputs. The shared corpus is the harness `verify` run.
 - **Comparison limitation, not a defect.** The ports partition chains in place and use a slot struct. Unified relocates through a reserved scratch buffer and copies the composite into a Text. Work, peak storage and out-of-memory points therefore differ, and the README must say so. No equal-allocation or compiler-only claim is made.
 
-`examples/config-hashed-report.crk` is in the direct-Wasm required list. The first gate for this slice failed at the old 240 s unit timeout before conformance ran. Its log is kept, and its leftover `report.json` from the Map gate is labelled stale and is not evidence.
+`benchmarks/config-hashed/config-hashed-report.crk` was in the direct-Wasm required list as an example until it moved beside its benchmark. The first gate for this slice failed at the old 240 s unit timeout before conformance ran. Its log is kept, and its leftover `report.json` from the Map gate is labelled stale and is not evidence.
 
 ## 16. Insert-only Set (independent checks)
 

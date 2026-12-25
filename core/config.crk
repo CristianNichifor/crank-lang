@@ -1,10 +1,11 @@
 module core.config
 
 import "base:mem"
-import "core:byte_builder"
 import "core:bytes"
+import "core:map"
 import "core:owned_list"
 import "core:utf8"
+import "core:utf8_stream"
 
 pub type Entry {
     section: Buffer(u8),
@@ -19,6 +20,17 @@ pub type Diagnostic {
     start: usize,
     end: usize
 }
+
+// What parse_located fails with. map.Error has OutOfMemory, InvalidUtf8 and
+// DuplicateKey, and MapTooLarge for more keys than a map takes.
+pub error Error {
+    include map.Error,
+    Syntax = "invalid configuration syntax",
+    InvalidEscape = "invalid escape",
+}
+
+// A byte offset from zero, a line and byte column from one.
+pub type Location { offset: usize, line: u64, column: u64 }
 
 pub enum ParseResult {
     Parsed(owned_list.List(Entry)),
@@ -129,35 +141,78 @@ fn scan_line(input: []u8, start: usize, end: usize) -> Line {
     return scan_assignment(input, name, quote + 1, end)
 }
 
-fn copy_name(allocator: mut Allocator, input: []u8) -> mem.Error!Buffer(u8) { return clone(mut allocator, input) }
+// Exact capacities; every owned byte slab belongs to the supplied arena.
+fn copy_name(space: mut Allocator, input: []u8) -> mem.Error!Buffer(u8) {
+    mut name = try buffer.reserve(u8, mut space, input.len)
+    // One checked copy of the whole name; it fits the exact reservation.
+    try buffer.append(mut name, input)
+    return move name
+}
 
-fn decode_value(allocator: mut Allocator, input: []u8, length: usize) -> mem.Error!Buffer(u8) {
-    mut output = try byte_builder.with_capacity(mut allocator, length)
+fn decode_value(space: mut Allocator, input: []u8, length: usize) -> mem.Error!Buffer(u8) {
+    mut output = try buffer.reserve(u8, mut space, length)
     mut run: usize = 0
     mut cursor: usize = 0
-    // The scan has already checked every escape and the exact decoded length.
+    // scan_assignment validated every escape and the exact decoded length, so
+    // each run of plain bytes between escapes is copied once into the reservation.
     while cursor < input.len {
         if input[cursor] == 92 {
-            if run < cursor { try byte_builder.append_slice(mut output, input[run..cursor]) }
-            try byte_builder.append_byte(mut output, unescape(input[cursor + 1]))
+            if run < cursor { try buffer.append(mut output, input[run..cursor]) }
+            try buffer.push(mut output, unescape(input[cursor + 1]))
             cursor += 2
             run = cursor
         } else {
             cursor += 1
         }
     }
-    if run < cursor { try byte_builder.append_slice(mut output, input[run..cursor]) }
-    return byte_builder.into_bytes(move output)
+    if run < cursor { try buffer.append(mut output, input[run..cursor]) }
+    return move output
+}
+
+// Upper bound on Pair lines: every Pair line starts with a name byte or blank,
+// so section headers, comments and empty lines are not counted.
+fn pair_candidates(input: []u8) -> usize {
+    mut count: usize = 0
+    mut at_line_start = true
+    for byte in input {
+        if at_line_start and (name_start(byte) or byte == 32 or byte == 9) { count += 1 }
+        at_line_start = byte == 10 or byte == 13
+    }
+    return count
+}
+
+// Index request that keeps it from growing for `pairs` inserts, at least eight.
+fn index_keys(pairs: usize) -> usize {
+    if pairs < 8 { return 8 }
+    if pairs > 1048576 { return 1048576 }
+    return pairs
 }
 
 fn invalid_utf8() -> utf8.Error!void { fail utf8.Error.InvalidUtf8 }
+fn duplicate_key() -> map.Error!void { fail map.Error.DuplicateKey }
 
-// The result lives in allocator.
-export fn parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult {
+// section + NUL + key in a scratch buffer. Names never contain NUL, so the pair
+// is injective. The index keeps its own copy, so one buffer serves every pair.
+fn composite(joined: mut Buffer(u8), section: []u8, key: []u8) -> mem.Error!void {
+    buffer.truncate(mut joined, 0)
+    let needed = section.len + 1 + key.len
+    if needed > buffer.capacity(joined) { try buffer.grow(mut joined, needed * 2) }
+    try buffer.append(mut joined, section)
+    try buffer.push(mut joined, 0)
+    try buffer.append(mut joined, key)
+}
+
+export fn parse(space: mut Allocator, input: []u8) -> map.Error!ParseResult {
     if utf8.validate(input) == invalid_utf8() {
         return ParseResult.Invalid(Diagnostic {kind: DiagnosticKind.InvalidUtf8, start: 0, end: input.len})
     }
-    mut entries = try owned_list.new(Entry, mut allocator)
+    mut entries = try owned_list.with_capacity(Entry, mut space, 0)
+    // Duplicate index: composite key -> entry position. Local to this call.
+    // Pre-sized so parsing does not rehash; if that reservation fails, the
+    // default eight-key index and its growth path are used instead.
+    let expected = index_keys(pair_candidates(input))
+    mut index = map.new(usize, mut space, expected) catch try map.new(usize, mut space, 8)
+    mut joined = try buffer.reserve(u8, mut space, 64)
     mut section = bytes.ByteRange {start: 0, end: 0}
     mut offset: usize = 0
     while offset < input.len {
@@ -183,17 +238,17 @@ export fn parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult 
             Line.Pair(pair) {
                 let section_bytes = input[section.start..section.end]
                 let key_bytes = input[pair.name.start..pair.name.end]
-                // This search can make parsing quadratic in the entry count.
-                for prior in entries.storage {
-                    if view(prior.section) == section_bytes and view(prior.key) == key_bytes {
-                        return ParseResult.Invalid(Diagnostic {
-                                kind: DiagnosticKind.DuplicateKey, start: pair.name.start, end: pair.name.end
-                        })
-                    }
+                try composite(mut joined, section_bytes, key_bytes)
+                let added = map.add(mut index, view(joined), entries.storage.len)
+                if added == duplicate_key() {
+                    return ParseResult.Invalid(Diagnostic {
+                            kind: DiagnosticKind.DuplicateKey, start: pair.name.start, end: pair.name.end
+                    })
                 }
-                let stored_section = try copy_name(mut allocator, section_bytes)
-                let stored_key = try copy_name(mut allocator, key_bytes)
-                let stored_value = try decode_value(mut allocator, input[pair.contents.start..pair.contents.end], pair.decoded_length)
+                try added
+                let stored_section = try copy_name(mut space, section_bytes)
+                let stored_key = try copy_name(mut space, key_bytes)
+                let stored_value = try decode_value(mut space, input[pair.contents.start..pair.contents.end], pair.decoded_length)
                 try owned_list.push(mut entries, Entry {
                         section: move stored_section, key: move stored_key, value: move stored_value
                 })
@@ -203,3 +258,59 @@ export fn parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult 
     return ParseResult.Parsed(move entries)
 }
 impl Equal for DiagnosticKind from fields
+
+export fn location() -> Location {
+    return Location { offset: 0, line: 0, column: 0 }
+}
+
+fn locate(input: []u8, offset: usize) -> Location {
+    mut line: u64 = 1
+    mut start: usize = 0
+    for i in 0..offset {
+        if input[i] == 10 {
+            line += 1
+            start = i + 1
+        }
+    }
+    return Location { offset, line, column: (offset - start) as u64 + 1 }
+}
+
+// parse gives a whole-document span for invalid UTF-8. Recover the first
+// ill-formed sequence, including an incomplete final scalar.
+fn invalid_offset(input: []u8) -> usize {
+    mut state = utf8_stream.new()
+    utf8_stream.feed(mut state, input) catch |why| {
+        return utf8_stream.valid_bytes(state) as usize
+    }
+    return utf8_stream.valid_bytes(state) as usize
+}
+
+/// As parse, with the first problem as an error and its position in place.
+/// Only format errors write place. On success or allocation failure its
+/// previous value survives unchanged.
+export fn parse_located(space: mut Allocator, input: []u8, place: mut Location) -> Error!owned_list.List(Entry) {
+    let result = try parse(mut space, input)
+    match move result {
+        ParseResult.Parsed(entries) { return move entries }
+        ParseResult.Invalid(problem) {
+            match problem.kind {
+                DiagnosticKind.InvalidUtf8 {
+                    place = locate(input, invalid_offset(input))
+                    fail Error.InvalidUtf8
+                }
+                DiagnosticKind.Syntax {
+                    place = locate(input, problem.start)
+                    fail Error.Syntax
+                }
+                DiagnosticKind.InvalidEscape {
+                    place = locate(input, problem.start)
+                    fail Error.InvalidEscape
+                }
+                DiagnosticKind.DuplicateKey {
+                    place = locate(input, problem.start)
+                    fail Error.DuplicateKey
+                }
+            }
+        }
+    }
+}

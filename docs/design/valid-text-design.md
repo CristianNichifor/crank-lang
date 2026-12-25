@@ -17,7 +17,7 @@ UTF-8 on every insert (`append`, core/map.crk:240) and on `update`
 already rejects every byte outside 33..126 while it scans a word
 (examples/word-count.crk), so the map re-proves a fact the program holds.
 `core:text` (core/text.crk:21, 41), `core:text_intern` (:103), `core:path`
-(:114) and the three `core:config` parsers validate their input the same way.
+(:114) and the three configuration parsers validate their input the same way.
 Nothing in the type system says "these bytes are valid UTF-8" except the owned
 `text.Text` and the static `str`; neither fits a word borrowed from input.
 

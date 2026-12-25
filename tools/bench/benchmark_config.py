@@ -39,7 +39,7 @@ def environment(dest):
 
 def build_commands(dest, tools):
     dest = dest.resolve()
-    uni = [sys.executable, str(ROOT/'crank'), 'build', str(ROOT/'examples/config-report.crk')]
+    uni = [sys.executable, str(ROOT/'crank'), 'build', str(ROOT/'benchmarks/config/config-report.crk')]
     ports = ROOT/'benchmarks/config'
     result = {
         'unified-native': [*uni, '--target', 'native', '--release', '--native-artifact', 'exe'],
@@ -109,8 +109,8 @@ def workloads():
 
 def sources():
     paths = [ROOT/'crank_lang/tooling/benchmark_rss.py', ROOT/'crank_lang/tooling/benchmark_rss.c', ROOT/'tests/test_benchmark_rss.py', ROOT/'tests/test_config_rss.py', ROOT/'crank.py', *ROOT.glob('crank_lang/**/*.py'), *ROOT.glob('tools/**/*.py'), *ROOT.glob('runtime/c/*.h'), *ROOT.glob('runtime/js/*.mjs'), *ROOT.glob('tools/**/*.mjs'),
-             *ROOT.glob('core/*.crk'), *ROOT.glob('benchmarks/config/main.*'),
-             ROOT/'examples/config-report.crk', ROOT/'tests/test_config_program.py',
+             *ROOT.glob('core/*.crk'), *ROOT.glob('benchmarks/config/main.*'), ROOT/'benchmarks/config/config_linear.crk',
+             ROOT/'benchmarks/config/config-report.crk', ROOT/'tests/test_config_program.py',
              *ROOT.glob('examples/config/*.cfg'), ROOT/'tests/test_config_benchmarks.py']
     return {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in sorted(set(paths))}
 
