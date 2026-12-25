@@ -21,6 +21,7 @@ from crank_lang.ir.bounds_facts import (bound_facts, guard_alias, retained_guard
 from crank_lang.backends.c.native_freestanding import proven_no_trap_index
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
+from crank_lang.ir.pass_verify import nodes
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, ALIGNMENT
 from crank_lang.backends.shared.copy_loops import BULK_ROUNDS, copy_loop, within
 from crank_lang.backends.shared.resource_profile import STACK_TOP
@@ -3948,8 +3949,9 @@ class MemoryEmitter(FunctionEmitter):
         opening, end = self.reuse(self.expr(loop.end), Ty("usize"))
         end = local_get(end)
         rounds = end + index + OP["i64.sub"]
-        opening += rounds + const(BULK_ROUNDS, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
-        code, test, addresses = b"", index + end + OP["i64.lt_u"], []
+        # Signed: one test, false too where the index is behind the end.
+        opening += rounds + const(BULK_ROUNDS, "i64") + OP["i64.ge_s"] + OP["if"] + BLOCK_VOID
+        code, tests, addresses = b"", [], []
         for side in (loop.to, loop.source):
             ty = side.run.attrs["resolved"]
             fields = self.cached_slice(side.run)
@@ -3968,8 +3970,8 @@ class MemoryEmitter(FunctionEmitter):
                 code += part
                 first, last = index + offset + step, local_get(last)
                 # No round's index wraps: neither the last sum nor the first difference does.
-                test += (last if side.sign == "+" else index) + offset + OP["i64.ge_u"] + OP["i32.and"]
-            if not within(side, loop): test += last + length + OP["i64.le_u"] + OP["i32.and"]
+                tests.append((last if side.sign == "+" else index) + offset + OP["i64.ge_u"])
+            if not within(side, loop): tests.append(last + length + OP["i64.le_u"])
             stride = self.layout(ty.elem).size
             part, address = self.capture(data + indexed_offset(first, stride) + OP["i32.add"], Ty("u32"))
             code += part
@@ -3977,9 +3979,28 @@ class MemoryEmitter(FunctionEmitter):
         to, source = addresses
         size = rounds + OP["i32.wrap_i64"] + (const(stride, "i32") + OP["i32.mul"] if stride != 1 else b"")
         # to - source wraps when to is lower: then no store reaches what a later round reads.
-        code += test + to + source + OP["i32.sub"] + size + OP["i32.ge_u"] + OP["i32.and"] + OP["if"] + BLOCK_VOID
-        code += to + source + size + memory_copy() + end + local_set(slot) + OP["end"]
+        tests.append(to + source + OP["i32.sub"] + size + OP["i32.ge_u"])
+        code += tests[0] + b"".join(test + OP["i32.and"] for test in tests[1:]) + OP["if"] + BLOCK_VOID
+        copied = self.copy_words(to, source, size) if self.calls_nothing() else to + source + size + memory_copy()
+        code += copied + end + local_set(slot) + OP["end"]
         return opening + code + OP["end"]
+
+    def calls_nothing(self):
+        """Whether the function is only its own code. An engine saves registers at the start of a function
+        that a memory.copy may leave, which a short run of a small copying function then pays for too."""
+        if "calls_none" not in self.__dict__:
+            self.calls_none = not any(node.kind == "call" for node in nodes(self.fn.children))
+        return self.calls_none
+
+    def copy_words(self, to, source, size):
+        """At least 16 bytes in words of 8, to lower addresses or without an overlap. The last word is
+        read first, as the others may write over it."""
+        code, last = self.capture(source + size + OP["i32.add"] + const(8, "i32") + OP["i32.sub"] + memory_op("i64.load", 0), Ty("u64"))
+        part, stop = self.capture(to + size + OP["i32.add"] + const(8, "i32") + OP["i32.sub"], Ty("u32"))
+        stop, step = local_get(stop), const(8, "i32") + OP["i32.add"]
+        code += part + OP["loop"] + BLOCK_VOID + to + source + memory_op("i64.load", 0) + memory_op("i64.store", 0)
+        code += source + step + local_set(_leb(source, 1)[0]) + to + step + local_tee(_leb(to, 1)[0])
+        return code + stop + OP["i32.lt_u"] + OP["br_if"] + uleb(0) + OP["end"] + stop + local_get(last) + memory_op("i64.store", 0)
 
     def for_loop(self, n):
         source = n.children[0]

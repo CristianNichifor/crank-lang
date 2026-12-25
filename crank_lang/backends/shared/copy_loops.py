@@ -1,4 +1,4 @@
-"""Loops that copy one run of numbers, which a Wasm backend starts with one memory.copy.
+"""Loops that copy one run of numbers, which a Wasm backend moves at once.
 
     while i < end { to[i + a] = from[i + b]   i += 1 }
 
@@ -15,7 +15,7 @@ from typing import NamedTuple
 
 from crank_lang.integer_types import INTEGER_TYPES
 
-# An engine leaves the compiled code for a memory.copy, so a short run stays a loop.
+# A short run stays a loop: it must pay for the tests in front of it.
 BULK_ROUNDS = 16
 _RUNS = frozenset(("array", "slice", "buffer"))
 
@@ -76,6 +76,10 @@ def copy_loop(n):
         return None
     to, source = (_side(side, index) for side in store.children)
     if to is None or source is None: return None
+    # An end that a short array or a literal gives leaves no room for enough rounds.
+    if end.kind == "literal" and end.value < BULK_ROUNDS: return None
+    size = measured.attrs["resolved"].size if measured is not None else None
+    if type(size) is int and size < BULK_ROUNDS: return None
     element = store.children[0].attrs["resolved"]
     if element != store.children[1].attrs["resolved"] or element.name not in INTEGER_TYPES and element.name not in ("f32", "f64"):
         return None
