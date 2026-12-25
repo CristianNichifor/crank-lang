@@ -1,0 +1,108 @@
+module store.fold
+
+import "pages:changes"
+import "pages:layout"
+import "store:builder" as builders
+import "store:cursor"
+import "store:failure"
+import "store:pager" as pagers
+
+// Puts sorted changes into the trees. Only the pages on the way to a change are written
+// again; the new tree shares all others with the old one, which stays as it was.
+
+type Count { added: u64, removed: u64 }
+
+// The tree of the tables after the changes of all tables.
+pub fn all(space: mut Allocator, p: mut pagers.Pager, b: mut builders.Builder, c: ref changes.Changes, tables: layout.Root) -> failure.Error!layout.Root {
+    mut moved = try changes.new(mut space)
+    for group in c.groups {
+        let name = changes.name_of(c, group.name)
+        let old = try table_root(mut space, mut p, tables, name)
+        mut start = old
+        if group.dropped { start = layout.NO_ROOT }
+        let made = try one(mut space, mut p, mut b, c, group, start)
+        if made.page != 0 { try put_root(mut moved, name, made) } else if old.page != 0 { try changes.delete(mut moved, "tables", name) }
+    }
+    return try tree_of_tables(mut space, mut p, mut b, mut moved, tables)
+}
+
+pub fn put_root(moved: mut changes.Changes, name: []u8, root: layout.Root) -> failure.Error!void {
+    mut value = [layout.ROOT_SIZE]u8 { repeat 0 }
+    layout.write_root(mut value, root)
+    try changes.put(mut moved, "tables", name, value)
+}
+
+// Puts the roots that moved into the tree of the tables.
+pub fn tree_of_tables(space: mut Allocator, p: mut pagers.Pager, b: mut builders.Builder, moved: mut changes.Changes, tables: layout.Root) -> failure.Error!layout.Root {
+    if changes.is_empty(moved) { return tables }
+    try changes.sort(mut moved, mut space)
+    return try one(mut space, mut p, mut b, moved, changes.group_of(moved, "tables"), tables)
+}
+
+// The root of a table, or NO_ROOT when there is none of this name.
+pub fn table_root(space: mut Allocator, p: mut pagers.Pager, tables: layout.Root, name: []u8) -> failure.Error!layout.Root {
+    mut value = try buffer.reserve(u8, mut space, layout.ROOT_SIZE)
+    if !try cursor.get(mut p, tables, name, mut value) { return layout.NO_ROOT }
+    // Which page it was read from is not known here; the pager checks each page it loads.
+    return try layout.read_root(value, tables.page)
+}
+
+fn one(space: mut Allocator, p: mut pagers.Pager, b: mut builders.Builder, c: ref changes.Changes, group: changes.Group, old: layout.Root) -> failure.Error!layout.Root {
+    mut count = Count { added: 0, removed: 0 }
+    if old.page == 0 { try add_puts(mut space, mut b, c, group.first, group.end, mut count) }
+    else { try visit(mut space, mut p, mut b, c, mut count, old.page, old.level, group.first, group.end) }
+    let keys = old.keys + count.added
+    if count.removed > keys { fail layout.damaged(old.page, layout.Why.Count) }
+    let made = try builders.finish(mut b, mut space, keys - count.removed)
+    if (made.page == 0) != (keys == count.removed) { fail layout.damaged(old.page, layout.Why.Count) }
+    return made
+}
+
+fn add_puts(space: mut Allocator, b: mut builders.Builder, c: ref changes.Changes, first: usize, end: usize, count: mut Count) -> failure.Error!void {
+    for at in first..end {
+        if !changes.is_put(c, at) { continue }
+        try builders.add(mut b, mut space, changes.key_of(c, at), changes.value_of(c, at))
+        count.added += 1
+    }
+}
+
+// Adds what is beneath a page to the new tree, with the changes from first to end.
+fn visit(space: mut Allocator, p: mut pagers.Pager, b: mut builders.Builder, c: ref changes.Changes, count: mut Count, page: u32, level: u32, first: usize, end: usize) -> failure.Error!void {
+    if level == 0 { return try visit_leaf(mut space, mut p, mut b, c, mut count, page, first, end) }
+    mut at = first
+    mut frame = try pagers.load_tree(mut p, page, level)
+    let children = pagers.head(p, frame).count
+    for index in 0..children {
+        // The pages beneath may have taken the frame.
+        frame = try pagers.load_tree(mut p, page, level)
+        let from = at
+        if index + 1 == children { at = end }
+        else if at < end { at = changes.lower(c, at, end, layout.inner_key(pagers.data(p, frame), index + 1)) }
+        let below = layout.child(pagers.data(p, frame), index)
+        if from == at and builders.can_graft(b, level as usize - 1) {
+            try builders.graft(mut b, mut space, level as usize - 1, below, layout.inner_key(pagers.data(p, frame), index))
+        } else { try visit(mut space, mut p, mut b, c, mut count, below, level - 1, from, at) }
+    }
+}
+
+fn visit_leaf(space: mut Allocator, p: mut pagers.Pager, b: mut builders.Builder, c: ref changes.Changes, count: mut Count, page: u32, first: usize, end: usize) -> failure.Error!void {
+    let frame = try pagers.load_tree(mut p, page, 0)
+    let leaf = pagers.data(p, frame)
+    mut at = first
+    for index in 0..pagers.head(p, frame).count {
+        mut replaced = false
+        while at < end {
+            let order = layout.compare(changes.key_of(c, at), layout.leaf_key(leaf, index))
+            if order > 0 { break }
+            try add_puts(mut space, mut b, c, at, at + 1, mut count)
+            at += 1
+            if order == 0 {
+                replaced = true
+                count.removed += 1
+                break
+            }
+        }
+        if !replaced { try builders.add_cell(mut b, mut space, layout.leaf_cell(leaf, index)) }
+    }
+    return try add_puts(mut space, mut b, c, at, end, mut count)
+}

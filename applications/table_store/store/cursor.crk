@@ -1,0 +1,170 @@
+module store.cursor
+
+import "pages:changes"
+import "pages:layout"
+import "store:failure"
+import "store:pager" as pagers
+
+// Reading a tree: one key, or all keys from one on in their order.
+
+// The page and the place in it that the way to a leaf goes through, the root first.
+type Step { page: u32, level: u32, index: usize, count: usize }
+
+pub type Cursor {
+    private steps: Buffer(Step),
+    // A copy of the leaf, since the pager may need its frame for another page.
+    leaf: Buffer(u8),
+    page: u32,
+    at: usize,
+    count: usize,
+    private last: Buffer(u8),
+}
+
+// Stands on the first key that is not smaller than key. A count of 0 says that there is none.
+pub fn open(space: mut Allocator, p: mut pagers.Pager, root: layout.Root, key: []u8) -> failure.Error!Cursor {
+    mut c = Cursor {
+        steps: try buffer.reserve(Step, mut space, 8),
+        leaf: try buffer.reserve(u8, mut space, layout.PAGE),
+        page: 0,
+        at: 0,
+        count: 0,
+        last: try buffer.reserve(u8, mut space, layout.LONGEST_KEY),
+    }
+    if root.page == 0 { return move c }
+    try descend(mut c, mut p, root.page, root.level, key)
+    if c.at == c.count { try next_leaf(mut c, mut p) }
+    return move c
+}
+
+fn descend(c: mut Cursor, p: mut pagers.Pager, page: u32, level: u32, key: []u8) -> failure.Error!void {
+    mut below = page
+    mut left = level
+    while left > 0 {
+        let frame = try pagers.load_tree(mut p, below, left)
+        let count = pagers.head(p, frame).count
+        let index = layout.find_child(pagers.data(p, frame), count, key)
+        try buffer.push(mut c.steps, Step { page: below, level: left, index, count })
+        below = layout.child(pagers.data(p, frame), index)
+        left -= 1
+    }
+    let frame = try pagers.load_tree(mut p, below, 0)
+    buffer.truncate(mut c.leaf, 0)
+    try buffer.append(mut c.leaf, pagers.data(p, frame))
+    c.page = below
+    c.count = pagers.head(p, frame).count
+    c.at = layout.find(c.leaf, c.count, key).index
+}
+
+fn keep_greatest(last: mut Buffer(u8), leaf: []u8, count: usize) -> failure.Error!void {
+    mut index = count - 1
+    if layout.compare(layout.leaf_key(leaf, 0), layout.leaf_key(leaf, index)) > 0 { index = 0 }
+    buffer.truncate(mut last, 0)
+    try buffer.append(mut last, layout.leaf_key(leaf, index))
+}
+
+// Goes on to the first key of the next leaf. Each leaf has to begin behind the one before,
+// so a broken tree cannot keep a walk going for ever.
+fn next_leaf(c: mut Cursor, p: mut pagers.Pager) -> failure.Error!void {
+    try keep_greatest(mut c.last, c.leaf, c.count)
+    c.count = 0
+    c.at = 0
+    while c.steps.len > 0 {
+        let step = c.steps[c.steps.len - 1]
+        if step.index + 1 < step.count {
+            c.steps[c.steps.len - 1].index += 1
+            let frame = try pagers.load_tree(mut p, step.page, step.level)
+            let below = layout.child(pagers.data(p, frame), step.index + 1)
+            try descend(mut c, mut p, below, step.level - 1, "")
+            if layout.compare(layout.leaf_key(c.leaf, 0), c.last) <= 0 { fail layout.damaged(c.page, layout.Why.Order) }
+            return
+        }
+        buffer.truncate(mut c.steps, c.steps.len - 1)
+    }
+}
+
+pub fn current(c: ref Cursor) -> []u8 { return layout.leaf_key(c.leaf, c.at) }
+
+fn next(c: mut Cursor, p: mut pagers.Pager) -> failure.Error!void {
+    c.at += 1
+    if c.at == c.count { try next_leaf(mut c, mut p) }
+}
+
+// Adds the value of a key to out, and says whether the tree has the key.
+pub fn get(p: mut pagers.Pager, root: layout.Root, wanted: []u8, out: mut Buffer(u8)) -> failure.Error!bool {
+    if root.page == 0 { return false }
+    mut page = root.page
+    mut level = root.level
+    while level > 0 {
+        let frame = try pagers.load_tree(mut p, page, level)
+        page = layout.child(pagers.data(p, frame), layout.find_child(pagers.data(p, frame), pagers.head(p, frame).count, wanted))
+        level -= 1
+    }
+    let frame = try pagers.load_tree(mut p, page, 0)
+    let found = layout.find(pagers.data(p, frame), pagers.head(p, frame).count, wanted)
+    if !found.found { return false }
+    match layout.leaf_value(pagers.data(p, frame), found.index) {
+        layout.Value.Near { start, end } { try buffer.append(mut out, pagers.data(p, frame)[start..end]) }
+        layout.Value.Far { first, size } { try pagers.append_far(mut p, first, size, mut out) }
+    }
+    return true
+}
+
+// The same for the tree of a table with what the changes say about the key.
+pub fn get_changed(p: mut pagers.Pager, root: layout.Root, c: ref changes.Changes, latest: changes.Latest, wanted: []u8, out: mut Buffer(u8)) -> failure.Error!bool {
+    match latest {
+        changes.Latest.Put { index } { try buffer.append(mut out, changes.value_of(c, index)) }
+        changes.Latest.Gone { return false }
+        changes.Latest.Unknown { return try get(mut p, root, wanted, mut out) }
+    }
+    return true
+}
+
+// What a tree holds with the changes of a group on top, in the order of the keys. After
+// next gave true, key and append_value are about one key.
+pub type Scan {
+    private tree: Cursor,
+    private at: usize,
+    private end: usize,
+    private in_tree: bool,
+    private in_changes: bool,
+}
+
+// From the first key that is not smaller than from. The changes are sorted.
+pub fn scan(space: mut Allocator, p: mut pagers.Pager, root: layout.Root, c: ref changes.Changes, group: changes.Group, from: []u8) -> failure.Error!Scan {
+    mut start = root
+    if group.dropped { start = layout.NO_ROOT }
+    return Scan {
+        tree: try open(mut space, mut p, start, from),
+        at: changes.lower(c, group.first, group.end, from),
+        end: group.end,
+        in_tree: false,
+        in_changes: false,
+    }
+}
+
+pub fn next_key(s: mut Scan, p: mut pagers.Pager, c: ref changes.Changes) -> failure.Error!bool {
+    while true {
+        if s.in_tree { try next(mut s.tree, mut p) }
+        if s.in_changes { s.at += 1 }
+        s.in_tree = s.tree.count > 0
+        s.in_changes = s.at < s.end
+        if s.in_tree and s.in_changes {
+            let order = layout.compare(current(s.tree), changes.key_of(c, s.at))
+            if order < 0 { s.in_changes = false }
+            if order > 0 { s.in_tree = false }
+        }
+        if !s.in_changes { return s.in_tree }
+        // A deleted key hides the one in the tree.
+        if changes.is_put(c, s.at) { return true }
+    }
+}
+
+pub fn scan_key(s: ref Scan, c: ref changes.Changes) -> []u8 {
+    if s.in_changes { return changes.key_of(c, s.at) }
+    return current(s.tree)
+}
+
+pub fn append_value(s: ref Scan, p: mut pagers.Pager, c: ref changes.Changes, out: mut Buffer(u8)) -> failure.Error!void {
+    if s.in_changes { try buffer.append(mut out, changes.value_of(c, s.at)) }
+    else { try pagers.append_value(mut p, s.tree.leaf, s.tree.at, mut out) }
+}

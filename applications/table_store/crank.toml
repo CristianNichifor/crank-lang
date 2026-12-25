@@ -1,0 +1,14 @@
+[collections]
+pages = "pages"
+store = "store"
+crc = "../kv/log"
+
+# The bytes of a file are untrusted, so the code that takes a page apart may use nothing
+# of the host. store/ reads and writes the open file and decides nothing about names;
+# main.crk alone talks to the user. "anywhere" is missing: the file is in the working
+# directory or beneath it.
+[permissions]
+project = ["files", "input", "output", "args"]
+pages = []
+store = ["files"]
+crc = []

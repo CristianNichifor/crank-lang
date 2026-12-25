@@ -1,0 +1,177 @@
+module store.builder
+
+import "core:bytes"
+import "pages:layout"
+import "store:failure"
+import "store:sink" as sinks
+
+// Makes a tree from keys that come in order. Each level holds back up to two pages of
+// cells, so that the last two pages of a run can share what there is. Whole parts of an
+// older tree can be taken over with graft.
+
+// A page with less than this goes together with what comes next, when something does.
+const LEAST: usize = 1354
+
+// Cells of one level that are in no page yet, one behind the other.
+type Level { cells: Buffer(u8), starts: Buffer(u32) }
+
+pub type Builder {
+    sink: sinks.Sink,
+    private levels: Buffer(Level),
+}
+
+pub fn new(space: mut Allocator, sink: sinks.Sink) -> failure.Error!Builder {
+    let levels = buffer.reserve(Level, mut space, 0) catch |why| {
+        sinks.close(move sink)
+        fail why
+    }
+    return Builder { sink: move sink, levels: move levels }
+}
+
+pub fn close(b: Builder) {
+    let sink = move b.sink
+    sinks.close(move sink)
+}
+
+fn size(b: ref Builder, level: usize) -> usize {
+    if level >= b.levels.len { return 0 }
+    return b.levels[level].cells.len + b.levels[level].starts.len * 2
+}
+
+// Makes the level when it is new, and room in it when it holds two pages.
+fn start_cell(b: mut Builder, space: mut Allocator, level: usize, length: usize) -> failure.Error!void {
+    while b.levels.len <= level {
+        let cells = try buffer.reserve(u8, mut space, 2 * layout.PAGE)
+        try buffer.push(mut b.levels, Level { cells: move cells, starts: try buffer.reserve(u32, mut space, 256) })
+    }
+    if size(b, level) + length + 2 > 2 * layout.ROOM { try write_page(mut b, mut space, level, layout.ROOM) }
+    try buffer.push(mut b.levels[level].starts, b.levels[level].cells.len as u32)
+}
+
+// Adds a cell of a leaf as it stands in another one.
+pub fn add_cell(b: mut Builder, space: mut Allocator, cell: []u8) -> failure.Error!void {
+    try start_cell(mut b, mut space, 0, cell.len)
+    try buffer.append(mut b.levels[0].cells, cell)
+}
+
+pub fn add(b: mut Builder, space: mut Allocator, key: []u8, value: []u8) -> failure.Error!void {
+    mut head = [layout.LEAF_CELL]u8 { repeat 0 }
+    bytes.write_le(u16, mut head, 0, key.len as u16)
+    bytes.write_le(u32, mut head, 2, value.len as u32)
+    if layout.is_near(key.len, value.len) {
+        try start_cell(mut b, mut space, 0, layout.LEAF_CELL + key.len + value.len)
+        try buffer.append(mut b.levels[0].cells, head)
+        try buffer.append(mut b.levels[0].cells, key)
+        try buffer.append(mut b.levels[0].cells, value)
+    } else {
+        mut first = [4]u8 { repeat 0 }
+        bytes.write_le(u32, mut first, 0, try write_value(mut b.sink, value))
+        try start_cell(mut b, mut space, 0, layout.LEAF_CELL + key.len + 4)
+        try buffer.append(mut b.levels[0].cells, head)
+        try buffer.append(mut b.levels[0].cells, key)
+        try buffer.append(mut b.levels[0].cells, first)
+    }
+}
+
+fn write_value(sink: mut sinks.Sink, value: []u8) -> failure.Error!u32 {
+    let first = sink.next
+    mut at: usize = 0
+    while at < value.len {
+        mut end = at + layout.ROOM
+        if end > value.len { end = value.len }
+        let start = try sinks.begin(mut sink)
+        try sinks.add(mut sink, value[at..end])
+        let _page = try sinks.end(mut sink, start, layout.Kind.Value, 0, 0)
+        at = end
+    }
+    return first
+}
+
+fn add_child(b: mut Builder, space: mut Allocator, level: usize, page: u32, key: []u8) -> failure.Error!void {
+    try start_cell(mut b, mut space, level, layout.INNER_CELL + key.len)
+    mut head = [layout.INNER_CELL]u8 { repeat 0 }
+    bytes.write_le(u32, mut head, 0, page)
+    bytes.write_le(u16, mut head, 4, key.len as u16)
+    try buffer.append(mut b.levels[level].cells, head)
+    try buffer.append(mut b.levels[level].cells, key)
+}
+
+// Writes the first cells of a level, as many as go into most bytes, and tells the level above.
+fn write_page(b: mut Builder, space: mut Allocator, level: usize, most: usize) -> failure.Error!void {
+    let held = ref b.levels[level]
+    mut count = held.starts.len
+    mut end = held.cells.len
+    while end + count * 2 > most {
+        count -= 1
+        end = held.starts[count] as usize
+    }
+    let start = try sinks.begin(mut b.sink)
+    try sinks.add_starts(mut b.sink, held.starts[0..count], layout.HEADER + count * 2)
+    try sinks.add(mut b.sink, held.cells[0..end])
+    mut kind = layout.Kind.Leaf
+    if level > 0 { kind = layout.Kind.Inner }
+    let page = try sinks.end(mut b.sink, start, kind, level as u32, count)
+
+    // The head of a cell is as long in a leaf as in an inner page, and the key follows.
+    mut key = [layout.LONGEST_KEY]u8 { repeat 0 }
+    mut length = bytes.read_le(u16, held.cells, 0) as usize
+    if level > 0 { length = bytes.read_le(u16, held.cells, 4) as usize }
+    for at in 0..length { key[at] = held.cells[layout.LEAF_CELL + at] }
+    remove_first(mut b.levels[level], count, end)
+    return try add_child(mut b, mut space, level + 1, page, key[0..length])
+}
+
+fn remove_first(held: mut Level, count: usize, end: usize) {
+    let left = held.cells.len - end
+    bytes.copy_within(mut held.cells, end, end + left, 0)
+    buffer.truncate(mut held.cells, left)
+    let kept = held.starts.len - count
+    for index in 0..kept { held.starts[index] = held.starts[count + index] - end as u32 }
+    buffer.truncate(mut held.starts, kept)
+}
+
+// Writes all that a level holds, in pages of about the same size.
+fn flush(b: mut Builder, space: mut Allocator, level: usize) -> failure.Error!void {
+    while size(b, level) > 0 {
+        mut most = size(b, level)
+        if most > layout.ROOM { most = most / 2 }
+        try write_page(mut b, mut space, level, most)
+    }
+}
+
+// Whether a page of this level can be taken over without leaving a small page before it.
+pub fn can_graft(b: ref Builder, level: usize) -> bool {
+    mut waits = false
+    for below in 0..level + 1 {
+        let held = size(b, below)
+        if held == 0 and !waits { continue }
+        if held < LEAST { return false }
+        waits = true
+    }
+    return true
+}
+
+// Takes over a page of an older tree with all that is beneath it. No key there is smaller
+// than key.
+pub fn graft(b: mut Builder, space: mut Allocator, level: usize, page: u32, key: []u8) -> failure.Error!void {
+    for below in 0..level + 1 { try flush(mut b, mut space, below) }
+    return try add_child(mut b, mut space, level + 1, page, key)
+}
+
+fn is_highest(b: ref Builder, level: usize) -> bool {
+    for above in level + 1..b.levels.len { if b.levels[above].starts.len > 0 { return false } }
+    return true
+}
+
+// Ends the tree, which should have this many keys, and is ready for the next one.
+pub fn finish(b: mut Builder, space: mut Allocator, keys: u64) -> failure.Error!layout.Root {
+    if is_highest(b, 0) and size(b, 0) == 0 { return layout.NO_ROOT }
+    mut level: usize = 0
+    while level == 0 or b.levels[level].starts.len != 1 or !is_highest(b, level) {
+        try flush(mut b, mut space, level)
+        level += 1
+    }
+    let page = bytes.read_le(u32, b.levels[level].cells, 0)
+    remove_first(mut b.levels[level], 1, b.levels[level].cells.len)
+    return layout.Root { page, level: level as u32 - 1, keys }
+}
