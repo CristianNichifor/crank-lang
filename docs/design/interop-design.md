@@ -728,7 +728,7 @@ Two layers with different trust models:
 - Layout: `crank_lang/backends/shared/backend_layouts.py` already has `Struct`, `Array`, symbolic `Pointer`,
   `calculate_layout` and the `WASM32` / `NATIVE64` targets, but documents itself as
   internal storage layout, not a public ABI.
-- Wasm imports: `crank_lang/backends/direct_wasm/wasm_binary.py` `import_function`, `crank_lang/backends/direct_wasm/direct_wasm_io.py`
+- Wasm imports: `crank_lang/backends/shared/wasm_binary.py` `import_function`, `crank_lang/backends/direct_wasm/direct_wasm_io.py`
   `install_io_imports`, `crank_lang/backends/direct_wasm/wasm_abi.py` `signature` (hidden context pointer last).
 - Effects: `crank_lang/semantics/native_callback_effects.py` is a may-effect analysis for provider
   callbacks; foreign calls are "unknown effects" and block the freestanding profile.

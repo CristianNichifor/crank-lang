@@ -295,7 +295,7 @@ a read-only view shared by both tasks, section 4.)
   operation is the plain sequence (`i64.load`, `i64.add`, `i64.store`,
   ...). `atomic.fence` emits nothing. Byte-identical modules for programs
   that do not import `base:atomic`.
-- With shared memory (after concurrency C6): `crank_lang/backends/direct_wasm/wasm_binary.py` gains the
+- With shared memory (after concurrency C6): `crank_lang/backends/shared/wasm_binary.py` gains the
   `0xFE` prefix, the shared flag on the memory limits, and the opcodes
   `*.atomic.load`, `*.atomic.store`, `*.atomic.rmw.{add,sub,and,or,xor,xchg,cmpxchg}`
   in widths 8/16/32/64 and `atomic.fence`. Opcode values checked
