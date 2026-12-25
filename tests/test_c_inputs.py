@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -331,6 +332,19 @@ class ObjectTests(unittest.TestCase):
             with self.subTest(place=place), self.assertRaises(ValueError): self.names(good[:place] + value + good[place + len(value):])
         for end in (0, 10, 63, 64, len(good) - 1):
             with self.subTest(end=end), self.assertRaises(ValueError): self.names(good[:end])
+
+    def test_names_that_overlap_cannot_ask_for_any_amount_of_memory(self):
+        long = 'a' * 100_000
+        data = bytearray(elf([long, *(f's{number}' for number in range(50))]))
+        self.assertEqual(self.names(bytes(data))[0], long)
+        # The table of symbols stands after the header and 16 bytes of code: symbol N now has the name from letter N on.
+        for number in range(2, 52): struct.pack_into('<I', data, 80 + 24 * number, number)
+        with self.assertRaisesRegex(ValueError, 'much longer together'): self.names(bytes(data))
+        for number in range(2, 52): struct.pack_into('<I', data, 80 + 24 * number, 1)  # one name for all costs nothing
+        self.assertEqual(self.names(bytes(data)), [long])
+
+    def test_control_characters_of_file_names_are_not_printed(self):
+        self.assertEqual(lockfile.plain('low/\x9b2J\u202ex é.crk'), 'low/\\u009b2J\\u202ex é.crk')
 
     def test_the_names_of_the_c_library_are_known(self):
         from crank_lang.backends.c.c_input_objects import replaced_names

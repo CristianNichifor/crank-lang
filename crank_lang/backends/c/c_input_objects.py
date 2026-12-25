@@ -34,7 +34,8 @@ def _check(data, kind, place):
     _validate_native_elf(data, kind, place)
     # Another row size is legal in ELF, but the linkers differ in how they read it.
     if data[58:60] != b"\x40\x00": raise ValueError(f"Foreign member has section rows of an unusual size: {place}")
-    sections, symbols = elf_contents(data)
+    try: sections, symbols = elf_contents(data)
+    except ValueError as error: raise ValueError(f"Foreign member: {error}: {place}") from None
     for name, form, flags in sections:
         shown = ascii(name)[1:-1][:80]
         if form in (_RELA, _REL):  # it belongs to another section, which has a row of its own
@@ -48,7 +49,6 @@ def _check(data, kind, place):
         if flags & _ALLOC and flags & _WRITE and flags & _EXEC:
             raise ValueError(f"Foreign member has memory that is writable and executable: {shown} in {place}")
         if name == _GNU_STACK and flags & _EXEC: raise ValueError(f"Foreign member asks for an executable stack: {place}")
-    if sum(form == _SYMBOLS for _, form, _ in sections) > 1: raise ValueError(f"Foreign member has two symbol tables: {place}")
     for name, binding, _, section in symbols:
         if not binding or not section or not name: continue
         # crank lock prints these names to somebody who decides on them: only what C, C++ and Rust compilers write.

@@ -1240,7 +1240,8 @@ def _validate_native_archive(data, expected, invocation, validate):
         header = data[offset:offset + _AR_HEADER_SIZE]
         if header[58:60] != b"`\n":
             raise ValueError(f"Malformed archive member header: {invocation}")
-        raw_name = header[:16].decode("ascii", errors="strict").strip()
+        if not header[:16].isascii(): raise ValueError(f"Malformed archive member name: {invocation}")
+        raw_name = header[:16].decode("ascii").strip()
         for field, base in ((header[16:28], 10), (header[28:34], 10),
                             (header[34:40], 10), (header[40:48], 8)):
             value = field.strip()
@@ -1312,25 +1313,35 @@ def elf_contents(data, *, dynamic=False):
         if offset + length > len(data): raise ValueError("a section ends outside the file")
         return data[offset:offset + length]
 
-    def text(table, start):
-        end = table.find(b"\0", start)
-        if start >= len(table) or end < 0: raise ValueError("a name ends outside its table")
-        return table[start:end].decode("latin-1")
+    def reader(table):
+        """Names may overlap in their table: without a limit a small file could ask for any amount of memory."""
+        known, left = {}, 4 * len(table)
+
+        def text(start):
+            nonlocal left
+            if start not in known:
+                end = table.find(b"\0", start)
+                if start >= len(table) or end < 0: raise ValueError("a name ends outside its table")
+                left -= end - start
+                if left < 0: raise ValueError("the names are much longer together than their table")
+                known[start] = table[start:end].decode("latin-1")
+            return known[start]
+        return text
 
     try:
         first = row.unpack_from(data, at)
         count, names = count or first[5], first[6] if names == 0xffff else names
         rows = [row.unpack_from(data, at + size * index) for index in range(count)]
-        table = part(rows[names])
-        sections = [(text(table, item[0]), item[1], item[2]) for item in rows]
-        symbols = []
-        for item in rows:
-            if item[1] != (11 if dynamic else 2): continue  # SHT_DYNSYM, SHT_SYMTAB
-            strings, raw = part(rows[item[6]]), part(item)
+        text = reader(part(rows[names]))
+        sections = [(text(item[0]), item[1], item[2]) for item in rows]
+        symbols, tables = [], [item for item in rows if item[1] == (11 if dynamic else 2)]  # SHT_DYNSYM, SHT_SYMTAB
+        if len(tables) > 1: raise ValueError("two symbol tables")
+        for item in tables:
+            text, raw = reader(part(rows[item[6]])), part(item)
             if len(raw) % entry.size: raise ValueError("a symbol table has a broken row")
             for fields in entry.iter_unpack(raw):
                 name, info, section = (fields[0], fields[1], fields[3]) if wide else (fields[0], fields[3], fields[5])
-                symbols.append((text(strings, name), info >> 4, info & 15, section))
+                symbols.append((text(name), info >> 4, info & 15, section))
     except (struct.error, IndexError) as error: raise ValueError(f"malformed tables: {error}") from None
     return sections, symbols
 

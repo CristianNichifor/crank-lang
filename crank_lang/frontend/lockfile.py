@@ -25,6 +25,7 @@ PACKAGE_KEYS = ("name", "allow-unsafe", "allow-c")
 HEADER = '# crank.lock: written by "crank lock"; do not edit'
 _NAME = re.compile(r"[A-Za-z_][\w-]*")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069]")  # also those that turn the direction of writing
 _SHOWN_NAMES = 40  # of the C library, in one line of crank lock
 _UNSAFE_WORD = re.compile(r"\b(?:unsafe|extern)\b")
 # --unlocked: skip the lock for this one command. There is no manifest key for it.
@@ -131,7 +132,7 @@ def compiler_identity():
 
 def _quote(text):
     # TOML basic strings also require escaping DEL, which JSON leaves literal.
-    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+    return plain(json.dumps(text, ensure_ascii=False))
 
 
 def relative_root(root, project):
@@ -286,6 +287,11 @@ def lock_differences(old, new, old_compiler=None, new_compiler=None):
     return lines
 
 
+def plain(text):
+    """The text with every control character written as an escape: a library chooses the names of its files."""
+    return _CONTROLS.sub(lambda found: f"\\u{ord(found[0]):04x}", text)
+
+
 def input_lines(old, new, roots, package, config):
     """What crank lock says of each C input that is new or changed, and the line that accepts it."""
     from crank_lang.backends.c.c_input_objects import replaced_in
@@ -343,7 +349,7 @@ def lock_command(path, *, check=False, out=print):
         else:
             new_compiler, new = _parse_lock(lock, new_text)
             differences = lock_differences(old, new, old_compiler, new_compiler) or ["the header or the layout differs"]
-            for line in (*differences, *input_lines(old or {}, new, roots, package, config)): out(line)
+            for line in (*differences, *input_lines(old or {}, new, roots, package, config)): out(plain(line))
             out(f"{lock}: stale; run crank lock")
         return 1
     for name, pin in (old or {}).items():
@@ -360,7 +366,7 @@ def lock_command(path, *, check=False, out=print):
     except OSError as error:
         out(f"crank lock: cannot write {lock}: {error}")
         return 2
-    for line in input_lines(old or {}, _parse_lock(lock, new_text)[1], roots, package, config): out(line)
+    for line in input_lines(old or {}, _parse_lock(lock, new_text)[1], roots, package, config): out(plain(line))
     out(f"{lock}: written, {len(pinned_roots(roots))} root(s)")
     return 0
 
