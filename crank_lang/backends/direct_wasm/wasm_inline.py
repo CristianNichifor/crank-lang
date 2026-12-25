@@ -47,7 +47,7 @@ CALL_INDIRECT = 0x11
 class Function:
     """One defined function: parameter and local value types, result, code.
 
-    decoded holds the instructions of code once inline_calls() has read them."""
+    decoded holds the instructions of code once inline_calls() has read or built them."""
     __slots__ = ("params", "result", "locals", "code", "decoded")
 
     def __init__(self, params, result, locals_, code):
@@ -63,10 +63,12 @@ class _Body:
 
 def _body(function):
     """Decoded function, or None when it cannot be decoded or calls indirectly."""
-    try:
-        instructions = decode(function.code)
-    except Unsupported:
-        return None
+    instructions = function.decoded
+    if instructions is None:
+        try:
+            instructions = decode(function.code)
+        except Unsupported:
+            return None
     # A region is a block, a loop or one arm of an if. A write dominates every
     # later read inside its own region: control enters a region only at its
     # start and moves backwards only to a loop header. Any other read may see
@@ -293,7 +295,7 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                 if op == CALL and immediate in chosen and immediate != index:
                     callee, leaf = chosen[immediate]
                     if leaf == "hot" and not (reentered or LOOP in kinds):
-                        parts.append(raw)
+                        parts.append(instructions[position])
                         continue
                     site = call_sites.get(position)
                     pushed_at = position - 2 if site is not None else position
@@ -304,8 +306,9 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                                               for at in range(start, pushed_at)):
                             arguments[slot] = instructions[start]
                     forwarded = _forwarded(callee, arguments)
-                    # Pushes are consecutive, so drop the forwarded ones from
-                    # the end and keep the others in order.
+                    # parts holds one item per instruction. Pushes are
+                    # consecutive, so drop the forwarded ones from the end
+                    # and keep the others in order.
                     if site is not None:
                         del parts[-2:]
                     if forwarded:
@@ -328,10 +331,13 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                         raw = _expansion(callee, mapping, forwarded)
                     expanded.add(immediate)
                     done = True
-                parts.append(raw)
+                    parts += decode(raw)
+                else:
+                    parts.append(instructions[position])
             if not done:
                 continue
-            function.code = b"".join(parts)
+            function.code = b"".join([part[2] for part in parts])
+            function.decoded = parts
             changed = True
         if not changed:
             break
