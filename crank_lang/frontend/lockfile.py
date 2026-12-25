@@ -25,6 +25,7 @@ PACKAGE_KEYS = ("name", "allow-unsafe", "allow-c")
 HEADER = '# crank.lock: written by "crank lock"; do not edit'
 _NAME = re.compile(r"[A-Za-z_][\w-]*")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_SHOWN_NAMES = 40  # of the C library, in one line of crank lock
 _UNSAFE_WORD = re.compile(r"\b(?:unsafe|extern)\b")
 # --unlocked: skip the lock for this one command. There is no manifest key for it.
 _unlocked = False
@@ -305,7 +306,10 @@ def input_lines(old, new, roots, package, config):
             if entries or before.get(item.path) != after[item.path]:
                 lines.append(f"C input of {name}: {item.text()}, {after[item.path]}")
                 if replaced[item.path]:
-                    lines.append(f"{name}:{item.path} replaces these names of the C library for the whole program: {', '.join(replaced[item.path])}")
+                    shown = replaced[item.path][:_SHOWN_NAMES]
+                    more = len(replaced[item.path]) - len(shown)
+                    lines.append(f"{name}:{item.path} replaces these names of the C library for the whole program: {', '.join(shown)}"
+                                 + (f" and {more:,} more" if more else ""))
         if package is None or name not in package.allow_c:
             lines.append(f"{name} links C code into the program. After reviewing it, " + acceptance(package, name, config or "crank.toml"))
     return lines
