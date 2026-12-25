@@ -737,9 +737,9 @@ def command_parser(only=None):
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", nargs="?", help=entry_help)
     s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
-    s.add_argument("--cache", choices=["off", "on", "verify"], default="on",
-                   help="Linux: on (the default) stops when the output is what the same command, sources, compiler and tools "
-                        "made last time; off builds; verify builds and compares")
+    s.add_argument("--cache", choices=["off", "on", "verify"], default="off",
+                   help="Linux: on stops when the output is what the same command, sources, compiler and tools "
+                        "made last time; off builds; verify builds and compares (default: %(default)s)")
     s.add_argument("--check-items", action="store_true",
                    help="Validate item documentation in the built source modules without running examples")
     s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",

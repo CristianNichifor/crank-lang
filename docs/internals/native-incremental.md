@@ -14,10 +14,10 @@ inputs changed. This is native object reuse, not incremental frontend checking o
 
 ## Builds with nothing to do
 
-On Linux a successful `crank build` leaves `.crank-build.json` in its output
+With `--cache on`, on Linux, a successful `crank build` leaves `.crank-build.json` in its output
 directory: the inputs it read and the files it wrote. When all of them are as
 they were, the same command prints the same warnings and paths and stops before
-the compiler starts. `--cache off` always builds. `--cache verify` removes the
+the compiler starts. `--cache off`, the default, always builds. `--cache verify` removes the
 output's `.native-cache/`, uses no shared object, builds, and fails if a build
 that would have been skipped now fails, warns or writes something else. No other
 build may use the output directory at that time.
