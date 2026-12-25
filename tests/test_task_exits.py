@@ -52,7 +52,7 @@ class TaskExitTests(unittest.TestCase):
         self.assertEqual(programs, [task_exits.generate(seed) for seed in range(40)])
         cases = "".join(program.partition("fn step(")[2] for program in programs)
         for part in (*(f", {kind}(" for kind in task_exits.WEIGHTS), "task.Policy.fail_fast", "task.request_cancel(",
-                     "time.cancel_after(", "task.cancel_token(", "defer print(", "for round in", "break", "catch"):
+                     "time.cancel_after(", "task.cancel_token(", "defer print(", *(f"defer {end}(move " for end in task_exits.ENDS.values()), "for round in", "break", "catch"):
             self.assertIn(part, cases)
 
 

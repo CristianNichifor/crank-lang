@@ -4,7 +4,7 @@
     python3 tools/checks/task_exits.py --seeds 0:40 [--sanitize address,undefined] [--sanitize thread]
 
 A case is one function with a scope of up to four spawns, a nested scope, explicit joins, steps
-that can fail, cancellation and deadlines. Each bit of its argument makes one task or step fail,
+that can fail, cancellation and deadlines. Deferred calls take some of the owners. Each bit of its argument makes one task or step fail,
 so a run takes every subset of the failures. The program prints each Cleanup as it happens and
 live_allocations() after every case, on the sequential and on the parallel executor. All four
 backends must print the same, and a case must end with no live allocation.
@@ -83,6 +83,11 @@ fn inner(id: i64, how: i64, ex: task.Executor) -> Low!Buffer(u8) {
     }
     return try bytes(id, 0)
 }
+fn end_bytes(value: Buffer(u8)) { print("end bytes", value.len) }
+fn end_armed(value: Armed) { print("end armed", value.armed, value.bytes.len) }
+fn end_named(value: Named) { print("end named", value.number, value.bytes.len) }
+fn end_slot(value: Slot) { match borrow value { Slot.Free { print("end free") } Slot.Held(held) { print("end held", held.len) } } }
+fn end_loud(value: Loud) { print("end loud", value.id) }
 fn step(how: i64) -> Low!i64 {
     if how == 1 { fail Low.Body }
     return 1
@@ -95,18 +100,22 @@ RESULTS = {
     "slot": (None, "Slot.Free"), "loud": ("{}.id", "Loud {{ id: {} }}"), "count": ("{}", "-1"),
     "eat": ("{}", "-1"), "give": ("{}.len as i64", None), "watch": ("{}.len as i64", None), "inner": ("{}.len as i64", None),
 }
+# callee -> the function that a deferred call hands its result to
+ENDS = {"bytes": "end_bytes", "give": "end_bytes", "watch": "end_bytes", "inner": "end_bytes",
+        "armed": "end_armed", "named": "end_named", "slot": "end_slot", "loud": "end_loud"}
 WEIGHTS = {"bytes": 5, "armed": 4, "named": 2, "slot": 3, "loud": 3, "count": 2, "eat": 1, "give": 2, "watch": 2, "inner": 1}
 
 
 class Case:
     def __init__(self, seed, index):
         self.random = random.Random(f"task-exits:{seed}:{index}")
+        self.hands = random.Random(f"task-exits-hand:{seed}:{index}")  # of its own: the cases stay as they were
         self.index, self.bits, self.names = index, 0, 0
         lines = self.scope(0)
         wrapped = self.random.random()
         if wrapped < 0.2: lines = ["for round in 0..2 {", *indented(lines), "}"]
         elif wrapped < 0.35: lines = ["while true {", *indented([*lines, "break"]), "}"]
-        before = ["let outer = try armed(90, 0)"] if self.random.random() < 0.5 else []
+        before = ["let outer = try armed(90, 0)", *self.hand("armed", "outer")] if self.random.random() < 0.5 else []
         self.lines = [f"fn case_{index}(ex: task.Executor, m: i64) -> Low!i64 {{", "    mut sum: i64 = 0",
                       *indented([*before, *lines]), "    return sum", "}"]
 
@@ -120,15 +129,20 @@ class Case:
         self.bits += 1
         return f"(m >> {self.bits - 1}) & 1"
 
+    def hand(self, kind, name):
+        """Sometimes a deferred call takes the owner, which the lines after it still read."""
+        return [f"defer {ENDS[kind]}(move {name})"] if kind in ENDS and self.hands.random() < 0.4 else []
+
     def step(self):
         kind = self.random.choice(("step", "step", "loop", "value"))
         if kind == "loop":
             value = self.fresh("held")
-            return ["for i in 0..3 as i64 {", f"    let {value} = Loud {{ id: 100 + i }}", "    if i == 1 { break }",
+            return ["for i in 0..3 as i64 {", f"    let {value} = Loud {{ id: 100 + i }}", *indented(self.hand("loud", value)),
+                    "    if i == 1 { break }",
                     f"    sum += {value}.id + try step({self.how(0.7)})", "}"]
         if kind == "value":
             value = self.fresh("held")
-            return [f"let {value} = try armed({self.names}, {self.how(0.4)})", f"sum += {value}.armed"]
+            return [f"let {value} = try armed({self.names}, {self.how(0.4)})", *self.hand("armed", value), f"sum += {value}.armed"]
         return [f"sum += try step({self.how(0.9)})"]
 
     def spawn(self, scope, token):
@@ -152,7 +166,7 @@ class Case:
         if fallback is not None and form < 0.6:
             taken = f"let {value} = task.join(move {handle}) catch {fallback.format(200 + self.names)}"
         else: taken = f"let {value} = try task.join(move {handle})"
-        return [taken, *([f"sum += {read.format(value)}"] if read else [])]
+        return [taken, *self.hand(kind, value), *([f"sum += {read.format(value)}"] if read else [])]
 
     def scope(self, depth):
         choose = self.random

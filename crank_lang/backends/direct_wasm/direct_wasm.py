@@ -37,6 +37,7 @@ from crank_lang.backends.direct_wasm.wasm_cells import reuse_cells
 from crank_lang.backends.direct_wasm.wasm_code import (_remember, branch_and_exits, complement_tests, drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        remove_local_copies, reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm.wasm_ranges import drop_decided_checks
+from crank_lang.backends.direct_wasm.wasm_temps import float_offsets, forward_temporaries, narrow_extended_locals
 from crank_lang.backends.direct_wasm.wasm_tidy import tidy
 from crank_lang.backends.direct_wasm import wasm_inline
 from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, masked_count, proven_floor_divisor,
@@ -856,6 +857,9 @@ class DirectWasmBackend:
                 code, held = reuse_cells(code, len(function.params) + len(locals_), self.module.function_arity)
                 locals_ += held
                 code = drop_decided_checks(code, self.module.function_arity)
+                # A dropped check leaves its operands in locals read once.
+                code, locals_ = narrow_extended_locals(forward_temporaries(code), len(function.params), locals_)
+                code = float_offsets(code)
                 # A copy that goes can bring a field's offset next to the access it belongs to.
                 code, locals_ = tidy(fold_offsets(remove_local_copies(code)), len(function.params),
                                      int(function.result is not None), locals_, self.module.function_arity)

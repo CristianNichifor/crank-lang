@@ -4,8 +4,9 @@ A seed gives one program: owners (a Buffer, records and enums that hold them,
 types whose Cleanup impl prints their id, a MustConsume type), nested if, match,
 while and for with labels, return, fail, break, continue, defer, try and catch,
 moves into calls, records and out again, and replaced fields. Some seeds add more:
-references and slices that look into an owner (Generator.view), elements of a
-Buffer that are replaced, removed or popped (element), generic records, enums and
+locals that get another value, often after a move (renew), references and slices that look into an owner (Generator.view), elements of a
+Buffer that are replaced, removed or popped (element), deferred calls that take an owner
+(Generator.hand), generic records, enums and
 functions, closure literals that borrow owners (literal), closures that own them
 and buffers in one arena, and sequential task scopes (scope). Its main calls every
 generated function with sixteen numbers, whose bits decide the branches.
@@ -162,7 +163,7 @@ def blocks(node):
     return []
 
 
-NAMING = {'move', 'read', 'data', 'ref', 'mut', 'copy', 'set', 'assign', 'part', 'hand', 'some', 'push', 'pop', 'replace', 'swap_remove', 'join'}
+NAMING = {'move', 'taken', 'read', 'data', 'ref', 'mut', 'copy', 'set', 'assign', 'part', 'hand', 'some', 'push', 'pop', 'replace', 'swap_remove', 'join'}
 
 
 def mentions(node, found=None):
@@ -203,6 +204,8 @@ class Text:
             return self.reading(f'({self.expr(e[2])})' if e[2][0] == 'try' else self.expr(e[2]), e[1])
         if kind == 'move':
             return f'move {e[1]}'
+        if kind == 'taken':
+            return f'move {e[1]}.{e[3]}'
         if kind in {'ref', 'mut', 'copy'}:
             return f'{kind} {e[1]}'
         if kind == 'some':
@@ -357,7 +360,7 @@ class Text:
 
 
 def helpers():
-    """eatX, lookX, noteX, passX, testX and pokeX as trees, so the model runs them like any other function."""
+    """eatX, endX, lookX, noteX, passX, testX and pokeX as trees, so the model runs them like any other function."""
     found = {}
     for ty in OWNERS:
         if ty in VARIANTS:
@@ -371,6 +374,8 @@ def helpers():
             found['eatM'] = [('x', ty, 'own')], 'int', False, [('split', 'M', ('v',), ('move', 'x')), ('return', ('read', 'v', 'F'))]
         else:
             found['eat' + ty] = [('x', ty, 'own')], 'int', False, [*look, ('say', 'eat', 0), ('return', ('int', 7))]
+        ending = [('split', 'M', ('v',), ('move', 'x')), ('print', ('read', 'v', 'F'))] if ty == 'M' else look
+        found['end' + ty] = [('x', ty, 'own')], 'void', False, [*ending, ('say', 'end', 0)]
         found['look' + ty] = [('x', ty, 'ref')], 'int', False, [*look, ('return', ('int', 5))]
         found['note' + ty] = [('x', ty, 'ref')], 'void', False, [('say', 'note', 0), *look]
         found['pass' + ty] = [('x', ty, 'own')], ty, False, [('say', 'pass', 0), ('return', ('move', 'x'))]
@@ -762,6 +767,7 @@ class Model:
         elif kind == 'assign':
             value, slot = self.full(s[2], True), self.env[s[1]]
             old, slot.value = slot.value, value
+            slot.changes += 1
             if old is not None:
                 self.ends(old, s[1], False)
         elif kind == 'if':
@@ -902,6 +908,18 @@ class Model:
             return self.changed(e[1])
         if kind == 'some':
             return bool(self.slot(e[1]).value.parts)
+        if kind == 'taken':  # move x.a: x is taken apart, and its other fields end at once
+            slot = self.slot(e[1])
+            if slot.borrowed:
+                raise Wrong('move of a borrowed value', e[1])
+            value, slot.value = slot.value, None
+            value.gone = True
+            at = [name for name, _ in FIELDS[e[2]]].index(e[3])
+            for number in reversed(range(len(value.parts))):
+                if number != at:
+                    self.destroy(value.parts[number])
+            held.append(value.parts[at])
+            return value.parts[at]
         if kind == 'pop':
             elements = self.changed(e[1]).parts
             if not elements:
@@ -1056,11 +1074,12 @@ def judge(program, numbers=NUMBERS):
 # The generator --------------------------------------------------------------------------------------------------
 
 class Var:
-    __slots__ = ('name', 'ty', 'mode', 'mutable', 'loops', 'deferred', 'hidden')
+    __slots__ = ('name', 'ty', 'mode', 'mutable', 'loops', 'deferred', 'hidden', 'handed')
 
     def __init__(self, name, ty, mode, mutable, loops):
         self.name, self.ty, self.mode, self.mutable, self.loops, self.deferred = name, ty, mode, mutable, loops, False
         self.hidden = False  # a loop variable has its name
+        self.handed = False  # a deferred call takes it at the end of the block
 
 
 PLACES = 'own', 'ref', 'mut', 'view'  # what a `ref` argument may name
@@ -1079,7 +1098,10 @@ class Generator:
         self.leaving = r.random() < 0.6               # moves in branches that leave
         self.arena, self.closures, self.views = r.random() < 0.3, r.random() < 0.5, r.random() < 0.5
         self.tasks, self.lists = not self.arena and r.random() < 0.3, r.random() < 0.3
+        self.handing = random.Random(f'hand:{seed}').random() < 0.5  # of its own, so the other programs stay as they were
+        self.given = []                               # what the deferred calls of this block take
         self.stale = 0.4 if self.views and r.random() < 0.3 else 0  # uses of a view after its owner moved or changed
+        self.renews = 0.2 if r.random() < 0.4 else 0  # locals that get another value
         self.halves = r.random() < 0.2                # moves on the right of and, or and catch, and uses after them
         self.types = r.sample([ty for ty in OWNERS if self.arena or ty not in IN_ARENA], r.randint(3, 6))
         if 'M' in self.types and r.random() < 0.5:
@@ -1182,6 +1204,14 @@ class Generator:
         self.lose(v.name)
         self.state[v.name] = 'moved'
         return 'move', v.name
+
+    def taken(self, ty):
+        """A field moved out of a record that ends there: only as the whole value of let, mut or return."""
+        found = [(v, field) for v in self.usable(FIELDS.keys() - {'D', 'F'}, move=True) for field, part in FIELDS[v.ty] if part == ty]
+        if not found or self.chance(0.25):
+            return None
+        v, field = self.rng.choice(found)
+        return 'taken', self.take(v)[1], v.ty, field
 
     def lose(self, name):
         """The views of this owner may not be used any more."""
@@ -1415,13 +1445,13 @@ class Generator:
             first = 0 if how == 'return' else None
             for v in list(self.vars):
                 inside = v.loops > target if first is None else True
-                if v.ty == 'M' and inside and self.state[v.name] == 'live' and v.mode == 'own' and not self.chance(self.risk):
+                if v.ty == 'M' and inside and not v.handed and self.state[v.name] == 'live' and v.mode == 'own' and not self.chance(self.risk):
                     body.append(('do', ('call', 'eatM', (self.take(v),))))
         if how == 'return':
             if self.result == 'void':
                 value = None
             else:
-                value = self.integer(1) if self.result == 'int' else self.owner(self.result, 1)
+                value = self.integer(1) if self.result == 'int' else self.taken(self.result) or self.owner(self.result, 1)
             body.append(('return', value))
         elif how == 'fail':
             body.append(('fail',))
@@ -1456,6 +1486,7 @@ class Generator:
         """The statements of one block; leave says how it must end, None when it falls through."""
         before = len(self.vars)
         ints = len(self.ints)
+        outer, self.given = self.given, []
         if leave and depth == 0:
             self.leave = leave
         body = []
@@ -1474,9 +1505,14 @@ class Generator:
                 body += self.leave_by(leave, before)
             else:
                 for v in self.vars[before:]:
-                    if v.ty == 'M' and v.mode == 'own' and self.state[v.name] == 'live' and not self.chance(self.risk):
+                    if v.ty == 'M' and v.mode == 'own' and not v.handed and self.state[v.name] == 'live' and not self.chance(self.risk):
                         body.append(('do', ('call', 'eatM', (self.take(v),))))
         del self.ints[ints:]
+        for v in self.given:
+            v.handed = v.deferred = False
+            if v.name in self.state:
+                self.take(v)
+        self.given = outer
         if depth:
             self.close(before)
         return body
@@ -1493,14 +1529,17 @@ class Generator:
     def statement(self, depth):
         r, kind = self.rng, self.rng.random()
         ty = r.choice(self.types)
+        if self.chance(self.renews) and (renewed := self.renew()):
+            return renewed
         if self.halves and self.chance(0.4):  # often wrong: it was moved if the right side ran
             found = [v for v in self.halved if self.state.get(v.name) == 'maybe' and v.ty in READS and not v.hidden]
             if found:
                 v = r.choice(found)
                 return [('print', ('read', v.name, v.ty))]
         if kind < 0.24:
-            value, mutable = self.owner(ty), self.chance(0.4)
-            return [('let', self.bind(ty, mutable), mutable, ty, value)]
+            value, mutable = self.taken(ty) or self.owner(ty), self.chance(0.8 if self.renews else 0.4)
+            made = [('let', self.bind(ty, mutable), mutable, ty, value)]
+            return made + self.hand() if self.handing and not self.arena and self.chance(0.4) else made
         if kind < 0.32:
             return [('print', self.integer())]
         if kind < 0.35:
@@ -1602,7 +1641,19 @@ class Generator:
         self.state = self.join(after, before)
         return [*made, ('if', ('some', v.name), first + body, other)]
 
+    def hand(self):
+        """defer endX(move x): x stays usable until its block ends."""
+        found = [v for v in self.usable(self.types, move=True) if v.loops == len(self.loops) or self.chance(self.risk)]
+        if not found:
+            return []
+        v = self.rng.choice(found)
+        v.handed = v.deferred = True
+        self.given.append(v)
+        return [('defer', ('call', 'end' + v.ty, (('move', v.name),)))]
+
     def defer(self):
+        if self.handing and self.chance(0.1 if self.arena else 0.7) and (made := self.hand()):
+            return made
         found = self.usable(self.types, modes=PLACES)
         if not found or self.chance(0.9 if self.arena else 0.2):  # none on what may be in the arena (E172)
             return [('defer', ('call', 'note', (('int', self.id()),)))]
@@ -1614,11 +1665,6 @@ class Generator:
 
     def replace(self):
         r = self.rng
-        if self.chance(0.03) and (found := self.usable(self.types, mutable=True, modes=('own',))):
-            v = r.choice(found)
-            value = self.owner(v.ty, 1)
-            self.state[v.name] = 'live'
-            return [('assign', v.name, value)]
         found = self.usable([ty for ty in self.types if ty in REPLACE], mutable=True)
         if not found:
             return [('print', self.integer())]
@@ -1631,6 +1677,19 @@ class Generator:
         field = r.choice([field for field in REPLACE[v.ty] if field != 'f' or self.arena])
         self.lose(v.name)
         return [('set', v.name, field, self.owner('B' if v.ty == 'F' else dict(FIELDS[v.ty])[field]))]
+
+    def renew(self):
+        """Another value for a mut local, often one that was moved; the value may take the old one: x = passF(move x)."""
+        found = [v for v in self.vars if v.ty in self.types and v.mode == 'own' and v.mutable and not v.hidden
+                 and (v.ty != 'M' or self.state[v.name] == 'moved' or self.chance(self.risk))
+                 and (not v.handed or self.chance(self.risk))]  # E160: a deferred call takes the value it has
+        if not found:
+            return None
+        v = self.rng.choice([v for v in found if self.state[v.name] != 'live'] * self.chance(0.5) or found)
+        value = self.owner(v.ty, 1)
+        self.lose(v.name)
+        self.state[v.name] = 'live'
+        return [('assign', v.name, value)]
 
     def split(self):
         ty = self.rng.choice([ty for ty in self.types if ty in {'P', 'R', 'M', 'G', 'V', 'H'}] or ['P'])

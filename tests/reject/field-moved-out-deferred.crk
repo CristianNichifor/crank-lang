@@ -1,0 +1,15 @@
+// expect: E160
+// The deferred call reads the record at the exit.
+import "base:mem"
+
+type Pack { items: Buffer(i32), n: i32 }
+fn pack(n: i32) -> mem.Error!Pack {
+    mut heap = system_allocator()
+    return Pack { items: try buffer.fill(mut heap, 3, n), n }
+}
+fn take() -> mem.Error!Buffer(i32) {
+    let p = try pack(1)
+    defer print(p.n)
+    return move p.items
+}
+fn main() -> mem.Error!void { print((try take())[0]) }

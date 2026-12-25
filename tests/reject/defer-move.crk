@@ -1,10 +1,11 @@
 // expect: E160
+// What a deferred call takes cannot be moved before the end of the block.
 import "base:mem"
 
-fn consume(value: Buffer(u8)) {}
+fn end(value: Buffer(u8)) {}
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    let value = try buffer(u8, mut heap, 3)
-    defer consume(move value)
-    return
+    let a = try buffer(u8, mut heap, 3)
+    defer end(move a)
+    end(move a)
 }

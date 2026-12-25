@@ -1154,13 +1154,14 @@ class Origins:
         return {key: (roots if roots - {UNKNOWN} <= active else (roots & active) | {EXPIRED}, writable)
                 for key, (roots, writable) in self.redirects.items()}
 
-    def check_defers(self, start, live=(), undropped=None, *, captured=()):
+    def check_defers(self, start, live=(), undropped=None, *, captured=(), falls_through=False):
         # live: what the code reached after cleanup still uses. Each defer's
         # deferred_live includes itself and the calls still to run in LIFO order.
         # undropped: the values whose Cleanup runs after the defers of their scope.
         if not any(scope[3] for scope in self.scopes[start:]): return
         if undropped is None: undropped = (self.live & self.guards | self.pinned) - self.given
         saved = self.active, self.forced_loans, self.iterations, self.live, self.assigned, self.task_loans
+        given, pinned = self.given.copy(), self.pinned
         self.assigned = None  # an exit leaves the statement before it stores
         for active, loans, _, deferred, task_loans in reversed(self.scopes[start:]):
             # Every task of a scope has ended before the defers of its block run.
@@ -1169,8 +1170,11 @@ class Origins:
             # survive every exiting scope, even after the last named read.
             if deferred and captured: self.forced_loans = loans | captured
             for node, self.iterations in reversed(deferred):
-                self.live = {*node.attrs["deferred_live"], *live, *undropped, *self.undropped(node.attrs["deferred_live"])}
+                # What an earlier deferred call of this exit took is destroyed by then.
+                kept = ({*undropped, *self.undropped(node.attrs["deferred_live"])}) - (self.given - given)
+                self.live = {*node.attrs["deferred_live"], *live, *kept}
                 self.expression(node.children[0])
+        if not falls_through: self.given, self.pinned = given, pinned  # taken on this exit only
         self.active, self.forced_loans, self.iterations, self.live, self.assigned, self.task_loans = saved
 
     def static_views(self):
@@ -1471,7 +1475,7 @@ class Origins:
             # A view's final deferred use can end its loan, while owners
             # retained by that use are still awaiting destruction.
             retained = self.pinned | self.undropped(body[-1].attrs["live_after"])
-            self.check_defers(len(self.scopes) - 1, live_out, retained)
+            self.check_defers(len(self.scopes) - 1, live_out, retained, falls_through=True)
         self.live, self.guards, self.pinned, self.kept_temporaries = outer_live, outer_guards, outer_pinned, outer_temporaries
         self.given = outer_given | given | self.given
         self.scopes.pop()

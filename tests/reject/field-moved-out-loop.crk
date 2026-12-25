@@ -1,0 +1,16 @@
+// expect: E160
+// The next turn would find the record gone.
+import "base:mem"
+
+type Pack { items: Buffer(i32), n: i32 }
+fn pack(n: i32) -> mem.Error!Pack {
+    mut heap = system_allocator()
+    return Pack { items: try buffer.fill(mut heap, 3, n), n }
+}
+fn main() -> mem.Error!void {
+    let p = try pack(1)
+    for i in 0..2 {
+        let items = move p.items
+        print(items[0])
+    }
+}

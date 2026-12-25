@@ -4138,6 +4138,15 @@ class CBackend(NativeBoundsFacts):
             lhs, rhs = n.children
             ty = self.ty(lhs)
             offered = self.expr(rhs)
+            if lhs.kind == "name":
+                name = self.env[lhs.value]
+                # A Cleanup value that was moved is gone; any other moved owner is empty, so this frees nothing.
+                gone = self.destruction.calls_drop(ty) and self.scopes.forgotten(name)
+                if not gone: self.destroy(name, ty)
+                self.line(f"{name} = {offered};")
+                self.clear(offered, ty)
+                if gone: self.scopes.renew(name)
+                return
             place = self.capture_place(self.place(lhs), ty, "owner")
             self.destroy(place, ty)
             self.line(f"{place} = {offered};")

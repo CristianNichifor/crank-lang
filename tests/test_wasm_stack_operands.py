@@ -314,12 +314,15 @@ class StackOperandShapeTests(unittest.TestCase):
         ''')['fold']
         ops = [raw[:1] for _, _, raw in instructions]
         loop = ops.index(OP["loop"])
-        self.assertIn(OP["i64.mul"], ops[:loop])
+        self.assertIn(OP["i32.mul"], ops[:loop])
         self.assertIn(OP["br_if"], ops[:loop])  # empty slice
         self.assertNotIn(OP["i32.mul"], ops[loop:])
         self.assertNotIn(OP["i64.mul"], ops[loop:])
         self.assertNotIn(OP["block"], ops[loop:])  # no continue target
-        self.assertIn(OP["i64.ne"], ops[loop:])
+        # The cursor is an address: it is stepped and compared as i32, unwrapped.
+        self.assertIn(OP["i32.ne"], ops[loop:])
+        self.assertNotIn(OP["i64.ne"], ops[loop:])
+        self.assertNotIn(OP["i32.wrap_i64"], ops[loop:])
 
     def test_literal_overflow_checks_need_no_division(self):
         bodies = self.bodies('''

@@ -1,0 +1,18 @@
+// expect: E332
+// After the loop the name holds a value on the path of the break only.
+import "base:cleanup"
+import "base:mem"
+
+type Token { id: i32 }
+impl cleanup.Cleanup for Token {
+    fn cleanup(self: mut Self) { print(self.id) }
+}
+fn swallow(token: Token) { print(token.id) }
+fn main() {
+    mut token = Token { id: 1 }
+    swallow(move token)
+    while true {
+        token = Token { id: 2 }
+        break
+    }
+}

@@ -29,11 +29,6 @@ def owns(ty, records):
                 pending.append(held.name)
     return False
 
-def owning_fields(ty, records):
-    """The fields of a record type that own storage themselves."""
-    record = records.get(ty.name)
-    return [f.value for f in record.children if owns(f.attrs["type"], records)] if record is not None and record.kind == "type" else []
-
 def affine(ty, records):
     """Owners, host tokens and inline atomic cells. Copying a cell would bypass its atomic operations."""
     if ty.name in {"ref", "slice"} or ty.size == "id": return False
@@ -194,6 +189,7 @@ class Ownership:
         # or catch copies the state before its right side only when that side ended one.
         self.ended=[]
         self.known_affine={}
+        self.renewed=set()  # Names that got a new owner after a move.
         # Where each dead binding gave up its value: name -> (token, verb). Read only for a binding
         # that is not live, and dropped when the name is bound again.
         self.moved={}
@@ -219,10 +215,10 @@ class Ownership:
         roots={n.value} if n.kind=="name" and n.value in self.env and self.affine(self.env[n.value][0]) else set()
         for c in expression_children(n): roots |= self.roots(c)
         return roots
-    def fail(self,n,msg,moved=None):
+    def fail(self,n,msg,moved=None,hint=""):
         """E160. For a dead binding, moved names it and the note points to where it gave up its value."""
         site=self.moved.get(moved)
-        raise Fault("E160",msg,n.token,notes=() if site is None else ((f"{moved!r} {site[1]} here",site[0]),))
+        raise Fault("E160",msg,n.token,hint,notes=() if site is None else ((f"{moved!r} {site[1]} here",site[0]),))
     def borrowed_take(self,n):
         """E754: a field pattern takes its source apart, so the source must be owned here."""
         source=n.children[0] if n.kind=="prefix" and n.value=="move" else n
@@ -235,6 +231,20 @@ class Ownership:
         if n.kind!="member": return False
         while n.kind in {"member","index"}: n=n.children[0]
         return n.kind=="name" and n.value in self.env and self.env[n.value][1]
+    def local_place(self,n):
+        """Whether an assignment to n gives a mut local, not what it borrows, another value."""
+        return n.kind=="name" and n.value in self.env and not self.env[n.value][2] and self.affine(self.env[n.value][0])
+    def replace_local(self,n):
+        """name = value: the right side runs first and may move the old value; what is left of it ends at the store."""
+        target,value=n.children; name=target.value
+        if self.env[name][0].name in {"Arena","NativeAllocator"}:
+            self.fail(n,"An allocator cannot be replaced: other owners may take their storage from it; introduce a new binding")
+        self.expr(value,True)
+        ty,live,borrowed=self.env[name]
+        if live: self.unconsumed(target,"an assignment over it")
+        if name in self.discharged:
+            self.fail(n,f"Cannot replace {name!r}; a deferred call takes it when its block ends",hint="Give the new value a name of its own, or register the call after the last assignment.")
+        if not live: self.end(name,(ty,True,borrowed)); self.renewed.add(name)
     def implicit(self,n,names,where):
         """E331: a MustConsume value may only end by being moved, except on a try propagation path."""
         for name in sorted(names-self.discharged):
@@ -255,17 +265,11 @@ class Ownership:
             raise Fault("E331",f"A value that must be consumed is already an operand here, and {where} leaves it open",n.token,
                         "Evaluate the fallible operand first, on a line of its own.")
     def release_help(self,name,ty):
-        """How to release what holds a host token on every path. A deferred call moves nothing that owns storage."""
+        """How to release what holds a host token on every path."""
         if not owns(ty,self.ir.records):
             return f"Register its release right after it is opened, as in defer fs.discard(move {name}) for a File, or end it before this line."
-        owner=next(iter(owning_fields(ty,self.ir.records)),None)
-        shown=f"{name!r} also owns storage{f' in {owner}' if owner else ''}, so a deferred call cannot move it."
-        record=self.ir.records.get(ty.name)
-        if owner is None or record.attrs.get("drop") or any(field.attrs.get("private") for field in record.children): return f"{shown} End it before a line that may leave the function."
-        fields=[field.value for field in record.children]
-        held=next(field.value for field in record.children if self.must_consume.leaks_on_try(field.attrs["type"]))
-        return (f"{shown} Take it apart right after it is opened, as in let {ty.name.split('.')[-1]} {{ {', '.join(fields)} }} = move {name}, "
-                f"and register the release of {held}.")
+        return (f"Register its release right after it is opened, as in defer release(move {name}), where release is a function that takes "
+                f"{ty.name.split('.')[-1] if ty.name in self.ir.records else 'it'} apart and ends the open handle, or end it before this line.")
     def operand(self,n,consume):
         """One of several operands; a later one that propagates would abandon a host token moved here."""
         self.expr(n,consume)
@@ -287,7 +291,7 @@ class Ownership:
             return
         if k=="prefix" and n.value=="move":
             target=n.children[0]
-            if target.kind!="name" or target.value not in self.env: self.fail(n,"Only complete local bindings may be moved; partial moves are not supported")
+            if target.kind!="name" or target.value not in self.env: self.fail(n,"Only a complete local may be moved, or a field of one as the whole value of return, let or mut")
             name=target.value; ty,live,borrowed=self.env[name]
             if not self.affine(ty):
                 # A plain value is copied: the source stays live and unrestricted.
@@ -296,9 +300,11 @@ class Ownership:
             if not consume: self.fail(n,"move is only valid where ownership is transferred")
             if not live: self.fail(n,f"Value {name!r} was already moved",name)
             if borrowed: self.fail(n,f"Cannot move borrowed binding {name!r}")
-            if self.repeats and any(name in loop.outer for loop in self.loops): self.fail(n,f"Cannot move outer owner {name!r} inside a loop")
+            if self.repeats and any(name in loop.outer for loop in self.loops): self.fail(n,f"Cannot move outer owner {name!r} inside a loop",
+                hint="The deferred call would take it in every iteration. Register the call in the block that declares it." if self.repeats=="defer" else "")
             if self.protecting and self.protects(name): self.fail(n,f"Cannot move {name!r} while an earlier operand or destination still accesses it")
-            if name in self.deferred: self.fail(n,f"Cannot move {name!r}; a deferred call still needs it")
+            if name in self.deferred: self.fail(n,f"Cannot move {name!r}; a deferred call still needs it",
+                hint="Deferred calls run in reverse order: register the call that takes it before the calls that use it." if self.repeats=="defer" else "")
             self.end(name,(ty,False,borrowed)); self.moved[name]=(n.token,"moved")
             return
         if k == "deref":
@@ -375,13 +381,16 @@ class Ownership:
         if self.must_consume is not None:
             for name,(ty,live,borrowed) in a.items():
                 if name in b and live!=b[name][1] and not borrowed and self.must_consume(ty):
-                    raise Fault("E331",f"{name!r} must be consumed, but only one path moves it; the other destroys it implicitly",
+                    raise Fault("E331",f"{name!r} must be consumed, but only one path moves it; the other destroys it implicitly"
+                                if name not in self.renewed else f"{name!r} must be consumed, but it holds a value on only one path",
                                 self.declared.get(name,next(iter(self.declared.values()))).token)
         if self.has_drop is not None:
             # E332: with no conditional move, each Cleanup value is statically live or moved at every point.
             for name,(ty,live,borrowed) in a.items():
                 if name in b and live!=b[name][1] and not borrowed and self.has_drop(ty):
-                    raise Fault("E332",f"{name!r} has a Cleanup impl and is moved on only one path; move it on every path or on none",
+                    raise Fault("E332",f"{name!r} has a Cleanup impl and is moved on only one path; move it on every path or on none"
+                                if name not in self.renewed else
+                                f"{name!r} has a Cleanup impl and holds a value on only one path; it needs one on every path or on none",
                                 self.declared.get(name,next(iter(self.declared.values()))).token)
         self.env={name:(ty,live and b.get(name,(ty,False,borrowed))[1],borrowed) for name,(ty,live,borrowed) in a.items()}
     def after_branches(self,yes,no,body,other):
@@ -400,11 +409,27 @@ class Ownership:
                 now,site=self.hidden[name] if name in self.hidden else (self.env[name],self.moved.get(name))
                 if not now[1]: found[name]=site
         return found
+    def filled(self,loop,where):
+        """E331/E332: an owner that was gone at the head of the loop holds a value where the loop goes on or is left.
+
+        Buffers may do so: an empty one is destroyed without effect. Whether a Cleanup runs is known statically only."""
+        if len(self.ended)==loop.mark: return
+        for name in sorted(self.renewed&loop.outer.keys()):
+            ty,live,_=loop.outer[name]
+            now=self.hidden[name][0] if name in self.hidden else self.env[name]
+            if live or not now[1]: continue
+            if self.must_consume is not None and self.must_consume(ty):
+                raise Fault("E331",f"{name!r} must be consumed, but it was given a value in a loop and still holds it {where}",self.declared[name].token)
+            if self.has_drop is not None and self.has_drop(ty):
+                raise Fault("E332",f"{name!r} has a Cleanup impl and was moved before a loop that gives it a value it still holds {where}; "
+                            "give it one before the loop",self.declared[name].token)
     def next_iteration(self,loop):
+        self.filled(loop,"in the next iteration")
         for name,site in self.spent(loop).items():
             raise Fault("E160",f"Cannot move outer owner {name!r} inside a loop",site[0],
                         "The next iteration would find it gone. Leave the loop on the path that moves it, with return or break.")
     def leave_loop(self,loop):
+        self.filled(loop,"at a break")
         spent=self.spent(loop)
         for name,site in spent.items():
             if self.has_drop is not None and self.has_drop(loop.outer[name][0]):
@@ -459,6 +484,9 @@ class Ownership:
                 # A record that owns only through a Cleanup field is known to own only now.
                 if not n.attrs["owning"] and self.has_drop is not None and self.has_drop(n.attrs["resolved"]):
                     n.attrs["owning"] = True
+                source=n.children[0].children[0] if "field_taken" in n.attrs else None
+                if source is not None and self.env[source.value][2]:
+                    self.fail(n,f"Cannot move {n.attrs['field_taken']} out of the borrowed binding {source.value!r}")
                 self.borrowed_take(n.children[0])
                 # A host token owns no storage, so it is copied out, but it still ends here.
                 self.expr(n.children[0], n.attrs["owning"] or self.owned(n.children[0]))
@@ -467,12 +495,15 @@ class Ownership:
                     if binding.value in self.env: shadowed.add(binding.value)
                     self.env[binding.value]=(binding.attrs["resolved"],True,False); self.moved.pop(binding.value,None)
                     self.declared[binding.value]=binding
+            elif n.kind=="assign" and n.value=="=" and self.local_place(n.children[0]):
+                n.attrs["replaces_owner"]=True
+                self.replace_local(n)
             elif n.kind=="assign":
                 self.expr(n.children[0])
                 self.unconsumed(n.children[0],"an assignment over it")
                 replaced=self.owned(n.children[0])
                 if replaced:
-                    if not self.field_place(n.children[0]) or n.value!="=": self.fail(n,"Replacing an owning binding is not supported; introduce a new binding")
+                    if not self.field_place(n.children[0]) or n.value!="=": self.fail(n,"Only a mut local or a field can get another owner; a borrowed owner keeps its own")
                     # A record that owns only through a Cleanup field is known to own only now.
                     n.attrs["replaces_owner"]=True
                 previous=len(self.protecting)
@@ -497,21 +528,13 @@ class Ownership:
                 self.unconsumed(n.children[0],"an ignored result")
                 self.expr(n.children[0],self.owned(n.children[0]))
             elif n.kind=="defer":
-                old=dict(self.env); repeats,self.repeats=self.repeats,True
+                old=dict(self.env); repeats,self.repeats=self.repeats,"defer"
                 self.expr(n.children[0]); self.repeats=repeats
-                # A host token has no storage for the exit to free after the defers, so a deferred
-                # call may consume it: it stays usable, but not movable, until this block ends.
+                # What a deferred call takes stays usable, but not movable, until this block ends. The
+                # exit forgets or clears it like any moved owner, so it is not destroyed a second time.
                 taken={name for name in old if old[name]!=self.env[name]}
-                for name in sorted(taken):
-                    ty=old[name][0]
-                    if not owns(ty,self.ir.records): continue
-                    consumed=self.must_consume
-                    if consumed is not None and consumed.leaks_on_try(ty): hint=self.release_help(name,ty)
-                    elif consumed is not None and consumed(ty): hint=f"{name!r} owns storage: consume it in a call before each exit of this block."
-                    else: hint=f"{name!r} is released when this block ends, after its deferred calls: lend it to the call instead."
-                    raise Fault("E160","Deferred calls may borrow owners but cannot move them",n.token,hint)
                 self.env=old
-                # The token ends with this block, so a later use is told which deferred call took it.
+                # It ends with this block, so a later use is told which deferred call took it.
                 for name in taken:
                     if name in self.moved: self.moved[name]=(self.moved[name][0],"moved by a deferred call")
                 self.discharged |= taken
@@ -581,7 +604,7 @@ class Ownership:
                 self.analysis_reuse.ownership_checks += 1
             self.env={p.value:(p.attrs["type"],True,p.attrs["mutable"] or p.attrs.get("readonly", False)) for p in fn.attrs["params"]}
             self.loops=[]; self.labels=[]; self.deferred=set(); self.discharged=set(); self.pending=[]; self.protecting=[]; self.ended=[]; self.repeats=False; self.hidden={}
-            self.moved={}
+            self.moved={}; self.renewed=set()
             self.declared={p.value:p for p in fn.attrs["params"]}
             self.block(fn.children)
             if self.must_consume is not None and not diverges(fn.children):

@@ -203,7 +203,8 @@ incidental:
   here every owner already unwinds on `try`. Non-memory rollback is a
   `Cleanup` type (R4) or a `MustConsume` transaction (R5) whose abandon path
   is the rollback.
-- A defer cannot move an owner (a host token is the exception, R5), capture a `Task` or `task.Scope`
+- A defer cannot move an owner (a host token is the exception, R5; since 2026-12-25 it can take any
+  complete owner, SPEC.md "Evaluation and cleanup"), capture a `Task` or `task.Scope`
   (`docs/concurrency-design:docs/CONCURRENCY-DESIGN.md:137`, E303) or name an
   authority (SPEC.md:842).
 - A defer registered after a `try` that failed never runs: registration

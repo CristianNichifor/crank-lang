@@ -1,0 +1,13 @@
+// expect: E160
+// After the branches the name may still be empty.
+import "base:mem"
+
+fn text(n: i32) -> mem.Error!Buffer(i32) { mut heap = system_allocator() return try buffer.fill(mut heap, 3, n) }
+fn eat(b: Buffer(i32)) -> i32 { return b[0] }
+fn work(again: bool) -> mem.Error!void {
+    mut name = try text(1)
+    print(eat(move name))
+    if again { name = try text(2) }
+    print(name[0])
+}
+fn main() -> mem.Error!void { try work(true) }

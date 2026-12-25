@@ -94,6 +94,7 @@ class Replay:
         self.transferred = set()
         self.required, self.handles = required, handles
         self.live = set()
+        self.handed = frozenset()  # what the deferred calls of the open blocks take
         # (label, unconsumed owners, unavailable and visible bindings at the head, exits) of each open loop.
         self.loops = []
         self.pending = False
@@ -124,6 +125,12 @@ class Replay:
     def next_iteration(self, node, loop, unavailable):
         if (unavailable - loop.unavailable) & loop.visible:
             self.reject(node, "an outer affine binding is consumed before the next iteration of a loop")
+        self.filled(node, loop, unavailable)
+
+    def filled(self, node, loop, unavailable):
+        # The emitters decide statically whether a Cleanup owner is gone, also at the head of a loop.
+        if (loop.unavailable - unavailable) & loop.visible & self.cleanup:
+            self.reject(node, "a Cleanup owner moved before a loop holds a value where the loop goes on or is left")
 
     def affine_value(self, node):
         return node.attrs.get("binding") in self.affine if node.kind == "name" else self.affine_type(node.attrs.get("resolved"))
@@ -243,6 +250,23 @@ class Replay:
         self.live.discard(identity)
         unavailable.add(identity)
 
+    def replace_local(self, node, unavailable, deferred):
+        """A mut local gets another owner: its value may be used, or moved, by the right side only."""
+        target, value = node.children
+        identity = target.attrs.get("binding")
+        if identity not in self.affine or identity in self.borrowed or node.value != "=":
+            self.reject(node, f"replacement does not target an owned binding ({target.value!r})")
+        self.expression(value, unavailable, deferred, frozenset(), consume=self.affine_value(value))
+        if identity in self.live:
+            self.reject(node, "MustConsume: ignored result or overwritten owner")
+        if identity in self.handed:
+            # An exit before this may have forgotten the owner for good: the emitters would not destroy it here.
+            self.reject(node, f"replacement of {target.value!r}, which a deferred call takes")
+        if identity in self.required:
+            self.live.add(identity)
+        self.transferred.discard(identity)
+        unavailable.discard(identity)
+
     def call_operands(self, node, name, args):
         modes = self.transfers.get(name)
         if modes is None:
@@ -300,6 +324,13 @@ class Replay:
                 self.reject(take, "a match arm leaves an owned payload that nothing destroys")
 
     def block(self, body, unavailable, deferred, repeated, outer):
+        handed = self.handed
+        try:
+            return self.statements(body, unavailable, deferred, repeated, outer)
+        finally:
+            self.handed = handed
+
+    def statements(self, body, unavailable, deferred, repeated, outer):
         unavailable, deferred = set(unavailable), set(deferred)
         declared, deferred_transfers = set(), set()
         initial = self.live.copy()
@@ -319,9 +350,8 @@ class Replay:
                 on_exit = unavailable.copy()
                 self.expression(node.children[0], on_exit, deferred, repeated)
                 transfers = on_exit - unavailable
-                if transfers & self.owners:
-                    self.reject(node, "a deferred call may borrow owning storage but cannot consume it")
                 deferred_transfers.update(transfers)
+                self.handed = self.handed | transfers
                 deferred.update(child.attrs.get("binding") for child in nodes(node.children)
                                 if child.kind == "name" and child.attrs.get("binding") in self.affine)
                 continue
@@ -354,6 +384,9 @@ class Replay:
                     self.reject(node, "MustConsume: loop exits leave inconsistent obligations")
                 unavailable = unavailable.union(*(moved for moved, _ in exits))
                 continue
+            if kind == "assign" and node.attrs.get("replaces_owner") and node.children[0].kind == "name":
+                self.replace_local(node, unavailable, deferred)
+                continue
             if kind in {"expr", "assign"} and self.obligation(node.children[0].attrs.get("resolved")):
                 self.reject(node, "MustConsume: ignored result or overwritten owner")
             # A statement of the body may be the last one before the loop is
@@ -379,6 +412,7 @@ class Replay:
                             moved = (unavailable - loop.unavailable) & loop.visible
                             if moved & self.cleanup:
                                 self.reject(node, "Cleanup owner moved before a break")
+                            self.filled(node, loop, unavailable)
                             loop.exits.append((moved, self.live & loop.live))
                         break
                 return None

@@ -6,6 +6,6 @@ fn main() -> mem.Error!void {
     mut heap = system_allocator()
     let data = try buffer(u8, mut heap, 2)
     let packet = Packet { data: move data }
-    let bad = move packet.data
+    let bad = [1]Buffer(u8) { move packet.data }
     return
 }

@@ -1,0 +1,15 @@
+// expect: E332
+// The Cleanup reads the whole value.
+import "base:cleanup"
+import "base:mem"
+
+type Log { lines: Buffer(i32) }
+impl cleanup.Cleanup for Log {
+    fn cleanup(self: mut Self) { print(self.lines[0]) }
+}
+fn lines(log: Log) -> Buffer(i32) { return move log.lines }
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let all = lines(Log { lines: try buffer.fill(mut heap, 3, 1) })
+    print(all[0])
+}

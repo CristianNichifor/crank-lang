@@ -1,0 +1,9 @@
+// expect: E331
+// The deferred call would close the second file, and nothing the first.
+import "core:host" as core_host
+import "core:fs"
+fn main(host: core_host.Host) -> fs.Error!void {
+    mut file = try fs.open_path(host.anywhere, [1]u8 { 120 })
+    defer fs.discard(move file)
+    file = try fs.open_path(host.anywhere, [1]u8 { 121 })
+}

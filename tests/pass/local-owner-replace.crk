@@ -1,0 +1,138 @@
+// A mut local that owns storage gets another value: the old one ends after the new one was made, or not at all once it was moved.
+import "base:cleanup"
+import "base:mem"
+
+type Token { id: i32 }
+impl cleanup.Cleanup for Token {
+    fn cleanup(self: mut Self) { print(self.id) }
+}
+type Owner { id: i32, data: Buffer(i32) }
+impl cleanup.Cleanup for Owner {
+    fn cleanup(self: mut Self) { print(self.id) }
+}
+enum Slot { Empty, One(Buffer(i32)), Two(Owner) }
+enum Plain { Empty, One(Buffer(i32)) }
+type Pair { a: Buffer(i32), b: Buffer(i32) }
+
+fn owner(id: i32) -> mem.Error!Owner { mut heap = system_allocator() return Owner { id, data: try buffer(i32, mut heap, 1) } }
+fn text(n: i32) -> mem.Error!Buffer(i32) { mut heap = system_allocator() return try buffer.fill(mut heap, 3, n) }
+fn refuse(n: i32) -> mem.Error!Buffer(i32) { if n > 0 { fail mem.Error.OutOfMemory } return try text(n) }
+fn eat(b: Buffer(i32)) -> i32 { return b[0] }
+fn swallow(o: Owner) { print(o.id * 10) }
+
+fn plain(c: bool) -> mem.Error!i32 {
+    mut name = try text(1)
+    if c { name = try text(2) }
+    let first = name[0]
+    print(eat(move name))
+    name = try text(3)
+    if c { print(eat(move name)) }
+    name = try text(4)
+    for i in 0..3 { name = try text(name[0] + 1) }
+    return first * 100 + name[0]
+}
+fn failing(n: i32) -> mem.Error!i32 {
+    mut name = try text(7)
+    name = refuse(n) catch try text(8)
+    name = try refuse(n)
+    return name[0]
+}
+fn kept(n: i32) -> mem.Error!i32 {
+    mut name = try text(7)
+    defer print(name[0])
+    name = try refuse(n)
+    return name[0]
+}
+fn tokens(c: bool) -> mem.Error!void {
+    mut t = Token { id: 1 }
+    t = Token { id: 2 }
+    print(100)
+    if c { t = Token { id: 3 } }
+    mut o = try owner(4)
+    o = try owner(5)
+    swallow(move o)
+    o = try owner(6)
+    if c { swallow(move o) return }
+    print(o.id + t.id)
+}
+fn loops() -> mem.Error!void {
+    mut o = try owner(10)
+    for i in 0..3 {
+        swallow(move o)
+        o = try owner(11 + i as i32)
+        if i == 1 { continue }
+        print(1000)
+    }
+    print(o.id)
+}
+fn enums() -> mem.Error!i32 {
+    mut s: Slot = Slot.Empty
+    s = Slot.One(try text(1))
+    s = Slot.Two(try owner(20))
+    s = Slot.Two(try owner(21))
+    mut p: Plain = Plain.Empty
+    p = Plain.One(try text(5))
+    mut q = Pair { a: try text(1), b: try text(2) }
+    q = Pair { a: try text(3), b: try text(4) }
+    print(q.a[0] + q.b[0])
+    match borrow p { Plain.One(b) { return b[0] } Plain.Empty { return 0 } }
+}
+fn give(token: Token) -> Token { return Token { id: token.id + 1 } }
+fn itself() -> mem.Error!i32 {
+    mut heap = system_allocator()
+    mut t = Token { id: 30 }
+    for i in 0..2 { t = give(move t) }
+    print(t.id)
+    mut b = try text(1)
+    b = try clone(mut heap, b[1..])
+    b = refuse(b[0]) catch try text(9)
+    return b.len as i32 * 100 + b[0]
+}
+fn made(c: bool) -> mem.Error!Buffer(i32) {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(i32, mut heap, 4)
+    try buffer.push(mut out, 3)
+    if c { out = try text(40) }
+    return move out
+}
+fn in_arena() -> mem.ArenaError!i32 {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 4096)
+    mut b = try buffer.fill(mut space, 2, 1)
+    let start = live_allocations()
+    for i in 0..4 { b = try buffer.fill(mut space, 2, b[0] + 1) }
+    assert_equal(live_allocations(), start)
+    b = try text(b[0] * 10)
+    let k = b[0]
+    mut f = try closure_in(mut space, fn [copy k](x: i32) -> i32 { return x * k })
+    f = try closure_in(mut space, fn [move b](x: i32) -> i32 { return x + b[0] })
+    b = try text(7)
+    let run = ref f
+    return run(1) + b[0]
+}
+fn probe() -> i32 {
+    mut sum = 0
+    for c in [2]bool { true, false } {
+        sum += plain(c) catch -1
+        tokens(c) catch { return -2 }
+        let out = made(c) catch { return -3 }
+        sum += out[0]
+    }
+    for n in 0 as i32..2 {
+        print(failing(n) catch -1)
+        print(kept(n) catch -1)
+    }
+    loops() catch { return -4 }
+    sum += enums() catch -100
+    sum += itself() catch -1000
+    sum += in_arena() catch -10000
+    return sum
+}
+fn main() {
+    print(probe())
+    print(live_allocations())
+}
+test "a replaced local ends once, and not at all after a move" {
+    assert_equal(probe(), 729)
+    assert_equal(live_allocations(), 0)
+}

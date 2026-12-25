@@ -1,0 +1,13 @@
+// expect: E172
+// The arena ends before the name that would hold storage from it.
+import "base:mem"
+
+fn text(n: i32) -> mem.Error!Buffer(i32) { mut heap = system_allocator() return try buffer.fill(mut heap, 3, n) }
+fn eat(b: Buffer(i32)) -> i32 { return b[0] }
+fn main() -> mem.ArenaError!void {
+    mut heap = system_allocator()
+    mut name = try text(1)
+    mut space = try arena(mut heap, 64)
+    name = try buffer.fill(mut space, 2, 1)
+    print(name[0])
+}

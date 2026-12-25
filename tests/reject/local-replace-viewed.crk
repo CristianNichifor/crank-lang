@@ -1,0 +1,12 @@
+// expect: E172
+// The view still looks into the old value.
+import "base:mem"
+
+fn text(n: i32) -> mem.Error!Buffer(i32) { mut heap = system_allocator() return try buffer.fill(mut heap, 3, n) }
+fn eat(b: Buffer(i32)) -> i32 { return b[0] }
+fn main() -> mem.Error!void {
+    mut name = try text(1)
+    let part = name[1..]
+    name = try text(2)
+    print(part[0])
+}

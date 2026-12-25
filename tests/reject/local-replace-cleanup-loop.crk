@@ -1,0 +1,15 @@
+// expect: E332
+// The first turn finds the name empty, the next one finds a value.
+import "base:cleanup"
+import "base:mem"
+
+type Token { id: i32 }
+impl cleanup.Cleanup for Token {
+    fn cleanup(self: mut Self) { print(self.id) }
+}
+fn swallow(token: Token) { print(token.id) }
+fn main() {
+    mut token = Token { id: 1 }
+    swallow(move token)
+    for i in 0..3 { token = Token { id: i as i32 } }
+}

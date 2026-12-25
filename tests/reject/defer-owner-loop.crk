@@ -1,0 +1,13 @@
+// expect: E160
+// The deferred call would take the owner in every iteration, also where a break follows.
+import "base:mem"
+
+fn end(value: Buffer(u8)) {}
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let a = try buffer(u8, mut heap, 3)
+    for i in 0..2 {
+        defer end(move a)
+        if i == 0 { break }
+    }
+}

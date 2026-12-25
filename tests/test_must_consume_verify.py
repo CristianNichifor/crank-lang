@@ -35,6 +35,26 @@ class MustConsumeReplay(unittest.TestCase):
                     with self.assertRaisesRegex(IRInvariantError, "function main: MustConsume"):
                         verify_moves(broken, "reused")
 
+    def test_a_deferred_call_takes_an_owner_once(self):
+        with verification("native"):
+            ir = checked(Path("tests/pass/defer-owner.crk"))
+            verify_moves(ir, "reused")
+            outer, moved = deepcopy(ir), deepcopy(ir)
+            body = outer.functions["exits"].children
+            loop = next(node for node in body if node.kind == "for" or node.attrs.get("range_scope"))
+            while loop.kind != "for" and loop.kind != "while":
+                loop = next(node for node in loop.attrs["body"] if node.kind in {"for", "while"})
+            taken = next(node for node in body if node.kind == "defer")
+            body.remove(taken)
+            loop.attrs["body"].insert(0, taken)
+            with self.assertRaisesRegex(IRInvariantError, "function exits: .*in a loop"):
+                verify_moves(outer, "reused")
+            body = moved.functions["changed"].children
+            taken = next(node for node in body if node.kind == "defer")
+            body.insert(body.index(taken), deepcopy(taken))
+            with self.assertRaisesRegex(IRInvariantError, "function changed: .*deferred use"):
+                verify_moves(moved, "reused")
+
     def test_error_path_needs_deferred_handle_release(self):
         with verification("native"):
             ir = checked(Path("tests/fixtures/host-file-scope.crk"))

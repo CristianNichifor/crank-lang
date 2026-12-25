@@ -1,0 +1,17 @@
+// expect: E332
+// Whether the Cleanup of the old value runs would be known at run time only.
+import "base:cleanup"
+import "base:mem"
+
+type Token { id: i32 }
+impl cleanup.Cleanup for Token {
+    fn cleanup(self: mut Self) { print(self.id) }
+}
+fn swallow(token: Token) { print(token.id) }
+fn work(first: bool) {
+    mut token = Token { id: 1 }
+    if first { swallow(move token) }
+    token = Token { id: 2 }
+    print(token.id)
+}
+fn main() { work(true) }

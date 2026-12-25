@@ -1,0 +1,14 @@
+// expect: E160
+// The record ends where the field is moved out.
+import "base:mem"
+
+type Pack { items: Buffer(i32), n: i32 }
+fn pack(n: i32) -> mem.Error!Pack {
+    mut heap = system_allocator()
+    return Pack { items: try buffer.fill(mut heap, 3, n), n }
+}
+fn main() -> mem.Error!void {
+    let p = try pack(1)
+    let items = move p.items
+    print(items[0] + p.n)
+}

@@ -275,10 +275,18 @@ class CleanupScheduler:
 
         Only Cleanup owners are forgotten: E332 rules out a move on one of two paths that
         meet, so the emission point of the move or last-use drop decides it statically.
+        A deferred call that takes an owner forgets it at each exit it is emitted for. That
+        holds afterwards too: while the call is registered every later exit runs it as well.
         """
         for scope in self.scopes:
             scope.owners = [replace(owner, forgotten=True) if owner.value == value
                             or (identity is not None and owner.identity is identity) else owner
+                            for owner in scope.owners]
+
+    def renew(self, value) -> None:
+        """Track an owner again: its binding got a new value after a move."""
+        for scope in self.scopes:
+            scope.owners = [replace(owner, forgotten=False) if owner.value == value and not owner.temporary else owner
                             for owner in scope.owners]
 
     def forgotten(self, value) -> bool:

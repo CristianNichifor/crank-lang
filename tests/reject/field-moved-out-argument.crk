@@ -1,0 +1,14 @@
+// expect: E160
+// A field is moved out only as the whole value of return, let or mut.
+import "base:mem"
+
+type Pack { items: Buffer(i32), n: i32 }
+fn pack(n: i32) -> mem.Error!Pack {
+    mut heap = system_allocator()
+    return Pack { items: try buffer.fill(mut heap, 3, n), n }
+}
+fn eat(items: Buffer(i32)) { print(items[0]) }
+fn main() -> mem.Error!void {
+    let p = try pack(1)
+    eat(move p.items)
+}
