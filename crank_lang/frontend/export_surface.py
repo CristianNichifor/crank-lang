@@ -551,7 +551,7 @@ def component_world(surface, *, freestanding=False):
     world = {}  # one namespace for types and functions
     package = wit_name(surface.library)
     if package is None: raise ValueError(f"E217: the library name {surface.library} has no kebab-case form for WIT: pass --library-name")
-    if not surface.functions: raise ValueError('--component needs an export extern "C" fn: the program has none')
+    if not surface.functions: raise ValueError('E217: --component needs an export extern "C" fn: the program has none')
     type_names = {}
     for record in surface.records:
         if record.opaque: reject(record, f"the opaque type {record.name} has no WIT type: a component needs a resource for it")
