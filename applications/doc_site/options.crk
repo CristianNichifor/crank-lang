@@ -31,10 +31,12 @@ pub fn parse(arguments: []u8) -> Error!Options {
             if start >= arguments.len { fail Error.Usage }
             let value = bytes.until(arguments, 0, start)
             start += value.len + 1
-            if word == "--title" { options.title = Word { text: value } }
-            else if word == "--template" { options.template = Word { text: value } }
-            else if word == "--outside" { options.outside = Word { text: value } }
-            else { fail Error.Usage }
+            match word {
+                "--title" { options.title = Word { text: value } }
+                "--template" { options.template = Word { text: value } }
+                "--outside" { options.outside = Word { text: value } }
+                _ { fail Error.Usage }
+            }
         } else if options.source.text.len == 0 { options.source = Word { text: word } }
         else if options.output.text.len == 0 { options.output = Word { text: word } }
         else { fail Error.Usage }

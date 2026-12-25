@@ -136,7 +136,13 @@ search over the lengths was slower on Clang Wasm (44 to 34 for 12 words), which 
 | 2. Search by length for Direct Wasm and the interpreter | M | the table above as a benchmark: no more instructions than the version by hand on any backend; several words of different length in one arm; the body emitted once |
 | 3. Use it in the 24 chains | S | identical output; `words.crk` loses its grouping; no budget raised |
 
-Programs without the form must give identical C and Wasm in each slice. Slice 3 waits for slice 2, or the formatter gets slower on Direct Wasm.
+Result:
+
+- 772 programs of the repository that build and use no text arm give identical C and Direct Wasm, and 1,783 refused ones the same first error.
+- `tools/checks/text_match_programs.py` compares random programs with the same chain of `if`: 9,041 functions accepted by both, 4,959 refused by both
+  with one code, no difference. 565 of a second set printed the same on all backends, native with the address sanitizer.
+- 22 of the 24 chains use the form. The two left are in `formatter/syntax/parser.crk`, where an arm holds one or two words and a longer body.
+- The formatter takes 1.8% fewer native instructions on 232 files and its Direct Wasm module is 4.4% smaller.
 
 ## 8. Decisions
 

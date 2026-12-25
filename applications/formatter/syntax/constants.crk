@@ -112,11 +112,13 @@ fn is_whole(name: []u8) -> bool { return bits_of(name) != 0 }
 
 // The width of an integer type, 0 for another type.
 fn bits_of(name: []u8) -> u64 {
-    if name == "u8" or name == "i8" { return 8 }
-    if name == "u16" or name == "i16" { return 16 }
-    if name == "u32" or name == "i32" { return 32 }
-    if name == "u64" or name == "i64" or name == "usize" { return 64 }
-    return 0
+    match name {
+        "u8", "i8" { return 8 }
+        "u16", "i16" { return 16 }
+        "u32", "i32" { return 32 }
+        "u64", "i64", "usize" { return 64 }
+        _ { return 0 }
+    }
 }
 
 fn is_token_type(tree: ref trees.Tree, of: usize) -> bool {

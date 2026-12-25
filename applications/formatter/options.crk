@@ -12,11 +12,18 @@ pub fn parse(arguments: []u8) -> Error!Options {
     mut options = Options { check: false, skip: false, places: 0 }
     while options.places < arguments.len {
         let word = bytes.until(arguments, 0, options.places)
-        if word == "--check" { options.check = true } else if word == "--skip-invalid" { options.skip = true }
-        else if word == "--" {
-            options.places += word.len + 1
-            break
-        } else if word.len > 0 and word[0] == '-' { fail Error.Usage } else { break }
+        match word {
+            "--check" { options.check = true }
+            "--skip-invalid" { options.skip = true }
+            "--" {
+                options.places += word.len + 1
+                break
+            }
+            _ {
+                if word.len > 0 and word[0] == '-' { fail Error.Usage }
+                break
+            }
+        }
         options.places += word.len + 1
     }
     if options.places >= arguments.len { fail Error.Usage }

@@ -224,12 +224,14 @@ fn add_reason(tree: ref trees.Tree, names: ref constants.Names, m: mut Message, 
 
 // What the compiler says of a type whose values only its module makes.
 fn token_type(name: []u8) -> str {
-    if name == "Cancel" { return "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled" }
-    if name == "Id" { return "An Id is not a number: use id_index to read it; only slab_push creates one" }
-    if name == "Clock" { return "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock" }
-    if name == "Executor" { return "task.Executor is not a number: an executor comes only from task.sequential() or task.parallel(host)" }
-    if name == "Instant" { return "time.Instant is not a number: an instant comes only from time.now(clock); subtract two for a time.Duration" }
-    return "time.Duration is not a number: make one with time.from_nanos, time.from_millis or time.from_seconds and read it with time.as_nanos"
+    match name {
+        "Cancel" { return "task.Cancel is not a number: a token comes only from task.cancel_token or task.never_cancelled" }
+        "Id" { return "An Id is not a number: use id_index to read it; only slab_push creates one" }
+        "Clock" { return "time.Clock is not a number: a clock comes only from time.monotonic(host) or time.test_clock" }
+        "Executor" { return "task.Executor is not a number: an executor comes only from task.sequential() or task.parallel(host)" }
+        "Instant" { return "time.Instant is not a number: an instant comes only from time.now(clock); subtract two for a time.Duration" }
+        _ { return "time.Duration is not a number: make one with time.from_nanos, time.from_millis or time.from_seconds and read it with time.as_nanos" }
+    }
 }
 
 // Appends a type as the compiler writes it, with its aliases replaced.
