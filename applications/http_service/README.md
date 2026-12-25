@@ -66,10 +66,10 @@ targets with `http://` and a host, any field name, `Upgrade` (ignored), chunk ex
 
 | Refused | Answer |
 | --- | --- |
-| no `Host` in HTTP/1.1, two of them, or one that names no host | 400 |
+| no `Host` in HTTP/1.1, two of them, or one that names no host, such as `[1.2]` | 400 |
 | a length beside a coding, two lengths, a list of lengths, a coding in HTTP/1.0 | 400 |
 | CR or LF alone, control bytes, white space before a colon, folded lines | 400 |
-| white space beside a chunk size, a tab in `Content-Length` or `Transfer-Encoding` | 400 |
+| white space beside a chunk size, but not before a `;`; a tab in `Content-Length` or `Transfer-Encoding` | 400 |
 | an expectation other than `100-continue` | 417 |
 | a target with `https://`, since the connection is not secured | 421 |
 | `CONNECT`, and codings other than `chunked` | 501 |

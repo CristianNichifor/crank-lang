@@ -94,8 +94,9 @@ front could see another request than this parser (request smuggling):
   in the value of Content-Length or Transfer-Encoding.
 - CR or LF alone, NUL and other control bytes, white space before a colon or
   before the first field, and folded lines.
-- No Host in HTTP/1.1, two of them in any version, a Host that is not a host with an
-  optional port, and user information in the target.
+- No Host in HTTP/1.1, two of them in any version, a Host that is not a
+  host with an optional port, and user information in the target. Brackets hold
+  an IPv6 address that `net_address.parse_ipv6` takes. The form of later versions, `[v1.a]`, is refused.
 
 RFC 9112 allows a recipient to repair some of them. This one does not.
 

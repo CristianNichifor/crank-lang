@@ -1,6 +1,7 @@
 module core.http
 
 import "core:http_fields" as fields
+import "core:net_address"
 
 pub type Request {
     method_end: usize,
@@ -149,12 +150,13 @@ fn digit(b: u8) -> bool { return b >= '0' and b <= '9' }
 fn hex(b: u8) -> bool { return digit(b) or b >= 'a' and b <= 'f' or b >= 'A' and b <= 'F' }
 
 // uri-host [ ":" port ] of RFC 3986, 3.2, not empty and without user information.
+// Brackets hold an IPv6 address. IPvFuture is refused, as no version of it is known.
 fn authority(host: []u8) -> bool {
     mut i: usize = 0
     if host.len > 0 and host[0] == '[' {
-        i = 1
-        while i < host.len and (hex(host[i]) or host[i] == ':' or host[i] == '.') { i += 1 }
-        if i < 3 or i >= host.len or host[i] != ']' { return false }
+        while i < host.len and host[i] != ']' { i += 1 }
+        if i == host.len { return false }
+        let address = net_address.parse_ipv6(host[1..i]) catch return false
         i += 1
     } else {
         while i < host.len and host[i] != ':' {

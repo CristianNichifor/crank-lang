@@ -262,6 +262,7 @@ class ServiceTests(unittest.TestCase):
         *(line + b"\r\nHost: here\r\n\r\n" + GET % b"/items" for line in (
             b"GET http://here/health HTTP/1.1", b"GET HTTP://here:80/items?x=/y HTTP/1.1", b"GET http://here HTTP/1.1", b"GET http://here?/health HTTP/1.1",
             b"GET http:///health HTTP/1.1", b"GET http://me@here/health HTTP/1.1", b"GET http://here:x/health HTTP/1.1", b"GET https://here/health HTTP/1.1",
+            b"GET http://[1.2]/health HTTP/1.1", b"GET http://[::1]:80/health HTTP/1.1",
             b"GET HTTPS://here/health HTTP/1.1", b"GET ftp://here/health HTTP/1.1", b"GET /health#x HTTP/1.1", b"GET /https:// HTTP/1.1",
             b"OPTIONS http://here HTTP/1.1", b"GET * HTTP/1.1", b"OPTIONS *x HTTP/1.1", b"CONNECT here:80 HTTP/1.1", b"get /health HTTP/1.1",
             b"M-SEARCH /health HTTP/1.1", b"G(T /health HTTP/1.1", b"GET /health HTTP/1.2", b"GET /health HTTP/3.0", b"GET /health HTTP/11", b"GET /health http/1.1",
@@ -270,9 +271,9 @@ class ServiceTests(unittest.TestCase):
             b"X_Y: z", b"X: \xe9\t|", b"X:", b"X: a\x7f", b"X: a\rb", b"X\t: a", b": a", b"Connection: upgrade\r\nUpgrade: h2c", b"Connection: ,close , x",
             b"Connection: x\r\nConnection: CLOSE", b"Connection: a b", b"Trailer: x", b"Expect: 100-Continue", b"Expect: x", b"Expect:",
             b"Expect: x\r\nExpect: 100-continue")),
-        # Not here: [1.2] and [1::2::3], which the model refuses (RFC 3986, 3.2.2) and core:http takes.
         *(b"GET /health HTTP/1.1\r\nHost: " + host + b"\r\n\r\n" for host in (
-            b"here:80", b"here:", b":80", b"a b", b"a/b", b"a@b", b"%41", b"%4", b"[::1]:80", b"[::1", b"[]", b"a,b", b"\there\t")),
+            b"here:80", b"here:", b":80", b"a b", b"a/b", b"a@b", b"%41", b"%4", b"[::1]:80", b"[::1", b"[]", b"[1.2]", b"[:::]", b"[1::2::3]", b"[::1.2.3]", b"[::1.2.3.4]", b"[12345::]", b"[1:2]",
+            b"[1:2:3:4:5:6:7:8]", b"[v1.a]", b"[fe80::1%25eth0]", b"a,b", b"\there\t")),
         *(b"PUT /items/v HTTP/1.1\r\nHost: here\r\n" + fields + b"\r\n\r\n1\r\n7\r\n0\r\n\r\n" for fields in (
             b"Transfer-Encoding: Chunked", b"Transfer-Encoding: chunked, gzip", b"Transfer-Encoding: gzip;q=1, chunked", b"Transfer-Encoding: , chunked",
             b"Transfer-Encoding:\tchunked", b"Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked", b"Content-Length:\t5", b"Content-Length: 05")),
@@ -281,7 +282,9 @@ class ServiceTests(unittest.TestCase):
         b"PUT /items/v HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n7\r\n0\r\n\r\n",
         # Chunk extensions and trailers are dropped, up to 4096 bytes of them in one request.
         *(b"PUT /items/t HTTP/1.1\r\nHost: here\r\nTransfer-Encoding: chunked\r\n\r\n" + body + GET % b"/items/t" for body in (
-            b"1;a=\"b;c\"\r\n7\r\n0;x\r\nX: y\r\nContent-Length: 9\r\n\r\n", b"1;\n\r\n7\r\n0\r\n\r\n", b"1\r\n7\r\n0\r\nX : y\r\n\r\n",
+            b"1;a=\"b;c\"\r\n7\r\n0;x\r\nX: y\r\nContent-Length: 9\r\n\r\n", b"1;\n\r\n7\r\n0\r\n\r\n",
+            b"1 \t;a\r\n7\r\n0 ;\r\n\r\n", b"1 \r\n7\r\n0\r\n\r\n", b"1\t\r\n7\r\n0\r\n\r\n", b"1 2\r\n7\r\n0\r\n\r\n", b" 1\r\n7\r\n0\r\n\r\n",
+            b"1" + b" " * 4096 + b";\r\n7\r\n0\r\n\r\n", b"1\r\n7\r\n0\r\nX : y\r\n\r\n",
             b"1\r\n7\r\n0\r\n X: y\r\n\r\n", b"1\r\n7\r\n0\r\nX: y\n\r\n", b"1\r\n7\r\n0\r\nX\r\n\r\n",
             b"1;" + b"x" * 4095 + b"\r\n7\r\n0\r\n\r\n", b"1;" + b"x" * 4095 + b"\r\n7\r\n0;\r\n\r\n", b"1\r\n7\r\n0\r\nX:" + b"y" * 4095 + b"\r\n\r\n")),
     ]
