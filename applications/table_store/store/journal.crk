@@ -2,6 +2,7 @@ module store.journal
 
 import "core:dir"
 import "core:host"
+import "core:number"
 import "core:path"
 import "pages:changes"
 import "pages:layout"
@@ -191,8 +192,7 @@ fn finish(space: mut Allocator, w: mut Writer, p: mut pagers.Pager, c: mut chang
 fn write_log(sink: mut sinks.Sink, data: []u8) -> failure.Error!void {
     mut at: usize = 0
     while at < data.len {
-        mut end = at + layout.ROOM
-        if end > data.len { end = data.len }
+        let end = number.min(at + layout.ROOM, data.len)
         mut flags: u32 = 0
         if at == 0 { flags = FIRST }
         if end == data.len { flags = flags | LAST }

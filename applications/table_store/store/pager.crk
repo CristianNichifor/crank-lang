@@ -3,6 +3,7 @@ module store.pager
 import "core:dir"
 import "core:fs"
 import "core:host"
+import "core:number"
 import "core:path"
 import "crc:checksum"
 import "pages:layout"
@@ -118,8 +119,7 @@ pub fn append_far(p: mut Pager, first: u32, size: usize, out: mut Buffer(u8)) ->
     mut page = first
     while left > 0 {
         let frame = try load(mut p, page)
-        mut part = left
-        if part > layout.ROOM { part = layout.ROOM }
+        let part = number.min(left, layout.ROOM)
         let found = head(p, frame)
         if found.kind != layout.Kind.Value or found.used != layout.HEADER + part { fail layout.damaged(page, layout.Why.Unexpected) }
         try buffer.append(mut out, data(p, frame)[layout.HEADER..found.used])
