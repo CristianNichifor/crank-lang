@@ -21,7 +21,7 @@ pub type Index {
 
 pub fn new_index() -> headings.Error!Index {
     mut heap = system_allocator()
-    return Index { files: try map.new(bool, mut heap, 64), anchors: try set.create(mut heap, 256) }
+    return Index { files: try map.new(bool, mut heap, 64), anchors: try set.new(mut heap, 256) }
 }
 
 pub fn add_page(index: mut Index, name: []u8, outline: ref headings.Outline) -> headings.Error!void {
@@ -74,7 +74,7 @@ fn has_anchor(index: ref Index, page: []u8, name: []u8) -> mem.Error!bool {
     try buffer.append(mut key, page)
     try buffer.push(mut key, '#')
     try buffer.append(mut key, name)
-    return set.has(index.anchors, key)
+    return set.contains(index.anchors, key)
 }
 
 // The first of the files that stand for a folder and are there.
