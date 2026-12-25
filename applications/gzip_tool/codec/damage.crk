@@ -1,0 +1,20 @@
+module codec.damage
+
+// What is wrong with compressed data. at is the byte of the input, counted from 0,
+// where it was found.
+pub error Damage {
+    Cut { at: u64 } = "the data ends too early",
+    Magic { at: u64 } = "not in gzip format",
+    Method { at: u64 } = "unknown compression method",
+    Flags { at: u64 } = "unknown flags in the header",
+    HeaderSum { at: u64 } = "the checksum of the header is wrong",
+    Block { at: u64 } = "unknown kind of block",
+    StoredLength { at: u64 } = "the two lengths of a stored block disagree",
+    CodeCount { at: u64 } = "too many codes",
+    CodeLengths { at: u64 } = "the code lengths make no code",
+    Code { at: u64 } = "a code that stands for nothing",
+    Distance { at: u64 } = "a distance reaches before the start",
+    Sum { at: u64 } = "the checksum of the content is wrong",
+    Size { at: u64 } = "the size of the content is wrong",
+    TooLarge { at: u64 } = "the content is larger than the limit",
+}

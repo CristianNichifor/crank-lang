@@ -1,0 +1,99 @@
+module applications.gzip_tool.options
+
+import "core:bytes"
+import "core:parse" as numbers
+import "codec:deflate"
+
+pub error Error {
+    Usage = "usage: gzip_tool compress [--level 0..3] [IN [OUT]] | expand [--limit SIZE] [IN [OUT]] | test [--limit SIZE] FILE... | list [--limit SIZE] FILE...",
+}
+
+pub enum Command { Compress, Expand, Test, List }
+impl Equal for Command from fields
+
+// The files are the arguments from files on. "-" is standard input or output.
+pub type Options { command: Command, level: usize, limit: u64, files: usize }
+
+const LIMIT: u64 = 1 << 30
+
+// Each argument ends with a NUL.
+pub fn parse(arguments: []u8) -> Error!Options {
+    let word = bytes.until(arguments, 0, 0)
+    mut options = Options { command: Command.Compress, level: 2, limit: LIMIT, files: word.len + 1 }
+    if word == "expand" { options.command = Command.Expand }
+    else if word == "test" { options.command = Command.Test }
+    else if word == "list" { options.command = Command.List }
+    else if word != "compress" { fail Error.Usage }
+    mut wanted = "--limit"
+    if options.command == Command.Compress { wanted = "--level" }
+    while options.files < arguments.len {
+        let option = bytes.until(arguments, 0, options.files)
+        if option.len < 2 or option[0] != '-' { break }
+        options.files += option.len + 1
+        if option == "--" { break }
+        if option != view(wanted) { fail Error.Usage }
+        let text = bytes.until(arguments, 0, options.files)
+        options.files += text.len + 1
+        if options.command == Command.Compress {
+            options.level = numbers.value(usize, text) catch fail Error.Usage
+            if options.level >= deflate.LEVELS { fail Error.Usage }
+        } else { options.limit = try size(text) }
+    }
+    mut count: usize = 0
+    if options.files < arguments.len {
+        for byte in arguments[options.files..] {
+            if byte == 0 { count += 1 }
+        }
+    }
+    let many = options.command == Command.Test or options.command == Command.List
+    if many and count == 0 or !many and count > 2 { fail Error.Usage }
+    return options
+}
+
+// A number of bytes, or of 1024, 1024 * 1024 and so on of them with K, M, G or T.
+fn size(text: []u8) -> Error!u64 {
+    if text.len == 0 { fail Error.Usage }
+    mut unit: u64 = 1
+    mut digits = text.len - 1
+    match text[digits] {
+        'K' { unit = 1 << 10 }
+        'M' { unit = 1 << 20 }
+        'G' { unit = 1 << 30 }
+        'T' { unit = 1 << 40 }
+        _ { digits += 1 }
+    }
+    let count = numbers.value(u64, text[0..digits]) catch fail Error.Usage
+    return int.checked_mul(count, unit) catch fail Error.Usage
+}
+
+test "commands, options and files" {
+    let packed = try parse("compress\x00--level\x003\x00a\x00b\x00")
+    assert(packed.command == Command.Compress)
+    assert_equal(packed.level, 3)
+    assert_equal(packed.files, 19)
+    let plain = try parse("expand\x00")
+    assert(plain.command == Command.Expand)
+    assert_equal(plain.limit, 1073741824)
+    assert_equal(plain.files, 7)
+    assert_equal((try parse("expand\x00--limit\x0012K\x00-\x00")).limit, 12288)
+    assert_equal((try parse("test\x00--\x00--limit\x00")).files, 8)
+}
+
+fn is_refused(arguments: []u8) -> bool {
+    let _options = parse(arguments) catch return true
+    return false
+}
+
+test "wrong commands and options are refused" {
+    assert(is_refused(""))
+    assert(is_refused("pack\x00"))
+    assert(is_refused("test\x00"))
+    assert(is_refused("list\x00--limit\x001\x00"))
+    assert(is_refused("expand\x00a\x00b\x00c\x00"))
+    assert(is_refused("expand\x00--level\x001\x00"))
+    assert(is_refused("expand\x00--limit\x00"))
+    assert(is_refused("expand\x00--limit\x00K\x00"))
+    assert(is_refused("expand\x00--limit\x0099999999999G\x00"))
+    assert(is_refused("compress\x00--level\x004\x00"))
+    assert(is_refused("compress\x00-x\x00"))
+}

@@ -1,0 +1,390 @@
+module codec.inflate
+
+import "base:mem"
+import "core:bytes"
+import "codec:bits"
+import "codec:codes"
+import "codec:damage" as damages
+
+// Expands deflate data, RFC 1951, that arrives in pieces. Memory does not grow with
+// the data: what is decoded waits in a window until the caller takes it.
+
+const HISTORY: usize = 32768
+const WINDOW: usize = 131072
+// The most that one step of the quick loop writes: three bytes, a copy of 258, and up
+// to 7 more, as it copies by eight.
+const MARGIN: usize = 268
+const LONGEST_COPY: usize = 258
+// The most that one step reads: seven bytes twice, and eight at a time.
+const AHEAD: usize = 16
+
+enum Stage { Block, StoredLength, Stored, Counts, LengthCode, Lengths, Symbols, Done }
+
+pub type Inflater {
+    private window: Buffer(u8),
+    // Decoded up to at, taken by the caller up to taken.
+    private at: usize,
+    private taken: usize,
+    private stage: Stage,
+    private last: bool,
+    // Bytes left of a stored block.
+    private left: usize,
+    // The lengths of the codes of a block, read up to known.
+    private lengths: [320]u8,
+    private known: usize,
+    private length_codes: usize,
+    private literal_codes: usize,
+    private distance_codes: usize,
+    // For literals and for distances. On the heap, as the stack of a Wasm module is small.
+    private tables: Buffer(codes.Table),
+}
+
+// Why a step ended: it needs the next piece, the caller has to take the output, or the
+// data is complete.
+pub enum Step { Input, Output, End }
+impl Equal for Step from fields
+
+pub fn new(space: mut Allocator) -> mem.Error!Inflater {
+    return Inflater {
+        window: try buffer.fill(mut space, WINDOW, 0 as u8),
+        at: 0, taken: 0, stage: Stage.Block, last: false, left: 0,
+        lengths: [320]u8 { repeat 0 },
+        known: 0, length_codes: 0, literal_codes: 0, distance_codes: 0,
+        tables: try buffer.fill(mut space, 2, codes.new_table()),
+    }
+}
+
+// Ready for other data.
+pub fn restart(d: mut Inflater) {
+    d.at = 0
+    d.taken = 0
+    d.stage = Stage.Block
+    d.last = false
+}
+
+// What was decoded and not yet released.
+pub fn output(d: ref Inflater) -> []u8 { return d.window[d.taken..d.at] }
+
+pub fn release(d: mut Inflater) {
+    if d.at > HISTORY {
+        bytes.copy_within(mut d.window, d.at - HISTORY, d.at, 0)
+        d.at = HISTORY
+    }
+    d.taken = d.at
+}
+
+pub fn run(d: mut Inflater, b: mut bits.Bits, feed: mut bits.Feed) -> damages.Damage!Step {
+    while true {
+        match d.stage {
+            Stage.Block {
+                if d.last {
+                    d.stage = Stage.Done
+                    continue
+                }
+                if !try bits.has(mut b, mut feed, 3) { return Step.Input }
+                try start_block(mut d, mut b)
+            }
+            Stage.StoredLength {
+                bits.align(mut b)
+                if !try bits.has(mut b, mut feed, 32) { return Step.Input }
+                let at = bits.place(b)
+                let length = bits.take(mut b, 16)
+                if bits.take(mut b, 16) != length ^ 0xFFFF { fail damages.Damage.StoredLength { at } }
+                d.left = length as usize
+                d.stage = Stage.Stored
+            }
+            Stage.Stored {
+                if d.left == 0 {
+                    d.stage = Stage.Block
+                } else {
+                    if d.at == d.window.len { return Step.Output }
+                    if !try stored(mut d, mut b, mut feed) { return Step.Input }
+                }
+            }
+            Stage.Counts {
+                if !try bits.has(mut b, mut feed, 14) { return Step.Input }
+                let at = bits.place(b)
+                d.literal_codes = bits.take(mut b, 5) as usize + 257
+                d.distance_codes = bits.take(mut b, 5) as usize + 1
+                d.length_codes = bits.take(mut b, 4) as usize + 4
+                if d.literal_codes > 286 or d.distance_codes > 30 { fail damages.Damage.CodeCount { at } }
+                d.lengths = [320]u8 { repeat 0 }
+                d.known = 0
+                d.stage = Stage.LengthCode
+            }
+            Stage.LengthCode {
+                while d.known < d.length_codes {
+                    if !try bits.has(mut b, mut feed, 3) { return Step.Input }
+                    d.lengths[codes.LENGTH_ORDER[d.known] as usize] = bits.take(mut b, 3) as u8
+                    d.known += 1
+                }
+                if !codes.build(mut d.tables[0], codes.Alphabet.CodeLengths, d.lengths[0..19]) {
+                    fail damages.Damage.CodeLengths { at: bits.place(b) }
+                }
+                d.known = 0
+                d.stage = Stage.Lengths
+            }
+            Stage.Lengths {
+                if !try code_lengths(mut d, mut b, mut feed) { return Step.Input }
+                let all = d.literal_codes + d.distance_codes
+                if d.lengths[codes.END_OF_BLOCK] == 0
+                or !codes.build(mut d.tables[0], codes.Alphabet.Literals, d.lengths[0..d.literal_codes])
+                or !codes.build(mut d.tables[1], codes.Alphabet.Distances, d.lengths[d.literal_codes..all]) {
+                    fail damages.Damage.CodeLengths { at: bits.place(b) }
+                }
+                d.stage = Stage.Symbols
+            }
+            Stage.Symbols {
+                if d.window.len - d.at < LONGEST_COPY { return Step.Output }
+                match try symbols(mut d.window, mut d.at, d.tables[0], d.tables[1], mut b, mut feed) {
+                    Pause.Room {}
+                    Pause.Input { return Step.Input }
+                    Pause.Block { d.stage = Stage.Block }
+                }
+            }
+            Stage.Done { return Step.End }
+        }
+    }
+}
+
+fn start_block(d: mut Inflater, b: mut bits.Bits) -> damages.Damage!void {
+    let at = bits.place(b)
+    d.last = bits.take(mut b, 1) == 1
+    let kind = bits.take(mut b, 2)
+    if kind == 0 { d.stage = Stage.StoredLength } else if kind == 1 {
+        mut lengths = [288]u8 { repeat 0 }
+        codes.fixed_lengths(mut lengths)
+        let literals = codes.build(mut d.tables[0], codes.Alphabet.Literals, lengths)
+        let distances = codes.build(mut d.tables[1], codes.Alphabet.Distances, [32]u8 { repeat 5 })
+        assert(literals and distances)
+        d.stage = Stage.Symbols
+    } else if kind == 2 { d.stage = Stage.Counts } else { fail damages.Damage.Block { at } }
+}
+
+// Copies what there is and what there is room for. false when input is missing.
+fn stored(d: mut Inflater, b: mut bits.Bits, feed: mut bits.Feed) -> damages.Damage!bool {
+    if b.count > 0 {
+        d.window[d.at] = bits.take(mut b, 8) as u8
+        d.at += 1
+        d.left -= 1
+        return true
+    }
+    mut count = d.left
+    if d.window.len - d.at < count { count = d.window.len - d.at }
+    if feed.data.len - feed.at < count { count = feed.data.len - feed.at }
+    if count == 0 { return try bits.has(mut b, mut feed, 8) }
+    copy_bytes(mut d.window[d.at..d.at + count], feed.data[feed.at..feed.at + count])
+    d.at += count
+    d.left -= count
+    feed.at += count
+    b.taken += count as u64
+    return true
+}
+
+fn copy_bytes(to: mut []u8, from: []u8) {
+    assert(from.len == to.len)
+    for at in 0..to.len { to[at] = from[at] }
+}
+
+// The lengths of both codes are one list, so a repetition may go from one to the other.
+fn code_lengths(d: mut Inflater, b: mut bits.Bits, feed: mut bits.Feed) -> damages.Damage!bool {
+    let all = d.literal_codes + d.distance_codes
+    while d.known < all {
+        bits.fill(mut b, mut feed)
+        let entry = d.tables[0].quick[(b.held & 1023) as usize]
+        let symbol = codes.value(entry)
+        mut extra: u64 = 0
+        if symbol >= 16 { extra = [3]u64 { 2, 3, 7 }[symbol - 16] }
+        if !codes.is_code(entry) or codes.code_bits(entry) + extra > b.count {
+            if !try bits.has(mut b, mut feed, 14) { return false }
+            fail damages.Damage.Code { at: bits.place(b) }
+        }
+        let _code = bits.take(mut b, codes.code_bits(entry))
+        if symbol < 16 {
+            d.lengths[d.known] = symbol as u8
+            d.known += 1
+            continue
+        }
+        mut again = bits.take(mut b, extra) as usize + 3
+        mut length: u8 = 0
+        if symbol == 16 {
+            if d.known == 0 { fail damages.Damage.CodeLengths { at: bits.place(b) } }
+            length = d.lengths[d.known - 1]
+        } else if symbol == 18 { again += 8 }
+        if again > all - d.known { fail damages.Damage.CodeLengths { at: bits.place(b) } }
+        for _ in 0..again {
+            d.lengths[d.known] = length
+            d.known += 1
+        }
+    }
+    return true
+}
+
+enum Pause { Room, Input, Block }
+
+// Decodes until the window has no room for the longest copy, the piece is used up or the
+// block ends.
+fn symbols(window: mut []u8, at: mut usize, literals: ref codes.Table, distances: ref codes.Table, b: mut bits.Bits, feed: mut bits.Feed) -> damages.Damage!Pause {
+    while window.len - at >= LONGEST_COPY {
+        if window.len - at >= MARGIN and feed.data.len - feed.at >= AHEAD {
+            match quick(mut window, mut at, literals, distances, mut b, feed.data, mut feed.at) {
+                Stop.Edge { continue }
+                Stop.Block { return Pause.Block }
+                Stop.Code { fail damages.Damage.Code { at: bits.place(b) } }
+                Stop.Distance { fail damages.Damage.Distance { at: bits.place(b) } }
+            }
+        }
+        bits.fill(mut b, mut feed)
+        // One symbol with all that belongs to it, or nothing.
+        mut entry = literals.quick[(b.held & 1023) as usize]
+        if entry == 0 { entry = codes.find_long(literals, b.held) }
+        mut needed = codes.code_bits(entry) + codes.extra_bits(entry)
+        if !codes.is_code(entry) or needed > b.count { return try missing(mut b, mut feed) }
+        if entry & codes.LITERAL != 0 {
+            let _code = bits.take(mut b, needed)
+            window[at] = codes.value(entry) as u8
+            at += 1
+            continue
+        }
+        if entry & codes.END != 0 {
+            let _code = bits.take(mut b, needed)
+            return Pause.Block
+        }
+        let rest = b.held >> needed
+        mut far = distances.quick[(rest & 1023) as usize]
+        if far == 0 { far = codes.find_long(distances, rest) }
+        needed += codes.code_bits(far) + codes.extra_bits(far)
+        if !codes.is_code(far) or needed > b.count { return try missing(mut b, mut feed) }
+        let _code = bits.take(mut b, codes.code_bits(entry))
+        let length = codes.value(entry) + bits.take(mut b, codes.extra_bits(entry)) as usize
+        let _far = bits.take(mut b, codes.code_bits(far))
+        let distance = codes.value(far) + bits.take(mut b, codes.extra_bits(far)) as usize
+        if distance > at { fail damages.Damage.Distance { at: bits.place(b) } }
+        for _ in 0..length {
+            window[at] = window[at - distance]
+            at += 1
+        }
+    }
+    return Pause.Room
+}
+
+// The bits that are held are no symbol: more are needed, or they are wrong. 48 bits hold
+// any symbol with what belongs to it.
+fn missing(b: mut bits.Bits, feed: mut bits.Feed) -> damages.Damage!Pause {
+    if b.count >= 48 { fail damages.Damage.Code { at: bits.place(b) } }
+    let _more = try bits.has(mut b, mut feed, 48)
+    return Pause.Input
+}
+
+enum Stop { Edge, Block, Code, Distance }
+
+// The same where neither input nor room can run out within a step, so that one test
+// for each stands for all. This loop is nearly all the work.
+fn quick(window: mut []u8, end: mut usize, literals: ref codes.Table, distances: ref codes.Table, b: mut bits.Bits, data: []u8, from: mut usize) -> Stop {
+    mut at = end
+    mut next = from
+    mut held = b.held
+    mut count = b.count
+    mut stop = Stop.Edge
+    // Limits made once: a sum in the condition would be checked in every round.
+    let last_next = data.len - AHEAD
+    let last_at = window.len - MARGIN
+    while next <= last_next and at <= last_at {
+        // At least 56 bits. Bits above count are those of the next byte.
+        held = held | int.wrapping_shift_left(bytes.read_le(u64, data, next), count & 63)
+        next += ((count ^ 63) >> 3) as usize
+        count = count | 56
+        mut entry = literals.quick[(held & 1023) as usize]
+        if entry & codes.LITERAL != 0 {
+            held = held >> (entry & 15) as u64
+            count -= (entry & 15) as u64
+            window[at] = int.truncate(u8, entry >> 16)
+            at += 1
+            entry = literals.quick[(held & 1023) as usize]
+            if entry & codes.LITERAL != 0 {
+                held = held >> (entry & 15) as u64
+                count -= (entry & 15) as u64
+                window[at] = int.truncate(u8, entry >> 16)
+                at += 1
+                entry = literals.quick[(held & 1023) as usize]
+                if entry & codes.LITERAL != 0 {
+                    held = held >> (entry & 15) as u64
+                    count -= (entry & 15) as u64
+                    window[at] = int.truncate(u8, entry >> 16)
+                    at += 1
+                    continue
+                }
+            }
+            held = held | int.wrapping_shift_left(bytes.read_le(u64, data, next), count & 63)
+            next += ((count ^ 63) >> 3) as usize
+            count = count | 56
+        }
+        if entry == 0 { entry = codes.find_long(literals, held) }
+        if !codes.is_code(entry) {
+            stop = Stop.Code
+            break
+        }
+        held = held >> codes.code_bits(entry)
+        count -= codes.code_bits(entry)
+        if entry & (codes.LITERAL | codes.END) != 0 {
+            if entry & codes.END != 0 {
+                stop = Stop.Block
+                break
+            }
+            window[at] = int.truncate(u8, entry >> 16)
+            at += 1
+            continue
+        }
+        let extra = codes.extra_bits(entry)
+        let length = codes.value(entry) + (held & (1 << extra) - 1) as usize
+        held = held >> extra
+        count -= extra
+        mut far = distances.quick[(held & 1023) as usize]
+        if far == 0 { far = codes.find_long(distances, held) }
+        if !codes.is_code(far) {
+            stop = Stop.Code
+            break
+        }
+        held = held >> codes.code_bits(far)
+        count -= codes.code_bits(far)
+        let more = codes.extra_bits(far)
+        let distance = codes.value(far) + (held & (1 << more) - 1) as usize
+        held = held >> more
+        count -= more
+        if distance > at {
+            stop = Stop.Distance
+            break
+        }
+        copy(mut window, at, distance, length)
+        at += length
+    }
+    b.taken += (next - from) as u64
+    b.held = held & (1 << count) - 1
+    b.count = count
+    from = next
+    end = at
+    return stop
+}
+
+// For a distance below 8, a multiple of it from 8 on, which repeats the same.
+const WIDER: [8]usize = [8]usize { 0, 8, 8, 9, 8, 10, 12, 14 }
+
+// Repeats length bytes from distance before at. It may write 7 bytes more.
+fn copy(window: mut []u8, at: usize, distance: usize, length: usize) {
+    let end = at + length
+    // Known here, no access below needs a check of its own.
+    assert(end <= window.len - 8)
+    mut to = at
+    mut back = distance
+    if distance < 8 {
+        for _ in 0..8 {
+            window[to] = window[to - distance]
+            to += 1
+        }
+        back = WIDER[distance]
+    }
+    while to < end {
+        bytes.write_le(u64, mut window, to, bytes.read_le(u64, window, to - back))
+        to += 8
+    }
+}

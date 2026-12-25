@@ -1,0 +1,68 @@
+# gzip tool
+
+```sh
+./crank build applications/gzip_tool/main.crk --target native --release -o outputs/gzip-tool
+outputs/gzip-tool/program compress notes.txt notes.txt.gz
+outputs/gzip-tool/program expand notes.txt.gz notes.txt
+```
+
+Compresses and expands gzip files (RFC 1952) with deflate data (RFC 1951). It is written from
+these two specifications. Memory does not grow with the file: about 2 MB for a file of any size.
+
+## Usage
+
+```text
+gzip_tool compress [--level 0..3] [IN [OUT]]
+gzip_tool expand   [--limit SIZE] [IN [OUT]]
+gzip_tool test     [--limit SIZE] FILE...
+gzip_tool list     [--limit SIZE] FILE...
+```
+
+Without `IN` and `OUT`, or with `-`, standard input and output are meant. `IN` is never deleted.
+
+| Level | What it does |
+| --- | --- |
+| 0 | stores the content as it is |
+| 1 | takes the first repetition that it finds |
+| 2 | looks at more places, and at the next byte before it takes one; the default |
+| 3 | as 2, with many more places |
+
+`list` expands each file to check it, and prints for every member the size in the file, the size of the content, the CRC-32, the
+file and the name in the header. `test` prints nothing when all is well.
+
+`--limit` is the most that all members of a file together may expand to, 1 GiB unless it says something else. A small file can
+expand to a thousand times its size. `K`, `M`, `G` and `T` mean 1024 bytes and so on.
+
+The status is 0, or 1 when a file is damaged or larger than the limit, or 2 when the tool could not
+read or write a file. Damage is said with the byte of the file, counted from 0, where it was found:
+
+```text
+gzip_tool: notes.txt.gz: byte 4711: the checksum of the content is wrong
+```
+
+`OUT` is written as `OUT.part` and gets its name when it is complete, so a damaged file leaves the old `OUT` as it was. If
+`OUT.part` is there already, the tool stops. On standard output, what was right before the damage is already written.
+
+## Limits
+
+- The header of a new file has no name and no time, so the same content always gives the same file.
+- The time of a file, its rights and its owner are not kept.
+- Dictionaries, the zlib format (RFC 1950) and methods other than deflate are not there.
+
+## How it is made
+
+| File | Content |
+| --- | --- |
+| `codec/inflate.crk`, `codec/deflate.crk` | the two directions of deflate, in pieces of any size, without a host |
+| `codec/reader.crk`, `codec/writer.crk` | the gzip format around them |
+| `codec/codes.crk`, `codec/huffman.crk` | tables that read a prefix code, and the lengths of a new one |
+| `codec/bits.crk`, `codec/checksum.crk`, `codec/damage.crk` | bits of the input, CRC-32, what can be wrong |
+
+`crank.toml` gives `codec/` no permission at all: the code that takes untrusted bytes apart cannot reach a file.
+
+```sh
+python3 -m unittest tests.test_gzip_tool
+./crank test --backend native applications/gzip_tool/checks.crk
+```
+
+The interpreter needs `--steps 400000000` and nine minutes for all tests in `checks.crk`.

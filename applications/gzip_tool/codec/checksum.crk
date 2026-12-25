@@ -1,0 +1,42 @@
+module codec.checksum
+
+import "core:bytes"
+
+// The CRC-32 of RFC 1952, eight bytes at a time and in as many pieces as wanted.
+
+const POLYNOMIAL: u32 = 0xEDB88320
+const ALL: u32 = 0xFFFFFFFF
+
+// Row n holds the checksum of a byte that n zero bytes follow.
+pub type Tables { private rows: [2048]u32 }
+
+pub fn new_tables() -> Tables {
+    mut rows = [2048]u32 { repeat 0 }
+    for at in 0..256 {
+        mut value = at as u32
+        for _bit in 0..8 {
+            if value & 1 == 1 { value = value >> 1 ^ POLYNOMIAL } else { value = value >> 1 }
+        }
+        rows[at] = value
+    }
+    for at in 256..2048 { rows[at] = rows[at - 256] >> 8 ^ rows[(rows[at - 256] & 255) as usize] }
+    return Tables { rows }
+}
+
+// The checksum of what before is the checksum of, followed by data. That of nothing is 0.
+pub fn more(tables: ref Tables, before: u32, data: []u8) -> u32 {
+    let rows = ref tables.rows
+    mut sum = before ^ ALL
+    mut at: usize = 0
+    while data.len - at >= 8 {
+        let low = bytes.read_le(u32, data, at) ^ sum
+        let high = bytes.read_le(u32, data, at + 4)
+        sum = rows[1792 + (low & 255) as usize] ^ rows[1536 + (low >> 8 & 255) as usize]
+        ^ rows[1280 + (low >> 16 & 255) as usize] ^ rows[1024 + (low >> 24) as usize]
+        ^ rows[768 + (high & 255) as usize] ^ rows[512 + (high >> 8 & 255) as usize]
+        ^ rows[256 + (high >> 16 & 255) as usize] ^ rows[(high >> 24) as usize]
+        at += 8
+    }
+    for byte in data[at..data.len] { sum = sum >> 8 ^ rows[((sum ^ byte as u32) & 255) as usize] }
+    return sum ^ ALL
+}

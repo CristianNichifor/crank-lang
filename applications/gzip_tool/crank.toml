@@ -1,0 +1,9 @@
+[collections]
+codec = "codec"
+
+# The bytes of a .gz file are untrusted, so the code that takes them apart, and the
+# code that makes them, may use nothing of the host. "anywhere" is for the files that
+# the user names.
+[permissions]
+project = ["files", "anywhere", "input", "output", "args"]
+codec = []

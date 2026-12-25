@@ -1,0 +1,163 @@
+module codec.codes
+
+// The Huffman codes of RFC 1951: their symbols, and tables that decode them.
+
+// Codes have at most LONGEST bits; those of up to QUICK bits take one step to decode.
+pub const LONGEST: usize = 15
+pub const QUICK: u64 = 10
+
+pub const END_OF_BLOCK: usize = 256
+
+// The order in which the lengths of the code length code are stored.
+pub const LENGTH_ORDER: [19]u8 = [19]u8 { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 }
+
+const LENGTH_BASES: [29]u32 = [29]u32 {
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+}
+const LENGTH_EXTRA: [29]u32 = [29]u32 {
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+}
+const DISTANCE_BASES: [30]u32 = [30]u32 {
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
+    1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+}
+const DISTANCE_EXTRA: [30]u32 = [30]u32 {
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+}
+
+pub enum Alphabet { CodeLengths, Literals, Distances }
+impl Equal for Alphabet from fields
+
+// What a code stands for, in one number: the bits of the code in bits 0 to 3, the extra
+// bits after it in bits 4 to 7, a kind in bits 8 to 10 and a value from bit 16 on: a
+// byte, a length, a distance or a symbol of the code length code. 0 is no entry.
+pub const LITERAL: u32 = 0x100
+pub const END: u32 = 0x200
+const UNUSED: u32 = 0x400
+
+fn entry_of(alphabet: Alphabet, symbol: usize) -> u32 {
+    if alphabet == Alphabet.CodeLengths { return symbol as u32 << 16 }
+    if alphabet == Alphabet.Distances {
+        if symbol >= 30 { return UNUSED }
+        return DISTANCE_BASES[symbol] << 16 | DISTANCE_EXTRA[symbol] << 4
+    }
+    if symbol < 256 { return symbol as u32 << 16 | LITERAL }
+    if symbol == END_OF_BLOCK { return END }
+    if symbol >= 286 { return UNUSED }
+    return LENGTH_BASES[symbol - 257] << 16 | LENGTH_EXTRA[symbol - 257] << 4
+}
+
+// quick has the entry for the next QUICK bits. A longer code is found among those of
+// its length: they are the numbers from first on, and their entries are in long, from
+// index on.
+pub type Table {
+    quick: [1024]u32,
+    private first: [16]u32,
+    private count: [16]u32,
+    private index: [16]u32,
+    private long: [288]u32,
+}
+
+pub fn new_table() -> Table {
+    return Table {
+        quick: [1024]u32 { repeat 0 },
+        first: [16]u32 { repeat 0 },
+        count: [16]u32 { repeat 0 },
+        index: [16]u32 { repeat 0 },
+        long: [288]u32 { repeat 0 },
+    }
+}
+
+// The lowest length bits of code in the opposite order.
+pub fn reversed(code: u32, length: u32) -> u32 {
+    mut x = (code & 0x5555) << 1 | code >> 1 & 0x5555
+    x = (x & 0x3333) << 2 | x >> 2 & 0x3333
+    x = (x & 0x0F0F) << 4 | x >> 4 & 0x0F0F
+    x = (x & 0x00FF) << 8 | x >> 8 & 0x00FF
+    return x >> 16 - length
+}
+
+// How many symbols have each length. Those of length 0 have no code and do not count.
+fn count_lengths(lengths: []u8) -> [16]u32 {
+    mut count = [16]u32 { repeat 0 }
+    for length in lengths { count[length as usize] += 1 }
+    count[0] = 0
+    return count
+}
+
+// The first code of each length: codes of one length are neighbours, in the order of
+// their symbols, and come after all shorter ones. For lengths that make no code the
+// numbers mean nothing.
+pub fn first_codes(lengths: []u8) -> [16]u32 {
+    let count = count_lengths(lengths)
+    mut first = [16]u32 { repeat 0 }
+    for length in 1..16 { first[length] = first[length - 1] + count[length - 1] << 1 }
+    return first
+}
+
+// Makes the table for the code in which symbol n has lengths[n] bits, 0 for none.
+// false when there is no such code, or when it leaves room for more codes. Only a code
+// of a single bit, or none at all for distances, may do so.
+pub fn build(table: mut Table, alphabet: Alphabet, lengths: []u8) -> bool {
+    table.count = count_lengths(lengths)
+    mut used: u32 = 0
+    mut room: u32 = 0
+    for length in 1..16 {
+        table.index[length] = used
+        used += table.count[length]
+        room += table.count[length] << (15 - length) as u32
+    }
+    if room > 32768 { return false }
+    if room < 32768 {
+        let single = used == 1 and table.count[1] == 1 and alphabet != Alphabet.CodeLengths
+        if !single and (used > 0 or alphabet != Alphabet.Distances) { return false }
+    }
+    table.first = first_codes(lengths)
+    mut next = table.first
+    for at in 0..1024 { table.quick[at] = 0 }
+    for symbol in 0..lengths.len {
+        let length = lengths[symbol] as usize
+        if length == 0 { continue }
+        let entry = entry_of(alphabet, symbol) | length as u32
+        let own = next[length]
+        next[length] += 1
+        table.long[(table.index[length] + own - table.first[length]) as usize] = entry
+        if length as u64 <= QUICK {
+            mut at = reversed(own, length as u32) as usize
+            while at < 1024 {
+                table.quick[at] = entry
+                at += 1 as usize << length
+            }
+        }
+    }
+    return true
+}
+
+// The entry for a code that quick does not have, or 0. bits are the next ones, with
+// zeros after the last.
+pub fn find_long(table: ref Table, bits: u64) -> u32 {
+    let ahead = reversed((bits & 0x7FFF) as u32, 15)
+    for length in 1..16 {
+        let code = ahead >> 15 - length as u32
+        let first = table.first[length]
+        if code >= first and code - first < table.count[length] {
+            return table.long[(table.index[length] + code - first) as usize]
+        }
+    }
+    return 0
+}
+
+// UNUSED codes have an entry, for symbols that the format never uses.
+pub fn is_code(entry: u32) -> bool { return entry != 0 and entry & UNUSED == 0 }
+pub fn code_bits(entry: u32) -> u64 { return (entry & 15) as u64 }
+pub fn extra_bits(entry: u32) -> u64 { return (entry >> 4 & 15) as u64 }
+pub fn value(entry: u32) -> usize { return (entry >> 16) as usize }
+
+// The lengths of the fixed code of literals and lengths. For distances all are 5.
+pub fn fixed_lengths(lengths: mut [288]u8) {
+    for symbol in 0..288 {
+        mut length: u8 = 8
+        if symbol >= 144 and symbol < 256 { length = 9 } else if symbol >= 256 and symbol < 280 { length = 7 }
+        lengths[symbol] = length
+    }
+}
