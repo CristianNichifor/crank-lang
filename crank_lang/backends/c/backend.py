@@ -3669,6 +3669,9 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"{name} = {self.payload_field(source, tag, field)}{test};")
             for field, ty in dropped: self.destroy(self.payload_field(source, tag, field), ty)
             self.indent -= 1; self.line("}")
+        # The body need not read a name; an owner is read where it ends.
+        unread = "".join(f"(void){name}; " for _, name, ty in bound if not owns(ty, self.ir.records))
+        if unread: self.line(unread.rstrip())
         if n.attrs["owning"]:
             if take.attrs.get("payload_left"): self.zero(source, enum)  # still tracked (enum_lowering)
             else: self.clear(source, enum)

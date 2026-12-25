@@ -177,6 +177,14 @@ fn last(kind: i32) -> mem.Error!i32 {
     }
 }
 
+// The body reads one of the two names.
+fn unread(kind: i32) -> mem.Error!i32 {
+    match try job(kind) {
+        Job.Read { file, n }, Job.Write { n, extra: _, file }, Job.Both { mark: _, old: _, file, n } { return file.id }
+        Job.Only(_), Job.Idle { return -1 }
+    }
+}
+
 fn main() {
     for kind in 0 as i32..5 {
         for way in 0 as i32..6 {
@@ -189,7 +197,7 @@ fn main() {
                     continue
             })
         }
-        print(dropped(kind) catch -9)
+        print(dropped(kind) catch -9, unread(kind) catch -9)
         print(mixed(kind) catch -9)
         print(captured(kind) catch -9)
         print(owned(kind) catch -9)
