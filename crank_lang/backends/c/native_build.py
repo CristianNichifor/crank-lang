@@ -256,18 +256,19 @@ class LinkInputs:
                 and all(cls.state(path) == state for path, state in inputs["files"].items()))
 
 
-def cached_object_valid(object_path, receipt_path, key):
+def cached_object_valid(object_path, receipt_path, key, name=None):
     try:
         receipt = json.loads(receipt_path.read_text())
         return (receipt["format"] == FORMAT and receipt["key"] == key
                 and receipt["object"] == digest_file(object_path)
+                and (TOOLS[0] is None or name not in OWN_INCLUDES or "includes" in receipt)
                 and all(digest_file(object_path.parent / path) == digest for path, digest in receipt.get("includes", ())))
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
-# Units with includes that the scan of the common header does not see. On Linux, where build receipts need
-# them, Clang lists them while it compiles, and the receipt of the object keeps them.
+# Units with includes that the scan of the common header does not see. A build that leaves a receipt needs
+# them: Clang lists them while it compiles, and the receipt of the object keeps them.
 OWN_INCLUDES = frozenset({"runtime", "program", "stack watch"})
 
 
@@ -526,7 +527,7 @@ def _compile_object(name, compile_command, source_path, cache):
         if host_target() == COFF:
             compile_command = [*compile_command, "-Xclang", "-object-file-name=" + source_path.with_suffix(".o").name]
         rule = temporary.with_suffix(".d")
-        listing = ["-MD", "-MF", str(rule), "-MT", "native"] if name in OWN_INCLUDES and host_target() == ELF else []
+        listing = ["-MD", "-MF", str(rule), "-MT", "native"] if name in OWN_INCLUDES and TOOLS[0] is not None else []
         with compiler_limit(unit_description(name)):
             run([*compile_command, *listing, "-c", source_path.name, "-o", str(temporary)],
                 check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS, cwd=cache)
@@ -551,7 +552,7 @@ def _compile_shared(name, compile_command, source_path, cache, shared, key):
     """
     shared_key, own = shared.unit_key(key, name, compile_command, source_path)
     if shared_key is not None and (found := shared.fetch(shared_key, cache)) is not None:
-        if name in OWN_INCLUDES: _included(found[0]).write_text(json.dumps([path for path, _ in own]))
+        if name in OWN_INCLUDES and TOOLS[0] is not None: _included(found[0]).write_text(json.dumps([path for path, _ in own]))
         return *found, True, None
     compiled = _compile_object(name, compile_command, source_path, cache)
     return *compiled, False, shared_key if shared_key is not None and shared.unchanged(own) else None
@@ -851,7 +852,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 source = body if name in {"runtime", "program", "stack watch"} else include + body
                 key = content_key({"base": base, "name": stable_name, "source": source})
                 canonical_object = canonical_cache / (key + ".o")
-                reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key)
+                reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key, name)
                 entry = {"name": name, "key": key, "reused": reused,
                          "canonical": canonical_object, "future": None}
                 entries.append(entry)

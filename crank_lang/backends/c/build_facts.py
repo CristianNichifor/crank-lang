@@ -84,10 +84,10 @@ def native_facts(output, *, tool, compile_command, links, hardening, native_arti
 
 
 @functools.cache
-def _clang_version_at(path, stamp):
-    """(first line of clang --version, the trace that began with it on Linux or None)."""
+def _clang_version_at(path, stamp, traced):
+    """(first line of clang --version, the whole trace that begins with it for a build receipt or None)."""
     try:
-        if platform.system() == "Linux":
+        if traced:
             trace = driver_trace(path)
             return trace.partition("\n")[0], trace
         found = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60)
@@ -100,8 +100,8 @@ def clang_version(compiler):
     """The first line of clang --version, asked once for one installed file."""
     path = Path(compiler).resolve()
     status = path.stat()
-    version, trace = _clang_version_at(str(path), (status.st_mtime_ns, status.st_size))
-    if trace is not None and TOOLS[0] is not None: TOOLS[0].traced(str(path), trace)
+    version, trace = _clang_version_at(str(path), (status.st_mtime_ns, status.st_size), TOOLS[0] is not None)
+    if trace is not None: TOOLS[0].traced(str(path), trace)
     return version
 
 

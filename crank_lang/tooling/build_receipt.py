@@ -19,7 +19,8 @@ its size and its times must be the same. The change time of a file cannot be set
 the build began, or less than MARGIN before, gives no receipt. Clang is still asked how it would compile and
 link, since a configuration file or another GCC changes that.
 
-Two builds may write into one folder at once. A receipt is then left by neither: see Recorder.begin.
+Two builds may write into one folder at once. A receipt is then left by neither: see Recorder.begin, and
+build_files.without_receipt for a build with --cache off.
 """
 from errno import ENOENT
 from hashlib import sha256
@@ -37,7 +38,7 @@ import time
 from crank_lang.backends.shared import build_files
 
 FORMAT = "crank.build-receipt.v2"
-RECEIPT = ".crank-build.json"
+RECEIPT = build_files.RECEIPT
 COMPILER = Path(__file__).resolve().parents[2]
 # Seconds. Longer than any step of the clock that a file system takes its times from.
 MARGIN = 2.0
@@ -241,12 +242,11 @@ class Tools:
         return {path: stamp(path) for path in sorted(paths)}
 
 
-def recorder_for(args, folders):
+def recorder_for(args, folders, mode):
     """The Recorder of one crank build, or None where no receipts are kept.
 
-    How to build names no other result, so it is taken out of the options."""
+    mode is on or verify: a build with --cache off does not import this module."""
     from crank_lang.tooling.compiler_profile import active
-    mode = vars(args).pop("cache")
     if not supported(): return None
     recorder = Recorder(args, folders, "off" if active() else mode)  # a profile is one of a whole build
     folders.push(recorder.ended)

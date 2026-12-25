@@ -284,6 +284,17 @@ class RequestTests(Receipts):
         self.assert_builds("--cache", "off")
         self.assertFalse((self.output / build_receipt.RECEIPT).exists())
 
+    def test_off_loads_nothing_of_the_receipts(self):
+        script = "import sys, crank; status = crank.main(sys.argv[1:]); sys.exit(status or 'crank_lang.tooling.build_receipt' in sys.modules)"
+        done = subprocess.run([sys.executable, "-c", script, "build", str(self.main), *self.options, "-o", str(self.output)],
+                              capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_refused_build_with_off_leaves_nothing(self):
+        self.output = self.root / "new" / "out"
+        self.assertEqual(self.crank("--cache", "off", "--native-artifact", "exe")[1], 1)
+        self.assertFalse((self.root / "new").exists())
+
     def test_verify_builds_and_finds_a_wrong_claim(self):
         self.settle()
         self.assert_builds("--cache", "verify")
@@ -490,6 +501,10 @@ class ToolTests(Receipts):
         with patch.object(build_receipt.Tools, "state", late): self.assert_builds()
         self.assert_builds()
 
+    def test_objects_of_a_build_without_receipts_do_not_prevent_one(self):
+        self.assert_builds("--cache", "off")
+        self.settle()
+
     def test_removing_the_objects_asks_for_a_clean_build(self):
         self.assert_changes(lambda: shutil.rmtree(self.output / ".native-cache"))
 
@@ -568,7 +583,7 @@ class TwoBuildsTests(Receipts):
         self.addCleanup(folders.close)
         # The options of a real command: request() names some.
         args = crank.command_parser("build")[0].parse_args(["build", str(self.main), *self.options, "--cache", "on", "-o", str(self.output)])
-        recorder = build_receipt.recorder_for(args, folders)
+        recorder = build_receipt.recorder_for(args, folders, vars(args).pop("cache"))
         with patch.object(recorder, "_current", return_value=None): recorder.repeat()
         return recorder
 
@@ -602,6 +617,19 @@ class TwoBuildsTests(Receipts):
         third.begin(self.output)
         os.close(second.held)  # killed: its lock goes, and it says nothing
         second.held = second.token = None
+        self.assertIsNone(self.finish(third))
+
+    def test_a_build_with_the_cache_off_is_seen_by_the_others(self):
+        from crank_lang.backends.shared.build_files import without_receipt
+        for beside in (True, False):
+            first = self.recorder()
+            if beside: first.begin(self.output)
+            with without_receipt(self.output, False):
+                if not beside: first.begin(self.output)
+                self.assertIsNone(self.finish(first))
+        third = self.recorder()
+        third.begin(self.output)
+        with without_receipt(self.output, False): pass  # it came and went
         self.assertIsNone(self.finish(third))
 
     def test_a_build_between_the_two_locks_is_seen_by_both(self):

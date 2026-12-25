@@ -1064,9 +1064,10 @@ def run_command(folders, words=None, stored=None):
         return 1
 
     recorder = None
-    if args.command == "build":
+    # Taken out of the options: how to build names no other result.
+    if args.command == "build" and (cache := vars(args).pop("cache")) != "off":
         from crank_lang.tooling.build_receipt import recorder_for
-        recorder = recorder_for(args, folders)
+        recorder = recorder_for(args, folders, cache)
         # Before the compiler is imported: a build with nothing to do needs none of it.
         if recorder is not None and args.file is not None and recorder.repeat(): return 0
     from crank_lang.frontend.frontend import compile_source, Fault
@@ -1342,7 +1343,8 @@ def run_command(folders, words=None, stored=None):
                 if faults:
                     for fault in faults: print(item_doc_message(fault), file=sys.stderr)
                     return None
-            if args.output is None:
+            own = args.output is None
+            if own:
                 from crank_lang.tooling.run_folders import build_folder
                 args.output = recorder.own_folder() if recorder is not None else folders.enter_context(build_folder(args.file))
             if args.component and args.target != "wasm":
@@ -1355,7 +1357,11 @@ def run_command(folders, words=None, stored=None):
                 raise ValueError("--link-library requires --target native with the Clang backend")
             if args.foreign_bitcode and (args.target != "native" or args.wasm_backend == "direct"):
                 raise ValueError("E320: --foreign-bitcode requires --target native with the Clang backend")
-            if recorder is not None and not quiet: recorder.begin(args.output)
+            if recorder is not None:
+                if not quiet: recorder.begin(args.output)
+            elif sys.platform == "linux" and not quiet:
+                from crank_lang.backends.shared.build_files import without_receipt
+                folders.enter_context(without_receipt(args.output, own))
             if args.wasm_backend == "direct":
                 if args.target != "wasm":
                     raise ValueError("Direct Wasm requires --target wasm")
