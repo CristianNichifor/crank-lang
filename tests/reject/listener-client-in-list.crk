@@ -1,0 +1,11 @@
+// expect: E144
+import "base:mem"
+import "core:listener"
+import "core:net"
+
+error Error { include mem.Error }
+
+fn main(system: Host) -> Error!void {
+    mut heap = system_allocator()
+    let clients = try buffer.reserve(net.GrantedConnection, mut heap, 8)
+}

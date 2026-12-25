@@ -1,0 +1,62 @@
+import "core:listener"
+
+// Program 1.2 of docs/design/listener-design.md: many clients in one loop. The
+// connections stay with the listener; the program holds their names.
+
+// What the program knows about one client.
+type Client { peer: listener.Peer, open: bool, held: usize, sent: usize, until: time.Instant, block: [512]u8 }
+
+// Close the client, unless it was only not ready.
+fn drop(door: mut listener.Listener, client: mut Client, why: listener.Error) {
+    if why == listener.Error.WouldBlock { return }
+    listener.close_peer(mut door, client.peer) catch {}
+    client.open = false
+}
+
+// One transfer for a client that is ready. Then say what it waits for next.
+fn step(door: mut listener.Listener, client: mut Client, now: time.Instant) {
+    if client.sent < client.held {
+        client.sent += listener.write(mut door, client.peer, client.block[client.sent..client.held]) catch |why| { return drop(mut door, mut client, why) }
+    } else {
+        client.held = listener.read(mut door, client.peer, mut client.block) catch |why| { return drop(mut door, mut client, why) }
+        client.sent = 0
+        if client.held == 0 { return drop(mut door, mut client, listener.Error.UnexpectedEof) }
+    }
+    client.until = now + time.from_seconds(5)
+    listener.watch(mut door, client.peer, client.sent == client.held, client.sent < client.held)
+}
+
+// Serve until nobody was there for three seconds; without arguments, for ever.
+fn main(system: Host) -> i32 {
+    mut heap = system_allocator()
+    let clock = time.monotonic(system)
+    let words = os.args(system, mut heap) catch { return 6 }
+    mut door = listener.open(move system) catch |why| {
+        if why == listener.Error.Unavailable { return 7 }
+        return 3
+    }
+    defer listener.close(move door)
+    let nobody = Client { peer: listener.nobody(), open: false, held: 0, sent: 0, until: time.now(clock), block: [512]u8 { repeat 0 } }
+    mut clients = buffer.fill(mut heap, listener.capacity(door), nobody) catch { return 4 }
+    let none = listener.Event { peer: listener.nobody(), readable: false, writable: false }
+    mut events = [16]listener.Event { repeat none }
+    mut last = time.now(clock)
+    while words.len == 0 or time.now(clock) - last < time.from_seconds(3) {
+        let count = listener.wait(mut door, true, mut events, 100) catch { return 5 }
+        let now = time.now(clock)
+        for event in events[0..count] { step(mut door, mut clients[listener.place(event.peer)], now) }
+        while true {
+            let line = listener.accept(mut door) catch { break }
+            let peer = listener.keep(mut door, move line)
+            clients[listener.place(peer)] = Client { peer, open: true, held: 0, sent: 0, until: now + time.from_seconds(5), block: [512]u8 { repeat 0 } }
+            listener.watch(mut door, peer, true, false)
+        }
+        mut busy = false
+        for at in 0..clients.len {
+            if clients[at].open and clients[at].until <= now { drop(mut door, mut clients[at], listener.Error.TimedOut) }
+            busy = busy or clients[at].open
+        }
+        if busy { last = now }
+    }
+    return 0
+}

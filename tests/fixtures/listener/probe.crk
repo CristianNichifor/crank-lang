@@ -1,0 +1,143 @@
+import "core:bytes"
+import "core:host"
+import "core:listener"
+import "core:net"
+import "core:process"
+
+// What tests/test_listener.py asks of the table and of the grant, one question for each run.
+// The first argument names it; every answer is a line.
+
+fn told(peer: listener.Peer) -> i32 { return listener.place(peer) as i32 }
+
+// Wait up to ten seconds for the next client.
+fn next(door: mut listener.Listener) -> listener.Error!net.GrantedConnection {
+    return try listener.accept_wait(mut door, 10000)
+}
+
+// What a read, a write and a release by this name give.
+fn reads(door: mut listener.Listener, peer: listener.Peer, label: str) {
+    mut block = [8]u8 { repeat 0 }
+    let count = listener.read(mut door, peer, mut block) catch |why| {
+        print(label, error_message(why))
+        return
+    }
+    print(label, "read", count as i32)
+}
+
+fn writes(door: mut listener.Listener, peer: listener.Peer, label: str) {
+    let count = listener.write(mut door, peer, "x") catch |why| {
+        print(label, error_message(why))
+        return
+    }
+    print(label, "wrote", count as i32)
+}
+
+fn releases(door: mut listener.Listener, peer: listener.Peer, label: str) {
+    let token = listener.release(mut door, peer) catch |why| {
+        print(label, error_message(why))
+        return
+    }
+    net.discard_grant(move token)
+    print(label, "released")
+}
+
+// A second close, a read by an old name and a name nobody gave are refused; the place is used again.
+fn stale(door: mut listener.Listener) -> listener.Error!void {
+    let a = try next(mut door)
+    let first = listener.keep(mut door, move a)
+    let b = try next(mut door)
+    let second = listener.keep(mut door, move b)
+    try listener.close_peer(mut door, first)
+    listener.close_peer(mut door, first) catch |why| { print("second close:", error_message(why)) }
+    let c = try next(mut door)
+    let third = listener.keep(mut door, move c)
+    print("places:", told(first), told(second), told(third))
+    reads(mut door, first, "old read:")
+    writes(mut door, first, "old write:")
+    releases(mut door, first, "old release:")
+    reads(mut door, listener.nobody(), "nobody:")
+    listener.watch(mut door, first, true, true)
+    listener.watch(mut door, listener.nobody(), true, true)
+    writes(mut door, third, "third:")
+}
+
+// A kept connection comes back as a token, and its old name is gone.
+fn release(door: mut listener.Listener) -> listener.Error!void {
+    let a = try next(mut door)
+    let name = listener.keep(mut door, move a)
+    mut token = try listener.release(mut door, name)
+    defer net.discard_grant(move token)
+    net.try_write_grant(mut token, "token") catch { fail listener.Error.WriteFailed }
+    print("token: wrote")
+    reads(mut door, name, "old name:")
+}
+
+// With every place taken nobody is accepted; a closed place takes the next client.
+fn full(door: mut listener.Listener) -> listener.Error!void {
+    print("capacity:", listener.capacity(door) as i32)
+    let a = try next(mut door)
+    let first = listener.keep(mut door, move a)
+    let b = try next(mut door)
+    let second = listener.keep(mut door, move b)
+    // The third client is at the door already.
+    let none = listener.Event { peer: listener.nobody(), readable: false, writable: false }
+    mut events = [4]listener.Event { repeat none }
+    let ready = try listener.wait(mut door, true, mut events, 10000)
+    let refused = listener.accept(mut door) catch |why| {
+        print("third:", error_message(why))
+        try listener.close_peer(mut door, first)
+        let c = try next(mut door)
+        let third = listener.keep(mut door, move c)
+        let sent = try listener.write(mut door, third, "in")
+        print("third after a close:", told(third))
+        return
+    }
+    net.discard_grant(move refused)
+    print("third: accepted")
+}
+
+// A child process started before the listener is opened gets neither the variable nor the socket.
+fn child(access: ref host.ProcessAccess, words: []u8) -> process.Error!void {
+    mut heap = system_allocator()
+    let program = bytes.until(words, 0, 6)
+    let script = bytes.until(words, 0, 7 + program.len)
+    mut command = try process.command(mut heap, program)
+    try process.add(mut command, "-I")
+    try process.add(mut command, script)
+    print("child status:", try process.run_inherit(access, command))
+}
+
+fn variable(system: ref Host) {
+    mut heap = system_allocator()
+    let seen = os.env(system, mut heap, "CRANK_LISTEN") catch |why| {
+        print("variable:", error_message(why))
+        return
+    }
+    print("variable: visible")
+}
+
+fn asked(door: mut listener.Listener, words: []u8) -> listener.Error!void {
+    if bytes.starts_with(words, "stale") { try stale(mut door) }
+    if bytes.starts_with(words, "release") { try release(mut door) }
+    if bytes.starts_with(words, "full") { try full(mut door) }
+}
+
+fn main(system: Host) -> i32 {
+    mut heap = system_allocator()
+    let words = os.args(system, mut heap) catch { return 6 }
+    variable(system)
+    if bytes.starts_with(words, "child") {
+        child(system.process, words) catch |why| { print("child:", error_message(why)) }
+    }
+    mut door = listener.open(move system) catch |why| {
+        print("open:", error_message(why))
+        return 3
+    }
+    defer listener.close(move door)
+    print("open: granted")
+    asked(mut door, words) catch |why| {
+        print("failed:", error_message(why))
+        return 4
+    }
+    return 0
+}

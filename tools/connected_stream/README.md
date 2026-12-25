@@ -19,6 +19,7 @@ Choose one mode and replace the example source with your Crank entry file.
 
 | Mode | Required options |
 | --- | --- |
+| [Listen for a service that stays up](#listen-for-a-service) | `--listen LOCAL --accept-from RANGE --max-connections N` |
 | [Request one connection](guest-endpoints.md) | `--network --guest-dial --peer PEER` or `--network --guest-listen LOCAL --peer PEER` |
 | [Ordered guest batch](#several-connections-in-one-guest) | `--network --guest-dial --peer FIRST --also-peer SECOND` or `--guest-listen LOCAL` in place of `--guest-dial` |
 | Connect once | `--connect DESTINATION --peer GRANT` |
@@ -30,6 +31,40 @@ Choose one mode and replace the example source with your Crank entry file.
 | Use an existing connection (Windows) | `--shared-socket MODE --peer GRANT` |
 | Accept once (Windows) | `--shared-socket MODE --accept-local LOCAL --peer GRANT` |
 | [Accept in order (Windows)](#accept-in-order) | `--shared-socket MODE --accept-local LOCAL --peer FIRST --next-peer SECOND` |
+
+## Listen for a service
+
+```sh
+./crank-stream --listen 127.0.0.1:8080 --accept-from 127.0.0.0/8 --max-connections 8 \
+    --clock --files ./data service.crk -- --verbose
+```
+
+The launcher binds and listens on the exact numeric `LOCAL`, starts the native program with
+the open listener and keeps no copy of it. The program takes it with `listener.open` of
+[core:listener](../../docs/reference/listener.md) and can only accept: it never gets an
+address to bind. This mode is chosen by `--listen` among the launcher's own words, takes
+none of the options of the other modes, and leaves them as they are.
+
+- `--accept-from RANGE` is required, up to 8 times: an `ADDRESS/LENGTH` range of the
+  family of `LOCAL`. There is no default; anyone is typed as `0.0.0.0/0` (IPv6: `::/0`). A
+  peer outside every range is closed before the program sees it.
+- `--max-connections N` is required, from 1 to 8: the connections that are open at once.
+- Port 0 takes a free port. Once it listens the launcher prints
+  `crank-stream: listening on ADDRESS:PORT` on stderr.
+- `--files DIR` makes an existing folder the working directory, `--scratch-files` an empty
+  one that is removed afterwards. `--clock` grants the clocks. The words after `--` are the
+  arguments of `os.args`. Nothing else is granted: a program with any other effect, or
+  without `core:listener`, is refused before the launcher binds.
+- `--backend native` is the default here and the only one. The other backends have no
+  listener (`listener.open` gives `Unavailable` there) and are refused with that message.
+- There is no session timeout unless `--timeout SECONDS` (at most 86400) is given; then
+  the program is killed and the status is 1. Stopping the launcher kills the program too.
+  A clean stop that lets clients finish is not built yet.
+- The launcher's environment goes to the program with one more variable, `CRANK_LISTEN`,
+  that the program's runtime removes before `main`. On Linux and macOS the socket is an
+  inherited descriptor; on Windows its `socket.share` record goes through a private pipe.
+
+Run the tests with `python3 -m unittest tests.test_listener`.
 
 ## Grant a typed connection
 
@@ -568,7 +603,7 @@ for the scope shape and file checks.
 ## Operating limits
 
 - Select `interpreter` (default), `native`, `wasm` (Clang Wasm) or
-  `direct-wasm`. Native and Clang Wasm require Clang. Both Wasm paths
+  `direct-wasm`. `--listen` runs native programs only. Native and Clang Wasm require Clang. Both Wasm paths
   require Node. The interpreter allows 50 million steps.
 - Supply an exact peer such as `127.0.0.1:8080` or `[::1]:8080`. Use a
   nonzero decimal port without leading zeroes. Unspecified addresses,

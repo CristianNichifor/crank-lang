@@ -621,6 +621,8 @@ HOST_CANCELLABLE_IO = {
     "host_stream_write_cancel": "host_file_write",
 }
 HOST_NETWORK_GRANT_INTRINSICS = frozenset({'host_net_grant_claim', 'host_net_grant_read', 'host_net_grant_write', 'host_net_grant_close', 'host_net_grant_wait'})
+# Operations on the listener that the launcher bound (core/listener.crk). Its own permission: listen.
+HOST_NETWORK_LISTEN = 'host_net_listen'
 HOST_FILE_INTRINSICS = frozenset({"host_net_read_cancel", "host_net_write_cancel", "host_net_take", "host_net_read", "host_net_write", "host_net_close",
                                   "host_path_open", "host_file_sync", "host_file_modified_ns", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_pipeline", "host_process_run", "host_process_inherit", "host_process_start", "host_process_stop", "host_process_wait_any", "host_process_read", "host_process_close"}) | frozenset(HOST_CANCELLABLE_IO)
@@ -6307,7 +6309,7 @@ class Checker(ViewTypes):
             self.fail("E204", "read_host_file is removed", n, "Use dir.read_file beneath host.files, or fs.read_path with host.anywhere.")
         if name == "write_host_file":
             self.fail("E204", "write_host_file is removed", n, "Use dir.write_file or dir.replace_file beneath host.files.")
-        if name in HOST_FILE_INTRINSICS or name in HOST_NETWORK_GRANT_INTRINSICS:
+        if name in HOST_FILE_INTRINSICS or name in HOST_NETWORK_GRANT_INTRINSICS or name == HOST_NETWORK_LISTEN:
             return self.host_file_call(name, args, n)
         if name in {"write_stdout","write_stderr"}:
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
@@ -6805,6 +6807,10 @@ class Checker(ViewTypes):
         their respective error enums."""
         if not (self.current is not None and self.current.attrs.get("core_module")):
             self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs, core.io or core.random with a host capability.")
+        if name == HOST_NETWORK_LISTEN:
+            if len(args) != 1: self.fail("E108", f"{name} expects 1 argument", n)
+            self.check_as(Ty("i32"), args[0])
+            return Ty("i32")
         if name in HOST_NETWORK_GRANT_INTRINSICS:
             arity = 2 if name.endswith(("_read", "_write", "_wait")) else 1
             if len(args) != arity:
