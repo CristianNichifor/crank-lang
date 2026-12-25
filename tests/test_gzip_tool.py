@@ -8,13 +8,16 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_wasi import wasi_command  # noqa: E402
+from stop_at_write import build_stopper, stopping  # noqa: E402
 
 APPLICATION = ROOT / "applications/gzip_tool"
 BACKENDS = ("clang", "direct")
@@ -229,6 +232,45 @@ class GzipToolTests(unittest.TestCase):
         (self.root / "out.part").write_bytes(b"mine")
         self.assertEqual(self.tool("compress", "bad.gz", "out")[0], 2)
         self.assertEqual((self.root / "out.part").read_bytes(), b"mine")
+
+    def test_a_folder_is_refused_before_any_work(self):
+        (self.root / "dd").mkdir()
+        (self.root / "o").write_bytes(b"content")
+        for _ in range(2):
+            self.assertEqual(self.tool("compress", "o", "dd"), (2, b"", b"gzip_tool: dd: path is a directory\n"))
+            self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["dd", "o"])
+
+    def test_a_name_that_cannot_be_given_leaves_nothing(self):
+        with subprocess.Popen([self.folder / "native" / PROGRAM, "compress", "-", "late"], cwd=self.root, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as run:
+            limit = time.monotonic() + 60
+            while not (self.root / "late.part").exists() and time.monotonic() < limit: time.sleep(0.01)
+            (self.root / "late").mkdir()
+            (self.root / "late/file").touch()
+            run.communicate(b"content", timeout=60)
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual([path.name for path in self.root.iterdir()], ["late"])
+
+    @unittest.skipUnless(sys.platform == "linux", "needs LD_PRELOAD")
+    def test_a_failing_disk_leaves_the_old_file(self):
+        stopper = build_stopper(self.folder)
+        content = random.Random(8).randbytes(300_000)
+        (self.root / "in").write_bytes(content)
+        (self.root / "out").write_bytes(b"old")
+
+        def run(stop):
+            return subprocess.run([self.folder / "native" / PROGRAM, "compress", "in", "out"], cwd=self.root, capture_output=True,
+                                  env=stopping(stopper, stop), timeout=120)
+
+        calls = run("count:1").stderr.count(b"call\n")
+        self.assertEqual(gzip.decompress((self.root / "out").read_bytes()), content)
+        for how in ("error", "full", "broken"):
+            for number in range(1, calls + 1):
+                (self.root / "out").write_bytes(b"old")
+                status = run(f"{how}:{number}").returncode
+                # The last call is the sync, which a full disk does not stop.
+                self.assertEqual(status, 0 if how == "full" and number == calls else 2, (how, number))
+                if status: self.assertEqual((self.root / "out").read_bytes(), b"old")
+                self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["in", "out"], (how, number))
 
     def test_usage(self):
         for arguments in ((), ("pack",), ("compress", "--level", "4"), ("compress", "--limit", "1"), ("expand", "--level", "1"), ("test",),
