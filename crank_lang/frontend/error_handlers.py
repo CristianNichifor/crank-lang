@@ -741,6 +741,7 @@ def check_text_call(checker, node, name, args):
     if declaration is None or not declaration.attrs.get("error_enum"):
         checker.fail("E103", f"{name} expects an error enum value, found {ty}", args[0])
     node.children = [Node("name", node.token, text_function(name, ty.name)), args[0]]
+    checker.rewritten = True
     return STRING
 
 

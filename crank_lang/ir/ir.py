@@ -671,10 +671,9 @@ class Lowerer:
                         if old_index in injections}
                 args = [a for a, param in zip(args, params) if not param.comptime]
             head = n.children[0].attrs
-            n.children = [Node("name", n.token, name, attrs={"names_top_level": True} if "names_top_level" in head else {}), *args]
-            # The replacement indirect callee has no signature annotation.
-            if indirect and self._function_reuse is not None and self._active_source_function is not None:
-                self._function_reuse.needs_operand_types.add(self._active_source_function.value)
+            kept = {"names_top_level": True} if "names_top_level" in head else {}
+            if indirect: kept["resolved"] = self.subst(head["resolved"], mapping)
+            n.children = [Node("name", n.token, name, attrs=kept), *args]
             n.attrs["callee"] = self.ir.call_parts(n)[0]
             if not indirect and self._active_source_function is not None and name == self._active_source_function.value:
                 self._self_recursive.add(name)
@@ -821,6 +820,13 @@ class Lowerer:
         checked = Checker(program, _analysis_reuse=self._function_reuse, _lowered=True)
         checked.imported = self.ir.imported
         checked.source_allocating = self.checker.allocating
+        from crank_lang.ir import pass_verify
+        audit = pass_verify.enabled()
+        # A function that is no copy of a template comes out of lowering with the types and marks of
+        # its check. Where erased types make instances one, only a full recheck finds the clash.
+        if not audit and self._function_reuse is None and not self.data.may_unify:
+            checked.settled_bodies = {name for name in self.checker.checked_bodies
+                                      if name in self.ir.functions and "test_name" not in self.ir.functions[name].attrs}
         with phase("specialization checking"):
             try: errors = list(self.data.invalid_cells.values()) if self.data.invalid_cells else checked.check()
             finally: release_owner(checked)
@@ -841,8 +847,6 @@ class Lowerer:
         if endless is None and len(self.ir.functions) > 1:
             from crank_lang.semantics.self_recursion import mutual_recursion
             endless = mutual_recursion(self.ir.functions)
-        from crank_lang.ir import pass_verify
-        audit = pass_verify.enabled()
         if audit:
             pass_verify.concrete_calls(self.ir, "concrete specialization", self.source_function_names)
         from crank_lang.ir.allocator_lowering import lower_allocators

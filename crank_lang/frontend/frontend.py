@@ -3167,6 +3167,10 @@ class Checker(ViewTypes):
         self.allocating = set()
         # The same set of the source checker, for a recheck that skips the bodies it already read.
         self.source_allocating = None
+        # Functions whose whole body this checker accepted, and those the source checker did
+        # and lowering left as they were: their recheck would find and write the same again.
+        # In a rewritten body a call became another expression, which a second check reads as what it is now.
+        self.checked_bodies, self.settled_bodies, self.rewritten = set(), frozenset(), False
         self.bound_allocator = None  # the allocator_of call that the binding being checked holds
         self.instances = set()
         # Names catch |e| bound in the current function, for E314 after the
@@ -4275,6 +4279,7 @@ class Checker(ViewTypes):
                 self.previous_statement = None
                 self.active_iteration = {}; self.frozen_iteration = frozenset()
                 self._disjoint_iteration_names = set()
+                self.rewritten = False
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 if n.kind == "test":
@@ -4362,7 +4367,7 @@ class Checker(ViewTypes):
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
                         self.caps.append(cap)
-                    reused = not closures.must_check(self, n) and ((self._source_body_reuse is not None
+                    reused = n.value in self.settled_bodies or not closures.must_check(self, n) and ((self._source_body_reuse is not None
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))
@@ -4375,6 +4380,7 @@ class Checker(ViewTypes):
                         self.block(n.children)
                         if not self.void_result(self.ret) and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
+                        if n.kind == "fn" and not self.rewritten: self.checked_bodies.add(n.value)
                     if self.ret.name == "error" and self.void_result(self.ret) and not n.attrs.get("instance_checked"):
                         end = n.attrs.pop("body_end", n.token)
                         # The end of a body without a result is success, as if it ended with return.
@@ -5242,7 +5248,7 @@ class Checker(ViewTypes):
         if ty.name != 'ref': return ty
         if not owning and self.owns_value(ty.elem):
             self.fail("E122", "A borrowed owner requires a field projection or ref parameter", n)
-        child = Node(n.kind, n.token, n.value, n.children, dict(n.attrs))
+        child = Node(n.kind, n.token, n.value, n.children, {**n.attrs, 'resolved': ty})
         n.kind, n.value, n.children = 'deref', None, [child]
         n.attrs = {'resolved': ty.elem, 'borrowed_projection': True}
         return ty.elem
@@ -5289,6 +5295,7 @@ class Checker(ViewTypes):
         if k == "call":
             from crank_lang.frontend.error_handlers import builtin_result
             result = builtin_result(self, n, self.call(n))
+            if n.kind != "call": self.rewritten = True
             if self.unsafe_depth and n.kind == "call" and len(n.children) > 2:
                 from crank_lang.frontend.unsafe_advice import arguments
                 arguments(self, n)
