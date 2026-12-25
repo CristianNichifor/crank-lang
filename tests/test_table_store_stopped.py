@@ -31,8 +31,8 @@ class TableStoreStoppedTests(Store, unittest.TestCase):
         return [("delete", b"t", key) if chance.random() < 0.05 else ("put", b"t", key, chance.randbytes(chance.randrange(20, 300)).hex().encode())
                 for key in keys]
 
-    def stopped(self, stop, given):
-        return subprocess.run([self.folder / "native" / PROGRAM, "--memory", "1", "t.db", "batch"], cwd=self.root, input=given, capture_output=True,
+    def stopped(self, stop, given=b"", command="batch"):
+        return subprocess.run([self.folder / "native" / PROGRAM, "--memory", "1", "t.db", command], cwd=self.root, input=given, capture_output=True,
                               env=stopping(self.stopper, stop), timeout=300)
 
     def assert_holds(self, model, label):
@@ -80,6 +80,24 @@ class TableStoreStoppedTests(Store, unittest.TestCase):
     def test_sorted_batches_after_a_killed_one(self): self.follow("sorted", ("before", "after", "half"))
     def test_shuffled_batches_after_a_killed_one(self): self.follow("shuffled", ("before", "after", "half"))
     def test_batches_after_one_that_failed(self): self.follow("shuffled", ("error", "full", "broken"))
+
+    def test_a_compact_that_is_stopped(self):
+        model = {}
+        self.batch(model, self.changes(random.Random(1), 4000, "shuffled"), options=("--memory", "1"))
+        start = self.file.read_bytes()
+        calls = self.stopped("count:1", command="compact").stderr.count(b"call\n")
+        self.assertGreater(calls, 5)
+        for how in ("before", "after", "half", "error", "full", "broken"):
+            for number in range(1, calls + 1):
+                label = (how, number)
+                self.file.write_bytes(start)
+                run = self.stopped(f"{how}:{number}", command="compact")
+                if run.returncode == -9: (self.root / "t.db.lock").unlink()
+                else: self.assertEqual([path.name for path in self.root.iterdir()], ["t.db"], (label, run.stderr))
+                self.assert_holds(model, label)
+                self.right("compact")
+                self.assertEqual([path.name for path in self.root.iterdir()], ["t.db"], label)
+                self.assert_holds(model, label)
 
 
 if __name__ == "__main__":

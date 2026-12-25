@@ -72,8 +72,9 @@ refuses that as well, the message says that the change may be there or not: the 
 - Damage to the pages of the *very last* change looks like a change that did not finish, and
   that change is lost without a message. No checksum can tell the two apart.
 - `check` finds damage in pages in use. Pages that were replaced are not read.
-- A program that is killed leaves `FILE.lock` behind, and a killed `compact` also `FILE.new`.
-  Delete the lock by hand when no writer is running. The next `compact` replaces `FILE.new`.
+- A program that is killed leaves `FILE.lock` behind: delete it by hand when no writer is running.
+  A killed `compact` also leaves `FILE.new`, an unfinished copy. No command reads it, and the next
+  `compact` writes it anew. A `compact` that fails deletes it, and `FILE` stays as it was.
 - Readers need no lock: what they read is never changed, and `compact` puts a new file in place.
 - **`compact` gives the file the default permission bits.** Set them again if they were
   narrower, or keep the file in a folder of its own that others cannot enter.
