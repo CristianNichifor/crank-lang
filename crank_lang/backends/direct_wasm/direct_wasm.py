@@ -14,7 +14,7 @@ from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.frontend import expression_children, HOST_NETWORK_GRANT_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_COUNT_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
-from crank_lang.backends.shared.backend_cleanup import owners_after
+from crank_lang.backends.shared.backend_cleanup import destruction_functions, owners_after
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from crank_lang.backends.shared.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from crank_lang.backends.shared.backend_arena import direct_heap_calls, uses_arena, uses_fixed_regions, reached_program
@@ -301,6 +301,7 @@ class DirectWasmBackend:
         self.io_calls = []
         self.memory = False
         self.equalities = {}
+        self.destruction_calls = {}  # function -> the functions of destructions that it calls
         self.strings = {}
         self.tables = {}
         self.dyn_tables = {}
@@ -346,6 +347,7 @@ class DirectWasmBackend:
         owned = {name for name, fn in functions.items() if fn.token.file == source}
         # Reuse the call graph from reached_program, including function references.
         roots = [*self.float_writer_callees(), *self.ir.exports.values(), *(fn.value for fn in self.ir.tests)]
+        owned -= destruction_functions(self.ir)
         roots.extend(functions.keys() - owned)
         reached = self.graph.reachable(roots)
         for name in owned - reached:
@@ -907,7 +909,7 @@ class DirectWasmBackend:
                 define_wasi_start(self, index)
         if self.trap_reports or self.stack_report:
             self.define_trap_report()
-        dropped = unreferenced | wasm_error_data.unused(self, (f.code for index, f in emitted.items() if index not in unreferenced))
+        dropped = unreferenced | self.uncalled_destruction() | wasm_error_data.unused(self, (f.code for index, f in emitted.items() if index not in unreferenced))
         if dropped: self.drop_functions(dropped)
         # Every internal result returns an i32 status, nonzero on failure.
         self.module.failure_status_functions = frozenset(
@@ -1085,6 +1087,16 @@ class DirectWasmBackend:
         if not self.float_writers:
             return ()
         return tuple(self.float_formatter[f"append_f{width}_bits"] for width in self.float_writers)
+
+    def uncalled_destruction(self):
+        """The functions of destructions (ir/destruction_functions.py) that no function of the program calls."""
+        if not self.inline_calls: return set()  # as for inlined functions: a worker pool holds indices of its own
+        left = destruction_functions(self.ir)
+        pending = [name for name in self.destruction_calls if name not in left]
+        while pending:
+            called = self.destruction_calls.get(pending.pop(), set()) & left
+            left -= called; pending.extend(called)
+        return {self.functions[name] for name in left}
 
     def drop_functions(self, indices):
         """Remove functions no code reaches and renumber the index maps."""

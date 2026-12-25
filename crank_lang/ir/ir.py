@@ -889,6 +889,8 @@ class Lowerer:
             if has_drop is not None:
                 from crank_lang.semantics.ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)
+            from crank_lang.ir.destruction_functions import add_destruction_functions
+            add_destruction_functions(self.ir)
             from crank_lang.semantics.drop_calls import keep_effects_on_caller
             spawned = keep_effects_on_caller(self.ir) if spawns else ()
             if spawned: self.checker.warnings = in_source_order([*self.checker.warnings, *spawned])

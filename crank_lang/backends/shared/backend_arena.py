@@ -4,6 +4,7 @@ from dataclasses import replace
 from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, Node, Ty, TYPE_OPERAND_POSITIONS
 from crank_lang.ir.allocator_lowering import BORROWED, MAKING, system_heap_only
+from crank_lang.backends.shared.backend_cleanup import destruction_functions
 from crank_lang.semantics.host_uses import HostUses
 
 _ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'})
@@ -131,10 +132,28 @@ def reached_program(ir, keep=(), graph=None):
         return ir
     callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get('callback')]
     reached = (graph or HostUses(ir)).reachable([*roots, *callbacks, *keep])
-    if len(reached) == len(functions):
+    destroying = destruction_functions(ir, reached)
+    if len(reached) + len(destroying) == len(functions):
         return ir
+    if destroying: reached |= destruction_functions(ir, reached, _records_named(ir, reached))
     return replace(ir, functions={name: fn for name, fn in functions.items() if name in reached},
                    task_functions=ir.task_functions & reached)
+
+
+def _records_named(ir, names):
+    """The records and enums of the values in these functions, with those that their fields hold."""
+    found, seen = set(), set()
+    pending = [ty for name in names for node in nodes_of(ir.functions[name])
+               for ty in node.attrs.values() if type(ty) is Ty]
+    while pending:
+        ty = pending.pop()
+        if ty in seen: continue
+        seen.add(ty)
+        pending.extend(part for part in (ty.elem, ty.size, *ty.args) if type(part) is Ty)
+        if ty.name in ir.records and ty.name not in found:
+            found.add(ty.name)
+            pending.extend(field.attrs['type'] for field in ir.records[ty.name].children)
+    return found
 
 
 def without_unused_arena(ir):

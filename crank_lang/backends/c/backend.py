@@ -679,6 +679,7 @@ class CBackend(NativeBoundsFacts):
         self.env = {}
         self.caps = []
         self.scopes = CleanupScheduler()
+        self.failing = False  # in the cleanup of an exit that propagates an error
         self.loops = []
 
     def fail(self, n, detail):
@@ -1057,6 +1058,7 @@ class CBackend(NativeBoundsFacts):
             # condition, and no status word or error slot is written.
             linkage = ALWAYS_INLINE + "__attribute__((unused)) "
         elif linkage and (self.borrowed_lookup(fn) or self.small_predicate(fn)): linkage += "UNI_LOOKUP "
+        elif linkage and "destroys" in fn.attrs: linkage += "__attribute__((noinline, cold)) "
         elif linkage and self.loop_after_fast_path(fn): linkage += "__attribute__((noinline)) "
         if fn.value in self.preserved_recursive_functions:
             linkage += "UNI_PRESERVE_RECURSIVE "
@@ -3721,6 +3723,11 @@ class CBackend(NativeBoundsFacts):
     def destroy(self, value, ty):
         self.emit_destruction(value, self.destruction.plan(ty))
     def emit_destruction(self, value, plan):
+        if not plan.called(self.failing): return self.emit_destruction_actions(value, plan)
+        # An enum that moved away has no tag. Tested here, a call that has nothing to do costs no more than the test.
+        test = f"if (({value}).tag) " if isinstance(plan.actions[-1], ClearTag) else ""
+        self.line(f"{test}{self.function_symbols[plan.function]}(&({value}));")
+    def emit_destruction_actions(self, value, plan):
         for action in plan.actions:
             if isinstance(action, ReleaseNativeProvider):
                 closing = self.fresh("closing_provider")
@@ -3776,7 +3783,9 @@ class CBackend(NativeBoundsFacts):
                 finally:
                     self.env, self.caps, self.proven = old_env, old_caps, old_proven
             else:
+                self.failing = edge == "typed-error propagation"
                 self.destroy(action.value, action.ty)
+                self.failing = False
     def block(self, body, initial=None, file_group=None):
         old_env = self.env
         self.env = dict(old_env)
@@ -3787,6 +3796,10 @@ class CBackend(NativeBoundsFacts):
             for name,ty in getattr(self,"owned_params",[]): self.scopes.current.add_owner(name, ty)
             self.env["__entered"]="1"
         self.line("{"); self.indent += 1
+        if entering and self.destroys is not None:
+            self.failing = True
+            self.emit_destruction_actions(self.env[self.destroys.value], self.destruction.plan(self.destroys.attrs["type"]))
+            self.failing = False
         if entering and getattr(self, "public_entry", False):
             if self.provider_enabled:
                 self.line("uni_provider_entry_guard(&uni_native_provider_runtime);")
@@ -4716,6 +4729,7 @@ class CBackend(NativeBoundsFacts):
                                            f"incoming_{p.value};")
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
+                self.destroys = fn.attrs["params"][0] if "destroys" in fn.attrs else None
                 if self.debug_lines:
                     self.trap_site = fn
                     self.debug_bindings = []
