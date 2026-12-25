@@ -26,20 +26,18 @@ def _replaces(operands, root):
     return any(node.kind == "prefix" and node.value in {"mut", "move"} and _root(node) == root for node in nodes_of(operands))
 
 
-def capture_bases(ir):
-    for function in ir.functions.values():
-        for node in nodes_of(function):
-            if node.kind != "index" and node.kind != "slice": continue
-            later = node.children[1:]
-            if all(operand.kind in {"literal", "name"} for operand in later): continue
-            root = _root(node.children[0])
-            if root is None or not _replaces(later, root): continue
-            if node.kind == "slice":
-                if node.attrs.get("open_end"): node.attrs["base_first"] = True
-                continue
-            holder, view = node, node.children[0]
-            while view.kind in _PLACES and view.attrs["resolved"].name != "slice": holder, view = view, view.children[0]
-            if view.kind not in _PLACES: continue  # a local, which no call replaces, or a value already
-            bounds = [Node("literal", view.token, 0, attrs={"resolved": Ty("usize")}) for _ in range(2)]
-            holder.children[0] = Node("slice", view.token, children=[view, *bounds],
-                                      attrs={"resolved": view.attrs["resolved"], "base_first": True})
+def capture_bases(ir, indexes):
+    """indexes: the nodes that analyze_liveness found, in any order, or None after an analysis that names none."""
+    if indexes is None: indexes = [node for node in nodes_of([*ir.functions.values()]) if node.kind in {"index", "slice"}]
+    for node in indexes:
+        root = _root(node.children[0])
+        if root is None or not _replaces(node.children[1:], root): continue
+        if node.kind == "slice":
+            if node.attrs.get("open_end"): node.attrs["base_first"] = True
+            continue
+        holder, view = node, node.children[0]
+        while view.kind in _PLACES and view.attrs["resolved"].name != "slice": holder, view = view, view.children[0]
+        if view.kind not in _PLACES: continue  # a local, which no call replaces, or a value already
+        bounds = [Node("literal", view.token, 0, attrs={"resolved": Ty("usize")}) for _ in range(2)]
+        holder.children[0] = Node("slice", view.token, children=[view, *bounds],
+                                  attrs={"resolved": view.attrs["resolved"], "base_first": True})

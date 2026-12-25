@@ -899,7 +899,7 @@ class Lowerer:
         with phase("liveness"):
             # A kept module numbers its bindings from a base of its own (incremental/program_join.py).
             first = getattr(self.checker, "first_binding", 0)
-            analyze_liveness(self.ir, stable=self.stable_bindings, **({"first": first} if first else {}))
+            indexes = analyze_liveness(self.ir, stable=self.stable_bindings, **({"first": first} if first else {}))
         if audit:
             from crank_lang.ir.ownership_verify import verify_moves
             verify_moves(self.ir, "bound ownership replay")
@@ -927,7 +927,7 @@ class Lowerer:
             else:
                 insert_last_use_drops(weak_ir)
         from crank_lang.ir.captured_bases import capture_bases
-        capture_bases(self.ir)
+        capture_bases(self.ir, indexes)
         with phase("cleanup verification"):
             verify_arena_cleanup(self.ir)
         if endless is not None:
