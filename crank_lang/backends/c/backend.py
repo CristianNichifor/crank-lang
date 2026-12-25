@@ -48,7 +48,7 @@ from crank_lang.backends.c.native_freestanding import (build_freestanding_native
                                  proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.shared.build_files import TOOLS, release_source_name, umask
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
-from crank_lang.backends.c import c_concurrent, c_error_data, compiler_process
+from crank_lang.backends.c import c_concurrent, c_error_data, checked_forms, compiler_process
 from crank_lang.backends.c.range_sums import range_sums
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, STACK_TOP, WASM_PAGE_BYTES,
@@ -2374,6 +2374,10 @@ class CBackend(NativeBoundsFacts):
                     from crank_lang.ir import sequence_verify
                     sequence_verify.conditional(self.bounds_audit_function, n, steps)
                 return self.sequence(steps, n.children)[0]
+            compared = None if self.no_trap or self.wrapping_add else checked_forms.compared_sum(n)
+            if (compared is not None and id(compared.total) not in self.call_count_sums
+                    and id(compared.total) not in self.accumulator_operations and not self.only_limit_moves(compared)):
+                return self.temporary(ty, self.compare_sum(n, compared))
             a, b = self.eager(n.children)
             if n.value in {"==", "!="}:
                 result = self.equal_values(a, self.ty(n.children[0]), b, self.ty(n.children[1]))
@@ -2399,6 +2403,25 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
         self.fail(n, f"Unsupported typed IR expression {k}")
+    innermost_loop = None  # the while or for whose condition or body is being emitted
+    def only_limit_moves(self, compared):
+        """Whether the innermost loop writes y but not x of `x + K < y`: Clang then hoists the checked sum itself."""
+        loop = self.innermost_loop
+        moving, still = checked_forms.storage_key(compared.limit), checked_forms.storage_key(compared.base)
+        return (loop is not None and None not in (moving, still)
+                and self.may_write_index(loop, moving) and not self.may_write_index(loop, still))
+    def compare_sum(self, n, compared):
+        """A comparison of `x + K` with y as one helper: the overflow test only runs when `x + K < y` fails."""
+        if self.bounds_audit_function is not None:
+            from crank_lang.ir import arithmetic_audit
+            arithmetic_audit.compared_sum(self.bounds_audit_function, n, compared.total, compared.strict, compared.negated)
+        if compared.sum_first: low, high = self.eager([compared.base, compared.limit])
+        else: high, low = self.eager([compared.limit, compared.base])
+        ty = self.ty(compared.total)
+        self.helpers.add((ty.name, checked_forms.SUM_BELOW if compared.strict else checked_forms.SUM_AT_MOST))
+        helper = "uni_sum_below" if compared.strict else "uni_sum_at_most"
+        return (f"{'!' if compared.negated else ''}{helper}_{ty.name}"
+                f"({low}, {self.numeric_literal(compared.offset.value, ty)}, {high}{self.site_argument()})")
     def counted_end(self, start, end):
         """k when end is the checked usize sum start + k of a repeated pure start, else None.
 
@@ -4132,6 +4155,8 @@ class CBackend(NativeBoundsFacts):
         outer = self.enter_statement(n)
         scope = self.scopes.current
         start = scope.mark()
+        enclosing_loop = self.innermost_loop
+        if n.kind in {"while", "for"}: self.innermost_loop = n
         try:
             self.emit_statement(n, file_group=file_group, previous=previous)
             if self.debug_lines:
@@ -4144,6 +4169,7 @@ class CBackend(NativeBoundsFacts):
             if scope.mark() != start and n.kind not in {"return", "break", "continue"}:
                 self.release_temporaries(scope, start)
         finally:
+            self.innermost_loop = enclosing_loop
             learned = self.leave_statement(n, outer)
             # What follows a nested statement, such as a cleanup, belongs to the enclosing one.
             if self.debug_lines: self.trap_site = enclosing
@@ -4513,7 +4539,8 @@ class CBackend(NativeBoundsFacts):
         return "\n".join(lines)
     def helper_source(self):
         texts = self.helper_texts = {}  # by C name
-        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY and helper not in CLANG_BUILTINS)
+        forms = {checked_forms.SUM_BELOW, checked_forms.SUM_AT_MOST}
+        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY and helper not in CLANG_BUILTINS and helper[1] not in forms)
         texts.update((f"uni_{kind}_{name}", text) for (kind, name), text in CLANG_BUILTINS.items() if (kind, name) in self.helpers)
         if WIDE_MULTIPLY in self.helpers or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in arithmetic):
             texts["__multi3"] = WASM_MULTI3
@@ -4580,6 +4607,10 @@ class CBackend(NativeBoundsFacts):
                 raise ValueError(f"Unsupported checked operation: {plan.kind}")
             name = f"uni_checked_{ty}_{op}"
             texts[name] = f"static {c} {name}({c} a, {c} b{site_parameter}) {{ {body} }}"
+        for ty, form in sorted(helper for helper in self.helpers if helper[1] in forms):
+            overflow = f'uni_trap_at("R002", "Integer overflow for {ty}", uni_site)' if self.trap_reports else "uni_trap()"
+            name, text = checked_forms.helper_text(ty, form, CTYPES[ty], overflow, " UNI_SITE_PARAMETER" if self.trap_reports else "")
+            texts[name] = text
         return "\n".join(texts.values())
     def foreign_header(self):
         """Exact C prototypes for compiling trusted foreign definitions."""

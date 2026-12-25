@@ -1,5 +1,5 @@
 """Replay omitted integer checks without using the emitters' range or proof helpers."""
-from operator import add, mul, sub
+from operator import add, ge, gt, le, lt, mul, sub
 
 from crank_lang.frontend.frontend import expression_children
 from crank_lang.integer_types import INTEGER_TYPES
@@ -7,6 +7,7 @@ from crank_lang.ir.pass_verify import failure
 
 
 _OP = {"+": add, "-": sub, "*": mul}
+_RELATION = {"<": lt, "<=": le, ">": gt, ">=": ge}
 
 
 def _literal(node):
@@ -131,3 +132,25 @@ def operator(function, node, names=None):
             if node.value == ">>" or (lo >= 0 and hi << b <= ty.high):
                 return
     failure("integer arithmetic validation", function, node, "unproved overflow or shift check omission")
+
+
+
+def compared_sum(function, node, total, strict, negated):
+    """Replay `x + K < y` or `x + K <= y`, or its negation, claimed for a comparison, on the three orders of sum and y."""
+    left, right = node.children
+    limit = right if total is left else left
+    ty = total.attrs.get("resolved")
+    integer = INTEGER_TYPES.get(getattr(ty, "name", None))
+    offsets = [_literal(child) for child in total.children]
+    place = limit
+    while place.kind == "member" and len(place.children) == 1:
+        place = place.children[0]
+    written = _RELATION.get(node.value)
+    if (written is not None and any(total is side for side in node.children) and total.kind == "binary" and total.value == "+"
+            and integer is not None and not integer.signed and integer.bits >= 32 and limit.attrs.get("resolved") == ty
+            and any(value is not None and 0 < value <= integer.high for value in offsets)
+            and place.kind in ("name", "literal")
+            and all((written(a, b) if total is left else written(b, a)) is ((a < b if strict else a <= b) is not negated)
+                    for a, b in ((0, 1), (1, 1), (1, 0)))):
+        return
+    failure("integer arithmetic validation", function, node, "a sum tested through its comparison has another form or relation")

@@ -413,7 +413,7 @@ class ElisionGen:
     """Programs at the boundary of each check-elision rule."""
 
     RULES = ('range_add', 'range_mul', 'range_sub', 'cast_guard', 'cast_widen', 'index_step',
-             'accumulator', 'call_count')
+             'accumulator', 'call_count', 'compared_sum')
 
     def __init__(self, seed):
         self.rng = random.Random(seed)
@@ -565,6 +565,28 @@ class ElisionGen:
                          f'    return {name}(n - 1) + {name}(n - 2){tail}', '}']
         self.calls.append((extra > 2, f'    print({name}({r.randint(0, 12)}))'))
 
+    def compared_sum(self):
+        """x + k against y, alone and as the condition of a loop that steps x: the native test goes without the sum."""
+        r = self.rng
+        ty, top = r.choice((('u32', (1 << 32) - 1), ('u64', (1 << 64) - 1), ('usize', (1 << 64) - 1)))
+        k = r.choice((1, 2, 7, 8, 255, top - 1, top))
+        total = r.choice((f'x + {k}', f'{k} + x'))
+        op = r.choice(('<', '<=', '>', '>='))
+        name, loop = self.fresh('cs'), self.fresh('cl')
+        test = r.choice((f'{total} {op} y', f'y {op} {total}'))
+        self.helpers += [f'fn {name}(x: {ty}, y: {ty}) -> bool {{ return {test} }}']
+        for x in {0, top - k, top - k + 1, r.randint(0, top)}:
+            for y in {0, k - 1, k, top, min(top, x + k), max(0, min(top, x + k + self.edge()))}:
+                self.calls.append((x + k > top, f'    print({name}({min(x, top)}, {y}))'))
+        step, near = r.randint(1, 5), r.choice((0, top - r.randint(0, 40)))
+        end = min(top, near + r.randint(0, 30))
+        k = r.randint(1, 9)
+        self.helpers += [f'fn {loop}(from: {ty}, end: {ty}) -> {ty} {{', '    mut x = from', '    mut rounds: ' + ty + ' = 0',
+                         f'    while x + {k} {r.choice(("<", "<="))} end and rounds < 40 {{', f'        x += {step}', '        rounds += 1', '    }',
+                         '    return rounds', '}']
+        # Near the top of the type the sum or the step may trap; this call then ends the program.
+        self.calls.append((near > 0, f'    print({loop}({near}, {end}))'))
+
     def program(self):
         r = self.rng
         for _ in range(r.randint(3, 6)):
@@ -576,6 +598,7 @@ class ElisionGen:
             elif rule == 'cast_widen': self.cast_widen()
             elif rule == 'index_step': self.index_step()
             elif rule == 'accumulator': self.accumulator()
+            elif rule == 'compared_sum': self.compared_sum()
             else: self.call_count()
         # A trap ends the program, so keep one predicted trap and run it last:
         # every other probe's result is then printed and compared.

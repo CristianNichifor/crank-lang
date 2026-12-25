@@ -1,0 +1,170 @@
+"""Checks that native code tests in a cheaper form give the result, or the trap, of the plain checked operations."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from crank_lang.backends.c import backend, checked_forms
+from crank_lang.backends.c.native_build import host_target
+from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter.runtime import Interpreter
+from crank_lang.ir import pass_verify
+from crank_lang.ir.ir_verify import IRInvariantError
+from tools.checks.conformance import checked
+from tools.checks.fuzz_differential import native_status
+
+TOP = {"u32": 2**32 - 1, "u64": 2**64 - 1, "usize": 2**64 - 1}
+COMPARE = {"<": int.__lt__, "<=": int.__le__, ">": int.__gt__, ">=": int.__ge__}
+
+
+def compile_text(text, directory):
+    path = Path(directory, "forms.crk")
+    path.write_text(text, encoding="utf-8")
+    return checked(path)
+
+
+def emitted(text):
+    with TemporaryDirectory() as directory:
+        return backend.CBackend(compile_text(text, directory)).generate()[0]
+
+
+def interpreted(typed, choice):
+    """(output, None) or (output, (code, line)) of one run."""
+    lines = []
+    try:
+        Interpreter(typed, lines.append, input_reader=_reader(choice)).run()
+    except Fault as fault:
+        return lines, (fault.diagnostic.code, fault.diagnostic.token.line)
+    return lines, None
+
+
+def trapped(program, choice):
+    """One run that ends in a trap. A core limit of one byte keeps Linux from starting its slow crash reporter."""
+    def limit():
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+    return subprocess.run([program], input=choice, capture_output=True, timeout=60, preexec_fn=limit if sys.platform == "linux" else None)
+
+
+def _reader(data):
+    left = [data]
+
+    def read(size):
+        taken, left[0] = left[0][:size], left[0][size:]
+        return taken
+    return read
+
+
+MAIN = """import "core:host" as core_host
+import "core:io"
+
+error Error { include io.Error }
+
+"""
+
+
+def cases():
+    """(function text, call, value or trap code) at each edge of each form."""
+    found = []
+    for ty, top in TOP.items():
+        for number, offset in enumerate((1, 16, top)):
+            for sign, relation in COMPARE.items():
+                for shape, form in enumerate((f"x + {offset} {sign} y", f"y {sign} x + {offset}", f"{offset} + x {sign} y")):
+                    name = f"f_{ty}_{number}_{['lt', 'le', 'gt', 'ge'][list(COMPARE).index(sign)]}_{shape}"
+                    text = f"fn {name}(x: {ty}, y: {ty}) -> bool {{ return {form} }}"
+                    for x in {0, 1, top - offset, min(top, top - offset + 1), top}:
+                        for y in {0, offset - 1, offset, min(top, offset + 1), min(top, x + offset), top}:
+                            total = x + offset
+                            value = "R002" if total > top else str(relation(*((y, total) if shape == 1 else (total, y)))).lower()
+                            found.append((text, f"{name}({x}, {y})", value))
+    return found
+
+
+@unittest.skipUnless(shutil.which("clang"), "Clang is not installed")
+class CheckedFormRunTests(unittest.TestCase):
+    def test_every_edge_gives_the_same_value_or_the_same_trap(self):
+        rows = cases()
+        safe = [row for row in rows if not row[2].startswith("R0")]
+        # Every function traps in each of its ways once; the choice of the call is an input byte pair.
+        risky = list({(text, value): (text, call, value) for text, call, value in rows if value.startswith("R0")}.values())
+        texts = list(dict.fromkeys(row[0] for row in rows))
+        source = MAIN + "\n".join(texts) + "\nfn all() {\n" + "\n".join(f"    print({call})" for _, call, _ in safe) + "\n}\n"
+        source += ("fn main(host: core_host.Host) -> Error!void {\n    mut heap = system_allocator()\n    mut choice: usize = 0\n"
+                   "    with IO = core_host.stdio(host) {\n        let input = try io.read_all(mut heap)\n"
+                   "        choice = input[0] as usize * 256 + input[1] as usize\n    }\n    if choice == 0 { all() }\n")
+        first = source.count("\n") + 1
+        source += "\n".join(f"    if choice == {n} {{ print({call}) }}" for n, (_, call, _) in enumerate(risky, 1)) + "\n    return\n}\n"
+        self.assertGreater(len(risky), 60)
+        self.assertGreater(first, len(texts))
+        with TemporaryDirectory() as directory:
+            typed = compile_text(source, directory)
+            programs = {}
+            for release in (False, True):
+                out = Path(directory, "release" if release else "debug")
+                backend.build(typed, out, target="native", optimize=release, native_artifact="exe")
+                programs[release] = out / host_target().program_name
+            expected = "".join(value + "\n" for _, _, value in safe).encode()
+            for release, program in programs.items():
+                run = subprocess.run([program], input=bytes(2), capture_output=True, timeout=60)
+                self.assertEqual((run.returncode, run.stdout.replace(b"\r\n", b"\n")), (0, expected), release)
+            lines = source.split("\n")
+            for n, (text, call, code) in enumerate(risky, 1):
+                line = lines.index(text) + 1
+                choice = bytes(divmod(n, 256))
+                with self.subTest(call=call):
+                    self.assertEqual(interpreted(typed, choice), ([], (code, line)))
+                    debug = trapped(programs[False], choice)
+                    self.assertEqual(native_status(debug.returncode, debug.stderr, False), "trap")
+                    self.assertIn(f"forms.crk:{line}:", debug.stderr.decode())
+                    self.assertIn(f"error[{code}]", debug.stderr.decode())
+                    fast = trapped(programs[True], choice)
+                    self.assertEqual((native_status(fast.returncode, fast.stderr, True), fast.stdout), ("trap", b""))
+
+
+class CheckedFormShapeTests(unittest.TestCase):
+    def test_a_limit_with_an_effect_or_a_trap_keeps_the_order_of_the_sum(self):
+        for body in ("x + 4 < next(mut y)", "next(mut y) > x + 4", "x + 4 < data[y]", "x + 4 < y + 1", "x + 4 < y - 1", "x - 4 < y", "x + y < y"):
+            text = ("module shapes\nfn next(y: mut u64) -> u64 { y += 1  return y }\n"
+                    f"export fn probe(data: []u64, x: u64, start: usize) -> bool {{ mut y: u64 = 7  let _s = start  return {body} }}\n")
+            if "data[y]" in body: text = text.replace("data[y]", "data[start]")
+            with self.subTest(body=body):
+                self.assertNotIn("uni_sum_", emitted(text))
+
+    def test_narrow_and_signed_sums_stay_plain(self):
+        for ty in ("u8", "u16", "i32", "i64"):
+            with self.subTest(ty=ty):
+                self.assertNotIn("uni_sum_", emitted(f"module shapes\nexport fn probe(x: {ty}, y: {ty}) -> bool {{ return x + 1 < y }}\n"))
+
+    def test_a_sum_that_a_loop_leaves_alone_stays_for_clang_to_hoist(self):
+        def probe(step):
+            return emitted("module shapes\nexport fn probe(from: usize, to: usize) -> usize {\n    mut low = from\n    mut high = to\n"
+                           f"    while low + 1 < high {{ {step} }}\n    return low\n}}\n")
+        self.assertNotIn("uni_sum_", probe("high -= 2"))
+        self.assertIn("uni_sum_below_usize(", probe("low += 2"))
+        self.assertIn("uni_sum_below_usize(", probe("low += 2  high -= 2"))
+
+    def test_a_wrong_claim_about_a_comparison_is_refused(self):
+        original = checked_forms.compared_sum
+
+        def strict(node):
+            found = original(node)
+            return found and found._replace(strict=not found.strict)
+
+        def negated(node):
+            found = original(node)
+            return found and found._replace(negated=not found.negated)
+
+        text = "module shapes\nexport fn probe(x: usize, y: usize) -> bool { return y >= x + 3 }\n"
+        with pass_verify.verification("native"):
+            self.assertIn("uni_sum_at_most_usize(", emitted(text))
+            for forged in (strict, negated):
+                with self.subTest(forged=forged.__name__), patch.object(checked_forms, "compared_sum", forged):
+                    with self.assertRaisesRegex(IRInvariantError, "integer arithmetic validation"):
+                        emitted(text)
+
+
+if __name__ == "__main__":
+    unittest.main()
