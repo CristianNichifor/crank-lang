@@ -1,0 +1,394 @@
+"""The symbol index of a program, put together from one part for each module.
+
+A ModuleStore checks one module at a time (incremental/module_store.py). An IndexStore keeps what such a check of a module
+resolves: its part. After an edit it makes the part of the edited module again. Of every other module that is still the
+one that was checked, it keeps the part and moves the places in it that lie in an edited file.
+
+The answers are those of the ordinary index. Where that does not follow from the parts, NeedsWhole asks for the ordinary
+analysis:
+- A place moves only with the declaration around it, and only if the text of that declaration is the same up to the place
+  and the declaration shows the same to a hover.
+- A function that is checked once per copy, or a generic type, gets names from each module that makes a copy. The order of
+  the copies follows from the whole program. So the parts must agree on a declaration, or the question must not depend on it.
+- Bodies are needed by refactorings, and the whole index by a rename: they never ask here.
+"""
+from bisect import bisect_right
+import os
+from types import SimpleNamespace
+
+from crank_lang.frontend.error_handlers import _TEXT_NAMING_KINDS, TEXT_INTRINSICS, _values_found, text_declaration, text_function
+from crank_lang.frontend.frontend import Fault, Node
+from crank_lang.incremental.module_store import ModuleStore
+from crank_lang.incremental.module_unit import ModuleUnit, WholeProgram
+from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex
+from crank_lang.tooling.lsp_store import NeedsWhole
+
+
+def _outside(node):
+    """A declaration as it is now, without its body."""
+    attrs = dict(node.attrs)
+    if "params" in attrs: attrs["params"] = [Node(p.kind, p.token, p.value, [], dict(p.attrs)) for p in attrs["params"]]
+    members = [Node(m.kind, m.token, m.value, [], dict(m.attrs)) for m in node.children] if node.kind in {"type", "enum"} else []
+    return Node(node.kind, node.token, node.value, members, attrs)
+
+
+# In which form the ordinary index finds the declarations: of a program with a fault, of a sound one with generic types, and of
+# one without. The check ends with a pass over declarations (distinct_types.erase), but not over the functions that generic data copied.
+FAULTY, GENERIC, PLAIN = range(3)
+
+
+class Declarations:
+    """The top-level declarations of one file in one text."""
+
+    def __init__(self, file, text, nodes):
+        self.file, self.text, self.nodes = file, text, nodes  # nodes: a list for each form
+        places = {}
+        for node in nodes[FAULTY]:
+            if node.token.file: places.setdefault(node.token.start, (node.kind, node.value))
+        self.starts = sorted(places)
+        self.keys = [places[start] for start in self.starts]
+        self.where = {key: None if self.keys.count(key) > 1 else number for number, key in enumerate(self.keys)}
+        self.indexed, self.shown = {}, {}
+
+    def index(self, form):
+        """A SymbolIndex with the declarations alone."""
+        if form not in self.indexed:
+            made = self.indexed[form] = SymbolIndex({self.file: self.text})
+            Server._index_declarations(SimpleNamespace(children=self.nodes[form]), made)
+        return self.indexed[form]
+
+    def show(self, number, form):
+        """All that a hover over a declaration or a member of it shows."""
+        if form not in self.shown:
+            shown = self.shown[form] = [[] for _ in range(len(self.starts) + 1)]
+            for start, _, hover, _ in self.index(form).occurrences.get(self.file, ()): shown[bisect_right(self.starts, start)].append(hover)
+        return self.shown[form][number + 1]
+
+
+class Moves:
+    """Places of one text of a file in another one."""
+
+    def __init__(self, old, new, forms):
+        self.old, self.new, self.forms, self.known = old, new, forms, {}
+
+    def _declaration(self, number):
+        """(where it began, the new place of that, how much of its text is the same, whether a hover shows the same)."""
+        old, new = self.old, self.new
+        if number < 0:
+            begin = at = 0
+            same = min(old.starts[0] if old.starts else len(old.text), new.starts[0] if new.starts else len(new.text))
+            end, stop, shows = same, same, True
+        else:
+            to = new.where.get(old.keys[number])
+            if to is None or old.where[old.keys[number]] is None: raise NeedsWhole
+            begin, at = old.starts[number], new.starts[to]
+            end, stop = (rows.starts[n + 1] if n + 1 < len(rows.starts) else len(rows.text) for rows, n in ((old, number), (new, to)))
+            shows = all(old.show(number, form) == new.show(to, form) for form in self.forms)
+        same = len(os.path.commonprefix((old.text[begin:end], new.text[at:stop])))
+        return begin, at, same, shows
+
+    def __call__(self, start, end, shown=False):
+        number = bisect_right(self.old.starts, start) - 1
+        if number not in self.known: self.known[number] = self._declaration(number)
+        begin, at, same, shows = self.known[number]
+        # The text goes on in the same way after the name, or the next letter could belong to it.
+        if end - begin >= same or shown and not shows: raise NeedsWhole
+        return start - begin + at, end - begin + at
+
+
+class Part:
+    """What the check of one module resolved: file -> the occurrences there, in the order of the check."""
+
+    def __init__(self, files, closures, declarations, included):
+        self.files, self.closures = files, closures
+        self.included = included          # the same for the variants that its enums include, for each form of the declarations
+        self.declarations = declarations  # file -> the Declarations that the places in it are from
+        self.reads = {}                   # file -> the files with an occurrence that points there
+        for file, items in files.items():
+            for _, _, _, target in items:
+                if target is not None: self.reads.setdefault(target[0], set()).add(file)
+
+    def moved(self, now, forms):
+        """This part with the places in the files as they are now. forms: those that the declarations may have in this state."""
+        moves = {file: Moves(old, now[file], forms) for file, old in self.declarations.items() if now[file] is not old}
+        touched = {file for file in moves if file in self.files}.union(*(self.reads.get(file, ()) for file in moves))
+        closures = self.closures
+        if any(where[0] in moves for where in closures):
+            closures = {(where[0], *moves[where[0]](*where[1:])) if where[0] in moves else where: text for where, text in closures.items()}
+        if not touched and closures is self.closures and not any(file in moves for held in self.included for file in held): return self
+        targets, files = {None: None}, dict(self.files)
+
+        def target_now(target):
+            if target not in targets:
+                move = moves.get(target[0])
+                targets[target] = target if move is None else (target[0], *move(target[1], target[2], True))
+            return targets[target]
+
+        def items_now(file, items):
+            move = moves.get(file) or (lambda start, end: (start, end))
+            return [(*move(start, end), hover, target_now(target)) for start, end, hover, target in items]
+        for file in touched: files[file] = items_now(file, self.files[file])
+        included = [{file: items_now(file, items) if file in moves else items for file, items in held.items()} for held in self.included]
+        return Part(files, closures, {file: now[file] for file in self.declarations}, included)
+
+
+class _Sink(SymbolIndex):
+    """The index sink of the check of one module."""
+
+    def __init__(self, sources, file, texts):
+        super().__init__(sources)
+        self.file, self.texts, self.early, self.reached_bodies = file, texts, None, False
+
+    def own(self, program): return [node for node in program.children if not node.token.file or self._file(node.token) == self.file]
+
+    def declared(self, program):
+        # One use of error_message or error_name anywhere gives every error enum such a function.
+        declared = {node.value for node in program.children}
+        for enum in [node for node in program.children if node.attrs.get("error_enum") and self._file(node.token) == self.file]:
+            program.children += [text_declaration(text, enum) for text in TEXT_INTRINSICS
+                                 if text in self.texts and text_function(text, enum.value) not in declared]
+        self.nodes = self.own(program)
+        self.early = [*map(_outside, self.nodes)]
+
+    def forms(self, program):
+        """Declarations.nodes after the check of program."""
+        return self.early, [early if node.kind == "fn" else _outside(node) for node, early in zip(self.nodes, self.early)], [*map(_outside, self.own(program))]
+
+    def bodies(self): self.reached_bodies = True
+
+
+class _Checked:
+    """The part of one check of a module, which stays as it is, and that part with the places of now."""
+
+    def __init__(self, module, part, own, generic, reach):
+        self.module, self.part, self.own, self.generic, self.reach = module, part, own, generic, reach
+        self.now = part
+
+
+class IndexStore:
+    """The parts of the modules of one store."""
+
+    def __init__(self):
+        self.sound, self.faulty = {}, None  # file -> _Checked; (what was checked, _Checked, the modules below it)
+        self.texts = frozenset()            # the names of TEXT_INTRINSICS that some module uses
+        self.naming = {}                    # digest of a text with such a word -> those that it uses
+        self.joined = {}                    # file -> (the lists that were joined, the Declarations, the result)
+
+    def _texts(self, store):
+        found = set()
+        for path, held in store.held.items():
+            if held[3].isdisjoint(TEXT_INTRINSICS): continue
+            if held[2] not in self.naming:
+                nodes = ModuleStore._parse(store, path).children
+                if any(node.value in TEXT_INTRINSICS for node in nodes): raise NeedsWhole  # a declaration of that name
+                self.naming[held[2]] = _values_found(nodes, _TEXT_NAMING_KINDS, TEXT_INTRINSICS)
+            found |= self.naming[held[2]]
+        return frozenset(found)
+
+    def _still_faulty(self, store, path):
+        """The part of a faulty module, if neither it nor a module below it has been checked again. The store keeps no such module."""
+        if self.faulty is None or self.faulty[0] != (path, store.texts[path], store.targets[path][1]): return None
+        _, held, below = self.faulty
+        return held if all(store.modules.get(other) is module for other, module in zip(held.reach, below)) else None
+
+    def _check(self, store, path, module, declarations, expected, stop, below):
+        """Check a module once more, with an index. The store keeps nothing of it. below: makes the parts of the modules below."""
+        file = str(path)
+        sink = _Sink({str(held): text for held, text in store.sources.items()}, file, self.texts)
+        sink.stop = stop
+        unit = ModuleUnit(store, path, ModuleStore._parse(store, path))
+        try:
+            program = unit.discover(path)
+            with unit.own_passes(program): checker, found = unit.check(program, index_sink=sink)
+        except (Fault, WholeProgram, RecursionError): raise NeedsWhole from None
+        # The store said something else, or the check ended before the bodies: then the ordinary one leaves out all bodies.
+        if [d.code for d in found] != expected or not sink.reached_bodies: raise NeedsWhole
+        reach = tuple(unit.adopted)
+        below(reach)
+        own = Declarations(file, sink.sources[file], sink.forms(program))
+        declarations[file] = own
+        used = {*sink.occurrences, *(target[0] for items in sink.occurrences.values() for *_, target in items if target is not None)}
+        included = []
+        for nodes in own.nodes:
+            # A variant that an enum includes stands where the other enum declares it.
+            made = SymbolIndex(sink.sources)
+            Server._index_declarations(SimpleNamespace(children=[n for n in nodes if any(where != file for where in (sink._file(member.token) for member in n.children))]), made)
+            included.append({name: items for name, items in made.occurrences.items() if name != file})
+        used.update(*included)
+        if not used <= declarations.keys(): raise NeedsWhole
+        part = Part(sink.occurrences, sink.closures, {name: declarations[name] for name in used}, included)
+        return _Checked(module, part, own, checker.program is not program, reach)
+
+    def index(self, store, later, stop):
+        """The ModuleIndex of the state that the store checked last."""
+        found, faulty = store.found, None
+        if found is not None:
+            if found.stage not in {"found", "lower"}: raise NeedsWhole
+            faulty = found.path
+        declarations, checked = {}, []
+        forms = (GENERIC, PLAIN) if found is None else (FAULTY,)
+        texts = self._texts(store)
+        if texts != self.texts: self.sound, self.faulty, self.texts = {}, None, texts
+
+        def below(reach):
+            for path in reach:
+                if str(path) not in declarations: one(path)
+
+        def one(path):
+            file, module = str(path), store.modules.get(path)
+            if path == faulty: held = self._still_faulty(store, path)
+            else:
+                held = self.sound.get(file)
+                if held is not None and held.module is not module: held = None
+            if held is not None:
+                below(held.reach)
+                declarations[file] = held.own
+                try: held.now = held.now.moved(declarations, forms)
+                except NeedsWhole:
+                    try: held.now = held.part.moved(declarations, forms)
+                    except NeedsWhole: held = None
+            if held is None:
+                if path == faulty:
+                    expected = [d.code for d in found.diagnostics] if found.stage == "found" else []
+                    held = self._check(store, path, None, declarations, expected, stop, below)
+                    self.faulty = (path, store.texts[path], store.targets[path][1]), held, [store.modules[other] for other in held.reach]
+                else:
+                    # For its importers a faulty module stands there as it was, with the places that it had.
+                    if faulty is not None and faulty in module.reach: raise NeedsWhole
+                    held = self.sound[file] = self._check(store, path, module, declarations, [], stop, below)
+            declarations[file] = held.own
+            checked.append(held)
+        # The imports of a faulty entry may not be those that it had.
+        if faulty != store.entry: below(store.modules[store.entry].reach)
+        one(store.entry)
+        self.sound = {file: held for file, held in self.sound.items() if file in declarations}
+        self.joined = {file: held for file, held in self.joined.items() if file in declarations}
+        form = GENERIC if any(held.generic for held in checked) else PLAIN
+        # Without generic types a fault anywhere, or a text function that is not in use, changes what the end of the check does.
+        if form == PLAIN and (found is not None or self.texts): raise NeedsWhole
+        if found is not None: form = FAULTY
+        return ModuleIndex(later, self.joined, [held.now for held in checked], [held.own for held in checked], form)
+
+
+def _once(items):
+    """items without repetitions of the whole sequence: a declaration that is checked twice in the same way says the same twice."""
+    count = len(items)
+    if len(set(items)) == count: return items
+    for size in range(1, count // 2 + 1):
+        if count % size == 0 and items[0] == items[size] and items == items[:size] * (count // size): return items[:size]
+    return items
+
+
+def _join(lists, starts):
+    """(occurrences in an order in which the ordinary index has them, those of declarations on which the parts differ)."""
+    if len(lists) < 2: return [*lists[0]] if lists else [], []
+    parts, result, mixed = {}, [], []
+    for items in lists:
+        own = {}
+        for item in items: own.setdefault(bisect_right(starts, item[0]), []).append(item)
+        for number, held in own.items(): parts.setdefault(number, []).append(held)
+    for held in parts.values():
+        if len(held) > 1:
+            held = [_once(items) for items in held]
+            if any(items != held[0] for items in held):
+                mixed += dict.fromkeys(item for items in held for item in items)
+                continue
+        result += held[0]
+    return result, mixed
+
+
+class ModuleIndex(SymbolIndex):
+    """The SymbolIndex of parts. What it does not have as a SymbolIndex has it raises NeedsWhole."""
+
+    def __init__(self, later, joined, parts, declarations, form):
+        self.later, self.sources, self._joined, self._parts, self._form = later, later.sources, joined, parts, form
+        self._declarations = {held.file: held for held in declarations}
+        self._files, self._resolved, self._named = {}, {}, None
+
+    def __getattr__(self, name):
+        if name.startswith("__"): raise AttributeError(name)
+        if name in {"field_sites", "variant_sites", "documented"}:
+            source = "functions" if name == "documented" else name
+            found = set().union(*(getattr(held.index(self._form), source) for held in self._declarations.values()))
+            setattr(self, name, found)
+            return found
+        raise NeedsWhole(self.later)
+
+    def nodes(self): return [node for held in self._declarations.values() for node in held.nodes[self._form]]
+
+    def _named_nodes(self):
+        if self._named is None: self._named = Server._importable(self.nodes())
+        return self._named
+
+    def _of(self, file):
+        if file not in self._files:
+            own = self._declarations.get(file)
+            lists = [part.files[file] for part in self._parts if file in part.files]
+            held = self._joined.get(file)
+            if held is None or held[1] is not own or len(held[0]) != len(lists) or any(a is not b for a, b in zip(held[0], lists)):
+                held = self._joined[file] = lists, own, _join(lists, own.starts if own else ())
+            items, mixed = held[2]
+            imports = SymbolIndex(self.sources)
+            Server._index_import_lists(file, self._named_nodes(), imports)
+            declared = own.index(self._form).occurrences.get(file, ()) if own else ()
+            included = [item for part in self._parts for item in part.included[self._form].get(file, ())]
+            self._files[file] = [*items, *declared, *included, *imports.occurrences.get(file, ())], mixed
+        return self._files[file]
+
+    def at(self, file, offset):
+        items, mixed = self._of(file)
+        found = [item for item in items if item[0] <= offset <= item[1]]
+        copies = [item for item in mixed if item[0] <= offset <= item[1]]
+        if not found and not copies: return None
+        size = min(end - start for start, end, *_ in (*found, *copies))
+        found, copies = ([item for item in held if item[1] - item[0] == size] for held in (found, copies))
+        if not copies: return found[0]
+        if len({*found, *copies}) > 1: raise NeedsWhole(self.later)
+        return copies[0]
+
+    def uses(self):
+        for file in self.sources:
+            items, mixed = self._of(file)
+            if items or mixed: yield file, [*items, *mixed]
+
+    def listed(self, file):
+        items, mixed = self._of(file)
+        if mixed: raise NeedsWhole(self.later)
+        return items
+
+    def first_hover(self, prefix):
+        found = {hover for _, items in self.uses() for _, _, hover, _ in items if hover.startswith(prefix)}
+        if len(found) > 1: raise NeedsWhole(self.later)
+        return next(iter(found), None)
+
+    def closure_at(self, file, offset):
+        found = dict.fromkeys((*where[1:], text) for part in self._parts for where, text in part.closures.items()
+                              if where[0] == file and where[1] <= offset <= where[2])
+        if len(found) > 1: raise NeedsWhole(self.later)
+        return next(((*held, None) for held in found), None)
+
+
+class ModuleAnalysis(Analysis):
+    """The Analysis of a state whose index comes from parts."""
+    loaded = True
+
+    def __init__(self, later, index):
+        self.later = later
+        super().__init__(later.sources, None, index, later.grouped)
+
+    @property
+    def program(self): raise NeedsWhole(self.later)
+    @program.setter
+    def program(self, value): pass
+
+    def declarations(self): return self.index.nodes()
+
+    def _faulty(self): return any(self.grouped.values())  # then nothing is lowered
+
+    def retained_check(self, path, line, column):
+        if self._faulty(): return None
+        raise NeedsWhole(self.later)
+
+    def effect_documentation(self, site):
+        if self._faulty() or site not in self.index.documented: return None
+        raise NeedsWhole(self.later)

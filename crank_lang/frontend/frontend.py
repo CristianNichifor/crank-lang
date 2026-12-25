@@ -3160,7 +3160,8 @@ class Checker(ViewTypes):
         # Editor tooling may set an object with definition(token, name, ty),
         # reference(token, name, site, ty), initializer(token, name, field, ty)
         # annotation(token, name, declarations) and
-        # return_annotation(token, name, declarations); the compiler never does.
+        # return_annotation(token, name, declarations), and is told of the declarations
+        # before generic types are applied and when the bodies start; the compiler never does.
         self.index_sink = None
         # Distinct type declarations by name (distinct_types.index); empty
         # unless the program declares one, so the hooks below cost one test.
@@ -4030,6 +4031,7 @@ class Checker(ViewTypes):
             if _ERROR_TEXT_PARSED[0] and (not self._lowered or self.imported):
                 from crank_lang.frontend.error_handlers import add_text_functions
                 add_text_functions(self.program)
+            if self.index_sink is not None: self.index_sink.declared(self.program)
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
             self.chains = InstanceChains(self.data, _function_spelling(self))
@@ -4209,6 +4211,7 @@ class Checker(ViewTypes):
         from crank_lang.frontend import closures
         closures.collect_templates(self)
         self.constants = {n.attrs["constant"].key: n for n in self.functions.values() if "constant" in n.attrs}
+        if self.index_sink is not None: self.index_sink.bodies()
         # A call to an instance-checked generic appends its copy, which this loop reaches.
         for n in self.program.children:
             if n.kind in {"fn", "test"} and n.value not in self.imported:

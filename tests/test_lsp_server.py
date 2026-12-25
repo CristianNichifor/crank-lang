@@ -488,7 +488,7 @@ class InProcessTests(unittest.TestCase):
             edited = source.replace("<= data.len { return data[i + 3]", "<  data.len { return data[i + 3]")
             server.handle({"method": "textDocument/didChange", "params": {
                 **document, "contentChanges": [{"text": edited}]}})
-            hover = server.hover(query)
+            hover = server.handle({"method": "textDocument/hover", "params": query})
             self.assertNotIn("retained", str(hover))
             self.assertIn("view_guard", str(server.hover({**document, "position": {"line": 21, "character": 37}})))
 
@@ -538,7 +538,7 @@ class InProcessTests(unittest.TestCase):
                 server.handle({"method": "textDocument/didChange", "params": {
                     **document, "contentChanges": [{"text": edited}]}})
                 self.assertEqual(lower_program.call_count, 1)
-                self.assertIn("Inferred effects: io, trap", server.hover(call)["contents"]["value"])
+                self.assertIn("Inferred effects: io, trap", server.handle({"method": "textDocument/hover", "params": call})["contents"]["value"])
                 self.assertEqual(lower_program.call_count, 2)
 
     def test_inferred_effects_reuse_permission_lowering(self):
