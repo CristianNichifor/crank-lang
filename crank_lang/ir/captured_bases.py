@@ -31,7 +31,7 @@ def capture_bases(ir):
         for node in nodes_of(function):
             if node.kind != "index" and node.kind != "slice": continue
             later = node.children[1:]
-            if all(operand.kind in {"literal", "name", "member"} for operand in later): continue
+            if all(operand.kind in {"literal", "name"} for operand in later): continue
             root = _root(node.children[0])
             if root is None or not _replaces(later, root): continue
             if node.kind == "slice":

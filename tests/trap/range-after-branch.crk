@@ -1,0 +1,13 @@
+// expect: R002
+// What a return inside a branch rules out holds only until the branch ends.
+fn widened(value: i32) -> u64 {
+    if value != (-1) {
+        if value < 1 { return 3 }
+    }
+    return value as u64
+}
+
+fn main() {
+    print(widened(5))
+    print(widened(-1))
+}

@@ -1,4 +1,4 @@
-// expect: 98 99 2 98 98 5 6 6 98 98
+// expect: 98 99 2 98 98 5 6 6 98 98 6 5 6 6 6 6 2 2
 // The base of an index or a range, its pointer and its length, is read before the index expressions,
 // which may replace the record that holds the view.
 import "base:mem"
@@ -9,6 +9,8 @@ const SHORT: [1][2]u8 = [1][2]u8 { [2]u8 { 7, 8 } }
 type Bits { data: []u8, at: usize }
 type Pair { bits: Bits, n: usize }
 type Rows { rows: [][2]u8, at: usize }
+type Place { row: usize, column: usize }
+type Nested { place: Place }
 type Owner { data: []u8, out: Buffer(u8) }
 
 fn run(f: ref fn() -> usize) -> usize { return f() }
@@ -63,6 +65,26 @@ fn both() -> u8 {
                 return 1
     })]
 }
+// The effect stands below a field of the operand: of a call, of a field, of a literal, or a length.
+fn place(b: mut Rows, at: usize) -> Place {
+    b = Rows { rows: SHORT[0..], at: 0 }
+    return Place { row: at, column: 1 }
+}
+fn nested(b: mut Rows) -> Nested { return Nested { place: place(mut b, 1) } }
+fn renewed(b: mut Rows) -> usize { return place(mut b, 1).row }
+fn some(b: mut Rows) -> [][2]u8 { return LONG[0..place(mut b, 1).row] }
+fn below(form: usize) -> usize {
+    let long = LONG[0..]
+    mut b = Rows { rows: long, at: 0 }
+    if form == 0 { return b.rows[2][place(mut b, 1).column] as usize }
+    if form == 1 { return b.rows[place(mut b, 2).row][0] as usize }
+    if form == 2 { return b.rows[2][nested(mut b).place.column] as usize }
+    if form == 3 { return b.rows[2][Place { row: 0, column: renewed(mut b) }.column] as usize }
+    if form == 4 { return b.rows[2][LONG[0..renewed(mut b)].len] as usize }
+    if form == 5 { return b.rows[2][some(mut b).len] as usize }
+    if form == 6 { return b.rows[place(mut b, 1).row..].len }
+    return b.rows[place(mut b, 1).row..3].len
+}
 fn walked(from: usize) {
     let long = LONG[0..]
     mut b = Rows { rows: long, at: 0 }
@@ -95,6 +117,7 @@ fn main() -> mem.Error!void {
     walked(1)
     deferred()
     assert(equal())
-    print(element(), behind(), left(), first_of_rest(), field(), row(0), row(1), both(), try moved(), try tried())
+    print(element(), behind(), left(), first_of_rest(), field(), row(0), row(1), both(), try moved(), try tried(),
+        below(0), below(1), below(2), below(3), below(4), below(5), below(6), below(7))
     assert_equal(live_allocations(), 0)
 }
