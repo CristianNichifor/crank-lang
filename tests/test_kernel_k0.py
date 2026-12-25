@@ -397,6 +397,30 @@ install-name: '/usr/lib/libSystem.B.dylib'
             self.assertEqual(evidence["unreachable_instructions"], 0)
             self.assertEqual(evidence["integer_division_instructions"], 0)
 
+    def test_hosted_no_trap_wasm_counts_vectors_and_indirect_calls(self):
+        cases = {"vector": """import "base:simd"
+export extern "C" fn answer(x: i32) -> i32 { return simd.extract(simd.splat(i32, 4, x), 3) }
+""", "trait": """trait Get { fn get(self: ref Self) -> i32 }
+type Held { x: i32 }
+impl Get for Held { fn get(self: ref Held) -> i32 { return self.x } }
+fn through(value: ref dyn Get) -> i32 { return Get.get(value) }
+export extern "C" fn answer(x: i32) -> i32 { let held = Held { x } return through(dyn(Get, ref held)) }
+"""}
+        for name, text in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                (output / "case.crk").write_text(text)
+                result = subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(output / "case.crk"), "-o", directory,
+                                         "--target", "wasm", "--wasm-backend", "direct", "--no-trap"],
+                                        capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads((output / "module.no-trap.json").read_text())["integer_division_instructions"], 0)
+                if shutil.which("node"):
+                    script = ("WebAssembly.instantiate(require('fs').readFileSync(process.argv[1]))"
+                              ".then(({instance}) => console.log(instance.exports.answer(-7)))")
+                    run = subprocess.run(["node", "-e", script, str(output / "module.wasm")], capture_output=True, text=True, timeout=60)
+                    self.assertEqual(run.stdout, "-7\n", run.stderr)
+
     def test_unproven_shift_is_e720_at_the_operator(self):
         source = "module demo.case\nexport extern \"C\" fn f(a: u32) -> u32 {\n    return (a ^ 1) << 3\n}\n"
         for target in ("native", "wasm"):
