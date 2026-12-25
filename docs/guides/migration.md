@@ -28,6 +28,23 @@ with `map.Error`, and `config.parse_located` with `config.Error` replaces
 `config_detail.parse`. `core:config_arena`, `core:config_hashed` and
 `core:config_detail` are gone.
 
+`core:set`, `core:key_set` and `core:bitset` use the names of `core:map`; an old
+name is E204:
+
+| Before | Now |
+| --- | --- |
+| `set.create`, `key_set.create`, `bitset.create` | `new` |
+| `set.size`, `key_set.size`, `bitset.count` | `len` |
+| `set.has`, `key_set.has` | `contains` |
+
+Remove the explicit `mut` argument (E111) from `text.byte_at`, `text.eq_slice`,
+`text.hash_unstable`, `key_map.contains`, `key_set.contains`, `text_intern.find`
+and `fixed_buffers.get`. `text.hash_readonly` is `text.hash_unstable`.
+
+`NoRoom`, `Full`, `Empty`, `IndexOutOfRange` and `KeyNotFound` keep their names in
+each core error enum and have one message each. Match the variant: the texts and
+the numeric codes that a C caller sees have changed.
+
 Remove the explicit `mut` argument from `map.contains` and `set.contains`. See
 the [migration examples](collection-operations.md#migrating-callers) for
 explicit type arguments and the operations that still need `mut`. Refresh
