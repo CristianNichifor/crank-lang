@@ -25,6 +25,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
@@ -524,7 +525,7 @@ def modules_of(source):
     return [('main.crk', entry), *((name, text) for name, _, text in (other.partition('\n') for other in others))]
 
 
-def run_all(source, count, folder, backends=('native', 'release', 'clang-wasm', 'direct-wasm')):
+def run_all(source, count, folder, backends=('native', 'release', 'clang-wasm', 'direct-wasm'), steps=5_000_000):
     """{backend: [(status, output) for each choice]}."""
     from tools.checks.conformance import checked
     from tools.checks.fuzz_differential import interpret
@@ -535,7 +536,7 @@ def run_all(source, count, folder, backends=('native', 'release', 'clang-wasm', 
     path = folder / 'main.crk'
     for name, text in modules_of(source): (folder / name).write_text(text, encoding='utf-8')
     typed, results = checked(path), {}
-    found = [interpret(typed, bytes([which]), steps=5_000_000) for which in range(count)]
+    found = [interpret(typed, bytes([which]), steps=steps) for which in range(count)]
     results['interpreter'] = [('trap' if r['status'] == 'trap' else 'done', r['output'].decode()) for r in found]
     target = host_target()
     vectors = {f'experimental_{name}': True for name in ('narrow_add', 'narrow_compare', 'wide_compare', 'add32', 'add64', 'simd_int')}
@@ -564,6 +565,13 @@ def run_all(source, count, folder, backends=('native', 'release', 'clang-wasm', 
     return results
 
 
+def first_difference(got, wanted):
+    """Where a printed text leaves the wanted one."""
+    for at, (a, b) in enumerate(zip(got.splitlines() + ['(end)'], wanted.splitlines() + ['(end)'])):
+        if a != b: return f'line {at}: {a!r}, the model says {b!r}'
+    return 'same output'
+
+
 def differences(source, output, before, folder, **options):
     """What each backend does otherwise than the model, one line for each case."""
     found = []
@@ -571,14 +579,52 @@ def differences(source, output, before, folder, **options):
         for which, ((status, printed), wanted) in enumerate(zip(runs, [output, *before])):
             expected = 'trap' if which else 'done'
             if (status, printed) == (expected, wanted): continue
-            lines = zip(printed.splitlines() + ['(end)'], wanted.splitlines() + ['(end)'])
-            at, (got, want) = next(((i, pair) for i, pair in enumerate(lines) if pair[0] != pair[1]), (-1, ('', '')))
-            found.append(f'{backend}, choice {which}: {status}, the model says {expected}; line {at}: {got!r}, the model says {want!r}')
+            found.append(f'{backend}, choice {which}: {status}, the model says {expected}; {first_difference(printed, wanted)}')
     return found
 
 
-def whole_programs(generate, description, argv=None, backends=('native', 'release', 'clang-wasm', 'direct-wasm')):
-    """The command line of a generator whose generate(seed) returns (source, output)."""
+def reduced(source, backend, seconds):
+    """The program without the lines and blocks that the difference between a backend and the interpreter does not need."""
+    from crank_lang.frontend.frontend import Fault
+    end = time.monotonic() + seconds
+
+    def differs(lines):
+        """How the backend differs: the start of its status."""
+        with tempfile.TemporaryDirectory() as folder:
+            try: runs = run_all('\n'.join(lines) + '\n', 1, folder, backends=(backend,), steps=2_000_000)
+            except (Fault, OSError, ValueError, RecursionError, subprocess.SubprocessError): return None
+        wanted = runs['interpreter'][0]
+        return runs[backend][0][0][:40] if wanted[0] == 'done' and runs[backend][0] != wanted else None
+
+    def without(lines):
+        size = max(1, len(lines) // 2)
+        while size:
+            for start in range(0, len(lines), size): yield lines[:start] + lines[start + size:]
+            size //= 2
+        for start, line in enumerate(lines):
+            if not line.endswith('{'): continue
+            depth = 0
+            for stop in range(start, len(lines)):
+                depth += lines[stop].count('{') - lines[stop].count('}')
+                if depth <= 0: break
+            yield lines[:start] + lines[stop + 1:]
+            yield lines[:start] + lines[start + 1:stop] + lines[stop + 1:]
+
+    lines = [line for line in source.splitlines() if line.strip()]
+    how, going = differs(lines), True
+    while how and going:
+        going = False
+        for smaller in without(lines):
+            if time.monotonic() > end: break
+            if differs(smaller) == how:
+                lines, going = smaller, True
+                break
+    return '\n'.join(lines) + '\n' if how else None
+
+
+def whole_programs(generate, description, argv=None, backends=('native', 'release', 'clang-wasm', 'direct-wasm'), problems=None):
+    """The command line of a generator whose generate(seed) returns (source, output), or whose
+    generate(seed) returns the source and problems(seed, folder, backends) what is wrong with it."""
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--seeds', default='0:20')
     parser.add_argument('--seed', type=int)
@@ -588,18 +634,16 @@ def whole_programs(generate, description, argv=None, backends=('native', 'releas
     args = parser.parse_args(argv)
     low, high = (args.seed, args.seed + 1) if args.seed is not None else map(int, args.seeds.split(':'))
     if args.show:
-        print(generate(low)[0], end='')
+        print(generate(low) if problems else generate(low)[0], end='')
         return 0
-    failed = printed = 0
+    failed, chosen = 0, tuple(filter(None, args.backends.split(',')))
     for seed in range(low, high):
-        source, output = generate(seed)
-        printed += output.count('\n')
         with tempfile.TemporaryDirectory(dir=args.folder) as folder:
-            try: found = differences(source, output, [], folder, backends=tuple(filter(None, args.backends.split(','))))
+            try: found = problems(seed, folder, chosen) if problems else differences(*generate(seed), [], folder, backends=chosen)
             except Exception as error: found = [f'{type(error).__name__}: {getattr(error, "stderr", None) or error}'[:1500]]
         failed += bool(found)
         for line in found: print(f'seed {seed}: {line}', flush=True)
-    print(f'{high - low} programs, {printed} lines, {failed} programs with a problem')
+    print(f'{high - low} programs, {failed} programs with a problem')
     return 1 if failed else 0
 
 
