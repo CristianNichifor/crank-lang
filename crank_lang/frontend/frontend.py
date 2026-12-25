@@ -1362,7 +1362,7 @@ def _evaluate_constant(node, ty, values, evaluate):
         value = (operand.value if operand.kind == "literal" and type(operand.value) is int
                  else _evaluate_constant(operand, ty, values, evaluate))
         if type(value) is not int:
-            raise Fault("E705", f"Operator - is not a constant operation on {'text' if type(value) is str else 'bool'}", node.token)
+            raise Fault("E705", f"Operator - is not a constant {'operation on text' if type(value) is str else 'bool operation'}", node.token)
         value = -value
     elif kind == "prefix" and node.value == "~" and ty.name in INTEGER_RANGES:
         value = sum(INTEGER_RANGES[ty.name]) - _evaluate_constant(node.children[0], ty, values, evaluate)

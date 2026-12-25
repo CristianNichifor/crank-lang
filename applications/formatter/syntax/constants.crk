@@ -358,8 +358,8 @@ pub fn compute(tree: ref trees.Tree, names: mut Names, node: usize, of: usize) -
                 else { operand = try evaluate(tree, mut names, child, of) }
                 match operand {
                     Value.Whole { negative, amount } { return Value.Whole { negative: !negative and amount > 0, amount } }
-                    Value.Truth(_) { fail refusal.at(trees.token_of(tree, node), refusal.Reason.ConstantBool) }
-                    _ { fail wrong(tree, node) }
+                    Value.Truth(_) { fail refusal.at(trees.token_of(tree, node), refusal.Reason.BoolOperator) }
+                    _ { fail refusal.at(trees.token_of(tree, node), refusal.Reason.TextOperator) }
                 }
             }
             if word != words.Word.Tilde or !is_whole(trees.text_of(tree, of)) { fail wrong(tree, node) }
