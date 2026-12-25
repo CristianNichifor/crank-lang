@@ -85,6 +85,16 @@ class UnusedDropWarningTests(unittest.TestCase):
         self.assertIn("defer", run.stderr)
         self.assertEqual(run.stdout.split(), ["1", "3", "3", "2", "2"])
 
+    def test_w330_of_a_match_does_not_show_the_name_that_the_compiler_gave(self):
+        from crank_lang.frontend.frontend import compile_source
+        from crank_lang.ir.ir import lower
+        checker, faults = compile_source('import "base:cleanup"\ntype Handle { fd: i32 }\n' + IMPL +
+                                         'fn make() -> Handle { return Handle { fd: 1 } }\nfn main() { match make() { _ { print(2) } } }\n')[2:]
+        self.assertEqual(faults, [])
+        lower(checker)
+        warnings = [fault for fault in checker.warnings if fault.code == "W330"]
+        self.assertEqual([fault.message for fault in warnings], ["This value has a Cleanup impl and is never used, so it is destroyed at once"])
+
 
 PRELUDE = ('import "base:cleanup"\n' "import \"base:mem\"\nerror Error { include mem.Error, Negative = \"negative\", None = \"none\" }\ntype Handle { fd: i32 }\n" + IMPL +
            "fn take(h: Handle) { print(100 + h.fd) }\n"
