@@ -1049,6 +1049,10 @@ def link_library_inputs(names, compiler):
     return inputs
 
 
+# SHT_LLVM_LINKER_OPTIONS and SHT_LLVM_DEPENDENT_LIBRARIES
+_ELF_LINKER_REQUESTS = frozenset({0x6fff4c01, 0x6fff4c04})
+
+
 def _validate_native_elf(data, expected, invocation):
     """Validate a complete enough ELF header/section table for one ET_REL."""
     import struct
@@ -1087,6 +1091,12 @@ def _validate_native_elf(data, expected, invocation):
         shnum = struct.unpack_from(fmt, data, shoff + sh_size_offset)[0]
     if shnum == 0 or shoff + shentsize * shnum > len(data):
         raise ValueError(f"Truncated ELF section table in foreign input: {invocation}")
+    # LLD obeys both (Clang writes the second for #pragma comment(lib, ...)): the program would load a
+    # library that no option and no receipt names.
+    for start in range(shoff, shoff + shentsize * shnum, shentsize):
+        if struct.unpack_from(endian + "I", data, start + 4)[0] in _ELF_LINKER_REQUESTS:
+            raise ValueError(f"Foreign object asks the linker for a further library or option: {invocation}; "
+                             "remove #pragma comment(lib, ...) and name the library in the build")
 
 
 _GNU_AR_MAGIC = b"!<arch>\n"
