@@ -8,7 +8,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
 from tools.checks import (arm_programs, branch_programs, channel_programs, closure_programs, dyn_programs, error_programs,  # noqa: E402
-                          module_programs, number_programs, order_programs, record_programs, simd_programs, task_sharing)
+                          module_programs, number_programs, order_programs, record_programs, simd_programs, task_sharing,
+                          text_match_programs)
 
 RACE = '''
 fn case_0(ex: task.Executor) -> E!void {
@@ -65,6 +66,20 @@ class WholeProgramTests(unittest.TestCase):
         self.assertEqual((source, output), simd_programs.generate(1))
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(number_programs.differences(source, output, [], folder, backends=()), [])
+
+
+class TextMatchProgramTests(unittest.TestCase):
+    def test_both_forms_are_judged_alike_and_print_the_same(self):
+        functions = text_match_programs.functions_of(0)
+        self.assertEqual([f.text('match') for f in functions], [f.text('match') for f in text_match_programs.functions_of(0)])
+        with tempfile.TemporaryDirectory() as folder:
+            verdicts = [(text_match_programs.verdict(f, 'match', folder), text_match_programs.verdict(f, 'if', folder)) for f in functions]
+            for as_match, as_if in verdicts: self.assertEqual(as_match, as_if)
+            kept = [f for f, (codes, _) in zip(functions, verdicts) if not codes]
+            self.assertTrue(kept)
+            wanted = number_programs.run_all(text_match_programs.program(kept, 'if'), 1, folder, ())['interpreter'][0][1]
+            self.assertTrue(wanted.endswith('\n0\n'))
+            self.assertEqual(number_programs.differences(text_match_programs.program(kept, 'match'), wanted, [], folder, backends=()), [])
 
 
 class ClosureProgramTests(unittest.TestCase):

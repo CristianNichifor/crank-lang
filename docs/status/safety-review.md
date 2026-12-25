@@ -164,7 +164,9 @@ sanitizers). Seven more do the same for one part of the language each:
 `record_programs.py` (the end of large records, and allocations after it),
 `dyn_programs.py` (borrowed trait views), `channel_programs.py` (`core:sync` and
 cancellation, also under the thread sanitizer) and `module_programs.py` (function
-values of other modules). `tests/test_program_generators.py` runs a few seeds of each.
+values of other modules). `text_match_programs.py` has no model: it compares `match` on text
+with the same chain of `if`, which the compiler must accept or refuse alike.
+`tests/test_program_generators.py` runs a few seeds of each.
 
 On 2026-12-24 it ran 6,000 programs on the new borrow rules and 600 on the final
 branch. No wrong program was accepted. Compiled code showed no leak, no double
