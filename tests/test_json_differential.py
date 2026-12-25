@@ -66,10 +66,10 @@ def integer_records(raw):
     # Valid JSON has no redundant leading zeros. Bound the conversion before
     # Python's own decimal digit limit can reject a valid long integer.
     if len(raw.lstrip(b'-')) > 20:
-        return b'Error.OutOfRange\n' * 2
+        return b'Error.JsonNumberOutOfRange\n' * 2
     value = int(raw)
     decimal = f'{value}\n'.encode()
-    return b''.join(decimal if low <= value < high else b'Error.OutOfRange\n'
+    return b''.join(decimal if low <= value < high else b'Error.JsonNumberOutOfRange\n'
                     for low, high in ((-(1 << 63), 1 << 63), (0, 1 << 64)))
 
 

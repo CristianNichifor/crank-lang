@@ -1,8 +1,9 @@
 # Passing on a narrower error (design)
 
-Status: proposal.
+Status: partly built.
 
-- Not built: everything new. What works today is in SPEC.md "Typed errors".
+- Built: the help text, the new names outside `core:http` and `core:listener`, and the test of all pairs (`tests/test_core_error_names.py`).
+- Not built: what section 4 refuses. What works today is in SPEC.md "Typed errors".
 
 **Recommendation: build a smaller part, without a language change.** Rename the variants of `core:` that clash, keep them apart with a
 test, and correct one wrong help text. Do not accept `return f()` for a narrower error, do not widen an error value silently, and do not
@@ -169,6 +170,8 @@ Programs that must stay refused: `return f()` with a narrower error, `return try
 Slice 2 touches `core:http` and `core:listener`, which other work is changing. It should follow that work.
 
 ## 8. Questions for the owner
+
+Answered on 2026-12-25: as recommended.
 
 1. Rename the clashing variants of `core:` now, while nobody else uses them? **Recommended: yes.**
 2. Accept `return f()` for a narrower error? **Recommended: no.**

@@ -113,9 +113,9 @@ test "pattern size limits" {
     let bytes = [65]u8 { repeat 'a' }
     let max = try regex.compile(bytes[0..64])
     assert(!regex.full_match(ref max, ""))
-    assert(rejected(bytes, regex.Error.TooLarge))
+    assert(rejected(bytes, regex.Error.RegexTooLarge))
     let long = [1025]u8 { repeat 'a' }
-    assert(rejected(long, regex.Error.TooLarge))
+    assert(rejected(long, regex.Error.RegexTooLarge))
 }
 
 test "maximum raw pattern length" {
@@ -274,7 +274,7 @@ fn escape_fails(input: []u8, out: mut []u8, expected: regex.Error) -> bool {
 test "literal escaping preflights atom and output bounds" {
     let literal = [65]u8 { repeat '|' }
     mut out = [128]u8 { repeat 42 }
-    assert(escape_fails(literal, mut out, regex.Error.TooLarge))
+    assert(escape_fails(literal, mut out, regex.Error.RegexTooLarge))
     assert(escape_fails(literal[0..64], mut out[0..127], regex.Error.NoRoom))
     assert(escape_fails("a", mut out[0..0], regex.Error.NoRoom))
     for byte in out { assert_equal(byte, 42) }

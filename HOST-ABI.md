@@ -375,7 +375,7 @@ must be signed i32 integers, and read counts exceeding capacity are rejected.
 
 The random callback fills the entire view synchronously and returns a status
 from the `random_fill` contract. The host must provide a real random source.
-An absent callback gives -2 (`random.Error.Unavailable`).
+An absent callback gives -2 (`random.Error.RandomUnavailable`).
 
 Missing read/write-byte callbacks return a failure status, producing `input read
 failed` or `output write failed` language errors. A malformed callback result,

@@ -14,7 +14,7 @@ fn count_chunk(reader: mut json_lines.Reader, chunk: []u8, last: bool, count: mu
             let readings = try json.children(line.raw)
             for reading in readings {
                 if try json_number.read_u64(reading.value.raw) >= 20 {
-                    if count == int.max_value(u64) { fail json.Error.OutOfRange }
+                    if count == int.max_value(u64) { fail json.Error.JsonNumberOutOfRange }
                     count += 1
                 }
             }

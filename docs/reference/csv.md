@@ -66,5 +66,5 @@ a larger buffer.
 | `MissingQuote` | EOF inside a quoted field |
 | `MissingLF` | Bare CR outside quotes |
 | `FieldTooLong` | Insufficient decode space |
-| `Inactive` | Feed or finish after failure or finish |
-| `OutputTooSmall` | Encoded field and delimiter do not fit |
+| `CsvReaderFinished` | Feed or finish after failure or finish |
+| `NoRoomForField` | Encoded field and delimiter do not fit |

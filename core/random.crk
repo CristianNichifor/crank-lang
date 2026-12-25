@@ -91,8 +91,8 @@ pub fn shuffle(comptime T: Type, rng: mut Random, items: mut []T) {
 
 /// The reason a host random fill failed.
 pub error Error {
-    PermissionDenied = "permission denied",
-    Unavailable = "host random unavailable",
+    RandomNotAllowed = "permission denied",
+    RandomUnavailable = "host random unavailable",
     Failed = "random fill failed",
 }
 
@@ -104,14 +104,14 @@ pub fn access(system: ref host.Host) -> host.RandomAccess {
 /// Fill the caller's entire slice with host-provided random bytes.
 /// On failure, the contents of the requested slice are unspecified.
 export fn fill(source: ref host.RandomAccess, into: mut []u8) -> Error!void {
-    if !host.random_can_fill(source) { fail Error.PermissionDenied }
+    if !host.random_can_fill(source) { fail Error.RandomNotAllowed }
     mut at: usize = 0
     while at < into.len {
         mut length = into.len - at
         if length > 65536 { length = 65536 }
         let status = host_random_fill(mut into[at..at + length])
-        if status == -2 { fail Error.Unavailable }
-        if status == -5 { fail Error.PermissionDenied }
+        if status == -2 { fail Error.RandomUnavailable }
+        if status == -5 { fail Error.RandomNotAllowed }
         if status != 0 { fail Error.Failed }
         at += length
     }

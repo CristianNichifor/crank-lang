@@ -9,7 +9,7 @@ pub error Error {
     InvalidDate = "invalid Gregorian date",
     InvalidTime = "invalid time of day",
     InvalidOffset = "offset must be less than one day in either direction",
-    OutOfRange = "local year outside 1 through 9999",
+    YearOutOfRange = "local year outside 1 through 9999",
 }
 
 fn leap(year: i32) -> bool {
@@ -17,7 +17,7 @@ fn leap(year: i32) -> bool {
 }
 
 export fn is_leap_year(year: i32) -> Error!bool {
-    if year < 1 or year > 9999 { fail Error.OutOfRange }
+    if year < 1 or year > 9999 { fail Error.YearOutOfRange }
     return leap(year)
 }
 
@@ -31,7 +31,7 @@ fn month_length(year: i32, month: i32) -> i32 {
 }
 
 export fn days_in_month(year: i32, month: i32) -> Error!i32 {
-    if year < 1 or year > 9999 { fail Error.OutOfRange }
+    if year < 1 or year > 9999 { fail Error.YearOutOfRange }
     if month < 1 or month > 12 { fail Error.InvalidDate }
     return month_length(year, month)
 }
@@ -56,7 +56,7 @@ export fn to_epoch_days(date: Date) -> Error!i64 {
 }
 
 export fn from_epoch_days(days: i64) -> Error!Date {
-    if days < year_start(1) or days >= year_start(10000) { fail Error.OutOfRange }
+    if days < year_start(1) or days >= year_start(10000) { fail Error.YearOutOfRange }
     mut year = 1
     mut upper = 10000
     while year + 1 < upper {
@@ -91,7 +91,7 @@ export fn from_epoch_seconds(seconds: i64, offset_minutes: i32) -> Error!DateTim
     let shift = try offset_seconds(offset_minutes)
     // Shift the small bounds before adding the offset to arbitrary input.
     if seconds < year_start(1) * 86400 - shift or seconds >= year_start(10000) * 86400 - shift {
-        fail Error.OutOfRange
+        fail Error.YearOutOfRange
     }
     let local = seconds + shift
     mut days = local / 86400
