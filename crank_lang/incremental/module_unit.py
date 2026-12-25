@@ -182,7 +182,7 @@ class CheckedModule(PlainData):
             self.imported[name] = ImportedFunction(
                 None if origins is None else tuple(origins), self.memory[name], brands.requirements[name], frozenset(brands.results[name]),
                 frozenset(brands.clears[name]), tuple(graph.charged([name])) if permissions else (), name in allowed,
-                projection_summary(ir, name) if origins else ())
+                projection_summary(ir, name) if origins else (), ir.tokens_apart.get(name, ()))
         # Who calls what, for the rules of [permissions]: they are about the whole program.
         if permissions: self.calls = module_calls(graph, _BUNDLED_FOLDERS)
 
@@ -207,7 +207,7 @@ class CheckedModule(PlainData):
         self.placed.clear()
         facts, held = self.imported.get(name), {"declared": self.data(self.forms[name])}
         if facts is None: return held
-        return {**held, "borrow": self.data(borrow_facts(facts.origins, facts.memory, facts.slabs, facts.ids, facts.clears, facts.projections)),
+        return {**held, "borrow": self.data(borrow_facts(facts.origins, facts.memory, facts.slabs, facts.ids, facts.clears, facts.projections, facts.apart)),
                 "host": list(facts.host), "key_policy": facts.key_policy}
 
     def declares_the_same(self, new):

@@ -1,0 +1,15 @@
+// expect: E172
+// Two records that refer to one stream go to a function that gives each to a task.
+import "core:host"
+
+error Error { include task.Error }
+type Out { stream: ref host.Stream }
+fn say(out: Out) -> bool { return host.can_write(out.stream) }
+fn both(left: Out, right: Out, ex: task.Executor) -> Error!void {
+    try task_scope tasks = task.scope(ex, task.Policy.join_all) {
+        let a = try spawn tasks, say(left)
+        let b = try spawn tasks, say(right)
+    }
+}
+fn go(stream: ref host.Stream, ex: task.Executor) -> Error!void { try both(Out { stream: ref stream }, Out { stream: ref stream }, ex) }
+fn main() { }

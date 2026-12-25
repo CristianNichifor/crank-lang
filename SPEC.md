@@ -5119,6 +5119,11 @@ not run, so it ends no loan.
 | `host.DirectoryAccess`, `host.AnywhereAccess` or `host.ProcessAccess`, which only start a path or a program (`impl task.Shareable` in `core/host.crk`) | use it too |
 | `ref atomic.AtomicCell(T)`, or a `ref` to a record that holds one | load, store, swap, compare-exchange and add to the cell too; every other field stays read-only |
 
+A call may not give one such token twice to a function that uses the two parameters in
+tasks that run at once, itself or through its own calls: `both(out, out)` is E172 at the
+call. The compiler keeps the pairs of parameters with the function, so the function is
+accepted and calls with two different tokens stay legal.
+
 Two properties of a type name these rules. Both live in `base:task`, and the compiler
 derives both from the fields; a program does not write `impl` for them:
 

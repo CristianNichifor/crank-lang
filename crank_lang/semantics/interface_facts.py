@@ -34,14 +34,16 @@ class ImportedFunction:
     host: tuple         # host_uses.py: the uses it answers for, under a table of permissions
     key_policy: bool    # key_policies.py: whether a key policy may call it
     projections: tuple = ()  # immutable returned slice transfers for descriptor replay
+    apart: tuple = ()   # task_loans.py: pairs of parameters that must show different host tokens
 
 
-def borrow_facts(origins, summary, slabs, ids, clears, projections=()):
+def borrow_facts(origins, summary, slabs, ids, clears, projections=(), apart=()):
     """What a caller must know about memory that the function returns, stores, releases or clears, as plain data."""
     atoms = lambda held: describe({(): held})[0]["roots"]
     return {
         # Where a returned view may come from; None for a result without a view.
         **({"projections": projections} if projections else {}),
+        **({"tokens_apart": apart} if apart else {}),
         "view_of": None if origins is None else [{STATIC: "static", -1: UNKNOWN}.get(origin, origin) for origin in origins],
         "result": describe(summary.returned), "result_backing": atoms(summary.return_backing),
         "stores": [{"parameter": index, "path": path, "from": describe(held)} for (index, path), held in sorted(summary.stores.items())],
@@ -134,7 +136,7 @@ class ModuleFacts:
         origins = self.ir.functions[name].attrs.get("return_origins")
         return borrow_facts(origins, self.provenance.summaries[name],
                             self.brands.requirements[name], self.brands.results[name], self.brands.clears[name],
-                            projection_summary(self.ir, name) if origins else ())
+                            projection_summary(self.ir, name) if origins else (), self.ir.tokens_apart.get(name, ()))
 
     def _function_effects(self, name):
         summary = self.provenance.summaries[name]

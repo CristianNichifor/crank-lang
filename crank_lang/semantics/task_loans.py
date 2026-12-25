@@ -271,6 +271,79 @@ def tokens_apart(origins, left, right):
     return False
 
 
+class TokenPairs:
+    """The parameters of a function that must show different host tokens: a task holds what one shows while other
+    code of the function, or another task, uses the other. Two parameters are two roots to the function, so only
+    its caller can see that both show one token. A pair goes on to the callers that pass parameters of their own."""
+    def __init__(self, origins):
+        self.origins, self.pairs, self.calls, self.positions = origins, {}, {}, {}
+        self.active = any(origins.task_types.host_token(Ty(name)) for name in origins.ir.records)
+
+    def token(self, root):
+        return root >= 0 and self.origins.task_types.holds(self.origins.info[root]["type"], TaskTypes.host_token) is not None
+
+    def parameters(self, roots):
+        """The positions of the parameters of this function among roots."""
+        info = self.origins.info
+        return {info[root]["parameter"] for root in roots if self.token(root) and info[root]["kind"] == "parameter"}
+
+    def beside(self, roots):
+        """What is read or written here is used while tasks hold their loans."""
+        used, held = self.parameters(roots), self.parameters({loan.root for loan in self.origins.task_loans if loan.token})
+        found = {(min(a, b), max(a, b)) for a in used for b in held if a != b}
+        if found: self.pairs.setdefault(self.origins.function.value, set()).update(found)
+
+    def call(self, node, function, arguments, reached):
+        """Remember where each argument that shows a host token leads: a pair of the callee may be found later."""
+        name = function.value
+        positions = self.positions.get(name)
+        if positions is None:
+            positions = self.positions[name] = [index for index, parameter in enumerate(function.attrs["params"]) if not parameter.attrs["comptime"]
+                and self.origins.task_types.holds(parameter.attrs["type"], TaskTypes.host_token) is not None]
+        if len(positions) < 2 or len(arguments) != len(function.attrs["params"]): return
+        shown = {}
+        for index in positions:
+            actual = arguments[index]
+            while actual.kind == "prefix" and actual.value in {"mut", "ref", "move"}: actual = actual.children[0]
+            owner = self.origins.place_identity(actual)
+            shown[index] = place_of(self.origins, actual), {root for root in reached[index] | {owner} - {None} if self.token(root)}
+        call = self.calls.setdefault(self.origins.function.value, {}).setdefault(id(node), (node, name, arguments, {}))[3]
+        for a in positions:
+            for b in positions:
+                if a >= b: continue
+                (left, left_roots), (right, right_roots) = shown[a], shown[b]
+                apart = left is not None and right is not None and tokens_apart(self.origins, left, right)
+                same, passed = call.setdefault((a, b), (set(), set()))
+                if not apart: same |= left_roots & right_roots
+                passed |= {(min(x, y), max(x, y)) for x in self.parameters(left_roots) for y in self.parameters(right_roots) if x != y}
+
+    def settle(self):
+        """Carry the pairs from callees to callers, then refuse a call that gives one token twice."""
+        ir = self.origins.ir
+        for name, facts in ir.imported.items():
+            if facts.apart: self.pairs[name] = set(facts.apart)
+        grown = bool(self.pairs)
+        while grown:
+            grown = False
+            for caller, calls in self.calls.items():
+                for _, callee, _, shown in calls.values():
+                    found = {pair for wanted in self.pairs.get(callee, ()) if wanted in shown for pair in shown[wanted][1]}
+                    if not found <= self.pairs.get(caller, set()):
+                        self.pairs.setdefault(caller, set()).update(found)
+                        grown = True
+        for name in self.pairs: ir.tokens_apart[name] = tuple(sorted(self.pairs[name]))
+        for caller in ir.functions:
+            for node, callee, arguments, shown in self.calls.get(caller, {}).values():
+                for a, b in sorted(self.pairs.get(callee, ())):
+                    if not shown.get((a, b), ((),))[0]: continue
+                    first, second = (ir.functions[callee].attrs["params"][index] for index in (a, b))
+                    root = self.origins.info[min(shown[a, b][0])]["name"]
+                    raise Fault("E172", f"The function called here uses {spelled(first.value)} and {spelled(second.value)} in tasks that run at once, "
+                                f"and both may be the same host token of {root}, which has a position", arguments[b].token,
+                                "Give each task a token of its own, or do the work one after the other.",
+                                notes=(("The other argument is here", arguments[a].token),))
+
+
 def lend(origins, node, function, arguments, roots):
     """Check the arguments of a spawned call and hold what they reach for the task."""
     from crank_lang.frontend.task_forms import FLAG
@@ -322,6 +395,7 @@ def check(origins, roots, node, write):
     place = place_of(origins, node)
     touched = origins.place_nodes.get(id(node), node).attrs.get("resolved")
     reads_token = touched is None or origins.task_types.holds(touched, TaskTypes.host_token) is not None
+    if reads_token: origins.token_pairs.beside(roots)
     for loan in sorted(origins.task_loans, key=lambda loan: loan.root != identity):  # names the place itself if it can
         if loan.root not in roots or not (write or loan.exclusive): continue
         # Indices on opposite sides of a descriptor rebind have different bases.
