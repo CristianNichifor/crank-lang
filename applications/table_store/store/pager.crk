@@ -10,6 +10,8 @@ import "store:failure"
 
 // Pages that were read, checked once and kept. A page can be in one of four frames, and the
 // one that was not used for the longest time makes room, so the memory has a fixed size.
+// The file only grows, so a frame stays right. When its end is cut off the numbers of those
+// pages are given again: only forget may lower pages, and it drops their frames.
 
 const WAYS: usize = 4
 const NONE: u32 = 0xFFFFFFFF
@@ -23,8 +25,8 @@ pub type Pager {
     private frames: Buffer(u8),
     private slots: Buffer(Slot),
     private clock: u64,
-    // The whole pages of the file.
-    pages: u32,
+    // The whole pages of the file. No frame holds a page from here on.
+    private pages: u32,
 }
 
 // Opens a file with this many bytes of memory for its pages. close ends it.
@@ -43,11 +45,23 @@ pub fn close(p: Pager) {
     fs.discard(move file)
 }
 
-// Takes in what was written to the file since.
+pub fn pages(p: ref Pager) -> u32 { return p.pages }
+
+// Takes in what was written behind the last page since.
 pub fn refresh(p: mut Pager) -> failure.Error!void {
-    let pages = try fs.size(p.file) / layout.PAGE as u64
-    if pages >= NONE as u64 { fail failure.Error.Full }
-    p.pages = pages as u32
+    let whole = try fs.size(p.file) / layout.PAGE as u64
+    if whole >= NONE as u64 { fail failure.Error.Full }
+    forget(mut p, whole as u32)
+    p.pages = whole as u32
+}
+
+// To be called before the file is cut to this many pages.
+pub fn forget(p: mut Pager, end: u32) {
+    if end >= p.pages { return }
+    p.pages = end
+    for slot in 0..p.slots.len {
+        if p.slots[slot].page != NONE and p.slots[slot].page >= end { p.slots[slot] = Slot { page: NONE, used: 0, head: layout.NO_HEAD } }
+    }
 }
 
 // Whether the file starts like one of ours, whatever else is wrong with it.

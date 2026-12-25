@@ -49,7 +49,7 @@ fn try_load(p: mut pagers.Pager, page: u32) -> failure.Error!Read {
 pub fn recover(p: mut pagers.Pager, c: mut changes.Changes) -> failure.Error!State {
     if !try pagers.is_ours(mut p) { fail failure.Error.NotOurs }
     // The last whole page tells which checkpoint was in force. Page 0 is one.
-    mut page = p.pages - 1
+    mut page = pagers.pages(p) - 1
     mut last = layout.NO_HEAD
     while true {
         match try try_load(mut p, page) {
@@ -76,7 +76,7 @@ fn read_log(p: mut pagers.Pager, c: mut changes.Changes, state: mut State) -> fa
     mut page = state.end
     mut finished: usize = 0
     mut inside = false
-    while page < p.pages and page - state.base <= LOG_PAGES {
+    while page < pagers.pages(p) and page - state.base <= LOG_PAGES {
         mut head = layout.NO_HEAD
         match try try_load(mut p, page) {
             Read.Broken { break }
@@ -118,19 +118,19 @@ pub type Writer {
     private most: usize,
 }
 
-pub fn begin(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path, state: State, c: ref changes.Changes, most: usize) -> failure.Error!Writer {
+pub fn begin(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path, p: mut pagers.Pager, state: State, c: ref changes.Changes, most: usize) -> failure.Error!Writer {
     let sink = try sinks.open(mut space, folder, at)
     let b = try builders.new(mut space, move sink)
     mut w = Writer { b: move b, state, logged: c.bytes.len, folded: false, most }
-    prepare(mut w) catch |why| {
+    prepare(mut w, mut p) catch |why| {
         close(move w)
         fail why
     }
     return move w
 }
 
-fn prepare(w: mut Writer) -> failure.Error!void {
-    try sinks.cut(mut w.b.sink, w.state.end)
+fn prepare(w: mut Writer, p: mut pagers.Pager) -> failure.Error!void {
+    try undo(mut w, mut p)
     w.b.sink.base = w.state.base
     w.b.sink.change = w.state.change + 1
 }
@@ -140,8 +140,12 @@ pub fn close(w: Writer) {
     builders.close(move b)
 }
 
-// Takes back what a change that will not be finished wrote already.
-pub fn undo(w: mut Writer) -> failure.Error!void { try sinks.cut(mut w.b.sink, w.state.end) }
+// Cuts off what an unfinished change wrote: one that will not be finished, or that of a
+// writer that was stopped. The next page gets the number of the first one that goes.
+pub fn undo(w: mut Writer, p: mut pagers.Pager) -> failure.Error!void {
+    pagers.forget(mut p, w.state.end)
+    try sinks.cut(mut w.b.sink, w.state.end)
+}
 
 // To be called after each change that was added: when they take too much memory, they move
 // into the trees, which still say nothing until the end.

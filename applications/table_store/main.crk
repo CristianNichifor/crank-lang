@@ -211,7 +211,7 @@ fn check(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c:
     try say(host, mut out, "changes in the log: ", changes.count(c) as u64)
     try say(host, mut out, "pages: ", state.end as u64)
     try say(host, mut out, "pages in trees: ", report.live)
-    return try say(host, mut out, "pages of an unfinished change: ", (p.pages - state.end) as u64)
+    return try say(host, mut out, "pages of an unfinished change: ", (pagers.pages(p) - state.end) as u64)
 }
 
 fn say(host: ref core_host.Host, out: mut Output, what: []u8, number: u64) -> Failure!void {
@@ -295,13 +295,13 @@ fn write(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options
         options.Command.Change(options.Change.Drop { table }) { if !try has_table(mut heap, mut p, mut c, state, table) { fail Failure.NoSuchTable } }
         _ {}
     }
-    mut w = try journal.begin(mut heap, host.files, at, state, c, asked.memory)
+    mut w = try journal.begin(mut heap, host.files, at, mut p, state, c, asked.memory)
     defer journal.close(move w)
     match borrow asked.command {
         options.Command.Change(wanted) { try add(mut c, wanted) }
         _ {
             batch(host, mut heap, mut w, mut p, mut c) catch |why| {
-                try journal.undo(mut w)
+                try journal.undo(mut w, mut p)
                 fail why
             }
         }
