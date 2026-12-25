@@ -20,7 +20,7 @@ For Text keys, the module provides read-only policy adapters:
 
 ```
 import "core:text"
-keypolicy TextKey(text.Text) { hash: text.hash_readonly, equal: text.eq_readonly }
+keypolicy TextKey(text.Text) { hash: text.hash_unstable, equal: text.eq_readonly }
 ```
 
 A `ref K` parameter borrows stable owner storage for the call. It cannot mutate,

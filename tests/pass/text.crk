@@ -24,11 +24,11 @@ fn main() -> ProgramError!void {
     let special = [9]u8 {239, 187, 191, 0, 239, 183, 144, 239, 191}
     mut bom = try text.from_slice(mut heap, special[0..4])
     assert_equal(text.len(bom), 4)
-    assert(text.eq_slice(mut bom, special[0..4]))
-    assert(!text.eq_slice(mut bom, special[0..3]))
-    assert_equal(try text.byte_at(mut bom, 3), 0)
-    assert_equal(text.byte_at(mut bom, 4) catch 7, 7)
-    assert_equal(text.byte_at(mut bom, 18446744073709551615) catch 8, 8)
+    assert(text.eq_slice(bom, special[0..4]))
+    assert(!text.eq_slice(bom, special[0..3]))
+    assert_equal(try text.byte_at(bom, 3), 0)
+    assert_equal(text.byte_at(bom, 4) catch 7, 7)
+    assert_equal(text.byte_at(bom, 18446744073709551615) catch 8, 8)
     let nonchar = [6]u8 {239, 183, 144, 239, 191, 191}
     mut nc = try text.from_slice(mut heap, nonchar)
     assert_equal(live_allocations(), 2)
@@ -37,8 +37,8 @@ fn main() -> ProgramError!void {
     let none = [0]u8 {}
     mut empty = try text.from_slice(mut heap, none)
     assert_equal(text.len(empty), 0)
-    assert(text.eq_slice(mut empty, none))
-    assert_equal(text.byte_at(mut empty, 0) catch 9, 9)
+    assert(text.eq_slice(empty, none))
+    assert_equal(text.byte_at(empty, 0) catch 9, 9)
     // Invalid input: from_slice allocates nothing; from_bytes drops its input once.
     let bad = [3]u8 {65, 192, 128}
     let before = live_allocations()
@@ -50,7 +50,7 @@ fn main() -> ProgramError!void {
     mut t = try text.from_bytes(try owned(226, 130, 172))
     assert_equal(live_allocations(), before + 1)
     let euro = [3]u8 {226, 130, 172}
-    assert(text.eq_slice(mut t, euro))
+    assert(text.eq_slice(t, euro))
     let raw = text.into_bytes(move t)
     assert_equal(live_allocations(), before + 1)
     assert_equal(raw.len, 3)

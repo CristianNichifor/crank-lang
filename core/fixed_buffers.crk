@@ -15,7 +15,7 @@ export fn filled(comptime T: Type, allocator: mut Allocator, count: usize, seed:
 }
 
 // Copy an element out of a fixed buffer. The buffer keeps its storage.
-export fn get(comptime T: Type, buffer_value: mut FixedBuffer(T), index: usize) -> Error!T {
+export fn get(comptime T: Type, buffer_value: ref FixedBuffer(T), index: usize) -> Error!T {
     if index >= buffer_value.storage.len { fail Error.SlotOutOfRange }
     return buffer_value.storage[index]
 }

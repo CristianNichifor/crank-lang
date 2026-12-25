@@ -111,7 +111,7 @@ class TextInternTests(unittest.TestCase):
                 return true
             }
             fn found(t: mut text_intern.Interner, name: []u8) -> bool {
-                let id = text_intern.find(mut t, name) catch { return false }
+                let id = text_intern.find(t, name) catch { return false }
                 return true
             }
             fn work() -> text_intern.Error!i32 {
@@ -137,7 +137,7 @@ class TextInternTests(unittest.TestCase):
                 i = 0
                 while i < 10 {
                     let name = [3]u8 { 110, 48 + i, 33 }
-                    assert_equal(try text_intern.find(mut t, name), i as u32)
+                    assert_equal(try text_intern.find(t, name), i as u32)
                     assert(text_intern.symbol_bytes(t, i as u32) == name)
                     i += 1
                 }
@@ -168,7 +168,7 @@ class TextInternTests(unittest.TestCase):
                 }}
                 assert_equal(text_intern.count(t),100)
                 assert_equal(text_intern.byte_count(t),300)
-                assert_equal(try text_intern.find(mut t,{lit('n42')}),42 as u32)
+                assert_equal(try text_intern.find(t,{lit('n42')}),42 as u32)
                 assert_equal(try text_intern.intern(mut t,{lit('n99')}),99 as u32)
                 let view=text_intern.symbol_bytes(t,57)
                 assert_equal(view.len,3)
@@ -192,7 +192,7 @@ class TextInternTests(unittest.TestCase):
                 let empty=try text_intern.intern(mut t,[0]u8{{}})
                 let a=try text_intern.intern(mut t,{lit('a')})
                 assert_equal(try text_intern.intern(mut t,[0]u8{{}}),empty)
-                assert_equal(text_intern.find(mut t,{lit('b')}),missing())
+                assert_equal(text_intern.find(t,{lit('b')}),missing())
                 let bad=text_intern.intern(mut t,[2]u8{{195,40}}) catch 7 as u32
                 assert_equal(bad,7 as u32)
                 assert_equal(text_intern.count(t),2)

@@ -76,19 +76,22 @@ are pairs with one meaning and two spellings; both spellings stay.
 `set.insert` has no map equivalent, since `map.add` fails on a stored key and
 `map.set` replaces its value.
 
-`core:key_map` and `core:key_set` use the same names with a key policy. Their
-`key_map.contains` and `key_set.has` still take the collection as `mut`.
+`core:key_map` and `core:key_set` use the same names with a key policy.
 
 ## Migrating callers
 
-Delete `mut` before the collection argument of each `map.contains` and
-`set.has` call. Results, evaluation order and errors are unchanged.
+Delete `mut` before the collection argument of each `map.contains`,
+`set.has`, `key_map.contains` and `key_set.has` call, and before the first
+argument of `text.byte_at`, `text.eq_slice`, `text.hash_unstable`,
+`text_intern.find` and `fixed_buffers.get`. Results, evaluation order and errors are unchanged.
 
 | Before | After |
 | --- | --- |
 | `map.contains(mut m, key)` | `map.contains(m, key)` |
 | `map.contains(i32, mut m, key)` | `map.contains(i32, m, key)` |
 | `set.has(mut s, key)` | `set.has(s, key)` |
+| `text.eq_slice(mut t, bytes)` | `text.eq_slice(t, bytes)` |
+| `text.hash_readonly(t)` | `text.hash_unstable(t)` |
 
 An unedited call is rejected, with the caret on `mut`:
 
@@ -99,8 +102,7 @@ error[E111]: Parameter map does not accept an explicit mut argument
 No spelling is accepted by both an older snapshot and this one, so edit the
 calls together with the toolchain change. Find candidate calls with
 `git grep -nE '(contains|has)[[:space:]]*[(]' -- '*.crk'`. Check which
-module each call uses, including renamed imports. Keep `mut` for
-`key_map.contains` and `key_set.has`. Run `crank check` on each entry file
+module each call uses, including renamed imports. Run `crank check` on each entry file
 and refresh project locks with `crank lock`.
 
 A function that took the collection as `mut` only to ask for membership can
