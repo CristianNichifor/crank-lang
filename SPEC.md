@@ -222,7 +222,7 @@ of the operands, which must agree (E103), and N its width in bits.
 | `int.byte_swap(a)` | the bytes reversed; E380 for `i8` and `u8` | never |
 | `int.truncate(To, a)` | the low bits of `a` as a `To` | never |
 | `int.convert(To, a)` | `number.Error!To`: `a` itself, failing with `Overflow` where `To` cannot hold it | never |
-| `int.min_value(T)`, `int.max_value(T)` | constants | never |
+| `int.min_value(T)`, `int.max_value(T)` | constants of type `T` | never |
 | `int.add_carry(a, b, carry)` | `{ value: T, carry: bool }`; `u32` and `u64` only | never |
 | `int.mul_wide(a, b)` | `{ low: T, high: T }`; `u32` and `u64` only | never |
 

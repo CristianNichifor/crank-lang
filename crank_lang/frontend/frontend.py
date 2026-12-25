@@ -6533,14 +6533,14 @@ class Checker(ViewTypes):
                           f"It accepts {', '.join(sorted(LANGUAGE_INTEGERS))}.")
             ty = Ty(operand.value)
             low, high = INTEGER_RANGES[ty.name]
-            if name == "int.max_value":
-                n.kind, n.value, n.children = "literal", high, []
-            elif low < 0:
-                literal = Node("literal", n.token, -low); literal.attrs["resolved"] = ty
-                n.kind, n.value, n.children = "prefix", "-", [literal]
+            # Like a named constant, the literal has the type that is written, not that of its place.
+            typed = {"resolved": ty, "constant_type": ty}
+            if name == "int.max_value" or low == 0:
+                n.kind, n.value, n.children = "literal", high if name == "int.max_value" else 0, []
+                n.attrs.update(typed)
             else:
-                n.kind, n.value, n.children = "literal", 0, []
-            n.attrs["resolved"] = ty
+                n.kind, n.value, n.children = "prefix", "-", [Node("literal", n.token, -low, attrs=typed)]
+                n.attrs["resolved"] = ty
             return ty
         if name == "int.convert":
             # The conversion that reports a value outside the target instead of trapping as `as` does.

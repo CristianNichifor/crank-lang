@@ -252,6 +252,24 @@ class NumericIntrinsicTests(unittest.TestCase):
         _, _, _, diagnostics = compile_source('export fn f() -> f64 { return int.max_value(f64) }')
         self.assertEqual([d.code for d in diagnostics][:1], ['E380'], diagnostics)
 
+    def test_min_and_max_value_have_the_type_that_is_named(self):
+        uses = ('let x = LIMIT', 'mut x = LIMIT', 'let x = same(LIMIT)', 'let a = [2]TYPE { LIMIT, LIMIT }\nlet x = a[1]',
+                'let r = Held { value: LIMIT }\nlet x = r.value', 'let x = LIMIT & LIMIT', 'let x = LIMIT\nassert(x == LIMIT and LIMIT == x)',
+                'let x = LIMIT\nmatch x { 7 { return } _ { } }', 'let x = LIMIT + 0', 'let x: TYPE = LIMIT')
+        for ty in INTEGERS:
+            for op in ('min_value', 'max_value'):
+                for use in uses:
+                    with self.subTest(ty=ty, op=op, use=use):
+                        text = ('type Held { value: TYPE }\nfn same(comptime T: Type, v: T) -> T { return v }\nfn read(v: TYPE) { print(v) }\n'
+                                f'fn main() {{\n{use}\nread(x)\n}}').replace('LIMIT', f'int.{op}({ty})').replace('TYPE', ty)
+                        _, _, checker, diagnostics = compile_source(text)
+                        self.assertEqual(diagnostics, [])
+                        lines = []
+                        Interpreter(lower(checker), lines.append).run()
+                        self.assertEqual(lines, [str(reference(f'{op}_{ty}', ()))])
+        _, _, _, diagnostics = compile_source('fn main() { let x: u64 = int.max_value(u32)\nprint(x) }')
+        self.assertEqual([(d.code, d.message) for d in diagnostics], [('E103', 'Expected u64, found u32')])
+
     def test_unqualified_names_stay_unknown(self):
         _, _, _, diagnostics = compile_source('export fn f() -> u64 { return count_ones(1 as u64) }')
         self.assertEqual([d.code for d in diagnostics][:1], ['E101'])
