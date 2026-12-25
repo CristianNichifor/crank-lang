@@ -41,8 +41,9 @@ def build_component(binary, world):
     imports = wasm_imports(binary)
     if not imports:
         return encode_component(binary, world.exports), world_wit(world)
-    if set(imports) - {("env", "monotonic_ns"), ("env", "sleep_ns")}:
-        raise ValueError("a component requires a core module without imports except monotonic_ns and sleep_ns")
+    if others := sorted({name for module, name in imports if (module, name) not in (("env", "monotonic_ns"), ("env", "sleep_ns"))}):
+        raise ValueError(f"E217: this program calls its host for {', '.join(others)}, and a component has only the monotonic clock: "
+                         "leave print, files, network and other host calls out of it, or build a module without --component")
     read = ("env", "monotonic_ns") in imports
     sleep = ("env", "sleep_ns") in imports
     component = _PollableComponent(blocking=sleep, poll=sleep)

@@ -2,7 +2,9 @@
 from functools import lru_cache
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from tools.checks import conformance
 
@@ -10,13 +12,19 @@ from tools.checks import conformance
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# Compiling every fixture takes half a minute; the plans use nothing of it but the names of the tests.
+compiled_once = patch.object(conformance, '_corpus_program', lru_cache(maxsize=None)(
+    lambda path, compile=conformance._corpus_program: SimpleNamespace(tests=compile(path).tests)))
+
+
 @lru_cache(maxsize=None)
+@compiled_once
 def full_plan():
-    """The plan compiles every fixture (half a minute), so the tests that only read it share one."""
     return conformance.corpus_inventory(ROOT)
 
 
 @lru_cache(maxsize=None)
+@compiled_once
 def shard_plans():
     return tuple(conformance.corpus_shard_inventory(ROOT, index, 4) for index in range(4))
 
@@ -81,8 +89,11 @@ class CorpusShardInventoryTests(unittest.TestCase):
         self.assertEqual(set(operation_owner), set(full['operations']))
 
     def test_shard_plan_is_repeatable_and_rejects_invalid_indices(self):
-        self.assertEqual(list(shard_plans()), [conformance.corpus_shard_inventory(ROOT, index, 4)
-                                    for index in range(4)])
+        shards = shard_plans()
+        # The first shard compiles its programs again; the others only plan again.
+        self.assertEqual(shards[0], conformance.corpus_shard_inventory(ROOT, 0, 4))
+        with compiled_once:
+            self.assertEqual(list(shards[1:]), [conformance.corpus_shard_inventory(ROOT, index, 4) for index in range(1, 4)])
         for index, count in ((-1, 4), (4, 4), (0, 0), (0, 3.5)):
             with self.subTest(index=index, count=count):
                 with self.assertRaises(ValueError):

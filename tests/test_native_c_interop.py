@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from crank_lang.backends.c.backend import CBackend, build
 from crank_lang.backends.c.native_build import host_target
+from crank_lang.tooling.child_process import no_core_dump
 from crank_lang.tooling.run_tests import native_trap_status
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
@@ -517,18 +518,13 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
                        check=True, capture_output=True, timeout=15)
 
     def test_foreign_reentry_through_public_guest_export_traps(self):
-        no_core = None
-        if not WINDOWS:
-            import resource
-            def no_core():
-                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         obj = self.object('extern int32_t probe(void);\n'
                           'int32_t reenter(void) {return probe();}')
         self.native('''extern "C" fn reenter()->i32;
             export extern "C" fn probe()->i32 {unsafe {return reenter()}}
             fn main()->i32 {return probe()}''', [obj])
         result = subprocess.run([self.output / host_target().program_name], capture_output=True,
-                                timeout=10, preexec_fn=no_core)
+                                timeout=10, preexec_fn=None if WINDOWS else no_core_dump)
         self.assertTrue(native_trap_status(result.returncode), result)
 
     def test_invalid_or_missing_object_optin_does_not_create_output(self):

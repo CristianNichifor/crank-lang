@@ -191,6 +191,13 @@ class ComponentBuildTests(CExportTestCase):
                 self.assertRegex(done, r'E217: [^\n]*fill\.crk:1: parameter data of clear is mut \[\]u8')
                 self.assertEqual([path.name for path in self.out.glob('module.*')], [])
 
+    def test_a_component_needs_an_export(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                done = self.crank('build', self.source('fn main() { }\n', 'none.crk'), '--target', 'wasm', '--wasm-backend', backend,
+                                  '--component', '-o', self.out, status=1)
+                self.assertIn('E217: --component needs an export extern "C" fn', done)
+
     @unittest.skipUnless(shutil.which('node'), 'needs node')
     def test_canonical_entry_points(self):
         host = self.source(NODE, 'host.mjs')

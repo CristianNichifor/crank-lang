@@ -1,4 +1,5 @@
 """Slice C1 of docs/design/concurrency-design.md on the four backends."""
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -11,7 +12,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"
 PROGRAM = "program.exe" if WINDOWS else "program"
+THREADED = ("--target", "native", "--threads", "4")
 sys.path.insert(0, str(ROOT))
+from tests.program_runs import crank_here  # noqa: E402
 FIXTURE = ROOT / "tests" / "pass" / "task-scope.crk"
 SELECTED = ROOT / "tests" / "exit" / "task-scope-selected-error.crk"
 CANCEL = ROOT / "tests" / "pass" / "task-cancel.crk"
@@ -90,12 +93,38 @@ def run(*command, check=True):
 
 
 def uni(*arguments, check=True):
-    return run(sys.executable, ROOT / "crank", *arguments, check=check)
+    if arguments[0] == "test": return run(sys.executable, ROOT / "crank", *arguments, check=check)
+    done = crank_here(*arguments)
+    if check and done.returncode:
+        raise AssertionError(f"{arguments}: {done.stdout}{done.stderr}")
+    return done
 
 
 def build(source, folder, *options):
     uni("build", "-o", folder, *options, source)
     return Path(folder)
+
+
+def interpreted(source):
+    """The lines that a program prints in the interpreter. It runs once for all tests of these."""
+    return list(_interpreted(source, source.read_text()))
+
+
+@lru_cache(maxsize=None)
+def _interpreted(source, _text):
+    return tuple(line for line in uni("run", source).stdout.splitlines() if "interpreter steps" not in line)
+
+
+def built(source, *options):
+    """A build that several tests of the program read and run; none may change it."""
+    return _built(source, source.read_text(), options)
+
+
+@lru_cache(maxsize=None)
+def _built(source, _text, options):
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    return build(source, folder.name, *options)
 
 
 def pool_symbols(native):
@@ -115,6 +144,9 @@ def pool_symbols(native):
 class TaskScopeTest(unittest.TestCase):
     def test_four_backends_agree(self):
         self.agree(FIXTURE, ["lends 411", "caught -3"])
+        # uni runs the command in this process; once as a user does.
+        done = run(sys.executable, ROOT / "crank", "run", FIXTURE)
+        self.assertEqual([line for line in done.stdout.splitlines() if "interpreter steps" not in line], interpreted(FIXTURE))
 
     def test_cancellation_agrees_on_four_backends(self):
         self.agree(CANCEL, ["21", "103", "-1", "18"])
@@ -199,7 +231,7 @@ class TaskScopeTest(unittest.TestCase):
 
     def test_threaded_native_matches_the_sequential_executor(self):
         self.agree(PARALLEL, ["fan 4359862068", "failing -1", "many 80630561998"])
-        interpreter = [line for line in uni("run", PARALLEL).stdout.splitlines() if "interpreter steps" not in line]
+        interpreter = interpreted(PARALLEL)
         with tempfile.TemporaryDirectory() as folder:
             for threads in ("1", "4"):
                 native = build(PARALLEL, Path(folder) / threads, "--target", "native", "--threads", threads)
@@ -212,8 +244,8 @@ class TaskScopeTest(unittest.TestCase):
                 self.assertEqual(len(pools), 1, "one pool definition per program")
                 self.assertIn(pools[0], ("D", "d") if darwin else ("B", "b"))
             for fixture in (FIXTURE, SELECTED, ARGUMENTS):
-                plain = build(fixture, Path(folder) / "plain", "--target", "native")
-                threaded = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+                plain = built(fixture, "--target", "native")
+                threaded = built(fixture, *THREADED)
                 expected = run(plain / PROGRAM, check=False)
                 done = run(threaded / PROGRAM, check=False)
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (expected.returncode, expected.stdout, expected.stderr), fixture.name)
@@ -223,12 +255,12 @@ class TaskScopeTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as folder:
                 fixture = Path(folder) / "sequential.crk"
                 fixture.write_text(source)
-                native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+                native = built(fixture, *THREADED)
                 text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
                 executors = re.findall(r"uni_task_group\(u_task_group\w*, \d+, (u_\w+)\)", text)
                 for executor in set(executors): self.assertRegex(text, rf"uni_u8 {executor} = u_\w+;")
                 self.assertEqual(run(native / PROGRAM).stdout.splitlines(),
-                                 [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line])
+                                 interpreted(fixture))
 
     def test_only_primitive_arrays_get_the_scalar_argument_rule(self):
         from crank_lang.frontend.frontend import BOOL, TASK_CANCEL, TASK_EXECUTOR, Ty
@@ -320,7 +352,7 @@ fn main(host: Host) {
             fixture = Path(folder) / "small.crk"
             fixture.write_text(source)
             self.agree(fixture, ["fan 4883"])
-            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            native = built(fixture, *THREADED)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertIn("uni_task_group(u_task_group", text)
             self.assertEqual(text.count("typedef struct { uni_task task;"), 2, "only the loop callee gets a task frame")
@@ -330,7 +362,7 @@ fn main(host: Host) {
         expected = ["owned 308", "moved 4494", "closures 567590"]
         self.agree(ALLOCATING, expected)
         with tempfile.TemporaryDirectory() as folder:
-            native = build(ALLOCATING, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            native = built(ALLOCATING, *THREADED)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertEqual(text.count("uni_task_group(u_task_group"), 3, "owned results, moved arguments and closures")
             self.assertEqual(run(native / PROGRAM).stdout.splitlines(), expected)
@@ -340,13 +372,12 @@ fn main(host: Host) {
 
     def batches(self, fixture, *flags):
         """The pooled batch sizes of the threaded build, after it and every backend agreed on the output."""
-        expected = [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line]
+        expected = interpreted(fixture)
         self.agree(fixture, expected)
-        with tempfile.TemporaryDirectory() as folder:
-            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4", *flags)
-            self.assertEqual(run(native / PROGRAM).stdout.splitlines(), expected)
-            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
-            return sorted(int(size) for size in re.findall(r"uni_task_group\(u_task_group\w*, (\d+), u_\w+\)", text))
+        native = built(fixture, *THREADED, *flags)
+        self.assertEqual(run(native / PROGRAM).stdout.splitlines(), expected)
+        text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+        return sorted(int(size) for size in re.findall(r"uni_task_group\(u_task_group\w*, (\d+), u_\w+\)", text))
 
     def test_tasks_with_scopes_and_buffers_of_their_own_go_to_the_pool(self):
         self.assertEqual(self.batches(NESTED), [2, 2, 2])
@@ -439,7 +470,7 @@ fn main(host: Host) {
             fixture.write_text(source)
             expected = ["noisy 5", "noisy 6", "fan 26"]
             self.agree(fixture, expected)
-            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            native = built(fixture, *THREADED)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertEqual(re.findall(r"uni_task_group\(u_task_group\w*, (\d+),", text), ["1"], "only the fold")
             self.assertEqual(run(native / PROGRAM).stdout.splitlines(), expected)
@@ -449,7 +480,7 @@ fn main(host: Host) {
         self.assertEqual([line for line in expected if line.startswith("drop")], [f"drop {i}" for i in range(1, 10)])
         self.agree(DROP_OUTPUT, expected)
         with tempfile.TemporaryDirectory() as folder:
-            native = build(DROP_OUTPUT, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            native = built(DROP_OUTPUT, *THREADED)
             for _ in range(5): self.assertEqual(run(native / PROGRAM).stdout.splitlines(), expected)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             # The two quiet tasks of mixed() are the only batch left.
@@ -488,7 +519,7 @@ fn main(host: Host) {
             fixture = Path(folder) / "closure-cost.crk"
             fixture.write_text(source)
             self.agree(fixture, ["fan 862"])
-            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            native = built(fixture, *THREADED)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertIn("uni_task_group(u_task_group", text)
             self.assertEqual(text.count("typedef struct { uni_task task;"), 1, "only the looping closure gets a task frame")
@@ -512,7 +543,7 @@ fn main(host: Host) {
                                (ROOT / "tests/fixtures/sync-channel-records.crk").read_text())
             done = uni("test", fixture, "--backend", "all")
             self.assertNotIn("SKIP", done.stdout)
-            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            native = built(fixture, *THREADED)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertRegex(text, r"uni_task_group\(u_task_group_\d+, 2,")
             self.assertEqual(run(native / PROGRAM).stdout, "0\n")
@@ -534,7 +565,7 @@ fn main(host: Host) {
                 source = Path(folder) / f"{name}.crk"
                 source.write_text((ROOT / "tests" / "pass" / f"{name}.crk").read_text()
                                   .replace("const ROUNDS: i64 = 1000\n", "const ROUNDS: i64 = 100000\n"))
-                native = build(source, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+                native = built(source, *THREADED)
                 text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
                 self.assertIn("uni_task_group(u_task_group", text)
                 done = self.sanitized(native)
@@ -574,11 +605,10 @@ fn main(host: Host) {
 
     def race_free(self, fixture):
         """ThreadSanitizer over the threaded build. Skipped where Clang has no TSan runtime."""
-        expected = [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line]
-        with tempfile.TemporaryDirectory() as folder:
-            done = self.sanitized(build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4"))
-            self.assertNotIn("ThreadSanitizer", done.stderr)
-            self.assertEqual(done.stdout.splitlines(), expected)
+        expected = interpreted(fixture)
+        done = self.sanitized(built(fixture, *THREADED))
+        self.assertNotIn("ThreadSanitizer", done.stderr)
+        self.assertEqual(done.stdout.splitlines(), expected)
 
     def sanitized(self, native):
         if WINDOWS:
@@ -597,7 +627,7 @@ fn main(host: Host) {
         expected = ["300 600 300 600", "1200 1500 300 600", "300 600 300 600", "300 600"]
         self.agree(HIDDEN, expected)
         with tempfile.TemporaryDirectory() as folder:
-            native = build(HIDDEN, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            native = built(HIDDEN, *THREADED)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertEqual(re.findall(r"uni_task_group\(u_task_group_\d+, (\d+)", text), ["2"])
             done = self.sanitized(native)
@@ -607,8 +637,7 @@ fn main(host: Host) {
     def test_the_body_of_a_trait_method_decides(self):
         fixture = ROOT / "tests" / "pass" / "task-trait-methods.crk"
         self.assertEqual(self.batches(fixture), [2])
-        with tempfile.TemporaryDirectory() as folder:
-            self.assertNotIn("ThreadSanitizer", self.sanitized(build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")).stderr)
+        self.assertNotIn("ThreadSanitizer", self.sanitized(built(fixture, *THREADED)).stderr)
 
     def test_two_tasks_never_share_an_arena_slot(self):
         """The second line of defence: with the decision switched off, the same tasks open arenas
@@ -664,7 +693,7 @@ fn main(host: Host) -> task.Error!void {
         expected = ["qualified 2215894185378308076", "shout 5", "shout 6", "effects 11", "reached 1000000"]
         self.agree(QUALIFIED, expected)
         with tempfile.TemporaryDirectory() as folder:
-            native = build(QUALIFIED, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            native = built(QUALIFIED, *THREADED)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertEqual(text.count("uni_task_group(u_task_group"), 2, "the builtin fan-out and the reached loop, not the effect")
             self.assertEqual(text.count("typedef struct { uni_task task;"), 5, "three builtin spawns and two reached loops")
@@ -698,8 +727,8 @@ fn main(host: Host) -> task.Error!void {
         with tempfile.TemporaryDirectory() as folder:
             fixture = Path(folder) / "batch.crk"
             fixture.write_text(source)
-            plain = build(fixture, Path(folder) / "plain", "--target", "native")
-            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            plain = built(fixture, "--target", "native")
+            native = built(fixture, *THREADED)
             text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
             self.assertEqual(text.count("uni_task_group(u_task_group"), 1, "only the run of four is pooled")
             self.assertEqual(run(native / PROGRAM).stdout, run(plain / PROGRAM).stdout)
@@ -735,7 +764,7 @@ export fn fan(executor: task.Executor, base: i64) -> Error!i64 {
             fixture = Path(folder) / "main.crk"
             fixture.write_text('import fanlib.{fan}\n\nfn main(host: Host) {\n    print("fan", fan(task.parallel(host), 3) catch -1)\n}\n')
             self.agree(fixture, ["fan 41"])
-            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            native = built(fixture, *THREADED)
             self.assertEqual(run(native / PROGRAM).stdout, "fan 41\n")
 
     def test_spawn_argument_errors_point_at_the_spawn(self):
@@ -749,14 +778,12 @@ export fn fan(executor: task.Executor, base: i64) -> Error!i64 {
             self.assertEqual(output.count("error["), 1, name)
 
     def agree(self, fixture, expected):
-        interpreter = [line for line in uni("run", fixture).stdout.splitlines() if "interpreter steps" not in line]
+        interpreter = interpreted(fixture)
         for line in expected: self.assertIn(line, interpreter)
-        with tempfile.TemporaryDirectory() as folder:
-            native = build(fixture, Path(folder) / "native", "--target", "native")
-            self.assertEqual(run(native / PROGRAM).stdout.splitlines(), interpreter, "native")
-            for backend in ("clang", "direct"):
-                wasm = build(fixture, Path(folder) / backend, "--target", "wasm", "--wasm-backend", backend)
-                self.assertEqual(run("node", ROOT / "runtime/js/wasm-call.mjs", wasm, "__run").stdout.splitlines(), interpreter, backend)
+        self.assertEqual(run(built(fixture, "--target", "native") / PROGRAM).stdout.splitlines(), interpreter, "native")
+        for backend in ("clang", "direct"):
+            wasm = built(fixture, "--target", "wasm", "--wasm-backend", backend)
+            self.assertEqual(run("node", ROOT / "runtime/js/wasm-call.mjs", wasm, "__run").stdout.splitlines(), interpreter, backend)
 
     def test_selected_error_is_the_lowest_failing_spawn_index(self):
         expected = (1, "10\nstep two failed\n")

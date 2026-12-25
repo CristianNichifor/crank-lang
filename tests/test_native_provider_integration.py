@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import resource
 import shutil
 import signal
 import subprocess
@@ -15,6 +14,7 @@ from crank_lang.backends.c.backend import CBackend, build
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path
+from crank_lang.tooling.child_process import no_core_dump
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
@@ -85,10 +85,6 @@ ADAPTERS = '''export extern "C" fn pure_probe()->i32 {return 31}
 fn main() {assert_equal(probe(),42)}
 test "provider adapter" {assert_equal(probe(),42)}
 '''
-
-
-def no_core_dump():
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
 @unittest.skipUnless(CLANG, 'clang required')

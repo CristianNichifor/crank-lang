@@ -1742,6 +1742,20 @@ for (const path of process.argv.slice(1)) {
         locations = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', total)
         self.assertEqual([tuple(int(v, 16) for v in loc) for loc in locations], [(start, high, 1)])
 
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_a_wide_constant_of_an_inlined_call_has_a_location(self):
+        source = self.root / 'main.crk'
+        source.write_text("""fn next(value: i64) -> i64 {
+    let result = int.wrapping_add(value, 1)
+    return result
+}
+export extern "C" fn wide() -> i64 { return next(-5000000000) }
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertIn('DW_OP_consts -5000000000, DW_OP_stack_value', info)
+
     @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
     def test_inline_scopes_expose_nested_calls_and_reused_live_locals(self):
         source = self.root / 'main.crk'

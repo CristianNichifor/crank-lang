@@ -2422,7 +2422,7 @@ class CBackend(NativeBoundsFacts):
             byte_slices = left_type == right_type == Ty("slice", Ty("u8"))
             if byte_slices:
                 self.line("#ifndef __wasm__")
-                self.line('_Static_assert(sizeof(size_t) >= sizeof(uni_u64), "slice length does not fit size_t");')
+                self.line('_Static_assert(sizeof(__SIZE_TYPE__) >= sizeof(uni_u64), "slice length does not fit size_t");')
                 self.line("#endif")
                 # Keys are mostly short: up to 16 bytes compare as two
                 # overlapping words inline instead of calling memcmp. Wasm
@@ -6543,8 +6543,11 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         artifacts.append(dest)
         if emitter.component:
             from crank_lang.backends.shared.wasm_clock_component import build_component
+            try: wrapped, wit = build_component(dest.read_bytes(), world)
+            except ValueError:  # E217 leaves no part of the refused build
+                for written in artifacts: written.unlink(missing_ok=True)
+                raise
             artifacts.append(output / "module.component.wasm")
-            wrapped, wit = build_component(dest.read_bytes(), world)
             artifacts[-1].write_bytes(wrapped)
             (output / "module.wit").write_text(wit)
         if emitter.profile == "freestanding" or wasm_memory_pages is not None:

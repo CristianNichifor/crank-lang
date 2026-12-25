@@ -9,8 +9,7 @@ import sys
 import tempfile
 import unittest
 
-if os.name == 'posix':
-    import resource
+from crank_lang.tooling.child_process import no_core_dump
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
@@ -138,10 +137,6 @@ func main() {
 '''
 
 
-def no_core():
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-
-
 class CExportTestCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -151,7 +146,7 @@ class CExportTestCase(unittest.TestCase):
 
     def run_tool(self, *command, **options):
         return subprocess.run([str(part) for part in command], capture_output=True, text=True, timeout=300, cwd=self.root,
-                              preexec_fn=no_core if os.name == 'posix' else None, **options)
+                              preexec_fn=no_core_dump if os.name == 'posix' else None, **options)
 
     def crank(self, *arguments, status=0):
         done = self.run_tool(sys.executable, ROOT / 'crank', *arguments)

@@ -432,7 +432,7 @@ def _instructions(body, seen=None):
     """Walk one function body; seen, when given, counts each opcode."""
     for _ in range(body.leb()):
         body.leb()  # Count of adjacent locals with this value type.
-        if body.byte() not in _VALUE_TYPES:
+        if body.byte() not in (_VALUE_TYPES if seen is None else _VALUE_TYPES | {0x7b}):
             raise ValueError("unsupported Wasm local type")
 
     depth, previous = 1, None
@@ -485,6 +485,12 @@ def _instructions(body, seen=None):
                     raise ValueError("unsupported Wasm memory index")
             elif extension > 7:         # only numeric saturating conversions
                 raise ValueError(f"unsupported Wasm 0xfc opcode {extension}")
+        elif opcode == 0x11 and seen is not None:  # call_indirect: a type and a table
+            body.leb()
+            body.leb()
+        elif opcode == 0xfd and seen is not None:
+            from crank_lang.backends.direct_wasm.wasm_code import _vector
+            _, body.pos = _vector(body.data, body.pos)
         elif opcode not in (0x00, 0x01, 0x05, 0x0f, 0x1a, 0x1b) and not 0x45 <= opcode <= 0xc4:
             raise ValueError(f"unsupported Wasm opcode 0x{opcode:02x}")
     if body:

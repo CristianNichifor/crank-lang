@@ -2052,6 +2052,9 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         profile_verified = verify_freestanding_wasm(binary, fixed_memory=emitter.region_only)
     if wasm_memory_pages is not None:
         memory_verified = verify_wasm_memory(binary, wasm_memory_pages)
+    if component:  # before a file is written: E217 for a host call that a component has not
+        from crank_lang.backends.shared.wasm_clock_component import build_component
+        wrapped, wit = build_component(binary, world)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
@@ -2079,9 +2082,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     if uses_simd:
         artifacts.append(features)
     if component:
-        from crank_lang.backends.shared.wasm_clock_component import build_component
         artifacts.append(output / "module.component.wasm")
-        wrapped, wit = build_component(binary, world)
         artifacts[-1].write_bytes(wrapped)
     if no_trap:
         artifacts.append(no_trap_wasm_evidence(output, binary))

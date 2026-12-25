@@ -3121,8 +3121,8 @@ check and build in a fresh temporary directory. The two copies of
 `build.json` must match byte for byte, including the compiler and source
 digests, lock identity, recorded tool versions, flags and output digests.
 Each build's output digests must match its actual artifacts. The check
-excludes the machine-specific make rule `module.d` and never runs commands
-from `build.json`. A mismatch fails the command with E817. Only the first
+excludes the machine-specific make rule `module.d` and link receipt
+`module.native.json`, and never runs commands from `build.json`. A mismatch fails the command with E817. Only the first
 build's output remains.
 
 Source files end in `.crk`, and an import of `name` resolves `name.crk`, or the file

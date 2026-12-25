@@ -14,11 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from check_wasi import wasi_command  # noqa: E402
+from check_wasi import wasi_command, wasmtime_package  # noqa: E402
 from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports  # noqa: E402
 from crank_lang.frontend.frontend import Fault  # noqa: E402
 from crank_lang.frontend.modules import compile_path  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
+from tests.program_runs import Interpreted, WasiRuns  # noqa: E402
 
 APPLICATION = ROOT / "applications/kv"
 BACKENDS = ("clang", "direct")
@@ -55,6 +56,10 @@ class StoreTests(unittest.TestCase):
                               *((f"{b}-wasi", (*wasm[b], "--wasi")) for b in BACKENDS)):
             built = crank("build", APPLICATION / "main.crk", "--release", *options, "-o", cls.folder / name)
             assert built.returncode == 0, built.stderr
+        # Each of these compiles the program once for all of its runs.
+        cls.compiled = {"interpreter": Interpreted(APPLICATION / "main.crk", 20_000_000)}
+        if wasmtime_package():
+            cls.compiled |= {f"{b}-wasi": WasiRuns(cls.folder / f"{b}-wasi/module.wasm") for b in BACKENDS}
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -73,6 +78,13 @@ class StoreTests(unittest.TestCase):
 
     def kv(self, way, *words, given=b""):
         """Status, output and what the program says about it."""
+        if way in self.compiled:
+            status, output, said = self.compiled[way].run(("s.kv", *map(str, words)), given, self.root)
+            return status, output.decode(), said.decode()
+        return self.started(way, *words, given=given)
+
+    def started(self, way, *words, given=b""):
+        """The same from a command of its own."""
         run = subprocess.run([str(word) for word in self.command(way, ("s.kv", *words))], cwd=self.root, input=given,
                              capture_output=True, timeout=120)
         # Node warns about node:wasi.
@@ -80,10 +92,12 @@ class StoreTests(unittest.TestCase):
         return run.returncode, run.stdout.decode(), "".join(said)
 
     def test_every_command_and_the_same_bytes_on_every_backend(self):
+        missing = (2, "", "kv: no such file or directory\n")
+        for way in ("interpreter", *(f"{b}-wasi" for b in BACKENDS)): self.assertEqual(self.started(way, "list"), missing, way)
         for way in self.ALL:
             with self.subTest(way):
                 self.store.unlink(missing_ok=True)
-                self.assertEqual(self.kv(way, "list"), (2, "", "kv: no such file or directory\n"))
+                self.assertEqual(self.kv(way, "list"), missing)
                 for words, *expected in (
                         (("set", "tulip", "red"), 0, "", ""), (("set", "rose", "white, or not"), 0, "", ""),
                         (("set", "tulip", "yellow"), 0, "", ""), (("get", "tulip"), 0, "yellow\n", ""),

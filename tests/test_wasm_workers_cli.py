@@ -177,6 +177,18 @@ fn main(host: Host) -> i32 {
             self.assertIn('project uses threads', refused.stderr)
             self.assertEqual(refused.stdout, '')
 
+    def test_c_exports_and_imports_are_refused_where_they_are_declared(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'library.crk'
+            for text, code in (('export extern "C" fn nothing() { }\n', 'E209'), ('extern "C" fn nothing();\n', 'E212')):
+                source.write_text(text + PROGRAM)
+                for backend in ('direct', 'clang') if TOOLCHAIN else ('direct',):
+                    with self.subTest(code=code, backend=backend):
+                        refused = self.cli(folder, 'run-wasm-workers', source.name, '--wasm-backend', backend)
+                        self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+                        self.assertIn('library.crk:1:', refused.stderr)
+                        self.assertIn(f'error[{code}]', refused.stderr)
+
     def test_direct_refuses_effects_and_loan_conflicts(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'bad.crk'

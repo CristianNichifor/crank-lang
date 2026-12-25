@@ -83,6 +83,32 @@ def whole(path, warnings=None):
     return shown(diagnostics)
 
 
+def contents(folder):
+    """What the files of a small folder hold, without the caches of the compiler."""
+    found = []
+    for at, folders, files in os.walk(folder):
+        if ".crank-cache" in folders: folders.remove(".crank-cache")
+        for path in (Path(at) / name for name in folders + files):
+            if path.is_symlink(): found.append((str(path.relative_to(folder)), os.readlink(path)))
+            elif path.is_file(): found.append((str(path.relative_to(folder)), path.read_bytes()))
+    return frozenset(found)
+
+
+_WHOLE = {}
+
+
+def whole_of(folder):
+    """whole of folder/main.crk and its warnings. The tests go back to the same files again and again,
+    each in a folder of its own; the ordinary check, which keeps nothing, runs once for the same files."""
+    key = contents(folder)
+    if key not in _WHOLE:
+        warnings = []
+        _WHOLE[key] = str(folder), whole(folder / "main.crk", warnings), warnings
+    before, *answers = _WHOLE[key]
+    return [[tuple(part.replace(before, str(folder)) if isinstance(part, str) else part for part in each) for each in answer]
+            for answer in answers]
+
+
 def alone(path):
     """What the store finds by itself: the first fault of a module, "ok", or why it needs the whole program."""
     store = ModuleStore(path)
@@ -133,8 +159,7 @@ class ModuleStoreTests(unittest.TestCase):
 
     def check(self):
         """One check of the store, compared with an ordinary one; the names of the modules it read again."""
-        warnings = []
-        found, expected = self.store.check(), whole(self.folder / "main.crk", warnings)
+        found, (expected, warnings) = self.store.check(), whole_of(self.folder)
         self.assertEqual(shown(found.diagnostics), expected)
         if not expected: self.assertEqual(shown(found.warnings), warnings)
         # The store must also come to the verdict by itself.
@@ -498,11 +523,11 @@ class ModuleStoreTests(unittest.TestCase):
 
     def test_interfaces_are_those_of_the_whole_program(self):
         # The facts of a module from the facts of its imports, against the facts from all their bodies.
-        compared = set()
+        # One store for all of them: it checks a module once, as after an edit of main.crk.
+        compared, store = set(), self.store
+        self.write("crank.toml", '[permissions]\nproject = []\n')  # the uses of the host are facts only under a table
         for path in sorted((ROOT / "core").glob("*.crk")):
             self.write("main.crk", f'import "core:{path.stem}" as it\nfn main() {{ }}\n')
-            self.write("crank.toml", '[permissions]\nproject = []\n')  # the uses of the host are facts only under a table
-            store = ModuleStore(self.folder / "main.crk")
             self.assertIsNone(store.check().whole, path.stem)
             for file, module in store.modules.items():
                 if file in compared or file.parent == self.folder: continue

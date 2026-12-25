@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from crank_lang.frontend.frontend import Fault
+from crank_lang.tooling.child_process import no_core_dump
 from tests.test_dir_capabilities import BACKENDS, build_tree, crank
 from tools.checks.conformance import checked
 
@@ -230,7 +231,7 @@ class ReplaceTests(HostileTests):
         program = str(self.commands['native'][0])
         for _ in range(3):
             run = subprocess.run([program, 'pplain.txt'], cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
-                                 preexec_fn=lambda: (resource.setrlimit(resource.RLIMIT_CORE, (0, 0)), resource.setrlimit(resource.RLIMIT_FSIZE, (2, 2))))
+                                 preexec_fn=lambda: (no_core_dump(), resource.setrlimit(resource.RLIMIT_FSIZE, (2, 2))))
             self.assertEqual(run.returncode, -signal.SIGXFSZ)
             self.assertEqual((root / 'plain.txt').read_text(), 'plain\n')
         left = sorted(path.name for path in root.glob('.crank-*'))

@@ -9,7 +9,7 @@ import tempfile
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.shared.backend_arena import reached_program
-from crank_lang.backends.shared.wasm_work import check_io_workers, work_batch, work_owner
+from crank_lang.backends.shared.wasm_work import check_io_workers, require_worker_program, work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import HOST_NETWORK_GRANT_INTRINSICS, FLOAT_BITS_INTRINSICS, NUMBERS, TASK_CANCEL, TIME_CLOCK, core_module_path, expression_children
 from crank_lang.frontend.traits import source_name
@@ -160,8 +160,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
     """Restrict the bridge to nonrecursive, allocation-free task groups."""
     if 'main' not in ir.functions or ir.functions['main'].attrs['return'].name != 'i32':
         raise ValueError('expected main(host: Host) -> i32')
-    if ir.foreign_functions or ir.native_providers or ir.exports:
-        raise ValueError('foreign functions, providers and C exports are unsupported')
+    require_worker_program(ir)
     uses = HostUses(ir)
     live = uses.reachable(['main'])
     if network:

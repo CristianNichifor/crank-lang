@@ -756,6 +756,12 @@ static __attribute__((noinline, unused)) void uni_integer(uni_i64 x, int is_unsi
     if (negative) *--start = '-';
     fwrite(start, 1, (size_t)(end - start), stdout);
 }
+#else
+/* The four functions a freestanding object may need of its embedder; no header declares them here. */
+void *memcpy(void *, const void *, __SIZE_TYPE__);
+void *memmove(void *, const void *, __SIZE_TYPE__);
+void *memset(void *, int, __SIZE_TYPE__);
+int memcmp(const void *, const void *, __SIZE_TYPE__);
 #endif
 #if defined(__wasm__) || defined(UNI_FREESTANDING)
 static __attribute__((unused)) void uni_trap(void) { __builtin_trap(); }

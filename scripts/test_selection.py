@@ -204,6 +204,8 @@ def batches(picked, times, jobs):
 
 def run_part(names, part, parts):
     """Run every parts-th test of the modules, starting with test number part; True when all pass."""
+    from crank_lang.tooling.child_process import no_core_dump
+    no_core_dump()  # as conftest.py does for pytest: a program that traps on purpose is not to wait for a collector
     tests = list(flatten(unittest.defaultTestLoader.loadTestsFromNames(names)))[part::parts]
     return unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests)).wasSuccessful()
 
