@@ -251,6 +251,20 @@ fn main() {}
                 self.assertEqual(first.code, "E103")
                 self.assertTrue(first.hint.endswith(hint), first.hint)
 
+    def test_try_and_catch_on_one_call_name_the_try(self):
+        head = "error Error { Bad }\nfn f() -> Error!void { fail Error.Bad }\nfn g() -> Error!u32 { fail Error.Bad }\n"
+        told = ("E151", "try hands on the error of this call, so catch has none to handle",
+                "Write f(...) catch ... without try, or try f(...) without catch.")
+        for body in ("try f() catch |why| { print(1) }", "try f() catch { return }", "try f() catch print(2)", "print(try g() catch 5)",
+                     "let x = try g() catch |why| { fail why }\nprint(x)", "let x = try g() catch return\nprint(x)",
+                     "let x: u32 = (try g()) catch 5\nprint(x)", "mut x: u32 = 1\nx = try g() catch { return }\nprint(x)"):
+            with self.subTest(body):
+                found = faults(f"{head}fn main() -> Error!void {{\n{body}\n}}\n")
+                self.assertEqual([(d.code, d.message, d.hint) for d in found], [told])
+                self.assertEqual(faults(f"{head}fn main() -> Error!void {{\n{body.replace('try ', '')}\n}}\n"), [])
+                # A function that cannot fail keeps its own message.
+                self.assertEqual(faults(f"{head}fn main() {{\ntry f() catch {{ return }}\n}}\n")[0].message, "try requires an error-returning function")
+
 
 @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "Clang and Node required")
 class LevelReportTests(unittest.TestCase):

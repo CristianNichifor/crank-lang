@@ -4072,6 +4072,11 @@ class Checker(ViewTypes):
             nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_INSTANT, TIME_DURATION} else ty
             expected, found = self.distinct_names(nominal(want), nominal(got))
             self.fail("E103", f"Expected {expected}, found {found}", node, hint)
+    def refuse_try_catch(self, operand):
+        """E151 for the operand of a catch whose error a try has handled."""
+        if operand.kind == "prefix" and operand.value == "try":
+            self.fail("E151", "try hands on the error of this call, so catch has none to handle", operand,
+                      "Write f(...) catch ... without try, or try f(...) without catch.")
     def copy_hint(self, want, got):
         """How to copy an enum, record or array out of a borrow. No cast does it, and other mismatches with a borrow have no help."""
         if got != Ty("ref", want) or not self.plain_value(want): return ""
@@ -4951,6 +4956,7 @@ class Checker(ViewTypes):
                 if decl and decl.attrs.get("exclusive_fields"):
                     init.attrs["exclusive_slot"] = True
             ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
+            if ty.name != "error" and n.attrs.get("catch_held"): self.refuse_try_catch(init)
             want = declared or ty
             self.valid_type(want, n, allow_slice=True, allow_fallible_view=True)
             if (want.name == "slice" or borrowed_type(want) or self.view_result(want)) and n.attrs["mutable"]:
@@ -5674,7 +5680,9 @@ class Checker(ViewTypes):
                 elif self.distinct or at.size is not None or bt.size is not None:
                     self.number_operand(at, n, n.value); self.number_operand(bt, n, n.value)
             if n.value == "catch":
-                if at.name != "error": self.fail("E151", "catch requires an error union", n)
+                if at.name != "error":
+                    self.refuse_try_catch(a)
+                    self.fail("E151", "catch requires an error union", n)
                 self.expect_type(at.elem, bt, b); return at.elem
             if n.value in {"==", "!="} and any(borrowed_type(t) for t in (at, bt)):
                 self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
