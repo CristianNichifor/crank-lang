@@ -63,3 +63,30 @@ test "a failure leaves the buffer as it was" {
     try format.append(mut line, 7 as u8)
     assert_equal(line, "ab7")
 }
+
+test "what fits in the spare capacity needs no memory" {
+    mut heap = system_allocator()
+    for spare in 1..32 {
+        mut space = try arena(mut heap, 80)
+        mut line = try buffer.reserve(u8, mut space, 64)
+        try buffer.extend(mut line, 64 - spare, 'a')
+        try format.append(mut line, 7 as u8)
+        assert_equal(line.len, 65 - spare)
+        assert_equal(line[64 - spare], '7')
+        assert_equal(line[63 - spare], 'a')
+        assert_equal(buffer.capacity(line), 64)
+    }
+    mut space = try arena(mut heap, 80)
+    mut line = try buffer.reserve(u8, mut space, 64)
+    try buffer.append(mut line, "ab")
+    try format.append(mut line, Row { count: 40 })
+    assert_equal(line, "abxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    buffer.truncate(mut line, 2)
+    try format.append(mut line, Row { count: 62 })
+    assert_equal(line.len, 64)
+    mut failed = false
+    buffer.truncate(mut line, 2)
+    format.append(mut line, Row { count: 63 }) catch |why| { failed = why == format.AppendError.OutOfMemory }
+    assert(failed)
+    assert_equal(line, "ab")
+}
