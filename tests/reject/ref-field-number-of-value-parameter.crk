@@ -1,0 +1,9 @@
+// expect: E713
+// A reference to a number inside a parameter passed by value cannot be returned.
+type Cursor { text: []u8, at: usize }
+
+type At { n: ref usize }
+
+fn bad(cursor: Cursor) -> At { return At { n: ref cursor.at } }
+
+fn main() { }

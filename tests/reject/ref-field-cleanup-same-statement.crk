@@ -1,0 +1,37 @@
+// expect: E715
+// A record whose Cleanup reads a reference uses it until it is destroyed, after the statement of its last use.
+import "base:cleanup"
+import "base:mem"
+
+error Error { include mem.Error, No }
+
+type Machine { id: u64, names: Buffer(u8) }
+
+type Options { depth: u64 }
+
+type Run { machine: ref Machine, options: ref Options }
+
+fn new_machine(id: u64) -> Error!Machine {
+    mut heap = system_allocator()
+    mut names = try buffer.reserve(u8, mut heap, 4)
+    try buffer.push(mut names, id as u8)
+    return Machine { id, names: move names }
+}
+
+fn go(run: ref Run) -> u64 { return run.machine.id + run.options.depth }
+
+fn eat(machine: Machine) { }
+
+type Guard { machine: ref Machine, n: u64 }
+
+impl cleanup.Cleanup for Guard {
+    fn cleanup(self: mut Self) { print("guard ends", self.machine.id) }
+}
+
+fn eat_both(n: u64, machine: Machine) { }
+
+fn main() -> Error!void {
+    let m = try new_machine(1)
+    let g = Guard { machine: ref m, n: 1 }
+    eat_both(g.n, move m)
+}

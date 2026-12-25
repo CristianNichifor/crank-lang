@@ -1,0 +1,12 @@
+// expect: E715
+// A number that a record refers to is not written while the record is used.
+type At { n: ref u64 }
+
+fn make(n: ref u64) -> At { return At { n: ref n } }
+
+fn main() {
+    mut n: u64 = 2
+    let at = make(n)
+    n = 7
+    print(at.n)
+}

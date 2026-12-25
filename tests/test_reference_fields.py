@@ -1,0 +1,251 @@
+"""Records with `ref T` fields (docs/reference/stored-views.md, "Reference fields").
+
+The fixture tests/pass/reference-fields.crk holds what is accepted, tests/reject/ref-field-*.crk
+and mut-field-*.crk one refused program each. Here are the texts of the messages, the doors
+that would give an optional reference, the module boundary, the tools, and the random
+programs of tools/checks/ownership_programs.py with such records.
+"""
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from crank_lang.frontend.frontend import Fault
+from tools.checks import ownership_programs as programs
+from tools.checks.conformance import checked
+
+ROOT = Path(__file__).resolve().parents[1]
+CRANK = ROOT / 'crank'
+FIXTURE = ROOT / 'tests' / 'pass' / 'reference-fields.crk'
+TYPES = """type Options { depth: u64 }
+type Pick { item: ref Options }
+type Count { count: u64, r: ref u64 }
+type Slot { box: Options, r: ref Options }
+fn count(c: u64, n: ref u64) -> Count { return Count { count: c, r: ref n } }
+"""
+LIBRARY = """pub type Options { depth: u64 }
+pub type Pick { private item: ref Options, n: u64 }
+export fn pick(o: ref Options) -> Pick { return Pick { item: ref o, n: 1 } }
+export fn depth(p: ref Pick) -> u64 { return p.item.depth }
+"""
+
+
+def drive(*body):
+    return {'drive': ([], 'void', False, list(body))}
+
+
+class ReferenceFieldTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def fault(self, body, types=TYPES):
+        path = self.root / 'main.crk'
+        path.write_text(types + body, encoding='utf-8')
+        with self.assertRaises(Fault, msg=body) as caught:
+            checked(path)
+        return caught.exception.diagnostic
+
+    def refused(self, code, body, types=TYPES):
+        found = self.fault(body, types)
+        self.assertEqual(found.code, code, f'{body}\n{found.message}')
+        return found
+
+    def crank(self, *words, cwd=None):
+        return subprocess.run([sys.executable, CRANK, *words], capture_output=True, text=True, cwd=cwd or ROOT,
+                              stdin=subprocess.DEVNULL)
+
+    def test_the_fixture_gives_one_output_on_every_backend(self):
+        expected = ['machine ends 1', 'machine ends 3', 'machine ends 6', 'machine ends 5', '19 35 12 434 298 65',
+                    'guard ends 8', 'machine ends 8', 'machine ends 9', 'guard ends 8', 'machine ends 8', 'machine ends 1',
+                    '18 true 0 11 12 6 17']
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                run = self.crank('run', '--backend', backend, FIXTURE)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(run.stdout.splitlines()[:len(expected)], expected)
+
+    def test_a_literal_names_the_place_with_ref_and_the_help_shows_how(self):
+        start = 'fn main() { let o = Options { depth: 1 } '
+        found = self.refused('E714', start + 'let p = Pick { item: o } print(p.item.depth) }\n')
+        self.assertIn('Write item: ref o.', found.hint)
+        found = self.refused('E714', 'type Outer { inner: Options }\n' + start
+                             + 'let out = Outer { inner: Options { depth: 2 } } let p = Pick { item: out.inner } print(p.item.depth) }\n')
+        self.assertIn('Write item: ref out.inner.', found.hint)
+        found = self.refused('E714', 'fn main() { let p = Pick { item: ref Options { depth: 1 } } print(p.item.depth) }\n')
+        self.assertIn('let kept = ', found.hint)
+
+    def test_mut_before_a_field_type_is_an_error_but_for_a_view(self):
+        for field in ('n: mut u64', 'o: mut Options', 'o: mut ref Options', 'all: mut [2]u8', 'list: mut Buffer(u8)'):
+            with self.subTest(field=field):
+                found = self.refused('E172', f'type Bad {{ {field} }}\nfn main() {{ }}\n')
+                name, _, held = field.partition(': mut ')
+                self.assertEqual(found.message, f'A record cannot hold mut {held}')
+                self.assertIn(f'write {name}: {held}.' if held.startswith('ref') else f'Write {name}: {held} to store the value itself.', found.hint)
+        self.refused('E172', 'type Bad(comptime T: Type) { item: mut T }\nfn main() { }\n')
+        path = self.root / 'main.crk'
+        path.write_text('trait Read { fn get(self: mut Self) -> u64 }\ntype Out { bytes: mut []u8, reader: mut dyn Read }\n'
+                        'context Log { lines: mut u64 }\nfn main() { }\n', encoding='utf-8')
+        checked(path)
+
+    def test_a_record_is_not_made_to_refer_to_itself(self):
+        # The four holes of the design, and the fifth: a number that a ref parameter took by address.
+        for body in ('fn tie(s: mut Slot) { s.r = ref s.box }\n',
+                     'fn tie(s: mut Slot) { s = Slot { box: Options { depth: 3 }, r: ref s.box } }\n',
+                     'fn tie(s: mut Count) { s = count(1, s.count) }\n',
+                     'fn tie(s: mut Count) -> u64 { let n: u64 = 2 s = count(1, n) return s.r }\n',
+                     'fn tie(s: mut Count, n: ref u64) { s = Count { count: 1, r: ref n } }\n'):
+            with self.subTest(body=body):
+                self.refused('E245', body + 'fn main() { }\n')
+        self.refused('E245', 'fn main() { let n: u64 = 3 mut c = count(7, n) c = count(1, c.count) c.count = 9 print(c.r) }\n')
+        pattern = ('type Two { a: ref Options, b: ref Options }\nfn main() { mut first = Options { depth: 1 } let second = Options { depth: 2 } '
+                   'let t = Two { a: ref first, b: ref second } let Two { a, b } = t first.depth = 4 print(a.depth + b.depth) }\n')
+        self.refused('E172', pattern)
+
+    def test_nothing_gives_an_optional_reference(self):
+        doors = {'enum Found { Some(Pick), None }\n': 'cannot be a payload',
+                 'enum Found { Some(ref Options), None }\n': 'Only a record can hold a reference',
+                 'type Outer { pick: Pick, n: u64 }\nenum Found { Some(Outer), None }\n': 'cannot be a payload',
+                 'type Chosen = Pick\nenum Found { Some(Chosen), None }\n': 'cannot be a payload',
+                 'import "core:option"\nfn find(o: ref Options) -> option.Option(Pick) { return option.Option(Pick).None }\n': 'cannot be a type argument',
+                 'type Box(comptime T: Type) { item: T }\nfn hold(o: ref Options) -> u64 { let b = Box(Pick) { item: Pick { item: ref o } } return 1 }\n':
+                     'cannot be a type argument',
+                 'fn same(comptime T: Type, x: T) -> T { return x }\nfn twice(o: ref Options) -> u64 { let p = same(Pick { item: ref o }) return 1 }\n':
+                     'cannot be a type argument',
+                 'type Box(comptime T: Type) { item: ref T }\n': 'not generic'}
+        for body, words in doors.items():
+            with self.subTest(body=body):
+                imports, rest = ('import "core:option"\n', body.split('\n', 1)[1]) if body.startswith('import') else ('', body)
+                found = self.refused('E172', rest + 'fn main() { }\n', imports + TYPES)
+                self.assertIn(words, found.message)
+
+    def test_a_reference_has_no_built_in_identity(self):
+        for trait, module in (('Equal', ''), ('hash.Hash', 'core:hash'), ('sort.Ordered', 'core:sort'), ('format.Describe', 'core:format')):
+            with self.subTest(trait=trait):
+                found = self.refused('E237', f'impl {trait} for Pick from fields\nfn main() {{ }}\n',
+                                     (f'import "{module}"\n' if module else '') + TYPES)
+                self.assertIn('by hand', found.message)
+        start = 'fn main() { let o = Options { depth: 1 } let a = Pick { item: ref o } let b = Pick { item: ref o } '
+        self.assertIn('no built-in equality', self.refused('E172', start + 'assert_equal(a, b) }\n').message)
+        self.assertIn(self.fault(start + 'print(a == b) }\n').code, {'E172', 'E223'})
+        self.refused('E193', start + 'print(a) }\n')
+
+    def project(self, main):
+        (self.root / 'lib.crk').write_text(LIBRARY, encoding='utf-8')
+        (self.root / 'main.crk').write_text('import "project:lib"\n' + main, encoding='utf-8')
+        return self.root / 'main.crk'
+
+    def test_a_private_reference_field_borrows_across_modules(self):
+        start = 'fn main() { mut o = lib.Options { depth: 3 } let p = lib.pick(o) '
+        checked(self.project(start + 'print(lib.depth(p), p.n) o.depth = 4 }\n'))
+        with self.assertRaises(Fault) as caught:
+            checked(self.project(start + 'o.depth = 4 print(lib.depth(p)) }\n'))
+        self.assertEqual(caught.exception.diagnostic.code, 'E715')
+        for body in ('fn main() { let o = lib.Options { depth: 3 } let p = lib.Pick { item: ref o, n: 1 } print(p.n) }\n',
+                     start + 'print(p.item.depth) }\n'):
+            with self.subTest(body=body), self.assertRaises(Fault):
+                checked(self.project(body))
+
+    def test_the_check_cache_gives_the_answer_of_a_new_check(self):
+        main = self.project('fn main() { mut o = lib.Options { depth: 3 } let p = lib.pick(o) print(lib.depth(p)) o.depth = 4 }\n')
+        for cache in ('on', 'verify', 'on'):
+            run = self.crank('check', '--cache', cache, main, cwd=self.root)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        main.write_text(main.read_text(encoding='utf-8').replace('print(lib.depth(p)) o.depth = 4', 'o.depth = 4 print(lib.depth(p))'),
+                        encoding='utf-8')
+        for cache in ('on', 'verify', 'off'):
+            run = self.crank('check', '--cache', cache, main, cwd=self.root)
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            self.assertIn('error[E715]', run.stdout + run.stderr)
+
+    def test_the_interface_of_a_module_says_what_holds_a_reference(self):
+        new = self.project('fn main() { }\n').with_name('lib.crk')
+        shown = self.crank('api', new)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn('pub type Pick { private item: ref Options, n: u64 }\n    // holds: reference\n', shown.stdout)
+        self.assertIn('pub fn pick(o: ref Options) -> Pick\n    // result: view of o\n', shown.stdout)
+        old = self.root / 'old' / 'lib.crk'
+        old.parent.mkdir()
+        old.write_text(LIBRARY.replace('private item: ref Options', 'private item: Options')
+                       .replace('item: ref o', 'item: Options { depth: o.depth }'), encoding='utf-8')
+        compared = self.crank('api', new, '--compare', old)
+        self.assertEqual(compared.returncode, 1, compared.stdout + compared.stderr)
+        self.assertIn('Pick declaration changed', compared.stdout)
+        self.assertRegex(compared.stdout, r'pick inferred interface changed.*borrow')
+
+    def test_the_formatter_keeps_the_fixture(self):
+        copy = self.root / 'copy.crk'
+        copy.write_text(FIXTURE.read_text(encoding='utf-8'), encoding='utf-8')
+        run = self.crank('fmt', '--check', copy)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+
+class RandomProgramTests(unittest.TestCase):
+    """Records with a reference field in tools/checks/ownership_programs.py."""
+
+    def programs_of(self, form, field):
+        name, ty = 'w1.k.item' if form == 'wrap' else 'w1.item', 'T' if field else 'P'
+        made = [('let', 'x1', True, 'P', ('make', 'P', None, (('new', 'T', 1), ('new', 'F', 2)))),
+                ('view', name, ('part', 'x1', f'keep:{form}:{ty}:{field}'))]
+        use, move = ('print', ('read', name, ty)), ('do', ('call', 'eatP', (('move', 'x1'),)))
+        return drive(*made, use, move), {'moved': drive(*made, move, use),
+                                         'changed': drive(*made, ('set', 'x1', 'b', ('new', 'F', 3)), use)}
+
+    def test_the_text_of_each_form(self):
+        texts = {form: programs.source({'': self.programs_of(form, field)[0]}, [0])
+                 for form, field in (('literal', 'a'), ('call', ''), ('wrap', 'a'))}
+        self.assertIn('let w1 = KeepT { item: ref x1.a, n: 0 }\n    print("p", w1.item.id)', texts['literal'])
+        self.assertIn('let w1 = keepP(ref x1)\n    print("p", w1.item.b.id)', texts['call'])
+        self.assertIn('let w1 = WrapT { k: KeepT { item: ref x1.a, n: 0 }, n: 1 }\n    print("p", w1.k.item.id)', texts['wrap'])
+        self.assertIn('type KeepT { item: ref T, n: i32 }', texts['wrap'])
+        self.assertNotIn('KeepF', texts['wrap'])  # only what the program names
+
+    def test_the_model_knows_a_record_whose_owner_moved_or_changed(self):
+        for form, field in (('literal', 'a'), ('call', ''), ('wrap', 'a')):
+            right, wrong = self.programs_of(form, field)
+            with self.subTest(form=form):
+                self.assertEqual(programs.judge(right, [0])[0], 'right')
+                self.assertEqual(programs.judge(wrong['moved'], [0]), ('wrong', 'use of a view whose owner was moved'))
+                self.assertEqual(programs.judge(wrong['changed'], [0]), ('wrong', 'use of a view whose owner was changed'))
+
+    def test_some_seeds_write_records_and_the_others_did_not_change(self):
+        with patch.object(programs, 'RECORDS', True):
+            forced = [programs.source({'': programs.generate(seed)}) for seed in range(40)]
+        self.assertGreater(sum('Keep' in text or 'keep' in text for text in forced), 20)
+        self.assertTrue(any('Wrap' in text for text in forced))
+        plain = [programs.Generator(seed) for seed in range(60)]
+        self.assertTrue(any(made.records for made in plain))
+        for made in plain:
+            if not made.records:
+                self.assertNotIn('Keep', programs.source({'': made.program}))
+
+    @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
+    @unittest.skipIf(sys.platform == 'win32', 'the sanitizers of this check need a POSIX Clang')
+    def test_the_compiler_agrees_with_the_model_and_a_checker_that_forgets_is_found(self):
+        from crank_lang.semantics import origins
+        with patch.object(programs, 'RECORDS', True):
+            counts, findings, outcomes = programs.campaign(range(24), 1, few=4)
+        self.assertEqual(findings, [])
+        self.assertGreater(counts['run on native'], 6)
+        real = origins.Origins.expression
+
+        def forgets(self, node, *rest, **more):  # `ref place` borrows nothing
+            found = real(self, node, *rest, **more)
+            return {origins.STATIC} if node.kind == 'prefix' and node.value == 'ref' else found
+
+        for form, field in (('literal', 'a'), ('call', ''), ('wrap', 'a')):
+            right, wrong = self.programs_of(form, field)
+            for how, program in wrong.items():
+                with self.subTest(form=form, how=how), tempfile.TemporaryDirectory() as work:
+                    self.assertIsNone(programs.examine(program, work, []))  # refused
+                    self.assertIsNone(programs.examine(right, work, ['interpreter', 'native']))
+                    with patch.object(origins.Origins, 'expression', forgets):
+                        self.assertEqual(programs.examine(program, work, [])[0], 'wrong program accepted')
+
+
+if __name__ == '__main__':
+    unittest.main()

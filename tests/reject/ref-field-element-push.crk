@@ -1,0 +1,16 @@
+// expect: E715
+// A record that refers to an element pins the whole Buffer, so it cannot grow.
+import "base:mem"
+
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut list = try buffer.reserve(Options, mut heap, 1)
+    try buffer.push(mut list, Options { depth: 5 })
+    let p = Pick { item: ref list[0] }
+    try buffer.push(mut list, Options { depth: 6 })
+    print(p.item.depth)
+}

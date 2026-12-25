@@ -1,0 +1,13 @@
+// expect: E172
+// A generic function does not take a record that holds a reference, also when the type is inferred.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn same(comptime T: Type, x: T) -> T { return x }
+
+fn main() {
+    let o = Options { depth: 1 }
+    let p = same(Pick { item: ref o })
+    print(p.item.depth)
+}

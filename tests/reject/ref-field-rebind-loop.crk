@@ -1,0 +1,15 @@
+// expect: E245
+// A record declared before a loop cannot be set to refer to a local of the body.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn main() {
+    let first = Options { depth: 1 }
+    mut keep = Pick { item: ref first }
+    for i in 0..2 {
+        let inner = Options { depth: i as u64 }
+        keep = Pick { item: ref inner }
+    }
+    print(keep.item.depth)
+}

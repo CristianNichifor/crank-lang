@@ -1,0 +1,19 @@
+// expect: E713
+// A closure that escapes cannot return a record over what it captured.
+import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError }
+
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn work() -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    let o = Options { depth: 2 }
+    let make = try closure_in(mut space, fn [copy o]() -> Pick { return Pick { item: ref o } })
+    print(make().item.depth)
+}
+
+fn main() { work() catch return }

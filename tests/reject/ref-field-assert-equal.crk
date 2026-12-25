@@ -1,0 +1,12 @@
+// expect: E172
+// assert_equal compares fields, and a reference field has nothing to compare.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn main() {
+    let o = Options { depth: 2 }
+    let a = Pick { item: ref o }
+    let b = Pick { item: ref o }
+    assert_equal(a, b)
+}

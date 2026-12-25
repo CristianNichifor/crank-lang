@@ -1,0 +1,9 @@
+// expect: E713
+// A record passed by value is not returned: it may refer into what a number beside its references holds.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn same(p: Pick) -> Pick { return p }
+
+fn main() { }

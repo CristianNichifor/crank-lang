@@ -1,0 +1,11 @@
+// expect: E172
+// A record that holds a reference is not a type argument: Option of it would be an optional reference.
+import "core:option"
+
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn find(list: ref Buffer(Options)) -> option.Option(Pick) { return option.Option(Pick).None }
+
+fn main() { }

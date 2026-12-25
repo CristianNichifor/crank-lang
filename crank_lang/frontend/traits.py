@@ -492,6 +492,19 @@ def _rename_locals(method, nodes):
         if node.kind == "arm" and node.attrs.get("payload_name") in taken: node.attrs["payload_name"] = f"m00__{node.attrs['payload_name']}"
 
 
+def _reference_field(decl, decls):
+    """The first field of a record that is a reference or a record which holds one, at any depth, or None."""
+    def reaches(record, seen):
+        for field in record.children:
+            ty = field.attrs["type"]
+            inner = decls.get(ty.name) if ty.elem is None and not ty.args else None
+            if ty.name == "ref" or (inner is not None and inner.kind == "type" and ty.name not in seen
+                                    and reaches(inner, seen | {ty.name}) is not None):
+                return field
+        return None
+    return reaches(decl, {decl.value})
+
+
 def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
     """Give an impl written from fields its generated methods; False after a diagnostic."""
     from crank_lang.frontend.frontend import Parser
@@ -510,6 +523,14 @@ def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
     if decl.attrs.get("distinct"):
         report("E220", f"impl {n.value} for {head} from fields needs a record or enum; the distinct type {head} has no fields",
                n.token, _distinct_advice(trait, head.name, decl)); return False
+    # A reference has no identity to compare, order, hash or describe (SPEC.md, "Reference fields").
+    held = _reference_field(decl, decls) if decl.kind == "type" else None
+    if held is not None:
+        method = {"Describe": "describe", "Equal": "equal", "Hash": "hash", "Ordered": "less"}[trait]
+        what = "is a reference" if held.attrs["type"].name == "ref" else f"has type {held.attrs['type']}, which holds a reference"
+        report("E237", f"Field {held.value} of {head} {what}, so {trait} cannot be implemented from fields; "
+                       f"write {method}() by hand and read what the reference refers to", held.token)
+        return False
     sites = {}
     if trait == "Describe":
         if "." not in n.value:

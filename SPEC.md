@@ -1395,6 +1395,27 @@ expression that fails (E172). A mutable alias keeps the value it points into ali
 It is stored in no array, buffer, context or closure, and a record with a `mut []T`
 field in no other value (E713, E122) (docs/reference/stored-views.md, slice 7).
 
+A field of a record that is not generic may be a reference, `item: ref T`, to a storable
+`T` that holds no view and no reference. The field is filled with `ref place` when the
+record is made, as in `Run { machine: ref m, options: ref o }`: a bare name, a temporary
+and a constant are refused, and the help shows the form (E714). It is fixed from then on
+(E245). The record is view-carrying and every rule above holds for it. It borrows each
+place its fields name as a whole: while the record is live, and while a reference, a view
+or a part taken out of it is live, also by a pattern, the place is not written, moved,
+replaced or lent `mut` (E715, E172, E112). It is returned only when it borrows `ref` and
+read-only slice parameters (E713), tasks may read through it, and nothing is written,
+moved or lent `mut` through the field. A call whose result holds a reference borrows
+every `ref` argument, also a number or a `bool`, which such a parameter takes by address.
+The record is no enum payload and no type argument, also not through a record that holds
+it, an alias, a distinct type or an inferred type argument (E172): an optional reference
+is not part of the language. A reference has no identity. The record is not printed
+(E193); `==` needs an `Equal` impl written by hand (E223), which compares what the
+references refer to; `impl Equal`, `Hash`, `Ordered` or `Describe` `from fields` is refused
+for a record that reaches a reference (E237), and so are `assert_equal` and the built-in
+`==` on it (E172). `mut` before a field type that is no view is an error (E172): only
+`mut []T` and `mut dyn Trait` fields and the fields of a context are written through
+(docs/reference/stored-views.md, "Reference fields").
+
 `match borrow PLACE` requires a stable local/parameter or scoped alias, with
 optional field/index projections. Its address and indices evaluate once. Calls,
 move/try temporaries and ambient contexts cannot serve as borrow roots. `borrow`
@@ -1472,8 +1493,9 @@ is a pointer payload, never a copy of T. Reference locals are immutable; shared
 copies keep the same roots. Projections and ref-parameter forwarding read the
 pointee; scalar arithmetic/inspection can copy scalar values. Mutation and owner
 transfer through a reference are rejected. Whole `E!ref T` printing and equality
-are rejected; no pointer identity API is defined. References cannot be stored in
-records, arrays, buffers or arbitrary enum payloads or passed as generic storage
+are rejected; no pointer identity API is defined. A record that is not generic may
+hold a reference in a field ("reference fields" above). References cannot be stored in
+generic records, arrays, buffers or enum payloads or passed as generic storage
 type arguments. Nested reference wrappers and public reference exports are excluded. A
 function with exactly one `mut` parameter may return `E!mut T`: each return is
 `return mut PLACE` rooted at that parameter (E393 otherwise, also for a second

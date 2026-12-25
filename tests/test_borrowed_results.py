@@ -129,7 +129,10 @@ class BorrowedResultTests(unittest.TestCase):
 
     def test_reference_values_are_not_storable_or_public_owner_abi(self):
         for source in (
-            'type Stored{value:ref i32}',
+            # A record that is not generic may hold a reference (tests/test_reference_fields.py); these may not.
+            'type Stored(comptime T:Type){value:ref T}',
+            'type Stored{value:[2]ref i32}',
+            'type Inner{value:ref i32} type Stored{inner:ref Inner}',
             'enum Stored{Value(ref i32)}',
             'context Stored{value:ref i32}',
             'type Box(comptime T:Type){code:i32} fn main(){let tag=Box(ref i32){code:0}}',

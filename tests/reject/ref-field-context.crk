@@ -1,0 +1,9 @@
+// expect: E172
+// A context field is not a reference.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+context App { item: ref Options }
+
+fn main() { }

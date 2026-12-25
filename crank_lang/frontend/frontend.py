@@ -3036,7 +3036,7 @@ def entry_result(ty):
     return (ty.elem if ty.name == "error" else ty) in {VOID, Ty("i32")}
 
 def holds_view(root, declaration_of, fields_of, known):
-    """Whether a record or enum reaches a slice or borrowed trait field, through
+    """Whether a record or enum reaches a slice, reference or borrowed trait field, through
     records and enums at any depth. A container is not entered: it stores no view.
     known keeps the answers per type; one that met a name without a declaration
     (a type parameter, an instance still to come) is not kept. The walk has its own
@@ -3052,7 +3052,7 @@ def holds_view(root, declaration_of, fields_of, known):
             if declaration is None: complete = False
             elif declaration.kind in {"type", "enum"}:
                 for field, held in fields_of(ty):
-                    if held.name == "slice" or field.attrs.get("dyn_trait"): found = True
+                    if held.name == "slice" or held.name == "ref" or field.attrs.get("dyn_trait"): found = True
                     elif (held.elem is None and held not in parents and held.name not in TYPES
                           and held.name not in RAW_POINTER_TYPES):
                         parents[held] = ty
@@ -3077,6 +3077,21 @@ class ViewTypes:
         return declaration is not None and declaration.kind == "type" and self.holds_view(ty)
     def holds_view(self, ty):
         return holds_view(ty, self.value_declaration, self.value_fields, self.__dict__.setdefault("_views_held", {}))
+    def holds_reference(self, ty):
+        """Whether a record reaches a ref T field, through records by value at any depth. Such a record is
+        no payload and no type argument, which would be an optional reference by another name."""
+        known = self.__dict__.setdefault("_references_held", {})
+        if ty not in known:
+            found, seen, pending = False, set(), [ty]
+            while pending and not found:
+                held = pending.pop()
+                if not isinstance(held, Ty) or held in seen: continue
+                seen.add(held)
+                # A container is not entered: it stores no such record (E713).
+                if held.name == "ref": found = True
+                elif held.elem is None and self.holds_view(held): pending += [part for _, part in self.value_fields(held)]
+            known[ty] = found
+        return known[ty]
     def mut_view_record(self, ty):
         """A record with at least one writable slice field."""
         return self.view_record(ty) and any(held.name == "slice" and field.attrs.get("mutable") for field, held in self.value_fields(ty))
@@ -3288,6 +3303,23 @@ class Checker(ViewTypes):
         binding = self.lookup(n.value, n)
         if binding.borrowed_alias or binding.ty.name not in {"slice", "array"}: return None
         return n.value
+    def mut_field(self, field):
+        """mut before a field type that is no view: it was read and ignored, and the spelling is kept free."""
+        held = self.type_display(field.attrs["type"])
+        self.fail("E172", f"A record cannot hold mut {held}", field,
+                  f"Only a view may be writable, as in {field.value}: mut []T or {field.value}: mut dyn Trait. "
+                  + (f"A reference field only reads: write {field.value}: {held}." if field.attrs["type"].name == "ref"
+                     else f"Write {field.value}: {held} to store the value itself."))
+    def reference_field(self, field, value):
+        """A reference field is filled with ref and a place: the literal shows what it borrows."""
+        place = value.children[0] if value.kind == "prefix" and value.value == "ref" else None
+        if place is not None and self.field_path(place)[0].kind == "name": return
+        named = value.kind == "name" or value.kind == "member" and self.root(value) is not None
+        self.fail("E714", f"Reference field {field.value} must borrow a named place with ref", value,
+                  f"Write {field.value}: ref {self.place_text(value)}." if named and place is None
+                  else f"Bind the value to a local first, as in let kept = ..., then write {field.value}: ref kept.")
+    def place_text(self, n):
+        return n.value if n.kind == "name" else f"{self.place_text(n.children[0])}.{n.value}"
     def view_result(self, ty):
         """Fallible views borrow the storage of their success value."""
         return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and self.view_value(ty.elem)
@@ -3301,11 +3333,14 @@ class Checker(ViewTypes):
             # and from what they borrow. A number lends nothing, and a read-only
             # view never comes from a mut argument (origins.returned_parameter).
             readonly = not self.returns_mut_view_record(n.attrs.get("resolved"))
+            # A reference field of the result may point at a number that a ref parameter took.
+            made = n.attrs.get("resolved")
+            pointed = made is not None and self.holds_reference(made.elem if made.name == "error" else made)
             def lends(a):
                 # A comptime type argument such as i64 names a type, not storage.
                 if "comptime_type" in a.attrs: return False
                 ty = a.attrs.get("resolved")
-                return not (ty is not None and (ty.name in NUMBERS or ty == BOOL) or readonly and a.kind == "prefix" and a.value == "mut")
+                return not (ty is not None and (ty.name in NUMBERS or ty == BOOL) and not pointed or readonly and a.kind == "prefix" and a.value == "mut")
             return frozenset().union(*(self.shared_roots(a) for a in n.children[1:] if lends(a)))
         if n.kind == "name":
             binding = self.lookup(n.value, n)
@@ -3461,8 +3496,9 @@ class Checker(ViewTypes):
                 return fn.value
         if self.current is not None and self.current.attrs.get("trait_impl", ("", ""))[1] == "equal": return None
         shown = source_name(ty.name)
-        self.fail("E223", f"{shown} does not implement Equal, so == cannot compare it",
-                  site, f"Add impl Equal for {shown} from fields, or write the impl by hand.")
+        self.fail("E223", f"{shown} does not implement Equal, so == cannot compare it", site,
+                  f"Write impl Equal for {shown} by hand and compare what its references refer to." if self.holds_reference(ty)
+                  else f"Add impl Equal for {shown} from fields, or write the impl by hand.")
 
     def has_written_equality(self, ty):
         """Whether == on a part of this record or enum calls an equal() that the program wrote."""
@@ -3481,6 +3517,11 @@ class Checker(ViewTypes):
                 pending.append(inner)
         return False
 
+    def reject_reference_comparison(self, ty, site):
+        """Built-in equality compares fields, and a reference field has no identity to compare."""
+        if self.holds_reference(ty):
+            self.fail("E172", f"{self.type_display(ty)} holds a reference, which has no built-in equality", site,
+                      "Compare the values it refers to, or write impl Equal by hand.")
     def exposes_private(self, ty, *, comparison=False, atomic_only=False, copying=False):
         """Find hidden fields for comparison, printing, or atomic storage checks."""
         if ty.elem is None and ty.name in _PLAIN_SCALARS: return None
@@ -4246,7 +4287,10 @@ class Checker(ViewTypes):
         for n in self.records.values():
             seen = set()
             if n.attrs.get("c_layout"):
-                try: validate_c_layout(n, c_records)
+                try:
+                    for f in n.children:
+                        if f.attrs.get("mutable"): self.mut_field(f)
+                    validate_c_layout(n, c_records)
                 except Fault as e:
                     if not any(d.token is e.diagnostic.token for d in self.diagnostics): self.diagnostics.append(e.diagnostic)
                 continue
@@ -4263,6 +4307,16 @@ class Checker(ViewTypes):
                     # Stored views (docs/reference/stored-views.md): a record field or a payload may be a view.
                     view_field = (n.kind in {"type", "enum"} and f.attrs["type"].name == "slice" and f.attrs["type"].elem is not None
                                   and not self.owns_value(f.attrs["type"].elem))
+                    if n.kind == "type" and f.attrs["mutable"] and f.attrs["type"].name != "slice": self.mut_field(f)
+                    if f.attrs["type"].name == "ref":
+                        # References in records (docs/reference/stored-views.md, "Reference fields").
+                        if n.kind != "type":
+                            self.fail("E172", f"Only a record can hold a reference, not {'an enum payload' if n.kind == 'enum' else 'a context'}", f,
+                                      "Keep the reference in a parameter or a local, or store the value itself.")
+                        view_field = True
+                    elif n.kind == "enum" and self.holds_reference(f.attrs["type"]):
+                        self.fail("E172", f"{self.type_display(f.attrs['type'])} holds a reference and cannot be a payload", f,
+                                  "An optional reference is not part of the language: keep the record in a local or a parameter.")
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
                     if self.index_sink is not None and n.kind == "type":
                         self.index_sink.annotation(f.token, f.value, self.nominal_declarations(f.attrs["type"]))
@@ -5079,6 +5133,9 @@ class Checker(ViewTypes):
             self.check_projection(left, ty, owning_ok=field)
             if left.kind == "member" and ty.name == "slice" and self.view_record(left.children[0].attrs.get("resolved")):
                 self.fail("E245", f"View field {left.value} is fixed at construction", left)
+            if left.kind == "member" and ty.name == "ref":
+                self.fail("E245", f"Reference field {left.value} is fixed at construction", left,
+                          "Build a new record where the other place is in scope.")
             self.mutable(left, owning_ok=field)
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
@@ -5533,6 +5590,7 @@ class Checker(ViewTypes):
                         self.fail("E171", f"Initialize a trait field with dyn(Trait, {mode} value)", init)
                     argument(self, f, init, [init], [f])
                     init.attrs["dyn_local"] = True
+                if f.attrs["type"].name == "ref": self.reference_field(f, fields[f.value])
                 self.expect_data(f.attrs["type"], fields[f.value])
                 self.check_as(f.attrs["type"], fields[f.value])
             if self.index_sink is not None:
@@ -5545,6 +5603,8 @@ class Checker(ViewTypes):
                     loan = value.children[1]
                     sources.add(loan.children[0].value if f.attrs.get("dyn_mut") else loan.value)
                 if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
+                # The record borrows the place a reference field names, and what that place borrows.
+                if f.attrs["type"].name == "ref": sources |= self.shared_roots(value.children[0])
                 if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
                 if source is None and _static_view(value):
@@ -5769,6 +5829,7 @@ class Checker(ViewTypes):
                 if n.value == "==": n.kind, n.value, n.children, n.attrs = "call", None, call.children, {}
                 else: n.children, n.value = [call, Node("literal", n.token, False)], "=="
                 return self.expr(n)
+            if n.value in {"==", "!="} and at.name in self.records: self.reject_reference_comparison(at, n)
             if n.value in {"==", "!="} and at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
                 if at.elem is not None: self.expect_type(at.elem, bt.elem, b)  # a bare slice is an unknown type
                 return BOOL
@@ -6763,6 +6824,7 @@ class Checker(ViewTypes):
                 if any(self.contains_owning_buffer(ty, include_byte_builder=True) for ty in types):
                     self.fail("E122", "Cannot compare values containing ByteBuilder or owning buffer elements", n)
                 left, right = types
+                if left.name in self.records: self.reject_reference_comparison(left, n)
                 if left.name != right.name and left.name in _VIEWED_NAMES and right.name in _VIEWED_NAMES:
                     # As with ==, storage of different kinds compares element by element.
                     left, right = left.elem, right.elem

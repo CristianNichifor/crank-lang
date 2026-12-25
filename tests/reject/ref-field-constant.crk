@@ -1,0 +1,12 @@
+// expect: E714
+// A constant is a value, not a place: copy it to a local and refer to that.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+const DEFAULT: Options = Options { depth: 7 }
+
+fn main() {
+    let p = Pick { item: ref DEFAULT }
+    print(p.item.depth)
+}

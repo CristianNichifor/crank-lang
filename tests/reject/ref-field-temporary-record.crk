@@ -1,0 +1,12 @@
+// expect: E171
+// A record that refers to a temporary record argument does not outlive the statement.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn make(o: ref Options) -> Pick { return Pick { item: ref o } }
+
+fn main() {
+    let p = make(Options { depth: 2 })
+    print(p.item.depth)
+}

@@ -632,7 +632,8 @@ def verify_ir(ir):
                 if not (owner and owner.attrs.get("dyn_methods") and record.value.startswith(("dyn$", "mutdyn$"))
                         and field.value.startswith("code") and ty.name == "fn" and ty.size is None
                         and ty.args[:1] == (Ty(ENV_POINTER),) and dyn_loan_result(ty.elem)):
-                    _fail('stored borrowed-result field', field)
+                    # A reference field of an ordinary record (docs/reference/stored-views.md).
+                    if not (ty.name == "ref" and record.kind == "type" and not mentions_ref(ty.elem)): _fail('stored borrowed-result field', field)
             state.concrete(field.attrs.get('type'), field)
 
     foreign_symbols = {}

@@ -1,0 +1,9 @@
+// expect: E245
+// A mut parameter cannot be rebuilt to refer to a part of itself: its caller pins only what it borrowed before.
+type Options { depth: u64 }
+
+type Slot { box: Options, r: ref Options }
+
+fn tie(s: mut Slot) { s = Slot { box: Options { depth: 3 }, r: ref s.box } }
+
+fn main() { }

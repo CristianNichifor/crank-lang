@@ -1,0 +1,15 @@
+// expect: E172
+// A generic function does not take a record with a reference one record down.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+type Outer { pick: Pick, n: u64 }
+
+fn depth(comptime T: Type, x: ref T) -> u64 { return 1 }
+
+fn main() {
+    let o = Options { depth: 1 }
+    let out = Outer { pick: Pick { item: ref o }, n: 1 }
+    print(depth(out))
+}

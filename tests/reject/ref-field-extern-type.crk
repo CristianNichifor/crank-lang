@@ -1,0 +1,9 @@
+// expect: E213
+// A C record holds no reference.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+extern "C" type Raw { item: ref Options }
+
+fn main() { }

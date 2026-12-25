@@ -1,0 +1,11 @@
+// expect: E237
+// An order from fields is refused for a record that holds a reference.
+import "core:sort"
+
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+impl sort.Ordered for Pick from fields
+
+fn main() { }

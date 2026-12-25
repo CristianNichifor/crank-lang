@@ -4,7 +4,8 @@ A seed gives one program: owners (a Buffer, records and enums that hold them,
 types whose Cleanup impl prints their id, a MustConsume type), nested if, match,
 while and for with labels, return, fail, break, continue, defer, try and catch,
 moves into calls, records and out again, and replaced fields. Some seeds add more:
-locals that get another value, often after a move (renew), references and slices that look into an owner (Generator.view), elements of a
+locals that get another value, often after a move (renew), references and slices that look into an owner (Generator.view),
+records with a `ref` field that refer to an owner or to a part of it (Generator.keep), elements of a
 Buffer that are replaced, removed or popped (element), deferred calls that take an owner
 (Generator.hand), generic records, enums and
 functions, closure literals that borrow owners (literal), closures that own them
@@ -26,6 +27,7 @@ gives the exact output with every cleanup, or the first wrong step on a path tha
     python3 tools/checks/ownership_programs.py --seeds 0:1000 --jobs 3
     python3 tools/checks/ownership_programs.py --seed 17 --shrink
     python3 tools/checks/ownership_programs.py --seeds 0:200 --tree ../other-checkout
+    python3 tools/checks/ownership_programs.py --seeds 0:500 --records --everywhere
 
 Exit code 1 means a finding; each is printed as a reduced program.
 """
@@ -71,6 +73,9 @@ READS = {'T': ((), '.id'), 'F': ((), '.id'), 'B': ((), '[0]'), 'P': (('b',), '.i
          'C': ((), '(0)')}
 REPLACE = {'P': ('a', 'b'), 'R': ('a', 'b'), 'D': ('a',), 'M': ('a',), 'F': ('data',),
            'G': ('a', 'b'), 'V': ('a', 'b'), 'H': ('a', 'f')}
+# Records with a reference field: KeepT { item: ref T, n: i32 }, made by a literal, by keepT(ref x) or inside
+# WrapT { k: KeepT, n: i32 }. A function type has no reference, and H holds one.
+KEPT = tuple(ty for ty in NAMES if ty not in {'C', 'H', 'Z', 'int', 'void'})
 # Functions with a type parameter: the text has one, the model one for each type, such as pickT.
 GENERIC = re.compile(r'(pick|flip|first|put|unwrap)[A-Z]')
 
@@ -281,6 +286,11 @@ class Text:
             return [f'{pad}{"mut" if s[2] else "let"} {s[1]} = {self.expr(s[4])}']
         if kind == 'view':
             _, name, (_, root, how) = s[:3]
+            if how.startswith('keep:'):  # the name is that of the field, such as w3.item: what is read through
+                _, form, ty, field = how.split(':')
+                place = f'ref {root}.{field}' if field else f'ref {root}'
+                made = f'keep{ty}({place})' if form == 'call' else f'Keep{ty} {{ item: {place}, n: 0 }}'
+                return [f'{pad}let {name.split(".")[0]} = ' + (f'Wrap{ty} {{ k: {made}, n: 1 }}' if form == 'wrap' else made)]
             return [f'{pad}let {name} = ' + (f'{root}{how}[0..1]' if how in {'', '.data'} else f'{how}(ref {root})')]
         if kind == 'tasks':
             return self.nested('try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all)', s[1], depth)
@@ -429,11 +439,18 @@ def parts():
                    for ty, fields in FIELDS.items() for field, part in fields if part != 'C')
 
 
+def keeps():
+    """type KeepT, fn keepT and type WrapT for each type that a reference field may refer to."""
+    return ''.join(f'type Keep{ty} {{ item: ref {NAMES[ty]}, n: i32 }}\n'
+                   f'fn keep{ty}(x: ref {NAMES[ty]}) -> Keep{ty} {{ return Keep{ty} {{ item: ref x, n: 1 }} }}\n'
+                   f'type Wrap{ty} {{ k: Keep{ty}, n: i32 }}\n' for ty in KEPT)
+
+
 def units():
     """(name, text) of each type and function the generated functions may need."""
     # Most helpers take no n; the shared form above gives each function one.
     text = PRELUDE + ''.join(Text().functions({name: helper}).replace('(n: i32, ', '(n: i32, ' if name[:4] == 'test' else '(')
-                             for name, helper in HELPERS.items()) + parts()
+                             for name, helper in HELPERS.items()) + parts() + keeps()
     found = []
     for line in text.splitlines()[2:]:
         head = re.match(r'(?:type|enum|error|fn) (\w+)', line)
@@ -746,6 +763,10 @@ class Model:
                 value = value.parts[0]
             elif how == '.data':
                 value = value.parts[0]
+            elif how.startswith('keep:'):  # a record that refers to the owner, or to one field of it
+                field = how.split(':')[3]
+                if field:
+                    value = value.parts[[name for name, _ in FIELDS[value.ty]].index(field)]
             elif how:
                 value = value.parts[[name for name, _ in FIELDS[value.ty]].index(how.split('_')[1])]
             self.env[s[1]] = Slot(s[1], value, True, source)
@@ -1113,11 +1134,15 @@ class Generator:
 
     def __init__(self, seed):
         self.rng = r = random.Random(seed)
+        # Its own numbers, so that the other seeds give the programs they gave before.
+        self.records = RECORDS or random.Random(f'records {seed}').random() < 0.3
         self.names, self.ids, self.free = 0, 9, []
         self.reuse = r.random() < 0.4                 # names used again, also over an owner
         self.risk = r.choice((0, 0, 0.03, 0.1))        # chance to ignore the state of a value
         self.leaving = r.random() < 0.6               # moves in branches that leave
         self.arena, self.closures, self.views = r.random() < 0.3, r.random() < 0.5, r.random() < 0.5
+        self.records = self.records and (self.views or RECORDS)
+        self.views = self.views or self.records
         self.tasks, self.lists = not self.arena and r.random() < 0.3, r.random() < 0.3
         self.handing = random.Random(f'hand:{seed}').random() < 0.5  # of its own, so the other programs stay as they were
         self.given = []                               # what the deferred calls of this block take
@@ -1500,7 +1525,8 @@ class Generator:
     def close(self, before):
         for v in self.vars[before:]:
             self.state.pop(v.name, None)
-            self.free.append(v.name.split("'")[0])
+            if '.' not in v.name:  # the field of a record is no name for a local
+                self.free.append(v.name.split("'")[0])
         del self.vars[before:]
 
     def block(self, depth, leave):
@@ -1601,8 +1627,8 @@ class Generator:
             return self.matching(depth)
         return self.repeat(depth)
 
-    def look_into(self, v, how, ty, mode='view'):
-        made = Var(self.name('w'), ty, mode, False, len(self.loops))
+    def look_into(self, v, how, ty, mode='view', field=''):
+        made = Var(self.name('w') + field, ty, mode, False, len(self.loops))
         self.vars.append(made)
         self.state[made.name], self.roots[made.name] = 'live', v.name
         node = 'view', made.name, ('part', v.name, how)
@@ -1620,6 +1646,8 @@ class Generator:
 
     def view(self):
         """A local that looks into an owner: a reference to a field, or a slice of a Buffer."""
+        if self.records and self.chance(0.9 if RECORDS else 0.6) and (made := self.keep()):
+            return made
         found = self.usable({'F', 'B', *FIELDS}, modes=PLACES)
         if not found:
             return []
@@ -1628,6 +1656,19 @@ class Generator:
             return self.look_into(v, '.data' if v.ty == 'F' else '', 'B', 'slice')
         field, ty = self.rng.choice([field for field in FIELDS[v.ty] if field[1] != 'C'])
         return self.look_into(v, f'part{v.ty}_{field}', ty)
+
+    def keep(self):
+        """A local record with a reference field. The variable is its field, as in w3.item, and it is a view of
+        what the field refers to: the owner must stay as it is while the record is used."""
+        r = self.rng
+        found = self.usable(set(KEPT) | set(FIELDS), modes=PLACES)
+        if not found:
+            return []
+        v = r.choice(found)
+        fields = [field for field in FIELDS.get(v.ty, ()) if field[1] in KEPT]
+        field, ty = r.choice(fields) if fields and (v.ty not in KEPT or self.chance(0.4)) else ('', v.ty)
+        form = r.choice(('literal', 'literal', 'call', 'wrap'))
+        return self.look_into(v, f'keep:{form}:{ty}:{field}', ty, field='.k.item' if form == 'wrap' else '.item')
 
     def element(self, depth):
         """if l.len > 0 { a step with an element }"""
@@ -1851,7 +1892,7 @@ class Generator:
         r = self.rng
         kind = r.choice(('while', 'while', 'for', 'loop'))
         label, index, count = self.name('l') if self.chance(0.5) else None, self.name('c'), r.randint(1, 3)
-        hidden = [v for v in self.vars if v.ty != 'M' and not v.hidden]
+        hidden = [v for v in self.vars if v.ty != 'M' and not v.hidden and '.' not in v.name]  # the field of a record is no name
         if kind == 'for' and self.reuse and hidden and self.chance(0.6):
             gone = [v for v in hidden if self.state[v.name] != 'live']
             over = r.choice(gone or hidden)
@@ -1883,13 +1924,16 @@ class Generator:
         return [(kind, label, index, count, body, condition)]
 
 
+RECORDS = False  # --records: every program has records with a reference field
+
+
 def generate(seed):
     return Generator(seed).program
 
 
 # Running ----------------------------------------------------------------------------------------------------------
 
-EXPECTED = {'E112', 'E160', 'E172', 'E331', 'E332', 'E754'}  # what a refusal about ownership may say
+EXPECTED = {'E112', 'E160', 'E172', 'E331', 'E332', 'E715', 'E754'}  # what a refusal about ownership may say
 SANITIZE = ('-std=c11', '-O0', '-g1', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all')
 BATCH = 12
 
@@ -2162,9 +2206,10 @@ def report(seed, kind, detail, reduce, seconds=120):
     print(source({'': program}, numbers) + f'// {judge(program, numbers)}', flush=True)
 
 
-def use_tree(tree):
+def use_tree(tree, records=False):
     """Take the compiler of another checkout, in this process."""
-    global ROOT
+    global ROOT, RECORDS
+    RECORDS = RECORDS or records
     ROOT = Path(tree).resolve()
     sys.path.insert(0, str(ROOT))
 
@@ -2182,7 +2227,7 @@ def campaign(seeds, jobs, tree=ROOT, everywhere=False, wait_above=None, progress
         use_tree(tree)
         results = map(run_group, groups, targets, [few] * len(groups))
     else:
-        pool = ProcessPoolExecutor(jobs, initializer=use_tree, initargs=(tree,))
+        pool = ProcessPoolExecutor(jobs, initializer=use_tree, initargs=(tree, RECORDS))
         results = pool.map(run_group, groups, targets, [few] * len(groups), buffersize=jobs)
     for done, (count, found, outcome) in enumerate(results, 1):
         counts += count
@@ -2207,7 +2252,10 @@ def main(argv=None):
     parser.add_argument('--everywhere', action='store_true', help='run each group on every backend, not on one of the shared ones in turn')
     parser.add_argument('--max-load', type=float, help='pause while the load average is above this')
     parser.add_argument('--report', type=Path, help='write counts, findings and the outcome of each seed as JSON')
+    parser.add_argument('--records', action='store_true', help='records with a reference field in every program, not in some')
     args = parser.parse_args(argv)
+    global RECORDS
+    RECORDS = RECORDS or args.records
     if args.seed is not None:
         use_tree(args.tree)
         program = generate(args.seed)

@@ -1,0 +1,11 @@
+// expect: E237
+// A hash from fields is refused for a record that holds a reference.
+import "core:hash"
+
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+impl hash.Hash for Pick from fields
+
+fn main() { }

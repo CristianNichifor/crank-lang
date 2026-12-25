@@ -1,0 +1,12 @@
+// expect: E715
+// What a record refers to is not replaced while the record is used.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn main() {
+    mut o = Options { depth: 2 }
+    let p = Pick { item: ref o }
+    o = Options { depth: 9 }
+    print(p.item.depth)
+}

@@ -1,0 +1,9 @@
+// expect: E172
+// A field is one reference, not an array of them.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+type Many { items: [2]ref Options }
+
+fn main() { }

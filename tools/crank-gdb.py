@@ -105,6 +105,8 @@ def contents(ty, value, render):
             size = int(value["len"])
             text = bytes(gdb.selected_inferior().read_memory(value["data"], min(size, SHOWN_BYTES))) if size else b""
             return json.dumps(text.decode("utf-8", "replace"), ensure_ascii=False) + "..." * (size > SHOWN_BYTES)
+        if ty.startswith("ref "):  # a reference field: show what it refers to
+            return render(ty[4:], value.dereference()) if int(value) else None
         element = element_type(ty)
         if element is None:
             return None

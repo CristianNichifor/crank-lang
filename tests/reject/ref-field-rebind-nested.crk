@@ -1,0 +1,35 @@
+// expect: E245
+// A nested record is set again only to borrow what the outer record borrowed.
+import "base:mem"
+
+error Error { include mem.Error, No }
+
+type Machine { id: u64, names: Buffer(u8) }
+
+type Options { depth: u64 }
+
+type Run { machine: ref Machine, options: ref Options }
+
+fn new_machine(id: u64) -> Error!Machine {
+    mut heap = system_allocator()
+    mut names = try buffer.reserve(u8, mut heap, 4)
+    try buffer.push(mut names, id as u8)
+    return Machine { id, names: move names }
+}
+
+fn go(run: ref Run) -> u64 { return run.machine.id + run.options.depth }
+
+fn eat(machine: Machine) { }
+
+type Sides { job: Run, n: u64 }
+
+fn main() -> Error!void {
+    let m = try new_machine(1)
+    let o = Options { depth: 2 }
+    mut s = Sides { job: Run { machine: ref m, options: ref o }, n: 1 }
+    if o.depth == 2 {
+        let other = try new_machine(2)
+        s.job = Run { machine: ref other, options: ref o }
+    }
+    print(go(s.job))
+}

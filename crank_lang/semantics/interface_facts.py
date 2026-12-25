@@ -114,13 +114,14 @@ class ModuleFacts:
         return self._closures[name]
 
     def _holds(self, ty):
-        """Which of view, id and function a value of ty holds at any depth."""
+        """Which of view, reference, id and function a value of ty holds at any depth."""
         records = self.ir.records
         held, seen, pending = set(), set(), [ty]
         while pending:
             part = pending.pop()
             if part.size == "id": held.add("id"); continue
             if part.name == "slice": held.add("view")
+            if part.name == "ref" and part is not ty: held.add("reference")
             if part.name.startswith(_CLOSURE): held.add("function"); continue
             pending.extend(item for item in (part.elem, *part.args) if item is not None)
             if part.name in records and part.name not in seen:

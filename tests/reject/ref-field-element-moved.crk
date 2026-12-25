@@ -1,0 +1,18 @@
+// expect: E715
+// A Buffer is not moved while a record refers to one of its elements.
+import "base:mem"
+
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+fn eat(list: Buffer(Options)) { }
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut list = try buffer.reserve(Options, mut heap, 1)
+    try buffer.push(mut list, Options { depth: 5 })
+    let p = Pick { item: ref list[0] }
+    eat(move list)
+    print(p.item.depth)
+}

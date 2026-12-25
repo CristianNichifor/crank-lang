@@ -1,0 +1,9 @@
+// expect: E172
+// A reference field is read-only: there is no mut ref.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+type Worker { item: mut ref Options }
+
+fn main() { }

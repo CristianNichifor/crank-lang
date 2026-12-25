@@ -1,0 +1,11 @@
+// expect: E172
+// An alias of a record that holds a reference is not a payload either.
+type Options { depth: u64 }
+
+type Pick { item: ref Options }
+
+type Chosen = Pick
+
+enum Found { Some(Chosen), None }
+
+fn main() { }

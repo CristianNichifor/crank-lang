@@ -41,6 +41,7 @@ class Origins:
         self.ir = ir
         self.info = ir.binding_info
         self.views_held = {}  # holds_view's answer per type
+        self.references = {}  # points_into's answer per record type
         self.parameters_known = {}  # parameter_facts per function
         # Names of scalar types that no declaration of this program takes: a value of one
         # holds no view, borrows nothing and owns nothing, so no type predicate is asked of it.
@@ -120,6 +121,24 @@ class Origins:
         """view_record(ty) or view_enum(ty), with one lookup of the declaration."""
         decl = self.ir.records.get(ty.name) if getattr(ty, "name", None) else None
         return decl is not None and (decl.kind == "type" or decl.kind == "enum") and self.holds_view(ty)
+
+    def points_into(self, ty):
+        """Whether a result of type ty may point at one place, not only at what a view shows: ref T,
+        E!ref T, or a record that reaches a reference field. Such a result can point into the storage
+        of the argument it was made from, also where that is a number in a record with views."""
+        if borrowed_type(ty): return True
+        if ty.name == "error": ty = ty.elem
+        found = self.references.get(ty)
+        if found is None:
+            found, seen, pending = False, set(), [ty] if self.view_record(ty) else []
+            while pending and not found:
+                held = pending.pop()
+                if held in seen: continue
+                seen.add(held)
+                if held.name == "ref": found = True
+                elif held.elem is None and self.view_record(held): pending += [f.attrs["type"] for f in self.ir.records[held.name].children]
+            self.references[ty] = found
+        return found
 
     def drops_view(self, ty):
         """Whether destroying a value of type ty runs a Cleanup body that can read a view."""
@@ -337,7 +356,8 @@ class Origins:
         places = set()
         for index, (argument, parameter) in enumerate(zip(arguments, function.attrs["params"])):
             ty = parameter.attrs["type"]
-            if ty == BOOL or ty.name in NUMBERS: continue
+            # A number lends nothing, but for a ref parameter of a call whose result holds a reference.
+            if (ty == BOOL or ty.name in NUMBERS) and not (parameter.attrs.get("readonly") and self.points_into(function.attrs["return"])): continue
             # Scratch slices were exclusive during the call, but lend nothing to the record.
             if returned is not None and ty.name == "slice" and parameter.attrs["mutable"] and index not in returned: continue
             place = self.access_path(argument)
@@ -881,7 +901,7 @@ class Origins:
                     exclusive = exclusive | found
                     self.partial = {root: held for root, held in self.partial.items() if root not in found}
                     mutable = True
-                if fields[name].get("dyn_trait") or fields[name]["type"].name == "slice" or self.view_value(fields[name]["type"]):
+                if fields[name].get("dyn_trait") or fields[name]["type"].name in ("slice", "ref") or self.view_value(fields[name]["type"]):
                     others = {**written, **viewed} if mutable else written
                     self.check_fields(found, set().union(*(held for other, held in others.items() if (name, other) not in apart)), value)
                     roots |= found
@@ -910,12 +930,13 @@ class Origins:
         # A reference returned through a ref or mut parameter can point at a
         # scalar field of a view record, whose read alone names only its views.
         parameter = function.attrs["params"][index]
-        if (owner in self.view_records and borrowed_type(function.attrs["return"])
+        # So can a reference field of a returned record.
+        if (owner in self.view_records and self.points_into(function.attrs["return"])
                 and (parameter.attrs.get("readonly") or parameter.attrs["mutable"])):
             return True
         # A view-carrying ref argument may also lend a view of its own storage.
         return (bool(parameter.attrs.get("readonly")) and self.view_value(parameter.attrs["type"])
-                and (borrowed_type(function.attrs["return"]) or not self.only_views(parameter.attrs["type"])))
+                and (self.points_into(function.attrs["return"]) or not self.only_views(parameter.attrs["type"])))
 
     @staticmethod
     def in_static_table(node):
@@ -1140,7 +1161,7 @@ class Origins:
         return (info['kind'] == 'parameter' and not info['mutable']
                 and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters
                      or info['type'].name in self.ir.records and self.only_views(info['type'])
-                     and not borrowed_type(self.function.attrs["return"])))
+                     and not self.points_into(self.function.attrs["return"])))
 
     def validate_view(self, roots, node, returned=False):
         if not self.enforce:
@@ -1172,7 +1193,7 @@ class Origins:
         # A view, or a value with views, taken out of a record by a pattern borrows what the record did.
         identity = binding.attrs["binding"]
         if self.view_value(self.info[identity]["type"]): self.view_records.add(identity)
-        elif self.info[identity]["type"].name != "slice": return
+        elif self.info[identity]["type"].name not in ("slice", "ref"): return
         if not str(binding.value).startswith("_@"): self.validate_view(roots, binding)
         self.views[identity] = roots
         self.info[identity]["origins"] = set(roots)

@@ -1,0 +1,9 @@
+// expect: E245
+// A reference field cannot be set to a part of its own record.
+type Options { depth: u64 }
+
+type Slot { box: Options, r: ref Options }
+
+fn tie(s: mut Slot) { s.r = ref s.box }
+
+fn main() { }

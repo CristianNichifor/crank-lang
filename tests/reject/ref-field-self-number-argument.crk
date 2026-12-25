@@ -1,0 +1,9 @@
+// expect: E245
+// A number passed to a ref parameter lends its place too: the record cannot be rebuilt over its own count.
+type Count { count: u64, r: ref u64 }
+
+fn make(count: u64, n: ref u64) -> Count { return Count { count, r: ref n } }
+
+fn tie(s: mut Count) { s = make(1, s.count) }
+
+fn main() { }

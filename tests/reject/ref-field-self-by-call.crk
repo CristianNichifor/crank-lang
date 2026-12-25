@@ -1,0 +1,15 @@
+// expect: E245
+// A call cannot rebuild a record over a part of that record.
+type Options { depth: u64 }
+
+type Slot { box: Options, r: ref Options }
+
+fn remake(o: ref Options) -> Slot { return Slot { box: Options { depth: 3 }, r: ref o } }
+
+fn main() {
+    let o = Options { depth: 1 }
+    mut s = Slot { box: Options { depth: 2 }, r: ref o }
+    s = remake(s.box)
+    s.box = Options { depth: 4 }
+    print(s.r.depth)
+}

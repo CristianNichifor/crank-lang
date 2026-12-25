@@ -1,11 +1,22 @@
-// expect: E172
-// A Cleanup type cannot keep the directory that its drop needs: a ref is no field of
-// a record. applications/kv therefore ends its lock by defer.
+// expect: E715
+// A Cleanup type may keep a reference to the directory that its drop needs, but the
+// directory cannot be given away in the statement that still uses the guard: the guard is
+// destroyed after that statement, and its drop would read a moved value.
 import "base:cleanup"
 import "core:host"
 
-type Lock { folder: ref host.DirectoryAccess }
+type Lock { folder: ref host.DirectoryAccess, held: bool }
 
-impl cleanup.Cleanup for Lock { fn cleanup(self: mut Self) {} }
+impl cleanup.Cleanup for Lock {
+    fn cleanup(self: mut Self) { print(host.dir_can_write(self.folder)) }
+}
+
+fn give(held: bool, folder: host.DirectoryAccess) -> host.DirectoryAccess { return move folder }
+
+fn work(h: host.Host) -> host.DirectoryAccess {
+    let folder = host.take_files(move h)
+    let guard = Lock { folder: ref folder, held: true }
+    return give(guard.held, move folder)
+}
 
 fn main(h: host.Host) -> i32 { return 0 }

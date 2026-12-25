@@ -1,0 +1,18 @@
+// expect: E172
+// An arena is not reset while a record refers to a Buffer in it.
+import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError }
+
+type Bytes { bytes: ref Buffer(u8) }
+
+fn work() -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    let bytes = try buffer.reserve(u8, mut space, 4)
+    let b = Bytes { bytes: ref bytes }
+    arena_reset(mut space)
+    print(b.bytes.len)
+}
+
+fn main() { work() catch return }

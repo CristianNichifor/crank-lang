@@ -1,0 +1,194 @@
+// A record may hold references: `ref T` fields, each filled with `ref place` when the record
+// is made (docs/reference/stored-views.md, "Reference fields"). The record borrows every place
+// its fields name, as a whole, until its last use.
+import "base:cleanup"
+import "base:mem"
+
+error Error { include mem.Error, include task.Error, No }
+
+type Machine { id: u64, names: Buffer(u8) }
+impl cleanup.Cleanup for Machine { fn cleanup(self: mut Self) { print("machine ends", self.id) } }
+type Options { depth: u64 }
+impl Equal for Options from fields
+
+type Run { machine: ref Machine, options: ref Options }
+type Sides { job: Run, n: u64 }
+type State { env: ref Options, text: []u8, out: Buffer(u8), at: usize }
+type Pick { item: ref Options }
+// Equality is written by hand: a reference has no identity, so it compares what it refers to.
+impl Equal for Pick { fn equal(self: ref Self, other: ref Self) -> bool { return self.item == other.item } }
+type Writer { limits: ref Options, out: mut []u8, used: usize }
+type Count { n: ref u64 }
+// Its Cleanup reads the reference, so the machine outlives it.
+type Guard { machine: ref Machine, n: u64 }
+impl cleanup.Cleanup for Guard { fn cleanup(self: mut Self) { print("guard ends", self.machine.id) } }
+const DEFAULT: Options = Options { depth: 8 }
+
+fn new_machine(id: u64) -> Error!Machine {
+    mut heap = system_allocator()
+    mut names = try buffer.reserve(u8, mut heap, 4)
+    try buffer.push(mut names, id as u8)
+    return Machine { id, names: move names }
+}
+fn go(run: ref Run) -> u64 { return run.machine.id + run.options.depth + run.machine.names[0] as u64 }
+fn make(machine: ref Machine, options: ref Options) -> Run { return Run { machine: ref machine, options: ref options } }
+fn fallible(machine: ref Machine, options: ref Options) -> Error!Run {
+    if options.depth == 0 { fail Error.No }
+    return Run { machine: ref machine, options: ref options }
+}
+fn names_of(run: ref Run) -> []u8 { return run.machine.names[0..] }
+fn machine_of(run: ref Run) -> ref Machine { return run.machine }
+fn by_value(run: Run) -> u64 { return run.machine.id * 10 + run.options.depth }
+fn again(run: ref Run) -> Run { return Run { machine: ref run.machine, options: ref run.options } }
+fn step(s: mut State) -> Error!void {
+    let depth = s.env.depth
+    try buffer.push(mut s.out, depth as u8)
+    try buffer.push(mut s.out, s.text[s.at])
+    s.at += 1
+}
+fn put(w: mut Writer, byte: u8) {
+    if w.used < w.limits.depth as usize {
+        w.out[w.used] = byte
+        w.used += 1
+    }
+}
+fn pick(list: ref Buffer(Options), at: usize) -> Pick { return Pick { item: ref list[at] } }
+fn first(items: []Options) -> Pick { return Pick { item: ref items[0] } }
+fn count(n: ref u64) -> Count { return Count { n: ref n } }
+fn each(n: u64, f: ref fn(u64)) { for i in 0..n { f(i) } }
+
+fn plain() -> Error!u64 {
+    let machine = try new_machine(1)
+    let options = Options { depth: 2 }
+    let run = Run { machine: ref machine, options: ref options }
+    let copy = run
+    let Run { machine: held, options: chosen } = copy
+    return go(run) + by_value(run) + held.id + chosen.depth
+}
+fn through_calls() -> Error!u64 {
+    let machine = try new_machine(3)
+    let options = Options { depth: 4 }
+    let run = make(machine, options)
+    let checked = try fallible(machine, options)
+    let sides = Sides { job: make(machine, options), n: 1 }
+    let names = names_of(run)
+    let same = machine_of(checked)
+    let remade = again(sides.job)
+    return go(run) + go(sides.job) + go(remade) + names.len as u64 + same.id + sides.n
+}
+// The machine is named for the last time before the record is: it is destroyed after the record.
+fn kept_alive() -> Error!u64 {
+    let machine = try new_machine(5)
+    let options = Options { depth: 1 }
+    let run = make(machine, options)
+    let other = try new_machine(6)
+    let k = run.machine
+    return k.names[0] as u64 + other.id + run.options.depth
+}
+fn state() -> Error!u64 {
+    mut heap = system_allocator()
+    let options = Options { depth: 7 }
+    let text = [2]u8 { 5, 6 }
+    mut s = State { env: ref options, text: text[0..], out: try buffer.reserve(u8, mut heap, 8), at: 0 }
+    try step(mut s)
+    try step(mut s)
+    return s.out.len as u64 * 100 + s.at as u64 * 10 + s.out[0] as u64 + options.depth
+}
+fn writer() -> u64 {
+    let limits = Options { depth: 2 }
+    mut bytes = [4]u8 { 0, 0, 0, 0 }
+    mut w = Writer { limits: ref limits, out: bytes[0..], used: 0 }
+    put(mut w, 9)
+    put(mut w, 8)
+    put(mut w, 7)
+    let used = w.used as u64
+    return used * 100 + bytes[0] as u64 * 10 + bytes[1] as u64 + bytes[2] as u64
+}
+fn elements() -> Error!u64 {
+    mut heap = system_allocator()
+    mut list = try buffer.reserve(Options, mut heap, 2)
+    try buffer.push(mut list, Options { depth: 5 })
+    try buffer.push(mut list, Options { depth: 6 })
+    let second = pick(list, 1)
+    let head = Pick { item: ref list[0] }
+    let total = head.item.depth * 10 + second.item.depth + first(list[1..]).item.depth
+    // The records are not used again, so the list may grow.
+    try buffer.push(mut list, Options { depth: 1 })
+    for mut item in list {
+        item.depth += 1
+        let seen = Pick { item: ref item }
+        assert(seen.item.depth > 1)
+    }
+    return total + list.len as u64
+}
+// A constant is a value, not a place: a copy of it in a local is what the record refers to.
+fn constants_and_numbers() -> u64 {
+    let copied = DEFAULT
+    let table = Pick { item: ref copied }
+    mut n: u64 = 4
+    n += 1
+    let counted = count(n)
+    let direct = Count { n: ref n }
+    return table.item.depth + counted.n + direct.n
+}
+fn equality() -> bool {
+    let a = Options { depth: 2 }
+    let b = Options { depth: 2 }
+    let c = Options { depth: 3 }
+    return Pick { item: ref a } == Pick { item: ref b } and Pick { item: ref a } != Pick { item: ref c } and a == b
+}
+fn guarded(leave: bool) -> Error!u64 {
+    let machine = try new_machine(8)
+    let guard = Guard { machine: ref machine, n: 2 }
+    if leave { fail Error.No }
+    let after = try new_machine(9)
+    return guard.n + after.id
+}
+fn captured() -> u64 {
+    let options = Options { depth: 3 }
+    let item = Pick { item: ref options }
+    mut total: u64 = 0
+    each(3, fn [ref item, mut total](i) { total += item.item.depth + i })
+    return total
+}
+// A new record over the same place may take the place of the old one.
+fn rebuilt() -> u64 {
+    let options = Options { depth: 3 }
+    mut item = Pick { item: ref options }
+    let before = item.item.depth
+    item = Pick { item: ref options }
+    return before + item.item.depth
+}
+fn shared(executor: task.Executor) -> Error!u64 {
+    let machine = try new_machine(1)
+    let options = Options { depth: 2 }
+    let run = Run { machine: ref machine, options: ref options }
+    mut total: u64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, go(run)
+        let b = try spawn tasks, by_value(Run { machine: ref machine, options: ref options })
+        total = machine.id + try task.join(move a) + try task.join(move b)
+    }
+    return total
+}
+
+fn main() {
+    print(plain() catch 0, through_calls() catch 0, kept_alive() catch 0, state() catch 0, writer(), elements() catch 0)
+    print(constants_and_numbers(), equality(), guarded(true) catch 0, guarded(false) catch 0, captured(), rebuilt(), shared(task.sequential()) catch 0)
+}
+
+test "a record of references, copied and taken apart" { assert_equal(plain() catch 0, 19) }
+test "references through calls, results and nested records" { assert_equal(through_calls() catch 0, 35) }
+test "a record keeps what it refers to alive" { assert_equal(kept_alive() catch 0, 12) }
+test "a state that owns its output beside a reference" { assert_equal(state() catch 0, 434) }
+test "a reference beside a writable view" { assert_equal(writer(), 298) }
+test "references to elements" { assert_equal(elements() catch 0, 65) }
+test "references to constants and numbers" { assert_equal(constants_and_numbers(), 18) }
+test "equality written by hand compares what is referred to" { assert(equality()) }
+test "a Cleanup that reads a reference, on both ways out" {
+    assert_equal(guarded(true) catch 0, 0)
+    assert_equal(guarded(false) catch 0, 11)
+}
+test "a closure that does not escape reads the record" { assert_equal(captured(), 12) }
+test "a record rebuilt over the same place" { assert_equal(rebuilt(), 6) }
+test "two tasks read through one record" { assert_equal(shared(task.sequential()) catch 0, 17) }
