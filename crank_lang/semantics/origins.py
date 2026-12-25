@@ -691,7 +691,8 @@ class Origins:
         name, identity, path = place
         if identity in self.iteration_paths:
             return self.iteration_paths[identity]
-        return None if identity in self.views or identity in self.redirects else (identity, path)
+        # A field path of a record with views names storage of the record itself, or what its field shows.
+        return None if identity in self.redirects or identity in self.views and identity not in self.view_records else (identity, path)
 
     def check_path_loans(self, roots, node):
         held = roots & self.loan_paths.keys()
@@ -726,8 +727,8 @@ class Origins:
         self.check_iteration_access(roots, node)
         if self.task_loans: check_task_loans(self, roots, node, True)
         if self.enforce and self.assigned: self.check_assigned(roots, node)
-        if self.enforce: self.check_path_loans(roots, node)
         through = self.place_identity(node)
+        if self.enforce and self.loan_paths: self.check_path_loans(roots | {through} if through in self.view_records else roots, node)
         # Nothing writes static bytes; a view of what the value itself stores names the value.
         roots = roots - {STATIC} | ({through} if through in self.view_records else set())
         alone = self.written_alone(through) if self.enforce and self.view_records else None
