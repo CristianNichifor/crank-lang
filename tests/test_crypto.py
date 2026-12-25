@@ -308,6 +308,45 @@ class RunTests(unittest.TestCase):
                          [*right[:5], 'Error.WrongTag', 'Error.Different'])
         self.assertEqual(with_function('newer', 'unsigned OPENSSL_version_major(void) { return 4; }\n'), ['Error.WrongVersion'] * 6 + ['ok'])
 
+    def test_a_function_of_openssl_that_fails_gives_an_error(self):
+        right, _ = self.ask(self.LINES)
+        hashes, derivations = (2,), (3, 4)  # the lines that use them
+        for name, lines in {'EVP_DigestInit_ex': hashes, 'EVP_DigestUpdate': hashes, 'EVP_DigestFinal_ex': hashes,
+                            'EVP_PKEY_derive_init': derivations, 'EVP_PKEY_CTX_set_hkdf_md': derivations, 'EVP_PKEY_CTX_set1_hkdf_salt': derivations,
+                            'EVP_PKEY_CTX_set1_hkdf_key': derivations, 'EVP_PKEY_CTX_add1_hkdf_info': derivations, 'EVP_PKEY_derive': derivations}.items():
+            self.folder.write(f'{name}.c', '#include <stdlib.h>\nint %s(void) { return atoi(getenv("GIVES")); }\n' % name)
+            library = self.folder.compile(f'{name}.so', '-shared', '-fPIC', self.folder.path / f'{name}.c')
+            for gives in ('0', '-2'):
+                with self.subTest(name=name, gives=gives):
+                    self.assertEqual(self.ask(self.LINES, LD_PRELOAD=str(library), GIVES=gives)[0],
+                                     ['Error.LibraryFailed' if at in lines else answer for at, answer in enumerate(right)])
+
+    def test_a_failure_is_remembered_and_leaves_no_part_of_a_key(self):
+        program = self.folder.build('failures', '''import "crypto:hkdf"
+import "crypto:secret"
+import "crypto:sha256"
+error Error { include hkdf.Error, include sha256.Error }
+fn main() -> Error!void {
+    let key = try secret.from_bytes("key")
+    mut out = [96]u8 { repeat 7 }
+    hkdf.derive_bytes(ref key, "salt", "label", mut out) catch |why| { print(error_name(why)) }
+    mut sum = 0
+    for byte in view(out) { sum += byte as i32 }
+    print(sum)
+    mut hash = try sha256.start()
+    sha256.add(mut hash, "lost") catch |why| { print(error_name(why)) }
+    sha256.add(mut hash, "kept") catch |why| { print(error_name(why)) }
+    let digest = sha256.finish(move hash) catch |why| { print(error_name(why)); return }
+    print(digest[0])
+}
+''')
+        self.folder.write('part.c', '#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <string.h>\n'
+                                    'int EVP_PKEY_derive(void *c, unsigned char *out, unsigned long *size) { memset(out, 9, 64); return 0; }\n'
+                                    'int EVP_DigestUpdate(void *c, const void *data, unsigned long size) { static int calls; if (!calls++) return 0;\n'
+                                    'return ((int (*)(void *, const void *, unsigned long))dlsym(RTLD_NEXT, "EVP_DigestUpdate"))(c, data, size); }\n')
+        library = self.folder.compile('part.so', '-shared', '-fPIC', self.folder.path / 'part.c')
+        self.assertEqual(self.ask((), program, LD_PRELOAD=str(library))[0], ['Error.LibraryFailed', '0', *['Error.LibraryFailed'] * 3])
+
     def test_no_configuration_file_is_read(self):
         # This file leaves OpenSSL without a hash. A C program that does not switch it off obeys.
         self.folder.write('none.cnf', 'openssl_conf = start\n[start]\nproviders = all\n[all]\nbase = one\n[one]\nactivate = 1\n')
