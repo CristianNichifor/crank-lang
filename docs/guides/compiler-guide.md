@@ -96,6 +96,11 @@ An editor or a coding agent that checks after each edit can add `--cache on`:
 can reach. The object is the one of the ordinary check, except that
 `functions` is `null`. The results are kept in `.crank-cache/` beside the file.
 
+On Linux, `crank build --cache on` stops at once when its output is what the same
+command, sources, compiler and tools made last time. It is off by default, and
+[native builds](../internals/native-incremental.md#builds-with-nothing-to-do)
+lists what is compared.
+
 ### Check on every save
 
 `./crank check FILE --watch` checks once, stays, and checks again when a file

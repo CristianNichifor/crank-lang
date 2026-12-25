@@ -115,10 +115,11 @@ moves, `defer`, failing calls and `Cleanup`. A model that shares nothing with th
 compiler gives the expected output with every cleanup, or the first wrong step.
 `tests/test_ownership_programs.py` runs a fixed set of seeds.
 
-Four other generators in `tools/checks` compare each backend with a Python model:
+Five other generators in `tools/checks` compare each backend with a Python model:
 `number_programs.py` (integer arithmetic at the limits of every width, with traps),
 `branch_programs.py` (places that several branches read and write),
-`closure_programs.py` (closures that are passed, forwarded and stored) and
+`closure_programs.py` (closures that are passed, forwarded and stored),
+`order_programs.py` (indexes and ranges whose operands change their base) and
 `task_sharing.py` (what tasks may share, also under the thread and address
 sanitizers). Six more do the same for one part of the language each:
 `simd_programs.py` (every element type, lane count and operation of the vectors),

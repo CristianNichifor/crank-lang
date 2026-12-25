@@ -294,6 +294,7 @@ class _Rewriter:
             if declaration.kind in {"fn", "test"} and declaration.children:
                 self.count = 0  # the locals of a scope have its number, and only one function sees them
                 self.statements(declaration.children, None, True)
+        if self.tasks: self.program.attrs["spawns"] = True  # ir.py leaves out the passes that look for a spawn
         self.program.children.extend(self.wrappers.values())
         self.program.children.extend(self.helpers.values())
 

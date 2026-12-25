@@ -23,11 +23,11 @@ import re
 import shlex
 import shutil
 import stat
-from subprocess import SubprocessError, TimeoutExpired
+from subprocess import CalledProcessError, SubprocessError, TimeoutExpired
 from tempfile import NamedTemporaryFile
 import threading
 import time
-from crank_lang.backends.shared.build_files import digest_file, write_atomic
+from crank_lang.backends.shared.build_files import TOOLS, digest_file, driver_trace, split_trace, write_atomic
 
 
 FORMAT = "unified.native-objects.v1"
@@ -140,9 +140,19 @@ def tool_identity(compiler):
     # One driver trace contains version, target and configuration defaults;
     # avoid two redundant process launches for --version and -dumpmachine.
     # The trace names its working folder, so it runs in one that is always the same.
-    driver = run([compiler, "-###", "-x", "c", "-c", "-"], input="", check=True,
-                 capture_output=True, text=True, timeout=60, cwd=os.sep).stderr
+    driver = linking = None
+    if platform.system() == "Linux":
+        # The same process also says how it would link: LinkInputs needs that, build_objects takes it out.
+        try:
+            trace = driver_trace(compiler)
+            driver, linking = split_trace(trace)
+            if TOOLS[0] is not None: TOOLS[0].traced(compiler, trace)
+        except CalledProcessError: pass  # it can compile but not link
+    if driver is None:
+        driver = run([compiler, "-###", "-x", "c", "-c", "-"], input="", check=True,
+                     capture_output=True, text=True, timeout=60, cwd=os.sep).stderr
     return {
+        "linking": linking,
         "path": str(executable), "binary": digest_file(executable),
         "version": driver.splitlines()[0] if driver else "",
         "target": next((line.removeprefix("Target: ") for line in driver.splitlines()
@@ -179,13 +189,96 @@ def dependency_identity(command, header):
     return [(path, digest_file(header.parent / path)) for path in rule_prerequisites(result.stdout, [header.name])]
 
 
-def cached_object_valid(object_path, receipt_path, key):
+def is_script(program):
+    """Whether a tool is no program of this Linux system but a script, which may read anything."""
+    if platform.system() != "Linux": return False
+    with open(program, "rb") as stream: return stream.read(4) != b"\x7fELF"
+
+
+# What the linker reads and Clang does not turn into an option.
+LINK_ENV = ("LD_LIBRARY_PATH", "LD_RUN_PATH", "LDEMULATION", "GNUTARGET", "LIBRARY_PATH")
+# Where ld looks after the folders that Clang names.
+LINK_FOLDERS = ("/etc/ld.so.conf", "/etc/ld.so.conf.d") + tuple(folder + part for folder in ("/usr/local/lib", "/lib", "/usr/lib") for part in ("", "64", f"/{platform.machine()}-linux-gnu"))
+# Seconds. A file system takes its times from a clock with steps, so a newer file can look unchanged.
+LINK_MARGIN = 2.0
+
+
+class LinkInputs:
+    """The files that one ELF link read, which the names of its objects do not tell: libraries, startup
+    files and linker scripts, also those that a compiler wrapper or a configuration file adds.
+
+    The linker lists them in a dependency file. The folders where it searched are kept as well, since a new
+    library in one can come first. Libraries are megabytes and every build asks, so a file is compared
+    by its identity, size and times, not by its bytes.
+    """
+
+    def __init__(self, linking, rule):
+        self.linking, self.rule = shlex.split(linking), rule
+        self.started = time.time() - LINK_MARGIN
+        # A linker does not list a file with options.
+        self.known = not any(word.startswith("@") for word in self.linking)
+
+    def options(self):
+        # Not -Wl, which splits at a comma in the path.
+        return ["-Xlinker", f"--dependency-file={self.rule}"]
+
+    def read(self, command):
+        """{"files": {path: state}, "folder": where relative names start or None} after the link, or None if unknown."""
+        try: rule = self.rule.read_text()
+        except (OSError, UnicodeDecodeError): return None
+        finally: self.rule.unlink(missing_ok=True)
+        # One file on each line up to the first empty one. ld quotes nothing; lld quotes as Make wants it.
+        names = [line.removesuffix("\\").strip() for line in rule.partition("\n\n")[0].splitlines()[1:]]
+        paths = {name if os.path.exists(name) else name.replace("\\ ", " ").replace("\\#", "#").replace("$$", "$") for name in names}
+        paths -= set(command)  # the objects, which are named by their content
+        folders = {word[2:] for word in self.linking if word.startswith("-L")} | {os.path.dirname(path) or "." for path in paths}
+        # Lists of folders where a library that another one needs is searched for: options and the environment.
+        lists = [word.rpartition("=")[2] for word in self.linking] + [os.environ.get(name, "") for name in LINK_ENV]
+        tools = {part for words in lists for part in words.split(":") if os.path.isabs(part) and os.path.exists(part)}
+        if not self.known or not names or not all(map(os.path.exists, paths)): return None
+        paths |= folders | tools
+        # The working folder may be gone, and is only asked for when a name starts there. Joined, not
+        # normalised: "link/.." is not the folder that holds link.
+        folder = None if all(map(os.path.isabs, paths)) else os.getcwd()
+        files = {os.path.join(folder or os.sep, path): self.state(path) for path in sorted(paths | set(LINK_FOLDERS))}
+        if any(state is not None and state[-1] >= self.started * 1e9 for state in files.values()): return None
+        return {"files": files, "folder": folder}
+
+    @staticmethod
+    def state(path):
+        try: seen = os.stat(path)
+        except OSError: return None
+        return [seen.st_dev, seen.st_ino, seen.st_size, seen.st_mtime_ns, seen.st_ctime_ns]
+
+    @classmethod
+    def unchanged(cls, inputs):
+        return ((inputs["folder"] is None or inputs["folder"] == os.getcwd())
+                and all(cls.state(path) == state for path, state in inputs["files"].items()))
+
+
+def cached_object_valid(object_path, receipt_path, key, name=None):
     try:
         receipt = json.loads(receipt_path.read_text())
         return (receipt["format"] == FORMAT and receipt["key"] == key
-                and receipt["object"] == digest_file(object_path))
+                and receipt["object"] == digest_file(object_path)
+                and (TOOLS[0] is None or name not in OWN_INCLUDES or "includes" in receipt)
+                and all(digest_file(object_path.parent / path) == digest for path, digest in receipt.get("includes", ())))
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+# Units with includes that the scan of the common header does not see. A build that leaves a receipt needs
+# them: Clang lists them while it compiles, and the receipt of the object keeps them.
+OWN_INCLUDES = frozenset({"runtime", "program", "stack watch"})
+
+
+def _included(temporary):
+    """Where the includes of a compiled temporary are noted until it is published."""
+    return temporary.with_suffix(".includes")
+
+
+def _discard(temporary):
+    for path in (temporary, _included(temporary), temporary.with_suffix(".d")): path.unlink(missing_ok=True)
 
 
 def native_jobs():
@@ -235,7 +328,7 @@ class SharedObjectCache:
     def from_environment(cls):
         """The cache the user chose, or None. A folder that others can write is an error, not a bypass."""
         value = os.environ.get(OBJECT_CACHE_VARIABLE)
-        if not value: return None
+        if not value or TOOLS[0] is not None and TOOLS[0].anew: return None
         directory = Path(value)
         if not directory.is_absolute():
             raise ValueError(f"{OBJECT_CACHE_VARIABLE} must be an absolute path, not {value!r}")
@@ -433,15 +526,21 @@ def _compile_object(name, compile_command, source_path, cache):
         # CodeView otherwise records the private temporary's absolute name.
         if host_target() == COFF:
             compile_command = [*compile_command, "-Xclang", "-object-file-name=" + source_path.with_suffix(".o").name]
+        rule = temporary.with_suffix(".d")
+        listing = ["-MD", "-MF", str(rule), "-MT", "native"] if name in OWN_INCLUDES and TOOLS[0] is not None else []
         with compiler_limit(unit_description(name)):
-            run([*compile_command, "-c", source_path.name, "-o", str(temporary)],
+            run([*compile_command, *listing, "-c", source_path.name, "-o", str(temporary)],
                 check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS, cwd=cache)
         # Never publish an empty result from a failed/misbehaving tool.
         if not temporary.stat().st_size:
             raise ValueError("Native compiler produced an empty object")
+        if listing and rule.exists():
+            read = rule_prerequisites(rule.read_text(), [source_path.name])
+            rule.unlink()
+            _included(temporary).write_text(json.dumps(read))
         return temporary, digest_file(temporary)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        _discard(temporary)
         raise
 
 
@@ -453,6 +552,7 @@ def _compile_shared(name, compile_command, source_path, cache, shared, key):
     """
     shared_key, own = shared.unit_key(key, name, compile_command, source_path)
     if shared_key is not None and (found := shared.fetch(shared_key, cache)) is not None:
+        if name in OWN_INCLUDES and TOOLS[0] is not None: _included(found[0]).write_text(json.dumps([path for path, _ in own]))
         return *found, True, None
     compiled = _compile_object(name, compile_command, source_path, cache)
     return *compiled, False, shared_key if shared_key is not None and shared.unchanged(own) else None
@@ -676,10 +776,14 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             with phase("native tool identity"):
                 _wait_for_compilers((pending_identity,))
                 compiler_identity = pending_identity.result()
+                emitter.native_linking = compiler_identity.pop("linking", None)
         except KeyboardInterrupt:
             stop_all()
             raise
     emitter.native_tool = compiler_identity  # build.json names the Clang of this build
+    if TOOLS[0] is not None:
+        TOOLS[0].read([path for path, _ in dependencies])
+        if "linker" in link_identity: TOOLS[0].ran(link_identity["linker"]["path"])
     base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
     if shared is not None: shared.prepare(command, compiler_identity, dependencies, cache)
@@ -712,6 +816,8 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     entries, objects, reports = [], [], []
     pool, stop, compiling_started = None, threading.Event(), False
 
+    known = dict(dependencies)
+
     def publish(entry):
         key, canonical_object, copied = entry["key"], entry["canonical"], False
         object_path, receipt_path = cache / (key + ".o"), cache / (key + ".json")
@@ -722,10 +828,18 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             temporary, object_digest, *outcome = entry["future"].result()
             copied, shared_key = outcome or (False, None)
             temporary.replace(object_path)
+            included, note = {}, _included(temporary)
+            if entry["name"] in OWN_INCLUDES and note.exists():
+                included = {"includes": [(path, known.get(path) or digest_file(cache / path)) for path in json.loads(note.read_text())]}
+                note.unlink()
             write_atomic(receipt_path, json.dumps({"format": FORMAT, "key": key,
-                                                   "object": object_digest}) + "\n")
+                                                   "object": object_digest, **included}) + "\n")
             if shared_key is not None: shared.add(shared_key, object_path, object_digest)
             if active(): active().add_counter("native_objects_shared" if copied else "native_objects_compiled")
+        if TOOLS[0] is not None and entry["name"] in OWN_INCLUDES:
+            receipt = json.loads(((canonical_cache if entry["reused"] else cache) / receipt_path.name).read_text())
+            if "includes" in receipt: TOOLS[0].read([path for path, _ in receipt["includes"]])
+            else: TOOLS[0].complete = False
         objects.append(object_path)
         reports.append({"module": entry["name"], "key": key, "reused": entry["reused"] or copied,
                         "object": str(canonical_object), **({"shared": True} if copied else {})})
@@ -738,7 +852,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                 source = body if name in {"runtime", "program", "stack watch"} else include + body
                 key = content_key({"base": base, "name": stable_name, "source": source})
                 canonical_object = canonical_cache / (key + ".o")
-                reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key)
+                reused = cached_object_valid(canonical_object, canonical_cache / (key + ".json"), key, name)
                 entry = {"name": name, "key": key, "reused": reused,
                          "canonical": canonical_object, "future": None}
                 entries.append(entry)
@@ -801,7 +915,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             future = entry["future"]
             if future is not None and future.done() and not future.cancelled() \
                     and future.exception() is None:
-                future.result()[0].unlink(missing_ok=True)
+                _discard(future.result()[0])
     write_atomic(cache / "build.json", json.dumps({"format": FORMAT, "command": command,
                  "link": link_identity, "units": reports,
                  # Only for a build that asked: whether it could use the shared folder.

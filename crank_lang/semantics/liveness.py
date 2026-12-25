@@ -51,6 +51,9 @@ def _primitive(value):
     return type(value) is tuple and all(_primitive(item) for item in value)
 
 
+_PLAIN = frozenset({"literal", "name"})  # the operands of most indexes; a field may stand on a call
+
+
 class Bindings:
     def __init__(self, ir, *, stable=False, first=0):
         self.ir = ir
@@ -70,6 +73,7 @@ class Bindings:
         self.collected = None
         self.rebound = False
         self.unresolved = []
+        self.indexes = []  # with collected: the indexes and ranges that capture_bases has to look at
 
     @staticmethod
     def _prefix_for_identity(identity):
@@ -144,6 +148,8 @@ class Bindings:
                 extend(expression_children(item))
             elif item.children:
                 extend(item.children)
+                if (kind == "index" or kind == "slice") and not all([part.kind in _PLAIN for part in item.children[1:]]):
+                    self.indexes.append(item)
         if node.kind != "name" and node.kind != "call" and "fields" not in node.attrs:
             self.collected[id(node)] = (node, found)
 
@@ -289,6 +295,7 @@ def live_block(body, live_out=(), pending_deferred=(), loops=(), _uses=None):
 
 
 def analyze_liveness(ir, *, stable=False, first=0):
+    """Returns the indexes and ranges with an operand that may have an effect (ir/captured_bases.py)."""
     if type(stable) is not bool:
         raise TypeError("stable must be a boolean")
     bindings = Bindings(ir, stable=stable, first=first)
@@ -299,6 +306,7 @@ def analyze_liveness(ir, *, stable=False, first=0):
     memo = bindings.collected if current else None
     for function in ir.functions.values():
         live_block(function.children, _uses=memo)
+    return bindings.indexes
 
 
 def effective_live(ir, identities):

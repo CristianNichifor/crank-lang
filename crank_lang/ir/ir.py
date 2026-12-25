@@ -732,7 +732,8 @@ class Lowerer:
             raise RuntimeError("Checker lowering mode does not match its ownership state")
         from crank_lang.support.compiler_profile import phase
         from crank_lang.semantics.task_loans import mark_shareable, refuse_extern, refuse_pointers
-        if _TASK_FORMS_PARSED[0]: refuse_pointers(self.checker)
+        spawns = "spawns" in self.checker.program.attrs
+        if spawns: refuse_pointers(self.checker)
         self.ir.closure_environments = self.checker.program.attrs.get("closure_environments", {})
         symbols = {node.attrs["c_symbol"]: ("provider", node) for node in self.ir.native_providers.values()}
         with phase("specialization"):
@@ -888,7 +889,7 @@ class Lowerer:
                 from crank_lang.semantics.ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)
             from crank_lang.semantics.drop_calls import keep_effects_on_caller
-            spawned = keep_effects_on_caller(self.ir)
+            spawned = keep_effects_on_caller(self.ir) if spawns else ()
             if spawned: self.checker.warnings = in_source_order([*self.checker.warnings, *spawned])
         with phase("literal validation"):
             for fn in self.ir.functions.values():
@@ -899,7 +900,7 @@ class Lowerer:
         with phase("liveness"):
             # A kept module numbers its bindings from a base of its own (incremental/program_join.py).
             first = getattr(self.checker, "first_binding", 0)
-            analyze_liveness(self.ir, stable=self.stable_bindings, **({"first": first} if first else {}))
+            indexes = analyze_liveness(self.ir, stable=self.stable_bindings, **({"first": first} if first else {}))
         if audit:
             from crank_lang.ir.ownership_verify import verify_moves
             verify_moves(self.ir, "bound ownership replay")
@@ -927,7 +928,7 @@ class Lowerer:
             else:
                 insert_last_use_drops(weak_ir)
         from crank_lang.ir.captured_bases import capture_bases
-        capture_bases(self.ir)
+        capture_bases(self.ir, indexes)
         with phase("cleanup verification"):
             verify_arena_cleanup(self.ir)
         if endless is not None:

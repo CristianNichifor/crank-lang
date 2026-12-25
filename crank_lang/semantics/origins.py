@@ -1967,7 +1967,6 @@ class Brands:
 def analyze_brands(ir):
     """Check Id brands and mark every proven slab[id]; a no-op without slabs or ids. Returns the Brands."""
     brands = Brands(ir)
-    if any(brands.has_id(info["type"]) or brands.has_slab(info["type"]) or brands.stray_ids(info["type"])
-           for info in ir.binding_info.values()):
+    if any(brands.has_id(ty) or brands.has_slab(ty) or brands.stray_ids(ty) for ty in {info["type"] for info in ir.binding_info.values()}):
         brands.run()
     return brands
