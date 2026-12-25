@@ -666,10 +666,23 @@ declared `const uint8_t *`.
   is past the end. It walks `os.args`, where each argument ends with a NUL:
   read `bytes.until(arguments, 0, start)` while `start < arguments.len`, then
   add the length of the argument and 1 to `start`.
+- `until_any(data, set, from)` is the same up to the next byte that is one of the
+  bytes in `set: []u8`, and `while_any(data, set, from)` the view of `data` from
+  `from` on as long as its bytes are in `set`. Both are empty when `from` is past
+  the end. An empty set stops nowhere and holds nothing. `until_any` tests eight
+  bytes at a time and its cost grows with the bytes in `set`, so a set is a few
+  bytes: `bytes.until_any(text, "<>&", at)`.
+- `last_index_of(data, byte)` gives the last position as `Option(usize)`.
 - `less(left, right)`: whether `left` comes before `right` in the order of their
   bytes. A prefix of the other comes first.
 - `starts_with(data, prefix)` and `ends_with(data, suffix)`; an empty prefix or
-  suffix always matches. Trimming ASCII blanks is `trim_ascii` in `core:views`.
+  suffix always matches. `trim_end(data, set)` is `data` without the bytes of
+  `set` at its end. Trimming ASCII blanks at both ends is `trim_ascii` in
+  `core:views`.
+- `digit_value(byte, base)` gives the value of an ASCII digit as `Option(u8)`, for
+  a `base` from 2 to 36 with letters of either case from 10 on, and `None` for any
+  other byte. `lower_ascii(byte)` is the small letter of an ASCII capital, and any
+  other byte as it is.
 - `split(data, separator)` is a value that `for` walks, bound to a name first:
   each part is a view of `data`, and `n` separators give `n + 1` parts, some
   of which may be empty.
