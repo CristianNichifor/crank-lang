@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = (ROOT / '.github/workflows/correctness.yml').read_text(encoding='utf-8')
 
 
-def tests_that_ask_for(tool):
+def asking_for(tool):
     """Tests with a decorator that looks for the tool on PATH."""
     for path in sorted((ROOT / 'tests').glob('test_*.py')):
         text = path.read_text(encoding='utf-8')
@@ -32,7 +32,7 @@ class ToolTests(unittest.TestCase):
     def test_every_test_that_asks_for_gdb_or_valgrind_is_listed(self):
         for tool in ('gdb', 'valgrind'):
             with self.subTest(tool):
-                asking = set(tests_that_ask_for(tool))
+                asking = set(asking_for(tool))
                 self.assertTrue(asking)
                 self.assertLessEqual(asking, set(ci_tool_tests.TESTS))
 
