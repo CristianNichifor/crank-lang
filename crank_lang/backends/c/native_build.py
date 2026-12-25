@@ -1069,6 +1069,8 @@ def c_input_target():
 
 def c_input_files(libraries, target):
     """The objects of the accepted libraries for this target, in link order, as foreign_object_inputs records them."""
+    from crank_lang.backends.c.c_input_objects import defined_names, replaced_names
+    from crank_lang.frontend.c_inputs import pinned_bytes
     from crank_lang.frontend.frontend import Fault
     found = []
     for library in libraries:
@@ -1078,11 +1080,12 @@ def c_input_files(libraries, target):
                         + ", ".join(sorted({item.target for item in library.inputs.files})), library.token)
         pinned = dict(library.inputs.digests)
         for item in files:
-            try: [record] = foreign_object_inputs([Path(library.root) / item.path])
-            except (OSError, ValueError) as error: raise Fault("E823", f"C input {library.name}:{item.path}: {error}", library.token) from None
-            if "sha256:" + record["sha256"] != pinned[item.path]:
-                raise ValueError(f"C input changed during build: {library.name}:{item.path}")
-            found.append({**record, "library": library.name, "version": item.version, "license": item.license})
+            path = Path(library.root) / item.path
+            try: names = defined_names(pinned_bytes(library.root, library.inputs, item.path), item.path, target)
+            except ValueError as error: raise Fault("E823", f"C input {library.name}:{item.path}: {error}", library.token) from None
+            found.append({"path": str(path), "resolved_path": str(path.resolve(strict=True)), "sha256": pinned[item.path].removeprefix("sha256:"),
+                          "library": library.name, "file": item.path, "version": item.version, "license": item.license,
+                          "replaces": replaced_names(names)})
     return found
 
 
@@ -1294,9 +1297,9 @@ def _validate_native_archive(data, expected, invocation, validate):
     return objects
 
 
-def elf_contents(data):
+def elf_contents(data, *, dynamic=False):
     """([(name, type, flags)] of the sections, [(name, binding, type, section number)] of the symbols) of a
-    relocatable that _validate_native_elf accepted. ValueError for tables that do not hold together."""
+    relocatable that _validate_native_elf accepted, or with dynamic of a shared library. ValueError for tables that do not hold together."""
     import struct
     wide, endian = data[4] == 2, "<" if data[5] == 1 else ">"
     at, = struct.unpack_from(endian + ("Q" if wide else "I"), data, 40 if wide else 32)
@@ -1322,7 +1325,7 @@ def elf_contents(data):
         sections = [(text(table, item[0]), item[1], item[2]) for item in rows]
         symbols = []
         for item in rows:
-            if item[1] != 2: continue  # SHT_SYMTAB
+            if item[1] != (11 if dynamic else 2): continue  # SHT_DYNSYM, SHT_SYMTAB
             strings, raw = part(rows[item[6]]), part(item)
             if len(raw) % entry.size: raise ValueError("a symbol table has a broken row")
             for fields in entry.iter_unpack(raw):
@@ -1332,9 +1335,9 @@ def elf_contents(data):
     return sections, symbols
 
 
-def elf_defined(data):
-    """The global and weak names that a relocatable defines, in the order of its table."""
-    return list(dict.fromkeys(name for name, binding, _, section in elf_contents(data)[1] if binding and section and name))
+def elf_defined(data, *, dynamic=False):
+    """The global and weak names that a relocatable, or with dynamic a shared library, defines, in the order of its table."""
+    return list(dict.fromkeys(name for name, binding, _, section in elf_contents(data, dynamic=dynamic)[1] if binding and section and name))
 
 
 def checked_archive(members):

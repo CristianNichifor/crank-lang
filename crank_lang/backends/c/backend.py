@@ -5751,7 +5751,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
     emitter.component = component
-    if c_inputs: emitter.c_input_facts = _c_input_facts(foreign_inputs, libraries)
+    if c_inputs:
+        from crank_lang.backends.c.c_input_objects import refuse_two_definitions
+        names = {*emitter.ir.exports, *(fn.attrs["c_symbol"] for fn in emitter.ir.foreign_functions.values() if fn.attrs.get("callback"))}
+        try: refuse_two_definitions(foreign_inputs, libraries, names)
+        except ValueError as error: raise Fault("E823", str(error), c_inputs[0].token) from None
+        emitter.c_input_facts = _c_input_facts(foreign_inputs, libraries)
     if native_artifact == "exe" and not (foreign_objects or foreign_bitcode or link_libraries or c_inputs):
         # No C code that could start a thread and call an export is in this program.
         emitter.concurrent = False
@@ -5940,7 +5945,7 @@ def _guarded_file_facts(emitter, facts):
 
 def _c_input_facts(objects, libraries):
     """What build.json says of the C that libraries bring. Paths of this machine stay in module.native.json."""
-    files = [{"kind": "file", "name": Path(item["path"]).name, **{key: item[key] for key in ("library", "version", "license", "sha256")}}
+    files = [{"kind": "file", "name": item["file"], **{key: item[key] for key in ("library", "version", "license", "sha256", "replaces")}}
              for item in objects if "library" in item]
     return files + [{"kind": "system", "name": item["name"], "soname": item["soname"], "sha256": item["sha256"], **owner}
                     for item in libraries for owner in item.get("libraries", ())]

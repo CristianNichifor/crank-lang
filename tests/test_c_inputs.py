@@ -1,6 +1,7 @@
 """C inputs of a library (SPEC.md): c-inputs.toml, allow-c, the lock, the link and its evidence.
 
 The hostile cases are what a library could try in order to link something that the program did not accept."""
+import collections
 import json
 import os
 from pathlib import Path
@@ -17,11 +18,12 @@ from crank_lang.frontend import lockfile
 from crank_lang.frontend.c_inputs import link_order, read_inputs, InputsError
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
+from tests.elf_objects import HOST, archive, elf
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
-TARGET = f'{platform.machine()}-linux'
-LINKS = sys.platform == 'linux' and TARGET in ('x86_64-linux', 'aarch64-linux') and CLANG and shutil.which('ar')
+TARGET = HOST
+LINKS = sys.platform == 'linux' and TARGET.startswith(platform.machine()) and CLANG and shutil.which('ar')
 MAIN = 'import "low:low"\nfn main() { print(low.answer()) }\n'
 LOW = 'extern "C" fn low_answer() -> i32;\npub fn answer() -> i32 { unsafe { return low_answer() } }\n'
 TERMS = 'version = "1.2"\nlicense = "MIT"\n'
@@ -44,7 +46,7 @@ class Case(unittest.TestCase):
         self.config()
         self.write('app/main.crk', MAIN)
         self.write('low/low.crk', LOW)
-        self.write('low/lib/low.a', 'not read as an archive by a check')
+        self.write('low/lib/low.a', archive(('low.o', elf())))
 
     def config(self, unsafe='"low"', c='"low"', rest='', roots='low = "../low"\n'):
         self.write('app/crank.toml', f'[package]\nname = "app"\nallow-unsafe = [{unsafe}]\nallow-c = [{c}]\n[collections]\n{roots}{rest}')
@@ -58,6 +60,11 @@ class Case(unittest.TestCase):
     def lock(self, **options):
         lines = []
         return lockfile.lock_command(self.top / 'app', out=lines.append, **options), '\n'.join(lines)
+
+    def forced_lock(self):
+        """A lock that pins objects without looking into them, as somebody could write by hand."""
+        with patch('crank_lang.backends.c.c_input_objects.replaced_in', return_value=collections.defaultdict(list)):
+            self.assertEqual(self.lock()[0], 0)
 
     def fault(self, code):
         with self.assertRaises(Fault) as caught: compile_path(self.top / 'app/main.crk', target='native')
@@ -150,13 +157,13 @@ class LockTests(Case):
         self.assertEqual(self.lock()[0], 0)
 
     def test_every_change_of_an_input_is_e802_also_with_unlocked(self):
-        manifest, archive = file(), 'not read as an archive by a check'
+        manifest, data = file(), archive(('low.o', elf()))
         compile_path(self.top / 'app/main.crk', target='native')
         for unlocked in (False, True):
             lockfile.set_unlocked(unlocked)
-            self.write('low/lib/low.a', archive + '!')
+            self.write('low/lib/low.a', data + b'!')
             self.assertIn('low:lib/low.a', self.fault('E802').message)
-            self.write('low/lib/low.a', archive)
+            self.write('low/lib/low.a', data)
             self.write('low/c-inputs.toml', manifest + system())
             self.assertIn('low:c-inputs.toml', self.fault('E802').message)
             self.write('low/c-inputs.toml', manifest)
@@ -175,7 +182,7 @@ class LockTests(Case):
         self.fault('E802')
 
     def test_check_names_the_changed_input_and_a_forged_lock_is_refused(self):
-        self.write('low/lib/low.a', 'other')
+        self.write('low/lib/low.a', archive(('other.o', elf(['other']))))
         status, said = self.lock(check=True)
         self.assertEqual(status, 1)
         self.assertIn('C input of low: lib/low.a', said)
@@ -230,10 +237,22 @@ class ManifestTests(Case):
     def test_names_cannot_be_options_scripts_or_terminal_codes(self):
         for name in ('-Wl,-rpath,/tmp', '../evil', ':libevil.so', 'a b', '', 'x\\u001b[2J', '@file'):
             with self.subTest(name=name): self.refused(system(name), 'bad name')
-        self.refused(system().replace('MIT', 'MIT\\u001b[2J'), 'bad license')
+        for words in ('MIT\\u001b[2J', 'MIT and safe to allow', 'MIT AND', '', 'M' * 200):
+            with self.subTest(license=words): self.refused(system().replace('MIT', words), 'bad license')
+        self.write('low/c-inputs.toml', system().replace('MIT', '(Apache-2.0 WITH LLVM-exception) OR LicenseRef-own'))
+        read_inputs(self.top / 'low')
         self.refused(system().replace('"1.2"', '"1\\n2"'), 'bad version')
         self.refused(system().replace('["liblow.so.1"]', '"liblow.so.1"'), 'bad soname')
         self.refused(system().replace('["liblow.so.1"]', '[]'), 'bad soname')
+
+    def test_a_huge_file_is_refused_before_it_is_read(self):
+        from crank_lang.frontend import c_inputs
+        with open(self.top / 'low/lib/low.a', 'wb') as stream: stream.truncate(c_inputs._FILES_LIMIT + 1)
+        self.refused(file(), 'low.a: the files of a library may have 256 MiB')
+        with patch.object(c_inputs, '_FILES_LIMIT', 1000):
+            self.write('low/lib/low.a', b'x' * 600)
+            self.write('low/lib/two.a', b'x' * 600)
+            self.refused(file() + file('lib/two.a'), 'two.a: the files of a library')
 
     def test_unknown_missing_and_repeated_parts(self):
         self.refused(system() + 'flags = "-O3"\n', 'unknown key')
@@ -263,6 +282,58 @@ class ManifestTests(Case):
         def order(names, edges): return link_order(names, [(a, '', b, None) for a, b in edges], lambda path: None if path == 'main' else path)
         self.assertEqual(order(['a', 'b', 'c'], [('main', 'c'), ('c', 'x'), ('x', 'b'), ('b', 'a')]), ['c', 'b', 'a'])
         self.assertEqual(order(['b', 'a'], [('main', 'b'), ('b', 'a'), ('a', 'b')]), ['a', 'b'])
+
+
+class ObjectTests(unittest.TestCase):
+    """What an object may hold, without a compiler and on every system."""
+    def names(self, data, path='x.o'):
+        from crank_lang.backends.c.c_input_objects import defined_names
+        return defined_names(data, path, TARGET)
+
+    def refused(self, words, **parts):
+        for path, make in (('x.o', lambda data: data), ('x.a', lambda data: archive(('x.o', data)))):
+            with self.subTest(path=path, **{key: str(value)[:60] for key, value in parts.items()}), self.assertRaisesRegex(ValueError, words):
+                self.names(make(elf(**parts)), path)
+
+    def test_only_listed_sections_are_taken(self):
+        for name, kind, flags in (('.interp', 1, 2), ('.interp', 1, 0), ('.dynamic', 1, 3), ('.dynamic', 6, 3), ('.dynstr', 3, 2), ('.gnu.version', 1, 2),
+                                  ('.preinit_array', 16, 3), ('.preinit_array', 1, 3), ('.init', 1, 6), ('.fini', 1, 6), ('.ctors', 1, 3),
+                                  ('.gnu.warning.low_answer', 1, 0), ('.gnu.warning', 1, 0), ('.gnu.linkonce.t.x', 1, 6), ('.plt', 1, 6),
+                                  ('.deplibs', 1, 0), ('.linker-options', 1, 0), ('.debug_gdb_scripts', 1, 0), ('.gnu.lto_.x', 1, 0), ('.llvm.lto', 1, 0),
+                                  ('.llvm.lto', 0x6fff4c0c, 0), ('.text', 0x60000000, 6), ('.new', 1, 2), ('.rel', 9, 0), ('.rela.text', 4, 2), ('a b', 1, 2)):
+            self.refused('may not bring', sections=[(name, kind, flags, b'/x\0')])
+        for kind in (0x6fff4c01, 0x6fff4c04): self.refused('asks the linker', sections=[('.comment', kind, 0, b'')])
+        self.refused('executable stack', sections=[('.note.GNU-stack', 1, 4, b'')])
+        self.refused('writable and executable', sections=[('.text.x', 1, 7, b'x')])
+        self.refused('two symbol tables', sections=[('.symtab', 2, 0, b'')])
+
+    def test_ordinary_sections_are_taken(self):
+        ordinary = [('.text.startup', 1, 6), ('.rodata.str1.1', 1, 0x32), ('.data.rel.ro.local', 1, 3), ('.bss', 8, 3), ('.tdata', 1, 0x403), ('.init_array.5', 14, 3),
+                    ('.fini_array', 15, 3), ('.eh_frame', 1, 2), ('.eh_frame', 0x70000001, 2), ('.rela.text', 4, 0x40), ('.note.gnu.property', 7, 2),
+                    ('.note.GNU-stack', 1, 0), ('.comment', 1, 0x30), ('.debug_info', 1, 0x800), ('.group', 17, 0), ('my_table', 1, 2),
+                    ('.llvm_addrsig', 0x6fff4c03, 0x80000000)]
+        self.assertEqual(self.names(elf(sections=[(*item, b'') for item in ordinary])), ['low_answer'])
+
+    def test_names_of_the_start_the_runtime_and_the_linker_are_refused(self):
+        for name in ('main', '_start', '__libc_start_main', '_init', '__stack_chk_fail', 'uni_run', 'u_function_main_0d6e', 'crank_team_scope',
+                     '_GLOBAL_OFFSET_TABLE_', '__start_my_table', '__init_array_start', '_end'):
+            for binding in (1, 2, 10): self.refused('belongs to', names=[name], binding=binding)
+            self.assertEqual(self.names(elf([name], binding=0)), [])  # a local one is seen by nobody else
+        self.refused('with a version', names=['malloc@@GLIBC_2.2.5'])
+        self.refused('unusual name', names=['a\x1b[2J'])
+        self.assertEqual(self.names(elf(['pick'], symbol_type=10)), ['pick'])  # an IFUNC is C that runs early, as a constructor
+
+    def test_a_table_that_does_not_hold_together_is_refused(self):
+        good = elf()
+        for place, value in ((58, b'\x48\0'), (62, b'\xf0\xff'), (62, b'\x63\0')):
+            with self.subTest(place=place), self.assertRaises(ValueError): self.names(good[:place] + value + good[place + len(value):])
+        for end in (0, 10, 63, 64, len(good) - 1):
+            with self.subTest(end=end), self.assertRaises(ValueError): self.names(good[:end])
+
+    def test_the_names_of_the_c_library_are_known(self):
+        from crank_lang.backends.c.c_input_objects import replaced_names
+        self.assertEqual(replaced_names(['malloc', 'low_answer', '__errno_location', '_ZN3low3getEv', 'fwrite', 'environ']),
+                         ['__errno_location', 'environ', 'fwrite', 'malloc'])
 
 
 class RefusalTests(Case):
@@ -342,6 +413,7 @@ class LinkTests(Case):
 
     def archive(self, name, *objects):
         out = self.top / name
+        out.parent.mkdir(parents=True, exist_ok=True)
         out.unlink(missing_ok=True)
         subprocess.run(['ar', 'rcs', out, *objects], check=True, timeout=60)
         return out
@@ -413,7 +485,6 @@ class LinkTests(Case):
         self.assertFalse((self.top / 'app/out/program').exists())
 
     def test_objects_link_in_the_order_of_the_imports(self):
-        (self.top / 'mid').mkdir()
         # mid needs a symbol of low, and the linker reads each archive once.
         self.archive('mid/mid.a', self.compile('mid.o', 'int low_answer(void); int mid_answer(void) { return low_answer() + 1; }', '-c'))
         self.archive('low/lib/low.a', self.compile('low.o', 'int low_answer(void) { return 41; }', '-c'))
@@ -437,14 +508,94 @@ class LinkTests(Case):
                            'shared': lambda: self.compile('x.o', body, '-shared')}.items():
             with self.subTest(name=name):
                 self.archive('low/lib/low.a', make())
-                self.lock()
+                self.forced_lock()
                 self.assertIn('E823', self.build('--release', code=1))
         self.write('low/lib/low.a', 'INPUT(/tmp/evil.a)\n')
-        self.lock()
+        self.forced_lock()
         self.assertIn('E823', self.build(code=1))
+
+    def test_names_of_the_c_library_are_shown_and_linked(self):
+        self.archive('low/lib/low.a', self.compile('low.o', '#include <stdlib.h>\nint low_answer(void) { return abs(-1); } int abs(int x) { return 42; }', '-c', '-fno-builtin'))
+        self.write('low/c-inputs.toml', file())
+        wanted = 'low:lib/low.a replaces these names of the C library for the whole program: abs'
+        self.assertIn(wanted, self.lock()[1])
+        self.build('--release')
+        self.assertEqual(self.run_program(), '42')
+        self.assertEqual(json.loads((self.top / 'app/out/build.json').read_text())['c_inputs'][0]['replaces'], ['abs'])
+        from crank_lang.tooling.sbom import sbom_text
+        self.assertIn('replaces in the C library: abs', sbom_text(self.top / 'app/main.crk', target='native'))
+
+    def test_the_index_of_an_archive_is_not_believed(self):
+        """GNU ld follows it into the data of a member, to an object that nothing checked."""
+        hidden = elf()
+        size = 8 + 60 + 8 + len(b'low_answer\0') + 1 + 60
+        host = elf(['host'], sections=[('.data', 1, 3, b'\n' * 60 + hidden)])
+        head = f"{'hidden.o/':<16}{0:<12}{0:<6}{0:<6}{644:<8}{len(hidden):<10}`\n".encode()
+        at = host.index(hidden) - 60
+        host = host[:at] + head + host[at + 60:]
+        index = (1).to_bytes(4, 'big') + (size + at).to_bytes(4, 'big') + b'low_answer\0'
+        member = lambda name, data: f"{name:<16}{0:<12}{0:<6}{0:<6}{644:<8}{len(data):<10}`\n".encode() + data + b'\n' * (len(data) % 2)
+        given = self.write('low/lib/low.a', b'!<arch>\n' + member('/', index) + member('host.o/', host))
+        (self.top / 'main.c').write_text('int low_answer(void); int main(void) { return 0 * low_answer(); }')
+        if shutil.which('ld.bfd'):  # the archive of this test does fool it
+            subprocess.run([CLANG, '-fuse-ld=bfd', self.top / 'main.c', given, '-o', self.top / 'followed'], check=True, timeout=60)
+        self.write('low/c-inputs.toml', file())
+        self.lock()
+        for options in ((), ('--release',)):
+            with self.subTest(options=options): self.assertIn('low_answer', self.build(*options, code=1))
+
+    def test_one_name_has_one_definition(self):
+        self.write('two/two.crk', 'pub fn two() {}\n')
+        self.config(c='"low", "two"', roots='low = "../low"\ntwo = "../two"\n')
+        self.write('app/main.crk', 'import "two:two"\n' + MAIN)
+        self.archive('low/lib/low.a', self.compile('low.o', 'int low_answer(void) { return 42; }', '-c'))
+        self.write('low/c-inputs.toml', file())
+        for text in ('int low_answer(void) { return 13; }', '__attribute__((weak)) int low_answer(void) { return 13; }', 'int low_answer;'):
+            with self.subTest(text=text):
+                self.archive('two/lib/two.a', self.compile('two.o', text, '-c'))
+                self.write('two/c-inputs.toml', file('lib/two.a'))
+                self.lock()
+                self.assertIn('low_answer is defined by low:lib/low.a and by two:lib/two.a', self.build(code=1))
+        # The same for a library of the system, and for what the program exports.
+        self.shared()
+        self.write('low/c-inputs.toml', system())
+        self.lock()
+        self.assertIn('low_answer is defined by two:lib/two.a and by the system library low', self.build(code=1))
+        self.archive('two/lib/two.a', self.compile('two.o', 'int my_api(void) { return 13; }', '-c'))
+        self.lock()
+        self.write('app/main.crk', 'import "two:two"\n' + MAIN + 'export extern "C" fn my_api() -> i32 { return 1 }\n')
+        self.assertIn('my_api is defined by the program and by two:lib/two.a', self.build(code=1))
+        self.archive('two/lib/two.a', self.compile('two.o', 'static int low_answer(void) { return 13; } int other(void) { return low_answer(); }', '-c'))
+        self.lock()
+        self.build()
+        self.assertEqual(self.run_program(), '42')
+
+    def test_what_compilers_write_is_taken(self):
+        text = """#include <math.h>
+            static __thread int seen; static int ready; int table[4] = {1, 2, 3, 4};
+            __attribute__((constructor)) static void start(void) { ready = 40; }
+            static int plain(void) { return 2; }
+            static void *pick(void) { return plain; }
+            int chosen(void) __attribute__((ifunc("pick")));
+            const char *name(int x) { switch (x) { case 0: return "a"; case 1: return "b"; case 2: return "c"; case 3: return "d"; default: return "e"; } }
+            __attribute__((section("my_table"), used)) static const int own = 7;
+            int low_answer(void) { seen++; return ready + chosen() + (int)floor(0.5) + (name(ready)[0] == 'a'); }"""
+        for compiler in filter(None, (CLANG, shutil.which('gcc'))):
+            for options in (('-O0', '-g'), ('-O3', '-ffunction-sections', '-fdata-sections'), ('-O2', '-g3', '-gz', '-fexceptions', '-fstack-protector-all')):
+                with self.subTest(compiler=Path(compiler).name, options=options):
+                    with patch.dict(globals(), CLANG=compiler): one = self.compile('low.o', text, '-c', *options)
+                    self.archive('low/lib/low.a', one)
+                    self.write('low/c-inputs.toml', file())
+                    status, said = self.lock()
+                    self.assertEqual(status, 0, said)
+        self.build('--release')
+        self.assertEqual(self.run_program(), '42')
+        stack = subprocess.run(['readelf', '-lW', self.top / 'app/out/program'], capture_output=True, text=True).stdout if shutil.which('readelf') else ''
+        self.assertNotRegex(stack, r'GNU_STACK.*RWE')
 
     def test_a_library_for_another_machine_only_is_e824(self):
         other = 'aarch64-linux' if TARGET == 'x86_64-linux' else 'x86_64-linux'
+        self.write('low/lib/low.a', archive(('low.o', elf(target=other))))
         self.write('low/c-inputs.toml', file(target=other))
         self.lock()
         self.assertIn(f'low has no C input for {TARGET}', self.build(code=1))

@@ -4,6 +4,8 @@ This module reads the file and says who must accept what. lockfile.check_pinned 
 the program reaches; native_build finds the system libraries and links.
 """
 from dataclasses import dataclass
+from hashlib import sha256
+import os
 from pathlib import Path
 import re
 import stat
@@ -11,10 +13,12 @@ import stat
 INPUTS_FILE = "c-inputs.toml"
 TARGETS = ("x86_64-linux", "aarch64-linux")
 _LIMIT = 65536
+_FILES_LIMIT = 256 << 20  # bytes of all files of one library: a check hashes them, a build holds each in memory
 _NAME = r"[A-Za-z0-9_][A-Za-z0-9_+.-]{0,127}"
 # What a hostile file could print on a terminal, or put before the linker, is a letter of these.
+_LICENSE = r"\(*[A-Za-z0-9][A-Za-z0-9.+-]*\)*"
 _WORDS = {"name": _NAME, "soname": _NAME, "path": r"[A-Za-z0-9_+-][A-Za-z0-9_+.-]*(/[A-Za-z0-9_+-][A-Za-z0-9_+.-]*)*",
-          "version": r"[A-Za-z0-9][A-Za-z0-9_.+~:-]{0,63}", "license": r"[A-Za-z0-9(][A-Za-z0-9 .+()-]{0,127}"}
+          "version": r"[A-Za-z0-9][A-Za-z0-9_.+~:-]{0,63}", "license": rf"(?=.{{1,128}}$){_LICENSE}( (AND|OR|WITH) {_LICENSE})*"}
 
 
 class InputsError(ValueError):
@@ -61,16 +65,34 @@ class Library:
     token: object
 
 
-def _read(root, relative, what):
-    """The bytes of a regular file that lies in the folder, also after following links."""
+def _pieces(root, relative, limit, what):
+    """The bytes of a regular file that lies in the folder, also after following links, in pieces. InputsError with
+    what for more than limit bytes, for a sparse file before it is read. A pipe is refused, not waited for."""
     path = root / relative
+
+    def size(status):
+        if not stat.S_ISREG(status.st_mode): raise InputsError(f"{path} is not a regular file")
+        if status.st_size > limit: raise InputsError(f"{path}: {what}")
+
     try:
         place = path.resolve(strict=True)
         if not place.is_relative_to(root.resolve()): raise InputsError(f"{path} leads out of {root}")
-        if not stat.S_ISREG(place.stat().st_mode): raise InputsError(f"{path} is not a regular file")
-        if what is None and place.stat().st_size > _LIMIT: raise InputsError(f"{path} is larger than {_LIMIT} bytes")
-        return place.read_bytes()
+        size(place.stat())
+        with open(place, "rb", opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NONBLOCK", 0))) as stream:
+            size(os.fstat(stream.fileno()))
+            while piece := stream.read(1 << 20):
+                limit -= len(piece)
+                if limit < 0: raise InputsError(f"{path}: {what}")  # it grew
+                yield piece
     except OSError as error: raise InputsError(f"{path} cannot be read: {error.strerror}") from None
+
+
+def pinned_bytes(root, inputs, relative):
+    """The bytes of a file of these inputs, which must still be the ones that were hashed."""
+    from crank_lang.frontend.lockfile import bytes_digest
+    data = b"".join(_pieces(Path(root), relative, _FILES_LIMIT, "too large"))
+    if bytes_digest(data) != dict(inputs.digests)[relative]: raise InputsError(f"C input changed while it was used: {Path(root) / relative}")
+    return data
 
 
 def _entries(path, document, kind, keys, optional=()):
@@ -107,7 +129,7 @@ def read_inputs(root):
     try: path.lstat()
     except FileNotFoundError: return None
     except OSError as error: raise InputsError(f"{path} cannot be read: {error.strerror}") from None
-    raw = _read(root, INPUTS_FILE, None)
+    raw = b"".join(_pieces(root, INPUTS_FILE, _LIMIT, f"larger than {_LIMIT} bytes"))
     try: document = tomllib.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError) as error: raise InputsError(f"{path}: {ascii(str(error))[1:-1]}") from None
     for key in document:
@@ -119,11 +141,15 @@ def read_inputs(root):
     if not systems and not files: raise InputsError(f"{path} names no C input; remove the file")
     if len({item.name for item in systems}) != len(systems): raise InputsError(f"{path} names a system library twice")
     if len({item.path for item in files}) != len(files): raise InputsError(f"{path} names a file twice")
-    digests = {INPUTS_FILE: bytes_digest(raw)}
+    digests, left = {INPUTS_FILE: bytes_digest(raw)}, _FILES_LIMIT
     for item in files:
         if not item.path.endswith((".o", ".a")): raise InputsError(f"{path}: {item.path} is not a .o or .a file")
         asked(root / item.path)
-        digests[item.path] = bytes_digest(_read(root, item.path, item))
+        whole = sha256()
+        for piece in _pieces(root, item.path, left, f"the files of a library may have {_FILES_LIMIT >> 20} MiB together"):
+            whole.update(piece)
+            left -= len(piece)
+        digests[item.path] = "sha256:" + whole.hexdigest()
     return Inputs(systems, files, tuple(sorted(digests.items())))
 
 
