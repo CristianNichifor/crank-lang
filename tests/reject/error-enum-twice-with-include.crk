@@ -1,0 +1,6 @@
+// expect: E104
+// Both enums get their included variants before the name is refused.
+import "base:mem"
+error Error { include mem.Error }
+error Error { include mem.Error }
+fn main() { print(error_message(Error.OutOfMemory)) }

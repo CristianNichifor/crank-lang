@@ -1,0 +1,7 @@
+// expect: E393
+// The body is still read after the signature is refused.
+type Store { items: [4]i64 }
+fn slot(store: Store, index: usize) -> mut i64 {
+    return mut store.items[index]
+}
+fn main() {}

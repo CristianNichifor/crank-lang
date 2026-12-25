@@ -4780,8 +4780,9 @@ class Checker(ViewTypes):
         if value.kind != "prefix" or value.value != "mut": return
         place = base = value.children[0]
         while base.kind in {"member", "index"}: base = base.children[0]
-        lent = next(p for p in self.current.attrs["params"] if p.attrs.get("mutable"))
-        if base.kind != "name" or base.value != lent.value:
+        lent = next((p for p in self.current.attrs["params"] if p.attrs.get("mutable")), None)
+        # Without a mut parameter the signature has its own E393.
+        if lent is not None and (base.kind != "name" or base.value != lent.value):
             self.fail("E393", f"The returned place must be rooted at the mut parameter {lent.value}", place)
         value.value = "ref"
         value.attrs["mut_place"] = True

@@ -1,0 +1,6 @@
+// expect: E220
+// The generated method cannot spell the type ref.Writer.
+import ref "core:format"
+type Empty {}
+impl ref.Describe for Empty from fields
+fn main() {}

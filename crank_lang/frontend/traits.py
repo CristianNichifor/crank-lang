@@ -516,6 +516,10 @@ def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
             report("E220", "Description from fields requires Describe from core:format", n.token)
             return False
         module = n.value.rsplit(".", 1)[0]
+        if module == "ref":
+            report("E220", "Describe from fields cannot name its module ref, which starts a borrow in a type", n.token,
+                   'Import the module under another name, for example import "core:format".')
+            return False
         signature = f"describe(m00__self: ref {head}, m00__out: mut {module}.Writer) -> {module}.Error!void"
         body = _describe_body(decl, n.value, decls, sites)
     elif trait == "Hash":
