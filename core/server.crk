@@ -30,11 +30,10 @@ const OPEN: i32 = 2
 const REFUSE: i32 = 3
 const WAIT: i32 = 4
 const ACCEPT: i32 = 5
-const RESUME: i32 = 6
-const CLOSE: i32 = 7
-const FINISH: i32 = 8
-const DROP: i32 = 9
-const WATCH: i32 = 10
+const CLOSE: i32 = 6
+const FINISH: i32 = 7
+const DROP: i32 = 8
+const WATCH: i32 = 9
 
 // The most ready peers of one wait. They are listed at the end of the table, each with
 // its name and what it is ready for: 1 to read, 2 to write.
@@ -55,9 +54,6 @@ pub type Server {
     private used: usize,
     // No deadline is later than this one, which end_all_by sets.
     private last: time.Instant,
-    // 1: the process had no descriptor left for a client. 2: wait looks at the door again at this time.
-    private resting: u8,
-    private again: time.Instant,
 }
 impl cleanup.MustConsume for Server {}
 
@@ -94,13 +90,13 @@ fn opened(system: host.Host, space: mut Allocator, places: usize) -> Error!Serve
     mut table = try buffer.fill(mut space, ask(mut none, WORDS, 0, 0) as usize, 0 as u64)
     if ask(mut table, OPEN, 0, 0) != 0 { fail Error.WaitFailed }
     return Server {
-        access: host.take_network(move system), table: move table, dues: move dues, spots: move spots, used: 0, last: never, resting: 0, again: start
+        access: host.take_network(move system), table: move table, dues: move dues, spots: move spots, used: 0, last: never
     }
 }
 
 /// Close the door and every connection.
 export fn close(door: Server) {
-    let Server { access, table: held, dues, spots, used, last, resting, again } = move door
+    let Server { access, table: held, dues, spots, used, last } = move door
     mut table = move held
     let closed = ask(mut table, CLOSE, 0, 0)
 }
@@ -159,12 +155,9 @@ export fn accept(door: mut Server) -> Error!Peer {
     let name = ask(mut door.table, ACCEPT, 0, 0)
     if name == -2 { fail Error.WouldBlock }
     if name == -4 { fail Error.Stopping }
-    if name < 0 {
-        // Without a free place the next drop opens the door; without a descriptor wait tries again.
-        if door.used < door.dues.len { door.resting = 1 }
-        if name == -3 { fail Error.Full }
-        fail Error.WaitFailed
-    }
+    // Without a free place the next drop opens the door; without a descriptor the runtime tries again.
+    if name == -3 { fail Error.Full }
+    if name < 0 { fail Error.WaitFailed }
     let peer = Peer { name: name as u64 }
     door.used += 1
     settle(mut door, door.used - 1, Due { at: door.last, name: peer.name })
@@ -285,15 +278,6 @@ export fn wait(door: mut Server, clock: time.Clock, events: mut []Event, limit: 
     mut span = limit
     if size > 0 { span = time.from_nanos(0) }
     else if door.used > 0 and door.dues[0].at - now < span { span = door.dues[0].at - now }
-    if door.resting == 1 or door.resting == 2 and door.again <= now {
-        // The descriptors may be back without a drop, when files were closed.
-        if door.resting == 2 and ask(mut door.table, RESUME, 0, 0) == 0 { door.resting = 0 }
-        else {
-            door.resting = 2
-            door.again = now + time.from_millis(100)
-        }
-    }
-    if door.resting == 2 and door.again - now < span { span = door.again - now }
     let answer = ask(mut door.table, WAIT, (events.len - size) as u64, millis(span))
     if answer < 0 { fail Error.WaitFailed }
     let late_ones = size

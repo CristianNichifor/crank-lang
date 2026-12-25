@@ -14,9 +14,11 @@
 #include <signal.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <time.h>
 
 enum {
     uni_serve_most = 10000,  /* tools/connected_stream/_listen.py, SERVER_PLACES */
+    uni_serve_pause = 100,   /* milliseconds that the door rests after a failure */
     uni_serve_list = 256,    /* ready peers in one wait; core/server.crk, READY */
     uni_serve_head = 8, uni_serve_line = 4,
     uni_serve_reads = 1, uni_serve_writes = 2, uni_serve_live = 4, uni_serve_lost = 8,
@@ -25,7 +27,7 @@ enum {
     uni_serve_watched = 1, uni_serve_paused = 2, uni_serve_shut = 4
 };
 /* The head of the table. */
-enum { uni_serve_mark, uni_serve_queue, uni_serve_free, uni_serve_state, uni_serve_broken };
+enum { uni_serve_mark, uni_serve_queue, uni_serve_free, uni_serve_state, uni_serve_broken, uni_serve_again };
 /* A place: its name, the socket with its flags above it (or the next free place),
    and the address of the peer. */
 enum { uni_serve_name, uni_serve_socket, uni_serve_peer };
@@ -112,18 +114,34 @@ static int uni_serve_watch(const uni_u64 *table, int how, int socket, unsigned e
     return epoll_ctl((int)table[uni_serve_queue], how, socket, &event);
 }
 
+static uni_u64 uni_serve_now(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uni_u64)now.tv_sec * 1000 + (uni_u64)now.tv_nsec / 1000000;
+}
+
 /* Watch the door exactly while a client could be taken: with a full table, or without a
-   descriptor, a client in the queue of the system would only make the loop spin. */
+   descriptor, a client in the queue of the system would only make the loop spin. The table alone
+   says why the door is not watched. A pause always has its end in uni_serve_again, where
+   uni_serve_wait looks at the door again whatever the program does. */
 static void uni_serve_guard(uni_u64 *table) {
     uni_u64 state = table[uni_serve_state];
     int want = !(state & (uni_serve_paused | uni_serve_shut)) && table[uni_serve_free] != uni_serve_nowhere;
     if (want == (int)(state & uni_serve_watched)) return;
     if (uni_serve_watch(table, want ? EPOLL_CTL_ADD : EPOLL_CTL_DEL, uni_listen_door, EPOLLIN, uni_serve_door)) {
-        /* No memory for it: core/server.crk asks again after a pause. */
-        if (want) table[uni_serve_state] |= uni_serve_paused;
+        /* No memory for it now. */
+        if (want) {
+            table[uni_serve_state] |= uni_serve_paused;
+            table[uni_serve_again] = uni_serve_now() + uni_serve_pause;
+        }
         return;
     }
     table[uni_serve_state] ^= uni_serve_watched;
+}
+
+static void uni_serve_resume(uni_u64 *table) {
+    table[uni_serve_state] &= ~(uni_u64)uni_serve_paused;
+    uni_serve_guard(table);
 }
 
 static void uni_serve_signal(int number) {
@@ -152,7 +170,9 @@ static int uni_serve_open(uni_u64 *table, uni_u64 len) {
     int bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     memset(table, 0, (size_t)len * sizeof *table);
     table[uni_serve_queue] = (uni_u64)queue;
-    if (queue < 0 || bell < 0 || uni_serve_watch(table, EPOLL_CTL_ADD, bell, EPOLLIN, uni_serve_ring)) {
+    /* A server whose door cannot be watched is none: the program hears of it here. */
+    if (queue < 0 || bell < 0 || uni_serve_watch(table, EPOLL_CTL_ADD, bell, EPOLLIN, uni_serve_ring)
+        || uni_serve_watch(table, EPOLL_CTL_ADD, uni_listen_door, EPOLLIN, uni_serve_door)) {
         if (queue >= 0) close(queue);
         if (bell >= 0) close(bell);
         return -1;
@@ -162,6 +182,7 @@ static int uni_serve_open(uni_u64 *table, uni_u64 len) {
         line[uni_serve_name] = place;
         line[uni_serve_socket] = place + 1 < uni_serve_places ? place + 1 : uni_serve_nowhere;
     }
+    table[uni_serve_state] = uni_serve_watched;
     table[uni_serve_mark] = uni_serve_marked(table);
     uni_serve_stage = 2;
     uni_serve_bell = bell;
@@ -172,7 +193,6 @@ static int uni_serve_open(uni_u64 *table, uni_u64 len) {
     sigemptyset(&action.sa_mask);
     sigaction(SIGTERM, &action, &uni_serve_before[0]);
     sigaction(SIGINT, &action, &uni_serve_before[1]);
-    uni_serve_guard(table);
     return 0;
 }
 
@@ -193,6 +213,7 @@ static uni_i64 uni_serve_accept(uni_u64 *table) {
             /* A firewall may refuse one client. */
             if (uni_listen_lost(cause) || cause == EPERM) continue;
             table[uni_serve_state] |= uni_serve_paused;
+            table[uni_serve_again] = uni_serve_now() + uni_serve_pause;
             uni_serve_guard(table);
             return cause == EMFILE || cause == ENFILE || cause == ENOBUFS || cause == ENOMEM ? -3 : -1;
         }
@@ -229,8 +250,7 @@ static void uni_serve_drop(uni_u64 *table, uni_u64 *line) {
         line[uni_serve_socket] = table[uni_serve_free];
         table[uni_serve_free] = place;
     }
-    table[uni_serve_state] &= ~(uni_u64)uni_serve_paused;
-    uni_serve_guard(table);
+    uni_serve_resume(table);
 }
 
 /* A peer that nobody watches is not in the queue: there it would report its end for ever. */
@@ -261,6 +281,15 @@ static uni_i64 uni_serve_wait(uni_u64 *table, uni_u64 room, uni_i64 timeout) {
         /* The signal came between two waits. The program has not heard of it, so this one does not sleep. */
         uni_serve_stop(table);
         timeout = 0;
+    }
+    if ((table[uni_serve_state] & (uni_serve_paused | uni_serve_shut)) == uni_serve_paused) {
+        uni_u64 now = uni_serve_now();
+        if (now >= table[uni_serve_again]) uni_serve_resume(table);
+        /* It may rest again at once. */
+        if (table[uni_serve_state] & uni_serve_paused) {
+            uni_i64 left = (uni_i64)(table[uni_serve_again] - now);
+            if (left < timeout) timeout = left;
+        }
     }
     for (uni_u64 place = 0; table[uni_serve_broken] && place < uni_serve_places && count < room; ++place) {
         uni_u64 *line = table + uni_serve_head + place * uni_serve_line;
@@ -304,8 +333,8 @@ static void uni_serve_close(uni_u64 *table) {
 
 /* 0: the places of the grant. 1: the words of the table. 2: open. 3: give the grant back.
    With an open table, 4: wait, for value milliseconds and at most name peers. 5: accept.
-   6: watch the door again. 7: close everything. With a name, 8: end our side. 9: close.
-   10: watch for value. -3 for a name that is not live. */
+   6: close everything. With a name, 7: end our side. 8: close. 9: watch for value.
+   -3 for a name that is not live. */
 static __attribute__((unused)) uni_i64 uni_net_serve(int operation, uni_u64 *table, uni_u64 len, uni_u64 name, uni_i64 value) {
     if (operation == 0) return uni_serve_stage == 1 ? (uni_i64)uni_serve_places : -1;
     if (operation == 1) return (uni_i64)uni_serve_words();
@@ -320,17 +349,12 @@ static __attribute__((unused)) uni_i64 uni_net_serve(int operation, uni_u64 *tab
     if (!uni_serve_table(table, len)) return -1;
     if (operation == 4) return uni_serve_wait(table, name, value);
     if (operation == 5) return uni_serve_accept(table);
-    if (operation == 6) {
-        table[uni_serve_state] &= ~(uni_u64)uni_serve_paused;
-        uni_serve_guard(table);
-        return (table[uni_serve_state] & uni_serve_paused) ? -1 : 0;
-    }
-    if (operation == 7) { uni_serve_close(table); return 0; }
+    if (operation == 6) { uni_serve_close(table); return 0; }
     uni_u64 *line = uni_serve_find(table, name);
     if (!line) return -3;
-    if (operation == 8) return shutdown(uni_serve_fd(line), SHUT_WR) ? -1 : 0;
-    if (operation == 9) { uni_serve_drop(table, line); return 0; }
-    if (operation == 10) { uni_serve_interest(table, line, (unsigned)value); return 0; }
+    if (operation == 7) return shutdown(uni_serve_fd(line), SHUT_WR) ? -1 : 0;
+    if (operation == 8) { uni_serve_drop(table, line); return 0; }
+    if (operation == 9) { uni_serve_interest(table, line, (unsigned)value); return 0; }
     return -1;
 }
 

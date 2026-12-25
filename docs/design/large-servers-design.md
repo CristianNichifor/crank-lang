@@ -366,7 +366,8 @@ clients is not measured. `sync.change` was tried for one fixed store without a r
 - A peer that is watched for nothing leaves the system's queue. There, epoll would report its end for ever.
 - A peer is at most once in the events of a turn: an expired one that is ready too has both marks. A turn reports at most 256 ready and 128 expired
   peers, however long the list is.
-- `accept` gives `Full` also when the process has no descriptor left. The door then rests until a `drop`, or for 100 ms.
+- `accept` gives `Full` also when the process has no descriptor left. The door then rests until a `drop`, or for 100 ms. That the door
+  rests, and until when, is kept in the table by the runtime alone.
 - When the system refuses to watch a peer (no memory, `max_user_watches`), the next `wait` reports it and its transfers give `Lost`.
 - The bell for a signal is an `eventfd`, not a pipe: one descriptor instead of two. It stays open to the end of the program, because
   another thread may be in the handler while `close` runs.
