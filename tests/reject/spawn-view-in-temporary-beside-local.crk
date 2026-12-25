@@ -1,0 +1,18 @@
+// expect: E304
+// One view of the record shows a local, the other an array of a temporary, which ends with the statement.
+error Error { include task.Error }
+
+type Own { text: []u8, tag: [4]u8 }
+type Two { left: []u8, right: []u8 }
+fn own(text: []u8) -> Own { return Own { text, tag: [4]u8 { 1, 2, 3, 4 } } }
+fn tag(o: ref Own) -> []u8 { return o.tag[0..] }
+fn two(left: []u8, right: []u8) -> Two { return Two { left, right } }
+fn count(t: Two) -> usize { return t.left.len + t.right.len }
+
+fn work() -> Error!void {
+    let kept = [2]u8 { 1, 2 }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try spawn tasks, count(two(kept[0..], tag(own("ab"))))
+    }
+}
+fn main() { work() catch return }
