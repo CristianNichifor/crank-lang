@@ -4063,6 +4063,7 @@ class Checker(ViewTypes):
                     else "Pass task.sequential() or task.parallel(host)." if want == TASK_EXECUTOR
                     else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want.name in _VIEWED_NAMES and want.elem == _BYTE_VIEW.elem
                     else "" if want.name in _VIEWED_NAMES or got.name in _VIEWED_NAMES
+                    else self.limit_hint(want, got, node) if "named_limit" in node.attrs
                     else self.copy_hint(want, got) if "ref" in {want.name, got.name}
                     else "Use an explicit 'as' conversion if appropriate.")
             if node.kind == "name" and want.name in INTEGER_RANGES and want.elem is None:
@@ -4072,6 +4073,11 @@ class Checker(ViewTypes):
             nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_INSTANT, TIME_DURATION} else ty
             expected, found = self.distinct_names(nominal(want), nominal(got))
             self.fail("E103", f"Expected {expected}, found {found}", node, hint)
+    def limit_hint(self, want, got, node):
+        """What to write for int.max_value(got) where a want is expected."""
+        call = node.attrs["named_limit"]
+        if want.name in LANGUAGE_INTEGERS: return f"Write {call}({want}) for the limit of {want}, or {call}({got}) as {want} for that of {got}."
+        return f"Write {call}({got}) as {want}." if want.name in NUMBERS else ""
     def refuse_try_catch(self, operand):
         """E151 for the operand of a catch whose error a try has handled."""
         if operand.kind == "prefix" and operand.value == "try":
@@ -6549,6 +6555,7 @@ class Checker(ViewTypes):
             else:
                 n.kind, n.value, n.children = "prefix", "-", [Node("literal", n.token, -low, attrs=typed)]
                 n.attrs["resolved"] = ty
+            n.attrs["named_limit"] = name
             return ty
         if name == "int.convert":
             # The conversion that reports a value outside the target instead of trapping as `as` does.

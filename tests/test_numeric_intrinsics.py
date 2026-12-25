@@ -2,6 +2,7 @@
 import ctypes
 import json
 import math
+import re
 import struct
 import subprocess
 import sys
@@ -267,8 +268,18 @@ class NumericIntrinsicTests(unittest.TestCase):
                         lines = []
                         Interpreter(lower(checker), lines.append).run()
                         self.assertEqual(lines, [str(reference(f'{op}_{ty}', ()))])
-        _, _, _, diagnostics = compile_source('fn main() { let x: u64 = int.max_value(u32)\nprint(x) }')
-        self.assertEqual([(d.code, d.message) for d in diagnostics], [('E103', 'Expected u64, found u32')])
+
+    def test_a_limit_of_another_type_says_what_to_write(self):
+        for want, limit, got, hint in (
+                ('u64', 'int.max_value(u32)', 'u32', 'Write int.max_value(u64) for the limit of u64, or int.max_value(u32) as u64 for that of u32.'),
+                ('i64', 'int.min_value(i8)', 'i8', 'Write int.min_value(i64) for the limit of i64, or int.min_value(i8) as i64 for that of i8.'),
+                ('f64', 'int.max_value(u32)', 'u32', 'Write int.max_value(u32) as f64.'),
+                ('bool', 'int.max_value(u32)', 'u32', '')):
+            with self.subTest(want=want, limit=limit):
+                _, _, _, diagnostics = compile_source(f'fn main() {{ let x: {want} = {limit}\nprint(x) }}')
+                self.assertEqual([(d.code, d.message, d.hint) for d in diagnostics], [('E103', f'Expected {want}, found {got}', hint)])
+                for written in re.findall(r'(int\.m\w+\(\w+\)(?: as \w+)?)', hint):
+                    self.assertEqual(compile_source(f'fn main() {{ let x: {want} = {written}\nprint(x) }}')[3], [])
 
     def test_unqualified_names_stay_unknown(self):
         _, _, _, diagnostics = compile_source('export fn f() -> u64 { return count_ones(1 as u64) }')
