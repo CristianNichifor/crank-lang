@@ -432,6 +432,11 @@ Each can merge alone. Sizes are estimates.
   `fn tie(s: mut Count) { s = make(1, s.count) }` made a `mut` parameter refer to its own field, and
   `return make(cursor.at)` returned a reference into a local record whose views were all static
   (`ref-field-self-number-argument*`, `ref-field-number-argument-escapes`, `ref-field-number-of-value-parameter`).
+- **A sixth hole was older than reference fields and is closed for both.** `slab_clear` did not count as a write, so
+  `let k = ref all[id] slab_clear(mut all)` and a push gave `k` another value (`slab-reference-cleared`,
+  `ref-field-slab-cleared`). No memory was read outside the slab.
+- Owners that get another value, lose a field or are taken by a deferred call came after the design. All three are
+  refused while the record is live (`ref-field-referent-*`, `ref-field-cleanup-referent-deferred`).
 - A constant is no place for `ref` (E714), and `tests/reject/capability-drop-guard.crk`, which expected E172 for a
   guard that holds `ref DirectoryAccess`, now holds a guard that is still unsafe (E715).
 - `tools/checks/ownership_programs.py` writes such records (`--records` for every program).

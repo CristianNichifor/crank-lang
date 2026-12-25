@@ -69,6 +69,26 @@ class ReferenceFieldTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
                 self.assertEqual(run.stdout.splitlines()[:len(expected)], expected)
 
+    def test_the_index_of_a_reference_is_checked_once_and_before_the_later_fields(self):
+        body = ("""type Two { item: ref Options, n: u64 }
+fn at(i: usize) -> usize { print("at", i) return i }
+fn number(n: u64) -> u64 { print("number", n) return n }
+fn two(list: []Options, i: usize) -> Two { return Two { item: ref list[at(i)], n: number(7) } }
+fn main() {
+    let list = [3]Options { Options { depth: 1 }, Options { depth: 2 }, Options { depth: 3 } }
+    print(two(list[1..], 1).item.depth)
+    let unused = two(list[1..], 2)
+    print("never")
+}
+""")
+        path = self.root / 'main.crk'
+        path.write_text(TYPES + body, encoding='utf-8')
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                run = self.crank('run', '--backend', backend, path)
+                self.assertEqual((run.returncode, run.stdout.splitlines()), (1, ['at 1', 'number 7', '3', 'at 2']), run.stderr)
+                self.assertIn('error[R004]', run.stderr)
+
     def test_a_literal_names_the_place_with_ref_and_the_help_shows_how(self):
         start = 'fn main() { let o = Options { depth: 1 } '
         found = self.refused('E714', start + 'let p = Pick { item: o } print(p.item.depth) }\n')

@@ -279,6 +279,7 @@ is live. The record is view-carrying, and every rule on this page holds for it.*
   element, as in `Pick { item: ref list[0] }`. A bare name is E714 and its help shows
   the form, `Write item: ref o.` A temporary or a constant is no place (E714): bind it
   to a local first. A call that builds the record cannot take a temporary either (E122, E171).
+  The index in `ref list[at()]` runs once, in the written order of the fields, and is checked there.
 - The field is fixed (E245). The whole record is set again only to borrow what it
   borrowed before; through a `mut` parameter not at all, and never to refer to a part of
   itself: `s = State { box: .., r: ref s.box }`, `s.r = ref s.box` and
@@ -286,7 +287,11 @@ is live. The record is view-carrying, and every rule on this page holds for it.*
 - While the record is live, and while anything read, copied or matched out of it is
   live, the places it names are not written, moved, replaced or lent `mut` (E715, E172,
   E112). `ref build.plan` borrows all of `build`. A record whose `Cleanup` reads a
-  reference is live until it is destroyed.
+  reference is live until it is destroyed. So an owner gets no other value
+  (`p = try pack(2)`), loses no field (`let items = move p.items`) and is taken by no
+  deferred call that runs before the last use of the record (`defer end(move p)`), and a
+  slab is not cleared. The statement of the last use counts too: `p = try pack(size(keep))`
+  is E715; read `size(keep)` into a local first.
 - It is returned only when it borrows `ref` and read-only slice parameters (E713). A
   record passed by value is not handed back. Two tasks may read through one record; the
   spawner does not write what it refers to before the join (E172), and a joined task
@@ -317,13 +322,17 @@ records with a reference field, and a bare name as initialiser. Stricter than ne
 a record over a place stays live to its last use even if it is set again in between,
 and `assert_equal` refuses a record that has an `Equal` impl written by hand.
 
-Examples are in [`reference-fields`](../../tests/pass/reference-fields.crk); each refused
+An enum behind a reference is matched in a function that takes it by `ref`: `match borrow h.e`
+is E190, as for a local `let e = ref x`.
+
+Examples are in [`reference-fields`](../../tests/pass/reference-fields.crk) and
+[`reference-fields-owners`](../../tests/pass/reference-fields-owners.crk); each refused
 form is one `tests/reject/ref-field-*.crk` or `mut-field-*.crk`.
 
 ## Lowering and cost
 
-A reference field is one pointer, as a `ref T` local is. A view field is the existing `(ptr, len)` slice descriptor, already laid out
-in records by every backend. A mutable subslice argument is a fresh
+A reference field is one pointer, as a `ref T` local is. A view field is the existing
+`(ptr, len)` slice descriptor, already laid out in records by every backend. A mutable subslice argument is a fresh
 descriptor passed by value, as `mut []T` parameters already are. Programs
 without view fields or subslice arguments compile to the same code.
 
@@ -348,7 +357,7 @@ are in [tests/reject](../../tests/reject). The names below omit `.crk`.
 | Enum | Read-only payloads in `view-payloads` | Writable record payload in `view-payload-mut-field` |
 | Option | Slices and read-only records in `option-views` | Writing the original storage after extraction in `view-option-record-write` |
 | Typed result | Read-only views in `view-results` and writable records in `fallible-writers` | Pending loan, owner move, second loan and local escape in `view-result-mut-stale`, `view-result-mut-move`, `view-result-mut-reborrow` and `view-result-mut-local` |
-| Reference field | Calls, results, nesting, elements, a writer, `Cleanup` and tasks in `reference-fields` | One form each in `ref-field-*` and `mut-field-*` |
+| Reference field | Calls, results, nesting, elements, a writer, `Cleanup` and tasks in `reference-fields`; owners replaced, taken apart and deferred in `reference-fields-owners` | One form each in `ref-field-*` and `mut-field-*` |
 | Collections | Borrowing a buffer range in `fallible-writers` and static rows in `constant-table-views` | Storing borrowed descriptors in ordinary arrays or buffers in `generic-view-in-array` and `generic-view-in-buffer` |
 
 A pending result cannot itself be a field or mutable binding. A successful

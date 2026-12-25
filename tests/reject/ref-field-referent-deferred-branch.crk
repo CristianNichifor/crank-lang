@@ -1,0 +1,18 @@
+// expect: E715
+// The branch takes the pack at its end, and keep is read after it.
+import "base:mem"
+
+type Pack { items: Buffer(u8), n: u64 }
+type Keep { pack: ref Pack }
+fn pack(n: u8) -> mem.Error!Pack {
+    mut heap = system_allocator()
+    return Pack { items: try buffer.fill(mut heap, 3, n), n: n as u64 }
+}
+fn end(p: Pack) { print("end", p.n) }
+fn show(k: Keep) { print(k.pack.items[0]) }
+fn main() -> mem.Error!void {
+    let p = try pack(1)
+    let keep = Keep { pack: ref p }
+    if keep.pack.n == 1 { defer end(move p) print(2) } else { end(move p) }
+    show(keep)
+}

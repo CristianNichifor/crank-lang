@@ -1,0 +1,106 @@
+// Records with references beside owners that get another value, lose a field or are taken by a
+// deferred call, and the order in which `ref list[at()]` evaluates its index. Each is refused
+// while the record is live (tests/reject/ref-field-referent-*.crk).
+import "base:cleanup"
+import "base:mem"
+
+error Error { include mem.Error, include mem.SlabError }
+
+type Pack { items: Buffer(u8), n: u64 }
+type Keep { pack: ref Pack }
+type Side { own: Pack, other: ref Pack }
+type Guard { pack: ref Pack, n: u64 }
+impl cleanup.Cleanup for Guard { fn cleanup(self: mut Self) { print("guard", self.pack.items[0], self.n) } }
+type Two { first: ref u8, n: u64, second: ref u8 }
+type Slot { n: u64 }
+type Pick { slot: ref Slot }
+
+fn pack(n: u64) -> mem.Error!Pack {
+    mut heap = system_allocator()
+    return Pack { items: try buffer.fill(mut heap, 3, n as u8), n }
+}
+fn end(p: Pack) { print("end", p.n) }
+fn stop(s: Side) { print("stop", s.own.n, s.other.n) }
+fn show(k: Keep) { print("show", k.pack.items[0]) }
+fn value(k: Keep) -> u64 { return k.pack.n + k.pack.items[0] as u64 }
+fn at(tag: u64, i: usize) -> usize {
+    print("at", tag, i)
+    return i
+}
+fn number(n: u64) -> u64 {
+    print("number", n)
+    return n
+}
+
+fn replaced() -> Error!u64 {
+    mut p = try pack(1)
+    for i in 0..3 {
+        let keep = Keep { pack: ref p }
+        let next = value(keep)
+        p = try pack(next)
+    }
+    let guard = Guard { pack: ref p, n: 1 }
+    print("last", guard.n)
+    // The guard has ended after its last use.
+    p = try pack(3)
+    return value(Keep { pack: ref p })
+}
+fn field_out() -> Error!u64 {
+    let p = try pack(4)
+    let keep = Keep { pack: ref p }
+    let before = value(keep)
+    let items = move p.items
+    let other = try pack(5)
+    let side = Side { own: try pack(6), other: ref other }
+    let seen = side.other
+    let own = move side.own
+    return before * 100 + items[0] as u64 * 10 + own.n + seen.n
+}
+fn deferred(leave: bool) -> Error!u64 {
+    let p = try pack(7)
+    let keep = Keep { pack: ref p }
+    defer end(move p)
+    defer show(keep)
+    let side = Side { own: try pack(8), other: ref p }
+    defer stop(move side)
+    if leave { return value(keep) }
+    return side.own.n
+}
+fn order() -> Error!u64 {
+    mut heap = system_allocator()
+    mut packs = try buffer.reserve(Pack, mut heap, 2)
+    try buffer.push(mut packs, try pack(1))
+    try buffer.push(mut packs, try pack(2))
+    // As written, not as declared; the place is fixed before i changes.
+    mut i: usize = 1
+    let two = Two { second: ref packs[at(1, i)].items[at(2, 0)], n: number(5), first: ref packs[at(3, 0)].items[at(4, 2)] }
+    i = 0
+    return two.second as u64 * 100 + two.n * 10 + two.first as u64 + i as u64
+}
+fn slab() -> Error!u64 {
+    mut heap = system_allocator()
+    mut all = try slab_reserve(Slot, mut heap, 2)
+    let id = try slab_push(mut all, Slot { n: 4 })
+    let pick = Pick { slot: ref all[id] }
+    // A slab never moves its elements: a push leaves the reference as it is.
+    let next = try slab_push(mut all, Slot { n: 5 })
+    let sum = pick.slot.n * 10 + all[next].n
+    slab_clear(mut all)
+    return sum
+}
+
+fn main() {
+    print(replaced() catch 0, field_out() catch 0)
+    print(deferred(true) catch 0)
+    print(deferred(false) catch 0)
+    print(order() catch 0, slab() catch 0)
+}
+
+test "a referent gets another value between two records" { assert_equal(replaced() catch 0, 6) }
+test "a field leaves the referent after the record" { assert_equal(field_out() catch 0, 851) }
+test "a deferred call takes the referent" {
+    assert_equal(deferred(true) catch 0, 14)
+    assert_equal(deferred(false) catch 0, 8)
+}
+test "the index of a reference runs once, in the written order" { assert_equal(order() catch 0, 251) }
+test "a reference to an element of a slab" { assert_equal(slab() catch 0, 45) }

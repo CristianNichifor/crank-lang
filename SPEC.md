@@ -4184,7 +4184,8 @@ the `Buffer(T)` layout and an id the `u32` layout on every backend.
   `slab_push(mut slab, value) -> mem.SlabError!Id(T)` appends and fails with `SlabFull` (`slab full`)
   at capacity, leaving the length and every existing id unchanged.
 - `slab[id]` is a place (read, write, field access); `slab.len` is a
-  `usize`; `slab_clear(mut slab)` sets the length to zero.
+  `usize`; `slab_clear(mut slab)` sets the length to zero. It is a write to every element:
+  no reference to one may be used after it (E172, E715).
 - Only `slab_push` creates an id. An id has no literal, no cast and no
   arithmetic; `==` and `!=` compare ids, and `id_index(id) -> usize` reads
   the index for printing and hashing. `print` rejects an id and any value
