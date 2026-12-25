@@ -3336,12 +3336,18 @@ class Checker(ViewTypes):
             # A reference field of the result may point at a number that a ref parameter took.
             made = n.attrs.get("resolved")
             pointed = made is not None and self.holds_reference(made.elem if made.name == "error" else made)
-            def lends(a):
+            callee = self.functions.get(n.children[0].value) if n.children[0].kind == "name" and "indirect" not in n.attrs else None
+            params = callee.attrs["params"] if callee is not None and len(callee.attrs["params"]) == len(n.children) - 1 else ()
+            def lends(at, a):
                 # A comptime type argument such as i64 names a type, not storage.
-                if "comptime_type" in a.attrs: return False
+                if "comptime_type" in a.attrs or readonly and a.kind == "prefix" and a.value == "mut": return False
                 ty = a.attrs.get("resolved")
-                return not (ty is not None and (ty.name in NUMBERS or ty == BOOL) and not pointed or readonly and a.kind == "prefix" and a.value == "mut")
-            return frozenset().union(*(self.shared_roots(a) for a in n.children[1:] if lends(a)))
+                if ty is None: return True
+                if not pointed and (ty.name in NUMBERS or ty == BOOL): return False
+                # A parameter by value takes a copy, and nothing in plain data shows other storage.
+                return not (params and not params[at].attrs.get("readonly") and not params[at].attrs["mutable"]
+                            and params[at].attrs["type"].name != "ref" and self.plain_data(ty))
+            return frozenset().union(*(self.shared_roots(a) for at, a in enumerate(n.children[1:]) if lends(at, a)))
         if n.kind == "name":
             binding = self.lookup(n.value, n)
             return frozenset({n.value}) if binding.view_sources is None else binding.view_sources

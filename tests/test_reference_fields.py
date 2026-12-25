@@ -158,6 +158,45 @@ fn main() {
         self.assertIn(self.fault(start + 'print(a == b) }\n').code, {'E172', 'E223'})
         self.refused('E193', start + 'print(a) }\n')
 
+    def test_a_task_leaves_the_fields_without_its_stream(self):
+        types = """import "core:host"
+error Error { include task.Error }
+type Options { depth: u64 }
+type Out { stream: ref host.Stream }
+type Run { out: Out, options: ref Options, n: u64 }
+type Pair { a: host.Stream, b: host.Stream }
+type Many { streams: []host.Stream }
+fn say(out: Out) -> bool { return host.can_write(out.stream) }
+fn can(stream: ref host.Stream) -> bool { return host.can_write(stream) }
+fn deep(o: ref Options) -> u64 { return o.depth }
+fn main() { }
+"""
+        start = 'let left = try spawn tasks, '
+        for parameters, body in (('run: ref Run', start + 'say(run.out) print(run.n, run.options.depth)'),
+                                 ('run: Run', start + 'say(run.out) let right = try spawn tasks, deep(run.options)'),
+                                 ('pair: ref Pair', start + 'can(pair.a) let right = try spawn tasks, can(pair.b)'),
+                                 ('many: Many', start + 'can(many.streams[0]) let right = try spawn tasks, can(many.streams[1])')):
+            with self.subTest(body=body):
+                path = self.root / 'main.crk'
+                path.write_text(types + f'fn go({parameters}, ex: task.Executor) -> Error!void {{\n'
+                                f'    try task_scope tasks = task.scope(ex, task.Policy.join_all) {{ {body} }}\n}}\n', encoding='utf-8')
+                checked(path)
+
+    def test_only_an_argument_that_can_carry_a_reference_lends(self):
+        types = TYPES + """type Size { n: u64, on: bool }
+fn pick(a: ref Options, b: ref Options, first: bool) -> Pick { if first { return Pick { item: ref a } } return Pick { item: ref b } }
+fn sized(a: ref Options, size: Size) -> Pick { return Pick { item: ref a } }
+"""
+        start = 'fn run(i: u64) -> u64 { let a = Options { depth: 1 } let b = Options { depth: 2 } let size = Size { n: i, on: i == 9 } '
+        for body in ('mut k = pick(a, b, true) k = pick(a, b, i == 9) ', 'mut k = pick(a, b, true) k = pick(a, b, size.on) ',
+                     'mut k = sized(a, Size { n: 1, on: true }) k = sized(a, size) '):
+            with self.subTest(body=body):
+                path = self.root / 'main.crk'
+                path.write_text(types + start + body + 'return k.item.depth }\nfn main() { print(run(5)) }\n', encoding='utf-8')
+                checked(path)
+        self.refused('E245', start + 'mut k = sized(a, size) k = sized(b, size) return k.item.depth }\nfn main() { }\n', types)
+        self.refused('E245', 'fn main() { let n: u64 = 3 let m: u64 = 4 mut c = count(1, n) c = count(1, m) print(c.r) }\n')
+
     def project(self, main):
         (self.root / 'lib.crk').write_text(LIBRARY, encoding='utf-8')
         (self.root / 'main.crk').write_text('import "project:lib"\n' + main, encoding='utf-8')

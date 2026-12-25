@@ -290,14 +290,18 @@ is live. The record is view-carrying, and every rule on this page holds for it.*
   reference is live until it is destroyed. So an owner gets no other value
   (`p = try pack(2)`), loses no field (`let items = move p.items`) and is taken by no
   deferred call that runs before the last use of the record (`defer end(move p)`), and a
-  slab is not cleared. The statement of the last use counts too: `p = try pack(size(keep))`
+  slab is neither cleared nor pushed to. The statement of the last use counts too: `p = try pack(size(keep))`
   is E715; read `size(keep)` into a local first.
 - It is returned only when it borrows `ref` and read-only slice parameters (E713). A
   record passed by value is not handed back. Two tasks may read through one record; the
   spawner does not write what it refers to before the join (E172), and a joined task
-  gives no such record back (E171).
+  gives no such record back (E171). A host token with a position, such as `host.Stream`,
+  belongs to one task at a time. Two references or views of one record may show the same
+  token, so no second task uses another field that reaches one (E172), also when the two
+  fields show different tokens: bind two records then.
 - A call whose result holds a reference borrows every `ref` argument, also a number or
-  a `bool`: `fn count(n: ref u64) -> Count` takes `n` by address.
+  a `bool`: `fn count(n: ref u64) -> Count` takes `n` by address. Numbers, bools, and
+  records, enums and arrays of them that are passed by value lend nothing.
 - Reading goes through the field: `run.machine.id`, `run.machine.names[0..]`,
   `let k = run.machine`, a pattern. Nothing is written, moved or lent `mut` through it
   (E110, E122, E103).
