@@ -4776,9 +4776,8 @@ class Checker(ViewTypes):
                 view_sources=self.view_sources(source) if self.view_value(binding.attrs["type"]) else None)
             if self.index_sink is not None and "field_taken" not in n.attrs: self.index_declaration(binding.value, declared, binding)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
-    def unread_pattern(self, arm, payload):
+    def unread_pattern(self, arm, payload, body):
         """E190 when the body of an arm is only { field }, as in E.A { at } without a body after it."""
-        body = arm.children
         if len(body) != 1 or body[0].kind != "expr" or body[0].children[0].kind != "name": return
         name = self.function_display(body[0].children[0].value)
         if name in {field.value for field in self.nominal_declaration(payload, arm).children}:
@@ -5018,7 +5017,7 @@ class Checker(ViewTypes):
                             if named.value in seen: self.fail("E191", f"Duplicate match arm {named.value}", named)
                             seen.add(named.value)
                         named_tag, named_payload = variants[named.value]
-                        check_pattern(self, named, named_payload, declaration.children[named_tag-1], ty)
+                        check_pattern(self, named, named_payload, declaration.children[named_tag-1], ty, arm.children)
                         named.attrs["tag"] = named_tag
                         if named is not arm: check_names(self, arm, named)
                         tags.append(named_tag)
@@ -5042,7 +5041,7 @@ class Checker(ViewTypes):
                     if alternatives and self.index_sink is not None: self.index_shared_names(alternatives, scope)
                     self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
                     continue
-                if payload != VOID and binding is None and "named_fields" in declaration.children[tag-1].attrs: self.unread_pattern(arm, payload)
+                if payload != VOID and binding is None and "named_fields" in declaration.children[tag-1].attrs: self.unread_pattern(arm, payload, arm.children)
                 if (payload == VOID) != (binding is None): self.fail("E190", "Payload variants require a binding (or _); unit variants have no binding",arm)
                 if binding in self.integer_params or binding in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
                 arm.attrs.update({"tag":tag,"type":payload})

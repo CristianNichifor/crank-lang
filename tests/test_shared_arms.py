@@ -63,6 +63,8 @@ class RuleTests(unittest.TestCase):
                 ("E.A { x, y: _ }, E.B { x, y: _ }, E.C { x, z: _ } {}", "E190", "x has type u8 in C, but u32 in A",
                  f"{same}. Write a separate arm for C.", "x, z: _ } {}"),
                 ("E.A { x, y: _ }, E.B { x } {}", "E752", "The pattern for B leaves out y", "Name every field; field: _ ignores one.", "B { x } {}"),
+                ("E.A { x, y: _ }, E.B { x }", "E190", "{ x } is read as the body of this arm, not as the fields of B",
+                 "Write the pattern before the body, as in B { x } { ... }.", "B { x }"),
                 ("E.A { x, y: _ }, E.A { x, y: _ } {}", "E191", "Duplicate match arm A", "", "A { x, y: _ } {}"),
                 ("E.P(x), _ {}", "E700", "The wildcard arm _ stands alone", "", "_ {}")):
             with self.subTest(arms):
@@ -259,6 +261,21 @@ class EditorTests(Folder):
             with self.subTest(place): self.assertIn("at: u32", self.server.hover(self.at(place))["contents"]["value"])
         found, = self.server.definition(self.at("at + data"))
         self.assertEqual(found["range"]["start"], self.at("at, data }, Shape")["position"])
+
+    def test_the_names_are_offered_in_the_body_and_not_after_it(self):
+        for arms, wanted in (
+                ("E.A { spot, n: _ }, E.B { n: _, spot } { print(1) | } E.P(_), E.U {}", True),
+                ("E.A { spot, n: _ }, // first\n E.P(spot) {\n print(1)\n | } E.B { n: _, spot: _ }, E.U {}", True),
+                ("E.P(spot), E.A { spot, n: _ } { print(1) | } E.B { n: _, spot: _ }, E.U {}", True),
+                ("E.P(spot), E.A { spot, n: _ } { print(1) } E.B { n: _, spot: _ }, E.U { print(2) | }", False),
+                ("E.A { spot, n: _ }, E.B { n: _, spot } { print(1) } E.P(_), E.U { print(2) | }", False)):
+            with self.subTest(arms):
+                before, after = f"enum E {{ A {{ spot: u32, n: u8 }}, B {{ n: u8, spot: u32 }}, P(u32), U }}\nfn f(e: E) {{ match e {{ {arms} }} }}\nfn main() {{}}\n".split("|")
+                document = {"uri": self.entry.as_uri()}
+                self.server.handle({"method": "textDocument/didChange", "params": {"textDocument": document, "contentChanges": [{"text": before + after}]}})
+                place = {"line": before.count("\n"), "character": len(before) - before.rfind("\n") - 1}
+                found = self.server.handle({"method": "textDocument/completion", "params": {"textDocument": document, "position": place}})
+                self.assertEqual("spot" in [item["label"] for item in found["items"]], wanted)
 
     def test_a_rename_reaches_every_pattern(self):
         text = """enum E { A { at: u32, n: u8 }, P(u32), Q(u32), U }

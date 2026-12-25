@@ -15,7 +15,7 @@ def bound_names(named):
     return {} if name in {None, "_"} else {name: (named.attrs["type"], named)}
 
 
-def check_pattern(checker, named, payload, variant, ty):
+def check_pattern(checker, named, payload, variant, ty, body):
     """Type the pattern of one variant, as an arm of its own would."""
     pattern, name = named.attrs.get("pattern"), named.attrs.get("payload_name")
     named.attrs["type"] = payload
@@ -23,6 +23,7 @@ def check_pattern(checker, named, payload, variant, ty):
         if "named_fields" not in variant.attrs: checker.no_named_fields(named, ty)
         named.attrs["bindings"] = checker.pattern_bindings(named, checker.nominal_declaration(payload, named), pattern, {})
         return
+    if payload != VOID and name is None and "named_fields" in variant.attrs: checker.unread_pattern(named, payload, body)
     if (payload == VOID) != (name is None):
         checker.fail("E190", "Payload variants require a binding (or _); unit variants have no binding", named)
     if name in checker.integer_params or name in checker.generics:
