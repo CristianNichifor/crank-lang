@@ -479,7 +479,9 @@ fn add_field(tree: ref trees.Tree, out: mut Buffer(u8), part: usize, owner: usiz
     }
     try buffer.append(mut out, "add impl Equal for ")
     try buffer.append(mut out, held)
-    try buffer.append(mut out, " from fields, or write equal() by hand")
+    try buffer.append(mut out, " from fields, or write equal() by hand (only by hand if ")
+    try buffer.append(mut out, held)
+    try buffer.append(mut out, " holds a reference)")
 }
 
 fn holds(tree: ref trees.Tree, parent: usize, child: usize) -> bool {

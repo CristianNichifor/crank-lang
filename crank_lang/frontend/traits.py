@@ -241,7 +241,7 @@ def _may_call_equal(ty, decls, written):
 def _equal_advice(name, owner, decls):
     """How a field of type name in owner can be compared. == does not apply to a distinct type, with or without an impl."""
     if decls[name].attrs.get("distinct"): return f"write equal() for {owner} by hand"
-    return f"add impl Equal for {name} from fields, or write equal() by hand"
+    return f"add impl Equal for {name} from fields, or write equal() by hand (only by hand if {name} holds a reference)"
 
 
 def _distinct_advice(trait, name, decl):
