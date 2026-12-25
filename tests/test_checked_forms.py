@@ -151,6 +151,80 @@ class CheckedFormRunTests(unittest.TestCase):
                     self.assertEqual((native_status(fast.returncode, fast.stderr, True), fast.stdout), ("trap", b""))
 
 
+@unittest.skipUnless(shutil.which("clang"), "Clang is not installed")
+class CheckedFormPlaceTests(unittest.TestCase):
+    def test_a_trap_names_the_place_of_the_operation_that_fails(self):
+        """Expressions over several lines: the sum, the shift and the range report their own line and column, not those around them."""
+        top = TOP["u64"]
+        source = MAIN + f"""fn right(x: u64, y: u64) -> bool {{
+    return y <
+        x + 1
+}}
+fn left(x: u64, y: u64) -> bool {{
+    return x
+        + 7
+        >= y
+}}
+fn literal_first(x: u64, y: u64) -> bool {{
+    return y
+        >= 7
+        + x
+}}
+fn joined(x: u64, y: u64) -> bool {{
+    return y == 3 and
+        y <=
+        x + 1
+}}
+fn base(data: []u8, at: usize, y: usize) -> bool {{
+    return y <
+        data[at] as usize
+        + 1
+}}
+fn shifted(x: u64, count: u64) -> u64 {{
+    return 1 |
+        (x & 255)
+        << count
+}}
+fn ranged(data: []u8, at: usize, size: usize) -> usize {{
+    return data[
+        at..
+        at
+        + size].len
+}}
+fn main(host: core_host.Host) -> Error!void {{
+    mut heap = system_allocator()
+    mut choice: usize = 0
+    with IO = core_host.stdio(host) {{
+        let input = try io.read_all(mut heap)
+        choice = input[0] as usize
+    }}
+    let data = [3]u8 {{ repeat 1 }}
+    if choice == 0 {{ print(right({top}, 1)) }}
+    if choice == 1 {{ print(left({top}, 1)) }}
+    if choice == 2 {{ print(literal_first({top}, 1)) }}
+    if choice == 3 {{ print(joined({top}, 3)) }}
+    if choice == 4 {{ print(base(data, 3, 1)) }}
+    if choice == 5 {{ print(shifted(255, 57)) }}
+    if choice == 6 {{ print(shifted(255, 64)) }}
+    if choice == 7 {{ print(ranged(data, 1, {TOP["usize"]})) }}
+    if choice == 8 {{ print(ranged(data, 1, 3)) }}
+    return
+}}
+"""
+        codes = ("R002", "R002", "R002", "R002", "R004", "R002", "R007", "R002", "R004")
+        with TemporaryDirectory() as directory:
+            typed = compile_text(source, directory)
+            backend.build(typed, Path(directory, "debug"), target="native", optimize=False, native_artifact="exe")
+            for choice, code in enumerate(codes):
+                with self.subTest(choice=choice):
+                    with self.assertRaises(Fault) as raised:
+                        Interpreter(typed, lambda text: None, input_reader=_reader(bytes([choice]))).run()
+                    found = raised.exception.diagnostic
+                    run = trapped(Path(directory, "debug", host_target().program_name), bytes([choice]))
+                    self.assertEqual(found.code, code)
+                    self.assertIn(f"forms.crk:{found.token.line}:{found.token.col}: error[{code}]", run.stderr.decode())
+
+
 class CheckedFormShapeTests(unittest.TestCase):
     def test_a_limit_with_an_effect_or_a_trap_keeps_the_order_of_the_sum(self):
         for body in ("x + 4 < next(mut y)", "next(mut y) > x + 4", "x + 4 < data[y]", "x + 4 < y + 1", "x + 4 < y - 1", "x - 4 < y", "x + y < y"):
