@@ -286,6 +286,19 @@ install-name: '/usr/lib/libSystem.B.dylib'
                 for a, b, c, expected in COMBINE_CASES:
                     self.assertEqual(lib.combine(data, a, keys, b, table, c), expected, (a, b, c))
 
+    def test_byte_slices_compare_without_a_header(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            (output / "same.crk").write_text('export extern "C" fn same(xs: []u8, ys: []u8) -> bool { return xs == ys }\n')
+            result = build(output / "same.crk", output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with freestanding_library(output) as lib:
+                lib.same.argtypes = [ctypes.c_char_p, ctypes.c_size_t] * 2
+                lib.same.restype = ctypes.c_bool
+                long = b"longer than two words"
+                for x, y in ((b"", b""), (b"abc", b"abc"), (b"abc", b"abd"), (long, long), (long, long[:-1] + b"z"), (long, long[:-1])):
+                    self.assertEqual(lib.same(x, len(x), y, len(y)), x == y, (x, y))
+
     def test_range_loop_step_is_proven_on_every_no_trap_target(self):
         expected = [4, 1, 1, 1, 0, 1, 1, 0]
         with tempfile.TemporaryDirectory() as directory:

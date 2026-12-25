@@ -2422,7 +2422,7 @@ class CBackend(NativeBoundsFacts):
             byte_slices = left_type == right_type == Ty("slice", Ty("u8"))
             if byte_slices:
                 self.line("#ifndef __wasm__")
-                self.line('_Static_assert(sizeof(size_t) >= sizeof(uni_u64), "slice length does not fit size_t");')
+                self.line('_Static_assert(sizeof(__SIZE_TYPE__) >= sizeof(uni_u64), "slice length does not fit size_t");')
                 self.line("#endif")
                 # Keys are mostly short: up to 16 bytes compare as two
                 # overlapping words inline instead of calling memcmp. Wasm
