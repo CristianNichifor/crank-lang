@@ -20,6 +20,8 @@ class MacOSWorkflowTests(unittest.TestCase):
         matrix = WORKFLOW.split('      matrix:\n', 1)[1].split('    runs-on:', 1)[0]
         self.assertEqual(matrix.strip(), 'shard: [0, 1]')
         self.assertNotIn('matrix.part', WORKFLOW)
+        # Two jobs asked for at once: GitHub cancelled one of them for want of a runner.
+        self.assertIn('      max-parallel: 1\n', WORKFLOW)
         self.assertIn('PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/2', WORKFLOW)
         self.assertIn('python scripts/ci_platform_corpus.py --shard-index ${{ matrix.shard }} --shard-count 2',
                       WORKFLOW)
