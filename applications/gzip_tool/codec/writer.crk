@@ -1,0 +1,43 @@
+module codec.writer
+
+import "base:mem"
+import "core:bytes"
+import "codec:checksum"
+import "codec:deflate"
+
+// Makes a gzip file of one member, RFC 1952. The header names neither a file nor a time,
+// so the same content always gives the same file.
+
+pub type Writer {
+    private deflate: deflate.Deflater,
+    private tables: Buffer(checksum.Tables),
+    private sum: u32,
+    private size: u32,
+}
+
+pub fn new(space: mut Allocator, level: usize) -> mem.Error!Writer {
+    return Writer { deflate: try deflate.new(mut space, level), tables: try buffer.fill(mut space, 1, checksum.new_tables()), sum: 0, size: 0 }
+}
+
+// Magic, method 8, no flags, no time, nothing about the effort, unknown system.
+pub fn header() -> [10]u8 { return [10]u8 { 0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 255 } }
+
+// Takes the first bytes of content and gives how many. It takes none when pack is due.
+pub fn add(w: mut Writer, content: []u8) -> usize {
+    let count = deflate.add(mut w.deflate, content)
+    w.sum = checksum.more(w.tables[0], w.sum, content[0..count])
+    w.size = int.wrapping_add(w.size, count as u32)
+    return count
+}
+
+pub fn is_full(w: ref Writer) -> bool { return deflate.is_full(w.deflate) }
+pub fn pack(w: mut Writer, last: bool) { deflate.pack(mut w.deflate, last) }
+pub fn output(w: ref Writer) -> []u8 { return deflate.output(w.deflate) }
+
+// The end of the file, after the output of the last block.
+pub fn trailer(w: ref Writer) -> [8]u8 {
+    mut out = [8]u8 { repeat 0 }
+    bytes.write_le(u32, mut out, 0, w.sum)
+    bytes.write_le(u32, mut out, 4, w.size)
+    return out
+}

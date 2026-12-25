@@ -1,0 +1,255 @@
+module applications.gzip_tool.checks
+
+import "base:mem"
+import "core:bytes"
+import "codec:bits"
+import "codec:checksum"
+import "codec:codes"
+import "codec:damage" as damages
+import "codec:huffman"
+import "codec:reader"
+import "codec:writer"
+import "project:options"
+
+// Tests of the codec on every backend. The files in hex were made with Python's zlib.
+// tests/test_gzip_tool.py has the large and the random ones.
+
+// "tulip", stored.
+const STORED: []u8 = "1f8b08000000000000ff010500faff74756c69702a72663305000000"
+// "tulip tulip tulip" with the fixed codes, and a header with all that it can have.
+const FIXED: []u8 = "1f8b081e0000000000ff02006162612e7478740072656400bb5b2b29cdc92c5028419000bbbb01c911000000"
+// The content of letters(), with codes of its own.
+const DYNAMIC: []u8 = "1f8b08000000000000ffd5cf890103210800b05915117c381451d6ef1ccd06495ced6abcb9e7bd734ba41dce1d3a7b32c87abe08f505e5e4d7a5ca08702cf636c07e86f4308bb20ad460f274b07abedc129565c31672ee3dca637e25c62c9dccc50f0f94996b1a2313c85767bfb1e276a1a5d88a486975eda633b24192d56dd3a0b568b29d610a7811d4e47aff9a59d371dfe71b29fd7be707edf1173a90010000"
+
+fn digit(letter: u8) -> u8 {
+    if letter >= 'a' { return letter - 'a' + 10 }
+    return letter - '0'
+}
+
+fn data_of(hex: []u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, hex.len / 2)
+    for at in 0..hex.len / 2 { try buffer.push(mut out, digit(hex[at * 2]) * 16 + digit(hex[at * 2 + 1])) }
+    return move out
+}
+
+fn letters() -> [400]u8 {
+    mut out = [400]u8 { repeat 0 }
+    for i in 0..400 { out[i] = ((i * i * 7 + i / 9) % 23) as u8 + 'a' }
+    return out
+}
+
+error Error { include mem.Error, include damages.Damage }
+
+type Content { data: Buffer(u8), members: usize, name: Buffer(u8) }
+
+// Gives a piece of a file to r. True when the file is complete; no piece ends the file.
+fn take(r: mut reader.Reader, out: mut Content, piece: []u8) -> Error!bool {
+    mut feed = bits.Feed { data: piece, at: 0, ended: piece.len == 0 }
+    while true {
+        match try reader.next(mut r, mut feed) {
+            reader.Step.Input { return false }
+            reader.Step.Output {
+                try buffer.append(mut out.data, reader.output(r))
+                reader.release(mut r)
+            }
+            reader.Step.Member { member } {
+                out.members += 1
+                try buffer.append(mut out.name, reader.name(r))
+            }
+            reader.Step.End { return true }
+        }
+    }
+}
+
+// Expands a file, which arrives in pieces of size bytes.
+fn expanded(file: []u8, size: usize, limit: u64) -> Error!Content {
+    mut heap = system_allocator()
+    mut r = try reader.new(mut heap, limit)
+    mut out = Content { data: try buffer.reserve(u8, mut heap, 0), members: 0, name: try buffer.reserve(u8, mut heap, 0) }
+    mut start: usize = 0
+    while true {
+        mut end = start + size
+        if end > file.len { end = file.len }
+        if try take(mut r, mut out, file[start..end]) { return move out }
+        start = end
+    }
+}
+
+fn packed(content: []u8, level: usize) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut w = try writer.new(mut heap, level)
+    mut out = try clone(mut heap, view(writer.header()))
+    mut at: usize = 0
+    while at < content.len {
+        at += writer.add(mut w, content[at..])
+        if writer.is_full(w) {
+            writer.pack(mut w, false)
+            try buffer.append(mut out, writer.output(w))
+        }
+    }
+    writer.pack(mut w, true)
+    try buffer.append(mut out, writer.output(w))
+    try buffer.append(mut out, writer.trailer(w))
+    return move out
+}
+
+test "stored, fixed and dynamic blocks, in pieces of any size" {
+    let stored = try data_of(STORED)
+    let fixed = try data_of(FIXED)
+    let dynamic = try data_of(DYNAMIC)
+    for size in 1..fixed.len + 1 {
+        assert((try expanded(stored, size, 5)).data == "tulip")
+        let content = try expanded(fixed, size, 17)
+        assert(content.data == "tulip tulip tulip")
+        assert(content.name == "a.txt")
+    }
+    for size in [4]usize { 1, 7, 64, 1000 } { assert((try expanded(dynamic, size, 400)).data == letters()) }
+}
+
+test "members one after the other, and zeros after the last" {
+    mut file = try data_of(STORED)
+    let fixed = try data_of(FIXED)
+    try buffer.append(mut file, fixed)
+    for _ in 0..3 { try buffer.push(mut file, 0) }
+    let content = try expanded(file, 5, 22)
+    assert(content.data == "tuliptulip tulip tulip")
+    assert_equal(content.members, 2)
+}
+
+// The message and place of what is wrong with file, or "" and 0.
+type Refusal { why: str, at: u64 }
+fn refusal(file: []u8, limit: u64) -> Refusal {
+    let content = expanded(file, 11, limit) catch |why| {
+        match why {
+            Error.Cut { at }, Error.Magic { at }, Error.Method { at }, Error.Flags { at }, Error.HeaderSum { at },
+            Error.Block { at }, Error.StoredLength { at }, Error.CodeCount { at }, Error.CodeLengths { at }, Error.Code { at },
+            Error.Distance { at }, Error.Sum { at }, Error.Size { at }, Error.TooLarge { at } {
+                return Refusal { why: error_message(why), at }
+            }
+            _ { return Refusal { why: "no memory", at: 0 } }
+        }
+    }
+    return Refusal { why: "", at: 0 }
+}
+
+fn cut_everywhere(hex: []u8) -> mem.Error!void {
+    let file = try data_of(hex)
+    for size in 1..file.len {
+        let found = refusal(file[0..size], 400)
+        assert_equal(found.why, "the data ends too early")
+        assert_equal(found.at, size as u64)
+    }
+    assert_equal(refusal(file, 400).why, "")
+}
+
+test "every cut ends at the byte where the data ends" {
+    try cut_everywhere(STORED)
+    try cut_everywhere(FIXED)
+    try cut_everywhere(DYNAMIC)
+}
+
+// What is wrong when the byte at a place of the file gets another value.
+fn changed(hex: []u8, at: usize, value: u8) -> mem.Error!Refusal {
+    mut file = try data_of(hex)
+    file[at] = value
+    return refusal(file, 400)
+}
+
+test "damage is named, with its byte" {
+    let magic = try changed(STORED, 1, 0)
+    assert_equal(magic.why, "not in gzip format")
+    assert_equal(magic.at, 0)
+    let method = try changed(STORED, 2, 7)
+    assert_equal(method.why, "unknown compression method")
+    assert_equal(method.at, 2)
+    let flags = try changed(STORED, 3, 32)
+    assert_equal(flags.why, "unknown flags in the header")
+    assert_equal(flags.at, 3)
+    let header = try changed(FIXED, 12, 'x')
+    assert_equal(header.why, "the checksum of the header is wrong")
+    let block = try changed(STORED, 10, 7)
+    assert_equal(block.why, "unknown kind of block")
+    assert_equal(block.at, 10)
+    let length = try changed(STORED, 11, 6)
+    assert_equal(length.why, "the two lengths of a stored block disagree")
+    let sum = try changed(STORED, 15, 'T')
+    assert_equal(sum.why, "the checksum of the content is wrong")
+    assert_equal(sum.at, 20)
+    let size = try changed(STORED, 24, 6)
+    assert_equal(size.why, "the size of the content is wrong")
+    assert_equal(size.at, 24)
+}
+
+test "a file may not grow beyond the limit" {
+    let file = try data_of(DYNAMIC)
+    assert_equal(refusal(file, 400).why, "")
+    assert_equal(refusal(file, 399).why, "the content is larger than the limit")
+}
+
+fn change_everywhere(hex: []u8) -> mem.Error!void {
+    mut file = try data_of(hex)
+    for at in 0..file.len {
+        let old = file[at]
+        file[at] = old ^ 1 << (at & 7) as u8
+        let found = refusal(file, 100000)
+        assert(found.at <= file.len as u64)
+        file[at] = old
+    }
+}
+
+test "every changed byte gives an error or content, never a trap" {
+    try change_everywhere(STORED)
+    try change_everywhere(FIXED)
+    try change_everywhere(DYNAMIC)
+}
+
+test "what is packed comes back" {
+    let some = letters()
+    for level in 0..4 {
+        for size in [6]usize { 0, 1, 2, 3, 100, 400 } {
+            let file = try packed(some[0..size], level)
+            assert((try expanded(file, 64, size as u64)).data == some[0..size])
+        }
+    }
+    assert((try packed(some, 2)).len < 400)
+}
+
+test "a repetition crosses blocks" {
+    mut heap = system_allocator()
+    let some = try buffer.fill(mut heap, 70000, 'a' as u8)
+    let file = try packed(some, 1)
+    assert(file.len < 400)
+    assert((try expanded(file, 4096, 70000)).data == some)
+}
+
+test "the checksum is that of gzip, also in parts" {
+    let tables = checksum.new_tables()
+    let some = letters()
+    assert_equal(checksum.more(tables, 0, "123456789"), 0xCBF43926 as u32)
+    for cut in 0..20 {
+        assert_equal(checksum.more(tables, checksum.more(tables, 0, some[0..cut]), some[cut..]), 0x3A17F1ED as u32)
+    }
+}
+
+test "codes stay within the longest length" {
+    // Fibonacci numbers make the longest codes.
+    mut counts = [24]u32 { repeat 1 }
+    for at in 2..24 { counts[at] = counts[at - 1] + counts[at - 2] }
+    mut lengths = [24]u8 { repeat 0 }
+    huffman.lengths_for(counts, 15, mut lengths)
+    mut used: usize = 0
+    for length in lengths {
+        assert(length > 0 and length <= 15)
+        used += 1 << (15 - length) as usize
+    }
+    assert_equal(used, 32768)
+    mut table = codes.new_table()
+    assert(codes.build(mut table, codes.Alphabet.Distances, lengths))
+    lengths[0] = 1
+    assert(!codes.build(mut table, codes.Alphabet.Distances, lengths))
+}
+
+test "options" {
+    assert_equal((try options.parse("expand\x00--limit\x002K\x00")).limit, 2048)
+}

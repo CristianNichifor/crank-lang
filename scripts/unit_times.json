@@ -206,6 +206,7 @@
 "test_generic_inference": 21,
 "test_generic_inference.GenericInferenceTests.test_every_inferable_corpus_call_lowers_to_identical_ir": 19,
 "test_graph_analyzer": 27,
+"test_gzip_tool": 101,
 "test_hash_primitives": 14,
 "test_hash_primitives.HashPrimitiveTests.test_native_matches_the_interpreter": 14,
 "test_hash_seed_determinism": 59,

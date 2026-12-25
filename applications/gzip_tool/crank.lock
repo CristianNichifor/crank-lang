@@ -1,0 +1,19 @@
+# crank.lock: written by "crank lock"; do not edit
+lock = 1
+compiler = "crank sha256:f1378efe4e374bca030c69819a8fa97aa45a118b62c39f2f1853002f6f5a6f2a"
+
+[[root]]
+name = "codec"
+path = "codec"
+tree = "sha256:f8d645537c92ab4c976e4143cb938a91d7d403d3178c5537ebc99d8a3b2bfd8a"
+files = [
+  ["bits.crk", "sha256:d19e9a79519fa901103db06e7750c77b489a23e9da8a46d30cbaf24d09d22dab"],
+  ["checksum.crk", "sha256:995417f18f113904a803ee8216f2fa0da3d00b01a7324a275fda1f332200634c"],
+  ["codes.crk", "sha256:09177dcd5126c25a1457240224fc51da4283e738cea14dfb164d6c75bc377d8a"],
+  ["damage.crk", "sha256:081e335fc62cb72da76aa8237c574687429c9183b275df9da362ae3659f4836f"],
+  ["deflate.crk", "sha256:8888b573e78f6c43d4d6644551316297a76cdecbc502d4f70a5116c576900519"],
+  ["huffman.crk", "sha256:ab87aaa4c4ff9cf5dd44e0d7cb28460333c5b5d90adcbdf696c02958de0c4427"],
+  ["inflate.crk", "sha256:c02651ff606097580c0784aefe32ffce46553feb9beb47edff1a9e22b1afbe94"],
+  ["reader.crk", "sha256:4cb82316fb407437b5617c46dbc30aca5eecad7098c150b7b6905f9980cf4d3d"],
+  ["writer.crk", "sha256:986b77c911576ec18943a37044856acde87081baffb3c746b34f57d5da03133d"],
+]

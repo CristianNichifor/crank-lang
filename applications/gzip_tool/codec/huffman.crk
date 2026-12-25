@@ -1,0 +1,106 @@
+module codec.huffman
+
+import "core:sort"
+import "codec:codes"
+
+// Makes Huffman codes with a longest length, from how often each symbol occurs.
+
+// The lengths of the shortest codes of at most longest bits for symbols that occur
+// counts[n] times, 0 for those that do not. At least two symbols get a code, since not
+// every reader takes a code of one. The counts add up to less than 65536.
+pub fn lengths_for(counts: []u32, longest: usize, out: mut []u8) {
+    assert(counts.len == out.len and counts.len <= 288)
+    // The symbols in use, rarest first: the count, then the symbol in the low 16 bits.
+    mut order = [288]u32 { repeat 0 }
+    mut used: usize = 0
+    for symbol in 0..counts.len {
+        out[symbol] = 0
+        if counts[symbol] > 0 {
+            order[used] = counts[symbol] << 16 | symbol as u32
+            used += 1
+        }
+    }
+    if used < 2 {
+        let only = (order[0] & 0xFFFF) as usize
+        out[0] = 1
+        if only == 0 { out[1] = 1 } else { out[only] = 1 }
+        return
+    }
+    sort.unstable(u32, mut order[0..used])
+    mut per_length = [32]u32 { repeat 0 }
+    count_lengths(order[0..used], longest, mut per_length)
+    // The rarest symbols get the longest codes.
+    mut at: usize = 0
+    mut length = longest
+    while length > 0 {
+        for _ in 0..per_length[length] {
+            out[(order[at] & 0xFFFF) as usize] = length as u8
+            at += 1
+        }
+        length -= 1
+    }
+}
+
+// How many codes have each length. The tree is built from two queues: the leaves in
+// their order, and the inner nodes, which are made in the order of their weight.
+fn count_lengths(leaves: []u32, longest: usize, per_length: mut [32]u32) {
+    let used = leaves.len
+    mut weight = [288]u32 { repeat 0 }
+    // The parent of a leaf, and from 288 on that of an inner node.
+    mut parent = [576]u16 { repeat 0 }
+    mut leaf: usize = 0
+    mut inner: usize = 0
+    for made in 0..used - 1 {
+        for _ in 0..2 {
+            if leaf < used and (inner == made or leaves[leaf] >> 16 <= weight[inner]) {
+                weight[made] += leaves[leaf] >> 16
+                parent[leaf] = made as u16
+                leaf += 1
+            } else {
+                weight[made] += weight[inner]
+                parent[288 + inner] = made as u16
+                inner += 1
+            }
+        }
+    }
+    // From the root down, the last node made, to the depth of each leaf.
+    mut depth = [288]u16 { repeat 0 }
+    mut node = used - 2
+    while node > 0 {
+        node -= 1
+        depth[node] = depth[parent[288 + node] as usize] + 1
+    }
+    // Codes that are too long are cut to longest, which asks for more room than there is.
+    mut room: u32 = 0
+    for at in 0..used {
+        mut length = depth[parent[at] as usize] as usize + 1
+        if length > longest { length = longest }
+        per_length[length] += 1
+        room += 1 as u32 << (longest - length) as u32
+    }
+    // Each round gives back one: a code gets one bit more, and one of the longest codes
+    // becomes its neighbour.
+    while room > 1 as u32 << longest as u32 {
+        mut length = longest - 1
+        while per_length[length] == 0 { length -= 1 }
+        per_length[length] -= 1
+        per_length[length + 1] += 2
+        per_length[longest] -= 1
+        room -= 1
+    }
+}
+
+// The code of each symbol as it is written, lowest bit first, with its length from bit 16 on.
+pub fn assign(lengths: []u8, out: mut []u32) {
+    assert(lengths.len == out.len)
+    mut next = codes.first_codes(lengths)
+    for symbol in 0..lengths.len {
+        let length = lengths[symbol] as u32
+        if length == 0 {
+            out[symbol] = 0
+            continue
+        }
+        out[symbol] = codes.reversed(next[length as usize], length) | length << 16
+        next[length as usize] += 1
+    }
+}
