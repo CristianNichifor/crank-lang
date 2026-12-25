@@ -57,12 +57,8 @@ fn complain(host: ref core_host.Host, name: []u8, why: []u8) -> Failure!void {
     mut heap = system_allocator()
     mut line = try buffer.reserve(u8, mut heap, 128)
     try messages.add(mut line, "build_tool: ")
-    if name.len > 0 {
-        try messages.add(mut line, name)
-        try messages.add(mut line, ": ")
-    }
-    try messages.add(mut line, why)
-    try messages.add(mut line, "\n")
+    if name.len > 0 { try format.write(mut line, "{}: ", name) }
+    try format.write(mut line, "{}\n", why)
     try io.write_stream(host.stderr, line)
 }
 
@@ -148,8 +144,7 @@ fn run_command(host: ref core_host.Host, target: ref model.Target) -> Failure!bo
     }
     if status != 0 {
         mut text = try buffer.reserve(u8, mut heap, 32)
-        try messages.add(mut text, "the command ended with status ")
-        try format.append_u64(mut text, status as u64)
+        try format.write(mut text, "the command ended with status {}", status)
         try complain(host, target.name.text, text)
     }
     return status == 0
@@ -313,8 +308,7 @@ fn say_ended(host: ref core_host.Host, target: ref model.Target, ended: process.
     }
     if ended.status != 0 {
         mut why = try buffer.reserve(u8, mut heap, 32)
-        try messages.add(mut why, "the command ended with status ")
-        try format.append_u64(mut why, ended.status as u64)
+        try format.write(mut why, "the command ended with status {}", ended.status)
         try complain(host, target.name.text, why)
     }
 }
@@ -405,10 +399,7 @@ fn dry_run(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, orde
 fn list(host: ref core_host.Host, plan: ref read.Plan, order: []usize) -> Failure!i32 {
     mut heap = system_allocator()
     mut text = try buffer.reserve(u8, mut heap, 1024)
-    for at in order {
-        try messages.add(mut text, plan.targets[at].name.text)
-        try messages.add(mut text, "\n")
-    }
+    for at in order { try format.write(mut text, "{}\n", plan.targets[at].name.text) }
     try io.write_stream(host.stdout, text)
     return DONE
 }
