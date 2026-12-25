@@ -38,8 +38,7 @@ test "copies and fills of every length" {
 }
 
 test "copies and fills of a long run" {
-    try check(255)
-    try check(700)
+    for count in [7]usize { 63, 64, 65, 127, 128, 129, 700 } { try check(count) }
 }
 
 fn main() -> mem.Error!void {

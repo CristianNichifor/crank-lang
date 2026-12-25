@@ -255,13 +255,40 @@ static __attribute__((unused)) void uni_move(uni_u8 *to, const uni_u8 *from, uni
     if (count) __builtin_memmove(to, from, (__SIZE_TYPE__)count);
 }
 #ifdef __wasm__
-/* Equal bytes. An engine leaves the compiled code for a memory.fill, so a short
-   run is a loop, as on Direct Wasm (BULK_FILL_BYTES). */
+/* Runs that do not overlap, or whose target is the lower one. An engine leaves
+   the compiled code for a memory.copy or memory.fill, which costs more than a
+   short run: up to 64 bytes move as words and fewer than 8 in a loop without a
+   call. The last word is read first, as the others may write over it. */
+__attribute__((noinline, target("bulk-memory")))
+static __attribute__((unused)) void uni_copy_long(uni_u8 *to, const uni_u8 *from, __SIZE_TYPE__ count) {
+    uni_u64 word, last;
+    if (count > 64) { __builtin_memmove(to, from, count); return; }
+    __builtin_memcpy(&last, from + count - 8, 8);
+#pragma clang loop unroll(disable)
+    for (__SIZE_TYPE__ i = 0; i + 8 < count; i += 8) {
+        __builtin_memcpy(&word, from + i, 8); __builtin_memcpy(to + i, &word, 8);
+    }
+    __builtin_memcpy(to + count - 8, &last, 8);
+}
+static inline __attribute__((unused)) void uni_copy(uni_u8 *to, const uni_u8 *from, uni_u64 count) {
+    if (count >= 8) uni_copy_long(to, from, (__SIZE_TYPE__)count);
+    else
+#pragma clang loop unroll(disable)
+        for (uni_u64 i = 0; i < count; ++i) to[i] = from[i];
+}
+/* Equal bytes: words up to 128 bytes. */
 __attribute__((target("bulk-memory")))
 static __attribute__((unused)) void uni_fill(void *to, uni_u8 byte, uni_u64 count) {
     uni_u8 *at = to;
-    if (count >= 16) __builtin_memset(at, byte, (__SIZE_TYPE__)count);
-    else for (uni_u64 i = 0; i < count; ++i) at[i] = byte;
+    if (count > 128) __builtin_memset(at, byte, (__SIZE_TYPE__)count);
+    else if (count >= 8) {
+        uni_u64 word = byte * 0x0101010101010101ull;
+#pragma clang loop unroll(disable)
+        for (uni_u64 i = 0; i + 8 < count; i += 8) __builtin_memcpy(at + i, &word, 8);
+        __builtin_memcpy(at + count - 8, &word, 8);
+    } else
+#pragma clang loop unroll(disable)
+        for (uni_u64 i = 0; i < count; ++i) at[i] = byte;
 }
 #endif
 #if defined(UNI_WATCH_STACK) && defined(__linux__) && !defined(__wasm__)
@@ -660,21 +687,8 @@ static __attribute__((unused)) void uni_float(double x, int precision) {
 #endif
 static __attribute__((unused)) void uni_integer(uni_i64 x, int is_unsigned) { uni_host_integer(x, is_unsigned); }
 #endif
-/* A short copy moves as two words that may overlap: less than what an engine
-   takes to leave the compiled code for a memory.copy. */
-__attribute__((noinline, target("bulk-memory")))
 void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
-    unsigned char *d = dst; const unsigned char *s = src;
-    if (n > 16) __builtin_memmove(d, s, n);
-    else if (n >= 8) {
-        uni_u64 first, last;
-        __builtin_memcpy(&first, s, 8); __builtin_memcpy(&last, s + n - 8, 8);
-        __builtin_memcpy(d, &first, 8); __builtin_memcpy(d + n - 8, &last, 8);
-    } else if (n >= 4) {
-        uni_u32 first, last;
-        __builtin_memcpy(&first, s, 4); __builtin_memcpy(&last, s + n - 4, 4);
-        __builtin_memcpy(d, &first, 4); __builtin_memcpy(d + n - 4, &last, 4);
-    } else for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = s[i];
+    uni_copy(dst, src, n);
     return dst;
 }
 int memcmp(const void *a, const void *b, __SIZE_TYPE__ n) {
@@ -1116,7 +1130,7 @@ static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used
     uni_u8 *fresh=uni_allocate(next);
     if (!fresh || !data) return fresh;
 #ifdef __wasm__
-    uni_move(fresh,data,used);
+    uni_copy(fresh,data,used);
 #else
     for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
 #endif

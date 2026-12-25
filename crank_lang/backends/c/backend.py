@@ -163,7 +163,7 @@ static __attribute__((unused, noinline, cold)) int uni_enlarge(void *buffer, uni
     if (!fresh) { wider = needed; fresh = ALLOCATE(needed * width); }
     if (!fresh) return 0;
 #ifdef __wasm__
-    uni_move(fresh, now.data, now.len * width);
+    uni_copy(fresh, now.data, now.len * width);
 #else
     if (now.len) __builtin_memcpy(fresh, now.data, now.len * width);
 #endif
@@ -3247,7 +3247,7 @@ class CBackend(NativeBoundsFacts):
             self.line("else {"); self.indent+=1
             loop = f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};"
             if name == "clone":
-                self.wasm_line(f"uni_move((uni_u8 *){result}.value.data, (const uni_u8 *){source}.data, {length} * sizeof({self.ctype(element)}));", loop)
+                self.wasm_line(f"uni_copy((uni_u8 *){result}.value.data, (const uni_u8 *){source}.data, {length} * sizeof({self.ctype(element)}));", loop)
             else:
                 self.fill_loop(f"{result}.value.data", length, initial, element, args[-1] if name == "buffer.fill" else None, loop)
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
@@ -4540,7 +4540,8 @@ class CBackend(NativeBoundsFacts):
         self.lines.append("#ifdef __wasm__")
         self.line("{"); self.indent += 1
         index, end = self.place(loop.index), self.temporary(Ty("usize"), self.expr(loop.end))
-        self.line(f"if ({end} - {index} >= {BULK_ROUNDS} && {index} < {end}) {{"); self.indent += 1
+        # Signed: one test, false too where the index is behind the end.
+        self.line(f"if ((uni_i64)({end} - {index}) >= {BULK_ROUNDS}) {{"); self.indent += 1
         test, addresses = [], []
         for side in (loop.to, loop.source):
             ty, run = self.ty(side.run), self.place(side.run)
@@ -4558,7 +4559,7 @@ class CBackend(NativeBoundsFacts):
         size = f"(uni_u32)({end} - {index}) * (uni_u32)sizeof({self.ctype(ty.elem)})"
         # to - source wraps when to is lower: then no store reaches what a later round reads.
         test.append(f"{to} - {source} >= {size}")
-        self.line(f"if ({' && '.join(test)}) {{ uni_move((uni_u8 *){to}, (const uni_u8 *){source}, {size}); {index} = {end}; }}")
+        self.line(f"if ({' && '.join(test)}) {{ uni_copy_long((uni_u8 *){to}, (const uni_u8 *){source}, {size}); {index} = {end}; }}")
         self.indent -= 1; self.line("}")
         self.indent -= 1; self.line("}")
         self.lines.append("#endif")

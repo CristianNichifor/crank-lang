@@ -1,4 +1,4 @@
-"""A loop that only copies elements is one memory.copy on both Wasm backends, where that gives the same result."""
+"""A loop that only copies elements moves them at once on both Wasm backends, where that gives the same result."""
 import shutil
 import tempfile
 import unittest
@@ -28,12 +28,21 @@ class CopyLoops(unittest.TestCase):
             program.write_text(SOURCE.format(count=length, work=work), encoding="utf-8")
             result = count(program, engine=engine)
         self.assertEqual(result["stdout"].split(), expected)
+        self.instructions = result["instructions"]
         return result["copy_bytes"]
 
     def test_all_rounds_move_at_once(self):
-        for engine in ("direct", "clang"):
-            with self.subTest(engine=engine):
-                self.assertGreaterEqual(self.copied(engine, 1000, "copy(mut to, from)", [b"1", b"999"]), 2000)
+        here = "for at in 0..from.len { to[at] = from[at] }"
+        for engine, work in (("direct", here), ("clang", here), ("clang", "copy(mut to, from)")):
+            with self.subTest(engine=engine, work=work):
+                self.assertGreaterEqual(self.copied(engine, 1000, work, [b"1", b"999"]), 2000)
+
+    def test_a_function_without_calls_copies_words(self):
+        # On Direct Wasm: 2000 bytes take 250 rounds of a word, not 1000 of an element.
+        self.assertLess(self.copied("direct", 1000, "", [b"0", b"999"]), 100)
+        before = self.instructions
+        self.assertLess(self.copied("direct", 1000, "copy(mut to, from)", [b"1", b"999"]), 100)
+        self.assertLess(self.instructions - before, 250 * 16)
 
     def test_a_short_run_and_an_overlap_upwards_stay_loops(self):
         for engine in ("direct", "clang"):
