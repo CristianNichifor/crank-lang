@@ -22,6 +22,7 @@ from crank_lang.backends.c.native_freestanding import proven_no_trap_index
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, ALIGNMENT
+from crank_lang.backends.shared.copy_loops import BULK_ROUNDS, copy_loop, within
 from crank_lang.backends.shared.resource_profile import STACK_TOP
 from crank_lang.backends.shared.wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, local_tee, global_get, global_set, memory_op,
@@ -3718,7 +3719,7 @@ class MemoryEmitter(FunctionEmitter):
             return self.emit_unwind(depth, site=n, edge=k) + super().statement(n)
         if k in {"while", "for"}:
             self.loop_depths.append((len(self.cleanup), n.attrs.get("label")))
-            code = self.for_loop(n) if k == "for" else super().statement(n)
+            code = self.for_loop(n) if k == "for" else self.copy_rounds(n) + super().statement(n)
             self.loop_depths.pop()
             return code
         if k == "with":
@@ -3936,6 +3937,49 @@ class MemoryEmitter(FunctionEmitter):
         if k == "if" and n.attrs.get("match_scope") and not n.attrs.get("range_scope"):
             return self.block(n.attrs["body"])
         return super().statement(n)
+
+    def copy_rounds(self, n):
+        """Code in front of a loop that only copies elements: all rounds at once where that is the same (copy_loops)."""
+        loop = copy_loop(n)
+        if loop is None or self.backend.line_table: return b""
+        slot = self.name_storage(loop.index.value)
+        if not isinstance(slot, int): return b""
+        index = local_get(slot)
+        opening, end = self.reuse(self.expr(loop.end), Ty("usize"))
+        end = local_get(end)
+        rounds = end + index + OP["i64.sub"]
+        opening += rounds + const(BULK_ROUNDS, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
+        code, test, addresses = b"", index + end + OP["i64.lt_u"], []
+        for side in (loop.to, loop.source):
+            ty = side.run.attrs["resolved"]
+            fields = self.cached_slice(side.run)
+            if fields is not None: data, length = map(local_get, fields)
+            else:
+                part, base = self.reuse(self.base_place(side.run), ty)
+                code += part
+                data, length = self.data(local_get(base), ty), self.length(local_get(base), ty)
+            first, last = index, end
+            if side.offset is not None:
+                part, offset = self.capture(self.expr(side.offset), Ty("usize"))
+                code += part
+                offset = local_get(offset)
+                step = OP["i64.add" if side.sign == "+" else "i64.sub"]
+                part, last = self.capture(end + offset + step, Ty("usize"))
+                code += part
+                first, last = index + offset + step, local_get(last)
+                # No round's index wraps: neither the last sum nor the first difference does.
+                test += (last if side.sign == "+" else index) + offset + OP["i64.ge_u"] + OP["i32.and"]
+            if not within(side, loop): test += last + length + OP["i64.le_u"] + OP["i32.and"]
+            stride = self.layout(ty.elem).size
+            part, address = self.capture(data + indexed_offset(first, stride) + OP["i32.add"], Ty("u32"))
+            code += part
+            addresses.append(local_get(address))
+        to, source = addresses
+        size = rounds + OP["i32.wrap_i64"] + (const(stride, "i32") + OP["i32.mul"] if stride != 1 else b"")
+        # to - source wraps when to is lower: then no store reaches what a later round reads.
+        code += test + to + source + OP["i32.sub"] + size + OP["i32.ge_u"] + OP["i32.and"] + OP["if"] + BLOCK_VOID
+        code += to + source + size + memory_copy() + end + local_set(slot) + OP["end"]
+        return opening + code + OP["end"]
 
     def for_loop(self, n):
         source = n.children[0]
