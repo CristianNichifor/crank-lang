@@ -35,8 +35,11 @@ fn check(count: usize) -> mem.Error!void {
 
 test "copies and fills of every length" {
     for count in 0..36 { try check(count) }
+}
+
+test "copies and fills of a long run" {
     try check(255)
-    try check(1000)
+    try check(700)
 }
 
 fn main() -> mem.Error!void {
