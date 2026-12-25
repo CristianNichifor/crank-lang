@@ -20,7 +20,7 @@ from crank_lang.backends.shared.wasm_binary import (
     local_tee, memory_op,
 )
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
-from crank_lang.backends.shared.wasm_work import check_io_workers, work_batch, work_owner
+from crank_lang.backends.shared.wasm_work import check_io_workers, require_worker_program, work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import FLOAT_BITS_INTRINSICS, NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
 from crank_lang.integer_types import INTEGER_TYPES
@@ -39,8 +39,9 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
     """Use only the groups the loan, effects and eligibility passes approved."""
     if 'main' not in ir.functions or ir.functions['main'].attrs['return'].name != 'i32':
         raise ValueError('expected main(host: Host) -> i32')
-    if ir.foreign_functions or ir.native_providers or ir.exports or ir.tests:
-        raise ValueError('foreign functions, providers, C exports and tests are unsupported')
+    require_worker_program(ir)
+    if ir.tests:
+        raise ValueError('tests are unsupported')
     live = graph.reachable(['main'])
     if network:
         from crank_lang.semantics.task_io import validate_worker_network

@@ -1,6 +1,6 @@
 """Shared Wasm worker eligibility for caller-owned range batches."""
 
-from crank_lang.frontend.frontend import TASK_EXECUTOR, core_module_path
+from crank_lang.frontend.frontend import Fault, TASK_EXECUTOR, core_module_path, reject_foreign_features
 from crank_lang.frontend.traits import source_name
 
 
@@ -30,6 +30,15 @@ def work_owner(record, records):
     jobs = records.get(fields['jobs'].name)
     return (team is not None and source_name(team.value) == 'Team' and work_owner(team, records)
             and jobs is not None and work_batch(jobs, records))
+
+
+def require_worker_program(ir):
+    """A worker run calls main alone: E212 for C code, E209 for a C export, which nothing could call."""
+    reject_foreign_features(ir, "a Wasm worker run")
+    if ir.exports:
+        name = min(ir.exports)
+        raise Fault("E209", f"The C export {name} is not available in a Wasm worker run, which calls main alone",
+                    ir.functions[name].token, "Move the export to a module of its own that this program does not import.")
 
 
 def check_io_workers(graph, functions):
