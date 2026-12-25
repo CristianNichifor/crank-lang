@@ -1,6 +1,6 @@
 # crank.lock: written by "crank lock"; do not edit
 lock = 1
-compiler = "crank sha256:e140ebf4ff75891e2c46a58c35d7374e36049d3b31feade4107f9e4410d8e72a"
+compiler = "crank sha256:144de0b67a418ac58a4757521f75c44a430f4151a6ecf7bced0ce3492f43b032"
 
 [[root]]
 name = "log"
@@ -14,8 +14,8 @@ files = [
 [[root]]
 name = "wire"
 path = "wire"
-tree = "sha256:1115838b698763e400af4c918da620ad7ddb87c3e745508a2269db84e74ac483"
+tree = "sha256:04f1cfcbcb2110f0837478e15a383db718d5daea0cdca7c01b0d8e036ecb1c73"
 files = [
   ["reply.crk", "sha256:ea68d6261f25436da082abc921f604e39969e486a498f14aa4f097d6fea50133"],
-  ["request.crk", "sha256:74ac03380b4a10197ddeab6ee1a0cda6c517072e340c4668fb6b8fc2a8f848aa"],
+  ["request.crk", "sha256:3e4971f0446cf835587f67b3d0ce61901a5f54589e18a33943a9ed7fa3e45bd5"],
 ]
