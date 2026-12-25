@@ -173,6 +173,37 @@ class TextMatchTests(unittest.TestCase):
             for name, found in results.items():
                 with self.subTest(name): self.assertEqual(found, results["interpreter"])
 
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
+    def test_the_words_of_the_formatter_cost_less_than_grouped_by_hand(self):
+        from tools.profiling import wasm_instruction_profile as profile
+        words = re.findall(r'^ +"(\w+)" \{ return Word', (ROOT / "applications/formatter/syntax/words.crk").read_text(encoding="utf-8"), re.M)
+        self.assertEqual(len(words), 60)
+        lengths = sorted({len(word) for word in words})
+        by_hand = "    match t.len {\n" + "".join(
+            f"        {length} {{\n" + "".join(f'            if t == "{word}" {{ return {number} }}\n' for number, word in enumerate(words, 1)
+                                               if len(word) == length) + "        }\n" for length in lengths) + "        _ {}\n    }\n    return 0\n"
+        by_text = "    match t {\n" + "".join(f'        "{word}" {{ return {number} }}\n' for number, word in enumerate(words, 1)) + "        _ { return 0 }\n    }\n"
+        looked = [*words, "names", "x", "index", "other", "", "a_longer_name"]
+        ends = [sum(map(len, looked[:count])) for count in range(len(looked) + 1)]
+        for backend in ("direct", "clang"):
+            counts, printed = [], set()
+            for body in (by_hand, by_text):
+                with self.subTest(backend), tempfile.TemporaryDirectory() as folder:
+                    path = Path(folder) / "main.crk"
+                    path.write_text(f'const TEXT: str = "{"".join(looked)}"\n'
+                                    f"const AT: [{len(ends)}]u32 = [{len(ends)}]u32 {{ {', '.join(map(str, ends))} }}\n"
+                                    f"fn find(t: []u8) -> i32 {{\n{body}}}\n"
+                                    "fn main() {\n    let text = view(TEXT)\n    mut sum: i32 = 0\n"
+                                    f"    for turn in 0..200 {{ for i in 0..{len(looked)} {{ sum += find(text[AT[i] as usize..AT[i + 1] as usize]) }} }}\n"
+                                    "    print(sum)\n}\n", encoding="utf-8")
+                    done = crank("build", path, "--target", "wasm", "--wasm-backend", backend, "-o", Path(folder) / "out")
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    ran = profile.run_main((Path(folder) / "out/module.wasm").read_bytes())
+                    counts.append(profile.totals(profile.whole_run(ran))["total"])
+                    printed.add(ran["stdout"])
+            self.assertEqual(printed, {b"366000\n"})
+            self.assertLess(counts[1], counts[0], backend)
+
     @unittest.skipUnless(shutil.which("clang"), "needs clang")
     def test_a_build_without_traps(self):
         with tempfile.TemporaryDirectory() as folder:
