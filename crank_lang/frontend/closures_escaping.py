@@ -252,7 +252,7 @@ def check_creation(checker, n):
     got = checker.expr(target)
     if got != Ty("Arena"):
         checker.fail("E231", f"An escaping closure needs an Arena, found {got}", place,
-                     "Escaping environments are arena-backed in this slice; pass the arena that owns them.")
+                     "The environment of an escaping closure lives in an arena; pass the arena that owns them.")
     captures = []
     seen = set()
     for capture in literal.attrs["captures"]:

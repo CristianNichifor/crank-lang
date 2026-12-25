@@ -874,7 +874,7 @@ class Lowerer:
         from crank_lang.semantics.ownership import check_ownership, owns
         for context in self.ir.contexts.values():
             if owns(Ty(context.value),self.ir.records):
-                raise Fault("E122", "Contexts cannot own heap buffers in v0.1; pass buffers explicitly",context.token)
+                raise Fault("E122", "A context cannot own a heap buffer; pass buffers explicitly",context.token)
         with phase("ownership"):
             from crank_lang.semantics.ownership import must_consume_predicate, drop_predicate
             has_drop = drop_predicate(self.checker, self.ir.records)

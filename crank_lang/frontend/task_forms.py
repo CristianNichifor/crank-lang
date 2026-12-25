@@ -425,7 +425,7 @@ class _Rewriter:
         if scope is None or named.kind != "name" or not scope.owns(named.value) or named.value in scope.handles:
             raise Fault("E300", "task.request_cancel names a task scope in lexical scope", token)
         if named.value != scope.name:
-            raise Fault("E309", f"This slice requests cancellation only of the innermost task scope, {scope.name}", token)
+            raise Fault("E309", f"Only the innermost task scope can be cancelled, {scope.name}", token)
         follow = []
         for name, bind in scope.tokens:
             bind.attrs["mutable"] = True
@@ -445,7 +445,7 @@ class _Rewriter:
     def misplaced_spawn(self, spawn, scope):
         if scope is None:
             raise Fault("E300", "spawn requires an enclosing task_scope block", spawn.token)
-        raise Fault("E309", "This slice binds a spawned task with let at the top level of its task_scope block",
+        raise Fault("E309", "A spawned task is bound with let at the top level of its task_scope block",
                     spawn.token, "Name each task: a list of tasks, Buffer(Task(T)), does not exist yet.")
 
     def check_scope_name(self, spawn, scope):
@@ -454,7 +454,7 @@ class _Rewriter:
         while outer is not None and outer.name != spawn.value: outer = outer.outer
         if outer is None:
             raise Fault("E300", f"spawn names {spawn.value}, which is not a task scope in lexical scope", spawn.token)
-        raise Fault("E309", f"This slice spawns only into the innermost task scope, {scope.name}", spawn.token)
+        raise Fault("E309", f"spawn starts a task only in the innermost task scope, {scope.name}", spawn.token)
 
     def cancel_token(self, statement, scope, top):
         named = statement.children[0].children[1]
@@ -463,7 +463,7 @@ class _Rewriter:
         if target is None:
             raise Fault("E300", "task.cancel_token names a task scope in lexical scope", statement.token)
         if target is not scope or not top or statement.attrs.get("type") is not None:
-            raise Fault("E309", "This slice binds task.cancel_token(scope) with let at the top level of that scope's block",
+            raise Fault("E309", "task.cancel_token(scope) is bound with let at the top level of that scope's block",
                         statement.token)
         if statement.attrs.get("mutable"):
             raise Fault("E110", f"Cancel token {statement.value!r} is read-only", statement.token,
@@ -648,7 +648,7 @@ class _Rewriter:
         if count != 1: return None
         if member == "parallel": return self.parallel(node.token, self.expression(node.children[1], scope, top))
         if member == "cancel_token":
-            raise Fault("E309", "This slice binds task.cancel_token(scope) with let at the top level of that scope's block", node.token)
+            raise Fault("E309", "task.cancel_token(scope) is bound with let at the top level of that scope's block", node.token)
         if member == "request_cancel":
             raise Fault("E309", "task.request_cancel(scope) is a statement of a task_scope block", node.token)
         if member == "check":
@@ -665,7 +665,7 @@ class _Rewriter:
                 self.refused_joins.append(refused.diagnostic)
                 return node
             if not top:
-                raise Fault("E309", "This slice joins a task at the top level of its task_scope block", node.token)
+                raise Fault("E309", "A task is joined at the top level of its task_scope block", node.token)
             scope.handles[handle.value] = True
             if not self.conditional: operand.attrs["task_join"] = scope.numbers[handle.value]
             return operand
@@ -837,7 +837,7 @@ class _Rewriter:
             if _time_call(node, f"as_{unit}", 1): return self.duration_as(token, unit, self.expression(node.children[1], scope, top))
         if _time_call(node, "cancel_after", 3):
             raise Fault("E309", "time.cancel_after(scope, clock, span) is a statement at the top level of that scope's block", token)
-        raise Fault("E309", f"time.{node.children[0].value} is not a function of this slice", token,
+        raise Fault("E309", f"time.{node.children[0].value} is not a function", token,
                     "The time functions are time.monotonic(host), time.test_clock, time.now, time.since_epoch, time.sleep, time.cancel_after, "
                     "time.from_nanos, from_millis, from_seconds and time.as_nanos, as_millis, as_seconds.")
 
@@ -851,7 +851,7 @@ class _Rewriter:
         if named.value != scope.name or not top:
             raise Fault("E309", "time.cancel_after(scope, clock, span) is a statement at the top level of that scope's block", token)
         if scope.deadline is not None:
-            raise Fault("E309", "This slice sets one deadline per task scope", token)
+            raise Fault("E309", "A task scope has one deadline", token)
         self.count += 1
         names = (f"__task_clock_{self.count}", f"__task_deadline_{self.count}", f"__task_expired_{self.count}", f"__task_live_{self.count}")
         clock = self.expression(call.children[2], scope, top)
@@ -968,7 +968,7 @@ class _Rewriter:
         if callee.attrs.get("dyn_params"):
             raise Fault("E171", "A borrowed trait view cannot be sent to a task", call.token)
         if any(p.attrs["comptime"] for p in callee.attrs["params"]):
-            raise Fault("E309", "This slice spawns only functions without comptime parameters", call.token)
+            raise Fault("E309", "spawn takes only functions without comptime parameters", call.token)
         if len(call.children) - 1 != len(callee.attrs["params"]):
             raise Fault("E108", f"{callee.value} expects {len(callee.attrs['params'])} arguments, found {len(call.children) - 1}", call.token)
         if callee.attrs.get("using"):
