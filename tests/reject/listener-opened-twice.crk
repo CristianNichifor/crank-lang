@@ -1,0 +1,9 @@
+// expect: E160
+import "core:listener"
+
+fn main(system: Host) -> listener.Error!void {
+    let first = try listener.open(move system)
+    listener.close(move first)
+    let second = try listener.open(move system)
+    listener.close(move second)
+}

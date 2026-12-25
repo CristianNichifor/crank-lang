@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from crank_lang.frontend.target_files import WASI_SOCKET_MODES
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
 from crank_lang.frontend.frontend import (Fault, Node, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
-                      error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS)
+                      error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS, HOST_NETWORK_LISTEN)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
@@ -774,6 +774,20 @@ class CBackend(NativeBoundsFacts):
     def note_runtime(self, *names):
         """The files of runtime/c that this program's C holds: inputs of the build, for build.json."""
         self.__dict__.setdefault("runtime_headers", set()).update(names)
+    def listener_runtime(self, grants, bodies, scheduled):
+        """The grant runtime, or that of core:listener for a native program that names it.
+
+        A listener and connections fixed at the build (crank-stream --grant-fd) or task
+        I/O under --parallel-io do not go together yet: such a build gets Unavailable."""
+        if not any(LISTEN_CALL in body for body in bodies): return grants
+        fixed = (getattr(self, "_network_grants", None) is not None or getattr(self, "_windows_network_grants", None) is not None
+                 or getattr(self, "worker_network", False) == "slots")
+        if fixed or scheduled: return LISTEN_ABSENT + grants
+        self.listens = True
+        return ("#ifdef __wasm__\n" + LISTEN_ABSENT + grants + "\n#else\n#ifdef _WIN32\n"
+                + self.runtime_text("c_process_windows_prelude.h") + "\n#endif\n" + self.runtime_text("c_listener_runtime.h")
+                + "#define UNI_LISTEN_START 1\n#endif\n")
+
     def runtime_text(self, name):
         self.note_runtime(name)
         return (Path(__file__).parents[3] / "runtime/c" / name).read_text()
@@ -2901,6 +2915,10 @@ class CBackend(NativeBoundsFacts):
             into=self.expr(args[1].children[0])
             return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         if name == "host_process_close": name = "host_file_close"
+        if name == HOST_NETWORK_LISTEN:
+            # The header is chosen by this call's name in the bodies (listener_runtime).
+            self.uses_network = self._body_uses_network = True
+            return self.temporary(ty, f"{LISTEN_CALL}{self.expr(args[0])})")
         if name in HOST_NETWORK_GRANT_INTRINSICS:
             self.uses_network = self._body_uses_network = True
             handle = self.expr(args[0])
@@ -4775,6 +4793,10 @@ class CBackend(NativeBoundsFacts):
                      "if (uni_foreign_depth) uni_trap(); " if self.foreign_functions else "")
             bodies.append("int uni_run(void) { " + guard + entry + " }")
             startup = "UNI_WATCH_MAIN(0); " if self.watch_stack else ""
+            if any(LISTEN_CALL in body for body in bodies):
+                # Before anything else: the grant leaves the environment (c_listener_runtime.h).
+                hide = "#if defined(_WIN32) && defined(_MSC_VER)\n    uni_listen_hide(envp);\n#endif\n" if uses_os_host(bodies) else ""
+                startup = "\n#ifdef UNI_LISTEN_START\n" + hide + "    uni_listen_start();\n#endif\n" + startup
             if self.profile == "hosted":
                 # Register once in main, even when the workload allocates nothing.
                 startup += "\n#ifdef UNI_ALLOC_PROFILE\n    if (atexit(uni_alloc_profile_dump)) return 1;\n#endif\n"
@@ -4910,7 +4932,11 @@ void crank_run_guarded(void (*test)(void)) {
             grant_header = ("c_worker_grants.h" if getattr(self, "worker_network", False) == "slots"
                             else "c_network_grants.h")
             if getattr(self, "wasi_socket", False) != "grants":
-                header += "\n" + self.runtime_text(grant_header)
+                header += "\n" + self.listener_runtime(self.runtime_text(grant_header), bodies, has_grant_group or has_fibers)
+            elif any(LISTEN_CALL in body for body in bodies):
+                header += "\n" + LISTEN_ABSENT
+            # -std=c11 hides unsetenv unless this precedes the first include.
+            if getattr(self, "listens", False): header = "#define _DEFAULT_SOURCE 1\n" + header
             if getattr(self, "wasi_socket", False):
                 mode = WASI_SOCKET_MODES[self.wasi_socket][0]
                 header += f"\n#define UNI_SOCKET_MODE {mode}\n" + self.runtime_text("c_wasi_socket.h")
@@ -5208,6 +5234,12 @@ def reject_trapping_operations(checker, profile):
     emitter.expr = emitter.site_expr
     with phase("no-trap check"):
         emitter.generate()
+
+# How a body names the listener; a program without this text gets no line of it.
+LISTEN_CALL = "uni_net_listen("
+LISTEN_ABSENT = ("/* This build has no listener: core/listener.crk reads -5 as Unavailable. */\n"
+                 "static __attribute__((unused)) int uni_net_listen(int operation) { (void)operation; return -5; }\n")
+
 
 def stack_watch_source():
     return (Path(__file__).parents[3] / "runtime/c/c_stack_watch.h").read_text()

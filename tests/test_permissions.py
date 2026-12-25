@@ -41,6 +41,10 @@ NAMES = {
     'network': ('import "core:host"\nimport "core:net"\npub fn act(system: host.Host) -> net.Error!void {\n'
                 'let conn = try net.take(move system)\ntry net.close(move conn)\n}\n',
                 'import "core:net"\nfn main(system: Host) -> net.Error!void { try lib.act(move system) }\n', 'lib'),
+    # A library that may dial does not accept: listen stands beside network.
+    'listen': ('import "core:host"\nimport "core:listener"\npub fn act(system: host.Host) -> listener.Error!void {\n'
+               'let door = try listener.open(move system)\nlistener.close(move door)\n}\n',
+               'import "core:listener"\nfn main(system: Host) -> listener.Error!void { try lib.act(move system) }\n', 'lib'),
     'random': ('import "core:random"\nimport "core:host"\npub fn act(access: ref host.RandomAccess) -> random.Error!void {\nmut data = [1]u8 { 0 }\ntry random.fill(access, mut data[0..1])\n}\n',
                'import "core:random"\nfn main(host: Host) -> random.Error!void {\nlet access = random.access(ref host)\ntry lib.act(ref access)\n}\n', 'lib'),
     'input': ('import "core:io"\npub error Error { include io.Error }\npub fn act() -> Error!void using IO {\nmut heap = system_allocator()\nlet t = try io.read_all(mut heap)\n}\n',
