@@ -63,13 +63,53 @@ fn open(folder: ref core_host.DirectoryAccess, at: ref path.Path) -> Failure!cor
 
 **A. Names in `core:`.** A failure that means the same in several modules is declared once in a small module and included, as
 `core:room_error` is. A failure of its own gets a name of its own: `parse.Error.NumberOutOfRange`, `calendar.Error.YearOutOfRange`,
-`framing.Error.FrameTruncated`. The messages stay. The names above are examples; the slice proposes the full list.
+`framing.Error.FrameTruncated`. The messages stay.
+
+The full list. Where one module holds a name that most programs already use, it keeps it (`fs.Error.Unavailable`,
+`fs.Error.PermissionDenied`, `net.Error.UnexpectedEof`, `empty_error.Error.Empty`, `task.Error.Cancelled`, `http.Error.BodyLimit`
+and `http.Error.HeadLimit`), as `fs` did when `process` and `net` were renamed. An enum that includes one of these errors
+has the new names as well.
+
+| Before | Now | Message |
+| --- | --- | --- |
+| `binary.Error.Truncated` | `IntegerTruncated` | incomplete binary integer |
+| `calendar.Error.OutOfRange` | `YearOutOfRange` | local year outside 1 through 9999 |
+| `csv.Error.OutputTooSmall` | `NoRoomForField` | encoded CSV field exceeds output space |
+| `csv.Error.Inactive` | `CsvReaderFinished` | CSV reader already finished or failed |
+| `framing.Error.Truncated` | `FrameTruncated` | stream ended inside a frame |
+| `framing.Error.EmptyScratch` | `FrameNeedsScratch` | processing a nonempty frame needs scratch space |
+| `framing.Error.TooLarge` | `FrameTooLarge` | frame exceeds the size limit |
+| `io.ExactReadError.UnexpectedEof` | `StreamEnded` | stream ended before the requested bytes arrived |
+| `io.CopyError.EmptyScratch` | `CopyNeedsScratch` | file copy needs scratch space |
+| `json.Error.OutOfRange` | `JsonNumberOutOfRange` | JSON number out of range |
+| `parse.Error.OutOfRange` | `NumberOutOfRange` | value out of range |
+| `parse.Error.Empty` | `EmptyInput` | empty input |
+| `random.Error.PermissionDenied` | `RandomNotAllowed` | permission denied |
+| `random.Error.Unavailable` | `RandomUnavailable` | host random unavailable |
+| `regex.Error.TooLarge` | `RegexTooLarge` | regular expression exceeds limits |
+| `timezone.Error.TooLarge` | `TooManyIntervals` | more than 1024 time zone intervals |
+| `udp.Error.TooLarge` | `DatagramTooLarge` | datagram exceeds packet or destination limit |
+| `watch.Error.Cancelled` | `WatchCancelled` | directory watch cancelled |
+| `listener.Error.Unavailable` | `ListenerUnavailable` | this backend cannot hold a listener |
+| `http.Error.Invalid` | `InvalidHead` | malformed or ambiguous HTTP/1.1 head |
+| `http_chunked.Error.Invalid` | `InvalidChunk` | invalid chunk framing |
+| `http_chunked.Error.BodyLimit` | `DecodedBodyLimit` | decoded body exceeds configured size |
+| `http_chunked.Error.Truncated` | `BodyTruncated` | incomplete chunked body |
+| `http_chunked.Error.Inactive` | `ChunkedReaderFinished` | chunked reader already failed or finished |
+| `http_chunked.Error.OutputTooSmall` | `NoRoomForChunk` | insufficient space for complete chunk |
+| `http_stream.Error.HeadLimit` | `HeadLimitReached` | HTTP head reached its byte limit before the terminator |
+| `http_stream.Error.Truncated` | `HeadTruncated` | input ended before the HTTP head terminator |
+| `http_write.Error.Invalid` | `InvalidField` | invalid or unsupported HTTP/1.1 field |
+
+No clash became a shared module. Only `PermissionDenied` had one text in two modules, and there the two mean different things: for `fs` the
+system refuses access, while `random` also reports a token without the right, as `process.Error.ProgramNotAllowed` does. The other
+pairs have different texts, which one shared variant could not keep.
 
 **B. A test** that includes each pair of public error enums of `core:` in one enum. It starts green after A and holds the rule that
 SPEC.md states today for some modules only.
 
-**C. The help text.** For an error value where a larger enum is expected: "try, return try and fail pass this error on. To hand it to
-a function, let a function that fails with Wide call f, or let the parameter take Narrow." The word `as` disappears from it.
+**C. The help text.** For an error value where a larger enum is expected: "fail, try and return try pass Narrow on as Wide. Elsewhere
+its type stays: take Narrow here, or call a function that fails with Wide." The word `as` disappears from it, also where the two enums are unrelated.
 
 Ownership, moves, cleanup, `defer` and evaluation order do not change, since no rule changes. No error code is added.
 
