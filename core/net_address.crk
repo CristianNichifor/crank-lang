@@ -3,6 +3,7 @@ module core.net_address
 // Pure numeric network addresses. These values carry no host authority.
 import "core:bytes"
 import "core:format_digits"
+import "core:number"
 import "core:option"
 import "core:room_error"
 
@@ -436,10 +437,8 @@ pub fn contains_endpoint(range: EndpointRange, endpoint: Endpoint) -> bool {
 /// Overlapping prefixes of the same family are nested. The more specific
 /// prefix is the intersection if its network belongs to both inputs.
 pub fn intersection(a: EndpointRange, b: EndpointRange) -> option.Option(EndpointRange) {
-    mut first = a.first
-    if b.first > first { first = b.first }
-    mut last = a.last
-    if b.last < last { last = b.last }
+    let first = number.max(a.first, b.first)
+    let last = number.min(a.last, b.last)
     if first > last { return option.Option.None }
     mut addresses = a.addresses
     if b.addresses.length > addresses.length { addresses = b.addresses }

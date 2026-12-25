@@ -3,6 +3,7 @@ module applications.file_pipeline.main
 import "core:fs"
 import "core:host" as core_host
 import "core:io"
+import "core:number"
 
 const BLOCK: usize = 8192
 
@@ -54,8 +55,7 @@ fn combine(left: Counts, right: Counts) -> Counts {
     result.words += right.words
     if left.suffix > 0 and right.prefix > 0 { result.words -= 1 }
     let across = left.suffix + right.prefix
-    if right.longest > result.longest { result.longest = right.longest }
-    if across > result.longest { result.longest = across }
+    result.longest = number.max(across, number.max(left.longest, right.longest))
     if left.prefix == left.bytes { result.prefix += right.prefix }
     result.suffix = right.suffix
     if right.suffix == right.bytes { result.suffix += left.suffix }

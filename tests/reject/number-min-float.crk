@@ -1,0 +1,8 @@
+// expect: E223
+// A float has no place here: a NaN and the two zeros need rules of their own.
+import "core:number"
+
+fn main() {
+    let x = 1.5
+    print(number.min(x, 2.5))
+}

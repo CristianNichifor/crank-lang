@@ -2,6 +2,7 @@ module core.framing
 
 import "core:host"
 import "core:io"
+import "core:number"
 import "core:option"
 
 // Each message starts with a four-byte unsigned big-endian payload length.
@@ -45,8 +46,7 @@ fn read_size(input: ref host.Stream) -> Error!option.Option(usize) {
 
 // Both skip and forward stop at the current frame boundary.
 fn read_chunk(input: ref host.Stream, scratch: mut []u8, left: usize) -> Error!usize {
-    mut chunk = scratch.len
-    if chunk > left { chunk = left }
+    let chunk = number.min(scratch.len, left)
     let used = try io.read(input, mut scratch[0..chunk])
     if used == 0 { fail Error.FrameTruncated }
     return used

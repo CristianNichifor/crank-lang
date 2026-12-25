@@ -2,6 +2,7 @@ module applications.gzip_tool.checks
 
 import "base:mem"
 import "core:bytes"
+import "core:number"
 import "codec:bits"
 import "codec:checksum"
 import "codec:codes"
@@ -69,8 +70,7 @@ fn expanded(file: []u8, size: usize, limit: u64) -> Error!Content {
     mut out = Content { data: try buffer.reserve(u8, mut heap, 0), members: 0, name: try buffer.reserve(u8, mut heap, 0) }
     mut start: usize = 0
     while true {
-        mut end = start + size
-        if end > file.len { end = file.len }
+        let end = number.min(start + size, file.len)
         if try take(mut r, mut out, file[start..end]) { return move out }
         start = end
     }

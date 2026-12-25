@@ -256,6 +256,13 @@ of the operands, which must agree (E103), and N its width in bits.
 | `int.add_carry(a, b, carry)` | `{ value: T, carry: bool }`; `u32` and `u64` only | never |
 | `int.mul_wide(a, b)` | `{ low: T, high: T }`; `u32` and `u64` only | never |
 
+`core:number` has the smaller and the larger of two whole numbers for every integer
+type: `number.min(a, b)` and `number.max(a, b)`. Both take two values of one type, a
+literal takes the type of the other argument (`number.min(text.len, 128)`), and with two
+literals the type comes first (`number.min(i32, -3, 5)`). Each argument is evaluated
+once, and neither function traps. A float is E223. Fixture:
+`tests/pass/number-min-max.crk`.
+
 Counts are at the width of the type: `int.leading_zeros` of a `u16` 1 is 15. A
 literal count or divisor that always traps is E382. `int.truncate` is the only
 conversion that drops bits: `int.truncate(u8, word)` of 0x1234 is 0x34, and an

@@ -2,6 +2,7 @@ module markdown.blocks
 
 import "base:mem"
 import "core:bytes"
+import "core:number"
 import "markdown:characters"
 import "markdown:document" as documents
 import "markdown:tables"
@@ -71,8 +72,7 @@ fn skip_columns(source: []u8, line: mut Cursor, count: usize) {
             else if source[line.at] == '\t' { line.owed = TAB - line.column % TAB }
             else { return }
         }
-        mut step = left
-        if step > line.owed { step = line.owed }
+        let step = number.min(left, line.owed)
         line.owed -= step
         line.column += step
         left -= step

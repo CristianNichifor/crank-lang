@@ -2,6 +2,7 @@ module codec.inflate
 
 import "base:mem"
 import "core:bytes"
+import "core:number"
 import "codec:bits"
 import "codec:codes"
 import "codec:damage" as damages
@@ -169,9 +170,7 @@ fn stored(d: mut Inflater, b: mut bits.Bits, feed: mut bits.Feed) -> damages.Dam
         d.left -= 1
         return true
     }
-    mut count = d.left
-    if d.window.len - d.at < count { count = d.window.len - d.at }
-    if feed.data.len - feed.at < count { count = feed.data.len - feed.at }
+    let count = number.min(d.left, number.min(d.window.len - d.at, feed.data.len - feed.at))
     if count == 0 { return try bits.has(mut b, mut feed, 8) }
     copy_bytes(mut d.window[d.at..d.at + count], feed.data[feed.at..feed.at + count])
     d.at += count
