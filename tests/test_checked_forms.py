@@ -63,6 +63,7 @@ import "core:io"
 
 error Error { include io.Error }
 
+fn part(data: []u8, from: usize, size: usize) -> usize { return data[from..from + size].len }
 """
 
 
@@ -93,6 +94,14 @@ def cases():
                 for count in {0, 1, bits - most.bit_length(), min(top, bits - most.bit_length() + 1), room, room + 1, bits - 1, bits, top}:
                     result = "R007" if count >= bits else "R002" if value << count > top else str(value << count)
                     found.append((text, f"{name}({x}, {count})", result))
+    # data[at..at + size]: with u16 operands Clang knows that the sum fits, with usize ones it does not.
+    for ty in ("u16", "usize"):
+        text = (f"fn cut_{ty}(at: {ty}, size: {ty}) -> usize {{ let data = [300]u8 {{ repeat 1 }} let from = at as usize "
+                "return part(data, from, size as usize) }")
+        for at in (0, 1, 299, 300, 301, 65535) + ((TOP[ty] - 1, TOP[ty]) if ty == "usize" else ()):
+            for size in {0, 1, max(0, 300 - at), max(0, 301 - at), 300, 301, 65535, TOP.get(ty, 65535)}:
+                value = "R002" if at + size > TOP["usize"] else "R004" if at + size > 300 else str(size)
+                found.append((text, f"cut_{ty}({at}, {size})", value))
     return found
 
 
@@ -126,6 +135,7 @@ class CheckedFormRunTests(unittest.TestCase):
             lines = source.split("\n")
             for n, (text, call, code) in enumerate(risky, 1):
                 line = lines.index(text) + 1
+                if call.startswith("cut_"): line = next(n for n, text in enumerate(lines, 1) if text.startswith("fn part("))
                 choice = bytes(divmod(n, 256))
                 with self.subTest(call=call):
                     self.assertEqual(interpreted(typed, choice), ([], (code, line)))

@@ -2298,7 +2298,10 @@ class CBackend(NativeBoundsFacts):
                 # since a + k <= len exactly when k <= len and a <= len - k.
                 start = self.expr(n.children[1])
                 length = self.expr(count)
-                self.line(f"if ({length} > {source}.len || {start} > {source}.len - {length}) {self.trap('R004', 'Range is outside its backing storage')};")
+                # Where Clang knows that both are below 2**62, the sum cannot wrap and one comparison says the same.
+                small = f"(({start} | {length}) >> 62) == 0"
+                self.line(f"if ((__builtin_constant_p({small}) && {small}) ? {start} + {length} > {source}.len"
+                          f" : ({length} > {source}.len || {start} > {source}.len - {length})) {self.trap('R004', 'Range is outside its backing storage')};")
                 return self.temporary(ty, f"({self.ctype(ty)}){{{start} ? {source}.data + {start} : {source}.data, {length}}}")
             proven = self.proven_range(n.children[0], n.children[1], n.children[2])
             if proven and self.bounds_audit_function is not None:
