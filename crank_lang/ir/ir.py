@@ -824,7 +824,8 @@ class Lowerer:
         audit = pass_verify.enabled()
         # A function that is no copy of a template comes out of lowering with the types and marks of
         # its check. Where erased types make instances one, only a full recheck finds the clash.
-        if not audit and self._function_reuse is None and not self.data.may_unify:
+        # A body with an error in it has parts without a type.
+        if not audit and self._function_reuse is None and not self.data.may_unify and not self.checker.diagnostics:
             checked.settled_bodies = {name for name in self.checker.checked_bodies
                                       if name in self.ir.functions and "test_name" not in self.ir.functions[name].attrs}
         with phase("specialization checking"):

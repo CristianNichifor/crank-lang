@@ -56,7 +56,16 @@ class CompilerWorkReportTests(unittest.TestCase):
             '"repeatable": false', '"repeatable": true'), text)
 
     def test_every_visit_is_in_exactly_one_row(self):
-        report = self.report
+        self.assert_visits_are_conserved(self.report)
+        # Only copies of a template are checked again, and the program above has none.
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "generic.crk"
+            source.write_text(GENERIC, encoding="utf-8")
+            report = work.run(source, repeat=1)
+        self.assertGreater(report["totals"]["passes"]["specialization checking"]["visits"], 0)
+        self.assert_visits_are_conserved(report)
+
+    def assert_visits_are_conserved(self, report):
         passes = report["totals"]["passes"]
         rows = report["functions"] + report["tests"]
         checking = sum(row["checking"]["visits"] for row in rows)
@@ -69,7 +78,7 @@ class CompilerWorkReportTests(unittest.TestCase):
         self.assertEqual(checking + other.get("checking", 0), passes["checking"]["visits"])
         self.assertEqual(lowered + other.get("specialization", 0), passes["specialization"]["visits"])
         self.assertEqual(rechecked + other.get("specialization checking", 0),
-                         passes["specialization checking"]["visits"])
+                         passes.get("specialization checking", {"visits": 0})["visits"])
         for name, slot in passes.items():
             self.assertEqual(sum(slot["by_kind"].values()), slot["visits"], name)
             self.assertLessEqual(slot["unique_nodes"], slot["visits"], name)
