@@ -63,6 +63,53 @@ test "reject separators and invalid authorities without touching output" {
     assert(response(200, "OK\r\nX: y", 0, 128, bad))
 }
 
+fn adds(name: []u8, value: []u8, size: usize, why: http_write.Error) -> bool {
+    mut buf = [128]u8 { repeat 65 }
+    let n = http_write.response_head(200, "OK", 1, false, mut buf) catch return false
+    let before = buf
+    let m = http_write.add_field(mut buf[0..size], n, name, value) catch |err| { return err == why and view(buf) == view(before) }
+    return false
+}
+
+test "add fields to a complete head" {
+    mut buf = [128]u8 { repeat 65 }
+    let want = view("HTTP/1.1 405 No\r\nContent-Length: 0\r\nConnection: close\r\nAllow: GET, HEAD\r\nX-Empty: \r\nX_1: a\tb\r\n\r\n")
+    mut n = try http_write.response_head(405, "No", 0, true, mut buf)
+    n = try http_write.add_field(mut buf, n, "Allow", "GET, HEAD")
+    n = try http_write.add_field(mut buf, n, "X-Empty", "")
+    assert_equal(http_write.add_field(mut buf[0..want.len - 1], n, "X_1", "a\tb") catch 0, 0)
+    n = try http_write.add_field(mut buf[0..want.len], n, "X_1", "a\tb")
+    assert(buf[0..n] == want)
+    assert_equal(buf[n], 65)
+    let reply = try http.response_head(buf[0..n], n, 0)
+    assert(reply.status == 405 and reply.close)
+}
+
+test "a field cannot end its line, frame the message or go elsewhere" {
+    let bad = http_write.Error.Invalid
+    assert(adds("X", "a\r\nY: b", 128, bad))
+    assert(adds("X", "a\nb", 128, bad))
+    assert(adds("X", "a\rb", 128, bad))
+    assert(adds("X", "a\x00", 128, bad))
+    assert(adds("X", "a\x7f", 128, bad))
+    assert(adds("X", " a", 128, bad))
+    assert(adds("X", "\ta", 128, bad))
+    assert(adds("X", "a\t", 128, bad))
+    assert(adds("X\r\nY", "a", 128, bad))
+    assert(adds("X:", "a", 128, bad))
+    assert(adds("X ", "a", 128, bad))
+    assert(adds("", "a", 128, bad))
+    assert(adds("content-LENGTH", "1", 128, bad))
+    assert(adds("Transfer-Encoding", "chunked", 128, bad))
+    assert(adds("Connection", "close", 128, bad))
+    assert(adds("Host", "x", 128, bad))
+    assert(adds("X", "abc", 45, http_write.Error.NoRoom))
+    mut buf = [8]u8 { repeat 13 }
+    assert_equal(http_write.add_field(mut buf, 0, "X", "a") catch 1, 1)
+    assert_equal(http_write.add_field(mut buf, 8, "X", "a") catch 1, 1)
+    assert_equal(http_write.add_field(mut buf, 9, "X", "a") catch 1, 1)
+}
+
 test "bodyless responses distinguish absent and zero lengths" {
     let bad = http_write.Error.Invalid
     assert(response(99, "", 0, 128, bad))

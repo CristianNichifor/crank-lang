@@ -40,7 +40,6 @@ fn send(conn: mut net.Connection, head: []u8, body: []u8) -> Error!void {
 export fn read_request(conn: mut net.Connection, head: mut []u8, body: mut []u8) -> Error!http.Request {
     let n = try read_head(mut conn, mut head)
     let req = try http.request_head(head[0..n], head.len, body.len)
-    if head[0..req.method_end] == view("CONNECT") { fail Error.Invalid }
     mut received: usize = 0
     try net.read_exact(mut conn, mut body[0..req.length], mut received)
     return req

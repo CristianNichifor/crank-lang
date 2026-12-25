@@ -41,8 +41,9 @@ return 400 and unknown routes return 404. Both allow another request.
 This example uses the [bounded HTTP/1.1 parser](../../docs/reference/http.md). Include one Host
 header and, for `POST /sum`, one decimal Content-Length. The header section
 including the final blank line and the body each have a 4096-byte limit.
-Transfer-Encoding, Expect, upgrades, duplicate lengths, folded headers,
-and unsupported connection options cause a 400 response and close.
+Transfer-Encoding, an expectation, duplicate lengths, folded headers and a
+target that names a host cause a 400 response and close. Upgrade and unknown
+connection options are ignored. An HTTP/1.0 request is answered and closed.
 There is no TLS, compression, authentication or persistent database.
 
 ## Two concurrent connections

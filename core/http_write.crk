@@ -1,5 +1,7 @@
 module core.http_write
 
+import "core:http_fields" as fields
+
 pub error Error {
     Invalid = "invalid or unsupported HTTP/1.1 field",
     NoRoom = "HTTP head exceeds output capacity",
@@ -115,4 +117,37 @@ export fn response_head(status: u16, reason: []u8, length: usize, close: bool, o
         at = decimal(mut out, at, length)
     }
     return put(mut out, at, view(end))
+}
+
+// These say where the message ends or whom it is for. The two functions above write them.
+fn reserved(name: []u8) -> bool {
+    match name.len {
+        4 { return fields.named(name, "host") }
+        10 { return fields.named(name, "connection") }
+        14 { return fields.named(name, "content-length") }
+        17 { return fields.named(name, "transfer-encoding") }
+        _ { return false }
+    }
+}
+
+/// Add one field line to the complete head in out[0..used] and return its new size.
+/// Refuses Host, Connection, Content-Length and Transfer-Encoding, names that are no token,
+/// and values with a control byte other than a tab or with a space or tab at an end.
+/// Errors leave the output unchanged.
+export fn add_field(out: mut []u8, used: usize, name: []u8, value: []u8) -> Error!usize {
+    if used < 4 or used > out.len or out[used - 4..used] != view("\r\n\r\n") { fail Error.Invalid }
+    if !fields.is_token(name) or reserved(name) { fail Error.Invalid }
+    if fields.value_end(value, 0) != value.len { fail Error.Invalid }
+    if value.len > 0 {
+        let first = value[0]
+        let last = value[value.len - 1]
+        if first == 32 or first == 9 or last == 32 or last == 9 { fail Error.Invalid }
+    }
+    let left = out.len - used
+    if left < 4 or name.len > left - 4 or value.len > left - 4 - name.len { fail Error.NoRoom }
+    // The new line starts where the blank line was.
+    mut at = put(mut out, used - 2, name)
+    at = put(mut out, at, ": ")
+    at = put(mut out, at, value)
+    return put(mut out, at, "\r\n\r\n")
 }

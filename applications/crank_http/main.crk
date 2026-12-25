@@ -46,7 +46,7 @@ test "sum validates every integer and widens before addition" {
     assert(body[0..n] == view("{\"sum\":-9}"))
 }
 
-type Request { route: i32, length: usize, close: bool }
+type Request { route: i32, length: usize, close: bool, head_only: bool }
 
 fn request(head: []u8) -> http.Error!Request {
     let parsed = try http.request_head(head, 4096, 4096)
@@ -58,7 +58,7 @@ fn request(head: []u8) -> http.Error!Request {
         if !parsed.has_length { fail http.Error.Invalid }
         route = 2
     }
-    return Request { route, length: parsed.length, close: parsed.close }
+    return Request { route, length: parsed.length, close: parsed.close, head_only: method == view("HEAD") }
 }
 
 fn response(storage: mut []u8, status: []u8, body: []u8, close: bool) -> format.Error!usize {
@@ -75,30 +75,32 @@ fn response(storage: mut []u8, status: []u8, body: []u8, close: bool) -> format.
 
 error Service { include net.Error, include format.Error }
 
-fn send(conn: mut net.Connection, status: []u8, body: []u8, close: bool) -> Service!void {
+fn send(conn: mut net.Connection, status: []u8, body: []u8, close: bool, head_only: bool) -> Service!void {
     mut storage = [256]u8 { repeat 0 }
-    let count = try response(mut storage, status, body, close)
+    mut count = try response(mut storage, status, body, close)
+    // The client of a HEAD request would take a body for the start of the next answer.
+    if head_only { count -= body.len }
     mut sent: usize = 0
     try net.write_all(mut conn, storage[0..count], mut sent)
 }
 
 fn reject(conn: mut net.Connection) -> Service!void {
-    try send(mut conn, "400 Bad Request", "{\"error\":\"invalid request\"}", true)
+    try send(mut conn, "400 Bad Request", "{\"error\":\"invalid request\"}", true, false)
 }
 
 fn answer(conn: mut net.Connection, req: Request, body: []u8) -> Service!void {
     if req.route == 1 {
-        try send(mut conn, "200 OK", "{\"status\":\"ok\"}", req.close)
+        try send(mut conn, "200 OK", "{\"status\":\"ok\"}", req.close, false)
     } else if req.route == 2 {
         let total = sum(body) catch |why| {
-            try send(mut conn, "400 Bad Request", "{\"error\":\"expected i32 array\"}", req.close)
+            try send(mut conn, "400 Bad Request", "{\"error\":\"expected i32 array\"}", req.close, false)
             return
         }
         mut storage = [32]u8 { repeat 0 }
         let n = try result(total, mut storage)
-        try send(mut conn, "200 OK", storage[0..n], req.close)
+        try send(mut conn, "200 OK", storage[0..n], req.close, false)
     } else {
-        try send(mut conn, "404 Not Found", "{\"error\":\"not found\"}", req.close)
+        try send(mut conn, "404 Not Found", "{\"error\":\"not found\"}", req.close, req.head_only)
     }
 }
 

@@ -1,0 +1,63 @@
+module core.http_fields
+
+// The byte classes of RFC 9110, 5.5 and 5.6.2, for the parsers and the writers.
+
+// One bit for each byte of a token: letters, digits and !#$%&'*+-.^_`|~, below 64 and from 64 on.
+const LOW: u64 = 0x3ff6cfa00000000
+const HIGH: u64 = 0x57ffffffc7fffffe
+
+/// A byte of a token: a method, a field name, a connection option or a coding.
+pub fn token_byte(b: u8) -> bool {
+    if b >= 128 { return false }
+    mut set = LOW
+    if b >= 64 { set = HIGH }
+    return (set >> (b & 63) as u64) & 1 != 0
+}
+
+/// A byte inside a field value: visible, a space, a tab or above 127. Never CR, LF or another control.
+pub fn value_byte(b: u8) -> bool {
+    if b >= 32 { return b != 127 }
+    return b == 9
+}
+
+/// The first place from start on that is no byte of a token, or the end.
+pub fn token_end(data: []u8, start: usize) -> usize {
+    mut i = start
+    while i < data.len {
+        // Letters are the common case and need one comparison.
+        if (data[i] | 32) < 'a' or (data[i] | 32) > 'z' {
+            if !token_byte(data[i]) { break }
+        }
+        i += 1
+    }
+    return i
+}
+
+/// The first place from start on that is no byte of a field value, or the end.
+pub fn value_end(data: []u8, start: usize) -> usize {
+    mut i = start
+    while i < data.len {
+        if data[i] < 32 or data[i] > 126 {
+            if !value_byte(data[i]) { break }
+        }
+        i += 1
+    }
+    return i
+}
+
+/// Whether name is what a field name must be.
+pub fn is_token(name: []u8) -> bool {
+    return name.len > 0 and token_end(name, 0) == name.len
+}
+
+/// Compare with a name in small letters. Case is no difference in names, options and codings.
+/// The data must have no control bytes, as a token and a checked value: 32 makes '-' of a CR.
+pub fn named(data: []u8, key: []u8) -> bool {
+    if data.len != key.len { return false }
+    mut i: usize = 0
+    while i < key.len {
+        if data[i] | 32 != key[i] { return false }
+        i += 1
+    }
+    return true
+}

@@ -26,6 +26,7 @@ fn main(system: Host) -> i32 {
         if why == http_exchange.Error.BodyLimit { return 12 }
         if why == http_exchange.Error.Invalid { return 13 }
         if why == http_exchange.Error.UnexpectedEof { return 14 }
+        if why == http_exchange.Error.UnsupportedCoding { return 16 }
         return 15
     }
     return 0

@@ -114,6 +114,16 @@ class Loopback(unittest.TestCase):
             self.reply(stream, 400, {"error": "invalid request"}, close=True)
 
     @unittest.skipUnless(os.name == "posix", "uses the POSIX inherited listener grant")
+    def test_head_upgrade_and_http_1_0(self):
+        with session() as (peer, stream):
+            peer.sendall(HEALTH.replace(b"GET", b"HEAD") + HEALTH[:-2] + b"Connection: Upgrade\r\nUpgrade: h2c\r\n\r\n"
+                         + b"GET /health HTTP/1.0\r\nConnection: keep-alive\r\n\r\n" + HEALTH)
+            self.assertEqual([stream.readline() for _ in range(4)],
+                             [b"HTTP/1.1 404 Not Found\r\n", b"Content-Type: application/json\r\n", b"Content-Length: 21\r\n", b"\r\n"])
+            self.reply(stream, 200, {"status": "ok"})
+            self.reply(stream, 200, {"status": "ok"}, close=True)
+
+    @unittest.skipUnless(os.name == "posix", "uses the POSIX inherited listener grant")
     def test_clean_eof(self):
         with session() as (peer, stream):
             peer.sendall(HEALTH)

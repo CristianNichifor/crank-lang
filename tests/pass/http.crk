@@ -45,17 +45,17 @@ test "reject ambiguous framing and unsupported options" {
     assert(invalid("GET / HTTP/1.1\r\nHost:   \r\n\r\n"))
     assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\ncontent-length: 1\r\n\r\n"))
     assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: +1\r\n\r\n"))
-    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"))
-    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nExpect: continue\r\n\r\n"))
-    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: other\r\n\r\n"))
-    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nConnection: close, keep-alive\r\n\r\n"))
+    assert(refuses("GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n", 256, 256, http.Error.UnsupportedCoding))
+    assert(refuses("GET / HTTP/1.1\r\nHost: x\r\nExpect: continue\r\n\r\n", 256, 256, http.Error.UnsupportedExpectation))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nConnection: close; keep-alive\r\n\r\n"))
 }
 
 test "request line and fields use printable ASCII and exact separators" {
-    assert(invalid("get / HTTP/1.1\r\nHost: x\r\n\r\n"))
+    assert(invalid("G(T / HTTP/1.1\r\nHost: x\r\n\r\n"))
     assert(invalid("GET /a#b HTTP/1.1\r\nHost: x\r\n\r\n"))
-    assert(invalid("GET / HTTP/1.0\r\nHost: x\r\n\r\n"))
+    assert(refuses("GET / HTTP/2.0\r\nHost: x\r\n\r\n", 256, 256, http.Error.UnsupportedVersion))
     assert(invalid("GET / HTTP/1.1\nHost: x\n\n"))
     assert(invalid("GET / HTTP/1.1\r\nHost: x\r\n more\r\n\r\n"))
-    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nX: a\tb\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nX: a\x01b\r\n\r\n"))
 }
