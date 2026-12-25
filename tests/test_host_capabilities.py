@@ -23,6 +23,8 @@ REJECTED = {
     'host-capability-copied': 'E160',
     'host-capability-rights-private': 'E206',
     'host-capability-stored': 'E144',
+    'host-capability-in-array': 'E144',
+    'host-capability-in-enum-elements': 'E144',
     'host-main-signature': 'E143',
     'host-test-signature': 'E143',
     'host-export-parameter': 'E325',

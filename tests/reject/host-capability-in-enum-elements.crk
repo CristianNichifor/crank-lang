@@ -1,0 +1,5 @@
+// expect: E144
+import "core:host"
+enum Slot { Free, Taken(host.Stream) }
+fn keep(slots: mut Buffer(Slot)) {}
+fn main() {}

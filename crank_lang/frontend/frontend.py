@@ -3317,10 +3317,10 @@ class Checker(ViewTypes):
     def display(self, declaration):
         name = declaration.attrs.get("display_name", declaration.value)
         return re.sub(r"\bm\d+__", "", name)
-    def capability_type(self, ty):
+    def capability_type(self, ty, *, payloads=False):
         """True if ty holds a core.host token (docs/STDLIB-DESIGN.md section 3).
 
-        The traversal is iterative, so type depth never consumes host stack.
+        With payloads, one in an enum payload counts too. The traversal is iterative, so type depth never consumes host stack.
         """
         pending, seen = [ty], set()
         while pending:
@@ -3328,7 +3328,8 @@ class Checker(ViewTypes):
             while ty.name in {"ref", "slice", "buffer", "array", "error"} and ty.elem is not None:
                 ty = ty.elem
             declaration = self.records.get(ty.name)
-            if declaration is None or declaration.kind != "type" and not declaration.attrs.get("intrinsic") or ty.name in seen: continue
+            if (declaration is None or ty.name in seen or declaration.kind != "type" and not declaration.attrs.get("intrinsic")
+                    and not (payloads and declaration.kind == "enum")): continue
             if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children):
                 return True
             seen.add(ty.name)
@@ -3594,6 +3595,7 @@ class Checker(ViewTypes):
                 size = affine.as_affine(ty.size)
                 if not size.symbols <= self.integer_params: self.fail("E180", "Array lengths may only reference integer comptime parameters", node)
                 if not size.terms: affine.concrete(size,node.token,affine.MAX_ARRAY)
+                self.refuse_stored_token(ty.elem, node)
             # E![]T and E!Record with views are admitted only as a function result or an
             # immutable local, with the origins of the success value.
             self.valid_type(ty.elem, node, allow_slice=view_result)
@@ -3622,6 +3624,12 @@ class Checker(ViewTypes):
 
     STORAGE_LEVELS = 64
 
+    def refuse_stored_token(self, element, node):
+        """E144 for an element type that holds a host token, in a record field or an enum payload too."""
+        if self.capability_type(element, payloads=True):
+            self.fail("E144", "Host capabilities cannot be stored in element storage", node,
+                      "Keep capabilities in locals, parameters and record fields.")
+
     def buffer_element_kind(self, element, node=None, site=None):
         """Classify a storable element: copy, owning, dependent (Type parameter) or None.
 
@@ -3632,9 +3640,7 @@ class Checker(ViewTypes):
         Views, errors, contexts, ByteBuilder and recursive nominal types are not storable.
         The traversal is iterative, so graph depth never consumes host stack.
         """
-        if node is not None and self.capability_type(element):
-            self.fail("E144", "Host capabilities cannot be stored in element storage", node,
-                      "Keep capabilities in locals, parameters and record fields.")
+        if node is not None: self.refuse_stored_token(element, node)
         info = self._storable(element, node)
         if info is None:
             return None

@@ -1070,6 +1070,10 @@ def write_json(path, report):
 
 
 def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
+    # A workflow that sets PYTHONDONTWRITEBYTECODE would time the compiler compiling its own modules in every
+    # `crank build`: about 0.7 s of 1.2 s. An installed compiler has its bytecode.
+    from scripts.compile_bytecode import compile_bytecode
+    compile_bytecode(ROOT)
     tools = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
     for k in ('clang', 'rustc', 'go', 'node'):
         if not tools[k]:
