@@ -84,10 +84,10 @@ class FrameTests(unittest.TestCase):
     def test_forward_validates_header_and_exposes_only_received_payload(self):
         partial = frame(b"abcdefghij")[:-1]
         cases = (
-            ((1025).to_bytes(4, "big"), b"Error.TooLarge\n"),
-            (b"\0", b"Error.Truncated\n"),
-            (partial, partial + b"Error.Truncated\n"),
-            (frame(b"") + frame(b"x"), frame(b"") + b"Error.EmptyScratch\n"),
+            ((1025).to_bytes(4, "big"), b"Error.FrameTooLarge\n"),
+            (b"\0", b"Error.FrameTruncated\n"),
+            (partial, partial + b"Error.FrameTruncated\n"),
+            (frame(b"") + frame(b"x"), frame(b"") + b"Error.FrameNeedsScratch\n"),
         )
         for backend in BACKENDS:
             cmd = [*command(backend)[:-1], PROGRAM.with_name("stream-forward.crk")]
@@ -102,8 +102,8 @@ class FrameTests(unittest.TestCase):
         cases = (
             (frame(bytes(range(256)) * 4) + keep + frame(b"") + keep,
              b"1024\n" + keep + b"0\n" + keep),
-            ((1025).to_bytes(4, "big"), b"Error.TooLarge\n"),
-            (frame(b"abcdefgh")[:-1], b"Error.Truncated\n"),
+            ((1025).to_bytes(4, "big"), b"Error.FrameTooLarge\n"),
+            (frame(b"abcdefgh")[:-1], b"Error.FrameTruncated\n"),
         )
         for backend in BACKENDS:
             cmd = [*command(backend)[:-1], PROGRAM.with_name("stream-skip.crk")]
@@ -115,8 +115,8 @@ class FrameTests(unittest.TestCase):
 
     def test_invalid_input_never_echoes_a_partial_message(self):
         for backend in BACKENDS:
-            for tail, reason in ((b"\x00", b"Truncated"), (frame(b"ab")[:-1], b"Truncated"),
-                                 (b"\xff" * 4, b"TooLarge")):
+            for tail, reason in ((b"\x00", b"FrameTruncated"), (frame(b"ab")[:-1], b"FrameTruncated"),
+                                 (b"\xff" * 4, b"FrameTooLarge")):
                 with self.subTest(backend=backend, tail=tail):
                     good = frame(b"ok")
                     run = subprocess.run(command(backend), input=good + tail, capture_output=True, timeout=30)

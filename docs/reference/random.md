@@ -62,8 +62,8 @@ fn main(system: Host) -> random.Error!void {
 }
 ```
 
-An authorized empty slice succeeds without asking the host. `PermissionDenied`
-means missing rights or an explicit provider refusal, `Unavailable` means
+An authorized empty slice succeeds without asking the host. `RandomNotAllowed`
+means missing rights or an explicit provider refusal, `RandomUnavailable` means
 there is no supported provider, and `Failed` covers other provider errors.
 On provider failure, the contents of the requested slice are unspecified and
 must be discarded or refilled before using them as random bytes. Bytes outside

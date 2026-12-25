@@ -8,7 +8,7 @@ pub error Error {
     include room_error.Error,
     Malformed = "malformed regular expression",
     Unsupported = "unsupported regular expression syntax",
-    TooLarge = "regular expression exceeds limits",
+    RegexTooLarge = "regular expression exceeds limits",
 }
 
 type Atom {
@@ -50,7 +50,7 @@ fn escapable(byte: u8) -> bool {
 /// Write a literal pattern to out and return the byte count.
 /// Each input byte costs one atom. Errors leave the entire output unchanged.
 pub fn escape_literal(input: []u8, out: mut []u8) -> Error!usize {
-    if input.len > 64 { fail Error.TooLarge }
+    if input.len > 64 { fail Error.RegexTooLarge }
     mut needed = input.len
     for byte in input {
         if escapable(byte) { needed += 1 }
@@ -129,7 +129,7 @@ fn finish_branch(pattern: mut Pattern, first: usize, start: bool, end: bool) -> 
 /// dot (any byte except LF), byte classes and ranges, ?, *, +, and the optional
 /// anchors ^ and $ on each | alternative. Matching operates on bytes.
 export fn compile(raw: []u8) -> Error!Pattern {
-    if raw.len > 1024 { fail Error.TooLarge }
+    if raw.len > 1024 { fail Error.RegexTooLarge }
     let empty = Atom { members: [4]u64 { repeat 0 }, optional: false, repeatable: false, stop: 0, start_anchor: false, end_anchor: false }
     mut result = Pattern { atoms: [64]Atom { repeat empty }, len: 0, branches: 0, empty_start: false, empty_end: false }
     mut at: usize = 0
@@ -161,7 +161,7 @@ export fn compile(raw: []u8) -> Error!Pattern {
         if byte == '(' or byte == ')' or byte == '{' or byte == '}' {
             fail Error.Unsupported
         }
-        if result.len == 64 { fail Error.TooLarge }
+        if result.len == 64 { fail Error.RegexTooLarge }
         mut atom = empty
         if byte == '.' {
             for i in 0..4 { atom.members[i] = 0xFFFFFFFFFFFFFFFF }

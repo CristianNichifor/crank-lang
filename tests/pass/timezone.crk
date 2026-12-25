@@ -121,5 +121,5 @@ test "the interval limit is inclusive" {
         try buffer.push(mut spans, span(start, start + 1, 0))
     }
     try timezone.validate(view(spans)[0..1024])
-    try rejected(view(spans), 0, timezone.Error.TooLarge)
+    try rejected(view(spans), 0, timezone.Error.TooManyIntervals)
 }

@@ -32,7 +32,7 @@ no storage on the heap and requires no host grants.
 | `to_epoch_days(date)`, `from_epoch_days(days)` | Day zero is 1970-01-01. The inclusive `i64` range is -719162 through 2932896. |
 | `to_epoch_seconds(local, offset)`, `from_epoch_seconds(seconds, offset)` | Unix seconds use signed `i64` counts and exactly 86400 seconds per day. The year limit applies after converting the instant to local time. |
 
-Conversions validate their inputs. Handle `calendar.Error.OutOfRange` for
+Conversions validate their inputs. Handle `calendar.Error.YearOutOfRange` for
 a year outside the supported range, `InvalidDate` for an impossible month
 or day, `InvalidTime` for a time outside 00:00:00 through 23:59:59, and
 `InvalidOffset` for offsets outside -1439 through 1439 minutes.

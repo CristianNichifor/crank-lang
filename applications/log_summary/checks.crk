@@ -34,7 +34,7 @@ test "a bad line names its reason" {
     assert(reason("2026-12-12T13:37:00Z INFO") == "Error.BadService")
     assert(reason("2026-12-12T13:37:00Z INFO api") == "Error.NoDuration")
     assert(reason("2026-12-12T13:37:00Z INFO api 1ms x") == "Error.BadCharacter")
-    assert(reason("2026-12-12T13:37:00Z INFO api 4294967296 x") == "Error.OutOfRange")
+    assert(reason("2026-12-12T13:37:00Z INFO api 4294967296 x") == "Error.NumberOutOfRange")
     assert(reason("2026-12-12T13:37:00Z INFO api 1 ") == "Error.NoMessage")
 }
 

@@ -6,7 +6,7 @@ import "core:fs"
 import "core:host"
 import "core:path"
 
-pub error Error { include fs.Error, Cancelled = "directory watch cancelled" }
+pub error Error { include fs.Error, WatchCancelled = "directory watch cancelled" }
 
 pub enum Change { Added, Removed, KindChanged }
 impl Equal for Change from fields
@@ -20,14 +20,14 @@ pub fn poll(root: ref host.DirectoryAccess, space: mut Allocator, before: ref di
     mut j: usize = 0
     while i < dir.count(before) or j < dir.count(after) {
         if j == dir.count(after) or (i < dir.count(before) and bytes.less(dir.name(before, i), dir.name(after, j))) {
-            if !emit(Change.Removed, dir.name(before, i)) { fail Error.Cancelled }
+            if !emit(Change.Removed, dir.name(before, i)) { fail Error.WatchCancelled }
             i += 1
         } else if i == dir.count(before) or bytes.less(dir.name(after, j), dir.name(before, i)) {
-            if !emit(Change.Added, dir.name(after, j)) { fail Error.Cancelled }
+            if !emit(Change.Added, dir.name(after, j)) { fail Error.WatchCancelled }
             j += 1
         } else {
             if dir.kind(before, i) != dir.kind(after, j) {
-                if !emit(Change.KindChanged, dir.name(after, j)) { fail Error.Cancelled }
+                if !emit(Change.KindChanged, dir.name(after, j)) { fail Error.WatchCancelled }
             }
             i += 1
             j += 1

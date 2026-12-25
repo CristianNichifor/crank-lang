@@ -62,7 +62,7 @@ test "invalid dates and wall times fail without normalization" {
     bad_local(stamp(date(1900, 2, 29), 0, 0, 0), 0, calendar.Error.InvalidDate)
     bad_local(stamp(date(2024, 4, 31), 0, 0, 0), 0, calendar.Error.InvalidDate)
     bad_local(stamp(date(2024, 13, 1), 0, 0, 0), 0, calendar.Error.InvalidDate)
-    bad_local(stamp(date(0, 1, 1), 0, 0, 0), 0, calendar.Error.OutOfRange)
+    bad_local(stamp(date(0, 1, 1), 0, 0, 0), 0, calendar.Error.YearOutOfRange)
     let valid = date(2024, 1, 1)
     bad_local(stamp(valid, 24, 0, 0), 0, calendar.Error.InvalidTime)
     bad_local(stamp(valid, 0, -1, 0), 0, calendar.Error.InvalidTime)
@@ -79,10 +79,10 @@ fn bad_epoch(seconds: i64, offset: i32, expected: calendar.Error) {
 }
 
 test "out of range timestamps do not overflow" {
-    bad_epoch(-9223372036854775808, -1439, calendar.Error.OutOfRange)
-    bad_epoch(9223372036854775807, 1439, calendar.Error.OutOfRange)
-    bad_epoch(-62135596801, 0, calendar.Error.OutOfRange)
-    bad_epoch(253402300800, 0, calendar.Error.OutOfRange)
+    bad_epoch(-9223372036854775808, -1439, calendar.Error.YearOutOfRange)
+    bad_epoch(9223372036854775807, 1439, calendar.Error.YearOutOfRange)
+    bad_epoch(-62135596801, 0, calendar.Error.YearOutOfRange)
+    bad_epoch(253402300800, 0, calendar.Error.YearOutOfRange)
     bad_epoch(0, -1440, calendar.Error.InvalidOffset)
     bad_epoch(0, -2147483648, calendar.Error.InvalidOffset)
 }

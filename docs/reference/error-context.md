@@ -21,9 +21,9 @@ record only when handling an error from that call.
 
 | Error | Zero-based `offset` in the supplied text |
 | --- | --- |
-| `Empty` | 0, at the end |
+| `EmptyInput` | 0, at the end |
 | `BadCharacter` | First non-digit after the optional sign, or the end for a lone sign |
-| `OutOfRange` | Minus sign for a negative value, otherwise the first digit that puts the prefix over the limit |
+| `NumberOutOfRange` | Minus sign for a negative value, otherwise the first digit that puts the prefix over the limit |
 
 A bad character wins even after overflow. For example, `999x` with limit
 255 points to `x`. When `at_end` is true, `offset == text.len` and `found`
@@ -60,7 +60,7 @@ leading zeroes and negative zero as `parse.value(i64, text)`. Success leaves
 the record untouched. Empty input and bad characters have the same locations
 and precedence as in the unsigned parser.
 
-For a well-formed number outside the interval, `OutOfRange` points to
+For a well-formed number outside the interval, `NumberOutOfRange` points to
 
 - Byte zero if the sign rules out the interval, including an implicit plus.
 - The first digit that puts the magnitude past the bound for that sign.

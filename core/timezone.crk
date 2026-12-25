@@ -11,14 +11,14 @@ pub type Instants { earlier: i64, later: i64 }
 pub error Error {
     include calendar.Error,
     InvalidTable = "invalid time zone intervals",
-    TooLarge = "more than 1024 time zone intervals",
+    TooManyIntervals = "more than 1024 time zone intervals",
     OutsideTable = "time outside supplied time zone coverage",
     Gap = "clock skipped this local time",
 }
 
 export fn validate(zone: []Span) -> Error!void {
     if zone.len == 0 { fail Error.InvalidTable }
-    if zone.len > 1024 { fail Error.TooLarge }
+    if zone.len > 1024 { fail Error.TooManyIntervals }
     mut previous_start: i64 = 0
     mut previous_end: i64 = 0
     mut older_end: i64 = 0

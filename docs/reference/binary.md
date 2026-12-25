@@ -38,7 +38,7 @@ test "network header with a version and payload length" {
 ```
 
 If the offset is past the end or too few bytes remain, reads fail with
-`binary.Error.Truncated` and writes fail with `binary.Error.NoRoom`.
+`binary.Error.IntegerTruncated` and writes fail with `binary.Error.NoRoom`.
 A failed write leaves the entire slice unchanged. Earlier successful
 writes remain in place. For input split across chunks, keep the prefix,
 append enough bytes in caller storage and retry the read at the same offset.

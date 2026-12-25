@@ -14,7 +14,7 @@ fn stopped(root: ref host.DirectoryAccess, space: mut Allocator, before: ref dir
             return false
     }) catch |why| {
         assert(why == expected)
-        if why == watch.Error.Cancelled { assert(calls == 1) } else { assert(calls == 0) }
+        if why == watch.Error.WatchCancelled { assert(calls == 1) } else { assert(calls == 0) }
         return
     }
     assert(false)
@@ -55,7 +55,7 @@ fn main(system: host.Host) -> Failure!void {
     try dir.delete_file(system.files, z)
     mut tiny = try arena(mut heap, 1)
     stopped(root, mut tiny, before, watch.Error.ReadTooLarge)
-    stopped(root, mut heap, before, watch.Error.Cancelled)
+    stopped(root, mut heap, before, watch.Error.WatchCancelled)
     mut space = try arena(mut heap, 4096)
     mut seen = 0
     let after = try watch.poll(root, mut space, before, fn [mut seen](change, name) {

@@ -52,7 +52,7 @@ fn reverse(system: ref host.Host) -> Error!void {
 
 fn main(system: host.Host) -> i32 {
     reverse(ref system) catch |why| {
-        if why == Error.UnexpectedEof { return 3 }
+        if why == Error.StreamEnded { return 3 }
         return 4
     }
     return 0

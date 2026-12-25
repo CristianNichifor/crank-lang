@@ -65,7 +65,7 @@ test "a consumer can propagate numeric conversion errors" {
             sum += try json_number.read_u64(value.raw)
             return true
     }) catch |why| {
-        assert(why == json_lines.Error.OutOfRange)
+        assert(why == json_lines.Error.JsonNumberOutOfRange)
         assert_equal(sum, 1)
         return
     }

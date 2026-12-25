@@ -14,7 +14,7 @@ fn copy(system: ref host.Host, file: mut host.FileAccess) -> io.CopyError!void {
     mut block = [5]u8 { repeat '!' }
     let before = live_allocations()
     expect_error(io.copy_file_to_stream(mut file, system.stdin, mut block, 8), io.CopyError.NoOutputRight)
-    expect_error(io.copy_file_to_stream(mut file, system.stdout, mut block[0..0], 1), io.CopyError.EmptyScratch)
+    expect_error(io.copy_file_to_stream(mut file, system.stdout, mut block[0..0], 1), io.CopyError.CopyNeedsScratch)
     assert_equal(try io.copy_file_to_stream(mut file, system.stdout, mut block[0..0], 0), 0)
     assert(block == "!!!!!")
     assert_equal(try io.copy_file_to_stream(mut file, system.stdout, mut block[1..4], 5), 5)

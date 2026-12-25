@@ -42,7 +42,7 @@ contiguous nonempty spans in UTC order. Endpoints must lie between
 around Gregorian years 1 through 9999. Each offset must be strictly
 between -86400 and 86400. Local starts and local ends must each be
 nondecreasing. Only neighboring spans may overlap in local time.
-Violations report `TooLarge`, `InvalidOffset` or `InvalidTable`.
+Violations report `TooManyIntervals`, `InvalidOffset` or `InvalidTable`.
 Calendar validation errors propagate.
 
 Coverage is finite. Lookups outside the covered UTC or local range

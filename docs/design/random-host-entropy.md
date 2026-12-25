@@ -34,8 +34,8 @@ proposed interface and are excluded from executable documentation examples.
 pub type RandomAccess { private rights: u32 }
 
 pub error Error {
-    PermissionDenied = "permission denied",
-    Unavailable = "host random unavailable",
+    RandomNotAllowed = "permission denied",
+    RandomUnavailable = "host random unavailable",
     Failed = "random fill failed",
 }
 
@@ -112,8 +112,8 @@ cap also permits a direct Web Crypto call (see §5). The chunk loop supports
 public buffers larger than this bound. Adapters may subdivide a chunk for
 the OS. Each accepted chunk must be filled completely before advancing.
 
-`PermissionDenied` covers insufficient token authority and a provider's
-explicit permission refusal, `Unavailable` covers an absent or unsupported
+`RandomNotAllowed` covers insufficient token authority and a provider's
+explicit permission refusal, `RandomUnavailable` covers an absent or unsupported
 provider, and `Failed` covers all other provider failures. None of these
 conditions yields seeded, timing-based or other substitute bytes.
 
@@ -174,8 +174,8 @@ tested on the project's hosts before landing. Exercise the real production sourc
 | Linux native | Use `getrandom` with flags zero. Retry an interrupted call, advance on positive short reads and fail on zero progress or other errors. Map explicit denial and unsupported syscall separately. The initial call may block until the host source is ready. This slice uses synchronous calls. [Linux getrandom(2)](https://man7.org/linux/man-pages/man2/getrandom.2.html). |
 | macOS native | Use `getentropy` from `<sys/random.h>`, subdividing the bounded request into at most 256-byte calls. Check every status and propagate the first failure. No separate RNG handle or pseudo-file is needed. [Apple XNU getentropy manual](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/getentropy.2). |
 | Windows native | Use `BCryptGenRandom` with the system-preferred RNG flag and null algorithm handle, checking each returned `NTSTATUS`. Requests fit `ULONG`. Link `bcrypt` only for reachable entropy, via the native target/build and emitted-C recipe boundary. Verify the SDK declarations, lld-link command, import table and status mappings on the runner. [Microsoft BCryptGenRandom](https://learn.microsoft.com/en-us/windows/win32/api/Bcrypt/nf-bcrypt-bcryptgenrandom). |
-| Private core Wasm (Clang and Direct) | Propose `env.random_fill(i32 pointer, i32 length) -> i32`, unsigned offsets/counts, with the same chunk/status contract. Clang emits the dedicated import declaration. Direct uses its reachable import selection and mutable-view lowering. The shared JS host `runtime/js/wasm-runtime.mjs` delegates only to an explicit optional synchronous `io.randomFill(view)` callback. An absent callback returns `Unavailable`. |
-| Node host | The Node CLI, test, differential and benchmark runners may grant `io.randomFill` using the pinned Node runtime's `globalThis.crypto.getRandomValues` on a `Uint8Array` of at most 65,536 bytes. Access the provider only when called, so no additional module load or RNG setup occurs on programs without entropy. Return `Unavailable` if the provider is absent. Explicit host denials and other throws translate to the agreed failure codes. Share the provider across those runner entry points. Keep global crypto access in the Node adapter so the generic `instantiate` helper requires explicit authority. [Node 24.11.1 Web Crypto](https://nodejs.org/download/release/v24.11.1/docs/api/webcrypto.html#cryptogetrandomvaluestypedarray), [Node globals](https://nodejs.org/download/release/v24.11.1/docs/api/globals.html#crypto). |
+| Private core Wasm (Clang and Direct) | Propose `env.random_fill(i32 pointer, i32 length) -> i32`, unsigned offsets/counts, with the same chunk/status contract. Clang emits the dedicated import declaration. Direct uses its reachable import selection and mutable-view lowering. The shared JS host `runtime/js/wasm-runtime.mjs` delegates only to an explicit optional synchronous `io.randomFill(view)` callback. An absent callback returns `RandomUnavailable`. |
+| Node host | The Node CLI, test, differential and benchmark runners may grant `io.randomFill` using the pinned Node runtime's `globalThis.crypto.getRandomValues` on a `Uint8Array` of at most 65,536 bytes. Access the provider only when called, so no additional module load or RNG setup occurs on programs without entropy. Return `RandomUnavailable` if the provider is absent. Explicit host denials and other throws translate to the agreed failure codes. Share the provider across those runner entry points. Keep global crypto access in the Node adapter so the generic `instantiate` helper requires explicit authority. [Node 24.11.1 Web Crypto](https://nodejs.org/download/release/v24.11.1/docs/api/webcrypto.html#cryptogetrandomvaluestypedarray), [Node globals](https://nodejs.org/download/release/v24.11.1/docs/api/globals.html#crypto). |
 | WASI preview 1, both Wasm backends | Import `wasi_snapshot_preview1.random_get(i32 pointer, i32 length) -> i32` only when needed. The success errno maps to a complete fill. Map explicit permission/unavailable statuses to the private ABI and other errors to `Failed`. Clang's C adapter and Direct's generated wrapper use the same mapping. Include it in `SERVED` and the private-to-WASI replacement checks. The upstream C binding confirms the signature. Verify exact status values against the preview 1 definitions and Wasmtime 51 when implementing. [Upstream wasi-libc binding](https://github.com/WebAssembly/wasi-libc/blob/main/libc-bottom-half/sources/__wasilibc_real.c). |
 
 For core Wasm, a raw ABI request outside memory or over the chunk limit is a

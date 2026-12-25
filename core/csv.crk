@@ -6,8 +6,8 @@ pub error Error {
     MissingQuote = "unterminated quoted CSV field",
     MissingLF = "expected LF after CSV record CR",
     FieldTooLong = "CSV field exceeds scratch space",
-    OutputTooSmall = "encoded CSV field exceeds output space",
-    Inactive = "CSV reader already finished or failed",
+    NoRoomForField = "encoded CSV field exceeds output space",
+    CsvReaderFinished = "CSV reader already finished or failed",
 }
 
 enum Phase { Start, Empty, Plain, Quoted, Closed, CR, Inactive }
@@ -38,7 +38,7 @@ fn emit(reader: mut Reader, next: Phase) -> Event {
 export fn feed(reader: mut Reader, byte: u8, scratch: mut []u8) -> Error!Event {
     let phase = reader.phase
     reader.phase = Phase.Inactive
-    if phase == Phase.Inactive { fail Error.Inactive }
+    if phase == Phase.Inactive { fail Error.CsvReaderFinished }
     if reader.used > scratch.len { fail Error.FieldTooLong }
     if phase == Phase.CR {
         if byte != 10 { fail Error.MissingLF }
@@ -81,7 +81,7 @@ export fn feed(reader: mut Reader, byte: u8, scratch: mut []u8) -> Error!Event {
 export fn finish(reader: mut Reader) -> Error!Event {
     let phase = reader.phase
     reader.phase = Phase.Inactive
-    if phase == Phase.Inactive { fail Error.Inactive }
+    if phase == Phase.Inactive { fail Error.CsvReaderFinished }
     if phase == Phase.Quoted { fail Error.MissingQuote }
     if phase == Phase.CR { fail Error.MissingLF }
     if phase == Phase.Start { return pending() }
@@ -91,23 +91,23 @@ export fn finish(reader: mut Reader) -> Error!Event {
 /// Write one field and its comma or final CRLF. On failure leave output intact.
 export fn write_field(output: mut []u8, field: []u8, last: bool) -> Error!usize {
     // Count against remaining capacity so expansion cannot overflow usize.
-    if field.len >= output.len { fail Error.OutputTooSmall }
+    if field.len >= output.len { fail Error.NoRoomForField }
     mut room = output.len - field.len - 1
     if last {
-        if room == 0 { fail Error.OutputTooSmall }
+        if room == 0 { fail Error.NoRoomForField }
         room -= 1
     }
     mut quoted = false
     for byte in field {
         if byte == 34 {
-            if room == 0 { fail Error.OutputTooSmall }
+            if room == 0 { fail Error.NoRoomForField }
             room -= 1
             quoted = true
         } else if byte == ',' or byte == 10 or byte == 13 { quoted = true }
     }
     mut at: usize = 0
     if quoted {
-        if room < 2 { fail Error.OutputTooSmall }
+        if room < 2 { fail Error.NoRoomForField }
         output[at] = 34
         at += 1
     }

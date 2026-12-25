@@ -74,12 +74,12 @@ fn invalid64(bits: u64, expected: json.Error) {
 }
 
 test "JSON float errors preserve caller storage" {
-    invalid32(0x7f800000, json.Error.OutOfRange)
-    invalid32(0xff800000, json.Error.OutOfRange)
-    invalid32(0x7fc00000, json.Error.OutOfRange)
+    invalid32(0x7f800000, json.Error.JsonNumberOutOfRange)
+    invalid32(0xff800000, json.Error.JsonNumberOutOfRange)
+    invalid32(0x7fc00000, json.Error.JsonNumberOutOfRange)
     invalid32(0x3dcccccd, json.Error.NoRoom)
-    invalid64(0x7ff0000000000000, json.Error.OutOfRange)
-    invalid64(0xfff0000000000000, json.Error.OutOfRange)
-    invalid64(0x7ff8000000000000, json.Error.OutOfRange)
+    invalid64(0x7ff0000000000000, json.Error.JsonNumberOutOfRange)
+    invalid64(0xfff0000000000000, json.Error.JsonNumberOutOfRange)
+    invalid64(0x7ff8000000000000, json.Error.JsonNumberOutOfRange)
     invalid64(0x8010000000000000, json.Error.NoRoom)
 }

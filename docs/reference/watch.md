@@ -32,7 +32,7 @@ Each call lists one directory including hidden names. The callback receives
 A rename to an unused name produces a removal and an addition in that order
 only if the old name sorts first. Links are listed without following them.
 The callback borrows the name for that call. Returning false stops delivery
-with `Cancelled`. The previous listing remains usable. Retrying may repeat
+with `WatchCancelled`. The previous listing remains usable. Retrying may repeat
 events already delivered. Cancellation cannot interrupt a host call.
 
 Budget space for two listings, including names, kinds, offsets and any

@@ -11,8 +11,8 @@ F64 = (53, -1074, 2047 << 52)
 F32 = (24, -149, 255 << 23)
 
 
-def nearest_bits(text, form):
-    """The IEEE bits text rounds to, by exact rational arithmetic."""
+def nearest_bits(text, form, above="Error.NumberOutOfRange"):
+    """The IEEE bits text rounds to, by exact rational arithmetic, or above where no finite value is near enough."""
     width, lowest, infinity = form
     sign = 1 << (63 if width == 53 else 31) if text[0] == "-" else 0
     # An exact power this large would never finish.
@@ -23,7 +23,7 @@ def nearest_bits(text, form):
     if value < Fraction(2) ** exponent: exponent -= 1
     unit = max(exponent - width + 1, lowest)
     bits = round(value / Fraction(2) ** unit) + ((unit - lowest) << (width - 1))
-    return "Error.OutOfRange" if bits >= infinity else sign + bits
+    return above if bits >= infinity else sign + bits
 
 
 def expected(texts):

@@ -57,7 +57,7 @@ fn name_start(line: []u8) -> usize {
 fn read_record(line: []u8) -> parse.Error!Record {
     let first = bytes.until(line, ' ', 0)
     let second = bytes.until(line, ' ', first.len + 1)
-    if name_start(line) >= line.len { fail parse.Error.Empty }
+    if name_start(line) >= line.len { fail parse.Error.EmptyInput }
     return Record { inputs: try parse.value(u64, first), outputs: try parse.value(u64, second) }
 }
 

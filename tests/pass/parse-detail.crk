@@ -10,7 +10,7 @@ fn rejected(text: []u8, limit: u64, detail: mut parse.DecimalDetail) -> str {
 // Exercise both outcomes in the standalone differential and UBSan runs.
 fn main() -> parse.Error!void {
     mut detail = parse.DecimalDetail { offset: 0, found: 0, at_end: true }
-    assert_equal(rejected("65536", 65535, mut detail), "Error.OutOfRange")
+    assert_equal(rejected("65536", 65535, mut detail), "Error.NumberOutOfRange")
     assert_equal(detail.offset, 4)
     assert_equal(detail.found, '6')
     assert_equal(try parse.unsigned_decimal("65535", 65535, mut detail), 65535)
@@ -25,7 +25,7 @@ fn main() -> parse.Error!void {
 
 test "missing input and a NUL in the field have distinct locations" {
     mut detail = parse.DecimalDetail { offset: 7, found: 19, at_end: false }
-    assert_equal(rejected("", 255, mut detail), "Error.Empty")
+    assert_equal(rejected("", 255, mut detail), "Error.EmptyInput")
     assert_equal(detail.offset, 0)
     assert_equal(detail.found, 0)
     assert(detail.at_end)
@@ -46,17 +46,17 @@ test "missing input and a NUL in the field have distinct locations" {
 
 test "a sign, the first overflowing digit or a later invalid byte" {
     mut detail = parse.DecimalDetail { offset: 0, found: 0, at_end: true }
-    assert_equal(rejected("-0001", 255, mut detail), "Error.OutOfRange")
+    assert_equal(rejected("-0001", 255, mut detail), "Error.NumberOutOfRange")
     assert_equal(detail.offset, 0)
     assert_equal(detail.found, '-')
     assert(!detail.at_end)
-    assert_equal(rejected("+002560", 255, mut detail), "Error.OutOfRange")
+    assert_equal(rejected("+002560", 255, mut detail), "Error.NumberOutOfRange")
     assert_equal(detail.offset, 5)
     assert_equal(detail.found, '6')
     assert_equal(rejected("-999x", 255, mut detail), "Error.BadCharacter")
     assert_equal(detail.offset, 4)
     assert_equal(detail.found, 'x')
-    assert_equal(rejected("01", 0, mut detail), "Error.OutOfRange")
+    assert_equal(rejected("01", 0, mut detail), "Error.NumberOutOfRange")
     assert_equal(detail.offset, 1)
     assert_equal(try parse.unsigned_decimal("-0", 0, mut detail), 0)
     assert_equal(detail.found, '1')
@@ -69,7 +69,7 @@ test "the bound can be the full width of u64" {
     assert_equal(detail.offset, 2)
     assert_equal(detail.found, '?')
     assert(detail.at_end)
-    assert_equal(rejected("18446744073709551616", limit, mut detail), "Error.OutOfRange")
+    assert_equal(rejected("18446744073709551616", limit, mut detail), "Error.NumberOutOfRange")
     assert_equal(detail.offset, 19)
     assert_equal(detail.found, '6')
     assert_equal(rejected("184467440737095516160x", limit, mut detail), "Error.BadCharacter")

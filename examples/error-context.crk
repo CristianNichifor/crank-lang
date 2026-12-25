@@ -105,7 +105,7 @@ test "valid ports leave caller detail untouched" {
     let good = [3]str { "22", "443", "65535" }
     mut place = location()
     validate(view(bad), mut place) catch |why| {
-        assert_equal(error_name(why), "PortError.OutOfRange")
+        assert_equal(error_name(why), "PortError.NumberOutOfRange")
         assert_equal(error_message(why), "value out of range")
     }
     try validate(view(good), mut place)
