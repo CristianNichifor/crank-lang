@@ -1,0 +1,54 @@
+module wire.reply
+
+import "base:mem"
+import "core:format"
+
+// Write whole answers behind one another.
+
+pub type Reply {
+    status: u16,
+    // The methods of the resource, for 405.
+    allow: str,
+    // Whether the connection ends with this answer.
+    close: bool,
+    // An answer to HEAD tells the length of the body and leaves the body out.
+    head_only: bool,
+}
+
+fn reason(status: u16) -> str {
+    match status {
+        200 { return "OK" }
+        201 { return "Created" }
+        204 { return "No Content" }
+        400 { return "Bad Request" }
+        404 { return "Not Found" }
+        405 { return "Method Not Allowed" }
+        408 { return "Request Timeout" }
+        411 { return "Length Required" }
+        413 { return "Content Too Large" }
+        431 { return "Request Header Fields Too Large" }
+        507 { return "Insufficient Storage" }
+        _ { return "Error" }
+    }
+}
+
+fn add(out: mut Buffer(u8), text: str) -> mem.Error!void { try buffer.append(mut out, view(text)) }
+
+pub fn write(out: mut Buffer(u8), answer: Reply, body: []u8) -> mem.Error!void {
+    try add(mut out, "HTTP/1.1 ")
+    try format.append_u64(mut out, answer.status as u64)
+    try add(mut out, " ")
+    try add(mut out, reason(answer.status))
+    // 204 has neither a body nor a length (RFC 9110, 8.6).
+    if answer.status != 204 {
+        try add(mut out, "\r\nContent-Type: application/json\r\nContent-Length: ")
+        try format.append_u64(mut out, body.len as u64)
+    }
+    if answer.allow.len > 0 {
+        try add(mut out, "\r\nAllow: ")
+        try add(mut out, answer.allow)
+    }
+    if answer.close { try add(mut out, "\r\nConnection: close") }
+    try add(mut out, "\r\n\r\n")
+    if !answer.head_only and answer.status != 204 { try buffer.append(mut out, body) }
+}

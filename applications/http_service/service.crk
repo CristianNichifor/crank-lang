@@ -1,0 +1,125 @@
+module applications.http_service.service
+
+import "base:mem"
+import "core:bytes"
+import "core:json"
+import "core:map"
+import "project:items"
+import "project:limits"
+import "wire:reply"
+import "wire:request"
+
+// What the service answers to one whole request.
+
+enum Place { Health, List, Item, BadName, Nowhere }
+
+fn is_name(text: []u8) -> bool {
+    if text.len == 0 or text.len > limits.NAME { return false }
+    for byte in text {
+        match byte {
+            'a'..='z', 'A'..='Z', '0'..='9', '-', '.', '_', '~' {}
+            _ { return false }
+        }
+    }
+    return true
+}
+
+const ITEM: str = "/items/"
+
+fn place_of(at: []u8) -> Place {
+    if at == "/health" { return Place.Health }
+    if at == "/items" { return Place.List }
+    if !bytes.starts_with(at, ITEM) { return Place.Nowhere }
+    if is_name(at[view(ITEM).len..at.len]) { return Place.Item }
+    return Place.BadName
+}
+
+// Add the answer to out, and tell whether the connection ends with it.
+pub fn answer(space: mut Allocator, all: mut items.Items, asked: ref request.Reader, out: mut Buffer(u8)) -> map.Error!bool {
+    // What follows a ? has no meaning here.
+    let at = bytes.until(request.target(asked), '?', 0)
+    let method = request.method(asked)
+    mut made = reply.Reply { status: 200, allow: "", close: asked.close, head_only: method == "HEAD" }
+    let reads = method == "GET" or method == "HEAD"
+    mut said = ""
+    match place_of(at) {
+        Place.Health {
+            if reads { said = "{\"status\":\"ok\"}" } else { made.allow = "GET, HEAD" }
+        }
+        Place.List {
+            if reads {
+                mut names = try buffer.reserve(u8, mut space, 256)
+                try items.list(mut space, all, mut names)
+                try reply.write(mut out, made, names)
+                return made.close
+            }
+            made.allow = "GET, HEAD"
+        }
+        Place.Item {
+            let name = at[view(ITEM).len..at.len]
+            if reads {
+                if items.has(all, name) {
+                    try reply.write(mut out, made, view(try items.get(all, name)))
+                    return made.close
+                }
+                made.status = 404
+                said = "{\"error\":\"no such item\"}"
+            } else if method == "DELETE" {
+                if try items.delete(mut all, name) { made.status = 204 }
+                else {
+                    made.status = 404
+                    said = "{\"error\":\"no such item\"}"
+                }
+            } else if method == "PUT" {
+                made.status = try put(mut space, mut all, asked, name)
+                if made.status == 400 { said = "{\"error\":\"the body is not JSON\"}" }
+                if made.status == 507 { said = "{\"error\":\"too many items\"}" }
+                if made.status == 201 { said = "{\"status\":\"created\"}" }
+                if made.status == 411 {
+                    said = "{\"error\":\"a length is needed\"}"
+                    made.close = true
+                }
+            } else { made.allow = "GET, HEAD, PUT, DELETE" }
+        }
+        Place.BadName {
+            made.status = 400
+            said = "{\"error\":\"bad name\"}"
+        }
+        Place.Nowhere {
+            made.status = 404
+            said = "{\"error\":\"no such place\"}"
+        }
+    }
+    if made.allow.len > 0 {
+        made.status = 405
+        said = "{\"error\":\"method not allowed\"}"
+    }
+    try reply.write(mut out, made, view(said))
+    return made.close
+}
+
+fn put(space: mut Allocator, all: mut items.Items, asked: ref request.Reader, name: []u8) -> map.Error!u16 {
+    if !asked.framed { return 411 }
+    let body = request.body_of(asked)
+    let value = json.parse(body) catch return 400
+    let there = items.has(all, name)
+    if !there and items.count(all) >= limits.ITEMS { return 507 }
+    try items.put(mut space, mut all, name, value.raw)
+    if there { return 204 }
+    return 201
+}
+
+// Add the answer to bytes that are no request; the connection always ends with it.
+pub fn refuse(out: mut Buffer(u8), why: request.Refusal) -> mem.Error!void {
+    match why {
+        request.Refusal.Malformed { try give_up(mut out, 400, "{\"error\":\"malformed request\"}") }
+        request.Refusal.HeadTooLarge { try give_up(mut out, 431, "{\"error\":\"head too large\"}") }
+        request.Refusal.BodyTooLarge { try give_up(mut out, 413, "{\"error\":\"body too large\"}") }
+    }
+}
+
+pub fn too_slow(out: mut Buffer(u8)) -> mem.Error!void { try give_up(mut out, 408, "{\"error\":\"too slow\"}") }
+
+fn give_up(out: mut Buffer(u8), status: u16, said: str) -> mem.Error!void {
+    try reply.write(mut out, reply.Reply { status, allow: "", close: true, head_only: false }, view(said))
+}

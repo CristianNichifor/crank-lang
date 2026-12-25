@@ -1,0 +1,140 @@
+module applications.http_service.items
+
+import "base:mem"
+import "core:bytes"
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:map"
+import "core:path"
+import "core:sort_by"
+import "log:checksum"
+import "log:record"
+import "project:limits"
+
+// The items, each a name and a JSON value, and the log that keeps them: a file of the
+// format of applications/kv.
+
+pub error Error {
+    include fs.Error,
+    include map.Error,
+    include path.Error,
+    NotAStore = "items.kv is not a store",
+    Damaged = "items.kv is damaged; nothing was changed",
+}
+
+pub type Items {
+    private values: map.Map(Buffer(u8)),
+    // One; its 8 KiB in each record on the way here were too much for the stack of Wasm.
+    private tables: Buffer(checksum.Tables),
+    // Records that are not in the file yet.
+    private waiting: Buffer(u8),
+    // The bytes of the file.
+    private size: usize,
+}
+
+pub fn new(space: mut Allocator) -> map.Error!Items {
+    mut tables = try buffer.reserve(checksum.Tables, mut space, 1)
+    try buffer.push(mut tables, checksum.new_tables())
+    return Items { values: try map.new(Buffer(u8), mut space, 0), tables: move tables, waiting: try buffer.reserve(u8, mut space, 0), size: 0 }
+}
+
+pub fn count(items: ref Items) -> usize { return map.len(items.values) }
+pub fn has(items: ref Items, name: []u8) -> bool { return map.contains(items.values, name) }
+pub fn get(items: ref Items, name: []u8) -> map.Error!ref Buffer(u8) { return try map.get(items.values, name) }
+
+pub fn put(space: mut Allocator, items: mut Items, name: []u8, value: []u8) -> map.Error!void {
+    try record.write(items.tables[0], mut items.waiting, name, value, false)
+    try keep(mut space, mut items, name, value)
+}
+
+fn keep(space: mut Allocator, items: mut Items, name: []u8, value: []u8) -> map.Error!void {
+    try map.set(mut items.values, name, try clone(mut space, value))
+}
+
+pub fn delete(items: mut Items, name: []u8) -> map.Error!bool {
+    if !map.remove(mut items.values, name) { return false }
+    try record.write(items.tables[0], mut items.waiting, name, "", true)
+    return true
+}
+
+// Append all names as a JSON list, in the order of their bytes. A name has no byte
+// that JSON would escape.
+pub fn list(space: mut Allocator, items: ref Items, out: mut Buffer(u8)) -> mem.Error!void {
+    mut names = try buffer.reserve(Buffer(u8), mut space, map.len(items.values))
+    for entry in items.values { try buffer.push(mut names, try clone(mut space, map.key_of(items.values, entry))) }
+    sort_by.unstable_owned(mut names, fn (a, b) { return bytes.less(view(a), view(b)) })
+    try buffer.append(mut out, "[")
+    for name in names {
+        if out[out.len - 1] != '[' { try buffer.append(mut out, ",") }
+        try buffer.append(mut out, "\"")
+        try buffer.append(mut out, name)
+        try buffer.append(mut out, "\"")
+    }
+    try buffer.append(mut out, "]")
+}
+
+const FILE: str = "items.kv"
+
+// Take up what the file in this folder holds. After a crash it may end in a part of a
+// record, which no client was told about; it is left out.
+pub fn load(space: mut Allocator, items: mut Items, folder: ref host.DirectoryAccess) -> Error!void {
+    let name = try path.parse(mut space, FILE)
+    let data = dir.read_file(folder, mut space, name) catch |why| {
+        if why != fs.Error.NotFound { fail why }
+        try compact(mut space, mut items, folder)
+        return
+    }
+    if !bytes.starts_with(data, record.MAGIC) { fail Error.NotAStore }
+    mut at = view(record.MAGIC).len
+    while at < data.len {
+        match record.read(items.tables[0], data[at..data.len]) {
+            record.Found.Record(found) {
+                let start = at + record.HEADER
+                let middle = start + found.key
+                at = middle + found.value
+                if found.deleted { map.remove(mut items.values, data[start..middle]) }
+                else { try keep(mut space, mut items, data[start..middle], data[middle..at]) }
+            }
+            record.Found.Short(_) { break }
+            record.Found.Damaged {
+                // A file system may make a file longer before it writes the bytes.
+                for byte in data[at..data.len] { if byte != 0 { fail Error.Damaged } }
+                break
+            }
+        }
+    }
+    try compact(mut space, mut items, folder)
+}
+
+// Write a new file with one record for each item, in one step that a crash cannot cut.
+fn compact(space: mut Allocator, items: mut Items, folder: ref host.DirectoryAccess) -> Error!void {
+    mut whole = try buffer.reserve(u8, mut space, 0)
+    try buffer.append(mut whole, record.MAGIC)
+    for entry in items.values { try record.write(items.tables[0], mut whole, map.key_of(items.values, entry), entry.value, false) }
+    let name = try path.parse(mut space, FILE)
+    try dir.replace_file(folder, name, whole)
+    items.size = whole.len
+    buffer.truncate(mut items.waiting, 0)
+}
+
+// For a service without a file.
+pub fn forget_changes(items: mut Items) { buffer.truncate(mut items.waiting, 0) }
+
+// Put on the disk what changed since the last time. An answer that says that something
+// changed may only be sent after this. When it fails the file may end in a part of a
+// record, so nothing may follow it.
+pub fn commit(space: mut Allocator, items: mut Items, folder: ref host.DirectoryAccess) -> Error!void {
+    if items.waiting.len == 0 { return }
+    if items.size + items.waiting.len > limits.FILE {
+        try compact(mut space, mut items, folder)
+        return
+    }
+    let name = try path.parse(mut space, FILE)
+    mut end = try dir.append(folder, name)
+    defer fs.discard(move end)
+    try fs.write(mut end, items.waiting)
+    try fs.sync(mut end)
+    items.size += items.waiting.len
+    buffer.truncate(mut items.waiting, 0)
+}
