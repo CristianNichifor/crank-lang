@@ -1,0 +1,352 @@
+# Servers with thousands of connections
+
+Status: proposal.
+
+- Not built: everything below. `core:server`, `--processes`, `--stop-timeout`, `--max-per-address`, `sync.change` and waiting channels
+  do not exist unless the text says "today".
+- The owner approved the design work on 2026-12-25. Building needs a new approval, slice by slice.
+
+**Recommendation.** Add one module, `core:server`: one loop on one thread that holds up to 10,000 connections through the system's
+readiness queue (epoll first), with a deadline for each connection and memory that the program passes in. The launcher still binds and
+grants. For several cores, start several such processes on one listening socket; that needs no change to the language. Shared data stays
+with the loop that owns it. Tasks and a lock come later, because today's scheduler cannot run them beside a loop (section 2). Existing
+programs keep their generated code, because `core:net` and `core:listener` are not touched.
+
+Labels: **measured** is a run on 2026-12-25 on base e8d952d63 (Linux 6.8, x86-64, loopback, load average about 50, so times are rough and
+only large ratios count); **read** names its source; **estimated** was not run.
+
+## 1. One thread, from 8 to thousands
+
+### What limits it today
+
+- `core:listener` has 8 places because `wait` packs its interests into one `i32`, as `core:net` does. A ninth place is refused at launch.
+- With 8 silent clients on the [HTTP service](../../applications/http_service/README.md), a ninth got its answer after 27 s, when the
+  first idle limit of 30 s ended (measured). Eight strangers stop the service.
+- The service's own loop looks at every client in every turn. Three of its scans cost 155,000 instructions a turn for 5,000 idle sessions
+  (measured).
+
+### Readiness
+
+Processor time to wait, find the one ready connection and read a byte (measured, C, 3,000 interleaved turns a run; medians of three runs,
+lowest turn in brackets):
+
+| Connections | `poll` | `epoll` |
+| ---: | ---: | ---: |
+| 8 (one run) | 10 µs (3) | 9 µs (3) |
+| 1,000 | 221 to 234 µs (31) | 5 µs (3) |
+| 5,000 | 3,096 to 3,562 µs (1,311) | 7 to 8 µs (4) |
+
+`poll` is right for 8 and wrong for 5,000. The queue of each system:
+
+| System | Mechanism | Note |
+| --- | --- | --- |
+| Linux, first | `epoll`, level-triggered | goes round the ready connections when the list is short (read: epoll_wait(2); measured: 5,000 ready, a list of 50, each reported once in 100 calls) |
+| macOS, second | `kqueue`, level-triggered | not tried, not looked up again |
+| Windows, third | `ProcessSocketNotifications`, level-triggered | needs [build 20348](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-processsocketnotifications) (read). Older systems keep `WSAPoll` and at most 512 places. A registration must be gone before its socket is closed |
+
+Level-triggered, because edge-triggered turns one forgotten read into a client that hangs for ever. Interest changes only when a client
+stops or starts taking its answers, so an ordinary request costs no extra call.
+
+### The table and its memory
+
+`server.open` allocates the whole table once, from the allocator it is given. `--memory-limit` counts it. A place holds the socket, a
+turn, the deadline, the interests and the address. A `Peer` is one `u64`: 16 bits of place and 48 bits of turn. The same number tags the
+event in the system's queue, so a late event for a closed place is recognised.
+
+| For one idle client | Bytes | |
+| --- | ---: | --- |
+| Kernel: socket and epoll entry | 2,900 | measured in a cgroup, half of both loopback ends; grows with unread data |
+| `core:server` table | about 64 | estimated |
+| Session of the HTTP service | 1,370 | measured, 10,000 against 1,000 sessions |
+| TLS session, OpenSSL 3.0 | 17,200 | measured through Python's `ssl`, its small objects included |
+
+So 5,000 idle clients take about 22 MB, and with TLS 108 MB (calculated). Busy ones are the danger: 5,000 clients that each send 8 KiB of
+head and 64 KiB of body, today's limits of the service, hold 369 MB (calculated). A server needs one budget for all unfinished requests,
+not only a limit for each.
+
+### Fairness, back pressure, deadlines
+
+- **Fairness.** One event gives one read of at most 64 KiB. The example takes 64 events and 64 new clients a turn. Expired peers come
+  first, but fill at most half of the list.
+- **Back pressure.** A client that does not take its answers is watched for writing only; its sending stops in TCP. `write` returns 0 when
+  nothing fits. While the table is full, or the process has no descriptor left, the door is not watched: clients wait in the system's
+  queue and the loop does not spin.
+- **Deadlines.** `server.deadline` sets one instant for each peer. A heap inside the table finds the first one; setting costs log N, not
+  N. `wait` never sleeps past it and reports the peer as `expired`. A program sets it when a *request* starts and does not move it for
+  each byte: that is what ends a client that sends one byte a second.
+- **Stop.** On SIGTERM, SIGINT or a Windows console break the runtime wakes the loop through a private pipe and closes the door; `wait`
+  says `stopping`. `end_all_by` caps all deadlines, also later ones. After `--stop-timeout` (10 s) the launcher kills the program.
+
+### The calls
+
+```text
+open(system: Host, space: mut Allocator) -> Error!Server      // must be closed (E331)
+capacity(ref door), count(ref door) -> usize                  // places; open connections
+wait(mut door, clock, mut []Event, limit) -> Error!Turn       // Turn { count, incoming, stopping }
+accept(mut door) -> Error!Peer                                // never waits: WouldBlock, Full, Stopping
+read(mut door, peer, mut []u8) -> Error!usize                 // 0: the client ended its side; WouldBlock
+write(mut door, peer, []u8) -> Error!usize                    // 0: the client takes nothing now
+finish(mut door, peer) -> Error!void                          // end our side, go on reading
+drop(mut door, peer)                                          // close; an old name does nothing
+watch(mut door, peer, reads, writes)
+deadline(mut door, peer, time.Instant)
+end_all_by(mut door, time.Instant)
+address(ref door, peer) -> Error!net_address.Address
+place(peer) -> usize                                          // index for the program's own table
+nobody() -> Event
+close(door: Server)                                           // closes everything it still has
+```
+
+`Event` is `{ peer, readable, writable, expired }`. `Error` includes `mem.Error` and adds `NoGrant`, `NoBackend`, `WaitFailed`,
+`WouldBlock`, `Full`, `Stopping`, `Gone` and `Lost`.
+
+### A complete server
+
+This echo server passes `crank check` and builds natively against a stub with these signatures (measured). It has served no client.
+
+```text
+import "base:mem"
+import "core:server"
+
+error Failure { include server.Error, Done = "the client is finished" }
+
+// What a client has not taken yet: rest[sent..]. An idle client holds no block of memory.
+type Client { rest: Buffer(u8), sent: usize }
+
+fn nothing(heap: mut Allocator) -> mem.Error!Client {
+    return Client { rest: try buffer.reserve(u8, mut heap, 0), sent: 0 }
+}
+
+// One step for one client. An error ends this client, never the service.
+fn step(door: mut server.Server, client: mut Client, event: server.Event, block: mut []u8, now: time.Instant) -> Failure!void {
+    if event.expired { fail Failure.Done }
+    mut heap = system_allocator()
+    if client.sent < client.rest.len {
+        client.sent += try server.write(mut door, event.peer, client.rest[client.sent..])
+        if client.sent < client.rest.len { return }
+        client.rest = try buffer.reserve(u8, mut heap, 0)
+        client.sent = 0
+        server.watch(mut door, event.peer, true, false)
+    } else {
+        let count = try server.read(mut door, event.peer, mut block)
+        if count == 0 { fail Failure.Done }
+        let sent = try server.write(mut door, event.peer, block[0..count])
+        if sent < count {
+            // Back pressure: read nothing more from this client until it has taken the rest.
+            client.rest = try clone(mut heap, block[sent..count])
+            server.watch(mut door, event.peer, false, true)
+        }
+    }
+    server.deadline(mut door, event.peer, now + time.from_seconds(30))
+}
+
+fn serve(door: mut server.Server, clock: time.Clock) -> Failure!void {
+    mut heap = system_allocator()
+    mut clients = try buffer.reserve(Client, mut heap, server.capacity(door))
+    for i in 0..server.capacity(door) { try buffer.push(mut clients, try nothing(mut heap)) }
+    mut block = try buffer.fill(mut heap, 65536, 0 as u8)
+    let none = server.nobody()
+    mut events = [64]server.Event { repeat none }
+    mut stopping = false
+    while !stopping or server.count(door) > 0 {
+        let turn = try server.wait(mut door, clock, mut events, time.from_seconds(60))
+        let now = time.now(clock)
+        for event in events[0..turn.count] {
+            let at = server.place(event.peer)
+            step(mut door, mut clients[at], event, mut block, now) catch |why| {
+                if why == Failure.WouldBlock { continue }
+                server.drop(mut door, event.peer)
+                let old = buffer.replace(mut clients, at, try nothing(mut heap))
+            }
+        }
+        if turn.incoming {
+            for i in 0..64 {
+                let peer = server.accept(mut door) catch { break }
+                server.watch(mut door, peer, true, false)
+                server.deadline(mut door, peer, now + time.from_seconds(30))
+            }
+        }
+        if turn.stopping and !stopping {
+            stopping = true
+            server.end_all_by(mut door, now + time.from_seconds(5))
+        }
+    }
+}
+
+fn main(system: Host) -> i32 {
+    mut heap = system_allocator()
+    let clock = time.monotonic(system)
+    mut door = server.open(move system, mut heap) catch { return 3 }
+    defer server.close(move door)
+    serve(mut door, clock) catch { return 4 }
+    return 0
+}
+```
+
+## 2. Several cores
+
+| | One process per core | One loop, work handed to tasks | One loop per thread |
+| --- | --- | --- | --- |
+| Shared data | none; a file or a database | the loop owns it | needs section 3 |
+| After a trap | one process ends, with its clients | everything ends | everything ends |
+| Language needs | **nothing** | pool tasks beside a host task; channels that wait and carry owned bytes; a way for a task to wake `wait` | the same rule for host tasks; a `Server` that splits into parts a task may own; a lock |
+
+**Why tasks do not work today** (measured, native, `--threads 4`): a task that uses the host runs on the caller, and it runs *before* the
+pool tasks start. A feeder task filled a channel of 4 messages and waited in vain for its worker; the worker ran only after the feeder
+gave up. A loop in the body of the scope is no better: a single spawn before it ran to its end first. `crank effects` says so in both
+cases. Workers beside an endless loop would never start.
+
+**Recommended: processes first.** `crank-stream --processes N` starts N copies that inherit the same listening socket. On Linux each
+registers the door with `EPOLLEXCLUSIVE`, which avoids waking all of them for one client. With `SO_REUSEPORT` instead, clients in the
+queue of a process that dies would be lost (from memory, not tested). The price of one socket is uneven load, which a busy process lowers
+by not watching its door. The launcher reports a crashed copy and restarts it a limited number of times.
+
+This does not fit a program with one store in a file, such as the HTTP service. That keeps one loop.
+
+## 3. Changing data from several tasks
+
+Small programs, run or checked on this base:
+
+| Program | Result today |
+| --- | --- |
+| Two tasks get `mut` of one map | refused: E172 "Cannot use m while task a has it" |
+| Two tasks add 100,000 each to one `AtomicCell` by `ref` | runs, 200,000 every time |
+| Two tasks, each with a map of its own | runs |
+| One task owns the map, two send it numbers through a bounded channel | runs, but the owner must spin: `receive` answers `Empty` at once |
+| A channel of `Buffer(u8)` | refused: E223, only numbers, four-field records and fixed blocks |
+| A lock written by hand: an atomic flag beside a value, by `ref` | refused: E110, the value cannot change |
+| A guard record for any `T` with a `ref` to its lock | refused: E172, only a record that is not generic can hold a reference |
+| A function type with a `mut` parameter, for `with(lock, fn ..)` | refused: E002, no such syntax |
+| A trait method that gets `mut` of a private map, called through a generic function | runs |
+
+1. **Split stores** come first. Each loop or task owns its part and results are joined at the end. The rules accept this now.
+2. **One owner task with bounded channels** is next, when data must be shared. It needs `receive_wait` and `send_wait` with a deadline,
+   and messages that are moved, such as `Buffer(u8)`. A full channel is back pressure.
+3. **A lock** is for short changes. The last row of the table shows a form that needs no new syntax:
+
+```text
+type Add { name: u64, by: u64 }
+impl Change for Add { fn apply(self: mut Self, store: mut Store) { .. } }
+sync.change(shared, mut add)        // shared: ref sync.Guarded(Store); locks, applies, unlocks
+```
+
+`store` is a `mut` parameter and cannot leave `apply`, so nobody can keep a guard too long. The compiler must refuse three things inside
+`apply`: waiting, spawning and a second `change` (a deadlock). Only `core:sync` turns the `ref` into a `mut`. A trap inside ends the
+process, so nobody sees a half-changed store. A guard object can come later, once generic records may hold references.
+
+**No async and await.** A loop with a state per client needs none of it; `session.crk` in the HTTP service is one. The suspending calls of
+`core:net` keep straight code without colours, but have at most 32 stacks of 8 MiB (read: [threads and task I/O](threads-and-task-io.md)).
+That suits a few long conversations.
+
+## 4. Existing programs
+
+- A program without `core:server` has the same generated code on all backends. The module brings its own host operation and its own
+  runtime file, which only `server.open` pulls in. The proof is a comparison of hashes over `tests/pass`, as for the listener.
+- `core:net` and `core:listener` stay as they are.
+- When the HTTP service has moved, `keep`, `watch` and `wait` of `core:listener` have no user left and can go (question 2). Slice L5 of
+  the [listener design](listener-design.md) (1,024 places) is replaced by this page; its stop, half-close and address limit move here.
+- The interpreter and both Wasm backends give `NoBackend`, as the listener does today.
+
+## 5. Permission and limits
+
+The model of the listener stays. The launcher binds, listens and checks; the program has no call that opens a socket. `core:server` needs
+the permission `listen`, its transfers `network`, both off by default.
+
+| Limit | Value | Where |
+| --- | --- | --- |
+| Connections | `--max-connections`, up to 10,000 | launcher; required |
+| Descriptors | connections + 64, or the start is refused | launcher |
+| One address | `--max-per-address`, no default; an IPv6 /64 counts as one | runtime, before the first byte |
+| Waiting clients | the smaller of connections and the system's limit (4,096 on this machine, read from `somaxconn`) | launcher |
+| Kernel receive buffer | 64 KiB for each client unless raised, instead of up to 6 MiB (read from `tcp_rmem`) | launcher, on the listening socket |
+| Table | once, at `open` | the program's allocator |
+| Unfinished requests | one budget for all clients | the program; the HTTP service shows how |
+
+The sockets live in private fields of `Server`, not in a table of the runtime. So nothing is allocated out of sight, and a later version
+can have several loops. The price: a mistake in `core/server.crk` could name a wrong socket, which the runtime catches today.
+
+## 6. TLS
+
+The TLS plan (`docs/design/tls-design.md` on branch `docs/tls-design`) gives the library bytes and no socket. That fits. Its first
+interface does not: `client.connect` takes a connection and waits, and its server slice plans one task per client, so at most 32. This
+loop needs a second interface:
+
+```text
+take(mut session, []u8) -> Error!usize          // encrypted bytes from the client; how many were used
+read(mut session, mut []u8) -> Error!usize      // plain bytes
+write(mut session, []u8) -> Error!usize         // plain bytes in
+give(mut session, mut []u8) -> usize            // encrypted bytes to send; also during the handshake
+```
+
+- The program watches for writing while `give` has bytes, whatever the HTTP side wants.
+- A session is a C pointer and may not enter a task (E304). One loop or one process per core never moves it, so `vendor:` is not needed
+  for this.
+- A handshake costs about 7 million instructions for both sides together (measured, P-256, TLS 1.3). It needs its own deadline and a limit
+  on how many run at once.
+- Until then a reverse proxy serves HTTPS.
+
+## 7. The keyed map
+
+The connection table is found by number, and counting by address compares the places at each accept. Neither needs a hash.
+
+[The keyed map](keyed-hash.md) becomes necessary when **strangers choose the keys of a map that lives longer than a request and may hold
+more than about 1,000 of them**. 4,000 chosen keys cost 228 million instructions (read, that page), and the cost grows with the square:
+about 4 million for 500, 57 million for 2,000 (estimated). The HTTP service already keeps names from clients in `core:map`; its limit of
+500 items protects it. So build K1 to K3 before that limit is raised, or with the first cache or session store.
+
+## 8. Attack cases for the tests
+
+| Case | Must hold |
+| --- | --- |
+| A client for every place, all silent | each ends at its deadline; then new ones get in |
+| One byte a second of a request head | ends at the deadline of the request |
+| Pipelined requests, no answer read | reading stops; memory stays under the budget |
+| All clients send the largest body at once | the budget holds, refusals are 503, small requests go on |
+| Connect and reset in a storm, also before `accept` | no place and no descriptor is lost |
+| One client always ready, 4,999 with one request each | all are answered within a bounded number of turns |
+| A place closed and used again inside one list of events | the old event does nothing |
+| Table full, or no descriptor left | the loop sleeps instead of spinning |
+| One address opens everything; the same through one IPv6 /64 | its limit holds, others get in |
+| A peer outside the range | closed before a byte is read |
+| Stop during a request or an answer; two stop signals | whole answers go out, exit before the limit |
+| No memory for the table, or for one client | `OutOfMemory` at `open`; one client ends, not the service |
+| Malformed or repeated grant variable | `NoGrant` |
+
+Pull requests test 1,000 connections, a nightly run 5,000, both with sanitizers.
+
+## 9. Slices
+
+| | Slice | Size | Useful alone |
+| --- | --- | --- | --- |
+| S1 | `core:server` on Linux: table, epoll, deadlines, stop signal, `finish`, `address`; launcher limits | L | yes: one program holds 5,000 clients and ends cleanly |
+| S2 | The HTTP service on it: no scan over all clients, one budget for requests; `--max-per-address` | M | the first real server; then `core:listener` shrinks |
+| S3 | macOS with `kqueue` | M | |
+| S4 | `--processes N` | S | several cores for services without shared data |
+| S5 | Windows | L | |
+| S6 | Keyed map, K1 to K3 of its own design | M | more than 500 items |
+| S7 | Host tasks beside pool tasks; channels that wait and move their messages; waking `wait` | L | long computations; needs a design of its own |
+| S8 | `sync.Guarded` with `sync.change` | M | needs S7 and a design of its own |
+| S9 | TLS sessions over bytes, in the TLS library | L | HTTPS without a proxy |
+
+## 10. Alternatives, and why not
+
+- **Wider masks in `core:net`, or a larger `core:listener`.** The first changes every program that imports it. The second waits for a
+  token through those masks, so places above 8 would work by name and fail by token.
+- **One task or thread per client.** 32 stacks today; at 8 MiB each, 5,000 clients reserve 39 GiB of addresses (calculated).
+- **`io_uring` and completion ports.** The kernel then writes into a buffer while the program runs, which the borrow rules would have to
+  express.
+- **The [C reactor](../../applications/reactor/README.md).** Epoll with a pool works there, but all its network code is trusted C.
+
+## 11. Not proven
+
+No prototype of `core:server` was built. Nothing was tried on macOS or Windows. Loopback hides slow networks. How evenly processes share
+clients is not measured. `sync.change` was tried for one fixed store without a real lock, not for every `T`.
+
+## 12. Questions for the owner
+
+1. **Build S1 and S2?** Recommended: yes, Linux first.
+2. **Remove `keep`, `watch` and `wait` from `core:listener` after S2?** Recommended: yes.
+3. **Processes as the first way to use several cores?** Recommended: yes. Tasks need S7, a change of the scheduler's rules.
+4. **Must a launch name the limit for one address, as it must name the range?** Recommended: yes for a range wider than loopback. Behind a
+   proxy it is set to the number of connections.
+5. **Windows below build 20348 with at most 512 connections?** Recommended: yes, and refuse a larger number at launch.
