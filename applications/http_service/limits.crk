@@ -11,6 +11,11 @@ pub const ITEMS: usize = 500
 // their longest take less, and a block of memory has at most 64 MiB.
 pub const FILE: usize = 50331648
 
+// Bytes that unfinished requests and answers that wait may take for all clients together. Beyond it a
+// request gets 503. The last quarter is for requests that hold little, so that large ones cannot shut them out.
+pub const WAITING: usize = 33554432
+pub const LITTLE: usize = 16384
+
 // Milliseconds. A request has this long from its first byte to its last.
 pub const REQUEST: i64 = 10000
 // Between two requests, and before the first.
@@ -19,3 +24,6 @@ pub const IDLE: i64 = 30000
 pub const TAKE: i64 = 10000
 // After a refusal: until the client has read it and closed (RFC 9112, 9.6).
 pub const LINGER: i64 = 1000
+// From the signal to stop until the last connection is closed. Less than the 10 seconds after which
+// crank-stream kills the program.
+pub const STOP: i64 = 5000

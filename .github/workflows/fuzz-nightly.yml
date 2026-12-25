@@ -162,7 +162,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   server:
-    # core:server with 5,000 clients and the sanitizers; a pull request has 1,000.
+    # core:server and the HTTP service with 5,000 clients and the sanitizers; a pull request has 1,000.
     name: server with 5,000 clients
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -185,4 +185,4 @@ jobs:
       - name: Install LLVM and pinned reference compilers
         run: bash scripts/ci_bootstrap.sh
       - name: Run the server tests
-        run: python -m unittest tests.test_server
+        run: python -m unittest tests.test_server tests.test_http_service

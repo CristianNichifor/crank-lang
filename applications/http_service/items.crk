@@ -44,6 +44,15 @@ pub fn has(items: ref Items, name: []u8) -> bool { return map.contains(items.val
 pub fn get(items: ref Items, name: []u8) -> map.Error!ref Buffer(u8) { return try map.get(items.values, name) }
 
 pub fn put(space: mut Allocator, items: mut Items, name: []u8, value: []u8) -> map.Error!void {
+    let before = items.waiting.len
+    note(mut space, mut items, name, value) catch |why| {
+        // Without memory the item is as it was, also in the file.
+        buffer.truncate(mut items.waiting, before)
+        fail why
+    }
+}
+
+fn note(space: mut Allocator, items: mut Items, name: []u8, value: []u8) -> map.Error!void {
     try record.write(items.tables[0], mut items.waiting, name, value, false)
     try keep(mut space, mut items, name, value)
 }
@@ -53,9 +62,13 @@ fn keep(space: mut Allocator, items: mut Items, name: []u8, value: []u8) -> map.
 }
 
 pub fn delete(items: mut Items, name: []u8) -> map.Error!bool {
-    if !map.remove(mut items.values, name) { return false }
-    try record.write(items.tables[0], mut items.waiting, name, "", true)
-    return true
+    if !has(items, name) { return false }
+    let before = items.waiting.len
+    record.write(items.tables[0], mut items.waiting, name, "", true) catch |why| {
+        buffer.truncate(mut items.waiting, before)
+        fail why
+    }
+    return map.remove(mut items.values, name)
 }
 
 // Append all names as a JSON list, in the order of their bytes. A name has no byte

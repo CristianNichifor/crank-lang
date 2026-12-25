@@ -2,6 +2,7 @@ import "base:mem"
 import "core:map"
 import "core:net"
 import "core:net_address"
+import "project:budget"
 import "project:endpoints"
 import "project:items"
 import "project:session"
@@ -21,13 +22,15 @@ fn serve(space: mut Allocator, all: mut items.Items, group: mut net.Batch, block
     // --timeout of the launcher ends a client that says nothing.
     let now = time.now(time.test_clock())
     mut client = try session.new(mut space, now)
+    // For one client at a time.
+    mut kept = budget.new()
     while !session.over(client) {
         if session.wants_to_send(client) {
             let count = try net.send(mut group, session.to_send(client))
-            try session.taken(mut space, mut client, mut all, count, now)
+            try session.taken(mut space, mut client, mut all, mut kept, count, now)
         } else {
             let count = try net.receive(mut group, mut block)
-            try session.arrived(mut space, mut client, mut all, block[0..count], now)
+            try session.arrived(mut space, mut client, mut all, mut kept, block[0..count], now)
         }
         items.forget_changes(mut all)
     }

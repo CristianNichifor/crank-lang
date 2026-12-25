@@ -34,13 +34,19 @@ fn place_of(at: []u8) -> Place {
     return Place.BadName
 }
 
+// Whether the answer to this request changes nothing.
+pub fn only_reads(asked: ref request.Reader) -> bool {
+    let method = request.method(asked)
+    return method == "GET" or method == "HEAD"
+}
+
 // Add the answer to out, and tell whether the connection ends with it.
 pub fn answer(space: mut Allocator, all: mut items.Items, asked: ref request.Reader, out: mut Buffer(u8)) -> map.Error!bool {
     // The query has no meaning here.
     let at = request.path(asked)
     let method = request.method(asked)
     mut made = reply.Reply { status: 200, allow: "", close: asked.close, head_only: method == "HEAD" }
-    let reads = method == "GET" or method == "HEAD"
+    let reads = only_reads(asked)
     mut said = ""
     match place_of(at) {
         Place.Health {
@@ -118,6 +124,7 @@ pub fn refuse(out: mut Buffer(u8), status: u16) -> mem.Error!void {
         421 { said = "{\"error\":\"no secured connection\"}" }
         431 { said = "{\"error\":\"head too large\"}" }
         501 { said = "{\"error\":\"not supported\"}" }
+        503 { said = "{\"error\":\"too busy\"}" }
         505 { said = "{\"error\":\"not HTTP/1\"}" }
         _ {}
     }

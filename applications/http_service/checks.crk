@@ -2,6 +2,7 @@ module applications.http_service.checks
 
 import "base:mem"
 import "core:map"
+import "project:budget"
 import "project:items"
 import "project:limits"
 import "project:session"
@@ -13,6 +14,7 @@ import "wire:request"
 // What one client gets that writes text in pieces of so many bytes, and closes its side.
 fn talk(space: mut Allocator, all: mut items.Items, text: []u8, piece: usize) -> map.Error!Buffer(u8) {
     let now = time.now(time.test_clock())
+    mut kept = budget.new()
     mut client = try session.new(mut space, now)
     mut got = try buffer.reserve(u8, mut space, 0)
     mut at: usize = 0
@@ -20,13 +22,13 @@ fn talk(space: mut Allocator, all: mut items.Items, text: []u8, piece: usize) ->
         if session.wants_to_send(client) {
             // One byte at a time, as a slow reader takes them.
             try buffer.append(mut got, session.to_send(client)[0..1])
-            try session.taken(mut space, mut client, mut all, 1, now)
+            try session.taken(mut space, mut client, mut all, mut kept, 1, now)
             continue
         }
         assert(session.wants_to_read(client))
         mut end = at + piece
         if end > text.len { end = text.len }
-        try session.arrived(mut space, mut client, mut all, text[at..end], now)
+        try session.arrived(mut space, mut client, mut all, mut kept, text[at..end], now)
         at = end
     }
     return move got
@@ -62,15 +64,16 @@ test "a client that waits is told once to go on" {
     mut heap = system_allocator()
     mut all = try items.new(mut heap)
     let now = time.now(time.test_clock())
+    mut kept = budget.new()
     mut client = try session.new(mut heap, now)
-    try session.arrived(mut heap, mut client, mut all, "PUT /items/a HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n", now)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "PUT /items/a HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n", now)
     assert_equal(session.to_send(client), "HTTP/1.1 100 Continue\r\n\r\n")
     let count = session.to_send(client).len
-    try session.taken(mut heap, mut client, mut all, count, now)
+    try session.taken(mut heap, mut client, mut all, mut kept, count, now)
     assert(session.deadline(client) == now + time.from_millis(limits.REQUEST))
-    try session.arrived(mut heap, mut client, mut all, "1", now)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "1", now)
     assert(!session.wants_to_send(client))
-    try session.arrived(mut heap, mut client, mut all, "2", now)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "2", now)
     assert_equal(session.to_send(client)[0..12], "HTTP/1.1 201")
 }
 
@@ -89,16 +92,17 @@ test "a request that takes too long is refused and one that has not begun is not
     mut heap = system_allocator()
     mut all = try items.new(mut heap)
     let start = time.now(time.test_clock())
+    mut kept = budget.new()
     mut idle = try session.new(mut heap, start)
     assert(session.deadline(idle) == start + time.from_millis(limits.IDLE))
     try session.expired(mut idle, start)
     assert(session.over(idle))
     mut slow = try session.new(mut heap, start)
-    try session.arrived(mut heap, mut slow, mut all, "GET", start)
+    try session.arrived(mut heap, mut slow, mut all, mut kept, "GET", start)
     assert(session.deadline(slow) == start + time.from_millis(limits.REQUEST))
     // More bytes give no more time.
     let later = start + time.from_millis(5)
-    try session.arrived(mut heap, mut slow, mut all, " /", later)
+    try session.arrived(mut heap, mut slow, mut all, mut kept, " /", later)
     assert(session.deadline(slow) == start + time.from_millis(limits.REQUEST))
     try session.expired(mut slow, later)
     assert_equal(session.to_send(slow)[0..12], "HTTP/1.1 408")
@@ -109,13 +113,69 @@ test "a refused client is heard until it closes" {
     mut heap = system_allocator()
     mut all = try items.new(mut heap)
     let now = time.now(time.test_clock())
+    mut kept = budget.new()
     mut client = try session.new(mut heap, now)
-    try session.arrived(mut heap, mut client, mut all, "nothing\r\n\r\n", now)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "nothing\r\n\r\n", now)
     let count = session.to_send(client).len
-    try session.taken(mut heap, mut client, mut all, count, now)
+    try session.taken(mut heap, mut client, mut all, mut kept, count, now)
     assert(!session.over(client) and session.wants_to_read(client) and !session.wants_to_send(client))
-    try session.arrived(mut heap, mut client, mut all, "GET /health HTTP/1.1\r\nHost: h\r\n\r\n", now)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "GET /health HTTP/1.1\r\nHost: h\r\n\r\n", now)
     assert(!session.wants_to_send(client))
-    try session.arrived(mut heap, mut client, mut all, "", now)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "", now)
     assert(session.over(client))
+}
+
+test "the budget gets back what a client held" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut kept = budget.new()
+    mut client = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "PUT /items/a HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\n1", now)
+    assert(budget.used(kept) > 50)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "2", now)
+    assert_equal(session.to_send(client)[0..12], "HTTP/1.1 201")
+    let count = session.to_send(client).len
+    try session.taken(mut heap, mut client, mut all, mut kept, count, now)
+    assert_equal(budget.used(kept), 0)
+    try session.arrived(mut heap, mut client, mut all, mut kept, "GET", now)
+    assert(budget.used(kept) > 0)
+    session.leave(client, mut kept)
+    assert_equal(budget.used(kept), 0)
+}
+
+test "beyond the budget a request that is not whole gets 503 and one that is whole its answer" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut kept = budget.new()
+    // As if other clients held all of it.
+    budget.count(mut kept, 0, limits.WAITING)
+    mut part = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut part, mut all, mut kept, "GET /hea", now)
+    assert_equal(session.to_send(part)[0..12], "HTTP/1.1 503")
+    assert(!session.wants_to_read(part))
+    mut whole = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut whole, mut all, mut kept, "GET /health HTTP/1.1\r\nHost: h\r\n\r\n", now)
+    assert_equal(session.to_send(whole)[0..12], "HTTP/1.1 200")
+}
+
+test "a service that stops answers what has begun and lets the others go" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut kept = budget.new()
+    mut idle = try session.new(mut heap, now)
+    session.stop(mut idle, now)
+    assert(session.lingers(idle))
+    mut half = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut half, mut all, mut kept, "GET /health HTTP/1.1\r\n", now)
+    session.stop(mut half, now)
+    assert(!session.lingers(half) and session.wants_to_read(half))
+    try session.arrived(mut heap, mut half, mut all, mut kept, "Host: h\r\n\r\nGET /health HTTP/1.1\r\nHost: h\r\n\r\n", now)
+    // One answer, and none to the request behind it.
+    assert_equal(session.to_send(half), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}")
+    let count = session.to_send(half).len
+    try session.taken(mut heap, mut half, mut all, mut kept, count, now)
+    assert(session.lingers(half))
 }

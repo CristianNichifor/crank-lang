@@ -1,0 +1,20 @@
+module applications.http_service.budget
+
+import "project:limits"
+
+// One budget for what all clients together make the service keep: requests that are not whole yet
+// and answers that nobody has taken. Items are counted by their own limit.
+
+pub type Budget { private used: usize }
+
+pub fn new() -> Budget { return Budget { used: 0 } }
+pub fn used(budget: ref Budget) -> usize { return budget.used }
+
+// Whether a client that is counted with held bytes may have so many.
+pub fn fits(budget: ref Budget, held: usize, wanted: usize) -> bool {
+    mut most = limits.WAITING
+    if wanted > limits.LITTLE { most -= limits.WAITING / 4 }
+    return budget.used - held + wanted <= most
+}
+
+pub fn count(budget: mut Budget, held: usize, now: usize) { budget.used = budget.used - held + now }
