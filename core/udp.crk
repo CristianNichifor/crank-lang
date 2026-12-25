@@ -4,6 +4,7 @@ import "base:cleanup"
 import "core:host"
 import "core:net"
 import "core:net_address"
+import "core:number"
 
 pub error Error {
     include net.Error,
@@ -62,8 +63,7 @@ export fn send(socket: mut Socket, data: []u8) -> Error!void {
 
 /// Consume one packet. DatagramTooLarge discards it and leaves the destination unchanged.
 export fn receive(socket: mut Socket, into: mut []u8) -> Error!usize {
-    mut capacity = into.len
-    if capacity > max_payload() { capacity = max_payload() }
+    let capacity = number.min(into.len, max_payload())
     try command(mut socket, 2, capacity)
     try status(mut socket.control, Error.ConnectionReadFailed)
     mut length = [2]u8 { 0, 0 }

@@ -1,5 +1,6 @@
 module codec.huffman
 
+import "core:number"
 import "core:sort"
 import "codec:codes"
 
@@ -73,8 +74,7 @@ fn count_lengths(leaves: []u32, longest: usize, per_length: mut [32]u32) {
     // Codes that are too long are cut to longest, which asks for more room than there is.
     mut room: u32 = 0
     for at in 0..used {
-        mut length = depth[parent[at] as usize] as usize + 1
-        if length > longest { length = longest }
+        let length = number.min(depth[parent[at] as usize] as usize + 1, longest)
         per_length[length] += 1
         room += 1 as u32 << (longest - length) as u32
     }
