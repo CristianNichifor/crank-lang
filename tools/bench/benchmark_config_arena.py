@@ -336,6 +336,9 @@ def main():
                            'binary':str(binary), 'source':str(source)}
         except Exception as error:
             parser.error(f'Linux child RSS collection is unavailable: {error}')
+    # As in benchmark_programs.run: time the builds of a compiler that has its bytecode.
+    from scripts.compile_bytecode import compile_bytecode
+    compile_bytecode(ROOT)
     tools=discover_tools()
     before=sources()
     cases_before=verification_fingerprint()
