@@ -21,8 +21,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
+from tools.checks.number_programs import differences  # noqa: E402
 from tools.checks.record_programs import Failed, Scope, World  # noqa: E402
-from tools.checks.task_sharing import first_difference, indented, refusal  # noqa: E402
+from tools.checks.task_sharing import indented, refusal  # noqa: E402
 
 TOGETHER = 11  # accepted cases built as one program: closures of one signature share its enum, dispatcher and destruction
 PRIME = 9973
@@ -345,12 +346,7 @@ def program(cases):
 def expected(cases): return ''.join(line + '\n' for case in cases for line in (f'case {case.index}', *case.printed)) + '0\n'
 
 
-def run(cases, folder):
-    from tools.checks.fuzz_differential import execute
-    wanted = expected(cases)
-    return [f'{name}: {result["status"]}: {first_difference(result["output"].decode(), wanted)}'
-            for name, result in execute(program(cases), Path(folder), steps=20_000_000).items()
-            if result != {'status': 'exit:0', 'output': wanted.encode()}]
+def run(cases, folder): return differences(program(cases), expected(cases), [], folder, steps=20_000_000)
 
 
 def main(argv=None):

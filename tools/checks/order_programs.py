@@ -27,7 +27,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
 from tools.checks.number_programs import CHOSEN, Trap, differences, indented, native_runs  # noqa: E402
-from tools.checks.task_sharing import first_difference, refusal  # noqa: E402
+from tools.checks.number_programs import first_difference  # noqa: E402
+from tools.checks.task_sharing import refusal  # noqa: E402
 
 TOGETHER = 8  # accepted cases built as one program
 EXPECTED = {'E112', 'E172'}  # an operand writes what another one still reads
