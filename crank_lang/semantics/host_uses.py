@@ -223,7 +223,7 @@ class Libraries:
 def readable(name):
     """A lowered function name as the source spells it: no module, instance or closure number."""
     name = re.sub(r"__(?:ct_\d+_*|closure\d+|for_mut_\d+_*)$", "", re.sub(r"(^|__)m\d+__", r"\1", name))
-    if name.startswith(("closure_body_", "closure_entry_")) or re.match(r"closure\d+__", name): return "closure"
+    if name.startswith(("closure_body_", "closure_entry_")) or re.match(r"closure\d+(?:_\d+)?__", name): return "closure"
     method = re.fullmatch(r"([\w.]+?)__([\w.]+)__(\w+)", name)
     return f"{method[1]}.{method[3]} of {method[2]}" if method and not name.startswith("__") else name
 

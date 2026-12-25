@@ -212,7 +212,7 @@ def _argument(token, name, mutable):
     return Node("prefix", token, "mut", [value]) if mutable else value
 
 
-def _lift(checker, literal, want, number):
+def _lift(checker, literal, want, number, nth=0):
     """Check one literal against `want` and lift its body to a function."""
     seen, captures = set(), []
     for capture in literal.attrs["captures"]:
@@ -251,7 +251,8 @@ def _lift(checker, literal, want, number):
     for n in read:
         if n.value not in declared and _in_scope(checker, n.value):
             checker.fail("E229", f"Closure uses {n.value} without capturing it", n, capture_hint(literal, n.value))
-    name = f"closure{number}__{''.join(c if c.isalnum() else '_' for c in str(checker.current.value))}"
+    # The literals of one call share its number.
+    name = f"closure{number}{'_' + str(nth) if nth else ''}__{''.join(c if c.isalnum() else '_' for c in str(checker.current.value))}"
     # Its stable name counts the literals of one function, not of the program.
     literals = checker.__dict__.setdefault("closure_literals", {})
     literals[checker.current.value] = literals.get(checker.current.value, 0) + 1
@@ -578,7 +579,7 @@ def specialise_call(checker, n, expected=None):
             if key is not None: key.append((p.value, target, tuple(shape)))
         elif arg.kind == "closure":
             key = None
-            lifted, captures = _lift(checker, arg, want, number)
+            lifted, captures = _lift(checker, arg, want, number, lifted_count)
             checker.__dict__.setdefault("display_names", {})[lifted.value] = (
                 f"closure in {_display_name(checker, checker.current.value)}")
             checker.program.children.append(lifted)

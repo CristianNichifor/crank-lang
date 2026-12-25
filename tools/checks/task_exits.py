@@ -209,24 +209,16 @@ def generate(seed, cases=CASES):
     return PRELUDE + "\n".join([*lines, "}", ""])
 
 
-def without_order_of_heap(output):
-    """The interpreter runs the Cleanup bodies of a scope before it releases the plain buffers, so
-    the count inside a Cleanup is compared among the compiled backends only."""
-    return [line.rsplit(" ", 1)[0] if line.startswith("drop ") else line for line in output.decode().splitlines()]
-
-
 def problems(results):
     """What is wrong with {backend: {'status', 'output'}} of a generated program."""
     found = []
-    expected = without_order_of_heap(results["interpreter"]["output"])
-    native = results["native"]["output"]
+    expected = results["interpreter"]["output"].decode().splitlines()
     for name, result in results.items():
         if result["status"] != "exit:0": found.append(f"{name}: {result['status']}")
-        lines = without_order_of_heap(result["output"])
+        lines = result["output"].decode().splitlines()
         if lines != expected:
             at = next((i for i, pair in enumerate(zip(lines, expected)) if pair[0] != pair[1]), min(len(lines), len(expected)))
             found.append(f"{name}: line {at + 1} is {lines[at:at + 1]}, the interpreter has {expected[at:at + 1]}")
-        elif name != "interpreter" and result["output"] != native: found.append(f"{name}: another cleanup order than native")
         found += [f"{name}: {line}" for line in lines if line.startswith("case_") and not line.endswith(" live 0")][:3]
     half = len(expected) // 2
     if expected[:half] != expected[half:]: found.append("the two executors print different lines")
