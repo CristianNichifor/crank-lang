@@ -22,7 +22,7 @@ INPUTS = ('crank', 'crank-stream', 'crank.py', 'crank_lang', 'base', 'core',
 # tests/test_local_install.py compares this list with the catalogue.
 DOCS = ('docs/design/design-order.md', 'docs/reference/agent-quick-reference.md',
         'docs/reference/borrowed-dispatch.md', 'docs/reference/c-interop.md',
-        'docs/reference/checked-docs.md', 'docs/reference/iteration.md',
+        'docs/reference/checked-docs.md', 'docs/reference/collections.md', 'docs/reference/iteration.md',
         'docs/reference/resource-profiles.md', 'docs/reference/stored-views.md',
         'docs/reference/wasm-workers.md')
 
