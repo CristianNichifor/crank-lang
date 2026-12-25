@@ -3,7 +3,7 @@ import "core:net"
 
 fn unavailable(grants: mut net.Grants, slot: u8) -> bool {
     let conn = net.claim_grant(mut grants, slot) catch |why| {
-        return why == net.Error.NotGranted
+        return why == net.Error.ConnectionNotGranted
     }
     net.discard_grant(move conn)
     return false

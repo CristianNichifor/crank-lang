@@ -49,12 +49,12 @@ fn resume(grants: mut net.Grants, first: mut net.GrantedConnection, second: mut 
         let ready = try net.wait_grants_interruptible(mut grants, interest, ref signal, clock, time.from_seconds(3))
         if ready.readable % 2 == 1 {
             let count = try net.try_read_grant(mut first, mut bytes)
-            if count != 1 or bytes[0] != 'a' { fail Error.ReadFailed }
+            if count != 1 or bytes[0] != 'a' { fail Error.ConnectionReadFailed }
             pending -= 1
         }
         if ready.readable >= 2 {
             let count = try net.try_read_grant(mut second, mut bytes)
-            if count != 1 or bytes[0] != 'b' { fail Error.ReadFailed }
+            if count != 1 or bytes[0] != 'b' { fail Error.ConnectionReadFailed }
             pending -= 2
         }
     }

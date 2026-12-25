@@ -98,7 +98,7 @@ channel. Guest writes to standard output, including `print`, go to local
 stderr. On POSIX those writes go to local stdout.
 
 A project must allow the `network` effect. Permission alone supplies no
-connection. Ordinary execution without a grant returns `NotGranted` from
+connection. Ordinary execution without a grant returns `ConnectionNotGranted` from
 `net.take`. The launcher rejects network programs without `--network`
 and rejects `--network` for programs without a network effect.
 

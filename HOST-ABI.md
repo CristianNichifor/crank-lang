@@ -149,7 +149,7 @@ program order. `print` retains its existing capability-free diagnostic behavior;
 Both hosted Wasm backends use synchronous `env` imports for
 [`core:net`](docs/reference/net.md). The host supplies one channel per
 instance and retains control of any sockets. An instance without a grant gets
-`net.Error.NotGranted`. The library needs the `network` permission when a
+`net.Error.ConnectionNotGranted`. The library needs the `network` permission when a
 permissions table is present. Freestanding Wasm and component builds
 reject the import with E209. WASI Preview 1 uses the separate
 [WASI socket](#wasi-socket) adapter when explicitly enabled.
@@ -165,7 +165,7 @@ reject the import with E209. WASI Preview 1 uses the separate
 
 One claim attempt consumes the grant, including a failed attempt.
 A valid mode that differs from the guest request causes the guest to
-close the channel and report `NotGranted`. Modes 1 and 2 use the
+close the channel and report `ConnectionNotGranted`. Modes 1 and 2 use the
 [launcher protocol](core/net.crk) for endpoint negotiation. The host
 must validate the requested direction and exact numeric endpoints before
 opening a socket. Only mode 0 starts with application bytes.
@@ -185,7 +185,7 @@ The guest may close the channel once the operations finish. Runner
 cleanup releases an unclosed channel after the workers have stopped.
 
 A single read or write transfers at most 65,536 bytes. Counts can be
-short. A nonempty write returning zero fails with `WriteFailed`.
+short. A nonempty write returning zero fails with `ConnectionWriteFailed`.
 The guest skips empty transfers. Batch payloads are limited to 65,535
 bytes per command by their separate two-byte length field.
 

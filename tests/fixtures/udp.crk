@@ -31,7 +31,7 @@ fn packets(socket: mut udp.Socket) -> udp.Error!i32 {
 fn main(system: host.Host) -> i32 {
     let peer = net_address.parse_endpoint("127.0.0.1:8080") catch return 1
     mut socket = udp.connect(move system, peer) catch |why| {
-        if why == udp.Error.NotGranted { return 77 }
+        if why == udp.Error.ConnectionNotGranted { return 77 }
         return 2
     }
     let result = exchange(mut socket) catch 3

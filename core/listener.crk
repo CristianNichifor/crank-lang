@@ -38,12 +38,12 @@ pub type Peer { private slot: u8, private turn: u64 }
 /// One watched peer that is ready.
 pub type Event { peer: Peer, readable: bool, writable: bool }
 
-/// Take the listener that the launcher granted with `--listen`. `NotGranted` without
+/// Take the listener that the launcher granted with `--listen`. `ConnectionNotGranted` without
 /// the grant; `Unavailable` where the backend has no listener.
 export fn open(system: host.Host) -> Error!Listener {
     let places = host_net_listen(0)
     if places == -5 { fail Error.Unavailable }
-    if places < 1 or places > PLACES as i32 { fail Error.NotGranted }
+    if places < 1 or places > PLACES as i32 { fail Error.ConnectionNotGranted }
     return Listener { grants: net.take_grants(move system), places: places as usize, kept: [8]bool { repeat false }, turns: [8]u64 { repeat 0 }, reads: 0, writes: 0, first: 0 }
 }
 
@@ -56,7 +56,7 @@ export fn accept(door: mut Listener) -> Error!net.GrantedConnection {
     let at = host_net_listen(1)
     if at == -2 { fail Error.WouldBlock }
     if at == -3 { fail Error.Full }
-    if at < 0 { fail Error.OpenFailed }
+    if at < 0 { fail Error.ConnectionOpenFailed }
     return claimed(mut door, at)
 }
 
@@ -64,7 +64,7 @@ export fn accept(door: mut Listener) -> Error!net.GrantedConnection {
 fn claimed(door: mut Listener, at: i32) -> Error!net.GrantedConnection {
     return net.claim_grant(mut door.grants, at as u8) catch {
         let ignored = host_net_grant_close(at)
-        fail Error.OpenFailed
+        fail Error.ConnectionOpenFailed
     }
 }
 
@@ -74,8 +74,8 @@ export fn accept_wait(door: mut Listener, timeout_ms: i32) -> Error!net.GrantedC
     let at = host_net_listen(1)
     if at >= 0 { return claimed(mut door, at) }
     if at == -3 { fail Error.Full }
-    if at != -2 { fail Error.OpenFailed }
-    if host_net_grant_wait(65536, timeout_ms) < 0 { fail Error.NotGranted }
+    if at != -2 { fail Error.ConnectionOpenFailed }
+    if host_net_grant_wait(65536, timeout_ms) < 0 { fail Error.ConnectionNotGranted }
     return accept(mut door)
 }
 
@@ -137,7 +137,7 @@ export fn read(door: mut Listener, peer: Peer, into: mut []u8) -> Error!usize {
     if into.len == 0 { return 0 }
     let count = host_net_grant_read(peer.slot as i32, mut into)
     if count == -2 { fail Error.WouldBlock }
-    if count < 0 { fail Error.ReadFailed }
+    if count < 0 { fail Error.ConnectionReadFailed }
     return count as usize
 }
 
@@ -147,7 +147,7 @@ export fn write(door: mut Listener, peer: Peer, data: []u8) -> Error!usize {
     if data.len == 0 { return 0 }
     let count = host_net_grant_write(peer.slot as i32, data)
     if count == -2 { fail Error.WouldBlock }
-    if count <= 0 { fail Error.WriteFailed }
+    if count <= 0 { fail Error.ConnectionWriteFailed }
     return count as usize
 }
 
@@ -155,7 +155,7 @@ export fn write(door: mut Listener, peer: Peer, data: []u8) -> Error!usize {
 export fn close_peer(door: mut Listener, peer: Peer) -> Error!void {
     if !live(ref door, peer) { fail Error.Gone }
     forget(mut door, peer)
-    if host_net_grant_close(peer.slot as i32) != 0 { fail Error.CloseFailed }
+    if host_net_grant_close(peer.slot as i32) != 0 { fail Error.ConnectionCloseFailed }
 }
 
 /// Say what the next wait looks at for this peer. A name that is not live is ignored.
@@ -177,7 +177,7 @@ export fn wait(door: mut Listener, incoming: bool, events: mut []Event, timeout_
     if incoming { mask += 65536 }
     if mask == 0 { return 0 }
     let ready = host_net_grant_wait(mask, timeout_ms)
-    if ready < 0 { fail Error.NotGranted }
+    if ready < 0 { fail Error.ConnectionNotGranted }
     // Start after the place that was first the last time, so that a short list starves nobody.
     mut count: usize = 0
     let start = door.first

@@ -58,7 +58,7 @@ lengths, success counts, IPv4 slot padding or unknown status codes.
 
 | Status | Error | Meaning |
 | --- | --- | --- |
-| 1 | NotGranted | Request refused. The launcher also fails if the guest handles the refusal. |
+| 1 | ConnectionNotGranted | Request refused. The launcher also fails if the guest handles the refusal. |
 | 2 | LookupFailed | Resolver or worker failure, mismatched family, scoped address or mapped IPv6 answer |
 | 3 | NoAddress | Name unknown or no answer for this family |
 | 4 | TooMany | More than eight distinct answers |

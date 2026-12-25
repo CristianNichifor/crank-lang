@@ -140,7 +140,7 @@ class WasmNetworkTests(unittest.TestCase):
                     if mismatch:
                         self.assertNotEqual(result.returncode, 0)
                         self.assertIn(b'differs from next grant', result.stderr)
-                        self.assertIn(b'NotGranted', result.stdout + result.stderr)
+                        self.assertIn(b'ConnectionNotGranted', result.stdout + result.stderr)
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(next_reply.result(), b'\0\xff')
@@ -160,7 +160,7 @@ class WasmNetworkTests(unittest.TestCase):
                 result = launch(command(self.path, backend, refused, '--network', '--guest-dial',
                                         '--also-peer', second))
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(b'OpenFailed', result.stdout + result.stderr)
+                self.assertIn(b'ConnectionOpenFailed', result.stdout + result.stderr)
                 self.assert_uncontacted(server)
 
     def test_missing_network_and_mismatched_single_grant_do_not_connect(self):
