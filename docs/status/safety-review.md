@@ -128,6 +128,16 @@ runs a fixed set of seeds, and shows that a rule without the record's own storag
 is found. On 2026-12-25 it ran 1,000 programs on the interpreter, native with
 sanitizers, release, Clang Wasm and Direct Wasm: 672 accepted, 328 refused, no finding.
 
+## Random views of fields beside writes of others
+
+`tools/checks/field_views.py` writes random programs that keep slices and `ref`s of some
+fields of a record, also through calls, and write or lend others. In 6 of 10 programs one
+or two places come from the other side. Its model knows for each view whether its storage
+was written since, and what each read prints. `tests/test_field_views.py` runs a fixed set
+of seeds, and shows that a rule that looks at one of two fields is found. On 2026-12-25 it
+ran 1,300 programs on the interpreter, native with sanitizers, release, Clang Wasm and
+Direct Wasm: 794 accepted, 506 refused, no finding.
+
 ## Random programs about ownership
 
 `tools/checks/ownership_programs.py` writes random programs about moves, partial

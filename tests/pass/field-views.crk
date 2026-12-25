@@ -1,0 +1,99 @@
+// What a call returns borrows the fields that its arguments name, not their whole record.
+import "base:mem"
+
+type Item { name: [3]u8, count: usize }
+type Inner { leaf: Buffer(u8), n: usize }
+type Page { leaf: Buffer(u8), last: Buffer(u8), inner: Inner, items: Buffer(Item), n: usize }
+type Reader { text: []u8, out: Buffer(u8), at: usize }
+
+fn key(leaf: []u8, n: usize) -> []u8 { return leaf[0..n] }
+fn longer(a: []u8, b: []u8) -> []u8 {
+    if a.len > b.len { return a }
+    return b
+}
+fn first_of(a: []u8, b: []u8) -> []u8 { return a }
+fn turns(a: []u8, b: []u8, n: usize) -> []u8 {
+    if n == 0 { return a }
+    return turns(b, a, n - 1)
+}
+fn same(comptime T: Type, v: []T) -> []T { return v }
+fn checked(v: []u8, n: usize) -> mem.Error![]u8 {
+    if n > v.len { fail mem.Error.OutOfMemory }
+    return v[0..n]
+}
+fn inside(i: ref Inner) -> []u8 { return view(i.leaf) }
+fn item(items: ref Buffer(Item), at: usize) -> ref Item { return ref items[at] }
+fn add(n: mut usize, i: ref Item) { n += i.count }
+fn put(v: []u8, b: mut Buffer(u8)) -> mem.Error!void {
+    buffer.truncate(mut b, 0)
+    try buffer.append(mut b, v)
+}
+
+fn as_arguments(p: mut Page) -> mem.Error!void {
+    try buffer.append(mut p.last, key(p.leaf, 2))
+    try buffer.append(mut p.last, view(p.leaf))
+    print("append", p.last.len)
+    try put(key(view(p.leaf), 2), mut p.last)
+    try put(longer(view(p.leaf), inside(p.inner)), mut p.last)
+    print("put", p.last.len, p.last[3])
+    try put(same(turns(view(p.leaf), inside(p.inner), 3)), mut p.last)
+    print("turns", p.last.len, p.last[0])
+    try buffer.append(mut p.last, try checked(view(p.leaf), 3))
+    add(mut p.n, item(p.items, 1))
+    print("add", p.last.len, p.n)
+}
+
+fn kept(p: mut Page) -> mem.Error!void {
+    let two = key(view(p.leaf), 2)
+    let part = two[1..]
+    let slice = p.leaf[1..3]
+    let long = first_of(view(p.leaf), view(p.last))
+    let deep = inside(p.inner)
+    let second = item(p.items, 1)
+    p.n = 10
+    p.last[0] = 77
+    buffer.truncate(mut p.last, 1)
+    try buffer.append(mut p.last, two)
+    try buffer.append(mut p.last, second.name[0..3])
+    print("kept", two[1], part[0], slice[1], long.len, deep[0], second.count, p.n, p.last.len)
+    for x in two {
+        p.n += x as usize
+        try buffer.push(mut p.last, x)
+    }
+    for x in key(view(p.leaf), 3) { p.n += x as usize }
+    defer print("deferred", two[0])
+    p.n += 1
+    print("loops", p.n, p.last.len)
+}
+
+fn elements(p: mut Page) {
+    for mut i in p.items {
+        let name = key(i.name[0..], 2)
+        i.count += 1
+        p.n += name[1] as usize
+        print("item", name[0], i.count, p.n)
+    }
+}
+
+fn beside_a_view(r: mut Reader) -> mem.Error!void {
+    let word = key(r.text[r.at..], 2)
+    r.at += 2
+    try buffer.append(mut r.out, word)
+    try buffer.append(mut r.out, key(r.text, r.at))
+    print("reader", word[0], r.at, r.out.len, r.out[2])
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let inner = Inner { leaf: try buffer.fill(mut heap, 3, 6 as u8), n: 0 }
+    mut p = Page {
+        leaf: try buffer.fill(mut heap, 4, 5 as u8), last: try buffer.fill(mut heap, 1, 9 as u8), inner: move inner,
+        items: try buffer.fill(mut heap, 2, Item { name: [3]u8 { 1, 2, 3 }, count: 4 }), n: 0,
+    }
+    p.leaf[1] = 8
+    try as_arguments(mut p)
+    try kept(mut p)
+    elements(mut p)
+    mut r = Reader { text: "abcd", out: try buffer.reserve(u8, mut heap, 0), at: 0 }
+    try beside_a_view(mut r)
+}

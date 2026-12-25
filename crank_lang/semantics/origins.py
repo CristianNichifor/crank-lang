@@ -4,7 +4,7 @@ Returned records with writable fields can borrow mut slice parameters. Local vie
 pin all possible backing bindings until their final use. The analysis is deliberately
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
-from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, dyn_loan_result, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from crank_lang.frontend.frontend import BOOL, KEPT_VIEW, NUMBERS, VOID, dyn_loan_result, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from crank_lang.semantics.arena_provenance import scc_order
 from crank_lang.semantics.liveness import effective_live, expression_children
 from crank_lang.semantics.ownership import affine, owns
@@ -74,6 +74,8 @@ class Origins:
         self.held_partial = {}
         self.path_views = set()
         self.ref_places = {}
+        self.view_places, self.result_places = {}, {}
+        self.keeps_view = None
         self.access_paths = {}
         self.place_nodes = {}  # a name -> the whole place it starts, for task_loans.py
         self.iteration_paths = {}
@@ -231,11 +233,16 @@ class Origins:
         return identity if (identity in self.view_records and self.is_value(identity)
                             and self.reads_only(self.info[identity]["type"])) else None
 
-    def beyond(self, holder, alone):
-        """Whether the live value holder is out of reach of a write of the record alone. A slice of storage
-        inside the record has the record among its origins; one of what the record's views show has not."""
-        return (alone is not None and alone not in self.views[holder] and self.is_value(holder)
-                and self.reads_only(self.info[holder]["type"]))
+    def pinned_by(self, holder, alone):
+        """The storage that the live value holder pins against a write of the record alone: only the record. A slice
+        of storage inside the record has the record among its origins; one of what the record's views show has not."""
+        held = self.views[holder]
+        return held & {alone} if alone is not None and self.is_value(holder) and self.reads_only(self.info[holder]["type"]) else held
+
+    def shows(self, node):
+        """Whether the value of node is a view, which a let binding keeps."""
+        ty = node.attrs.get("resolved")
+        return ty is not None and (ty.name == "slice" or borrowed_type(ty) or self.view_value(ty) or self.view_result(ty))
 
     def keeps_storage(self, node):
         """Whether passing node by address points at a temporary that its statement destroys."""
@@ -433,10 +440,11 @@ class Origins:
             # scalar fields are mutable; writes through the record itself pass.
             if (identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents
                     and identity not in self.path_views and not (self.taken and identity in self.view_records and self.beside(identity, node))
-                    and not (identity in self.ref_places and self.beside_ref(identity, node))
-                    and not self.beyond(identity, alone)):
-                result.update(self.views[identity])
-                if holders is not None: holders[identity] = self.views[identity]
+                    and not (identity in self.ref_places and self.beside_ref(identity, node))):
+                held, known = self.pinned_by(identity, alone), self.view_places.get(identity)
+                if known and (place := self.access_path(node)) is not None: held = held - self.apart(known, place[1:])
+                result.update(held)
+                if holders is not None and held: holders[identity] = held
             if identity in self.redirects and not self.redirects[identity][1]: result.update(self.redirects[identity][0])
         return result
 
@@ -555,16 +563,34 @@ class Origins:
         # path node reaches: f(mut p.right, p.left[0]) touches disjoint places.
         partial = self.partial if partial is None else partial
         if not roots or not partial: return set()
-        place = self.node_path(node)
-        if place is None: return set()
-        return {root for root in roots if root in partial and all(
-            self.places_disjoint(place, held) for held in partial[root])}
+        place, known = self.node_path(node), self.view_places.get(self.place_identity(node)) if self.view_places else None
+        return {root for root in roots if root in partial and (
+            place is not None and all(self.places_disjoint(place, held) for held in partial[root])
+            or known and root in known and all(self.places_disjoint(shown, held) for shown in known[root] for held in partial[root]))}
 
     def field_argument(self, node):
         # A field place that the checker marked, the element alias of an
         # iteration that walks one field path, or a local ref made from a field.
         return (node.attrs.get("field_place") or (node.kind == "name" and node.attrs.get("binding") in self.iteration_paths)
                 or self.ref_places and self.place_identity(node) in self.ref_places)
+
+    def places(self, node, roots):
+        """root -> the field places through which alone the view node shows storage of that root, or what
+        the root borrows. A root that is left out may be shown at any place."""
+        while node.kind == "prefix" and node.value in {"ref", "try"}: node = node.children[0]
+        base = node
+        while base.kind in {"member", "index", "slice", "deref"} or base.kind == "prefix" and base.value == "try": base = base.children[0]
+        if base.kind == "call": return self.result_places.get(id(base), {})
+        if base.kind != "name": return {}
+        known = self.view_places.get(base.attrs.get("binding"))
+        if known is not None: return known
+        place = self.node_path(node) if self.field_argument(node) else None
+        if place is None or not place[1]: return {}
+        return dict.fromkeys(roots & self.lent_roots(place), (place,))
+
+    def apart(self, known, place):
+        """The roots of a view with these places whose storage it shows only beside place."""
+        return {root for root, shown in known.items() if all(self.places_disjoint(place, held) for held in shown)}
 
     def reached_roots(self, place):
         # The storage root a place resolves to: itself, or through element
@@ -612,7 +638,7 @@ class Origins:
         overlap = (roots & exclusive) - self.settled
         if overlap and overlap - self.excused(overlap, node):
             self.fail("E172", "Read overlaps an exclusive argument or active mutation", node,
-                      "Bind the value with let before the call.")
+                      KEPT_VIEW if self.keeps_view else "Bind the value with let before the call.")
 
     def write_path(self, node):
         # The binding and field path a write reaches: a field place, or the
@@ -663,7 +689,7 @@ class Origins:
         roots = roots - {STATIC} | ({through} if through in self.view_records else set())
         alone = self.written_alone(through) if self.enforce and self.view_records else None
         pins = [r for r in sorted(self.live & self.active & self.view_records)
-                if r != through and roots & self.views[r] and not self.beyond(r, alone) and not (self.taken and self.beside(r, node))] if self.enforce and self.view_records else []
+                if r != through and roots & self.pinned_by(r, alone) and not (self.taken and self.beside(r, node))] if self.enforce and self.view_records else []
         if pins:
             notes = self.loan_notes(roots & self.views[pins[0]], pins[0])
             if pins[0] in self.mut_results:
@@ -853,6 +879,7 @@ class Origins:
                 if mutable: self.require_writable_redirect(value)
                 if fields[name].get("dyn_mut"):
                     exclusive = exclusive | found
+                    self.partial = {root: held for root, held in self.partial.items() if root not in found}
                     mutable = True
                 if fields[name].get("dyn_trait") or fields[name]["type"].name == "slice" or self.view_value(fields[name]["type"]):
                     others = {**written, **viewed} if mutable else written
@@ -940,10 +967,12 @@ class Origins:
         writes = set(exclusive)
         # Roots held or written only by subslices the checker proved disjoint.
         span_held, span_writes = {}, {}
-        # Field paths are tracked only for roots this call's own arguments hold;
-        # a nested call sees every outer root as whole.
+        # Field paths of the roots that arguments lend. What an outer call lends is
+        # apart from a nested argument too: its callee has not started either.
         outer_partial, outer_held_partial = self.partial, self.held_partial
-        self.partial, self.held_partial = {}, {}
+        self.partial, self.held_partial = outer_partial.copy(), {}
+        outer_keeps, keeps = self.keeps_view, self.keeps_view is None or self.keeps_view and self.shows(node)
+        shown = {} if self.enforce and (name == "view" or name in self.summaries) else None
         outer_settled, outer_waiting, outer_rewritten = self.settled, self.waiting, self.rewritten
         actual_origins, lenders = [], []
         type_operand = TYPE_OPERAND_POSITIONS.get(name)
@@ -973,8 +1002,10 @@ class Origins:
                 lent = set().union(*(roots for _, _, roots in lenders))
                 self.rewritten = {name: roots - lent for name, roots in outer_rewritten.items()}
                 if not argument.attrs.get("settled_read"): self.settled = outer_settled - lent
+            self.keeps_view = keeps and (is_view or not function and self.shows(actual))
             roots = self.expression(actual, seen_held, seen_writes)
             actual_origins.append(roots)
+            if shown is not None: shown[index] = self.places(actual, roots)
             if writes_trait:
                 # Pin the descriptor as well as its backing storage. A loan
                 # through a child view also suspends each forwarding parent.
@@ -991,10 +1022,12 @@ class Origins:
                     if self.enforce and roots & (held | writes):
                         self.fail("E172", "Exclusive trait arguments overlap another live loan", argument)
                     writes.update(roots)
+                    for root in roots: self.partial.pop(root, None)
                     lenders.append((actual, parameter, roots))
                 else:
                     self.check_read(roots, writes, argument)
                     held.update(roots)
+                    for root in roots: self.held_partial.pop(root, None)
             if mutable:
                 self.require_writable_redirect(actual)
                 outer_calling, self.calling = self.calling, node
@@ -1016,16 +1049,17 @@ class Origins:
                 # the entire call, including evaluation of later arguments.
                 if is_view or inspected:
                     if base is not None or span_held: self.track_spans(span_held, roots, held, base)
-                    place = self.node_path(actual) if self.field_argument(actual) else None
+                    found = self.places(actual, roots)
                     for root in roots:
-                        if place is not None and place[1] and root in self.lent_roots(place) and (root not in held or root in self.held_partial):
-                            self.held_partial[root] = self.held_partial.get(root, ()) + (place,)
+                        if root in found and (root not in held or root in self.held_partial):
+                            self.held_partial[root] = self.held_partial.get(root, ()) + found[root]
                         else:
                             self.held_partial.pop(root, None)
                     held.update(roots)
                 if self.ir_drops: self.wait(actual, roots)
             self.settled, self.rewritten = outer_settled, outer_rewritten
         self.partial, self.held_partial, self.waiting = outer_partial, outer_held_partial, outer_waiting
+        self.keeps_view = outer_keeps
         if self.enforce and "task_spawn" in node.attrs: lend_to_task(self, node, function, arguments, actual_origins)
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
@@ -1044,10 +1078,12 @@ class Origins:
             return set().union(*(roots for param, roots in zip(function.attrs["params"], actual_origins)
                                  if param.attrs.get("readonly") or param.attrs["mutable"] or param.attrs.get("dyn_trait")))
         # A local trait view borrows the maker’s sole, named receiver.
+        if name == "view" and shown: self.result_places[id(node)] = shown[0]
         if name in {"view", "arena_from_slice", "allocator_of"} or node.attrs.get("dyn_local") or node.attrs.get("dyn_made"):
             return actual_origins[0]
         if name in self.summaries:
             result = set() if self.enforce or self.summaries[name] else {UNKNOWN}
+            found, whole = {}, set()  # the places of the result, and the roots it may show at any place
             for index in self.summaries[name]:
                 if index < 0:
                     result.add(STATIC if index == STATIC else TEMPORARY)
@@ -1056,9 +1092,15 @@ class Origins:
                     # The record ends with the call, but what its views show does not: a write must still see it.
                     result.update(actual_origins[index] | {TEMPORARY})
                 else:
-                    result.update(actual_origins[index] - (self.beside_view(arguments[index]) if self.rebinding else set()))
+                    lent = actual_origins[index] - (self.beside_view(arguments[index]) if self.rebinding else set())
                     owner = self.place_identity(arguments[index])
-                    if owner is not None and self.lends_itself(function, index, owner): result.add(owner)
+                    if owner is not None and self.lends_itself(function, index, owner): lent = lent | {owner}
+                    result.update(lent)
+                    if shown is None: continue
+                    held = shown.get(index, {})
+                    whole |= lent - held.keys()
+                    for root in lent & held.keys(): found[root] = found.get(root, ()) + held[root]
+            if shown is not None and "indirect" not in node.attrs: self.result_places[id(node)] = {root: at for root, at in found.items() if root not in whole}
             return result
         return {TEMPORARY} if node.attrs["resolved"].name in {"array", "buffer"} else set()
 
@@ -1280,7 +1322,11 @@ class Origins:
                 if field_place and roots == {place[1]}:
                     self.loan_paths = {**self.loan_paths, place[1]: self.loan_paths.get(place[1], ()) + (place[2],)}
                 else:
-                    self.forced_loans.update(roots)
+                    # A view of fields that a local or a call gives keeps those fields too.
+                    shown = self.places(source, roots)
+                    fields = {root: tuple(held[1] for held in shown[root]) for root in roots & shown.keys() if all(held[0] == root for held in shown[root])}
+                    if fields: self.loan_paths = {**self.loan_paths, **{root: self.loan_paths.get(root, ()) + paths for root, paths in fields.items()}}
+                    self.forced_loans.update(roots - fields.keys())
                     # What it walks was read from this record, which stays as it is (written_alone).
                     held = self.place_identity(source)
                     if held in self.view_records and roots - {STATIC}: self.forced_loans.add(held)
@@ -1357,6 +1403,9 @@ class Origins:
                     lent = self.ref_place(node.children[0])
                     if lent: self.ref_places[node.attrs["binding"]] = lent
                     else: self.ref_places.pop(node.attrs["binding"], None)
+                    shown = {} if node.attrs.get("mut_result") or "dyn_trait" in node.attrs else self.places(node.children[0], roots)
+                    if shown: self.view_places[node.attrs["binding"]] = shown
+                    else: self.view_places.pop(node.attrs["binding"], None)
                     if node.attrs.get("dyn_mut"):
                         # The maker has checked the initial exclusive lend. Keep it
                         # live until the last use, including deferred method calls.
@@ -1567,6 +1616,9 @@ class Origins:
         self.lent_by = {}  # a binding -> (lending_places, apart)
         self.taken = {}  # a view record or mut result -> the places that hold all it reaches (taken_places)
         self.ref_places = {}  # a local ref -> the field place it was made from
+        self.view_places = {}  # a local slice or ref -> its places (places)
+        self.result_places = {}  # a call that returns a view -> its places
+        self.keeps_view = None  # in a call: whether the value being read ends up in the view it gets
         # Bindings that an assignment sets again; walked only when a view record is made (rebound_bindings).
         self.rebound, self.rebound_roots = None, function.children
         self.field_writes, self.writes = {}, {}  # a record literal -> {mut field: roots}, a binding -> all of them

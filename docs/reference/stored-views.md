@@ -82,6 +82,11 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
   views still refuse the lend (E172, E715). So does any other view when the record has a
   `mut []T` field, a trait view, an atomic cell, a closure or an allocator. A `mut`
   parameter is not covered: one id stands for the record and for what its views borrow.
+- **Views of one field.** `let first = key(view(p.leaf), 2)` holds `p.leaf`, so
+  `p.last` may be written and lent meanwhile. The summary of `key` says which
+  arguments can come back; if several can, the slice holds the path of each. An
+  argument that is the whole record (`key_of(p)`), an index with a call in it and a
+  record made from the view hold all of `p`. Elements of one field are not told apart.
 - **Taking a record apart.** A view field bound by a destructuring `let` keeps
   the record's origins, and so does a moved record. An owned or inline field
   (`Buffer(T)`, `[N]T`, a record) lives in the record: a view of it has the

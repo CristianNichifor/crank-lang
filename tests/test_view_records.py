@@ -26,9 +26,11 @@ class ViewRecordTests(unittest.TestCase):
                 self.assertEqual(run.stdout.splitlines(), PRINTED)
 
     def test_the_random_programs_find_a_rule_that_forgets_own_storage(self):
+        right = Origins.pinned_by
         def forgets(self, holder, alone):
-            return alone is not None and self.is_value(holder) and self.reads_only(self.info[holder]['type'])
-        with patch.object(Origins, 'beyond', forgets):
+            held = right(self, holder, alone)
+            return held if held is self.views[holder] else set()
+        with patch.object(Origins, 'pinned_by', forgets):
             found = [finding for seed in range(40) for _, finding in [programs.examine(seed, ())] if finding]
         self.assertTrue(any('after its storage was written' in finding for finding in found), found)
 

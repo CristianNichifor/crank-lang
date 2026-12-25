@@ -1149,6 +1149,10 @@ def expression_children(node):
     return node.children
 
 
+# A let ends the read of a number, but a view that is bound still refers to the storage.
+KEPT_VIEW = "A let does not help here: the view would still refer to this storage. Pass only the field that is read, or copy what the view shows first."
+
+
 def operand_nodes(node):
     """The children of a checked expression, and the values of the fields of a record literal."""
     fields = node.attrs.get("fields") if node.kind == "record" else None
@@ -4718,6 +4722,44 @@ class Checker(ViewTypes):
             if any((base.value in self.read_roots(c) or self.mentions(c, base.value)) and not self.plain_operand(c) for c in node.children[1:]): return ()
             node = node.children[0]
         return path
+    def shown_places(self, n):
+        """The field places, as (name, path), that an argument reaches: its own, or for a call that
+        returns a slice or a ref those of all its arguments. An empty path is the whole value."""
+        found, pending = [], [n]
+        while pending:
+            item = pending.pop()
+            if "comptime_type" in item.attrs: continue
+            if item.kind == "prefix" and item.value in {"ref", "try"}:
+                pending.append(item.children[0])
+                continue
+            path = self.argument_field_path(item)
+            if path:
+                found.append((self.field_path(item)[0].value, path))
+                continue
+            base = item
+            while base.kind in {"member", "index", "slice", "deref"} or base.kind == "prefix" and base.value == "try": base = base.children[0]
+            if base.kind == "call" and not base.attrs.get("indirect") and base.children[0].kind == "name" and self.shows(base) and (
+                    base.children[0].value == "view" or base.children[0].value in self.functions):
+                pending += base.children[1:]
+                while item is not base:  # its index operands
+                    pending += item.children[1:]
+                    item = item.children[0]
+            elif item.kind in {"binary", "cast"} and self.plain_operand(item): pending += item.children
+            elif item.kind != "literal": found += [(root, ()) for root in self.mentioned_roots(item)]
+        return found
+    def shown_apart(self, left, right, root):
+        """Whether two arguments reach root, or what it lends, only through different fields of one record."""
+        if self.root(left) is not None and self.root(right) is not None: return False
+        def through(n):
+            for name, path in self.shown_places(n):
+                binding = self.slice_binding(name)
+                if name == root or binding is not None and root in (binding.view_sources or ()): yield name, path
+        first, second = list(through(left)), list(through(right))
+        return bool(first) and bool(second) and all(a[0] == b[0] and self.paths_disjoint(a[1], b[1]) for a in first for b in second)
+    def shows(self, n):
+        """Whether the value of an argument is a slice or a ref, which keeps its storage borrowed."""
+        ty = n.attrs.get("resolved")
+        return isinstance(ty, Ty) and (ty.name == "slice" or bool(borrowed_type(ty)) or ty.name == "error" and isinstance(ty.elem, Ty) and (ty.elem.name == "slice" or bool(borrowed_type(ty.elem))))
     def plain_operand(self, n):
         """An index operand made of names, literals, fields and arithmetic only."""
         return n.kind in {"name", "literal", "member", "binary", "cast"} and not any(
@@ -4987,6 +5029,7 @@ class Checker(ViewTypes):
             self.expect_type(want, ty, n.children[0])
             self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
+            if want.name == "slice" and init.kind in {"slice", "member", "index"} and self.argument_field_path(init): init.attrs["field_place"] = True
             sources = self.view_sources(init) if self.view_value(want) or self.view_result(want) else None
             # Resolve the source before introducing a potentially shadowing name.
             source = (self.slice_binding(init.value) if init.kind == "name" and not n.attrs["mutable"]
@@ -5237,6 +5280,7 @@ class Checker(ViewTypes):
             root = self.root(source)
             if root and self.field_path(source)[1] and self.view_free(self.root_type(source)):
                 n.attrs["disjoint_fields"] = True
+            elif not n.attrs["mutable"] and self.argument_field_path(source): source.attrs["field_place"] = True
             old_iteration = self.active_iteration.copy()
             if (n.attrs["mutable"] or (ty.name == "buffer" and not borrowed and not in_place)) and root:
                 if n.value == root: self.fail("E112", "Mutable iteration variable must differ from its collection", n)
@@ -6422,6 +6466,7 @@ class Checker(ViewTypes):
             # mutable place, so no write can reach the read-only data.
             if ty.name == "str": return _BYTE_VIEW
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
+            if self.argument_field_path(args[0]): args[0].attrs["field_place"] = True
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
         if name in {"slab_push", "slab_clear"}:
@@ -6871,6 +6916,7 @@ class Checker(ViewTypes):
                     if old != r or settled or not (explicit or was_mut): continue
                     # Two fields of one record, also where r is what its views borrow (lent_apart).
                     if self.root(old_place) == root and self.paths_disjoint(path, old_path): continue
+                    if self.shown_apart(actual, old_place, r): continue
                     # An inner call that made a new plain value is over: nothing of it stays in use.
                     if not was_mut and taken is not None and self.made_plain(old_place, taken):
                         self.rewritten = True  # lowering makes a constructor or a wrap something else than a call
@@ -6881,6 +6927,7 @@ class Checker(ViewTypes):
                         continue
                     self.fail("E112", f"Overlapping access to {r!r} in call to {name}", arg,
                               "Make an explicit value copy before the call." if explicit and was_mut
+                              else KEPT_VIEW if self.shows(actual) or not explicit and self.shows(old_place)
                               else "Bind the value with let before the call.")
             if bounds: arg.attrs["subslice_span"] = True
             taken = None if explicit or readonly else want
@@ -7125,7 +7172,7 @@ class Checker(ViewTypes):
                 root, path = self.root(place), self.argument_field_path(place)
                 for r in self.report_order(argument, self.shared_roots(argument)):
                     own = self.argument_field_path(argument) if r == self.root(argument) else ()
-                    if r == root and not self.paths_disjoint(own, path):
+                    if r == root and not self.paths_disjoint(own, path) and not self.shown_apart(argument, place, r):
                         self.fail("E112", f"Overlapping access to {r!r} in call to {name}", argument,
                                   "Make an explicit value copy before the call.")
             else:
@@ -7363,8 +7410,10 @@ class Checker(ViewTypes):
     def read_roots(self, n):
         root = self.root(n)
         if root: return {root}
-        result = set()
-        for c in n.children: result |= self.read_roots(c)
+        result, children = set(), n.children
+        # The name of a function is no storage.
+        if n.kind == "call" and children and children[0].kind == "name" and self.slice_binding(children[0].value) is None: children = children[1:]
+        for c in children: result |= self.read_roots(c)
         return result
 
 def compile_source(source):

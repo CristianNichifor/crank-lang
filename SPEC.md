@@ -442,12 +442,14 @@ The arguments of one call apply the same rule. A `mut` argument that names a
 field path of a record (`mut p.right`) holds only that path for the
 call, so another argument may read, view, or mutably pass, a place whose path
 diverges from it (`p.left[0]`, a `[]i32` view of `p.left`, `mut p.count`, or
-the element of an active `for mut item in p.left`). Places under an element
+the element of an active `for mut item in p.left`). What a call returns, a slice
+or a `ref`, reaches the paths of the call's arguments: `put(mut p.last, key(p.leaf, 2))`
+is accepted, and `put(mut p.last, whole(p))` is not, since `whole` may return any part of `p`. Places under an element
 alias compare at the innermost alias both share, so `add(mut pair.count,
-pair.left[0])` and `swap(mut item, mut p.count)` are admitted. Paths are tracked only for
-the call's own arguments: a call nested inside an argument sees each outer
-root whole, unless it is an inner call that may change the root (below). An argument that reaches the whole root (`p`), the same or a
-prefix path overlaps, unless it is a settled read (below): E112 in the
+pair.left[0])` and `swap(mut item, mut p.count)` are admitted. What an outer
+call lends as `mut` keeps its path for the calls nested in its later arguments. What
+it holds read-only they see whole. An inner call that may change the root has a
+rule of its own (below). An argument that reaches the whole root (`p`), the same or a prefix path overlaps, unless it is a settled read (below): E112 in the
 checker, E172 in the origin checker.
 
 The same holds for a record with view fields: `scan(mut p.tokens, p.text)` lends
@@ -471,7 +473,10 @@ holds that path until its last use, and a `mut` result holds the paths of its
 arguments (`let notes = mut notes_of(mut build.plan)` holds `build.plan`). Places
 whose path diverges (`build.records`) can be written and lent meanwhile. The
 same field, a prefix of it and the whole record keep E172 or, for a `mut` result, E715.
-A slice local (`let bytes = view(p.tokens)`) still holds the whole root.
+A slice local holds paths too: that of its place (`let bytes = view(p.tokens)`), or
+those of the arguments that the call it comes from can return. The same goes for a
+`ref` that a call returns and for a read-only `for` over such a view. A record made
+from the view holds the whole root.
 
 A `mut` argument is only an address until the callee starts. Arguments are
 evaluated left to right, so the place, its index operands and its bounds check
