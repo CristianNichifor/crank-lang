@@ -13,42 +13,6 @@ Empty input therefore emits nothing. On invalid input it prints only
 `invalid UTF-8` followed by LF and exits 1. Input, allocation, and output
 failures retain the usual I/O errors.
 
-## Read and append one character
-
-`utf8.decode(data, at)` gives the character at a position of any `[]u8` with its
-size, `utf8.next(data, at)` the position after it, and `utf8.append(mut out, value)`
-appends one to a `Buffer(u8)`. This copies a text and puts U+FFFD where it is broken, as
-Python's `errors="replace"` does:
-
-```crk test
-import "base:mem"
-import "core:utf8"
-
-fn repaired(raw: []u8) -> mem.Error!Buffer(u8) {
-    mut heap = system_allocator()
-    mut text = try buffer.reserve(u8, mut heap, raw.len)
-    mut at: usize = 0
-    while at < raw.len {
-        let found = utf8.decode(raw, at) catch utf8.Scalar { value: 0xfffd, size: 0 }
-        try utf8.append(mut text, found.value)
-        at = utf8.next(raw, at)
-    }
-    return move text
-}
-
-test "broken bytes become one mark" {
-    let text = try repaired([5]u8 { 'a', 0xe2, 0x82, 'b', 0xff })
-    assert_equal(text, "a\ufffdb\ufffd")
-}
-```
-
-- `next` after a failed `decode` passes all bytes that could have begun a
-  character, here `e2 82`, or one byte.
-- `append` writes U+FFFD for a surrogate or a value above U+10FFFF.
-- `decode` and `next` trap when the position is not inside the data.
-
-A text that should be valid is checked faster as a whole, with `validate`.
-
 ## Run
 
 From the repository root, echo a valid input containing a BOM, a NUL byte, and

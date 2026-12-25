@@ -666,22 +666,10 @@ declared `const uint8_t *`.
   is past the end. It walks `os.args`, where each argument ends with a NUL:
   read `bytes.until(arguments, 0, start)` while `start < arguments.len`, then
   add the length of the argument and 1 to `start`.
-- `until_any(data, set, from)` is the same up to the next byte that is one of the
-  bytes in `set: []u8`, and `while_any(data, set, from)` the view of `data` from
-  `from` on as long as its bytes are in `set`. Both are empty when `from` is past
-  the end. An empty set stops nowhere and holds nothing. `until_any` tests eight
-  bytes at a time and its cost grows with the bytes in `set`, so a set is a few
-  bytes: `bytes.until_any(text, "<>&", at)`.
-- `last_index_of(data, byte)` gives the last position as `Option(usize)`.
 - `less(left, right)`: whether `left` comes before `right` in the order of their
   bytes. A prefix of the other comes first.
 - `starts_with(data, prefix)` and `ends_with(data, suffix)`; an empty prefix or
-  suffix always matches. `trim_end(data, set)` is `data` without the bytes of
-  `set` at its end. Trimming ASCII blanks at both ends is `trim_ascii` in
-  `core:views`.
-- `digit_value(byte, base)` gives the value of an ASCII digit as `Option(u8)`, for
-  a `base` from 2 to 36 with letters of either case from 10 on, and `None` for any
-  other byte. A larger `base` is as 36; 1 has the digit `0` alone and 0 has none.
+  suffix always matches. Trimming ASCII blanks is `trim_ascii` in `core:views`.
 - `split(data, separator)` is a value that `for` walks, bound to a name first:
   each part is a view of `data`, and `n` separators give `n + 1` parts, some
   of which may be empty.
@@ -4226,21 +4214,6 @@ Empty input, ASCII NUL, BOM bytes and Unicode noncharacters are valid. Validatio
 performs no normalization or BOM removal and reports no byte offset. It does not
 introduce a Text type or guarantee validity after later mutation of the backing.
 
-One character of any `[]u8` has three functions in the same module:
-
-- `decode(data, at) -> utf8.Error!utf8.Scalar` reads the character that starts at
-  `data[at]`: `value: u32`, its scalar value, and `size: usize`, its 1 to 4 bytes.
-  It fails with `InvalidUtf8` for the same bytes as `validate`, and inside a character.
-- `next(data, at) -> usize` is the position after that character. Broken bytes count
-  together as far as they could have begun a character, and are one byte
-  otherwise, which is how the Unicode Standard and Python replace them by U+FFFD.
-  A loop that takes `next` after a failed `decode` therefore replaces as they do.
-- `append(mut out: Buffer(u8), value: u32) -> mem.Error!void` adds the UTF-8 of a scalar
-  value. A surrogate or a value above U+10FFFF becomes U+FFFD, so valid text stays
-  valid; `scalar` in `core:format` fails for them. When growth fails, `out` is unchanged.
-
-`decode` and `next` trap (R004) unless `at < data.len`.
-
 For chunked input, `utf8_stream.new()` in `core:utf8_stream` creates a
 `Validator`. Each `feed(mut state, chunk)` continues the previous chunk
 without allocating or retaining the input. `valid_bytes(state)` returns
@@ -4274,18 +4247,8 @@ right), writes wider values whole, and fails with `FillNotAscii`
 to a `ByteBuilder` and empties the scratch; growth fails with `mem.Error`
 and leaves the scratch unchanged. `append_u64(mut out, value)` needs no `Writer`:
 it appends the decimal digits to a `Buffer(u8)`, which grows in its own
-allocator; growth fails with `mem.Error` and leaves the buffer unchanged.
-`append(mut out, value)` does the same with the `Describe` of any value, of any
-length: `format.append(mut line, count)` for a `usize`, or a record described
-`from fields`. It fails with `format.AppendError`, which is `format.Error` and
-`mem.Error` together, and then `out` holds what it held. It gives `describe` 32 bytes
-at first and calls it again with up to twice the room as long as it fails with `NoRoom`;
-`out` grows only when all its spare capacity was too little. A handwritten `describe`
-must therefore pass that error on and do nothing but write. When it fails with a
-`NoRoom` of its own, from a scratch that is too small, `append` ends with `OutOfMemory`
-once `out` can grow no more, and `out` keeps that capacity.
-A `str` is described in quotes; its bare bytes are `buffer.append(mut out, text)`.
-A program that does not import the module emits no code from it.
+allocator; growth fails with `mem.Error` and leaves the buffer unchanged. A
+program that does not import the module emits no code from it.
 
 ## Text parsing library
 
