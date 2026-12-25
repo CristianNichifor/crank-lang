@@ -68,14 +68,17 @@ SMOKE = 'tests/pass/native-byte-equality.crk'
 
 def changed_paths():
     # Checkout uses the PR merge result, whose first parent is the tested base.
+    # windows-before-pr.yml has no merge result and names its base.
+    base = os.environ.get('CRANK_CHANGE_BASE') or 'HEAD^1'
+
     def diff(*options):
         return subprocess.check_output(['git', 'diff', '--no-renames', *options], cwd=ROOT).decode('utf-8')
 
-    changed = set(diff('--name-only', '-z', 'HEAD^1', 'HEAD').split('\0')) - {''}
+    changed = set(diff('--name-only', '-z', base, 'HEAD').split('\0')) - {''}
     if 'tests/conftest.py' in changed:
         # A removed platform exclusion makes the referenced module relevant
         # even when the file itself has not changed.
-        patch = diff('--unified=0', 'HEAD^1', 'HEAD', '--', 'tests/conftest.py')
+        patch = diff('--unified=0', base, 'HEAD', '--', 'tests/conftest.py')
         changed.update(re.findall(r'^[+-].*?(tests/test_[\w]+\.py)', patch, re.M))
     return changed
 
