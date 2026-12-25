@@ -1,0 +1,93 @@
+module applications.type_checker.main
+
+import "base:mem"
+import "core:bytes"
+import "core:dir"
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+import "core:path"
+import "project:options"
+import "checker:bundle"
+import "checker:check"
+import "checker:context"
+import "checker:ids"
+import "checker:modules"
+import "checker:parser"
+import "checker:report"
+
+// Checks the types of a program in the small language of the README. The modules
+// that the first file imports are read from its folder. The checker gets texts
+// only: this file is the one that opens files.
+
+error Reading { include fs.Error, include path.Error }
+
+// Why the program stops. What is wrong with the checked program is no failure.
+error Failure {
+    include parser.Stop,
+    include core_host.Error,
+    include Reading,
+    include io.Error,
+    include options.Error,
+}
+
+fn read(root: ref core_host.DirectoryAccess, file: []u8) -> Reading!Buffer(u8) {
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, file)
+    return try dir.read_file(root, mut heap, at)
+}
+
+// Checks the program that starts at the file place and appends the report to out.
+fn check_files(host: ref core_host.Host, place: []u8, brief: bool, out: mut Buffer(u8)) -> Failure!void {
+    mut heap = system_allocator()
+    let file = path.last(place)
+    let root = try dir.open_path(host.anywhere, path.folder(place))
+    defer dir.discard(move root)
+    mut ctx = try context.new(mut heap)
+    let text = try read(root, file)
+    try modules.add(mut ctx, try modules.symbol(mut ctx, file[0..file.len - 5]), text)
+    while true {
+        let wanted = try modules.wanted(mut ctx)
+        if wanted == ids.NO_SYMBOL { break }
+        mut name = try clone(mut heap, context.name(ctx, wanted))
+        try buffer.append(mut name, ".tiny")
+        let found = read(root, name) catch |why| {
+            if why != Reading.NotFound { fail why }
+            try modules.add_missing(mut ctx, wanted)
+            continue
+        }
+        try modules.add(mut ctx, wanted, found)
+    }
+    try check.run(mut ctx)
+    try report.render(ctx, mut out, place[0..place.len - file.len], brief)
+}
+
+fn run(host: ref core_host.Host) -> Failure!i32 {
+    mut heap = system_allocator()
+    let arguments = try os.args(host, mut heap)
+    let wanted = try options.parse(arguments)
+    let place = bytes.until(arguments, 0, wanted.file)
+    mut out = try buffer.reserve(u8, mut heap, 1024)
+    if wanted.bundle {
+        let root = try dir.open_path(host.anywhere, path.folder(place))
+        defer dir.discard(move root)
+        let text = try read(root, path.last(place))
+        try bundle.run(text, wanted.brief, mut out)
+    } else {
+        try check_files(host, place, wanted.brief, mut out)
+    }
+    try io.write_stream(host.stdout, out)
+    if out.len > 0 { return 1 }
+    return 0
+}
+
+// 0 when the program has no problem, 1 when it has one, 2 when the checker stopped
+// or could not read a file.
+fn main(host: core_host.Host) -> Failure!i32 {
+    return run(host) catch |why| {
+        try io.write_stream(host.stderr, "type_checker: ")
+        try io.write_stream(host.stderr, view(error_message(why)))
+        try io.write_stream(host.stderr, "\n")
+        return 2
+    }
+}

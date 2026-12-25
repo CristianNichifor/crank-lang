@@ -1,0 +1,339 @@
+module checker.types
+
+import "base:mem"
+import "checker:ids"
+
+// Every type exists once: two types are the same when their places are. Types of
+// values that are not known yet are variables; unify gives them their types.
+
+pub enum Kind {
+    // A type that is wrong in a way that was said already. It fits every type.
+    Error,
+    Int,
+    Bool,
+    Str,
+    Unit,
+    // A type parameter of an item, by its place in the list of them.
+    Param { owner: ids.ItemId, index: u32 },
+    Var(u32),
+    // A record or an enum with its type arguments, a part of Types.args.
+    Named { item: ids.ItemId, args: ids.List },
+}
+
+pub const ERROR: ids.TypeId = ids.TypeId { at: 0 }
+pub const INT: ids.TypeId = ids.TypeId { at: 1 }
+pub const BOOL: ids.TypeId = ids.TypeId { at: 2 }
+pub const STR: ids.TypeId = ids.TypeId { at: 3 }
+pub const UNIT: ids.TypeId = ids.TypeId { at: 4 }
+
+// A type that holds a type parameter, one that holds a variable and one that holds Error.
+const OPEN: u8 = 1
+const LOOSE: u8 = 2
+const WRONG: u8 = 4
+
+// How deep a type may be. A step takes up to two calls; the interpreter allows 1000.
+pub const DEEPEST: u32 = 40
+
+// How many types one question may look at. Shared parts are looked at once for each
+// place they stand in, so that a type of forty lines could take years without it.
+const MOST_STEPS: u32 = 10000
+
+pub type Types {
+    kinds: Buffer(Kind),
+    // OPEN, LOOSE and WRONG, by type.
+    marks: Buffer(u8),
+    args: Buffer(u32),
+    // Places in kinds plus one, by hash; 0 is free.
+    slots: Buffer(u32),
+    // The types whose arguments are being put together.
+    stack: Buffer(ids.TypeId),
+    // By variable: the type it stands for, or NONE, and the token it came from.
+    bound: Buffer(u32),
+    sites: Buffer(ids.TokenId),
+    steps: u32,
+}
+
+pub fn new(space: mut Allocator) -> mem.Error!Types {
+    mut kinds = try buffer.reserve(Kind, mut space, 64)
+    mut marks = try buffer.reserve(u8, mut space, 64)
+    try buffer.push(mut kinds, Kind.Error)
+    try buffer.push(mut kinds, Kind.Int)
+    try buffer.push(mut kinds, Kind.Bool)
+    try buffer.push(mut kinds, Kind.Str)
+    try buffer.push(mut kinds, Kind.Unit)
+    try buffer.push(mut marks, WRONG)
+    try buffer.extend(mut marks, 4, 0)
+    mut slots = try buffer.reserve(u32, mut space, 256)
+    try buffer.extend(mut slots, 256, 0)
+    return Types {
+        kinds: move kinds, marks: move marks, args: try buffer.reserve(u32, mut space, 64), slots: move slots,
+        stack: try buffer.reserve(ids.TypeId, mut space, 32), bound: try buffer.reserve(u32, mut space, 32),
+        sites: try buffer.reserve(ids.TokenId, mut space, 32), steps: 0,
+    }
+}
+
+pub fn kind(types: ref Types, of: ids.TypeId) -> Kind { return types.kinds[of.at as usize] }
+
+pub fn wrong(types: ref Types, of: ids.TypeId) -> bool { return types.marks[of.at as usize] & WRONG != 0 }
+
+pub fn arg(types: ref Types, args: ids.List, index: u32) -> ids.TypeId { return ids.TypeId { at: types.args[(args.start + index) as usize] } }
+
+fn mix(hash: u64, value: u32) -> u64 { return int.wrapping_mul(hash ^ value as u64, 1099511628211) }
+
+fn add(types: mut Types, of: Kind, marks: u8) -> mem.Error!ids.TypeId {
+    try buffer.push(mut types.kinds, of)
+    try buffer.push(mut types.marks, marks)
+    return ids.TypeId { at: (types.kinds.len - 1) as u32 }
+}
+
+fn grow(types: mut Types) -> mem.Error!void {
+    let size = types.slots.len * 2
+    buffer.truncate(mut types.slots, 0)
+    try buffer.extend(mut types.slots, size, 0)
+    for at in 5..types.kinds.len {
+        mut hash: u64 = 0
+        match types.kinds[at] {
+            Kind.Param { owner, index } { hash = mix(mix(14695981039346656037, owner.at), index) }
+            Kind.Named { item, args } {
+                hash = mix(14695981039346656037, item.at)
+                for index in 0..args.len { hash = mix(hash, types.args[(args.start + index) as usize]) }
+            }
+            _ { continue }
+        }
+        mut slot = hash as usize & (size - 1)
+        while types.slots[slot] != 0 { slot = (slot + 1) & (size - 1) }
+        types.slots[slot] = at as u32 + 1
+    }
+}
+
+pub fn param(types: mut Types, owner: ids.ItemId, index: u32) -> mem.Error!ids.TypeId {
+    let hash = mix(mix(14695981039346656037, owner.at), index)
+    mut slot = hash as usize & (types.slots.len - 1)
+    while types.slots[slot] != 0 {
+        match types.kinds[(types.slots[slot] - 1) as usize] {
+            Kind.Param { owner: other, index: place } { if other == owner and place == index { return ids.TypeId { at: types.slots[slot] - 1 } } }
+            _ {}
+        }
+        slot = (slot + 1) & (types.slots.len - 1)
+    }
+    let made = try add(mut types, Kind.Param { owner, index }, OPEN)
+    types.slots[slot] = made.at + 1
+    if types.kinds.len * 2 > types.slots.len { try grow(mut types) }
+    return made
+}
+
+// Puts a type on the stack of arguments, for named.
+pub fn push(types: mut Types, of: ids.TypeId) -> mem.Error!void { try buffer.push(mut types.stack, of) }
+
+pub fn mark(types: ref Types) -> usize { return types.stack.len }
+
+// The type of an item with the arguments that the stack holds from start on, which
+// leave the stack.
+pub fn named(types: mut Types, item: ids.ItemId, start: usize) -> mem.Error!ids.TypeId {
+    let count = types.stack.len - start
+    mut hash = mix(14695981039346656037, item.at)
+    mut marks: u8 = 0
+    for at in start..types.stack.len {
+        hash = mix(hash, types.stack[at].at)
+        marks = marks | types.marks[types.stack[at].at as usize]
+    }
+    mut slot = hash as usize & (types.slots.len - 1)
+    while types.slots[slot] != 0 {
+        let other = types.slots[slot] - 1
+        match types.kinds[other as usize] {
+            Kind.Named { item: owner, args } {
+                if owner == item and args.len as usize == count and same_args(types, args, start) {
+                    buffer.truncate(mut types.stack, start)
+                    return ids.TypeId { at: other }
+                }
+            }
+            _ {}
+        }
+        slot = (slot + 1) & (types.slots.len - 1)
+    }
+    let args = ids.List { start: types.args.len as u32, len: count as u32 }
+    for at in start..types.stack.len { try buffer.push(mut types.args, types.stack[at].at) }
+    buffer.truncate(mut types.stack, start)
+    let made = try add(mut types, Kind.Named { item, args }, marks)
+    types.slots[slot] = made.at + 1
+    if types.kinds.len * 2 > types.slots.len { try grow(mut types) }
+    return made
+}
+
+fn same_args(types: ref Types, args: ids.List, start: usize) -> bool {
+    for index in 0..args.len as usize {
+        if types.args[args.start as usize + index] != types.stack[start + index].at { return false }
+    }
+    return true
+}
+
+// A new variable, for a type that the token at site leaves open.
+pub fn fresh(types: mut Types, site: ids.TokenId) -> mem.Error!ids.TypeId {
+    try buffer.push(mut types.bound, ids.NONE)
+    try buffer.push(mut types.sites, site)
+    let number = (types.bound.len - 1) as u32
+    return add(mut types, Kind.Var(number), LOOSE)
+}
+
+// Forgets the variables of the function before.
+pub fn forget(types: mut Types) {
+    buffer.truncate(mut types.bound, 0)
+    buffer.truncate(mut types.sites, 0)
+}
+
+// The type that a type stands for now: a variable gives way to its type.
+pub fn resolve(types: ref Types, of: ids.TypeId) -> ids.TypeId {
+    mut at = of
+    while true {
+        match types.kinds[at.at as usize] {
+            Kind.Var(number) {
+                if types.bound[number as usize] == ids.NONE { return at }
+                at = ids.TypeId { at: types.bound[number as usize] }
+            }
+            _ { return at }
+        }
+    }
+}
+
+pub enum Outcome { Same, Differ, Endless, Deep }
+
+impl Equal for Outcome from fields
+
+// Counts a type that is looked at, from the outermost one on. The result tells
+// whether the parts of the type may be looked at too.
+fn step(types: mut Types, depth: u32) -> bool {
+    if depth == 0 { types.steps = 0 }
+    types.steps += 1
+    return depth < DEEPEST and types.steps <= MOST_STEPS
+}
+
+// Whether the variable is a part of the type.
+fn occurs(types: mut Types, variable: u32, in: ids.TypeId, depth: u32) -> Outcome {
+    let found = resolve(types, in)
+    if types.marks[found.at as usize] & LOOSE == 0 { return Outcome.Same }
+    match types.kinds[found.at as usize] {
+        Kind.Var(number) { if number == variable { return Outcome.Endless } }
+        Kind.Named { item: _, args } {
+            if !step(mut types, depth) { return Outcome.Deep }
+            for index in 0..args.len {
+                let inner = occurs(mut types, variable, arg(types, args, index), depth + 1)
+                if inner != Outcome.Same { return inner }
+            }
+        }
+        _ {}
+    }
+    return Outcome.Same
+}
+
+fn bind(types: mut Types, variable: u32, to: ids.TypeId, depth: u32) -> Outcome {
+    let inside = occurs(mut types, variable, to, depth)
+    if inside == Outcome.Same { types.bound[variable as usize] = to.at }
+    return inside
+}
+
+// Makes two types the same by giving variables their types. Of two variables the
+// later one gives way, so that the first one stays to be asked for. What a wrong type
+// meets may stay open.
+pub fn unify(types: mut Types, left: ids.TypeId, right: ids.TypeId, depth: u32) -> Outcome {
+    let a = resolve(types, left)
+    let b = resolve(types, right)
+    if a == b { return Outcome.Same }
+    match types.kinds[a.at as usize] {
+        Kind.Error {
+            abandon(mut types, b, depth)
+            return Outcome.Same
+        }
+        Kind.Var(first) {
+            match types.kinds[b.at as usize] {
+                Kind.Error {
+                    types.bound[first as usize] = b.at
+                    return Outcome.Same
+                }
+                Kind.Var(second) {
+                    if first < second { types.bound[second as usize] = a.at } else { types.bound[first as usize] = b.at }
+                    return Outcome.Same
+                }
+                _ { return bind(mut types, first, b, depth) }
+            }
+        }
+        Kind.Named { item, args } {
+            match types.kinds[b.at as usize] {
+                Kind.Error {
+                    abandon(mut types, a, depth)
+                    return Outcome.Same
+                }
+                Kind.Var(second) { return bind(mut types, second, a, depth) }
+                Kind.Named { item: other, args: others } {
+                    if item != other or args.len != others.len { return Outcome.Differ }
+                    if !step(mut types, depth) { return Outcome.Deep }
+                    mut all = Outcome.Same
+                    for index in 0..args.len {
+                        let inner = unify(mut types, arg(types, args, index), arg(types, others, index), depth + 1)
+                        if inner != Outcome.Same and all == Outcome.Same { all = inner }
+                    }
+                    return all
+                }
+                _ { return Outcome.Differ }
+            }
+        }
+        _ {
+            match types.kinds[b.at as usize] {
+                Kind.Error { return Outcome.Same }
+                Kind.Var(second) { return bind(mut types, second, a, depth) }
+                _ { return Outcome.Differ }
+            }
+        }
+    }
+}
+
+// The type with every variable replaced by what it stands for. A variable without
+// a type stays, and what is deeper or larger than the limits becomes Error.
+pub fn settle(types: mut Types, of: ids.TypeId, depth: u32) -> mem.Error!ids.TypeId {
+    let found = resolve(types, of)
+    if types.marks[found.at as usize] & LOOSE == 0 { return found }
+    match types.kinds[found.at as usize] {
+        Kind.Named { item, args } {
+            if !step(mut types, depth) { return ERROR }
+            let start = types.stack.len
+            for index in 0..args.len {
+                let inner = try settle(mut types, arg(types, args, index), depth + 1)
+                try push(mut types, inner)
+            }
+            return named(mut types, item, start)
+        }
+        _ { return found }
+    }
+}
+
+// The type with each type parameter replaced by the type that the stack holds for
+// it from base on.
+pub fn replace(types: mut Types, of: ids.TypeId, base: usize) -> mem.Error!ids.TypeId {
+    if types.marks[of.at as usize] & OPEN == 0 { return of }
+    match types.kinds[of.at as usize] {
+        Kind.Param { owner: _, index } { return types.stack[base + index as usize] }
+        Kind.Named { item, args } {
+            let start = types.stack.len
+            for index in 0..args.len {
+                let inner = try replace(mut types, arg(types, args, index), base)
+                try push(mut types, inner)
+            }
+            return named(mut types, item, start)
+        }
+        _ { return of }
+    }
+}
+
+// Gives every variable without a type in a type the type Error: a problem was said
+// that explains why it stays open.
+pub fn abandon(types: mut Types, of: ids.TypeId, depth: u32) {
+    let found = resolve(types, of)
+    if types.marks[found.at as usize] & LOOSE == 0 { return }
+    match types.kinds[found.at as usize] {
+        Kind.Var(number) { types.bound[number as usize] = ERROR.at }
+        Kind.Named { item: _, args } {
+            if !step(mut types, depth) { return }
+            for index in 0..args.len { abandon(mut types, arg(types, args, index), depth + 1) }
+        }
+        _ {}
+    }
+}

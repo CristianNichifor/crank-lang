@@ -1,0 +1,29 @@
+# crank.lock: written by "crank lock"; do not edit
+lock = 1
+compiler = "crank sha256:858fd465dcc0cef37a4247e787883f9242cdc5441226d9d70fcb61c72ed296d0"
+
+[[root]]
+name = "checker"
+path = "checker"
+tree = "sha256:41964c09e15c060c82f3d9efd67a2e2627c20b70aca750be9665b76eb4e50545"
+files = [
+  ["bundle.crk", "sha256:6e9b18a183555c7cfeecac674a754efcca84c92bc6aecd29f3d8b5119d1e017b"],
+  ["check.crk", "sha256:863ff46295f79a9bff3c3a1c9c75a8d46fae9a288c5ecf409d6237e84e7e8cff"],
+  ["context.crk", "sha256:965ecab78874428453387832a25ecf0d04e486cdc9b2b0cd03a095961bdd492e"],
+  ["declare.crk", "sha256:539348216c7c4977055ad9f4afe3a52a4e162ee5a8ba35fe1941d628f9446536"],
+  ["exhaust.crk", "sha256:7ca9a32b55bd936f9d529634ea46cfd130cbf06cdcec9a4dc7da32d2310f5094"],
+  ["ids.crk", "sha256:f99d3292d6058b55583fa111c34d43532fd2f1f8566825183cd4208951c82833"],
+  ["infer.crk", "sha256:9b07d4f75a6b7eaf1837bdb7204da7bd213665225e1e08698fd239f8520b218e"],
+  ["lexer.crk", "sha256:dcb3234883de7f25c6ca4f28599f7c26e65d74d710a59eb999ddbf43d58bbb6a"],
+  ["lookup.crk", "sha256:0732655c2f2542488ca100b65dae614d068bd66de6447f29c75b19ebcbcfece4"],
+  ["modules.crk", "sha256:d2b1c97bbfbdab027ebb371d8a55b7f2dfd41c66d7458f86728e1abb2ec1dd16"],
+  ["parser.crk", "sha256:cbac51985d33916722a4c82039dcf1c0f8dd4c38f482bda1ff113f9263e94ce0"],
+  ["problems.crk", "sha256:67ed259cda5d2620d1a69997839b71e60b64e97afa3a7d353d8bba0bbb655a7a"],
+  ["report.crk", "sha256:ebf0726e8c6af502985d382288e58da6a659fdac170426c8baf2d27ef53f7a72"],
+  ["resolve.crk", "sha256:49564dcbea26e0195201dfadc485101cfb7d7e01d6c448872e824ba10c82b104"],
+  ["scopes.crk", "sha256:b04be53d65982980277614b7f5fe4d63d742f3cbb1f242eed34d5fe9510aa445"],
+  ["source.crk", "sha256:998ff899de57d2fe85c98f05b5a69b36a70baa39b8160f8dacfcd1ae116f2a09"],
+  ["tokens.crk", "sha256:d0c445925097bb53c9dc789b40473ba7aba259384a69eb43f41825b495160a04"],
+  ["tree.crk", "sha256:63cb0cd99fa0f97780765f2e747b532a7a08288c8b70a4f0e8ddce71b3b713ad"],
+  ["types.crk", "sha256:a28af9b0aef75f5356115c7e82740cd09e106ba6162871f64c1879950782dfd1"],
+]

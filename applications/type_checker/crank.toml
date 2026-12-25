@@ -1,0 +1,9 @@
+[collections]
+checker = "checker"
+
+# The source text is untrusted, so the code that checks it may use nothing of the
+# host. Only main.crk opens files. "anywhere" is for the file that the user names;
+# the modules it imports are read from the same folder.
+[permissions]
+project = ["files", "anywhere", "output", "args"]
+checker = []

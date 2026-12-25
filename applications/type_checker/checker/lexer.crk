@@ -1,0 +1,168 @@
+module checker.lexer
+
+import "core:text_intern"
+import "checker:context"
+import "checker:ids"
+import "checker:problems"
+import "checker:source"
+import "checker:tokens"
+
+// Bytes to tokens. Text that is no token is one problem and one Bad token for each
+// run of such bytes, so that the parser can stay silent about it.
+
+const LARGEST: u64 = 9223372036854775807
+
+fn lower(byte: u8) -> bool { return (byte >= 'a' and byte <= 'z') or byte == '_' }
+
+fn upper(byte: u8) -> bool { return byte >= 'A' and byte <= 'Z' }
+
+fn digit(byte: u8) -> bool { return byte >= '0' and byte <= '9' }
+
+fn name_part(byte: u8) -> bool { return lower(byte) or upper(byte) or digit(byte) }
+
+fn blank(byte: u8) -> bool { return byte == ' ' or byte == '\n' or byte == '\t' or byte == '\r' }
+
+// The kind and the size of the operator at the start of text; Bad when there is none.
+type Operator { kind: tokens.Kind, size: u32 }
+
+fn one(kind: tokens.Kind) -> Operator { return Operator { kind, size: 1 } }
+
+fn pair(text: []u8, second: u8, both: tokens.Kind, alone: tokens.Kind) -> Operator {
+    if text.len > 1 and text[1] == second { return Operator { kind: both, size: 2 } }
+    return Operator { kind: alone, size: 1 }
+}
+
+fn operator(text: []u8) -> Operator {
+    match text[0] {
+        '(' { return one(tokens.Kind.OpenParen) }
+        ')' { return one(tokens.Kind.CloseParen) }
+        '{' { return one(tokens.Kind.OpenBrace) }
+        '}' { return one(tokens.Kind.CloseBrace) }
+        '[' { return one(tokens.Kind.OpenBracket) }
+        ']' { return one(tokens.Kind.CloseBracket) }
+        ',' { return one(tokens.Kind.Comma) }
+        ':' { return one(tokens.Kind.Colon) }
+        ';' { return one(tokens.Kind.Semicolon) }
+        '.' { return one(tokens.Kind.Dot) }
+        '+' { return one(tokens.Kind.Plus) }
+        '*' { return one(tokens.Kind.Star) }
+        '/' { return one(tokens.Kind.Slash) }
+        '%' { return one(tokens.Kind.Percent) }
+        '-' { return pair(text, '>', tokens.Kind.Arrow, tokens.Kind.Minus) }
+        '!' { return pair(text, '=', tokens.Kind.NotEqual, tokens.Kind.Not) }
+        '<' { return pair(text, '=', tokens.Kind.LessEqual, tokens.Kind.Less) }
+        '>' { return pair(text, '=', tokens.Kind.GreaterEqual, tokens.Kind.Greater) }
+        '&' { return pair(text, '&', tokens.Kind.And, tokens.Kind.Bad) }
+        '|' { return pair(text, '|', tokens.Kind.Or, tokens.Kind.Bad) }
+        '=' {
+            if text.len > 1 and text[1] == '>' { return Operator { kind: tokens.Kind.FatArrow, size: 2 } }
+            return pair(text, '=', tokens.Kind.Equal, tokens.Kind.Assign)
+        }
+        _ { return one(tokens.Kind.Bad) }
+    }
+}
+
+// Whether a token, a blank or a comment starts at the start of text.
+fn starts(text: []u8) -> bool {
+    let byte = text[0]
+    if blank(byte) or name_part(byte) or byte == '"' { return true }
+    return operator(text).kind != tokens.Kind.Bad
+}
+
+fn push(ctx: mut context.Context, kind: tokens.Kind, start: usize, end: usize, value: u32) -> context.Failure!void {
+    try buffer.push(mut ctx.tokens, tokens.Token { kind, start: start as u32, end: end as u32, value })
+}
+
+fn problem(ctx: mut context.Context, what: problems.What, start: usize, end: usize) -> context.Failure!void {
+    try problems.add(mut ctx.problems, what, source.Span { start: start as u32, end: end as u32 })
+}
+
+// The end of the text that starts with the quote at start. A text ends on its line.
+fn text_end(ctx: mut context.Context, start: usize, end: usize) -> context.Failure!usize {
+    mut at = start + 1
+    mut sound = true
+    while at < end and ctx.source.text[at] != '\n' {
+        let byte = ctx.source.text[at]
+        if byte == '"' {
+            mut kind = tokens.Kind.Bad
+            if sound { kind = tokens.Kind.Str }
+            try push(mut ctx, kind, start, at + 1, 0)
+            return at + 1
+        }
+        if byte == '\\' and at + 1 < end and ctx.source.text[at + 1] != '\n' {
+            match ctx.source.text[at + 1] {
+                'n', 't', '\\', '"' {}
+                _ {
+                    if sound { try problem(mut ctx, problems.What.Escape, at, at + 2) }
+                    sound = false
+                }
+            }
+            at += 1
+        }
+        at += 1
+    }
+    if sound { try problem(mut ctx, problems.What.UnterminatedText, start, start + 1) }
+    try push(mut ctx, tokens.Kind.Bad, start, at, 0)
+    return at
+}
+
+fn number_end(ctx: mut context.Context, start: usize, end: usize) -> context.Failure!usize {
+    mut at = start
+    mut value: u64 = 0
+    mut fits = true
+    while at < end and digit(ctx.source.text[at]) {
+        let next = (ctx.source.text[at] - '0') as u64
+        if value > (LARGEST - next) / 10 { fits = false } else { value = value * 10 + next }
+        at += 1
+    }
+    if fits {
+        try buffer.push(mut ctx.numbers, value)
+        try push(mut ctx, tokens.Kind.Int, start, at, (ctx.numbers.len - 1) as u32)
+    } else {
+        try problem(mut ctx, problems.What.LargeNumber, start, at)
+        try push(mut ctx, tokens.Kind.Bad, start, at, 0)
+    }
+    return at
+}
+
+fn name_end(ctx: mut context.Context, start: usize, end: usize) -> context.Failure!usize {
+    mut at = start
+    while at < end and name_part(ctx.source.text[at]) { at += 1 }
+    let symbol = try text_intern.intern(mut ctx.names, ctx.source.text[start..at])
+    mut kind = tokens.Kind.Name
+    if symbol < tokens.KEYWORDS { kind = tokens.keyword(symbol) } else if upper(ctx.source.text[start]) { kind = tokens.Kind.TypeName } else if at == start + 1 and ctx.source.text[start] == '_' { kind = tokens.Kind.Underscore }
+    try push(mut ctx, kind, start, at, symbol)
+    return at
+}
+
+// Adds the tokens of a file to ctx.tokens and closes them with one End.
+pub fn scan(ctx: mut context.Context, file: ids.FileId) -> context.Failure!void {
+    mut at = ctx.source.files[file.at as usize].start as usize
+    let end = ctx.source.files[file.at as usize].end as usize
+    while at < end {
+        let byte = ctx.source.text[at]
+        if blank(byte) {
+            at += 1
+        } else if lower(byte) or upper(byte) {
+            at = try name_end(mut ctx, at, end)
+        } else if digit(byte) {
+            at = try number_end(mut ctx, at, end)
+        } else if byte == '"' {
+            at = try text_end(mut ctx, at, end)
+        } else if byte == '/' and at + 1 < end and ctx.source.text[at + 1] == '/' {
+            while at < end and ctx.source.text[at] != '\n' { at += 1 }
+        } else {
+            let found = operator(ctx.source.text[at..end])
+            let start = at
+            if found.kind == tokens.Kind.Bad {
+                at += 1
+                while at < end and !starts(ctx.source.text[at..end]) { at += 1 }
+                try problem(mut ctx, problems.What.Character, start, at)
+            } else {
+                at += found.size as usize
+            }
+            try push(mut ctx, found.kind, start, at, 0)
+        }
+    }
+    try push(mut ctx, tokens.Kind.End, end, end, 0)
+}

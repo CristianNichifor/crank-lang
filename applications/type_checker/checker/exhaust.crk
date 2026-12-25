@@ -1,0 +1,397 @@
+module checker.exhaust
+
+import "checker:context"
+import "checker:ids"
+import "checker:problems"
+import "checker:scopes"
+import "checker:source"
+import "checker:tree"
+
+// Whether the arms of a match cover every value, and whether each arm can be
+// reached, by the matrix method of Maranget, "Warnings for pattern matching"
+// (Journal of Functional Programming 17, 2007): a row is an arm, a column a value
+// that is still to be looked at, and each step takes the first column apart by the
+// constructors that stand in it.
+
+// A cell is a pattern of the tree, or WILD for a value that an arm does not look at.
+const WILD: u32 = ids.NONE
+
+// The rows looked at and the depth that one match may take before it is called too large.
+const MOST_STEPS: usize = 2000000
+const DEEPEST: u32 = 250
+
+// columns cells for each of rows rows, from start on in Work.cells. A row that is
+// asked about follows them.
+type Matrix { start: usize, rows: usize, columns: usize }
+
+// What a cell wants its value to be made with.
+enum Head { Wild, Variant { of: ids.ItemId, index: u32 }, Bool(bool), Int(u64), Str(ids.PatId) }
+
+// A value that no arm covers, as a tree: args are places in Work.links.
+enum Example { Wild, Bool(bool), Variant { of: ids.ItemId, index: u32, args: ids.List } }
+
+// The constructors that the first column of a matrix holds. first_missing is a
+// variant that is not among them.
+type Column { enumeration: bool, of: ids.ItemId, variants: u32, booleans: bool, complete: bool, empty: bool, first_missing: u32, missing_true: bool }
+
+pub type Work {
+    cells: Buffer(u32),
+    seen: Buffer(u8),
+    examples: Buffer(Example),
+    links: Buffer(u32),
+    // The examples for the columns of the matrix at hand.
+    vector: Buffer(u32),
+    text: Buffer(u8),
+    steps: usize,
+    large: bool,
+}
+
+pub fn new(space: mut Allocator) -> context.Failure!Work {
+    return Work {
+        cells: try buffer.reserve(u32, mut space, 64), seen: try buffer.reserve(u8, mut space, 16),
+        examples: try buffer.reserve(Example, mut space, 16), links: try buffer.reserve(u32, mut space, 16),
+        vector: try buffer.reserve(u32, mut space, 16), text: try buffer.reserve(u8, mut space, 64), steps: 0, large: false,
+    }
+}
+
+fn head(ctx: ref context.Context, cell: u32) -> Head {
+    if cell == WILD { return Head.Wild }
+    let id = ids.PatId { at: cell }
+    match tree.pat(ctx.tree, id) {
+        tree.Pat.Wild { return Head.Wild }
+        tree.Pat.Bind(_) { return Head.Wild }
+        tree.Pat.Int(number) { return Head.Int(ctx.numbers[number as usize]) }
+        tree.Pat.Str { return Head.Str(id) }
+        tree.Pat.Bool(value) { return Head.Bool(value) }
+        tree.Pat.Variant { path: _, name: _, at: _, args: _ } {
+            match ctx.scopes.pats[cell as usize] {
+                scopes.Ref.Variant { of, index } { return Head.Variant { of, index } }
+                _ { return Head.Wild }
+            }
+        }
+    }
+}
+
+fn text_of(ctx: ref context.Context, id: ids.PatId) -> []u8 { return source.bytes_of(ctx.source, context.span(ctx, tree.pat_token(ctx.tree, id))) }
+
+fn same(ctx: ref context.Context, left: Head, right: Head) -> bool {
+    match left {
+        Head.Wild { return false }
+        Head.Variant { of, index } {
+            match right {
+                Head.Variant { of: other, index: place } { return of == other and index == place }
+                _ { return false }
+            }
+        }
+        Head.Bool(value) {
+            match right {
+                Head.Bool(other) { return value == other }
+                _ { return false }
+            }
+        }
+        Head.Int(value) {
+            match right {
+                Head.Int(other) { return value == other }
+                _ { return false }
+            }
+        }
+        Head.Str(id) {
+            match right {
+                Head.Str(other) { return text_of(ctx, id) == text_of(ctx, other) }
+                _ { return false }
+            }
+        }
+    }
+}
+
+// How many values a constructor takes.
+fn arity(ctx: ref context.Context, of: Head) -> u32 {
+    match of {
+        Head.Variant { of: item, index } { return tree.member(ctx.tree, ctx.tree.items[item.at as usize].members, index).payload.len }
+        _ { return 0 }
+    }
+}
+
+fn cell_at(work: ref Work, m: Matrix, row: usize, column: usize) -> u32 { return work.cells[m.start + row * m.columns + column] }
+
+// The rows that a value made by a constructor can still match: its parts stand
+// for the first column. With asked the row after the matrix is taken along.
+fn specialize(work: mut Work, ctx: ref context.Context, m: Matrix, by: Head, parts: u32, asked: bool) -> context.Failure!Matrix {
+    let start = work.cells.len
+    mut rows: usize = 0
+    mut all = m.rows
+    if asked { all += 1 }
+    for row in 0..all {
+        let first = cell_at(work, m, row, 0)
+        mut wild = false
+        match head(ctx, first) {
+            Head.Wild { wild = true }
+            _ { if !same(ctx, head(ctx, first), by) { continue } }
+        }
+        if wild {
+            try buffer.extend(mut work.cells, parts as usize, WILD)
+        } else {
+            match tree.pat(ctx.tree, ids.PatId { at: first }) {
+                tree.Pat.Variant { path: _, name: _, at: _, args } {
+                    for index in 0..args.len { try buffer.push(mut work.cells, tree.pat_at(ctx.tree, args, index).at) }
+                }
+                _ {}
+            }
+        }
+        for column in 1..m.columns {
+            let kept = cell_at(work, m, row, column)
+            try buffer.push(mut work.cells, kept)
+        }
+        if row < m.rows { rows += 1 }
+    }
+    return Matrix { start, rows, columns: m.columns - 1 + parts as usize }
+}
+
+// The rows that match whatever the first value is, without their first column.
+fn remainder(work: mut Work, ctx: ref context.Context, m: Matrix, asked: bool) -> context.Failure!Matrix {
+    let start = work.cells.len
+    mut rows: usize = 0
+    mut all = m.rows
+    if asked { all += 1 }
+    for row in 0..all {
+        match head(ctx, cell_at(work, m, row, 0)) {
+            Head.Wild {}
+            _ { continue }
+        }
+        for column in 1..m.columns {
+            let kept = cell_at(work, m, row, column)
+            try buffer.push(mut work.cells, kept)
+        }
+        if row < m.rows { rows += 1 }
+    }
+    return Matrix { start, rows, columns: m.columns - 1 }
+}
+
+fn first_column(work: mut Work, ctx: ref context.Context, m: Matrix) -> context.Failure!Column {
+    mut found = Column { enumeration: false, of: ids.NO_ITEM, variants: 0, booleans: false, complete: false, empty: true, first_missing: 0, missing_true: false }
+    mut with_true = false
+    mut with_false = false
+    for row in 0..m.rows {
+        match head(ctx, cell_at(work, m, row, 0)) {
+            Head.Wild {}
+            Head.Variant { of, index } {
+                if found.empty {
+                    found.enumeration = true
+                    found.of = of
+                    found.variants = ctx.tree.items[of.at as usize].members.len
+                    buffer.truncate(mut work.seen, 0)
+                    try buffer.extend(mut work.seen, found.variants as usize, 0)
+                }
+                found.empty = false
+                work.seen[index as usize] = 1
+            }
+            Head.Bool(value) {
+                found.empty = false
+                found.booleans = true
+                if value { with_true = true } else { with_false = true }
+            }
+            Head.Int(_) { found.empty = false }
+            Head.Str(_) { found.empty = false }
+        }
+    }
+    if found.enumeration {
+        found.first_missing = found.variants
+        for index in 0..found.variants {
+            if work.seen[index as usize] == 0 {
+                found.first_missing = index
+                break
+            }
+        }
+        found.complete = found.first_missing == found.variants
+    } else if found.booleans {
+        found.complete = with_true and with_false
+        found.missing_true = !with_true
+    }
+    return found
+}
+
+// The constructor of a complete column at a place: a variant, or false and true.
+fn constructor(column: Column, index: u32) -> Head {
+    if column.enumeration { return Head.Variant { of: column.of, index } }
+    return Head.Bool(index == 1)
+}
+
+fn constructors(column: Column) -> u32 {
+    if column.enumeration { return column.variants }
+    return 2
+}
+
+fn step(work: mut Work, rows: usize, depth: u32) -> bool {
+    work.steps += rows + 1
+    if work.steps > MOST_STEPS or depth > DEEPEST { work.large = true }
+    return !work.large
+}
+
+// Whether the row after the matrix matches a value that no row of the matrix matches.
+fn useful(work: mut Work, ctx: ref context.Context, m: Matrix, depth: u32) -> context.Failure!bool {
+    if !step(mut work, m.rows, depth) { return true }
+    if m.columns == 0 { return m.rows == 0 }
+    let mark = work.cells.len
+    let asked = head(ctx, cell_at(work, m, m.rows, 0))
+    mut found = false
+    match asked {
+        Head.Wild {
+            let column = try first_column(mut work, ctx, m)
+            if column.complete {
+                for index in 0..constructors(column) {
+                    let by = constructor(column, index)
+                    let inner = try specialize(mut work, ctx, m, by, arity(ctx, by), true)
+                    found = try useful(mut work, ctx, inner, depth + 1)
+                    buffer.truncate(mut work.cells, mark)
+                    if found { break }
+                }
+            } else {
+                let inner = try remainder(mut work, ctx, m, true)
+                found = try useful(mut work, ctx, inner, depth + 1)
+            }
+        }
+        _ {
+            let inner = try specialize(mut work, ctx, m, asked, arity(ctx, asked), true)
+            found = try useful(mut work, ctx, inner, depth + 1)
+        }
+    }
+    buffer.truncate(mut work.cells, mark)
+    return found
+}
+
+fn add_example(work: mut Work, example: Example) -> context.Failure!u32 {
+    try buffer.push(mut work.examples, example)
+    return (work.examples.len - 1) as u32
+}
+
+// Puts an example in front of the count examples that the vector holds from base on,
+// after taking the first parts of them as its own.
+fn wrap(work: mut Work, base: usize, by: Head, parts: u32, count: usize) -> context.Failure!void {
+    mut made = Example.Wild
+    match by {
+        Head.Variant { of, index } {
+            let args = ids.List { start: work.links.len as u32, len: parts }
+            for at in 0..parts as usize {
+                let link = work.vector[base + at]
+                try buffer.push(mut work.links, link)
+            }
+            made = Example.Variant { of, index, args }
+        }
+        Head.Bool(value) { made = Example.Bool(value) }
+        _ {}
+    }
+    let first = try add_example(mut work, made)
+    let rest = count - parts as usize
+    try buffer.push(mut work.vector, first)
+    for at in 0..rest {
+        let kept = work.vector[base + parts as usize + at]
+        try buffer.push(mut work.vector, kept)
+    }
+    for at in 0..rest + 1 { work.vector[base + at] = work.vector[base + count + at] }
+    buffer.truncate(mut work.vector, base + rest + 1)
+}
+
+// Whether there are values that no row matches. Then the vector gets one example
+// for each column, from its length at the call on.
+fn uncovered(work: mut Work, ctx: ref context.Context, m: Matrix, depth: u32) -> context.Failure!bool {
+    if !step(mut work, m.rows, depth) { return false }
+    if m.columns == 0 { return m.rows == 0 }
+    let mark = work.cells.len
+    let base = work.vector.len
+    let column = try first_column(mut work, ctx, m)
+    if column.complete {
+        for index in 0..constructors(column) {
+            let by = constructor(column, index)
+            let parts = arity(ctx, by)
+            let inner = try specialize(mut work, ctx, m, by, parts, false)
+            let found = try uncovered(mut work, ctx, inner, depth + 1)
+            buffer.truncate(mut work.cells, mark)
+            if found {
+                try wrap(mut work, base, by, parts, inner.columns)
+                return true
+            }
+        }
+        return false
+    }
+    let inner = try remainder(mut work, ctx, m, false)
+    let found = try uncovered(mut work, ctx, inner, depth + 1)
+    buffer.truncate(mut work.cells, mark)
+    if !found { return false }
+    mut by = Head.Wild
+    if column.enumeration { by = Head.Variant { of: column.of, index: column.first_missing } } else if column.booleans { by = Head.Bool(column.missing_true) }
+    let parts = arity(ctx, by)
+    // The parts of a variant that is not in the column are values of any kind.
+    for _ in 0..parts {
+        let wild = try add_example(mut work, Example.Wild)
+        try buffer.push(mut work.vector, wild)
+    }
+    // They stand behind the rest; wrap wants them in front.
+    if parts > 0 { rotate(mut work, base, inner.columns, parts as usize) }
+    try wrap(mut work, base, by, parts, inner.columns + parts as usize)
+    return true
+}
+
+// Moves the last parts places of the vector in front of the rest places before them.
+fn rotate(work: mut Work, base: usize, rest: usize, parts: usize) {
+    for _ in 0..parts {
+        let last = work.vector[base + rest + parts - 1]
+        mut at = base + rest + parts - 1
+        while at > base {
+            work.vector[at] = work.vector[at - 1]
+            at -= 1
+        }
+        work.vector[base] = last
+    }
+}
+
+// Enum.Variant(part, ...), true, false or _.
+fn write(work: mut Work, ctx: ref context.Context, example: u32) -> context.Failure!void {
+    match work.examples[example as usize] {
+        Example.Wild { try buffer.push(mut work.text, '_') }
+        Example.Bool(value) { if value { try buffer.append(mut work.text, "true") } else { try buffer.append(mut work.text, "false") } }
+        Example.Variant { of, index, args } {
+            let item = ctx.tree.items[of.at as usize]
+            try buffer.append(mut work.text, context.name(ctx, item.name))
+            try buffer.push(mut work.text, '.')
+            try buffer.append(mut work.text, context.name(ctx, tree.member(ctx.tree, item.members, index).name))
+            if args.len == 0 { return }
+            try buffer.push(mut work.text, '(')
+            for at in 0..args.len {
+                if at > 0 { try buffer.append(mut work.text, ", ") }
+                try write(mut work, ctx, work.links[(args.start + at) as usize])
+            }
+            try buffer.push(mut work.text, ')')
+        }
+    }
+}
+
+// Checks a match whose patterns have their types.
+pub fn check(work: mut Work, ctx: mut context.Context, id: ids.StmtId) -> context.Failure!void {
+    mut arms = ids.EMPTY
+    match tree.stmt(ctx.tree, id) {
+        tree.Stmt.Match { value: _, arms: found } { arms = found }
+        _ { return }
+    }
+    buffer.truncate(mut work.cells, 0)
+    buffer.truncate(mut work.examples, 0)
+    buffer.truncate(mut work.links, 0)
+    buffer.truncate(mut work.vector, 0)
+    buffer.truncate(mut work.text, 0)
+    work.steps = 0
+    work.large = false
+    for index in 0..arms.len { try buffer.push(mut work.cells, tree.arm_at(ctx.tree, arms, index).pattern.at) }
+    for index in 0..arms.len {
+        if !try useful(mut work, ctx, Matrix { start: 0, rows: index as usize, columns: 1 }, 0) {
+            let arm = tree.arm_at(ctx.tree, arms, index)
+            try context.problem(mut ctx, problems.What.Unreachable, tree.pat_token(ctx.tree, arm.pattern))
+        }
+    }
+    let open = try uncovered(mut work, ctx, Matrix { start: 0, rows: arms.len as usize, columns: 1 }, 0)
+    let at = tree.stmt_token(ctx.tree, id)
+    if work.large { return context.problem(mut ctx, problems.What.LargeMatch, at) }
+    if !open { return }
+    try write(mut work, ctx, work.vector[0])
+    let example = ids.List { start: ctx.problems.texts.len as u32, len: work.text.len as u32 }
+    try buffer.append(mut ctx.problems.texts, work.text)
+    try context.problem(mut ctx, problems.What.NotExhaustive { example }, at)
+}

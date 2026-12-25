@@ -1,0 +1,101 @@
+module checker.source
+
+import "base:mem"
+import "checker:ids"
+
+// The text of all files, one after the other with a line end behind each, so that one
+// number names a byte of any file, or its end. A file is a module; one that was asked
+// for and not found has no text.
+
+pub error Error { include mem.Error, TooLarge = "the source is larger than 2 GiB" }
+
+pub type File {
+    name: ids.Symbol,
+    start: u32,
+    end: u32,
+    // The place of its first line in lines.
+    first_line: u32,
+    missing: bool,
+}
+
+pub type Source {
+    text: Buffer(u8),
+    files: Buffer(File),
+    // Where each line starts in text, in order.
+    lines: Buffer(u32),
+}
+
+// The bytes start..end of the text.
+pub type Span { start: u32, end: u32 }
+
+pub const NOWHERE: Span = Span { start: ids.NONE, end: ids.NONE }
+
+pub type Position { file: ids.FileId, line: u32, column: u32 }
+
+pub fn new(space: mut Allocator) -> mem.Error!Source {
+    return Source {
+        text: try buffer.reserve(u8, mut space, 4096),
+        files: try buffer.reserve(File, mut space, 8),
+        lines: try buffer.reserve(u32, mut space, 256),
+    }
+}
+
+pub fn add(source: mut Source, name: ids.Symbol, text: []u8) -> Error!ids.FileId {
+    if source.text.len + text.len > 2147483647 { fail Error.TooLarge }
+    let start = source.text.len as u32
+    let first_line = source.lines.len as u32
+    try buffer.append(mut source.text, text)
+    try buffer.push(mut source.lines, start)
+    for at in 0..text.len {
+        if text[at] == '\n' { try buffer.push(mut source.lines, start + at as u32 + 1) }
+    }
+    try buffer.push(mut source.files, File { name, start, end: source.text.len as u32, first_line, missing: false })
+    try buffer.push(mut source.text, '\n')
+    return ids.FileId { at: (source.files.len - 1) as u32 }
+}
+
+pub fn add_missing(source: mut Source, name: ids.Symbol) -> Error!ids.FileId {
+    let start = source.text.len as u32
+    try buffer.push(mut source.files, File { name, start, end: start, first_line: source.lines.len as u32, missing: true })
+    try buffer.push(mut source.text, '\n')
+    return ids.FileId { at: (source.files.len - 1) as u32 }
+}
+
+// The file that holds the byte at.
+pub fn file_of(source: ref Source, at: u32) -> ids.FileId {
+    mut low: usize = 0
+    mut high = source.files.len
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        if source.files[middle].start <= at { low = middle } else { high = middle }
+    }
+    return ids.FileId { at: low as u32 }
+}
+
+pub fn position(source: ref Source, at: u32) -> Position {
+    let file = file_of(source, at)
+    let first = source.files[file.at as usize].first_line as usize
+    mut last = source.lines.len
+    if file.at as usize + 1 < source.files.len { last = source.files[file.at as usize + 1].first_line as usize }
+    mut low = first
+    mut high = last
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        if source.lines[middle] <= at { low = middle } else { high = middle }
+    }
+    return Position { file, line: (low - first) as u32 + 1, column: at - source.lines[low] + 1 }
+}
+
+// The part of the line around the byte at, without the end of the line: at most most
+// bytes before it and most from it on.
+pub fn line_around(source: ref Source, at: u32, most: usize) -> Span {
+    let place = at as usize
+    mut start = place
+    while start > 0 and source.text[start - 1] != '\n' and place - start < most { start -= 1 }
+    mut end = place
+    while source.text[end] != '\n' and end - place < most { end += 1 }
+    if end > start and source.text[end] == '\n' and source.text[end - 1] == '\r' { end -= 1 }
+    return Span { start: start as u32, end: end as u32 }
+}
+
+pub fn bytes_of(source: ref Source, span: Span) -> []u8 { return source.text[span.start as usize..span.end as usize] }

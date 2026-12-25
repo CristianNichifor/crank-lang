@@ -1,0 +1,319 @@
+module checker.report
+
+import "base:mem"
+import "core:bytes"
+import "core:format"
+import "core:sort"
+import "checker:context"
+import "checker:ids"
+import "checker:problems"
+import "checker:source"
+import "checker:tokens"
+import "checker:tree"
+import "checker:types"
+
+// The problems as text: sorted by file name, place and code, each with its line
+// of the source and with the second place that explains it.
+
+// The order of a problem: the rank of its file by name, its place and its code.
+type Rank { file: u32, start: u32, code: u32, at: u32 }
+
+impl Equal for Rank from fields
+
+impl sort.Ordered for Rank from fields
+
+fn add(out: mut Buffer(u8), text: str) -> mem.Error!void { try buffer.append(mut out, view(text)) }
+
+// How much of a name, of a type and of a line on each side of a place is written, so
+// that a small text cannot make a report without end.
+const LONGEST_NAME: usize = 100
+const LONGEST_TYPE: usize = 400
+const LONGEST_SIDE: usize = 120
+
+fn add_plain(ctx: ref context.Context, out: mut Buffer(u8), name: ids.Symbol) -> mem.Error!void {
+    let text = context.name(ctx, name)
+    if text.len <= LONGEST_NAME { return buffer.append(mut out, text) }
+    try buffer.append(mut out, text[0..LONGEST_NAME])
+    try add(mut out, "...")
+}
+
+fn add_name(ctx: ref context.Context, out: mut Buffer(u8), name: ids.Symbol) -> mem.Error!void {
+    try buffer.push(mut out, '\'')
+    try add_plain(ctx, mut out, name)
+    try buffer.push(mut out, '\'')
+}
+
+fn add_number(out: mut Buffer(u8), value: u32) -> mem.Error!void { try format.append_u64(mut out, value as u64) }
+
+// A type as the source would write it. A type that is not known is _. The types
+// of problems are settled, so a variable here is one that never got a type.
+fn add_type(ctx: ref context.Context, out: mut Buffer(u8), of: ids.TypeId) -> mem.Error!void {
+    let end = out.len + LONGEST_TYPE
+    try add_part(ctx, mut out, of, end)
+}
+
+// Writes the parts of a type for as long as out is shorter than end. A part that is
+// inside another one comes after its name, so this also bounds how deep it goes.
+fn add_part(ctx: ref context.Context, out: mut Buffer(u8), of: ids.TypeId, end: usize) -> mem.Error!void {
+    match types.kind(ctx.types, of) {
+        types.Kind.Error { try add(mut out, "?") }
+        types.Kind.Int { try add(mut out, "Int") }
+        types.Kind.Bool { try add(mut out, "Bool") }
+        types.Kind.Str { try add(mut out, "Str") }
+        types.Kind.Unit { try add(mut out, "Unit") }
+        types.Kind.Var(_) { try add(mut out, "_") }
+        types.Kind.Param { owner, index } {
+            let params = ctx.tree.items[owner.at as usize].type_params
+            try add_plain(ctx, mut out, tree.member(ctx.tree, params, index).name)
+        }
+        types.Kind.Named { item, args } {
+            try add_plain(ctx, mut out, ctx.tree.items[item.at as usize].name)
+            if args.len == 0 { return }
+            try buffer.push(mut out, '[')
+            for index in 0..args.len {
+                if index > 0 { try add(mut out, ", ") }
+                if out.len >= end {
+                    try add(mut out, "...")
+                    break
+                }
+                try add_part(ctx, mut out, types.arg(ctx.types, args, index), end)
+            }
+            try buffer.push(mut out, ']')
+        }
+    }
+}
+
+fn add_wanted(out: mut Buffer(u8), wanted: problems.Wanted) -> mem.Error!void {
+    match wanted {
+        problems.Wanted.Token(kind) { try add(mut out, tokens.describe(kind)) }
+        problems.Wanted.Item { try add(mut out, "'fn', 'type', 'enum' or 'import'") }
+        problems.Wanted.Statement { try add(mut out, "a statement") }
+        problems.Wanted.Expression { try add(mut out, "an expression") }
+        problems.Wanted.Pattern { try add(mut out, "a pattern") }
+        problems.Wanted.TypeName { try add(mut out, "a type name") }
+        problems.Wanted.ModuleName { try add(mut out, "the name of a module") }
+    }
+}
+
+fn add_message(ctx: ref context.Context, out: mut Buffer(u8), problem: problems.Problem) -> mem.Error!void {
+    match problem.what {
+        problems.What.Character { try add(mut out, "this text is no part of the language") }
+        problems.What.UnterminatedText { try add(mut out, "the text has no closing quote on its line") }
+        problems.What.Escape { try add(mut out, "unknown escape in a text; there are \\n, \\t, \\\\ and \\\"") }
+        problems.What.LargeNumber { try add(mut out, "the number is larger than 9223372036854775807") }
+        problems.What.Expected { wanted, found } {
+            try add(mut out, "expected ")
+            try add_wanted(mut out, wanted)
+            try add(mut out, ", found ")
+            match found {
+                tokens.Kind.Name, tokens.Kind.TypeName, tokens.Kind.Int {
+                    try buffer.push(mut out, '\'')
+                    let text = source.bytes_of(ctx.source, problem.at)
+                    if text.len <= LONGEST_NAME { try buffer.append(mut out, text) } else {
+                        try buffer.append(mut out, text[0..LONGEST_NAME])
+                        try add(mut out, "...")
+                    }
+                    try buffer.push(mut out, '\'')
+                }
+                _ { try add(mut out, tokens.describe(found)) }
+            }
+        }
+        problems.What.TooDeep { try add(mut out, "the nesting is deeper than 32 levels") }
+        problems.What.ModuleNotFound(name) {
+            try add(mut out, "module ")
+            try add_name(ctx, mut out, name)
+            try add(mut out, " is not found: there is no file ")
+            try add_plain(ctx, mut out, name)
+            try add(mut out, ".tiny")
+        }
+        problems.What.ImportCycle(name) {
+            try add(mut out, "this import of ")
+            try add_name(ctx, mut out, name)
+            try add(mut out, " closes a circle of imports")
+        }
+        problems.What.Duplicate(name) {
+            try add_name(ctx, mut out, name)
+            try add(mut out, " is defined twice")
+        }
+        problems.What.Reserved(name) {
+            try add_name(ctx, mut out, name)
+            try add(mut out, " is a built-in type and cannot be defined")
+        }
+        problems.What.UnknownName(name) {
+            try add(mut out, "unknown name ")
+            try add_name(ctx, mut out, name)
+        }
+        problems.What.UnknownType(name) {
+            try add(mut out, "unknown type ")
+            try add_name(ctx, mut out, name)
+        }
+        problems.What.UnknownVariant { of, name } {
+            try add_name(ctx, mut out, of)
+            try add(mut out, " has no variant ")
+            try add_name(ctx, mut out, name)
+        }
+        problems.What.UnknownField { of, name } {
+            try add(mut out, "type ")
+            try add_type(ctx, mut out, of)
+            try add(mut out, " has no field ")
+            try add_name(ctx, mut out, name)
+        }
+        problems.What.UnknownMember { module, name } {
+            try add(mut out, "module ")
+            try add_name(ctx, mut out, module)
+            try add(mut out, " has no ")
+            try add_name(ctx, mut out, name)
+        }
+        problems.What.NotRecord(name) {
+            try add_name(ctx, mut out, name)
+            try add(mut out, " is not a record")
+        }
+        problems.What.Mismatch { expected, found } {
+            try add(mut out, "expected ")
+            try add_type(ctx, mut out, expected)
+            try add(mut out, ", found ")
+            try add_type(ctx, mut out, found)
+        }
+        problems.What.Arguments { wanted, found } {
+            try add(mut out, "expected ")
+            try add_number(mut out, wanted)
+            try add(mut out, " arguments, found ")
+            try add_number(mut out, found)
+        }
+        problems.What.TypeArguments { wanted, found } {
+            try add(mut out, "expected ")
+            try add_number(mut out, wanted)
+            try add(mut out, " type arguments, found ")
+            try add_number(mut out, found)
+        }
+        problems.What.CannotInfer { try add(mut out, "a type cannot be inferred here; give the 'let' that holds the value a type") }
+        problems.What.MustBeKnown { try add(mut out, "the type of the value must be known before a field of it is read") }
+        problems.What.MissingField(name) {
+            try add(mut out, "field ")
+            try add_name(ctx, mut out, name)
+            try add(mut out, " is missing")
+        }
+        problems.What.NotCallable { try add(mut out, "this value cannot be called") }
+        problems.What.NotValue(name) {
+            try add_name(ctx, mut out, name)
+            try add(mut out, " is not a value")
+        }
+        problems.What.MissingReturn { try add(mut out, "the function can end without a return") }
+        problems.What.InfiniteType { expected, found } {
+            try add(mut out, "expected ")
+            try add_type(ctx, mut out, expected)
+            try add(mut out, ", found ")
+            try add_type(ctx, mut out, found)
+            try add(mut out, ": the type would contain itself")
+        }
+        problems.What.NotAssignable(name) {
+            try add_name(ctx, mut out, name)
+            try add(mut out, " cannot be assigned to")
+        }
+        problems.What.DeepType { try add(mut out, "the type is deeper than 40 levels or too large") }
+        problems.What.NotExhaustive { example } {
+            try add(mut out, "the match does not cover ")
+            try buffer.append(mut out, ctx.problems.texts[example.start as usize..(example.start + example.len) as usize])
+        }
+        problems.What.Unreachable { try add(mut out, "this arm is never reached") }
+        problems.What.LargeMatch { try add(mut out, "the match is too large to check") }
+    }
+}
+
+fn note_text(note: problems.Note) -> str {
+    match note {
+        problems.Note.None { return "" }
+        problems.Note.First { return "it is first defined here" }
+        problems.Note.Declared { return "it is declared here" }
+        problems.Note.Expected { return "this type is expected" }
+        problems.Note.Result { return "the result is declared here" }
+        problems.Note.Parameter { return "the parameter is declared here" }
+        problems.Note.Imports { return "the circle goes on from this import" }
+    }
+}
+
+// folder/name.tiny:line:column
+fn add_place(ctx: ref context.Context, out: mut Buffer(u8), folder: []u8, at: source.Position) -> mem.Error!void {
+    try buffer.append(mut out, folder)
+    try buffer.append(mut out, context.name(ctx, ctx.source.files[at.file.at as usize].name))
+    try add(mut out, ".tiny:")
+    try add_number(mut out, at.line)
+    try buffer.push(mut out, ':')
+    try add_number(mut out, at.column)
+}
+
+// The line of the source, or the part of it around the place, and a mark under the
+// place. Control characters become blanks: the text is not to be trusted.
+fn add_line(ctx: ref context.Context, out: mut Buffer(u8), span: source.Span) -> mem.Error!void {
+    let shown = source.line_around(ctx.source, span.start, LONGEST_SIDE)
+    try add(mut out, "    ")
+    for byte in source.bytes_of(ctx.source, shown) {
+        if byte < ' ' or byte == 127 { try buffer.push(mut out, ' ') } else { try buffer.push(mut out, byte) }
+    }
+    try add(mut out, "\n    ")
+    for _ in shown.start..span.start { try buffer.push(mut out, ' ') }
+    try buffer.push(mut out, '^')
+    mut at = span.start + 1
+    while at < span.end and at < shown.end {
+        try buffer.push(mut out, '^')
+        at += 1
+    }
+    try buffer.push(mut out, '\n')
+}
+
+fn code_number(what: problems.What) -> u32 {
+    let code = view(problems.code(what))
+    return (code[0] as u32) << 24 | (code[1] as u32) << 16 | (code[2] as u32) << 8 | code[3] as u32
+}
+
+// Appends all problems to out. With brief each one is a single line: place, code
+// and the place of its note.
+pub fn render(ctx: ref context.Context, out: mut Buffer(u8), folder: []u8, brief: bool) -> mem.Error!void {
+    mut heap = system_allocator()
+    let files = ctx.source.files.len
+    mut file_rank = try buffer.reserve(u32, mut heap, files)
+    for at in 0..files {
+        mut rank: u32 = 0
+        for other in 0..files {
+            if bytes.less(context.name(ctx, ctx.source.files[other].name), context.name(ctx, ctx.source.files[at].name)) { rank += 1 }
+        }
+        try buffer.push(mut file_rank, rank)
+    }
+    mut order = try buffer.reserve(Rank, mut heap, ctx.problems.list.len)
+    for at in 0..ctx.problems.list.len {
+        let problem = ctx.problems.list[at]
+        let file = source.file_of(ctx.source, problem.at.start)
+        try buffer.push(mut order, Rank { file: file_rank[file.at as usize], start: problem.at.start, code: code_number(problem.what), at: at as u32 })
+    }
+    sort.unstable(Rank, mut order)
+    for rank in order {
+        let problem = ctx.problems.list[rank.at as usize]
+        let at = source.position(ctx.source, problem.at.start)
+        try add_place(ctx, mut out, folder, at)
+        if brief {
+            try add(mut out, ": ")
+            try add(mut out, problems.code(problem.what))
+            if problem.note != problems.Note.None {
+                try add(mut out, " [")
+                try add_place(ctx, mut out, folder, source.position(ctx.source, problem.note_at.start))
+                try add(mut out, "]")
+            }
+            try buffer.push(mut out, '\n')
+            continue
+        }
+        try add(mut out, ": error[")
+        try add(mut out, problems.code(problem.what))
+        try add(mut out, "]: ")
+        try add_message(ctx, mut out, problem)
+        try buffer.push(mut out, '\n')
+        try add_line(ctx, mut out, problem.at)
+        if problem.note != problems.Note.None {
+            let second = source.position(ctx.source, problem.note_at.start)
+            try add_place(ctx, mut out, folder, second)
+            try add(mut out, ": note: ")
+            try add(mut out, note_text(problem.note))
+            try buffer.push(mut out, '\n')
+            try add_line(ctx, mut out, problem.note_at)
+        }
+    }
+}

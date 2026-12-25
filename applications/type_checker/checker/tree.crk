@@ -1,0 +1,193 @@
+module checker.tree
+
+import "base:mem"
+import "checker:ids"
+
+// The syntax of all files in tables: one for each sort of node, and lists that hold
+// the children of a node as places in those tables.
+
+// A type by its name, as written: Name or module.Name. at is the token of Name.
+pub type Path { module: ids.Symbol, name: ids.Symbol, at: ids.TokenId }
+
+pub enum Unary { Negate, Not }
+
+pub enum Binary { Add, Subtract, Multiply, Divide, Remainder, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual, And, Or }
+
+impl Equal for Unary from fields
+
+impl Equal for Binary from fields
+
+// The token of an expression is its first one.
+pub enum Expr {
+    // The place of the value in Context.numbers.
+    Int(u32),
+    Str,
+    Bool(bool),
+    Name(ids.Symbol),
+    Field { base: ids.ExprId, name: ids.Symbol, at: ids.TokenId },
+    Call { callee: ids.ExprId, args: ids.List },
+    Variant { path: Path, name: ids.Symbol, at: ids.TokenId, args: ids.List },
+    Record { path: Path, inits: ids.List },
+    Unary { op: Unary, operand: ids.ExprId },
+    Binary { op: Binary, left: ids.ExprId, right: ids.ExprId },
+}
+
+pub type ExprNode { kind: Expr, token: ids.TokenId }
+
+// The token is the name of a Let and of an Assign, else the keyword, and the first
+// token of the expression of an Evaluate.
+pub enum Stmt {
+    Let { name: ids.Symbol, annotation: ids.TypeRefId, value: ids.ExprId },
+    Assign { name: ids.Symbol, value: ids.ExprId },
+    Return { value: ids.ExprId },
+    If { condition: ids.ExprId, then: ids.List, otherwise: ids.List, has_else: bool },
+    While { condition: ids.ExprId, body: ids.List },
+    Match { value: ids.ExprId, arms: ids.List },
+    Evaluate { value: ids.ExprId },
+}
+
+pub type StmtNode { kind: Stmt, token: ids.TokenId }
+
+pub type Arm { pattern: ids.PatId, body: ids.List }
+
+// One field of a record value.
+pub type Init { name: ids.Symbol, at: ids.TokenId, value: ids.ExprId }
+
+pub enum Pat {
+    Wild,
+    Bind(ids.Symbol),
+    Int(u32),
+    Str,
+    Bool(bool),
+    Variant { path: Path, name: ids.Symbol, at: ids.TokenId, args: ids.List },
+}
+
+pub type PatNode { kind: Pat, token: ids.TokenId }
+
+pub type TypeRef { path: Path, args: ids.List }
+
+pub enum ItemKind { Function, Record, Enum }
+
+// How much of an item the parser could read: all of it, all but the body, or the name only.
+pub enum Broken { No, Body, Signature }
+
+impl Equal for ItemKind from fields
+
+impl Equal for Broken from fields
+
+// A type parameter, a parameter, a field or a variant. of is the type of a
+// parameter or a field, payload the types of a variant.
+pub type Member { name: ids.Symbol, at: ids.TokenId, of: ids.TypeRefId, payload: ids.List }
+
+// members are parameters, fields or variants. close is the brace that ends a body.
+// doubtful is an item that names a wrong type, so that its type parameters may stay open.
+pub type Item {
+    kind: ItemKind,
+    name: ids.Symbol,
+    at: ids.TokenId,
+    file: ids.FileId,
+    type_params: ids.List,
+    members: ids.List,
+    result: ids.TypeRefId,
+    body: ids.List,
+    close: ids.TokenId,
+    broken: Broken,
+    doubtful: bool,
+}
+
+pub type Import { name: ids.Symbol, at: ids.TokenId }
+
+// The imports and the items of one file, as parts of their tables.
+pub type Parts { imports: ids.List, items: ids.List }
+
+pub type Tree {
+    exprs: Buffer(ExprNode),
+    stmts: Buffer(StmtNode),
+    pats: Buffer(PatNode),
+    type_refs: Buffer(TypeRef),
+    arms: Buffer(Arm),
+    inits: Buffer(Init),
+    members: Buffer(Member),
+    items: Buffer(Item),
+    imports: Buffer(Import),
+    lists: Buffer(u32),
+    // By file.
+    parts: Buffer(Parts),
+}
+
+pub fn new(space: mut Allocator) -> mem.Error!Tree {
+    return Tree {
+        exprs: try buffer.reserve(ExprNode, mut space, 256),
+        stmts: try buffer.reserve(StmtNode, mut space, 64),
+        pats: try buffer.reserve(PatNode, mut space, 16),
+        type_refs: try buffer.reserve(TypeRef, mut space, 64),
+        arms: try buffer.reserve(Arm, mut space, 16),
+        inits: try buffer.reserve(Init, mut space, 16),
+        members: try buffer.reserve(Member, mut space, 64),
+        items: try buffer.reserve(Item, mut space, 16),
+        imports: try buffer.reserve(Import, mut space, 8),
+        lists: try buffer.reserve(u32, mut space, 256),
+        parts: try buffer.reserve(Parts, mut space, 8),
+    }
+}
+
+pub fn add_expr(tree: mut Tree, kind: Expr, token: ids.TokenId) -> mem.Error!ids.ExprId {
+    try buffer.push(mut tree.exprs, ExprNode { kind, token })
+    return ids.ExprId { at: (tree.exprs.len - 1) as u32 }
+}
+
+pub fn add_stmt(tree: mut Tree, kind: Stmt, token: ids.TokenId) -> mem.Error!ids.StmtId {
+    try buffer.push(mut tree.stmts, StmtNode { kind, token })
+    return ids.StmtId { at: (tree.stmts.len - 1) as u32 }
+}
+
+pub fn add_pat(tree: mut Tree, kind: Pat, token: ids.TokenId) -> mem.Error!ids.PatId {
+    try buffer.push(mut tree.pats, PatNode { kind, token })
+    return ids.PatId { at: (tree.pats.len - 1) as u32 }
+}
+
+pub fn add_type_ref(tree: mut Tree, path: Path, args: ids.List) -> mem.Error!ids.TypeRefId {
+    try buffer.push(mut tree.type_refs, TypeRef { path, args })
+    return ids.TypeRefId { at: (tree.type_refs.len - 1) as u32 }
+}
+
+// Moves the places that stack holds from mark on into lists.
+pub fn finish(tree: mut Tree, stack: mut Buffer(u32), mark: usize) -> mem.Error!ids.List {
+    let start = tree.lists.len as u32
+    try buffer.append(mut tree.lists, stack[mark..stack.len])
+    let len = (stack.len - mark) as u32
+    buffer.truncate(mut stack, mark)
+    return ids.List { start, len }
+}
+
+pub fn expr(tree: ref Tree, id: ids.ExprId) -> Expr { return tree.exprs[id.at as usize].kind }
+
+pub fn expr_token(tree: ref Tree, id: ids.ExprId) -> ids.TokenId { return tree.exprs[id.at as usize].token }
+
+pub fn stmt(tree: ref Tree, id: ids.StmtId) -> Stmt { return tree.stmts[id.at as usize].kind }
+
+pub fn stmt_token(tree: ref Tree, id: ids.StmtId) -> ids.TokenId { return tree.stmts[id.at as usize].token }
+
+pub fn pat(tree: ref Tree, id: ids.PatId) -> Pat { return tree.pats[id.at as usize].kind }
+
+pub fn pat_token(tree: ref Tree, id: ids.PatId) -> ids.TokenId { return tree.pats[id.at as usize].token }
+
+// The place in its table that a list holds at index.
+pub fn at(tree: ref Tree, list: ids.List, index: u32) -> u32 { return tree.lists[(list.start + index) as usize] }
+
+pub fn expr_at(tree: ref Tree, list: ids.List, index: u32) -> ids.ExprId { return ids.ExprId { at: at(tree, list, index) } }
+
+pub fn stmt_at(tree: ref Tree, list: ids.List, index: u32) -> ids.StmtId { return ids.StmtId { at: at(tree, list, index) } }
+
+pub fn pat_at(tree: ref Tree, list: ids.List, index: u32) -> ids.PatId { return ids.PatId { at: at(tree, list, index) } }
+
+pub fn type_ref_at(tree: ref Tree, list: ids.List, index: u32) -> ids.TypeRefId { return ids.TypeRefId { at: at(tree, list, index) } }
+
+pub fn arm_at(tree: ref Tree, list: ids.List, index: u32) -> Arm { return tree.arms[at(tree, list, index) as usize] }
+
+pub fn init_at(tree: ref Tree, list: ids.List, index: u32) -> Init { return tree.inits[at(tree, list, index) as usize] }
+
+// Members lie one after the other in their table, so their lists hold no places.
+pub fn member(tree: ref Tree, list: ids.List, index: u32) -> Member { return tree.members[(list.start + index) as usize] }
+
+pub fn item(tree: ref Tree, id: ids.ItemId) -> Item { return tree.items[id.at as usize] }

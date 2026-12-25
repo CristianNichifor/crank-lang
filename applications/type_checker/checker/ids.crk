@@ -1,0 +1,63 @@
+module checker.ids
+
+// A place in one of the tables. Each table has its own type of place, so that the
+// place of an expression cannot be used for a statement. NONE is a place that is absent.
+
+pub const NONE: u32 = 4294967295
+
+pub type Symbol { id: u32 }
+
+pub type FileId { at: u32 }
+
+pub type TokenId { at: u32 }
+
+pub type ExprId { at: u32 }
+
+pub type StmtId { at: u32 }
+
+pub type PatId { at: u32 }
+
+pub type TypeRefId { at: u32 }
+
+pub type ItemId { at: u32 }
+
+pub type LocalId { at: u32 }
+
+pub type TypeId { at: u32 }
+
+impl Equal for Symbol from fields
+
+impl Equal for FileId from fields
+
+impl Equal for TokenId from fields
+
+impl Equal for ExprId from fields
+
+impl Equal for StmtId from fields
+
+impl Equal for PatId from fields
+
+impl Equal for TypeRefId from fields
+
+impl Equal for ItemId from fields
+
+impl Equal for LocalId from fields
+
+impl Equal for TypeId from fields
+
+// len places of a table from start on.
+pub type List { start: u32, len: u32 }
+
+pub const EMPTY: List = List { start: 0, len: 0 }
+
+pub const NO_SYMBOL: Symbol = Symbol { id: NONE }
+
+pub const NO_EXPR: ExprId = ExprId { at: NONE }
+
+pub const NO_TOKEN: TokenId = TokenId { at: NONE }
+
+pub const NO_TYPE_REF: TypeRefId = TypeRefId { at: NONE }
+
+pub const NO_LOCAL: LocalId = LocalId { at: NONE }
+
+pub const NO_ITEM: ItemId = ItemId { at: NONE }

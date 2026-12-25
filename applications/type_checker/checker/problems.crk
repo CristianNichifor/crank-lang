@@ -1,0 +1,110 @@
+module checker.problems
+
+import "base:mem"
+import "checker:ids"
+import "checker:source"
+import "checker:tokens"
+
+// What is wrong with the program. A problem keeps numbers only: symbols, types and
+// places. report.crk turns them into text when all passes are done.
+
+// What the parser wanted where it found something else.
+pub enum Wanted { Token(tokens.Kind), Item, Statement, Expression, Pattern, TypeName, ModuleName }
+
+pub enum What {
+    // The lexer.
+    Character,
+    UnterminatedText,
+    Escape,
+    LargeNumber,
+    // The parser.
+    Expected { wanted: Wanted, found: tokens.Kind },
+    TooDeep,
+    // Modules.
+    ModuleNotFound(ids.Symbol),
+    ImportCycle(ids.Symbol),
+    // Names.
+    Duplicate(ids.Symbol),
+    Reserved(ids.Symbol),
+    UnknownName(ids.Symbol),
+    UnknownType(ids.Symbol),
+    UnknownVariant { of: ids.Symbol, name: ids.Symbol },
+    UnknownField { of: ids.TypeId, name: ids.Symbol },
+    UnknownMember { module: ids.Symbol, name: ids.Symbol },
+    NotRecord(ids.Symbol),
+    // Types.
+    Mismatch { expected: ids.TypeId, found: ids.TypeId },
+    Arguments { wanted: u32, found: u32 },
+    TypeArguments { wanted: u32, found: u32 },
+    CannotInfer,
+    MustBeKnown,
+    MissingField(ids.Symbol),
+    NotCallable,
+    NotValue(ids.Symbol),
+    MissingReturn,
+    InfiniteType { expected: ids.TypeId, found: ids.TypeId },
+    NotAssignable(ids.Symbol),
+    DeepType,
+    // Matches. The example is a part of Problems.texts.
+    NotExhaustive { example: ids.List },
+    Unreachable,
+    LargeMatch,
+}
+
+// What the second place of a problem is.
+pub enum Note { None, First, Declared, Expected, Result, Parameter, Imports }
+
+impl Equal for Note from fields
+
+pub type Problem { what: What, at: source.Span, note: Note, note_at: source.Span }
+
+pub type Problems { list: Buffer(Problem), texts: Buffer(u8) }
+
+pub fn new(space: mut Allocator) -> mem.Error!Problems {
+    return Problems { list: try buffer.reserve(Problem, mut space, 16), texts: try buffer.reserve(u8, mut space, 64) }
+}
+
+pub fn add(problems: mut Problems, what: What, at: source.Span) -> mem.Error!void {
+    try buffer.push(mut problems.list, Problem { what, at, note: Note.None, note_at: source.NOWHERE })
+}
+
+pub fn add_noted(problems: mut Problems, what: What, at: source.Span, note: Note, note_at: source.Span) -> mem.Error!void {
+    try buffer.push(mut problems.list, Problem { what, at, note, note_at })
+}
+
+// The code that names the kind of a problem in every report.
+pub fn code(what: What) -> str {
+    match what {
+        What.Character { return "T001" }
+        What.UnterminatedText { return "T002" }
+        What.Escape { return "T003" }
+        What.LargeNumber { return "T004" }
+        What.Expected { wanted: _, found: _ } { return "P001" }
+        What.TooDeep { return "P002" }
+        What.ModuleNotFound(_) { return "M001" }
+        What.ImportCycle(_) { return "M002" }
+        What.Duplicate(_) { return "N001" }
+        What.Reserved(_) { return "N002" }
+        What.UnknownName(_) { return "N003" }
+        What.UnknownType(_) { return "N004" }
+        What.UnknownVariant { of: _, name: _ } { return "N005" }
+        What.UnknownField { of: _, name: _ } { return "N006" }
+        What.UnknownMember { module: _, name: _ } { return "N007" }
+        What.NotRecord(_) { return "N008" }
+        What.Mismatch { expected: _, found: _ } { return "E001" }
+        What.Arguments { wanted: _, found: _ } { return "E002" }
+        What.TypeArguments { wanted: _, found: _ } { return "E003" }
+        What.CannotInfer { return "E004" }
+        What.MustBeKnown { return "E005" }
+        What.MissingField(_) { return "E006" }
+        What.NotCallable { return "E007" }
+        What.NotValue(_) { return "E008" }
+        What.MissingReturn { return "E009" }
+        What.InfiniteType { expected: _, found: _ } { return "E010" }
+        What.NotAssignable(_) { return "E011" }
+        What.DeepType { return "E012" }
+        What.NotExhaustive { example: _ } { return "X001" }
+        What.Unreachable { return "X002" }
+        What.LargeMatch { return "X003" }
+    }
+}

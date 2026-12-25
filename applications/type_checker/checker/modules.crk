@@ -1,0 +1,100 @@
+module checker.modules
+
+import "core:text_intern"
+import "checker:context"
+import "checker:ids"
+import "checker:lexer"
+import "checker:parser"
+import "checker:problems"
+import "checker:scopes"
+import "checker:source"
+import "checker:tree"
+
+// The files of a program. The caller adds the first one and then, for as long as
+// wanted names a module, the text of that module or the word that it is missing.
+// The checker itself opens nothing.
+
+pub fn symbol(ctx: mut context.Context, name: []u8) -> context.Failure!ids.Symbol {
+    return ids.Symbol { id: try text_intern.intern(mut ctx.names, name) }
+}
+
+// Adds a module with its text, read to tokens and to the tree.
+pub fn add(ctx: mut context.Context, name: ids.Symbol, text: []u8) -> parser.Stop!void {
+    let file = try source.add(mut ctx.source, name, text)
+    try scopes.add_module(mut ctx.scopes, name, file)
+    let first = ctx.tokens.len
+    try lexer.scan(mut ctx, file)
+    try parser.file(mut ctx, file, first)
+}
+
+// Adds a module that has no file.
+pub fn add_missing(ctx: mut context.Context, name: ids.Symbol) -> context.Failure!void {
+    let file = try source.add_missing(mut ctx.source, name)
+    try scopes.add_module(mut ctx.scopes, name, file)
+    try buffer.push(mut ctx.tree.parts, tree.Parts { imports: ids.EMPTY, items: ids.EMPTY })
+}
+
+// The first module that is imported and not added yet, or NO_SYMBOL. Imports that
+// name a module that is there get their module on the way.
+pub fn wanted(ctx: mut context.Context) -> context.Failure!ids.Symbol {
+    while ctx.scopes.imported.len < ctx.tree.imports.len {
+        let name = ctx.tree.imports[ctx.scopes.imported.len].name
+        match scopes.module(ctx.scopes, name) {
+            scopes.Entry.Module(file) { try buffer.push(mut ctx.scopes.imported, file) }
+            _ { return name }
+        }
+    }
+    return ids.NO_SYMBOL
+}
+
+// Refuses imports that lead back to the module they are in. The walk starts at the
+// first module and takes imports in the order of the text; the import that closes a
+// circle is the problem, and the note names the import that the circle left by.
+pub fn circles(ctx: mut context.Context) -> context.Failure!void {
+    mut heap = system_allocator()
+    let count = ctx.source.files.len
+    if count == 0 { return }
+    // 0 is not seen, 1 is on the path and 2 is done.
+    mut state = try buffer.reserve(u8, mut heap, count)
+    try buffer.extend(mut state, count, 0)
+    mut path = try buffer.reserve(u32, mut heap, 16)
+    mut next = try buffer.reserve(u32, mut heap, 16)
+    try buffer.push(mut path, 0)
+    try buffer.push(mut next, ctx.tree.parts[0].imports.start)
+    state[0] = 1
+    while path.len > 0 {
+        let top = path.len - 1
+        let file = path[top] as usize
+        let imports = ctx.tree.parts[file].imports
+        if next[top] == imports.start + imports.len {
+            state[file] = 2
+            buffer.truncate(mut path, top)
+            buffer.truncate(mut next, top)
+            continue
+        }
+        let at = next[top] as usize
+        next[top] += 1
+        let target = ctx.scopes.imported[at].at
+        if state[target as usize] == 0 {
+            state[target as usize] = 1
+            try buffer.push(mut path, target)
+            try buffer.push(mut next, ctx.tree.parts[target as usize].imports.start)
+        } else if state[target as usize] == 1 {
+            mut from = top
+            while path[from] != target { from -= 1 }
+            let left = ctx.tree.imports[(next[from] - 1) as usize].at
+            let closing = ctx.tree.imports[at]
+            try context.noted(mut ctx, problems.What.ImportCycle(closing.name), closing.at, problems.Note.Imports, left)
+        }
+    }
+}
+
+// Says which imports name a module without a file.
+pub fn missing(ctx: mut context.Context) -> context.Failure!void {
+    for at in 0..ctx.tree.imports.len {
+        if ctx.source.files[ctx.scopes.imported[at].at as usize].missing {
+            let found = ctx.tree.imports[at]
+            try context.problem(mut ctx, problems.What.ModuleNotFound(found.name), found.at)
+        }
+    }
+}

@@ -1,0 +1,18 @@
+module checker.check
+
+import "checker:context"
+import "checker:declare"
+import "checker:infer"
+import "checker:modules"
+import "checker:resolve"
+
+// The passes over a program whose modules are all added, in their order. What they
+// find is in ctx.problems; report.render writes it.
+pub fn run(ctx: mut context.Context) -> context.Failure!void {
+    try modules.missing(mut ctx)
+    try modules.circles(mut ctx)
+    try declare.names(mut ctx)
+    try declare.signatures(mut ctx)
+    try resolve.bodies(mut ctx)
+    try infer.functions(mut ctx)
+}

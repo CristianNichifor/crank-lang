@@ -1,0 +1,497 @@
+module checker.infer
+
+import "checker:context"
+import "checker:exhaust"
+import "checker:ids"
+import "checker:lookup"
+import "checker:problems"
+import "checker:scopes"
+import "checker:tree"
+import "checker:types"
+
+// The types of the expressions of each function. A value whose type is open, such
+// as Option.None, gets a variable, and each use of the value says more about it.
+// A variable that is still open when the function ends is a problem.
+
+// The function at hand. result_at is where its result is declared.
+type Function {
+    result: ids.TypeId,
+    result_at: ids.TokenId,
+    // The matches whose patterns have no problem, for exhaust.check.
+    matches: Buffer(ids.StmtId),
+    // The expressions of the function lie from low up to high.
+    low: u32,
+    high: u32,
+}
+
+fn say(ctx: mut context.Context, what: problems.What, at: ids.TokenId, note: problems.Note, note_at: ids.TokenId) -> context.Failure!void {
+    if note == problems.Note.None or note_at == ids.NO_TOKEN { return context.problem(mut ctx, what, at) }
+    return context.noted(mut ctx, what, at, note, note_at)
+}
+
+// Makes found the type wanted, or says at the token why it is not. The result
+// tells whether the two fit. What the two leave open then is explained by it.
+fn expect(ctx: mut context.Context, wanted: ids.TypeId, found: ids.TypeId, at: ids.TokenId, note: problems.Note, note_at: ids.TokenId) -> context.Failure!bool {
+    let outcome = types.unify(mut ctx.types, wanted, found, 0)
+    if outcome == types.Outcome.Same { return true }
+    if outcome == types.Outcome.Deep {
+        try context.problem(mut ctx, problems.What.DeepType, at)
+        types.abandon(mut ctx.types, wanted, 0)
+        types.abandon(mut ctx.types, found, 0)
+        return false
+    }
+    let expected = try types.settle(mut ctx.types, wanted, 0)
+    let settled = try types.settle(mut ctx.types, found, 0)
+    if outcome == types.Outcome.Endless { try say(mut ctx, problems.What.InfiniteType { expected, found: settled }, at, note, note_at) } else { try say(mut ctx, problems.What.Mismatch { expected, found: settled }, at, note, note_at) }
+    types.abandon(mut ctx.types, wanted, 0)
+    types.abandon(mut ctx.types, found, 0)
+    return false
+}
+
+// Puts a new variable on the stack of types for each type parameter of an item.
+fn open_parameters(ctx: mut context.Context, item: ids.ItemId, site: ids.TokenId) -> context.Failure!void {
+    for _ in 0..ctx.tree.items[item.at as usize].type_params.len {
+        let variable = try types.fresh(mut ctx.types, site)
+        try types.push(mut ctx.types, variable)
+    }
+}
+
+// Gives up on the variables that the stack holds from base on: a problem was said
+// that explains why they stay open.
+fn give_up(ctx: mut context.Context, base: usize) {
+    for at in base..types.mark(ctx.types) {
+        let variable = ctx.types.stack[at]
+        types.unify(mut ctx.types, variable, types.ERROR, 0)
+    }
+}
+
+// The type of an item whose arguments the stack holds from base on. They stay.
+fn applied(ctx: mut context.Context, item: ids.ItemId, base: usize) -> context.Failure!ids.TypeId {
+    let start = types.mark(ctx.types)
+    for at in base..start {
+        let argument = ctx.types.stack[at]
+        try types.push(mut ctx.types, argument)
+    }
+    return try types.named(mut ctx.types, item, start)
+}
+
+// The types of expressions that nothing is expected of, because a problem was said
+// about what they are given to. Types that they leave open are no further problem.
+fn expressions(f: mut Function, ctx: mut context.Context, list: ids.List) -> context.Failure!void {
+    for index in 0..list.len {
+        let found = try expression(mut f, mut ctx, tree.expr_at(ctx.tree, list, index))
+        types.abandon(mut ctx.types, found, 0)
+    }
+}
+
+pub fn expression(f: mut Function, ctx: mut context.Context, id: ids.ExprId) -> context.Failure!ids.TypeId {
+    let found = try typed(mut f, mut ctx, id)
+    ctx.expr_types[id.at as usize] = found
+    if id.at < f.low { f.low = id.at }
+    if id.at >= f.high { f.high = id.at + 1 }
+    return found
+}
+
+fn typed(f: mut Function, ctx: mut context.Context, id: ids.ExprId) -> context.Failure!ids.TypeId {
+    let token = tree.expr_token(ctx.tree, id)
+    match tree.expr(ctx.tree, id) {
+        tree.Expr.Int(_) { return types.INT }
+        tree.Expr.Str { return types.STR }
+        tree.Expr.Bool(_) { return types.BOOL }
+        tree.Expr.Name(name) {
+            match ctx.scopes.exprs[id.at as usize] {
+                scopes.Ref.Local(local) { return ctx.scopes.locals[local.at as usize].of }
+                scopes.Ref.Function(_) { try context.problem(mut ctx, problems.What.NotValue(name), token) }
+                _ {}
+            }
+            return types.ERROR
+        }
+        tree.Expr.Field { base, name, at } { return field(mut f, mut ctx, id, base, name, at) }
+        tree.Expr.Call { callee, args } { return call(mut f, mut ctx, callee, args, token) }
+        tree.Expr.Variant { path: _, name: _, at, args } {
+            match ctx.scopes.exprs[id.at as usize] {
+                scopes.Ref.Variant { of, index } { return variant(mut f, mut ctx, of, index, at, args) }
+                _ {}
+            }
+            try expressions(mut f, mut ctx, args)
+            return types.ERROR
+        }
+        tree.Expr.Record { path, inits } {
+            match ctx.scopes.exprs[id.at as usize] {
+                scopes.Ref.Record(of) { return record(mut f, mut ctx, of, path.at, inits) }
+                _ {}
+            }
+            for index in 0..inits.len {
+                let init = tree.init_at(ctx.tree, inits, index)
+                let found = try expression(mut f, mut ctx, init.value)
+                types.abandon(mut ctx.types, found, 0)
+            }
+            return types.ERROR
+        }
+        tree.Expr.Unary { op, operand } {
+            let found = try expression(mut f, mut ctx, operand)
+            mut wanted = types.INT
+            if op == tree.Unary.Not { wanted = types.BOOL }
+            try expect(mut ctx, wanted, found, tree.expr_token(ctx.tree, operand), problems.Note.None, ids.NO_TOKEN)
+            return wanted
+        }
+        tree.Expr.Binary { op, left, right } {
+            let first = try expression(mut f, mut ctx, left)
+            let second = try expression(mut f, mut ctx, right)
+            let second_at = tree.expr_token(ctx.tree, right)
+            mut operand = types.INT
+            mut result = types.BOOL
+            match op {
+                tree.Binary.Equal, tree.Binary.NotEqual {
+                    try expect(mut ctx, first, second, second_at, problems.Note.None, ids.NO_TOKEN)
+                    return types.BOOL
+                }
+                tree.Binary.And, tree.Binary.Or { operand = types.BOOL }
+                tree.Binary.Less, tree.Binary.LessEqual, tree.Binary.Greater, tree.Binary.GreaterEqual {}
+                _ { result = types.INT }
+            }
+            try expect(mut ctx, operand, first, tree.expr_token(ctx.tree, left), problems.Note.None, ids.NO_TOKEN)
+            try expect(mut ctx, operand, second, second_at, problems.Note.None, ids.NO_TOKEN)
+            return result
+        }
+    }
+}
+
+// base.name, where base is a record, or a function of a module that needs a call.
+fn field(f: mut Function, ctx: mut context.Context, id: ids.ExprId, base: ids.ExprId, name: ids.Symbol, at: ids.TokenId) -> context.Failure!ids.TypeId {
+    match ctx.scopes.exprs[id.at as usize] {
+        scopes.Ref.Function(_) {
+            try context.problem(mut ctx, problems.What.NotValue(name), at)
+            return types.ERROR
+        }
+        scopes.Ref.Poison { return types.ERROR }
+        _ {}
+    }
+    let read = try expression(mut f, mut ctx, base)
+    let whole = types.resolve(ctx.types, read)
+    match types.kind(ctx.types, whole) {
+        types.Kind.Error {}
+        types.Kind.Var(_) {
+            try context.problem(mut ctx, problems.What.MustBeKnown, at)
+            types.unify(mut ctx.types, whole, types.ERROR, 0)
+        }
+        types.Kind.Named { item, args } {
+            let declared = ctx.tree.items[item.at as usize]
+            if declared.broken == tree.Broken.Signature { return types.ERROR }
+            mut index = ids.NONE
+            if declared.kind == tree.ItemKind.Record { index = lookup.member_index(ctx, declared.members, name) }
+            if index == ids.NONE {
+                let of = try types.settle(mut ctx.types, whole, 0)
+                try context.noted(mut ctx, problems.What.UnknownField { of, name }, at, problems.Note.Declared, declared.at)
+                return types.ERROR
+            }
+            let start = types.mark(ctx.types)
+            for part in 0..args.len {
+                let argument = types.arg(ctx.types, args, part)
+                try types.push(mut ctx.types, argument)
+            }
+            let member = tree.member(ctx.tree, declared.members, index)
+            let found = try types.replace(mut ctx.types, ctx.ref_types[member.of.at as usize], start)
+            buffer.truncate(mut ctx.types.stack, start)
+            return found
+        }
+        _ { try context.problem(mut ctx, problems.What.UnknownField { of: whole, name }, at) }
+    }
+    return types.ERROR
+}
+
+fn call(f: mut Function, ctx: mut context.Context, callee: ids.ExprId, args: ids.List, token: ids.TokenId) -> context.Failure!ids.TypeId {
+    mut item = ids.NO_ITEM
+    match ctx.scopes.exprs[callee.at as usize] {
+        scopes.Ref.Function(found) { item = found }
+        _ {
+            let read = try expression(mut f, mut ctx, callee)
+            if types.resolve(ctx.types, read) != types.ERROR { try context.problem(mut ctx, problems.What.NotCallable, token) }
+        }
+    }
+    if item == ids.NO_ITEM or ctx.tree.items[item.at as usize].broken == tree.Broken.Signature {
+        try expressions(mut f, mut ctx, args)
+        return types.ERROR
+    }
+    let declared = ctx.tree.items[item.at as usize]
+    let base = types.mark(ctx.types)
+    try open_parameters(mut ctx, item, token)
+    if args.len != declared.members.len {
+        try context.noted(mut ctx, problems.What.Arguments { wanted: declared.members.len, found: args.len }, token, problems.Note.Declared, declared.at)
+        try expressions(mut f, mut ctx, args)
+        give_up(mut ctx, base)
+    } else {
+        for index in 0..args.len {
+            let argument = tree.expr_at(ctx.tree, args, index)
+            let found = try expression(mut f, mut ctx, argument)
+            let member = tree.member(ctx.tree, declared.members, index)
+            let wanted = try types.replace(mut ctx.types, ctx.ref_types[member.of.at as usize], base)
+            try expect(mut ctx, wanted, found, tree.expr_token(ctx.tree, argument), problems.Note.Parameter, member.at)
+        }
+        if declared.doubtful { give_up(mut ctx, base) }
+    }
+    mut result = types.UNIT
+    if declared.result != ids.NO_TYPE_REF { result = try types.replace(mut ctx.types, ctx.ref_types[declared.result.at as usize], base) }
+    buffer.truncate(mut ctx.types.stack, base)
+    return result
+}
+
+// Enum.Name(args)
+fn variant(f: mut Function, ctx: mut context.Context, of: ids.ItemId, index: u32, at: ids.TokenId, args: ids.List) -> context.Failure!ids.TypeId {
+    let member = tree.member(ctx.tree, ctx.tree.items[of.at as usize].members, index)
+    let base = types.mark(ctx.types)
+    try open_parameters(mut ctx, of, at)
+    if args.len != member.payload.len {
+        try context.noted(mut ctx, problems.What.Arguments { wanted: member.payload.len, found: args.len }, at, problems.Note.Declared, member.at)
+        try expressions(mut f, mut ctx, args)
+        give_up(mut ctx, base)
+    } else {
+        for part in 0..args.len {
+            let argument = tree.expr_at(ctx.tree, args, part)
+            let found = try expression(mut f, mut ctx, argument)
+            let declared = tree.type_ref_at(ctx.tree, member.payload, part)
+            let wanted = try types.replace(mut ctx.types, ctx.ref_types[declared.at as usize], base)
+            try expect(mut ctx, wanted, found, tree.expr_token(ctx.tree, argument), problems.Note.Declared, member.at)
+        }
+        if ctx.tree.items[of.at as usize].doubtful { give_up(mut ctx, base) }
+    }
+    let made = try applied(mut ctx, of, base)
+    buffer.truncate(mut ctx.types.stack, base)
+    return made
+}
+
+// Name { field: value, ... }: each field once.
+fn record(f: mut Function, ctx: mut context.Context, of: ids.ItemId, at: ids.TokenId, inits: ids.List) -> context.Failure!ids.TypeId {
+    let declared = ctx.tree.items[of.at as usize]
+    let base = types.mark(ctx.types)
+    try open_parameters(mut ctx, of, at)
+    let made = try applied(mut ctx, of, base)
+    for index in 0..inits.len {
+        let init = tree.init_at(ctx.tree, inits, index)
+        let found = try expression(mut f, mut ctx, init.value)
+        let place = lookup.member_index(ctx, declared.members, init.name)
+        if place == ids.NONE {
+            let of = try types.settle(mut ctx.types, made, 0)
+            try context.noted(mut ctx, problems.What.UnknownField { of, name: init.name }, init.at, problems.Note.Declared, declared.at)
+            give_up(mut ctx, base)
+            types.abandon(mut ctx.types, found, 0)
+            continue
+        }
+        mut again = false
+        for before in 0..index {
+            let earlier = tree.init_at(ctx.tree, inits, before)
+            if earlier.name == init.name {
+                try context.noted(mut ctx, problems.What.Duplicate(init.name), init.at, problems.Note.First, earlier.at)
+                again = true
+                break
+            }
+        }
+        if again {
+            types.abandon(mut ctx.types, found, 0)
+            continue
+        }
+        let member = tree.member(ctx.tree, declared.members, place)
+        let wanted = try types.replace(mut ctx.types, ctx.ref_types[member.of.at as usize], base)
+        try expect(mut ctx, wanted, found, tree.expr_token(ctx.tree, init.value), problems.Note.Declared, member.at)
+    }
+    for place in 0..declared.members.len {
+        let member = tree.member(ctx.tree, declared.members, place)
+        mut given = false
+        for index in 0..inits.len {
+            if tree.init_at(ctx.tree, inits, index).name == member.name { given = true }
+        }
+        if !given {
+            try context.problem(mut ctx, problems.What.MissingField(member.name), at)
+            give_up(mut ctx, base)
+            break
+        }
+    }
+    if declared.doubtful { give_up(mut ctx, base) }
+    buffer.truncate(mut ctx.types.stack, base)
+    return made
+}
+
+// Gives the names of a pattern the types of what they stand for in a value of the
+// type wanted. The result tells whether the pattern has no problem.
+fn pattern(ctx: mut context.Context, id: ids.PatId, wanted: ids.TypeId) -> context.Failure!bool {
+    let token = tree.pat_token(ctx.tree, id)
+    match tree.pat(ctx.tree, id) {
+        tree.Pat.Wild { return true }
+        tree.Pat.Bind(_) {
+            match ctx.scopes.pats[id.at as usize] {
+                scopes.Ref.Local(local) { ctx.scopes.locals[local.at as usize].of = wanted }
+                _ {}
+            }
+            return true
+        }
+        tree.Pat.Int(_) { return expect(mut ctx, wanted, types.INT, token, problems.Note.None, ids.NO_TOKEN) }
+        tree.Pat.Str { return expect(mut ctx, wanted, types.STR, token, problems.Note.None, ids.NO_TOKEN) }
+        tree.Pat.Bool(_) { return expect(mut ctx, wanted, types.BOOL, token, problems.Note.None, ids.NO_TOKEN) }
+        tree.Pat.Variant { path: _, name: _, at, args } {
+            mut of = ids.NO_ITEM
+            mut place: u32 = 0
+            match ctx.scopes.pats[id.at as usize] {
+                scopes.Ref.Variant { of: found, index } {
+                    of = found
+                    place = index
+                }
+                _ {}
+            }
+            if of == ids.NO_ITEM {
+                for part in 0..args.len { try pattern(mut ctx, tree.pat_at(ctx.tree, args, part), types.ERROR) }
+                return false
+            }
+            let member = tree.member(ctx.tree, ctx.tree.items[of.at as usize].members, place)
+            let base = types.mark(ctx.types)
+            try open_parameters(mut ctx, of, token)
+            let made = try applied(mut ctx, of, base)
+            mut sound = try expect(mut ctx, wanted, made, token, problems.Note.None, ids.NO_TOKEN)
+            if args.len != member.payload.len {
+                try context.noted(mut ctx, problems.What.Arguments { wanted: member.payload.len, found: args.len }, at, problems.Note.Declared, member.at)
+                for part in 0..args.len { try pattern(mut ctx, tree.pat_at(ctx.tree, args, part), types.ERROR) }
+                give_up(mut ctx, base)
+                sound = false
+            } else {
+                for part in 0..args.len {
+                    let declared = tree.type_ref_at(ctx.tree, member.payload, part)
+                    let inner = try types.replace(mut ctx.types, ctx.ref_types[declared.at as usize], base)
+                    if !try pattern(mut ctx, tree.pat_at(ctx.tree, args, part), inner) { sound = false }
+                }
+                if ctx.tree.items[of.at as usize].doubtful { give_up(mut ctx, base) }
+            }
+            buffer.truncate(mut ctx.types.stack, base)
+            return sound
+        }
+    }
+}
+
+fn block(f: mut Function, ctx: mut context.Context, list: ids.List) -> context.Failure!void {
+    for index in 0..list.len { try statement(mut f, mut ctx, tree.stmt_at(ctx.tree, list, index)) }
+}
+
+fn statement(f: mut Function, ctx: mut context.Context, id: ids.StmtId) -> context.Failure!void {
+    let token = tree.stmt_token(ctx.tree, id)
+    match tree.stmt(ctx.tree, id) {
+        tree.Stmt.Let { name: _, annotation, value } {
+            mut found = try expression(mut f, mut ctx, value)
+            if annotation != ids.NO_TYPE_REF {
+                let wanted = ctx.ref_types[annotation.at as usize]
+                let declared = ctx.tree.type_refs[annotation.at as usize].path.at
+                try expect(mut ctx, wanted, found, tree.expr_token(ctx.tree, value), problems.Note.Expected, declared)
+                found = wanted
+            }
+            ctx.scopes.locals[ctx.scopes.stmts[id.at as usize].at as usize].of = found
+        }
+        tree.Stmt.Assign { name: _, value } {
+            let found = try expression(mut f, mut ctx, value)
+            let local = ctx.scopes.stmts[id.at as usize]
+            if local == ids.NO_LOCAL { return }
+            let target = ctx.scopes.locals[local.at as usize]
+            try expect(mut ctx, target.of, found, tree.expr_token(ctx.tree, value), problems.Note.Declared, target.at)
+        }
+        tree.Stmt.Return { value } {
+            if value == ids.NO_EXPR {
+                try expect(mut ctx, f.result, types.UNIT, token, problems.Note.Result, f.result_at)
+                return
+            }
+            let found = try expression(mut f, mut ctx, value)
+            try expect(mut ctx, f.result, found, tree.expr_token(ctx.tree, value), problems.Note.Result, f.result_at)
+        }
+        tree.Stmt.If { condition, then, otherwise, has_else: _ } {
+            let found = try expression(mut f, mut ctx, condition)
+            try expect(mut ctx, types.BOOL, found, tree.expr_token(ctx.tree, condition), problems.Note.None, ids.NO_TOKEN)
+            try block(mut f, mut ctx, then)
+            try block(mut f, mut ctx, otherwise)
+        }
+        tree.Stmt.While { condition, body } {
+            let found = try expression(mut f, mut ctx, condition)
+            try expect(mut ctx, types.BOOL, found, tree.expr_token(ctx.tree, condition), problems.Note.None, ids.NO_TOKEN)
+            try block(mut f, mut ctx, body)
+        }
+        tree.Stmt.Match { value, arms } {
+            let found = try expression(mut f, mut ctx, value)
+            mut sound = types.resolve(ctx.types, found) != types.ERROR
+            for index in 0..arms.len {
+                let arm = tree.arm_at(ctx.tree, arms, index)
+                if !try pattern(mut ctx, arm.pattern, found) { sound = false }
+                try block(mut f, mut ctx, arm.body)
+            }
+            if sound { try buffer.push(mut f.matches, id) }
+        }
+        tree.Stmt.Evaluate { value } { try expression(mut f, mut ctx, value) }
+    }
+}
+
+// Whether every way through the statements ends in a return.
+fn returns(ctx: ref context.Context, list: ids.List) -> bool {
+    for index in 0..list.len {
+        match tree.stmt(ctx.tree, tree.stmt_at(ctx.tree, list, index)) {
+            tree.Stmt.Return { value: _ } { return true }
+            tree.Stmt.If { condition: _, then, otherwise, has_else } {
+                if has_else and returns(ctx, then) and returns(ctx, otherwise) { return true }
+            }
+            tree.Stmt.Match { value: _, arms } {
+                mut all = arms.len > 0
+                for arm in 0..arms.len {
+                    if !returns(ctx, tree.arm_at(ctx.tree, arms, arm).body) { all = false }
+                }
+                if all { return true }
+            }
+            _ {}
+        }
+    }
+    return false
+}
+
+// Says where a type stayed open: once for each place that left one.
+fn open_variables(ctx: mut context.Context) -> context.Failure!void {
+    mut said = ids.NO_TOKEN
+    for variable in 0..ctx.types.bound.len {
+        if ctx.types.bound[variable] != ids.NONE { continue }
+        let site = ctx.types.sites[variable]
+        ctx.types.bound[variable] = types.ERROR.at
+        if site == said { continue }
+        said = site
+        try context.problem(mut ctx, problems.What.CannotInfer, site)
+    }
+}
+
+pub fn functions(ctx: mut context.Context) -> context.Failure!void {
+    mut heap = system_allocator()
+    try buffer.extend(mut ctx.expr_types, ctx.tree.exprs.len, types.ERROR)
+    mut work = try exhaust.new(mut heap)
+    mut f = Function { result: types.UNIT, result_at: ids.NO_TOKEN, matches: try buffer.reserve(ids.StmtId, mut heap, 8), low: 0, high: 0 }
+    for at in 0..ctx.tree.items.len {
+        let item = ctx.tree.items[at]
+        if item.kind != tree.ItemKind.Function or item.broken != tree.Broken.No { continue }
+        types.forget(mut ctx.types)
+        f.result = types.UNIT
+        f.result_at = item.at
+        if item.result != ids.NO_TYPE_REF {
+            f.result = ctx.ref_types[item.result.at as usize]
+            f.result_at = ctx.tree.type_refs[item.result.at as usize].path.at
+        }
+        f.low = ids.NONE
+        f.high = 0
+        buffer.truncate(mut f.matches, 0)
+        try block(mut f, mut ctx, item.body)
+        if f.result != types.UNIT and f.result != types.ERROR and !returns(ctx, item.body) {
+            try context.noted(mut ctx, problems.What.MissingReturn, item.close, problems.Note.Result, f.result_at)
+        }
+        for found in f.matches { try exhaust.check(mut work, mut ctx, found) }
+        try open_variables(mut ctx)
+        // The types of the function as they are now that all of it is read.
+        mut id = f.low
+        while id < f.high {
+            let settled = try types.settle(mut ctx.types, ctx.expr_types[id as usize], 0)
+            ctx.expr_types[id as usize] = settled
+            id += 1
+        }
+        mut last = ctx.scopes.locals.len
+        if at + 1 < ctx.tree.items.len { last = ctx.scopes.parameters[at + 1] as usize }
+        for local in ctx.scopes.parameters[at] as usize..last {
+            let settled = try types.settle(mut ctx.types, ctx.scopes.locals[local].of, 0)
+            ctx.scopes.locals[local].of = settled
+        }
+    }
+}

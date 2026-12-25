@@ -1,0 +1,72 @@
+module checker.context
+
+import "base:mem"
+import "core:key_map"
+import "core:text_intern"
+import "checker:ids"
+import "checker:problems"
+import "checker:scopes"
+import "checker:source"
+import "checker:tokens"
+import "checker:tree"
+import "checker:types"
+
+// What all passes share: the text, the names, the tokens, the tree, what the names
+// mean, the types and the problems.
+
+pub error Failure {
+    include source.Error,
+    include text_intern.Error,
+    include key_map.Error,
+}
+
+pub type Context {
+    source: source.Source,
+    names: text_intern.Interner,
+    tokens: Buffer(tokens.Token),
+    numbers: Buffer(u64),
+    tree: tree.Tree,
+    problems: problems.Problems,
+    scopes: scopes.Scopes,
+    types: types.Types,
+    // The type that each type of the tree names, and the type of each expression.
+    ref_types: Buffer(ids.TypeId),
+    expr_types: Buffer(ids.TypeId),
+}
+
+pub fn new(space: mut Allocator) -> Failure!Context {
+    mut names = try text_intern.new(mut space, 256, 2048)
+    for symbol in 0..tokens.FIXED_SYMBOLS {
+        let given = try text_intern.intern(mut names, view(tokens.fixed_text(symbol)))
+        assert(given == symbol)
+    }
+    return Context {
+        source: try source.new(mut space),
+        names: move names,
+        tokens: try buffer.reserve(tokens.Token, mut space, 1024),
+        numbers: try buffer.reserve(u64, mut space, 64),
+        tree: try tree.new(mut space),
+        problems: try problems.new(mut space),
+        scopes: try scopes.new(mut space),
+        types: try types.new(mut space),
+        ref_types: try buffer.reserve(ids.TypeId, mut space, 0),
+        expr_types: try buffer.reserve(ids.TypeId, mut space, 0),
+    }
+}
+
+pub fn token(ctx: ref Context, id: ids.TokenId) -> tokens.Token { return ctx.tokens[id.at as usize] }
+
+pub fn span(ctx: ref Context, id: ids.TokenId) -> source.Span {
+    let found = ctx.tokens[id.at as usize]
+    return source.Span { start: found.start, end: found.end }
+}
+
+pub fn name(ctx: ref Context, symbol: ids.Symbol) -> []u8 { return text_intern.symbol_bytes(ctx.names, symbol.id) }
+
+pub fn problem(ctx: mut Context, what: problems.What, at: ids.TokenId) -> Failure!void {
+    try problems.add(mut ctx.problems, what, span(ctx, at))
+}
+
+pub fn noted(ctx: mut Context, what: problems.What, at: ids.TokenId, note: problems.Note, note_at: ids.TokenId) -> Failure!void {
+    try problems.add_noted(mut ctx.problems, what, span(ctx, at), note, span(ctx, note_at))
+}

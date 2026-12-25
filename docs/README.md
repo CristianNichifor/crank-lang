@@ -86,6 +86,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 - [Key-value store application](../applications/kv/README.md), a store in one file that survives a crash
 - [Formatter application](../applications/formatter/README.md), `crank fmt` as a program in Crank
 - [Build tool application](../applications/build_tool/README.md), which runs several commands at once with `--jobs`
+- [Type checker application](../applications/type_checker/README.md) for a small language, built like a compiler
 
 ## Language and library reference
 

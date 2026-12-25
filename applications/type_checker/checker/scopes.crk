@@ -1,0 +1,128 @@
+module checker.scopes
+
+import "core:key_map"
+import "checker:ids"
+
+// What names mean: the items and imports of each module, the locals of each
+// function, and for each node of the tree what its name was found to be.
+
+pub enum Entry { None, Item(ids.ItemId), Module(ids.FileId) }
+
+type Slot { entry: Entry }
+
+fn hash_key(key: u64) -> u64 { return int.wrapping_mul(key ^ (key >> 29), 11400714819323198485) }
+
+fn same_key(a: u64, b: u64) -> bool { return a == b }
+
+keypolicy Key(u64) { hash: hash_key, equal: same_key }
+
+// What a name in an expression or a pattern stands for. Poison is a name that is
+// wrong in a way that was said already; nothing more is said about its uses.
+pub enum Ref {
+    None,
+    Poison,
+    Local(ids.LocalId),
+    Function(ids.ItemId),
+    Record(ids.ItemId),
+    Variant { of: ids.ItemId, index: u32 },
+}
+
+pub type Local { name: ids.Symbol, at: ids.TokenId, of: ids.TypeId }
+
+pub type Scopes {
+    // By module and symbol.
+    globals: key_map.Map(u64, Slot, Key),
+    // By symbol of the module name.
+    modules: key_map.Map(u64, Slot, Key),
+    // The module that each import of the tree names.
+    imported: Buffer(ids.FileId),
+    locals: Buffer(Local),
+    // The locals that the code at hand can see, innermost last.
+    visible: Buffer(ids.LocalId),
+    // By expression, by statement (the local of a Let or an Assign) and by pattern.
+    exprs: Buffer(Ref),
+    stmts: Buffer(ids.LocalId),
+    pats: Buffer(Ref),
+    // By item: the local of its first parameter.
+    parameters: Buffer(u32),
+}
+
+pub fn new(space: mut Allocator) -> key_map.Error!Scopes {
+    return Scopes {
+        globals: try key_map.new(u64, Slot, Key, mut space, 64),
+        modules: try key_map.new(u64, Slot, Key, mut space, 8),
+        imported: try buffer.reserve(ids.FileId, mut space, 8),
+        locals: try buffer.reserve(Local, mut space, 64),
+        visible: try buffer.reserve(ids.LocalId, mut space, 32),
+        exprs: try buffer.reserve(Ref, mut space, 0),
+        stmts: try buffer.reserve(ids.LocalId, mut space, 0),
+        pats: try buffer.reserve(Ref, mut space, 0),
+        parameters: try buffer.reserve(u32, mut space, 0),
+    }
+}
+
+fn key_of(file: ids.FileId, symbol: ids.Symbol) -> u64 { return (file.at as u64) << 32 | symbol.id as u64 }
+
+// A copy of what the map holds. get gives a reference: no fallback can stand for
+// one, and an enum is copied out of one only as the field of a record.
+fn stored(map: ref key_map.Map(u64, Slot, Key), wanted: u64) -> key_map.Error!Entry {
+    let found = try key_map.get(map, wanted)
+    return found.entry
+}
+
+// What a name means at the top of a module; Entry.None when it has no meaning.
+pub fn global(scopes: ref Scopes, file: ids.FileId, symbol: ids.Symbol) -> Entry {
+    let wanted = key_of(file, symbol)
+    return stored(scopes.globals, wanted) catch Entry.None
+}
+
+// Gives a name its meaning, unless it has one: then that one is the result.
+pub fn declare(scopes: mut Scopes, file: ids.FileId, symbol: ids.Symbol, entry: Entry) -> key_map.Error!Entry {
+    let found = global(scopes, file, symbol)
+    match found {
+        Entry.None { try key_map.add(mut scopes.globals, key_of(file, symbol), Slot { entry }) }
+        _ {}
+    }
+    return found
+}
+
+pub fn module(scopes: ref Scopes, symbol: ids.Symbol) -> Entry {
+    let wanted = symbol.id as u64
+    return stored(scopes.modules, wanted) catch Entry.None
+}
+
+pub fn add_module(scopes: mut Scopes, symbol: ids.Symbol, file: ids.FileId) -> key_map.Error!void {
+    try key_map.set(mut scopes.modules, symbol.id as u64, Slot { entry: Entry.Module(file) })
+}
+
+pub fn add_local(scopes: mut Scopes, name: ids.Symbol, at: ids.TokenId, of: ids.TypeId) -> key_map.Error!ids.LocalId {
+    try buffer.push(mut scopes.locals, Local { name, at, of })
+    let added = ids.LocalId { at: (scopes.locals.len - 1) as u32 }
+    try buffer.push(mut scopes.visible, added)
+    return added
+}
+
+// The first of the visible locals from start on that has the name of the last one, or
+// NO_LOCAL. When there is one it keeps the name, and the last one is not visible.
+pub fn earlier(scopes: mut Scopes, start: usize) -> ids.LocalId {
+    let last = scopes.visible.len - 1
+    let name = scopes.locals[scopes.visible[last].at as usize].name
+    for at in start..last {
+        let other = scopes.visible[at]
+        if scopes.locals[other.at as usize].name == name {
+            buffer.truncate(mut scopes.visible, last)
+            return other
+        }
+    }
+    return ids.NO_LOCAL
+}
+
+// The innermost visible local with this name, or NO_LOCAL.
+pub fn local(scopes: ref Scopes, name: ids.Symbol) -> ids.LocalId {
+    mut at = scopes.visible.len
+    while at > 0 {
+        at -= 1
+        if scopes.locals[scopes.visible[at].at as usize].name == name { return scopes.visible[at] }
+    }
+    return ids.NO_LOCAL
+}

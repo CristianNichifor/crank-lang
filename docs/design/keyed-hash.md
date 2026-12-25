@@ -209,7 +209,7 @@ K1 merges alone. No step needs a compiler change. Not proven yet: failed allocat
 
 ### 7. For the owner
 
-1. Build K1 to K3 now, or with the first server that needs them? Recommended: with it.
+1. Build K1 to K3 now, or with the first server that needs them? Decided: with it.
 2. Repair removal in `core:map` as well? Decided and built: layout, lookup speed and
    seed stay.
 3. Is UTF-8 text enough for the keyed map at first? Recommended: yes.
