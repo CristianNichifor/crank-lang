@@ -7,4 +7,7 @@ fn f(e: ref E) -> usize {
         E.C { return 0 }
     }
 }
-fn main() { print(f(E.C)) }
+fn main() {
+    let e = E.C
+    print(f(ref e))
+}
