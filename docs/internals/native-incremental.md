@@ -17,8 +17,8 @@ inputs changed. This is native object reuse, not incremental frontend checking o
 With `--cache on`, on Linux, a successful `crank build` leaves `.crank-build.json` in its output
 directory: the inputs it read and the files it wrote. When all of them are as
 they were, the same command prints the same warnings and paths and stops before
-the compiler starts. `--cache off`, the default, always builds. `--cache verify` removes the
-output's `.native-cache/`, uses no shared object, builds, and fails if a build
+the compiler starts. `--cache off`, the default, always builds. `--cache verify` removes
+everything in the output's `.native-cache/`, uses no shared object, builds, and fails if a build
 that would have been skipped now fails, warns or writes something else. No other
 build may use the output directory at that time.
 
@@ -35,10 +35,12 @@ was only touched, `make` therefore runs the rule again each time; let the rule
   `clang -###` answers.
 - Compared by file identity, size, mode and times, not by content: the files of
   the compiler and its runtime, Clang, the linker and their libraries, C headers,
-  the directories searched for them, and the libraries of the link.
+  the directories searched for them, the names that `__has_include` tests, and what
+  the linker read.
 
 A build leaves no receipt when another build used the directory at the same
-time, when the linker reads options from a file, when a tool or compiler file
+time, when its working directory is gone, when the linker reads options from a
+file or cannot list its inputs, when a header tests `__has_include` with a macro, when a tool or compiler file
 changed during the build or in the two
 seconds before it, with `--release --unlocked`, `--target-cpu native`, foreign
 objects, headers, bitcode or libraries, `--check-items`, `--reproduce-check`,

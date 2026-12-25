@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import crank
+from crank_lang.backends.c import native_build
 from crank_lang.frontend import modules
 from crank_lang.tooling import build_receipt
 
@@ -37,6 +38,9 @@ class Receipts(unittest.TestCase):
         margin = patch.object(build_receipt, "MARGIN", AGE)
         margin.start()
         self.addCleanup(margin.stop)
+        linked = patch.object(native_build, "LINK_MARGIN", AGE)
+        linked.start()
+        self.addCleanup(linked.stop)
         self.addCleanup(modules._cli_collections.clear)
         if gc.isenabled(): self.addCleanup(gc.enable)
         self.options = ["--target", "wasm", "--wasm-backend", "direct"]
@@ -267,6 +271,15 @@ class RequestTests(Receipts):
         self.assert_builds()
         with patch.dict(os.environ, {"SHLVL": "77", "COLUMNS": "33"}): self.assert_current()
 
+    def test_a_build_from_a_folder_that_is_gone_keeps_no_receipt(self):
+        self.addCleanup(os.chdir, os.getcwd())
+        gone = self.root / "gone"
+        gone.mkdir()
+        os.chdir(gone)
+        gone.rmdir()
+        for mode in ("on", "on", "verify", "off"): self.assert_builds("--cache", mode)
+        self.assertFalse((self.output / build_receipt.RECEIPT).exists())
+
     def test_a_copied_output_is_not_current(self):
         self.settle()
         moved = self.root / "moved"
@@ -485,6 +498,35 @@ class ToolTests(Receipts):
         (self.headers / "sys").mkdir()
         self.assert_changes(lambda: (self.headers / "sys" / "stat.h").write_text("#include_next <sys/stat.h>\n"))
 
+    def test_a_header_that_another_one_tests_for_is_an_input(self):
+        later = self.root / "later"
+        (self.headers / "opt").mkdir()
+        (later / "opt").mkdir(parents=True)
+        with patch.dict(os.environ, {"C_INCLUDE_PATH": f"{self.headers}:{later}"}):
+            for test in ("__has_include(<opt/new.h>)", '__has_include ( "opt/new.h" )', "__has_include_next(<opt/new.h>)", "__has_\\\ninclude(<opt/new.h>)"):
+                with self.subTest(test):
+                    (self.headers / "time.h").write_text(f"#include_next <time.h>\n#if {test}\n#define NEW 1\n#endif\n")
+                    new = later / "opt" / "new.h"
+                    self.assert_changes(lambda: new.write_text(""))
+                    # It is there, and now another one comes first.
+                    first = self.headers / "opt" / "new.h"
+                    self.assert_changes(lambda: first.write_text(""))
+                    new.unlink()
+                    first.unlink()
+
+    def test_a_test_for_an_unknown_header_leaves_no_receipt(self):
+        for text in ("#define NAME <opt/new.h>\n#if __has_include(NAME)\n#endif\n", "#define HAS __has_include\n#if HAS(<opt/new.h>)\n#endif\n"):
+            (self.headers / "time.h").write_text("#include_next <time.h>\n" + text)
+            for _ in range(2):
+                time.sleep(2 * AGE)
+                self.assert_builds()
+
+    def test_a_relative_include_folder_leaves_no_receipt(self):
+        with patch.dict(os.environ, {"CPATH": "headers"}):
+            for _ in range(2):
+                time.sleep(2 * AGE)
+                self.assert_builds()
+
     def test_libraries_of_the_link_are_inputs(self):
         folder = self.root / "libraries"
         folder.mkdir()
@@ -554,7 +596,8 @@ class ToolTests(Receipts):
         self.assert_changes(turn)
 
     def test_a_file_named_in_a_linker_option_is_an_input(self):
-        names = self.root / "names"
+        names = self.root / "linker" / "names"  # a new output folder beside it would change its folder
+        names.parent.mkdir()
         names.write_text("{ main; };\n")
         self.wrap(self.clang, f'set -- -Wno-unused-command-line-argument "-Wl,--dynamic-list={names}" "$@"')
         self.assert_changes(lambda: names.write_text("{ other; };\n"))

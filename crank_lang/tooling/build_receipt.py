@@ -186,10 +186,34 @@ def _link_inputs(words):
     return found
 
 
-def _searched(headers, trace):
+def _include_folders(trace):
+    """Where the C compiler searches for headers, or None when one of the folders is relative to its own."""
+    listed = [folder for name in ("CPATH", "C_INCLUDE_PATH") if os.environ.get(name) for folder in os.environ[name].split(":")]
+    if not all(map(os.path.isabs, listed)) or re.search(r'"-(?:I|iquote|isystem|idirafter)"? ?"?[^/" ]', trace): return None
+    return {path.rstrip("/") for path in {*_named(trace), *listed}}
+
+
+def _tested(headers, order):
+    """The paths that __has_include tests, so that a header which appears is noticed, or None when a name is unknown."""
+    found = set()
+    for header in headers:
+        with open(header, "rb") as stream: text = stream.read()
+        if b"__has_" not in text: continue
+        text = text.replace(b"\\\r\n", b"").replace(b"\\\n", b"").decode(errors="surrogateescape")
+        if re.search(r"__has_embed\s*\(", text): return None
+        for operand in re.findall(r"__has_include(?:_next)?\s*\(\s*([^)]*)", text):
+            name = re.fullmatch(r'<([^>]+)>\s*|"([^"]+)"\s*', operand)
+            if name is None: return None  # a macro, or a macro of its own for __has_include
+            name = name[1] or name[2]
+            # An absolute name stays what it is. The folder of the header is searched first for a quoted one.
+            found.update(os.path.join(folder, name) for folder in {*order, os.path.dirname(header)})
+        # Without its parentheses it may only be asked about: another name for it would hide what is tested.
+        if re.search(r"#\s*define\b.*__has_include", text): return None
+    return found
+
+
+def _searched(headers, order):
     """The folders in which a new file would be read in place of one of headers."""
-    order = {path.rstrip("/") for path in _named(trace)}
-    for name in ("CPATH", "C_INCLUDE_PATH"): order.update(folder for folder in os.environ.get(name, "").split(":") if folder)
     folders, below = set(order), set()
     for header in headers:
         folder = os.path.dirname(header)
@@ -209,6 +233,7 @@ class Tools:
         self.compiler = self.trace = None
         # A Wasm module may include nothing, so that the scan happened is noted too.
         self.headers, self.programs, self.scanned, self.complete = set(), set(), False, True
+        self.linked = set()
         self.anew = False  # whether no object of an earlier build may be used
 
     def traced(self, compiler, trace): self.compiler, self.trace = compiler, trace
@@ -221,6 +246,11 @@ class Tools:
             elif os.path.dirname(path): self.complete = False
 
     def ran(self, program): self.programs.add(program)
+
+    def link(self, inputs):
+        """What a link read (native_build.LinkInputs), or None when that is unknown."""
+        if inputs is None: self.complete = False
+        else: self.linked.update(inputs["files"])
 
     def state(self):
         """{path: stamp} of everything the tools read, or None when that is not known."""
@@ -237,17 +267,21 @@ class Tools:
         programs = {self.compiler, linker, *generators, *map(chosen, self.programs)}
         libraries = _libraries(programs, loader)
         inputs = _link_inputs(words)
-        if libraries is None or inputs is None: return None
-        paths = named | beside | programs | libraries | self.headers | inputs | _searched(self.headers, compile_only)
+        order = _include_folders(compile_only)
+        tested = None if order is None else _tested(self.headers, order)
+        if libraries is None or inputs is None or tested is None: return None
+        paths = self.linked | tested | named | beside | programs | libraries | self.headers | inputs | _searched(self.headers, order)
         return {path: stamp(path) for path in sorted(paths)}
 
 
 def recorder_for(args, folders, mode):
-    """The Recorder of one crank build, or None where no receipts are kept.
+    """The Recorder of one crank build, or None where no receipts are kept and the build is an ordinary one.
 
     mode is on or verify: a build with --cache off does not import this module."""
     from crank_lang.tooling.compiler_profile import active
     if not supported(): return None
+    try: os.getcwd()
+    except OSError: return None  # it was removed; a receipt names it
     recorder = Recorder(args, folders, "off" if active() else mode)  # a profile is one of a whole build
     folders.push(recorder.ended)
     # Without a name, the entry file is looked up.

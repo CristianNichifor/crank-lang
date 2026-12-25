@@ -6238,6 +6238,7 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, l
                         path.chmod(original.stat().st_mode & 0o777)
             inputs = receipt.pop("inputs", None)
             if receipt == receipt_for_outputs() and (native != ELF or inputs is not None and LinkInputs.unchanged(inputs)):
+                if inputs is not None and TOOLS[0] is not None: TOOLS[0].link(inputs)
                 return None
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -6252,8 +6253,10 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, l
         except subprocess.CalledProcessError:
             # Another linker may not know the option, and an error is to name the command without it.
             read.rule.unlink(missing_ok=True)
+            if TOOLS[0] is not None: TOOLS[0].link(None)
             return link()
         inputs = read.read(command) if linking else None
+        if TOOLS[0] is not None: TOOLS[0].link(inputs)
         if inputs is None: return None
         write_atomic(receipt_path, json.dumps(receipt_for_outputs() | {"inputs": inputs}) + "\n")
         return None
