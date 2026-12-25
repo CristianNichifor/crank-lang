@@ -27,6 +27,8 @@ _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuilder"}
 _SIMD_LANES = {Ty(name): 128 // row.bits for name, row in INTEGER_TYPES.items() if name in FIXED_WIDTH_INTEGERS}
 _SIMD_LANES.update({Ty("f32"): 4, Ty("f64"): 2})
 _ATOMIC_CELL_TYPE = re.compile(r"(^|_)AtomicCell$")
+# What the task forms put before the name of the function that a spawn runs (task_forms.wrapper).
+_SPAWNED = re.compile(r"\b(?:__task_spawn_(?:(?:signalled|tracked)_checked|signalled|tracked|checked|plain|deadline)_)+")
 _DATA_DECLARATIONS = {"type", "enum"}
 _MAX_STORAGE_DEPTH = 64
 _STORAGE_TYPES = ("type", "return", "key_policy_type")
@@ -397,7 +399,8 @@ class GenericData(ViewTypes):
         Types reach messages through str(ty), under the names the compiler gave
         them: m1__Shape, @template_0_Slot(T), the instance @data_3, and Shape@Rect
         for the record behind a variant's named fields, shown as Shape.Rect or
-        Slot(i32).Full.
+        Slot(i32).Full. A spawned call goes to a function that the task forms made,
+        such as __task_spawn_checked_work, which reads as the function that it runs.
         """
         if "@" not in text and "__" not in text: return text
         def instance(match):
@@ -406,6 +409,7 @@ class GenericData(ViewTypes):
             name, arguments = self.applications[match[0]]
             return f"{name}({', '.join(self.display_type(argument, None) for argument in arguments)})"
         text = re.sub(r"@data_\d+", instance, text)
+        text = _SPAWNED.sub("", text)
         text = re.sub(r"@template_\d+_|\bm\d+__", "", text)
         for record in [name for name, node in self.declarations.items() if node.attrs.get("variant_record")]:
             enum, variant = re.sub(r"^(@template_\d+_|m\d+__)", "", record).split("@")
@@ -418,6 +422,11 @@ class GenericData(ViewTypes):
                     end += 1
                 text = f"{text[:match.start()]}{enum}{text[match.end():end]}.{variant}{text[end:]}"
         return text
+
+    def spell(self, diagnostic):
+        """Give a diagnostic the names of the source: in its message, its hint and its notes."""
+        diagnostic.message, diagnostic.hint = self.readable(diagnostic.message), self.readable(diagnostic.hint)
+        if diagnostic.notes: diagnostic.notes = tuple((self.readable(text), token) for text, token in diagnostic.notes)
 
     def display_type(self, ty, site):
         if ty.name == "buffer":

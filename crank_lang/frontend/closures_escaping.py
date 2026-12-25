@@ -173,7 +173,7 @@ def complete_creations(program):
         elif node.kind == "array":
             for element in node.children: give(element, node.attrs["type"].elem)
         elif node.kind == "call" and node.children[0].kind == "member": give_payload(node)
-        elif node.kind == "call" and node.children[0].kind == "name":
+        elif node.kind == "call" and node.children[0].kind == "name" and "names_local" not in node.children[0].attrs:
             callee = functions.get(node.children[0].value)
             if callee is not None and len(callee.attrs["params"]) == len(node.children) - 1:
                 for p, arg in zip(callee.attrs["params"], node.children[1:]): give(arg, p.attrs["type"])

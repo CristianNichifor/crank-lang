@@ -987,9 +987,8 @@ def _readable_faults(checker):
     """Spell generated type names in an error of lowering as the source does."""
     try: yield
     except Fault as fault:
-        diagnostic, readable = fault.diagnostic, checker.data.readable
-        diagnostic.message, diagnostic.hint = readable(diagnostic.message), readable(diagnostic.hint)
-        fault.args = (diagnostic.message,)
+        for diagnostic in fault.diagnostics: checker.data.spell(diagnostic)
+        fault.args = (fault.diagnostic.message,)
         raise
 
 
