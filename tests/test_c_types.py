@@ -151,6 +151,43 @@ fn main() {
 '''
 
 
+HANDLES = '''import "base:cleanup"
+
+extern "C" fn malloc(size: usize) -> MutPtr(u8);
+extern "C" fn free(memory: MutPtr(u8));
+
+pub type Handle {
+    private raw: MutPtr(u8),
+    size: usize,
+}
+
+impl cleanup.Cleanup for Handle {
+    fn cleanup(self: mut Handle) {
+        print("free", self.size)
+        unsafe { free(self.raw) }
+    }
+}
+
+export fn open(size: usize) -> Handle {
+    unsafe { return Handle { raw: malloc(size), size: size } }
+}
+
+export fn size_of(handle: ref Handle) -> usize { return handle.size }
+'''
+HANDLE_USER = '''import handles.{Handle, open, size_of}
+
+fn keep(handle: Handle) { print("keep", size_of(handle)) }
+
+fn main() {
+    let a = open(8)
+    let b = open(16)
+    let c = open(24)
+    keep(move a)
+    print(size_of(b), size_of(c))
+}
+'''
+
+
 @unittest.skipUnless(CLANG, 'Clang required for native C interop')
 class CTypesTests(unittest.TestCase):
     def setUp(self):
@@ -201,6 +238,35 @@ class CTypesTests(unittest.TestCase):
             result = subprocess.run([path], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             yield result.stdout
+
+    def test_a_handle_with_a_cleanup_crosses_modules(self):
+        # Only a private pointer of a type with a Cleanup may leave its module: it is freed once.
+        (self.root / 'handles.crk').write_text(HANDLES)
+        expected = 'keep 8\nfree 8\n16 24\nfree 24\nfree 16\n'
+        for options in ((), ('--release',)):
+            for said in self.run_both(HANDLE_USER, *options, '--link-library', 'c'): self.assertEqual(said, expected)
+        if not WINDOWS:
+            checked = self.root / 'checked'
+            subprocess.run([CLANG, '-std=c11', '-g', '-w', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                            self.root / 'out/module.c', '-lm', '-o', checked], check=True, capture_output=True, text=True, timeout=120)
+            done = subprocess.run([checked], capture_output=True, text=True, timeout=30)
+            self.assertEqual((done.returncode, done.stdout), (0, expected), done.stderr)
+
+    def test_a_handle_stays_in_its_module(self):
+        used = 'import "base:ptr"\nimport handles.{Handle, open, size_of}\nfn main() { %s }\n'
+        start = HANDLES.index('impl cleanup'), HANDLES.index('export fn open')
+        for library, body, code in ((HANDLES, 'let a = open(8) unsafe { let p = a.raw }', 'E206'),
+                                    (HANDLES, 'let a = Handle { raw: ptr.null(u8), size: 1 }', 'E206'),
+                                    (HANDLES, 'let Handle { raw, size } = open(8)', 'E206'),
+                                    (HANDLES, 'let a = open(8) let b = a', 'E160'),
+                                    (HANDLES.replace('private raw', 'raw'), 'let a = open(8)', 'E214'),
+                                    (HANDLES[:start[0]] + HANDLES[start[1]:], 'let a = open(8)', 'E214')):
+            with self.subTest(body=body, code=code):
+                (self.root / 'handles.crk').write_text(library)
+                (self.root / 'main.crk').write_text(used % body)
+                done = subprocess.run([sys.executable, ROOT / 'crank', 'check', self.root / 'main.crk'], capture_output=True, text=True, timeout=120)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(f'error[{code}]', done.stderr + done.stdout)
 
     def test_edge_values_cross_in_both_directions(self):
         sides = [c_side(ty) for ty in SMALL]

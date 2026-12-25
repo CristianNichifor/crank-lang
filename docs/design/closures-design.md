@@ -127,7 +127,7 @@ direct calls and none has closure-specific code:
   variant. Exhaustion fails at the creating `try` line; the charge is the
   arena's own (16-byte header plus the 16-byte-rounded record).
 - Cleanup is the buffer's element drop: `move` captures drop exactly once, in
-  capture order, when the value's last owner goes out of scope. Arena reset
+  reverse capture order, when the value's last owner goes out of scope. Arena reset
   with a live environment is rejected statically (E230) as before.
 - The full dispatcher `closure_call_k(f, args...)` matches the code word; each
   arm is a direct call of `closure_body_n(environment[0].captures..., args...)`.

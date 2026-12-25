@@ -3724,7 +3724,10 @@ pointer operation below is **E212** on every other target, with or without an
   `c.write` beside the view are fine, and no program without `unsafe` can reach it.
 - An exported function whose signature mentions a pointer or `CFn`, or an
   exported non-C record with such a field, is **E214**: the safe surface is
-  slices, owners and `extern "C" type` values.
+  slices, owners and `extern "C" type` values. This holds in every module of the
+  program. A `private` field of a type that implements `cleanup.Cleanup` may hold a
+  pointer: no other module can read the field or make such a value, and the value
+  cannot be copied, so its `cleanup` releases the pointer once.
 - An `unsafe` block containing no operation that needs it is warning
   **W370**.
 - **W378** advises on `ptr.offset` and `c.offset` unless the count is
@@ -3933,8 +3936,8 @@ fn make_adder(space: mut Arena, k: i32) -> mem.Error!own fn(i32) -> i32 {
 - An `own fn` is an owner: a plain use that would copy it is E160 (write
   `move f`, `ref f`, or pass it to a `ref` parameter), and it can be
   captured only with `move`.
-- Cleanup: the environment drops its `move` captures exactly once, in capture
-  order, when the last owner of the value goes out of scope.
+- Cleanup: the environment drops its `move` captures exactly once, in reverse
+  capture order, when the last owner of the value goes out of scope.
 
 Lowering is done on the checked source tree, so every backend sees ordinary
 records, enums, arena buffers, `match` and direct calls and no backend has

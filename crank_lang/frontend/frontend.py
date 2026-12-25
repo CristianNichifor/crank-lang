@@ -828,6 +828,9 @@ def check_exported_pointers(checker):
 
     The loader clears "export" of an imported declaration, which is not part of
     the program's surface; public_names has those of every module.
+
+    A private field of a type with a Cleanup impl may hold one: no other module can
+    read it or make such a value, and none can copy it, so it is released once.
     """
     public = checker.program.attrs.get("public_names", ())
     for n in checker.program.children:
@@ -842,9 +845,10 @@ def check_exported_pointers(checker):
                              "Keep the pointer inside the module: export a function over slices or owners.")
         elif n.kind == "type" and not n.attrs.get("c_layout"):
             for field in n.children:
-                if mentions_raw_pointer(field.attrs.get("type")):
+                if mentions_raw_pointer(field.attrs.get("type")) and not (field.attrs.get("private") and n.attrs.get("drop")):
                     checker.fail("E214", f"Exported type {checker.type_name(n.value)} has the raw pointer field {field.value}", field,
-                                 "Keep the record private to the module, or store an index or handle instead.")
+                                 "Make the field private and implement cleanup.Cleanup for the type to release what it points to, "
+                                 "or keep the record private to the module.")
 
 
 def plain_pointee(ty):
