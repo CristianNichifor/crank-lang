@@ -1,0 +1,5 @@
+// expect: R004
+// There is no character at the end of the text.
+import "core:utf8"
+
+fn main() { print(utf8.next("a", 1)) }

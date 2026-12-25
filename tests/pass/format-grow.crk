@@ -90,3 +90,10 @@ test "what fits in the spare capacity needs no memory" {
     assert(failed)
     assert_equal(line, "ab")
 }
+
+fn main() {
+    mut heap = system_allocator()
+    mut line = buffer.reserve(u8, mut heap, 0) catch return
+    format.append(mut line, Named { name: "rows", row: Row { count: 40 }, last: true }) catch return
+    print(line.len, line == "Named { name: \"rows\", row: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, last: true }")
+}

@@ -67,3 +67,8 @@ test "digits among all bytes" {
     }
     assert_equal(found, 62)
 }
+
+fn main() {
+    print(bytes.until_any("name = value", " =", 0).len, bytes.while_any("name = value", " =", 4).len)
+    print(bytes.trim_end("line \t\n", " \t\n").len, digit('f', 16), digit('g', 16))
+}

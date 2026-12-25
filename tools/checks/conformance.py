@@ -63,7 +63,7 @@ DIRECT_REQUIRED = {
     "tests/pass/closure-in-places.crk", "tests/trap/closure-in-field.crk", "tests/pass/closure-shadowing-names.crk", "tests/pass/closure-arena-lifetimes.crk",
     "tests/pass/clone-slice.crk",
     "tests/pass/bytes-search.crk", "tests/pass/bytes-find.crk", "tests/pass/bytes-split-once.crk",
-    "tests/pass/bytes-sets.crk", "tests/pass/utf8-characters.crk", "tests/pass/format-grow.crk",
+    "tests/pass/bytes-sets.crk", "tests/pass/utf8-characters.crk", "tests/trap/utf8-next-at-end.crk", "tests/pass/format-grow.crk",
     "tests/pass/bytes-move-places.crk", "tests/pass/bytes-copy-within.crk", "tests/trap/bytes-copy-within.crk",
     "tests/pass/sort-by.crk",
     "tests/pass/buffer-swap.crk", "tests/trap/buffer-swap.crk", "tests/pass/sort-unstable-owned.crk",

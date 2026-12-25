@@ -33,11 +33,6 @@ test "broken bytes are taken as far as they could begin a character" {
     }
 }
 
-test "a character at the end" traps index_out_of_bounds {
-    let text: []u8 = "a"
-    let at = utf8.next(text, 1)
-}
-
 test "characters are appended" {
     mut heap = system_allocator()
     mut out = try buffer.reserve(u8, mut heap, 0)
@@ -54,5 +49,15 @@ test "characters are appended" {
         buffer.truncate(mut out, 1)
         try utf8.append(mut out, value)
         assert_equal(out, "\x00\ufffd")
+    }
+}
+
+fn main() {
+    // The letter a, U+20AC, a byte that no character begins with, and an exclamation mark.
+    let text = [6]u8 { 'a', 0xe2, 0x82, 0xac, 0xff, '!' }
+    mut at: usize = 0
+    while at < text.len {
+        print(at, size_of(text, at))
+        at = utf8.next(text, at)
     }
 }
