@@ -576,7 +576,7 @@ def expand(nodes, diagnostics, attrs):
     An impl of a trait this module does not declare is left pending in
     attrs: only module resolution knows which declaration the name imports.
     """
-    def report(code, message, token): diagnostics.append(Diagnostic(code, message, token, ""))
+    def report(code, message, token, hint=""): diagnostics.append(Diagnostic(code, message, token, hint))
     traits, local_types = {}, set()
     for n in nodes:
         if n.kind in {"type", "enum", "context"}: local_types.add(n.value)
