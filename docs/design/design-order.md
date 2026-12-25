@@ -211,7 +211,7 @@ that has not built its check; the commit that raises it takes it out of this tab
 | reserved | E142 | capabilities (D3) |
 | reserved | E308 | structured tasks, slice C2 (D4) |
 | reserved | E315 | `via` targets (TE) |
-| reserved | E340-E345, W340 | text formatting |
+| reserved | E344, E345, W340 | text formatting |
 | reserved | E362-E364, W360, W361 | generics and function values |
 | reserved | E372, E373, E376 | unsafe model |
 | reserved | E381, E383, W380 | numerics |

@@ -24,12 +24,12 @@ from copy import copy
 import re
 
 from crank_lang.frontend.frontend import Fault, Node, STRING, Token, Ty, VOID, _string_value, borrowed_type, clone_ast, is_id
+from crank_lang.integer_types import LANGUAGE_INTEGERS, UNSIGNED_INTEGERS
 
 FUNCTION = "__format_write_"
 # What the chain uses of each module.
 _OF_FORMAT = ("append", "append_u64", "boolean", "byte", "bytes", "decimal_i64", "decimal_u64", "owned_text", "text", "Describe")
 _OF_WRITE = ("append_bool", "append_f32", "append_f64", "append_i64", "put_f32", "put_f64")
-_UNSIGNED, _SIGNED = frozenset({"u8", "u16", "u32", "u64", "usize"}), frozenset({"i8", "i16", "i32", "i64"})
 _BYTES = Ty("slice", Ty("u8"))
 _ONLY = "A placeholder is {} and takes the next argument. For columns use format.padded_text and format.padded_u64; {{ and }} write a brace."
 # One character of a string as its source spells it.
@@ -118,8 +118,8 @@ def _argument(checker, node, names):
         checker.fail("E111", "An argument of format.write is read, and takes no mut", node)
     ty = checker.read_through(node, checker.expr(node, projection_base=True), owning=True)
     if ty.elem is None and not ty.args and ty.size is None:
-        if ty.name in _UNSIGNED: return "unsigned", ty, False
-        if ty.name in _SIGNED: return "signed", ty, False
+        if ty.name in UNSIGNED_INTEGERS: return "unsigned", ty, False
+        if ty.name in LANGUAGE_INTEGERS: return "signed", ty, False
         if ty.name in {"bool", "f32", "f64"}: return ty.name, ty, False
         if ty == STRING: return "str", ty, False
     if ty == _BYTES or ty.elem == Ty("u8") and (ty.name == "array" or ty.name == "buffer" and ty.size is None): return "bytes", _BYTES, False
