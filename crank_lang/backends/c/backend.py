@@ -1060,7 +1060,7 @@ class CBackend(NativeBoundsFacts):
             # Inlined, the caller's try tests the callee's own failure
             # condition, and no status word or error slot is written.
             linkage = ALWAYS_INLINE + "__attribute__((unused)) "
-        elif linkage and (self.borrowed_lookup(fn) or self.small_predicate(fn)): linkage += "UNI_LOOKUP "
+        elif linkage and (self.borrowed_lookup(fn) or self.small_predicate(fn) or self.small_enum_reader(fn)): linkage += "UNI_LOOKUP "
         elif linkage and "destroys" in fn.attrs: linkage += "__attribute__((noinline, cold)) "
         elif linkage and self.loop_after_fast_path(fn): linkage += "__attribute__((noinline)) "
         if fn.value in self.preserved_recursive_functions:
@@ -1210,6 +1210,21 @@ class CBackend(NativeBoundsFacts):
         if count > self.PREDICATE_NODES or loops: return False
         functions = self.ir.functions
         return all(self.loop_free_leaf(name) for name in called if name in functions)
+    def small_enum_reader(self, fn):
+        # A small function without a loop whose result is an enum larger than
+        # two registers is always inlined. As a call it writes the enum to
+        # memory, and its caller reads the tag back to match it; inlined, the
+        # arms follow from the tests that chose the variant.
+        ty = fn.attrs["return"]
+        record = self.ir.records.get(ty.name)
+        if record is None or record.kind != "enum" or self.layouts.layout(ty, "native64").size <= 16: return False
+        functions, left, pending = self.ir.functions, self.LOOKUP_NODES, [fn.value]
+        while pending:  # what it calls is counted at each call, so a cycle runs out of nodes
+            _, count, _, callees, _, _, loops = self.linkage_facts(functions[pending.pop()])
+            left -= count
+            if loops or left < 0: return False
+            pending.extend(callees)
+        return True
     def has_loop(self, statements):
         pending = list(statements)
         while pending:
