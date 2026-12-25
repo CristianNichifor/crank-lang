@@ -1,6 +1,8 @@
 """Small helpers for the files of a build that every backend writes; they import no backend."""
 from hashlib import sha256
+import os
 from pathlib import Path
+import re
 from tempfile import NamedTemporaryFile
 
 
@@ -10,6 +12,24 @@ def digest_file(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def driver_trace(compiler):
+    """What clang -### says about compiling a C file and linking it with the C library, on Linux.
+
+    The name of the temporary object is taken out. It runs in a folder that is always the same,
+    since the trace names it."""
+    from crank_lang.backends.c.compiler_process import run
+    trace = run([compiler, "-###", "-x", "c", "-", "-lm"], input="", check=True,
+                capture_output=True, text=True, timeout=60, cwd=os.sep).stderr
+    objects = re.findall(r' "-o" "([^"]*)" "-x" "c" "-"$', trace, re.MULTILINE)
+    return trace.replace(objects[0], "unit.o") if len(objects) == 1 else trace
+
+
+def split_trace(trace):
+    """(what a trace says about compiling, the command that links)."""
+    compiling, _, link = trace.rstrip("\n").rpartition("\n")
+    return compiling + "\n", link
 
 
 def write_atomic(path, text):

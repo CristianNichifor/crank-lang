@@ -23,11 +23,11 @@ import re
 import shlex
 import shutil
 import stat
-from subprocess import SubprocessError, TimeoutExpired
+from subprocess import CalledProcessError, SubprocessError, TimeoutExpired
 from tempfile import NamedTemporaryFile
 import threading
 import time
-from crank_lang.backends.shared.build_files import digest_file, write_atomic
+from crank_lang.backends.shared.build_files import digest_file, driver_trace, split_trace, write_atomic
 
 
 FORMAT = "unified.native-objects.v1"
@@ -140,9 +140,16 @@ def tool_identity(compiler):
     # One driver trace contains version, target and configuration defaults;
     # avoid two redundant process launches for --version and -dumpmachine.
     # The trace names its working folder, so it runs in one that is always the same.
-    driver = run([compiler, "-###", "-x", "c", "-c", "-"], input="", check=True,
-                 capture_output=True, text=True, timeout=60, cwd=os.sep).stderr
+    driver = linking = None
+    if platform.system() == "Linux":
+        # The same process also says how it would link: LinkInputs needs that, build_objects takes it out.
+        try: driver, linking = split_trace(driver_trace(compiler))
+        except CalledProcessError: pass  # it can compile but not link
+    if driver is None:
+        driver = run([compiler, "-###", "-x", "c", "-c", "-"], input="", check=True,
+                     capture_output=True, text=True, timeout=60, cwd=os.sep).stderr
     return {
+        "linking": linking,
         "path": str(executable), "binary": digest_file(executable),
         "version": driver.splitlines()[0] if driver else "",
         "target": next((line.removeprefix("Target: ") for line in driver.splitlines()
@@ -177,6 +184,73 @@ def dependency_identity(command, header):
     result = run([*command, "-x", "c", "-M", "-MT", "native", header.name],
                  check=True, capture_output=True, text=True, timeout=60, cwd=header.parent)
     return [(path, digest_file(header.parent / path)) for path in rule_prerequisites(result.stdout, [header.name])]
+
+
+def is_script(program):
+    """Whether a tool is no program of this Linux system but a script, which may read anything."""
+    if platform.system() != "Linux": return False
+    with open(program, "rb") as stream: return stream.read(4) != b"\x7fELF"
+
+
+# What the linker reads and Clang does not turn into an option.
+LINK_ENV = ("LD_LIBRARY_PATH", "LD_RUN_PATH", "LDEMULATION", "GNUTARGET", "LIBRARY_PATH")
+# Where ld looks after the folders that Clang names.
+LINK_FOLDERS = ("/etc/ld.so.conf", "/etc/ld.so.conf.d") + tuple(folder + part for folder in ("/usr/local/lib", "/lib", "/usr/lib") for part in ("", "64", f"/{platform.machine()}-linux-gnu"))
+# Seconds. A file system takes its times from a clock with steps, so a newer file can look unchanged.
+LINK_MARGIN = 2.0
+
+
+class LinkInputs:
+    """The files that one ELF link read, which the names of its objects do not tell: libraries, startup
+    files and linker scripts, also those that a compiler wrapper or a configuration file adds.
+
+    The linker lists them in a dependency file. The folders where it searched are kept as well, since a new
+    library in one can come first. Libraries are megabytes and every build asks, so a file is compared
+    by its identity, size and times, not by its bytes.
+    """
+
+    def __init__(self, linking, rule):
+        self.linking, self.rule = shlex.split(linking), rule
+        self.started = time.time() - LINK_MARGIN
+        # A linker does not list a file with options.
+        self.known = not any(word.startswith("@") for word in self.linking)
+
+    def options(self):
+        # Not -Wl, which splits at a comma in the path.
+        return ["-Xlinker", f"--dependency-file={self.rule}"]
+
+    def read(self, command):
+        """{"files": {path: state}, "folder": where relative names start or None} after the link, or None if unknown."""
+        try: rule = self.rule.read_text()
+        except (OSError, UnicodeDecodeError): return None
+        finally: self.rule.unlink(missing_ok=True)
+        # One file on each line up to the first empty one. ld quotes nothing; lld quotes as Make wants it.
+        names = [line.removesuffix("\\").strip() for line in rule.partition("\n\n")[0].splitlines()[1:]]
+        paths = {name if os.path.exists(name) else name.replace("\\ ", " ").replace("\\#", "#").replace("$$", "$") for name in names}
+        paths -= set(command)  # the objects, which are named by their content
+        folders = {word[2:] for word in self.linking if word.startswith("-L")} | {os.path.dirname(path) or "." for path in paths}
+        # Lists of folders where a library that another one needs is searched for: options and the environment.
+        lists = [word.rpartition("=")[2] for word in self.linking] + [os.environ.get(name, "") for name in LINK_ENV]
+        tools = {part for words in lists for part in words.split(":") if os.path.isabs(part) and os.path.exists(part)}
+        if not self.known or not names or not all(map(os.path.exists, paths)): return None
+        paths |= folders | tools
+        # The working folder may be gone, and is only asked for when a name starts there. Joined, not
+        # normalised: "link/.." is not the folder that holds link.
+        folder = None if all(map(os.path.isabs, paths)) else os.getcwd()
+        files = {os.path.join(folder or os.sep, path): self.state(path) for path in sorted(paths | set(LINK_FOLDERS))}
+        if any(state is not None and state[-1] >= self.started * 1e9 for state in files.values()): return None
+        return {"files": files, "folder": folder}
+
+    @staticmethod
+    def state(path):
+        try: seen = os.stat(path)
+        except OSError: return None
+        return [seen.st_dev, seen.st_ino, seen.st_size, seen.st_mtime_ns, seen.st_ctime_ns]
+
+    @classmethod
+    def unchanged(cls, inputs):
+        return ((inputs["folder"] is None or inputs["folder"] == os.getcwd())
+                and all(cls.state(path) == state for path, state in inputs["files"].items()))
 
 
 def cached_object_valid(object_path, receipt_path, key):
@@ -676,6 +750,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
             with phase("native tool identity"):
                 _wait_for_compilers((pending_identity,))
                 compiler_identity = pending_identity.result()
+                emitter.native_linking = compiler_identity.pop("linking", None)
         except KeyboardInterrupt:
             stop_all()
             raise

@@ -9,7 +9,7 @@ inspectable monolithic source used by the Clang Wasm backend and profiling tools
 The cache lives in the selected output directory at `.native-cache/`. Repeating a
 build with the same output directory reuses matching objects. It still parses,
 checks, lowers and emits the complete source program, resolves system includes,
-validates cache contents and links requested binaries. This is native object
+validates cache contents and links the requested binaries whose inputs changed. This is native object
 reuse, not incremental frontend checking or incremental linking.
 
 ## Sharing objects across output directories
@@ -78,7 +78,7 @@ are unchanged. LTO applies only to native outputs in mixed-target builds.
 Wasm-only builds reject a native LTO request. LTO caches contain LLVM bitcode
 objects; the mode, resolved LLD path and linker binary content participate in
 cache identity and are recorded in `.native-cache/build.json`. Changing LTO
-mode or linker invalidates reuse. The linker still executes on every build.
+mode or linker invalidates reuse.
 ThinLTO links also use LLD's persistent backend cache (see below); full LTO has
 no backend cache, since it optimizes the merged program as one module.
 
@@ -368,10 +368,19 @@ after a later compile or link fails, for reuse on the next attempt.
 The cache is local to an output path and is not a remote or trusted artifact
 store. Old entries are retained; removing `.native-cache/` forces a clean native
 compile. Cache reports describe object compilation, not successful linking of all
-requested artifacts. Linked artifacts are not reused: the system linker also
-reads startup objects, libraries and linker scripts found by search, and resolves
-shared-library dependencies through paths it does not report, so an unchanged
-link cannot be proven without running it. Shared header invalidation is
+requested artifacts.
+
+A linked file is kept when nothing that made it changed: its objects, the command,
+the tools and, on Linux, every startup object, library and linker script that the
+linker lists in its dependency file, and the folders it searches. Those files are
+compared by identity, size and times. What a compiler wrapper or configuration
+file adds is asked of `clang -###`. A link is done again when its inputs cannot be
+known: a linker without `--dependency-file`, options read from a file (`-Wl,@FILE`),
+or an input that changed in the two seconds before the link. macOS and Windows
+compare the command, the tools and the objects only. A Wasm module of a compiler
+wrapper also depends on the files that its link command names.
+
+Shared header invalidation is
 deliberately conservative; adding a helper or changing an aggregate layout may
 rebuild modules whose own source bodies did not change.
 

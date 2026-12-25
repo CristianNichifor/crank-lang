@@ -6093,7 +6093,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     with phase("link"):
         def link(command):
             return _link_reusing(command, output, reusable=not foreign_objects and not libraries,
-                                 published=debug_dir if native in (COFF, MACHO) else None, link_cwd=link_cwd)
+                                 published=debug_dir if native in (COFF, MACHO) else None, link_cwd=link_cwd,
+                                 linking=getattr(emitter, "native_linking", None))
         if len(links) > 1:
             from concurrent.futures import ThreadPoolExecutor, wait
             with ThreadPoolExecutor(max_workers=len(links)) as pool:
@@ -6119,7 +6120,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     if foreign_inputs or foreign_bitcode or libraries:
         from crank_lang.backends.c.native_build import tool_identity, link_tool_identity, digest_file
         receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
-                   "tool": tool_identity(compiler), "link_options": link_options,
+                   "tool": {name: value for name, value in tool_identity(compiler).items() if name != "linking"}, "link_options": link_options,
                    "target": "native", "optimize": optimize, "native_artifact": native_artifact,
                    "linker": link_tool_identity(links[0], cwd=link_cwd),
                    "commands": links, "generated_objects": [digest_file(p) for p in objects]}
@@ -6140,16 +6141,19 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     return artifacts
 
 
-def _link_reusing(command, output, *, reusable, published=None, link_cwd=None):
+def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, linking=None):
     """Link once per content key; an unchanged link keeps its published output.
 
     Generated objects are content-addressed, so the command names their exact
     contents. The key adds the compiler and system linker binaries and the
     tool environment; the receipt pins the produced file's digest, so an
     edited or replaced output is linked again. Foreign inputs always relink.
+    linking is how Clang says it links on Linux. There the receipt also holds
+    the libraries and scripts that the linker read (LinkInputs), and a link
+    whose inputs are not known is done again.
     """
     import os
-    from crank_lang.backends.c.native_build import (COFF, COMPILER_SECONDS, MACHO, TOOL_ENV, compiler_limit,
+    from crank_lang.backends.c.native_build import (COFF, COMPILER_SECONDS, ELF, LINK_ENV, MACHO, TOOL_ENV, LinkInputs, compiler_limit,
                                                     content_key, digest_file, host_target, write_atomic)
     dest = Path(command[command.index("-o") + 1])
     native = host_target()
@@ -6157,7 +6161,7 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None):
     # already identify their contents, so use deterministic debug maps.
     # Limit the override to this linker process, including its children.
     link_env = dict(os.environ, ZERO_AR_DATE="1") if native == MACHO else None
-    def link():
+    def link(options=()):
         with compiler_limit(f"linking {dest.name}"):
             if link_cwd is not None:
                 compiler_process.run(command, check=True, capture_output=True, text=True,
@@ -6179,13 +6183,15 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None):
                     compiler_process.run(invocation, check=True, capture_output=True, text=True,
                                          timeout=COMPILER_SECONDS, cwd=cwd)
             else:
-                compiler_process.run(command, check=True, capture_output=True, text=True,
+                at = command.index("-o")
+                compiler_process.run([*command[:at], *options, *command[at:]], check=True, capture_output=True, text=True,
                                      timeout=COMPILER_SECONDS, env=link_env)
     if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
     environment = {name: os.environ.get(name) for name in TOOL_ENV}
     if link_env is not None:
         environment["ZERO_AR_DATE"] = link_env["ZERO_AR_DATE"]
+    if native == ELF: environment |= {name: os.environ.get(name) for name in LINK_ENV}
     linker = shutil.which(native.system_linker)
     keyed_command = command
     if native == MACHO and published is not None:
@@ -6207,7 +6213,7 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None):
     key = content_key({"format": link_format, "command": keyed_command,
                        "compiler": [str(compiler), digest_file(compiler)],
                        "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
-                       "environment": environment})
+                       "environment": environment, **({"linking": linking} if native == ELF else {})})
     def receipt_for_outputs():
         record = {"key": key, "output": digest_file(dest)}
         if native == COFF:
@@ -6228,7 +6234,8 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None):
                     shutil.copyfile(original, path)
                     if native == MACHO:
                         path.chmod(original.stat().st_mode & 0o777)
-            if receipt == receipt_for_outputs():
+            inputs = receipt.pop("inputs", None)
+            if receipt == receipt_for_outputs() and (native != ELF or inputs is not None and LinkInputs.unchanged(inputs)):
                 return None
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -6236,6 +6243,18 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None):
         for path in images:
             path.unlink(missing_ok=True)
     receipt_path.unlink(missing_ok=True)
+    if native == ELF:
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        read = LinkInputs(linking or "", receipt_path.with_suffix(".d"))
+        try: link(read.options())
+        except subprocess.CalledProcessError:
+            # Another linker may not know the option, and an error is to name the command without it.
+            read.rule.unlink(missing_ok=True)
+            return link()
+        inputs = read.read(command) if linking else None
+        if inputs is None: return None
+        write_atomic(receipt_path, json.dumps(receipt_for_outputs() | {"inputs": inputs}) + "\n")
+        return None
     link()
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(receipt_path, json.dumps(receipt_for_outputs()) + "\n")
@@ -6264,7 +6283,7 @@ class _WasmBuild:
         self.folder = self.dest.parent
         output_index = command.index("-o")
         self.key_command = command[:output_index] + command[output_index + 2:]
-        self.error, self.reused = None, False
+        self.error, self.reused, self.known = None, False, True
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=compiler_process.worker(self._run), name="uni-wasm", daemon=True)
         self.thread.start()
@@ -6277,14 +6296,28 @@ class _WasmBuild:
         from crank_lang.backends.c.native_build import COMPILER_SECONDS, compiler_limit
         with compiler_limit("the Wasm module"):
             return compiler_process.run(command, stdin=subprocess.DEVNULL, check=True, capture_output=True,
-                                        text=True, timeout=COMPILER_SECONDS, cwd=self.folder).stdout
+                                        text=True, timeout=COMPILER_SECONDS, cwd=self.folder)
+
+    def _wrapped_link(self, compiler):
+        """What a script in the place of Clang adds to the link: [words, digests of the files they name].
+
+        wasm-ld lists no inputs, but Clang alone links nothing except module.c. known tells whether the
+        words name every file: not with a library that is searched for, nor with a file of options."""
+        import shlex
+        from crank_lang.backends.c.native_build import digest_file, is_script
+        if not is_script(compiler): return None
+        trace = self._spawn([*self.key_command, "-###"]).stderr
+        words = [word for word in shlex.split(trace.rstrip("\n").rpartition("\n")[2]) if not word.endswith(".o") or os.path.exists(word)]
+        self.known = bool(words) and not any(word.startswith(("@", "-l")) for word in words)
+        files = {self.folder / word for word in words[1:]} | {self.folder / word.partition("=")[2] for word in words[1:] if "=" in word}
+        return [words, [(str(path), digest_file(path)) for path in sorted(files - {self.dest}) if path.is_file()]]
 
     def _key(self):
         import os
         from crank_lang.backends.c.native_build import TOOL_ENV, content_key, digest_file, rule_prerequisites
         compile_only = [arg for arg in self.key_command if not arg.startswith("-Wl,")]
         scan = self._spawn([*compile_only, "-Wno-unused-command-line-argument",
-                            "-M", "-MT", "wasm"])
+                            "-M", "-MT", "wasm"]).stdout
         dependencies = rule_prerequisites(scan, compile_only)
         compiler = Path(shutil.which(self.command[0]) or self.command[0]).resolve()
         linker = shutil.which("wasm-ld")
@@ -6292,6 +6325,7 @@ class _WasmBuild:
             "format": self.FORMAT, "command": self.key_command,
             "source": sha256(self.source.encode()).hexdigest(),
             "dependencies": [(path, digest_file(self.folder / path)) for path in dependencies],
+            "wrapped": self._wrapped_link(compiler),
             "compiler": [str(compiler), digest_file(compiler)],
             "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
             "environment": {name: os.environ.get(name) for name in TOOL_ENV},
@@ -6301,7 +6335,7 @@ class _WasmBuild:
         try:
             key = self._key()
             cached = self.cache / (key + ".wasm")
-            for found in (self.published_cache / (key + ".wasm") if self.published_cache else None, cached):
+            for found in (self.published_cache / (key + ".wasm") if self.published_cache else None, cached) if self.known else ():
                 if found is not None and found.is_file() and found.stat().st_size:
                     shutil.copyfile(found, self.dest)
                     self.reused = True
