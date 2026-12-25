@@ -1,0 +1,185 @@
+import "base:mem"
+import "core:bytes"
+import "core:host"
+import "core:random"
+import "core:server"
+
+// What tests/test_server.py asks of the names, the deadlines and the memory of core:server,
+// one question for each run. The first argument names it; every answer is a line.
+
+fn told(outcome: server.Error!usize, label: str) {
+    let size = outcome catch |why| {
+        print(label, error_message(why))
+        return
+    }
+    print(label, size as i32)
+}
+
+// Wait up to ten seconds for the next client.
+fn next(door: mut server.Server, clock: time.Clock) -> server.Error!server.Peer {
+    mut events = [1]server.Event { server.nobody() }
+    let end = time.now(clock) + time.from_seconds(10)
+    while true {
+        let peer = server.accept(mut door) catch |why| {
+            if why != server.Error.WouldBlock or time.now(clock) > end { fail why }
+            let turn = try server.wait(mut door, clock, mut events, time.from_seconds(1))
+            continue
+        }
+        return peer
+    }
+    fail server.Error.WouldBlock
+}
+
+// Two clients are ready in one list. The first event closes both and takes a third into the
+// place of one of them: the second event, now of an old name, must do nothing.
+fn stale(door: mut server.Server, clock: time.Clock) -> server.Error!void {
+    let first = try next(mut door, clock)
+    let second = try next(mut door, clock)
+    server.watch(mut door, first, true, false)
+    server.watch(mut door, second, true, false)
+    let none = server.nobody()
+    mut events = [8]server.Event { repeat none }
+    mut size: usize = 0
+    while size < 2 { size = (try server.wait(mut door, clock, mut events, time.from_seconds(10))).count }
+    let old = events[1].peer
+    let other = events[0].peer
+    server.drop(mut door, old)
+    server.drop(mut door, old)
+    let third = try next(mut door, clock)
+    server.drop(mut door, other)
+    print("same place:", server.place(third) == server.place(old), "open:", server.count(door) as i32)
+    mut block = [8]u8 { repeat 0 }
+    told(server.read(mut door, old, mut block), "old read:")
+    told(server.write(mut door, old, "x"), "old write:")
+    server.finish(mut door, old) catch |why| { print("old finish:", error_message(why)) }
+    let where = server.address(door, old) catch |why| {
+        print("old address:", error_message(why))
+        server.watch(mut door, old, true, true)
+        server.deadline(mut door, old, time.now(clock))
+        told(server.write(mut door, server.nobody().peer, "x"), "nobody:")
+        // The third client has no deadline of its own, and the old names gave it none.
+        let turn = try server.wait(mut door, clock, mut events, time.from_millis(1))
+        print("events:", turn.count as i32)
+        told(server.write(mut door, third, "in"), "third write:")
+        return
+    }
+    print("old address: known")
+}
+
+// 64 clients with deadlines that change at random, beside a plain list of them. The test clock
+// always reads 0, so the deadlines at or before 0 have passed and the others never do.
+fn deadlines(door: mut server.Server, clock: time.Clock) -> server.Error!void {
+    let zero = time.now(time.test_clock())
+    let none = server.nobody()
+    let unnamed = none.peer
+    mut peers = [64]server.Peer { repeat unnamed }
+    for i in 0..64 { peers[i] = try next(mut door, clock) }
+    mut ends = [64]i64 { repeat 1 }
+    mut here = [64]bool { repeat true }
+    mut rng = random.from_seed(7)
+    mut events = [24]server.Event { repeat none }
+    mut reported: i32 = 0
+    for round in 0..20000 {
+        let at = random.below(mut rng, 64) as usize
+        ends[at] = random.below(mut rng, 2000) as i64 - 100
+        server.deadline(mut door, peers[at], zero + time.from_nanos(ends[at]))
+        if round % 5 != 0 { continue }
+        // Every passed deadline is reported once a wait, and each report is put off or, now and then, ends the client.
+        while true {
+            let turn = try server.wait(mut door, time.test_clock(), mut events, time.from_nanos(0))
+            assert(turn.count <= 12)
+            if turn.count == 0 { break }
+            for event in events[0..turn.count] {
+                mut found: usize = 0
+                while place_of(peers[found]) != place_of(event.peer) { found += 1 }
+                assert(event.expired and here[found] and ends[found] <= 0)
+                reported += 1
+                ends[found] = 5000
+                if server.count(door) > 40 and random.below(mut rng, 50) == 0 {
+                    here[found] = false
+                    server.drop(mut door, event.peer)
+                } else { server.deadline(mut door, event.peer, zero + time.from_nanos(5000)) }
+            }
+        }
+        for i in 0..64 { assert(!here[i] or ends[i] > 0) }
+    }
+    print("reported:", reported > 500, "open:", server.count(door) as i32)
+    // The earlier of two instants holds, for peers without a deadline and with a later one.
+    server.end_all_by(mut door, zero)
+    server.end_all_by(mut door, zero + time.from_nanos(9000))
+    for i in 0..64 { server.deadline(mut door, peers[i], zero + time.from_nanos(100)) }
+    while server.count(door) > 0 {
+        let turn = try server.wait(mut door, time.test_clock(), mut events, time.from_nanos(0))
+        assert(turn.count > 0)
+        for event in events[0..turn.count] { server.drop(mut door, event.peer) }
+    }
+    print("all ended")
+}
+
+fn place_of(peer: server.Peer) -> usize { return server.place(peer) }
+
+// An empty list cannot tell anything; a list of one still reports everybody.
+fn short(door: mut server.Server, clock: time.Clock) -> server.Error!void {
+    mut none = [1]server.Event { server.nobody() }
+    let turn = server.wait(mut door, clock, mut none[0..0], time.from_nanos(0)) catch |why| {
+        print("empty list:", error_message(why))
+        for i in 0..3 {
+            let peer = try next(mut door, clock)
+            server.watch(mut door, peer, false, true)
+        }
+        mut seen = [8]bool { repeat false }
+        mut found: i32 = 0
+        while found < 3 {
+            let now = try server.wait(mut door, clock, mut none, time.from_seconds(10))
+            if now.count == 0 { continue }
+            let at = server.place(none[0].peer)
+            if !seen[at] { found += 1 }
+            seen[at] = true
+        }
+        print("all three reported")
+        return
+    }
+    print("empty list: accepted")
+}
+
+// Memory for less than the table.
+error Small { include server.Error, include mem.ArenaError }
+
+fn small(system: Host) -> Small!void {
+    mut heap = system_allocator()
+    mut room = try arena(mut heap, 4096)
+    let door = try server.open(move system, mut room)
+    server.close(move door)
+}
+
+fn asked(door: mut server.Server, clock: time.Clock, words: []u8) -> server.Error!void {
+    if bytes.starts_with(words, "stale") { try stale(mut door, clock) }
+    if bytes.starts_with(words, "deadlines") { try deadlines(mut door, clock) }
+    if bytes.starts_with(words, "short") { try short(mut door, clock) }
+}
+
+fn main(system: Host) -> i32 {
+    mut heap = system_allocator()
+    let words = os.args(system, mut heap) catch { return 6 }
+    let seen = os.env(system, mut heap, "CRANK_SERVE") catch |why| {
+        print("variable:", error_message(why))
+        if bytes.starts_with(words, "small") {
+            small(move system) catch |cause| { print("open:", error_message(cause)) }
+            return 0
+        }
+        let clock = time.monotonic(system)
+        mut door = server.open(move system, mut heap) catch |cause| {
+            print("open:", error_message(cause))
+            return 3
+        }
+        defer server.close(move door)
+        print("open:", server.capacity(door) as i32)
+        asked(mut door, clock, words) catch |cause| {
+            print("failed:", error_message(cause))
+            return 4
+        }
+        return 0
+    }
+    print("variable: visible")
+    return 7
+}

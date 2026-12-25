@@ -1,0 +1,5 @@
+// expect: E204
+fn main() {
+    mut table = [1]u64 { 0 }
+    print(host_net_serve_write(table[0..1], 0, "x"))
+}

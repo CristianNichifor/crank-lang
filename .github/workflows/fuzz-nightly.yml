@@ -161,3 +161,28 @@ jobs:
           path: outputs/nightly-safety/
           if-no-files-found: error
           retention-days: 14
+  server:
+    # core:server with 5,000 clients and the sanitizers; a pull request has 1,000.
+    name: server with 5,000 clients
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      CRANK_NIGHTLY: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Restore pinned reference compiler archive cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/unified-reference-archives
+          key: compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
+      - name: Install LLVM and pinned reference compilers
+        run: bash scripts/ci_bootstrap.sh
+      - name: Run the server tests
+        run: python -m unittest tests.test_server
