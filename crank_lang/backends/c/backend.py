@@ -4227,6 +4227,13 @@ class CBackend(NativeBoundsFacts):
                 self.env[b.value] = name
                 if owns(fty, self.ir.records):
                     self.scopes.current.add_owner(name, fty)
+        elif k == "drop" and "arm_tags" in n.attrs:
+            # The tag goes to zero with the owners, so the end of the match finds nothing left. Where no path joins, it need not ask.
+            value, (tag, plan) = self.env[n.value], self.destruction.ignored(n)
+            if tag is None: self.emit_destruction(value, plan)
+            else:
+                self.emit_destruction(f"({value}).payload.v_{tag}", plan); self.line(f"({value}).tag = 0;")
+            if n.attrs["forgotten"]: self.scopes.forget(value)
         elif k == "drop":
             if not self.destruction.calls_drop(n.attrs["type"]):
                 self.destroy(self.env[n.value], n.attrs["type"])

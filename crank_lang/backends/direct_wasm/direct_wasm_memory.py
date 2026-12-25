@@ -1484,13 +1484,13 @@ class MemoryEmitter(FunctionEmitter):
                 self.failing = False
         return code
 
-    def destroy(self, address, ty, dead=False, disarm=False, contents=False):
+    def destroy(self, address, ty, dead=False, disarm=False, contents=False, plan=None):
         """Release what `address` owns, then zero it unless `dead`.
 
         Zeroing lets a later destroy of the same place find nothing to free;
         storage that is never read again (a scope's owners when it exits, a
         released temporary) skips it, since its next use rewrites it whole."""
-        plan, code = self.backend.destruction.plan(ty), b""
+        plan, code = plan or self.backend.destruction.plan(ty), b""
         if plan.called(self.failing) and not contents:
             self.backend.destruction_calls.setdefault(self.fn.value, set()).add(plan.function)
             return address + call(self.backend.functions[plan.function])
@@ -3689,6 +3689,15 @@ class MemoryEmitter(FunctionEmitter):
 
     def emit_statement(self, n):
         k = n.kind
+        if k == "drop" and "arm_tags" in n.attrs:
+            # As in the C backend: no owner and no tag is left for the end of the match.
+            address, (tag, plan) = self.bindings[n.attrs["binding"]], self.backend.destruction.ignored(n)
+            if tag is None: code = self.destroy(address, plan.ty, plan=plan)
+            else:
+                offset = self.layout(n.attrs["type"]).offset("payload", "v_" + str(tag))
+                code = self.destroy(add_offset(address, offset), plan.ty, dead=True) + address + const(0, "i32") + store(Ty("u32"))
+            if n.attrs["forgotten"]: self.cleanup.forget(address)
+            return code
         if k == "drop":
             if n.attrs["binding"] in self.taken_held: return b""
             if not self.backend.destruction.calls_drop(n.attrs["type"]):

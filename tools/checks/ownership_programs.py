@@ -901,10 +901,9 @@ class Model:
             self.block(body)
             return
         if not any(names):
-            # Nothing is taken out: the value ends whole, after the arm.
-            with self.holding('the matched value') as held:
-                held.append(value)
-                self.block(body)
+            # Nothing is taken out: the value ends whole, before the body.
+            self.destroy(value)
+            self.block(body)
             return
         value.gone = True
         if declared:  # what the pattern drops ends first, then the names are there

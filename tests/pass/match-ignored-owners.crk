@@ -1,0 +1,123 @@
+import "base:cleanup"
+import "base:mem"
+
+// A consuming arm that ignores the owners of its variants ends them before its body (SPEC.md, "Enums and exhaustive matching").
+type Lease { id: i64, data: Buffer(u8) }
+impl cleanup.Cleanup for Lease {
+    fn cleanup(lease: mut Lease) { print("end", lease.id) }
+}
+enum Job {
+    Read(Lease)
+    Write { lease: Lease, at: i64 }
+    Copy { from: Lease, to: Lease }
+    Raw(Buffer(u8))
+    Count(i64)
+    Idle
+}
+enum Only { Held(Buffer(u8)) }
+// The enum has the Cleanup impl, so the value ends whole, whichever variant is there.
+enum Whole { Bytes(Buffer(u8)), Number(i64), Empty }
+impl cleanup.Cleanup for Whole {
+    fn cleanup(whole: mut Whole) { print("end whole") }
+}
+
+fn new_lease(id: i64) -> mem.Error!Lease {
+    mut heap = system_allocator()
+    return Lease { id: id, data: try buffer.reserve(u8, mut heap, 4) }
+}
+fn new_job(kind: i64) -> mem.Error!Job {
+    mut heap = system_allocator()
+    if kind == 0 { return Job.Read(try new_lease(1)) }
+    if kind == 1 { return Job.Write { lease: try new_lease(2), at: 7 } }
+    if kind == 2 { return Job.Copy { from: try new_lease(3), to: try new_lease(4) } }
+    if kind == 3 { return Job.Raw(try buffer.reserve(u8, mut heap, 8)) }
+    if kind == 4 { return Job.Count(5) }
+    return Job.Idle
+}
+fn new_whole(kind: i64) -> mem.Error!Whole {
+    mut heap = system_allocator()
+    if kind == 0 { return Whole.Bytes(try buffer.reserve(u8, mut heap, 8)) }
+    if kind == 1 { return Whole.Number(1) }
+    return Whole.Empty
+}
+
+fn each(kind: i64) -> mem.Error!void {
+    match try new_job(kind) {
+        Job.Read(_) { print("read", live_allocations()) }
+        Job.Write { lease: _, at: _ } { print("write", live_allocations()) }
+        Job.Copy { from: _, to: _ } { print("copy", live_allocations()) }
+        Job.Raw(_) { print("raw", live_allocations()) }
+        Job.Count(n) { print("count", n) }
+        Job.Idle { print("idle") }
+    }
+    print("after")
+}
+fn several(kind: i64) -> mem.Error!void {
+    match try new_job(kind) {
+        Job.Read(_), Job.Raw(_), Job.Idle { print("read, raw or idle", live_allocations()) }
+        Job.Write { lease, at } { print("write", lease.id, at) }
+        _ { print("rest", live_allocations()) }
+    }
+    print("after")
+}
+fn leaves(kind: i64) -> mem.Error!i64 {
+    defer print("leaves")
+    for turn in 0..2 {
+        match try new_job(kind) {
+            Job.Read(_) { print("return"); return 1 }
+            Job.Write { lease: _, at } { print("break", at); break }
+            Job.Copy { from: _, to } { print("continue", to.id); continue }
+            Job.Raw(_) {
+                let later = try new_lease(9)
+                print("raw", later.id, live_allocations())
+            }
+            _ { }
+        }
+        print("turn", turn)
+    }
+    return 0
+}
+fn nested(outer: i64, inner: i64) -> mem.Error!void {
+    match try new_job(outer) {
+        Job.Copy { from: _, to: _ } {
+            match try new_job(inner) {
+                Job.Read(_) { print("inner read") }
+                Job.Write { lease, at: _ } { print("inner write", lease.id) }
+                _ { print("inner rest") }
+            }
+            print("outer copy")
+        }
+        _ { print("outer rest") }
+    }
+}
+fn single(kind: i64) -> mem.Error!void {
+    mut heap = system_allocator()
+    match Only.Held(try buffer.reserve(u8, mut heap, 8)) { Only.Held(_) { print("only", kind, live_allocations()) } }
+}
+fn ends_whole(kind: i64) -> mem.Error!i64 {
+    match try new_whole(kind) {
+        Whole.Bytes(_) { print("bytes", live_allocations()) }
+        Whole.Number(_) { }
+        Whole.Empty { print("empty") }
+    }
+    print("after")
+    match try new_whole(kind) {
+        Whole.Bytes(_) { return live_allocations() as i64 }
+        _ { print("rest") }
+    }
+    return -1
+}
+
+fn main() -> mem.Error!void {
+    for kind in 0 as i64..6 {
+        print("kind", kind)
+        try each(kind)
+        try several(kind)
+        print(try leaves(kind))
+        try nested(2, kind)
+        try nested(kind, 0)
+        try single(kind)
+    }
+    for kind in 0 as i64..3 { print(try ends_whole(kind)) }
+    print(live_allocations())
+}
