@@ -1,0 +1,12 @@
+// expect: E172
+// Both fields can be written.
+type P { l: mut []u8, r: mut []u8 }
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = P { l: a[0..], r: b[0..] }
+    let v = s.l[0..]
+    s = P { l: b[0..], r: a[0..] }
+    s.r[0] = 99
+    print(v[0])
+}

@@ -1,0 +1,14 @@
+// expect: E172
+// The deferred write runs after the assignment.
+type S { out: mut []u8, text: []u8 }
+fn show(v: []u8) { print(v[0]) }
+fn fill(o: mut []u8) { o[0] = 77 }
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    let v = s.text
+    defer show(v)
+    defer fill(mut s.out)
+    s = S { out: b[0..], text: a[0..] }
+}

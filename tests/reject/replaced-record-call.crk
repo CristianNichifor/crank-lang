@@ -1,0 +1,15 @@
+// expect: E172
+// The view and the field are two arguments of one call.
+type S { out: mut []u8, text: []u8 }
+fn set(o: mut []u8, v: []u8) {
+    o[0] = 99
+    print(v[0])
+}
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    let v = s.text
+    s = S { out: b[0..], text: a[0..] }
+    set(mut s.out, v)
+}

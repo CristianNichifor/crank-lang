@@ -1,0 +1,11 @@
+// expect: E172
+// One array in two parts, which change places.
+type S { out: mut []u8, text: []u8 }
+fn main() {
+    mut a = [4]u8 { 1, 2, 3, 4 }
+    mut s = S { out: a[0..2], text: a[2..4] }
+    let v = s.text
+    s = S { out: a[2..4], text: a[0..2] }
+    s.out[0] = 99
+    print(v[0])
+}

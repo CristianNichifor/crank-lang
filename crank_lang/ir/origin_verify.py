@@ -179,8 +179,10 @@ class DescriptorDefinitions:
         # A legal field path cannot revisit an inline record type. Also
         # bound malformed cycles that keep prepending the same member.
         self.max_fields = len(ir.records) if ir is not None else 0
+        self.only = None  # (a record, the one assignment of it to look at), in apart_by_definition
         order, known = {}, {}
         paths = defaultdict(set)
+        replaced, holders = set(), set()  # records with a mut []T field that are set again, and the names that hold views
         for param in fn.attrs["params"]:
             if param.attrs.get("mutable") and param.attrs["type"].name == "slice" and "binding" in param.attrs:
                 paths[param.attrs["binding"]].add(())
@@ -220,11 +222,38 @@ class DescriptorDefinitions:
                 key, fields = target(n.children[0])
                 if key is not None:
                     paths[key].add(fields)
+            if ir is None:
+                continue
+            if kind == "bind" and "binding" in n.attrs and tracked(n.attrs["resolved"]):
+                holders.add(n.attrs["binding"])
+            elif kind == "assign" and n.children[0].kind == "name":
+                record = ir.records.get(n.children[0].attrs["resolved"].name)
+                if record is not None and any(field.attrs.get("mutable") and field.attrs["type"].name == "slice" for field in record.children):
+                    replaced.add(target(n.children[0])[0])
+
+        def made(node, state):
+            """The names that this statement sets -> the records whose present values their views came from."""
+            key, fields = target(node.children[0]) if node.kind == "assign" else (node.attrs.get("binding"), ())
+            found, changed = self.records_in(node.children[-1], state), {}
+            if node.kind == "assign" and not fields and key in replaced:  # what came from its last value is of an earlier one now
+                earlier = {held: state["made", held] for held in holders if key in state["made", held]}
+                changed = {("made", held): records - {key} | {None} for held, records in earlier.items()}
+                if key in found:
+                    found = found - {key} | {None}
+            if key in holders:
+                changed["made", key] = found | state["made", key] if fields else found
+            return changed
 
         def visit(node, state):
             for child in _walk(expression_children(node)):
-                if child.kind == "name" and target(child)[0] in paths:
+                if child.kind == "name" and (target(child)[0] in paths or replaced and child.attrs.get("binding") in holders):
                     self.before[id(child)] = state
+            changed = replace_paths(node, state)
+            if replaced and node.children and node.kind in {"bind", "assign"}:
+                return {**(changed or {}), **made(node, state)}
+            return changed
+
+        def replace_paths(node, state):
             if node.kind == "bind" and node.children:
                 key, fields = node.attrs.get("binding"), ()
             elif node.kind == "assign":
@@ -236,8 +265,54 @@ class DescriptorDefinitions:
                 self.values[token] = node.children[-1], len(fields)
                 return {(key, path): frozenset({token}) for path in paths[key] if path[:len(fields)] == fields}
 
+        self.replaced, self.holders, self.parameters = replaced, holders, {param.attrs.get("binding") for param in fn.attrs["params"]}
         if paths:
-            _descriptor_flow(fn.children, {(key, path) for key in paths for path in paths[key]}, visit)
+            start = {(key, path): frozenset({(key, path)}) for key in paths for path in paths[key]}
+            if replaced:
+                start.update({("made", key): frozenset() for key in holders})
+            _descriptor_flow(fn.children, start, visit)
+
+    def records_in(self, value, state):
+        """The records set again in this function whose present value every view in this expression came from.
+        None is among them if one view may come from an earlier value, or from a place that is not followed."""
+        found = set()
+        for name in _walk([value]):
+            if name.kind != "name":
+                continue
+            key = name.attrs.get("binding")
+            if key in self.aliases or self.iterators.get(key) is not None:
+                found.add(None)
+            elif key in self.replaced or key in self.holders:
+                earlier = state.get(("made", key), {None})
+                found |= earlier if key not in self.replaced else {None} if None in earlier else {key}
+            elif key not in self.parameters and "resolved" in name.attrs and _carries_view(self.ir, name.attrs["resolved"], {}):
+                found.add(None)
+        return frozenset(found)
+
+    def apart_by_definition(self, left, right, apart):
+        """Whether apart() holds for each value, by itself, of one record that the views in both expressions
+        came from. The fields of a record are set together: out of one assignment never meets text of another."""
+        shared, states = [], []
+        for value in (left, right):
+            state = next((self.before[id(name)] for name in _walk([value]) if id(name) in self.before), None)
+            if state is None:
+                return False
+            shared.append(self.records_in(value, state))
+            states.append(state)
+        if None in shared[0] | shared[1]:
+            return False
+
+        def holds(key):
+            for token in states[0].get((key, ()), ()):
+                self.only = key, token
+                if not apart():
+                    return False
+            return bool(states[0].get((key, ())))
+
+        try:
+            return any(holds(key) for key in sorted(shared[0] & shared[1]))
+        finally:
+            self.only = None
 
     def _sources(self, name, fields):
         state = self.before.get(id(name), {})
@@ -248,6 +323,9 @@ class DescriptorDefinitions:
         # and a sibling write leaves it alone, including across branch joins.
         for depth in range(len(fields), -1, -1):
             tokens = state.get((key, fields[:depth]))
+            if tokens and self.only is not None and self.only[0] == key:
+                others = state.get((key, ()), frozenset()) - {self.only[1]}
+                tokens = tokens - others
             if tokens:
                 for token in sorted(tokens, key=lambda x: x if isinstance(x, int) else -1):
                     source, skip = self.values.get(token, (None, 0))

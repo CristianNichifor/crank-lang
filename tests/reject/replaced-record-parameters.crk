@@ -1,0 +1,15 @@
+// expect: E172
+// The fields hold two mut slice parameters.
+type P { l: mut []u8, r: mut []u8 }
+fn both(o: mut []u8, q: mut []u8) {
+    mut s = P { l: o[0..], r: q[0..] }
+    let v = s.l[0..]
+    s = P { l: q[0..], r: o[0..] }
+    s.r[0] = 99
+    print(v[0])
+}
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    both(mut a[0..], mut b[0..])
+}

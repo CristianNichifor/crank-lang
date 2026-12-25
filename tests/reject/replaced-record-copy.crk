@@ -1,0 +1,13 @@
+// expect: E172
+// s gets the value of another record.
+type S { out: mut []u8, text: []u8 }
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    mut t = S { out: b[0..], text: a[0..] }
+    let v = s.text
+    s = t
+    s.out[0] = 99
+    print(v[0])
+}

@@ -76,6 +76,9 @@ class Origins:
         self.held_partial = {}
         self.path_views = set()
         self.ref_places = {}
+        # Task loans whose slice or record was set again since, and the identities of locals made from places in
+        # such a record (replace): their places name other storage by now.
+        self.rebound_task_loans = frozenset()
         self.view_places, self.result_places = {}, {}
         self.keeps_view = None
         self.access_paths = {}
@@ -373,6 +376,23 @@ class Origins:
                             if node.kind == "assign" and node.children[0].kind == "name"}
         return self.rebound
 
+    def current(self, places, identity):
+        """What view_places or ref_places holds for a local, or None once a place in it names other storage."""
+        return None if identity in self.rebound_task_loans else places.get(identity)
+
+    def replace(self, identity):
+        """The record identity gets another value. A mut []T field of it may now write what another field showed
+        before, so a place in the record says nothing more of a view, a ref or a task that was given it earlier:
+        they borrow, at any place, all that the record could show, until they are made again."""
+        if not self.mut_view_record(self.info[identity]["type"]): return
+        found = {held for held, place in self.ref_places.items() if place[0] == identity}
+        found |= {held for held, shown in self.view_places.items() if any(place[0] == identity for places in shown.values() for place in places)}
+        self.rebound_task_loans |= found | {loan for loan in self.task_loans if loan.place and loan.place[0] == identity}
+
+    def kept_rebound(self, found):
+        """found without the loans of tasks that ended with their scope."""
+        return frozenset(item for item in found if type(item) is int or item in self.task_loans)
+
     def iteration_permissions(self, node):
         return self.iteration_places.get(self.place_identity(node), set())
 
@@ -462,7 +482,7 @@ class Origins:
             if (identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents
                     and identity not in self.path_views and not (self.taken and identity in self.view_records and self.beside(identity, node))
                     and not (identity in self.ref_places and self.beside_ref(identity, node))):
-                held, known = self.pinned_by(identity, alone), self.view_places.get(identity)
+                held, known = self.pinned_by(identity, alone), self.current(self.view_places, identity)
                 if known and (place := self.access_path(node)) is not None: held = held - self.apart(known, place[1:])
                 result.update(held)
                 if holders is not None and held: holders[identity] = held
@@ -472,12 +492,13 @@ class Origins:
     def beside_ref(self, identity, node):
         """Whether node is in another field than the one the local ref identity was made from."""
         place = self.access_path(node)
-        return place is not None and self.places_disjoint(place[1:], self.ref_places[identity])
+        made = self.current(self.ref_places, identity)
+        return place is not None and made is not None and self.places_disjoint(place[1:], made)
 
     def ref_place(self, value):
         """The field place a ref expression names, when the checker marked it (argument_field_path)."""
         if value.kind != "prefix" or value.value != "ref": return None
-        lent = self.ref_places.get(self.place_identity(value.children[0]))
+        lent = self.current(self.ref_places, self.place_identity(value.children[0]))
         if lent is None and value.children[0].attrs.get("field_place"):
             place = self.access_path(value.children[0])
             lent = place and place[2] and place[1:]
@@ -573,7 +594,7 @@ class Origins:
     def node_path(self, node):
         # The binding and field path a read or write of node reaches, or None
         # when it may reach the whole root.
-        if self.ref_places and (lent := self.ref_places.get(self.place_identity(node))): return lent
+        if self.ref_places and (lent := self.current(self.ref_places, self.place_identity(node))): return lent
         if node.kind == "name":
             return self.access_paths.get(id(node)) or self.iteration_paths.get(node.attrs.get("binding"))
         place = self.access_path(node)
@@ -584,7 +605,7 @@ class Origins:
         # path node reaches: f(mut p.right, p.left[0]) touches disjoint places.
         partial = self.partial if partial is None else partial
         if not roots or not partial: return set()
-        place, known = self.node_path(node), self.view_places.get(self.place_identity(node)) if self.view_places else None
+        place, known = self.node_path(node), self.current(self.view_places, self.place_identity(node)) if self.view_places else None
         return {root for root in roots if root in partial and (
             place is not None and all(self.places_disjoint(place, held) for held in partial[root])
             or known and root in known and all(self.places_disjoint(shown, held) for shown in known[root] for held in partial[root]))}
@@ -603,6 +624,7 @@ class Origins:
         while base.kind in {"member", "index", "slice", "deref"} or base.kind == "prefix" and base.value == "try": base = base.children[0]
         if base.kind == "call": return self.result_places.get(id(base), {})
         if base.kind != "name": return {}
+        if base.attrs.get("binding") in self.rebound_task_loans: return {}
         known = self.view_places.get(base.attrs.get("binding"))
         if known is not None: return known
         place = self.node_path(node) if self.field_argument(node) else None
@@ -1185,6 +1207,7 @@ class Origins:
         if roots or node.attrs["resolved"].name != "error": self.validate_view(roots, node)
         identity = node.attrs["binding"]
         self.views[identity] = roots
+        if self.rebound_task_loans: self.rebound_task_loans -= {identity}
         self.info[identity]["origins"] = set(roots)
         # The initializer has already checked each read, including the actual
         # arguments of any helper forwarding a slice.
@@ -1369,9 +1392,10 @@ class Origins:
             reaches_back = self.block(node.attrs["body"], initial, live_out=node.attrs["live_before"])
             self.loop_exits.pop()
             back = self.join_redirects(jumps["continue"], self.redirects if reaches_back else None)
-            if not reaches_back: self.rebound_task_loans = rebound
+            # The head is also reached from the entry, where a view that the body makes again may be out of date.
+            self.rebound_task_loans = self.rebound_task_loans | rebound if reaches_back else rebound
             if "rebound_continue" in jumps:
-                self.rebound_task_loans |= jumps["rebound_continue"].intersection(self.task_loans)
+                self.rebound_task_loans |= self.kept_rebound(jumps["rebound_continue"])
             next_head = self.join_redirects(entry, back)
             # Only fallthrough and continue reach the next step. Break jumps
             # contribute to the exit below once the loop head has settled.
@@ -1388,7 +1412,7 @@ class Origins:
                 if "break_lenders" in jumps and jumps["break_lenders"] is not lent:
                     self.lent_by = self.common_lenders(jumps["break_lenders"], self.lent_by)
                 if "rebound_break" in jumps:
-                    self.rebound_task_loans |= jumps["rebound_break"].intersection(self.task_loans)
+                    self.rebound_task_loans |= self.kept_rebound(jumps["rebound_break"])
                 break
             head = next_head
         self.forced_loans, self.iterations = outer_loans, outer_iterations
@@ -1518,6 +1542,7 @@ class Origins:
                                  else self.storage_notes(new_roots))
                         self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right,
                                   "Bind a new view within the lifetime of the new storage.", notes=notes)
+                    if left.kind == "name" and identity in self.view_records: self.replace(identity)
                     if owner in self.writes and self.view_value(left.attrs["resolved"]):
                         if left.kind == "name": self.writes[owner] = self.writes[owner] | self.written(right, found)
                         elif self.mut_view_record(self.info[owner]["type"]): self.check_fields(found, self.writes[owner], right)
@@ -1608,7 +1633,7 @@ class Origins:
         self.redirects = self.leave_scope(outer_active)
         self.active, self.forced_loans, self.iterations = outer_active, outer_loans, outer_iterations
         self.task_loans = outer_task_loans
-        if self.rebound_task_loans: self.rebound_task_loans &= frozenset(outer_task_loans)
+        if self.rebound_task_loans: self.rebound_task_loans = self.kept_rebound(self.rebound_task_loans)
         return falls_through
 
     def analyze_function(self, function):
