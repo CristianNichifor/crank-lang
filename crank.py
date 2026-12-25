@@ -1375,7 +1375,7 @@ def run_command(folders, words=None, stored=None):
                     reuse_key = artifact_reuse.identity(args, checker)
                     found = artifact_reuse.lookup(args.output, reuse_key)
                     if found is not None:
-                        from crank_lang.tooling.compiler_profile import active
+                        from crank_lang.support.compiler_profile import active
                         if active(): active().add_counter("direct_artifacts_reused")
                         return found
                 artifacts, _ = build(checker, args.output, profile=args.profile,
@@ -1595,7 +1595,7 @@ def open_closed_streams():
 def run():
     """Run the command line and exit with its status (the crank entry script calls this)."""
     open_closed_streams()
-    from crank_lang.tooling.compiler_profile import install_from_environment, phase
+    from crank_lang.support.compiler_profile import install_from_environment, phase
     # The outer CLI consumes the opt-in setting; subprocesses cannot overwrite it.
     try:
         profiler = install_from_environment()

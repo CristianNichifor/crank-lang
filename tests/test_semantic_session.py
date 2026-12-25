@@ -76,7 +76,7 @@ class SemanticSessionTests(unittest.TestCase):
 
     def test_hit_skips_all_semantic_passes_and_preserves_owned_graph(self):
         self.client('''
-            from crank_lang.tooling.compiler_profile import CompilerProfiler
+            from crank_lang.support.compiler_profile import CompilerProfiler
             from crank_lang.frontend.modules import compile_path
             from crank_lang.ir.ir import lower
             path = root / 'main.crk'

@@ -827,7 +827,7 @@ class ModuleLoader:
         elif not self.source_exists(path): self.error("E202", f"Module file not found: {path}", import_token)
         else: source = self.read_source(path)
         self.sources[str(path)] = source
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         with phase("parse"):
             identity = None
             item_docs = self.item_docs if entry and self.item_docs is not None and "///" in source else None
@@ -1573,7 +1573,7 @@ class ModuleLoader:
         the program although no source imports them; their export maps land
         in implicit_symbols.
         """
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         with phase("resolution"):
             try:
                 self.visit(path,entry=True)
@@ -1623,7 +1623,7 @@ class ModuleLoader:
         return frozenset(name for public in self.modules.values() for name in public.values())
     def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None):
         from crank_lang.frontend.instance_chains import release_owner
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
         checker.source_folder = self.real(self._entry).parent if self._entry else None

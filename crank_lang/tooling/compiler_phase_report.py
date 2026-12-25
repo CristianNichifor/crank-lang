@@ -8,7 +8,7 @@ import tempfile
 import tracemalloc
 from pathlib import Path
 
-from crank_lang.tooling.compiler_profile import CompilerProfiler, _Scope
+from crank_lang.support.compiler_profile import CompilerProfiler, _Scope
 
 SCHEMA = "uni.profile.compiler"
 VERSION = 1
@@ -37,7 +37,7 @@ class _MemoryProfiler(CompilerProfiler):
 def profile_compiler(path, memory=False):
     """Compile PATH to a native program in a scratch directory and report phases."""
     from crank_lang.backends.c.backend import build
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     from crank_lang.frontend.modules import compile_path
     profiler = (_MemoryProfiler if memory else CompilerProfiler)()
     if memory: tracemalloc.start()

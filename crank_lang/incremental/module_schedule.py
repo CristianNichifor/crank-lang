@@ -32,7 +32,7 @@ from crank_lang.incremental.module_store import ModuleStore, WholeProgram
 from crank_lang.ir.parallel_verify import _host_unmet, _usable_cpus
 from crank_lang.ir.stable_names import module_names
 from crank_lang.semantics.arena_provenance import scc_order
-from crank_lang.tooling.parallel_budget import mark_worker
+from crank_lang.support.parallel_budget import mark_worker
 
 
 @dataclass(frozen=True)

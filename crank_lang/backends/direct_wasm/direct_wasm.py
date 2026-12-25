@@ -2042,7 +2042,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     if component:
         # Before the module is emitted: E217 for an export that WIT cannot state.
         world = emitter.world
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
         if dwarf:

@@ -32,7 +32,7 @@ import time
 
 from crank_lang.ir import allocator_verify, ir_verify, loop_verify, origin_verify, ownership_verify, pass_verify, place_verify
 from crank_lang.ir.shared_bodies import SharedBodies
-from crank_lang.tooling.parallel_budget import fork_refusal, mark_worker
+from crank_lang.support.parallel_budget import fork_refusal, mark_worker
 
 MAXIMUM_WORKERS = 4
 # With fewer statements the processes cost about what they save. Measured with

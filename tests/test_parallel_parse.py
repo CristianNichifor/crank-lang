@@ -16,7 +16,7 @@ from crank_lang.frontend.modules import ModuleLoader, _parse_module
 from crank_lang.incremental import parallel_parse
 from crank_lang.incremental.parallel_parse import ParallelParse, Unsupported, decode, encode, scout
 from crank_lang.ir import parallel_verify
-from crank_lang.tooling import parallel_budget
+from crank_lang.support import parallel_budget
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("bench_parallel_parse", ROOT / "tools/bench/parallel_parse.py")

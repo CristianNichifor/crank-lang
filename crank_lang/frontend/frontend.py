@@ -7258,7 +7258,7 @@ class Checker(ViewTypes):
         return result
 
 def compile_source(source):
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     with phase("parse"):
         parser = Parser(source)
         try: program = parser.program()
@@ -7405,7 +7405,7 @@ def reject_foreign_features(program, target, evidence=None):
     evidence is an optional explicit LoweredNativeEvidence from the producer
     of program. It replaces only the body walk, and only for that program.
     """
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     with phase("native evidence"):
         if evidence is None:
             token = native_only_feature_token(program)

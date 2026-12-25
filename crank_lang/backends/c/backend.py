@@ -43,7 +43,7 @@ from crank_lang.backends.shared.function_index import FunctionIndex
 from crank_lang.backends.c.native_bounds import NativeBoundsFacts
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
 from crank_lang.ir.float_facts import never_negative, record_binding
-from crank_lang.tooling.compiler_profile import phase
+from crank_lang.support.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, masked_count, proven_floor_divisor,
                                  proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.shared.build_files import release_source_name
@@ -5457,7 +5457,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if parallel := compiler_jobs != 1 and emitter_type is CBackend:
         # Imported on request only: a serial build pays nothing for the experiment.
         from crank_lang.backends.c.parallel_emit import MAX_WORKERS, ParallelCBackend
-        from crank_lang.tooling.parallel_budget import budget
+        from crank_lang.support.parallel_budget import budget
         emitter_type = ParallelCBackend
     emitter=emitter_type(checker, profile=profile, _owned_lowering=_owned_lowering,
                      borrowed_dispatch=borrowed_dispatch,
@@ -6015,7 +6015,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # Staged builds link against a seeded copy and publish new entries
     # with the object cache.
     from crank_lang.backends.c.native_build import thinlto_cache_options, thinlto_cache_entries, seed_thinlto_cache
-    from crank_lang.tooling.compiler_profile import active as active_profile
+    from crank_lang.support.compiler_profile import active as active_profile
     if native_lto == "thin" and debug_dir is not None:
         seed_thinlto_cache(debug_dir, output)
     cache_options = thinlto_cache_options(native_lto, output)

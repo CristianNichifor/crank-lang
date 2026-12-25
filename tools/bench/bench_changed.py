@@ -91,7 +91,7 @@ FORMAT = 'unified.bench-changed.v1'
 # phase, so it selects the compile suite and the IR-identity checks.
 FRONTEND = ('crank_lang/frontend/*', 'crank_lang/semantics/*', 'crank_lang/ir/*',
             'crank_lang/incremental/checked_dependencies.py', 'crank_lang/incremental/generic_compact_replay.py',
-            'crank_lang/incremental/liveness_sidecar.py', 'crank_lang/tooling/compiler_profile.py', 'crank.py', 'crank')
+            'crank_lang/incremental/liveness_sidecar.py', 'crank_lang/support/compiler_profile.py', 'crank.py', 'crank')
 SESSION = ('crank_lang/incremental/*', 'tools/bench/benchmark_semantic_session.py',
            'tools/bench/benchmark_scalability.py')
 C_BACKEND = ('crank_lang/backends/c/*', 'crank_lang/backends/shared/backend_*.py', 'runtime/c/*')

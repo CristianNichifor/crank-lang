@@ -273,7 +273,7 @@ class Lowerer:
             self.ir.target_restricted_imports = clone_ast(checker.target_restricted_imports)
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         with phase("native evidence"):
             # A loader's checker holds the text of every module, bodies of imported ones aside.
             sources = getattr(checker, "source_inputs", None)
@@ -730,7 +730,7 @@ class Lowerer:
         consumed = getattr(self.checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED, False)
         if consumed != self._transfer_owned_functions:
             raise RuntimeError("Checker lowering mode does not match its ownership state")
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         from crank_lang.semantics.task_loans import mark_shareable, refuse_extern, refuse_pointers
         if _TASK_FORMS_PARSED[0]: refuse_pointers(self.checker)
         self.ir.closure_environments = self.checker.program.attrs.get("closure_environments", {})
@@ -956,7 +956,7 @@ def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None, 
         raise TypeError("Owned lowering requires a compiler Checker")
     if checker.__dict__.get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     if checker.data.may_unify:
         # Lowering may have to start again, so it copies instead.
         try:
@@ -1007,7 +1007,7 @@ def lower(checker, *, stable_bindings=False, borrowed_dispatch=None, _function_r
 
     _observe is called once the bodies are analysed, before drops are inserted: with the program, its
     ArenaProvenance, or None without allocators, and its Brands."""
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
     if borrowed_dispatch is not None:

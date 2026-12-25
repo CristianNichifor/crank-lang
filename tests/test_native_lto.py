@@ -111,7 +111,7 @@ class NativeLTOTests(unittest.TestCase):
         self.execute(22)
 
     def test_profile_counts_backend_jobs_not_reused(self):
-        from crank_lang.tooling.compiler_profile import CompilerProfiler
+        from crank_lang.support.compiler_profile import CompilerProfiler
         with CompilerProfiler() as profile:
             self.compile(optimize=True, native_lto="thin")
         self.assertGreater(profile.counters["native_thinlto_backends_compiled"], 0)

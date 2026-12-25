@@ -552,7 +552,7 @@ class NestingTests(FreshProcessCase):
     @unittest.skipUnless(FORKS, "needs fork on Linux")
     def test_no_engine_starts_workers_inside_a_worker(self):
         from crank_lang.incremental.parallel_parse import usable_workers
-        from crank_lang.tooling import parallel_budget
+        from crank_lang.support import parallel_budget
         with patch.object(parallel_budget, "_in_worker", True):
             self.assertEqual(parallel_verify._host_unmet(), "already in a worker process")
             self.assertEqual((parallel_budget.budget(4), usable_workers(4)), (1, 0))

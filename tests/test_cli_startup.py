@@ -121,7 +121,7 @@ class StartupTests(unittest.TestCase):
         for args in (("check", "examples/numeric.crk"), ("check", "examples/numeric.crk", "--json")):
             with self.subTest(args=args):
                 process, modules = self.all_modules(*args)
-                self.assertIn("crank_lang.tooling.compiler_profile", modules)
+                self.assertIn("crank_lang.support.compiler_profile", modules)
                 for name in ("subprocess", "tempfile", "shutil", "random"):
                     self.assertNotIn(name, modules)
                 if "--json" in args: self.assertTrue(json.loads(process.stdout)["ok"])
