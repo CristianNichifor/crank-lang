@@ -10,7 +10,7 @@ from typing import NamedTuple
 from crank_lang.integer_types import INTEGER_TYPES
 
 # C computes narrower types in int, so only these keep their own arithmetic.
-WIDE_UNSIGNED = frozenset({"u32", "u64", "usize"})
+WIDE_UNSIGNED = frozenset(name for name, row in INTEGER_TYPES.items() if not row.signed and row.bits >= 32)
 SUM_BELOW, SUM_AT_MOST, SHORT_SHIFT = "+<", "+<=", "<<short"
 
 
