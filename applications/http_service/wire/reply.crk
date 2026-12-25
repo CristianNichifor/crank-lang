@@ -26,13 +26,20 @@ fn reason(status: u16) -> str {
         408 { return "Request Timeout" }
         411 { return "Length Required" }
         413 { return "Content Too Large" }
+        417 { return "Expectation Failed" }
+        421 { return "Misdirected Request" }
         431 { return "Request Header Fields Too Large" }
+        501 { return "Not Implemented" }
+        505 { return "HTTP Version Not Supported" }
         507 { return "Insufficient Storage" }
         _ { return "Error" }
     }
 }
 
 fn add(out: mut Buffer(u8), text: str) -> mem.Error!void { try buffer.append(mut out, view(text)) }
+
+// The client may send the body now.
+pub fn go_on(out: mut Buffer(u8)) -> mem.Error!void { try add(mut out, "HTTP/1.1 100 Continue\r\n\r\n") }
 
 pub fn write(out: mut Buffer(u8), answer: Reply, body: []u8) -> mem.Error!void {
     try add(mut out, "HTTP/1.1 ")

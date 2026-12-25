@@ -6,6 +6,7 @@ import "core:map"
 import "project:items"
 import "project:limits"
 import "project:service"
+import "wire:reply"
 import "wire:request"
 
 // One client from the first byte to the last, without its connection: bytes and times go
@@ -89,10 +90,13 @@ fn work(space: mut Allocator, client: mut Session, all: mut items.Items, now: ti
         client.at += used
         match found {
             request.Found.Part {
-                if !client.ended { break }
+                if !client.ended {
+                    if request.take_wait(mut client.reader) { try reply.go_on(mut client.out) }
+                    break
+                }
                 client.stage = Stage.Last
                 // The client stopped in the middle of a request (RFC 9112, 8).
-                if request.begun(client.reader) { try service.refuse(mut client.out, request.Refusal.Malformed) }
+                if request.begun(client.reader) { try service.refuse(mut client.out, 400) }
             }
             request.Found.Whole {
                 if try service.answer(mut space, mut all, client.reader, mut client.out) {

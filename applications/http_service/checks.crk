@@ -58,6 +58,22 @@ test "nothing after bytes that are no request is a request" {
         "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 29\r\nConnection: close\r\n\r\n{\"error\":\"malformed request\"}")
 }
 
+test "a client that waits is told once to go on" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut client = try session.new(mut heap, now)
+    try session.arrived(mut heap, mut client, mut all, "PUT /items/a HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n", now)
+    assert_equal(session.to_send(client), "HTTP/1.1 100 Continue\r\n\r\n")
+    let count = session.to_send(client).len
+    try session.taken(mut heap, mut client, mut all, count, now)
+    assert(session.deadline(client) == now + time.from_millis(limits.REQUEST))
+    try session.arrived(mut heap, mut client, mut all, "1", now)
+    assert(!session.wants_to_send(client))
+    try session.arrived(mut heap, mut client, mut all, "2", now)
+    assert_equal(session.to_send(client)[0..12], "HTTP/1.1 201")
+}
+
 test "names are in the order of their bytes" {
     mut heap = system_allocator()
     mut all = try items.new(mut heap)

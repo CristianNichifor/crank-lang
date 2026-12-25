@@ -1,13 +1,18 @@
 """A model of applications/http_service that shares nothing with it: from the bytes of a client to the answers."""
+import ipaddress
 import json
 import re
 
-HEAD, BODY, NAME, ITEMS = 8192, 65536, 64, 500
+HEAD, BODY, EXTRAS, NAME, ITEMS = 8192, 65536, 4096, 64, 500
 REASONS = {200: "OK", 201: "Created", 204: "No Content", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed",
-           408: "Request Timeout", 411: "Length Required", 413: "Content Too Large", 431: "Request Header Fields Too Large",
-           507: "Insufficient Storage"}
-START = re.compile(rb"([A-Z]+) (/[!\"$-~]*) HTTP/1\.1")
-FIELD = re.compile(rb"([A-Za-z0-9-]+):([ -~]*)")
+           408: "Request Timeout", 411: "Length Required", 413: "Content Too Large", 417: "Expectation Failed",
+           421: "Misdirected Request", 431: "Request Header Fields Too Large",
+           501: "Not Implemented", 505: "HTTP Version Not Supported", 507: "Insufficient Storage"}
+TOKEN = rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+START = re.compile(rb"(%s) ([!-~]+) HTTP/([0-9])\.([0-9])" % TOKEN)
+FIELD = re.compile(rb"(%s):([\t -~\x80-\xff]*)" % TOKEN)
+# reg-name or an address in brackets, then a port (RFC 3986, 3.2; RFC 9110, 4.2.1 wants a host that is not empty).
+AUTHORITY = re.compile(rb"((?:[A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})+|\[([0-9A-Fa-f:.]+)\])(:[0-9]*)?")
 SPACE = b" \t\r\n"
 
 
@@ -30,64 +35,112 @@ def answer(status, body=b"", *, close=False, head_only=False, allow=None):
     return "\r\n".join([*lines, "", ""]).encode() + (b"" if head_only else body)
 
 
-REFUSED = {400: "malformed request", 408: "too slow", 413: "body too large", 431: "head too large"}
+REFUSED = {400: "malformed request", 408: "too slow", 413: "body too large", 417: "unknown expectation", 421: "no secured connection",
+           431: "head too large", 501: "not supported", 505: "not HTTP/1"}
 
 
 def refusal(status): return answer(status, said(REFUSED[status]), close=True)
 
 
+def is_authority(text):
+    found = AUTHORITY.fullmatch(text)
+    if not found or not found[2]: return bool(found)
+    try: ipaddress.IPv6Address(found[2].decode())
+    except ValueError: return False
+    return True
+
+
+def path_of(method, target):
+    """The path of a target in one of the forms of RFC 9112, 3.2."""
+    if target == b"*" and method == b"OPTIONS": return target
+    if target.startswith(b"/"): return target.split(b"?")[0]
+    whole = re.fullmatch(rb"(?i:http(s?))://([^/?]*)([^?]*)(\?.*)?", target)
+    if not whole or not is_authority(whole[2]): raise Refused(400)
+    return whole[3] or b"/"
+
+
+def options(value): return [part.strip(b" \t") for part in value.split(b",")]
+
+
 def fields_of(head):
-    """Method, target, and what the fields say; RFC 9112 as far as core:http goes."""
+    """Method, path and what the fields say. RFC 9112, where it leaves a choice the one that docs/reference/http.md names."""
     if head.startswith(b"\r\n"): head = head[2:]
     first, *lines = head[:-4].split(b"\r\n")
     start = START.fullmatch(first)
-    if not start: raise Refused(400)
-    seen, close, length, chunked, over = [], False, None, False, False
+    if not start or b"#" in start[2]: raise Refused(400)
+    method, target, major, minor = start.groups()
+    if major != b"1": raise Refused(505)
+    if method == b"CONNECT": raise Refused(501)
+    path, old = path_of(method, target), minor == b"0"
+    seen, close, length, codings, expects = [], old, None, [], []
     for line in lines:
         field = FIELD.fullmatch(line)
         if not field: raise Refused(400)
-        name, value = field[1].lower(), field[2].strip(b" ")
+        name, value = field[1].lower(), field[2].strip(b" \t")
         seen.append(name)
-        if name in (b"expect", b"upgrade"): raise Refused(400)
-        if name == b"host" and not value: raise Refused(400)
+        if name == b"host" and not is_authority(value): raise Refused(400)
         if name == b"connection":
-            if value.lower() not in (b"close", b"keep-alive"): raise Refused(400)
-            close |= value.lower() == b"close"
+            named = [option.lower() for option in options(value) if option]
+            if not all(re.fullmatch(TOKEN, option) for option in named): raise Refused(400)
+            close |= b"close" in named
+        # Other servers read a tab here in another way, so it is refused.
+        if name in (b"transfer-encoding", b"content-length") and b"\t" in field[2]: raise Refused(400)
         if name == b"transfer-encoding":
-            if value.lower() != b"chunked": raise Refused(400)
-            chunked = True
+            codings = [coding.lower() for coding in options(value)]
+            if old or not all(re.fullmatch(TOKEN, coding) for coding in codings): raise Refused(400)
+            if codings[-1] != b"chunked" or codings.count(b"chunked") > 1: raise Refused(400)
         if name == b"content-length":
             if not re.fullmatch(rb"[0-9]+", value): raise Refused(400)
             length = int(value)
-            over |= length > BODY
+        if name == b"expect" and not old: expects.append(value.lower())
     if any(seen.count(name) > 1 for name in (b"host", b"content-length", b"transfer-encoding")): raise Refused(400)
-    if b"host" not in seen or chunked and (length is not None or b"trailer" in seen): raise Refused(400)
-    if over: raise Refused(413)
-    return start[1].decode(), start[2].decode(), close, length, chunked
+    if b"host" not in seen and not old or codings and length is not None: raise Refused(400)
+    if len(codings) > 1: raise Refused(501)
+    if (length or 0) > BODY: raise Refused(413)
+    if set(expects) - {b"100-continue"}: raise Refused(417)
+    # RFC 9110, 7.4: the connection is not secured.
+    if target[:6].lower() == b"https:": raise Refused(421)
+    return method.decode(), path.decode(), close, length, bool(codings)
+
+
+def line_of(data, allowed):
+    """A line and what follows it. Its first wrong byte refuses the request, also before the line is whole."""
+    end = re.match(allowed, data).end()
+    if data[end:end + 2] == b"\r\n": return data[:end], data[end + 2:]
+    if data[end:] in (b"", b"\r"): raise Cut
+    raise Refused(400)
 
 
 def unchunk(data):
-    body = b""
+    body, extras = b"", EXTRAS
+
+    def dropped(count):
+        nonlocal extras
+        extras -= count
+        if extras < 0: raise Refused(413)
     while True:
-        size = re.match(rb"([0-9A-Fa-f]{1,16})\r\n", data)
-        if not size:
-            digits = re.match(rb"[0-9A-Fa-f]*", data)[0]
-            if len(digits) > 16 or int(digits[:16] or b"0", 16) > BODY - len(body) or data[len(digits):] not in (b"", b"\r") or data == b"\r":
-                raise Refused(413 if digits and int(digits[:16], 16) > BODY - len(body) else 400)
-            raise Cut
-        count = int(size[1], 16)
-        if count > BODY - len(body): raise Refused(413)
-        data = data[size.end():]
-        if not count:
-            if data[:2] == b"\r\n": return body, data[2:]
-            if data in (b"", b"\r"): raise Cut
-            raise Refused(400)
+        digits = re.match(rb"[0-9A-Fa-f]*", data)[0]
+        if int(digits[:16] or b"0", 16) > BODY - len(body): raise Refused(413)
+        if len(digits) > 16 or not digits and data: raise Refused(400)
+        # Extensions are ignored and trailers dropped (RFC 9112, 7.1.1 and 7.1.2).
+        text = re.match(rb"(;[\t -~\x80-\xff]*)?", data[len(digits):])[0]
+        dropped(len(text))
+        _, data = line_of(data, rb"[0-9A-Fa-f]*(;[\t -~\x80-\xff]*)?")
+        count = int(digits, 16)
+        if not count: break
         body += data[:count]
-        data = data[count:]
-        if data[:2] != b"\r\n":
-            if data in (b"", b"\r"): raise Cut
-            raise Refused(400)
-        data = data[2:]
+        if len(data) < count: raise Cut
+        _, data = line_of(data[count:], b"")
+    while True:
+        name = re.match(rb"(%s)?" % TOKEN, data)[0]
+        if name:
+            field = re.match(rb"(%s)(:[\t -~\x80-\xff]*)?" % TOKEN, data)
+            dropped(len(field[0]))
+            if not field[2]:
+                if field[0] == data: raise Cut
+                raise Refused(400)
+            _, data = line_of(data, rb"%s:[\t -~\x80-\xff]*" % TOKEN)
+        else: return body, line_of(data, b"")[1]
 
 
 class Service:
@@ -102,7 +155,7 @@ class Service:
                 if not 4 <= end <= HEAD:
                     if len(data) > HEAD - (end < 4) : raise Refused(431)
                     raise Cut
-                method, target, close, length, chunked = fields_of(data[:end])
+                method, path, close, length, chunked = fields_of(data[:end])
                 data = data[end:]
                 if chunked: body, data = unchunk(data)
                 else:
@@ -110,7 +163,7 @@ class Service:
                     body, data = data[:length or 0], data[length or 0:]
             except Refused as why: return out + refusal(why.status), True
             except Cut: return out + refusal(400), False
-            text, ends = self.ask(method, target, body, close, chunked or length is not None)
+            text, ends = self.ask(method, path, body, close, chunked or length is not None)
             out += text
             if ends: return out, True
         return out, False
