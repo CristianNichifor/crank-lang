@@ -12,6 +12,7 @@ Trap text and exit signals are not compared.
     python3 tools/checks/fuzz_differential.py --replay main.crk --case finding.json
     python3 tools/checks/fuzz_differential.py --replay main.crk --input case.bin --mutations 16 --mutation-seed 7
     python3 tools/checks/fuzz_differential.py --profile elision --seeds 0:100 --jobs 2
+    python3 tools/checks/fuzz_differential.py --profile locals --seeds 0:100 --jobs 2
 """
 import argparse
 import base64
@@ -630,6 +631,144 @@ def generate_elision(seed):
     return ElisionGen(seed).program()
 
 
+class LocalsGen:
+    """Few variables that branches, loops, early exits and inlined helpers read and write again and
+    again, with checked sums, copies between variables, views and loops that copy elements."""
+
+    HELPERS = """fn step(a: usize, b: usize) -> usize {
+    let sum = a + b
+    if sum > 5000 { return sum % 4999 }
+    return sum
+}
+fn low(a: usize) -> u32 { return (a & 1023) as u32 * 3 }
+fn word(data: []u8, at: usize) -> usize {
+    if at + 2 > data.len { return data.len }
+    return data[at] as usize * 256 + data[at + 1] as usize
+}
+fn put(out: mut []u8, at: usize, value: usize) -> usize {
+    let place = at % out.len
+    out[place] = (value & 255) as u8
+    return place + 1
+}
+type State { count: usize, sum: u32 }
+type Part { view: []u8, at: usize }
+fn last(p: ref Part) -> usize {
+    if p.at >= p.view.len { return p.view.len }
+    return p.view[p.at] as usize + p.view[p.view.len - 1] as usize
+}
+fn grow(s: mut State, by: usize) {
+    s.count += by
+    s.sum = (s.sum + by as u32) & 65535
+}"""
+
+    def __init__(self, seed):
+        self.rng = random.Random(seed)
+        self.loops = 0
+
+    def name(self):
+        return self.rng.choice(('a', 'b', 'c', 'd'))
+
+    def value(self, depth=0):
+        """A usize; the sums of a few of them stay far from the limit."""
+        r = self.rng
+        roll = r.randrange(11 if depth < 2 else 5)
+        if roll < 4: return self.name()
+        if roll == 4: return str(r.choice((0, 1, 2, 3, 7, 16, 63, 200)))
+        left, right = self.typed(depth + 1), self.value(depth + 1)
+        if roll == 5: return f'({left} + {right})'
+        if roll == 6: return f'(({left}) % {r.choice((3, 17, 64, 1000))})'
+        if roll == 7: return f'step({left}, {right})'
+        if roll == 8: return f'word(data, ({left}) % 50)'
+        if roll == 9: return f'(({left}) * {r.choice((1, 2, 5))})'
+        return r.choice(('s.count', 'data.len', '(u as usize)', '(data[(%s) %% data.len] as usize)' % left))
+
+    def typed(self, depth):
+        """A value that says its own type: a number alone is an i32 unless the other side says more."""
+        value = self.value(depth)
+        return self.name() if value.isdecimal() else value
+
+    def test(self):
+        r = self.rng
+        one = f'{self.typed(1)} {r.choice(("<", "<=", ">", "==", "!="))} {self.value(1)}'
+        if r.random() < 0.3: one += f' {r.choice(("and", "or"))} {self.name()} < {self.value(1)}'
+        return one
+
+    def copies(self, pad):
+        r = self.rng
+        i = f'at{self.loops}'
+        self.loops += 1
+        offsets = [r.choice(('', '', ' + 1', ' + 3', ' + k')) for _ in range(2)]
+        to, source = r.choice((('out', 'data'), ('out', 'part'), ('out', 'out'), ('wide', 'wide'), ('wide', 'more')))
+        length = 64 if to == 'out' else 40
+        lets = [f'{pad}let k = {self.typed(1)} % 20', f'{pad}let start = {self.typed(1)} % 12',
+                f'{pad}let end = {self.typed(1)} % {length - 18}']
+        if source == 'part':
+            lets += [f'{pad}let from = data[{self.name()} % data.len..data.len]']
+            source = 'from'
+        # Most copies stay inside; a few run past the end and trap in their round.
+        if source == 'from' or source == 'data' and r.random() < 0.9:
+            lets += [f'{pad}if end + 20 <= {source}.len {{']
+            return lets + [f'{pad}    for {i} in start..end {{ {to}[{i}{offsets[0]}] = {source}[{i}{offsets[1]}] }}', f'{pad}}}']
+        return lets + [f'{pad}for {i} in start..end {{ {to}[{i}{offsets[0]}] = {source}[{i}{offsets[1]}] }}']
+
+    def statement(self, depth, looped, pad):
+        r = self.rng
+        roll = r.randrange(100)
+        x = self.name()
+        if roll < 14: return [f'{pad}{x} = {self.name()}']
+        if roll < 28: return [f'{pad}{x} += {self.value(1)}', f'{pad}{x} = {x} % 100000']
+        if roll < 38: return [f'{pad}{x} = {self.value()} % 100000']
+        if roll < 43:
+            y = self.name()
+            return [f'{pad}if true {{', f'{pad}    let held = {x}', f'{pad}    {x} = {y}', f'{pad}    {y} = held', f'{pad}}}']
+        if roll < 48: return [f'{pad}u = (u + low({self.value(1)})) & 1048575']
+        if roll < 53: return [f'{pad}{x} = put(mut out, {self.value(1)}, {self.value(1)})']
+        if roll < 57: return [f'{pad}grow(mut s, {self.typed(1)} % 9)', f'{pad}s.count = s.count % 1000']
+        if roll < 62:
+            return [f'{pad}if true {{', f'{pad}    let from = {self.typed(1)} % data.len',
+                    f'{pad}    let part = data[from..data.len]', f'{pad}    let t = Part {{ view: part, at: {self.typed(1)} % 60 }}',
+                    f'{pad}    if part.len > {r.randrange(9)} {{ {x} = last(t) + t.view.len + part[part.len - 1] as usize }}', f'{pad}}}']
+        if roll < 66: return [f'{pad}print({x}, u, s.count)']
+        if roll < 69 and looped: return [f'{pad}if {self.test()} {{ {r.choice(("break", "continue"))} }}']
+        if roll < 71: return [f'{pad}if {self.test()} {{ return {self.name()} }}']
+        if roll < 77: return [f'{pad}if true {{', *self.copies(pad + '    '), f'{pad}}}']
+        if depth > 2: return [f'{pad}{x} = {self.value()} % 100000']
+        if roll < 90:
+            lines = [f'{pad}if {self.test()} {{', *self.block(depth + 1, looped, pad + '    ')]
+            if r.random() < 0.6: lines += [f'{pad}}} else {{', *self.block(depth + 1, looped, pad + '    ')]
+            return [*lines, f'{pad}}}']
+        self.loops += 1
+        return [f'{pad}for n{self.loops} in 0..{r.randrange(1, 7)} {{', f'{pad}    {self.name()} = n{self.loops}',
+                *self.block(depth + 1, True, pad + '    '), f'{pad}}}']
+
+    def block(self, depth, looped, pad):
+        return [line for _ in range(self.rng.randint(2, 6)) for line in self.statement(depth, looped, pad)]
+
+    def program(self):
+        lines, r = [self.HELPERS], self.rng
+        for at in range(3):
+            lines += [f'fn work{at}(data: []u8, out: mut []u8, start: usize) -> usize {{', '    mut a = start',
+                      '    mut b: usize = 1', '    mut c = data.len', '    mut d: usize = 0', '    mut u: u32 = 5',
+                      '    mut s = State { count: start, sum: 0 }', '    mut wide = [40]u32 { repeat 0 }',
+                      '    mut more = [40]u32 { repeat 0 }',
+                      '    for at in 0..40 { more[at] = at as u32 * 1000003 }',
+                      *self.block(0, False, '    '), *self.block(0, False, '    '),
+                      '    mut sum: u32 = 0', '    for item in wide { sum = (sum * 31 + item) & 65535 }',
+                      '    print(a, b, c, d, u, s.count, s.sum, sum)', '    return a', '}']
+        lines += ['fn main() {', '    mut data = [80]u8 { repeat 0 }', '    for at in 0..80 { data[at] = (at * 37 % 251) as u8 }',
+                  '    mut out = [64]u8 { repeat 9 }', '    mut mixed: u32 = 0']
+        for at in range(3):
+            for start in (0, r.randrange(300)):
+                lines += [f'    print(work{at}(data[0..{r.choice((80, 41, 17))}], mut out, {start}))',
+                          '    mixed = 1',
+                          '    for item in out { mixed = (mixed * 31 + item as u32) & 1048575 }', '    print(mixed)']
+        return '\n'.join([*lines, '}']) + '\n'
+
+
+def generate_locals(seed):
+    return LocalsGen(seed).program()
+
+
 def generate_simd(seed):
     """Eight consecutive seeds span every signed and unsigned 128-bit integer shape."""
     rng = random.Random(seed)
@@ -661,7 +800,7 @@ def generate_simd(seed):
     return '\n'.join(lines) + '\n'
 
 
-GENERATORS = {'mixed': generate, 'elision': generate_elision, 'simd': generate_simd}
+GENERATORS = {'mixed': generate, 'elision': generate_elision, 'locals': generate_locals, 'simd': generate_simd}
 
 
 # Runs __run in each artifact directory with the production host adapter.
@@ -1257,7 +1396,7 @@ def main(argv=None):
     parser.add_argument('--minimize', action='store_true', help='reduce a divergence or a --replay step-limit finding')
     parser.add_argument('--report', type=Path, help='write a JSON report')
     parser.add_argument('--profile', choices=sorted(GENERATORS), default='mixed',
-                        help='mixed programs, check-elision boundaries, or integer SIMD operations')
+                        help='mixed programs, check-elision boundaries, reused locals, or integer SIMD operations')
     args = parser.parse_args(argv)
     validate_replay_options(parser, args)
     if args.replay is not None:

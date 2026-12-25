@@ -873,8 +873,9 @@ def command_parser(only=None):
         from tools.checks.fuzz_differential import add_replay_options
         add_replay_options(fuzz_parser, fuzz_mode)
     fuzz_parser.add_argument("--count", type=int, help="Consecutive seeds to run (1–100, default: 1)")
-    fuzz_parser.add_argument("--profile", choices=["mixed", "elision", "simd"],
-                             help="Mixed programs (default), check-elision boundaries, or integer SIMD operations")
+    fuzz_parser.add_argument("--profile", choices=["mixed", "elision", "locals", "simd"],
+                             help="Mixed programs (default), check-elision boundaries, reused locals, or integer "
+                                  "SIMD operations")
     fuzz_parser.add_argument("--release", action="store_true", help="Use optimized Clang builds")
     fuzz_parser.add_argument("--minimize", action="store_true",
                              help="Reduce a divergent program or stdin, including step-limited stdin (up to 32 trials)")
