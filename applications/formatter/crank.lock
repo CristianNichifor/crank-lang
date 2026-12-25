@@ -5,18 +5,18 @@ compiler = "crank sha256:1f52aaa7a604befc6ef4a8141f8627185e07d10e3d446cce41dee65
 [[root]]
 name = "syntax"
 path = "syntax"
-tree = "sha256:e29d49b895d2e7e86904f1f50574775db4e0e4b8affb2705a784c2fd0cffa0cb"
+tree = "sha256:ad82b0f3d3e1f7973b699d8945e69d8886d10cce73276a7864434881df5edbdd"
 files = [
   ["catches.crk", "sha256:f81f261bc5fc2d8112e425ae3cb650f026f2d9caf28e2fd943016fc26ef9a039"],
   ["constants.crk", "sha256:eef046f1ce1ecc93a0730e9720c34a0ffce9048c39b16bb05ef6be5801fddc9b"],
-  ["declarations.crk", "sha256:468e32245dc8ed8f1328cd917b60ca0fcfecb1e6603e82d341c84f2c60a7290f"],
+  ["declarations.crk", "sha256:f304cd1bae03366eac77fb8ca60f03e64e176957451ddfb112dd30b04d2524ed"],
   ["layout.crk", "sha256:4dadd469cfa775959247582122bf812f5e9d682d68036899ee45338c95ae51c1"],
   ["lexer.crk", "sha256:a575779ad5225ebd9d8ed7bd6e3ac4795c56f01519e7dc0390058da368b45289"],
   ["linear.crk", "sha256:013be7670ba8c36f1130d97efe4f031bbef0140adcd8bbce3a9bc2e5c01fb040"],
   ["messages.crk", "sha256:131a513f2d619f6313a412de314ff26bb5066e609be09664ddd25cbbe9b846ae"],
   ["numbers.crk", "sha256:4ba09cd7cb10ae3eaac5f6720f70752ce5b7a41576b041b753f3205d3f3c533e"],
   ["parser.crk", "sha256:5c77d316b041b04724ad57488e292eb7a6a3482e805a31eb83a7ab17bbfaa281"],
-  ["refusal.crk", "sha256:43e0e2b103add38300b92ea38c512993c182ea76f2a5e3b4be5400894a3228c4"],
+  ["refusal.crk", "sha256:07d7a65ca25fd2540ac5cbb788cfaa7ed9d9ee0b171412168e5fda8e127fae99"],
   ["roles.crk", "sha256:c2a323af519cd3330008ed93aee3040912b211b71c803d78019ea32ede7b957e"],
   ["source.crk", "sha256:af95f75809586dbd59cea6243dedfb30e8ae3d1a0c3c3ef0e111e8b65da777f5"],
   ["strings.crk", "sha256:bf33d0b3f3cfad04870abf1b28e89ba916660147b6db0a0d2af6ad67ae0fc3d9"],
