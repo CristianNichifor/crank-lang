@@ -29,6 +29,16 @@ GUARDED_BUILTINS = frozenset("""assume elementwise_add_sat elementwise_sub_sat e
     shufflevector wasm_memory_grow wasm_memory_size""".split())
 
 
+# One of the four functions that docs/reference/freestanding.md leaves to the embedder. ELF finds it in the C library
+# of the test process; a Windows link has to have it.
+MEMCMP = """int memcmp(const void *left, const void *right, __SIZE_TYPE__ size) {
+    const unsigned char *a = left, *b = right;
+    for (__SIZE_TYPE__ i = 0; i < size; i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    return 0;
+}
+"""
+
+
 def build(source, output, *extra, target="native"):
     backend = ("--wasm-backend", "direct") if target == "wasm" else ()
     return subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source), "-o", str(output),
@@ -204,13 +214,18 @@ def darwin_test_library_options():
     return ["-dynamiclib", "-isysroot", str(macos_sdk()), "-Wl,-undefined,error", "-lSystem"]
 
 
-def freestanding_library(output):
+def freestanding_library(output, embedder=None):
+    """The object as a library, linked with the C source of what its embedder provides."""
     options = darwin_test_library_options() if sys.platform == "darwin" else ["-shared"]
     if host_target() == COFF:
         exports = json.loads((output / "module.json").read_text())
         options += [*COFF.link_options(), "-Wl,/noentry,/noimplib",
                     *(f"-Wl,/export:{entry['symbol']}" for entry in exports.values())]
     library = output / "module.so"
+    if embedder is not None:
+        (output / "embedder.c").write_text(embedder)
+        # Without builtins, or Clang may turn the loop of a memcmp into a call of memcmp.
+        options = ["-O1", "-ffreestanding", "-fno-builtin", output / "embedder.c", *options]
     subprocess.run(["clang", "-nostdlib", output / "module.o", *options, "-o", library],
                    check=True, timeout=60)
     return temporary_library(library)
@@ -292,7 +307,7 @@ install-name: '/usr/lib/libSystem.B.dylib'
             (output / "same.crk").write_text('export extern "C" fn same(xs: []u8, ys: []u8) -> bool { return xs == ys }\n')
             result = build(output / "same.crk", output)
             self.assertEqual(result.returncode, 0, result.stderr)
-            with freestanding_library(output) as lib:
+            with freestanding_library(output, MEMCMP) as lib:
                 lib.same.argtypes = [ctypes.c_char_p, ctypes.c_size_t] * 2
                 lib.same.restype = ctypes.c_bool
                 long = b"longer than two words"
