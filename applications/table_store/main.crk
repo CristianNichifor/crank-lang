@@ -232,8 +232,10 @@ fn change(host: ref core_host.Host, at: ref path.Path, asked: ref options.Option
     match borrow asked.command {
         options.Command.Compact {
             let made = try beside(mut heap, asked.file, ".new")
-            try write_compact(host, at, made)
-            try dir.rename(host.files, made, at)
+            replace(host, at, made) catch |why| {
+                dir.delete_file(host.files, made) catch {}
+                fail why
+            }
             return try sync_folder(host, asked.file)
         }
         options.Command.Change(options.Change.Put { table: _, key: _, value: _ }) { try make(host, at) }
@@ -265,6 +267,11 @@ fn sync_folder(host: ref core_host.Host, name: []u8) -> Failure!void {
 }
 
 fn ignore_unsupported(outcome: fs.Error!void) -> fs.Error!void { outcome catch |why| { if why != fs.Error.SyncUnsupported { fail why } } }
+
+fn replace(host: ref core_host.Host, at: ref path.Path, made: ref path.Path) -> Failure!void {
+    try write_compact(host, at, made)
+    try dir.rename(host.files, made, at)
+}
 
 fn write_compact(host: ref core_host.Host, at: ref path.Path, made: ref path.Path) -> Failure!void {
     mut heap = system_allocator()
