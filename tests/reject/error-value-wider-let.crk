@@ -1,0 +1,6 @@
+// expect: E103
+// An error value keeps its type at a let with a type: only fail, try and return try convert.
+error Narrow { A }
+error Wide { include Narrow, C }
+fn f(why: Narrow) { let wide: Wide = why print(error_name(wide)) }
+fn main() { }
