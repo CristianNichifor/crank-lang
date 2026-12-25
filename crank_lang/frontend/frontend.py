@@ -4143,13 +4143,14 @@ class Checker(ViewTypes):
             return self.diagnostics
         except RecursionError:
             self.diagnostics.append(Diagnostic("E183", "Generic data specialization exceeds the nesting limit", self.program.token))
+            if "reserved_declarations" in self.program.attrs or any(n.value in RESERVED_DECLARATIONS for n in self.program.children):
+                from crank_lang.frontend.reserved_names import set_aside
+                self.diagnostics.extend(set_aside(self.program, RESERVED_DECLARATIONS))
             return self.diagnostics
         self.records["IO"] = self.contexts["IO"] = self.io_context()
         names = set()
         for n in self.program.children:
             if n.kind in {"fn", "foreign_allocator", "type", "context", "enum"}:
-                if n.value in RESERVED_DECLARATIONS and not (n.value == "IO" and n.attrs.get("intrinsic")):
-                    self.diagnostics.append(Diagnostic("E104", f"Reserved declaration name {n.value}", n.token)); continue
                 if n.value in names:
                     self.diagnostics.append(Diagnostic("E104", f"Duplicate declaration {n.value}", n.token)); continue
                 names.add(n.value)
