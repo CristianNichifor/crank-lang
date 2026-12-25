@@ -2386,7 +2386,13 @@ away while it is open stays open and takes the program along.
   without `.` and `..`, sorted by name bytes, with both of its blocks in
   `space`. `count`, `name(list, i)` and `kind(list, i)` read it; a kind is
   `File`, `Directory`, `Link` or `Other`. A name is raw bytes and may be one
-  `path.parse` refuses.
+  `path.parse` refuses, such as `a\b`, `10:30.log` or one that is not UTF-8.
+- `open_entry(ref DirectoryAccess, list: ref Entries, index: usize) -> fs.Error!FileAccess` opens
+  the file at `index` of a listing for reading, and `open_entry_dir` with the same
+  parameters opens the directory there, with the rights of the first argument. They take any
+  name that the host listed, and are otherwise `open_read` and `open_dir`. The name comes from
+  the listing, never from a text, so it cannot lead out. It is looked up again: an entry that another program
+  removed since fails with `NotFound`, and one that it replaced with a link with `SymbolicLink`.
 - `walk(space: mut Allocator, hidden: Hidden) -> fs.Error!Walk` goes over all files
   beneath a directory, and `next_file(ref DirectoryAccess, space: mut Allocator, mut Walk)
   -> fs.Error!Found` gives them one at a time: `File { file }` with its path from that
@@ -2430,8 +2436,8 @@ operations on Windows without the addon return `Unavailable`. Node on
 other systems returns `Unavailable` for descriptor-relative operations.
 The `host_dir_*` intrinsics and
 `core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
-(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/fixtures/dir-walk.crk`, `tests/reject/host-dir-*.crk`,
-`tests/test_dir_capabilities.py`, `tests/test_dir_changes.py`.
+(E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/fixtures/dir-walk.crk`, `tests/fixtures/dir-entry.crk`, `tests/reject/host-dir-*.crk`,
+`tests/test_dir_capabilities.py`, `tests/test_dir_entries.py`, `tests/test_dir_changes.py`.
 
 Files under `--wasi`. A `--wasi` module has the directories the host gives it.
 `Host.files` is the one given under the name `.` or `/` (`wasmtime run --dir .

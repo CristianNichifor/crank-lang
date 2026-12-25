@@ -456,3 +456,18 @@ fn sift(bytes: []u8, starts: mut []usize, from: usize, end: usize) {
 }
 impl Equal for Kind from fields
 impl Equal for Hidden from fields
+
+// Open the file that entries found at index, for reading; dir is the directory that was
+// listed. Any name that a host gives can be opened, also one that path.parse refuses, and it
+// is looked up again: one that is gone or a link by now fails as in open_read.
+export fn open_entry(dir: ref host.DirectoryAccess, list: ref Entries, index: usize) -> fs.Error!host.FileAccess {
+    if !host.dir_can_read(dir) { fail fs.Error.NoReadRight }
+    let handle = host_dir_open_file(host.dir_handle(dir), name(list, index))
+    if handle < 0 { fail fs.cause(handle, fs.Error.OpenFailed) }
+    return host.file_from_handle(handle, READ)
+}
+
+// Open the directory that entries found at index, with the rights of dir.
+export fn open_entry_dir(dir: ref host.DirectoryAccess, list: ref Entries, index: usize) -> fs.Error!host.DirectoryAccess {
+    return open_beneath(dir, name(list, index))
+}

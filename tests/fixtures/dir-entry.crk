@@ -1,0 +1,76 @@
+import "base:mem"
+import "core:dir"
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+import "core:path"
+
+error Failure {
+    include core_host.Error,
+    include fs.Error,
+    include io.Error,
+    include mem.Error,
+    include path.Error,
+}
+
+fn read(root: ref core_host.DirectoryAccess, list: ref dir.Entries, index: usize) -> fs.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut file = try dir.open_entry(root, list, index)
+    defer fs.discard(move file)
+    return try fs.read_all(mut file, mut heap)
+}
+
+// Whether the entry opens as a file; writes its bytes or the reason and a line end.
+fn told(host: ref core_host.Host, root: ref core_host.DirectoryAccess, list: ref dir.Entries, index: usize) -> io.Error!bool {
+    let bytes = read(root, list, index) catch |why| {
+        print(error_name(why))
+        return false
+    }
+    try io.write_stream(host.stdout, bytes)
+    print("")
+    return true
+}
+
+fn refused(outcome: fs.Error!void) -> bool {
+    outcome catch |why| { return why == fs.Error.NoWriteRight }
+    return false
+}
+
+// Each entry as a file and as a directory, whatever its kind is, and all beneath it.
+fn show(host: ref core_host.Host, root: ref core_host.DirectoryAccess, depth: usize) -> Failure!void {
+    mut heap = system_allocator()
+    let list = try dir.entries(root, mut heap)
+    let made = try path.parse(mut heap, "made")
+    for index in 0..dir.count(list) {
+        print(depth, dir.name(list, index).len)
+        let ignored = try told(host, root, list, index)
+        let inner = dir.open_entry_dir(root, list, index) catch |why| {
+            print(error_name(why))
+            continue
+        }
+        defer dir.discard(move inner)
+        // The listed directory can only be read, and so can what comes from it.
+        assert(refused(dir.create_dir(inner, made)))
+        try show(host, inner, depth + 1)
+    }
+}
+
+// With an argument, one listing is opened again and again while another program exchanges its
+// entries (tests/test_dir_entries.py).
+fn main(host: core_host.Host) -> Failure!void {
+    mut heap = system_allocator()
+    let words = try os.args(host, mut heap)
+    let root = try dir.read_only(host.files)
+    defer dir.discard(move root)
+    if words.len == 0 { return try show(host, root, 0) }
+    let list = try dir.entries(root, mut heap)
+    for round in 0..100 {
+        for index in 0..dir.count(list) {
+            if try told(host, root, list, index) { continue }
+            let inner = dir.open_entry_dir(root, list, index) catch continue
+            defer dir.discard(move inner)
+            let found = try dir.entries(inner, mut heap)
+            for at in 0..dir.count(found) { let ignored = try told(host, inner, found, at) }
+        }
+    }
+}
