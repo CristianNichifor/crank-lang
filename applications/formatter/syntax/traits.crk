@@ -277,7 +277,8 @@ fn check_derived(tree: ref trees.Tree, node: usize, first: usize) -> refusal.Ref
     if generic and (!fitting or (name == "Describe" and trees.kind_of(tree, declared) != trees.Kind.RecordType)) {
         fail refusal.Refusal.DerivedGeneric { token: blamed(tree, node), node: node as u32 }
     }
-    if !fitting { fail refusal.Refusal.DerivedType { token: blamed(tree, node), node: node as u32 } }
+    // A distinct type has no fields.
+    if !fitting or trees.kind_of(tree, declared) == trees.Kind.Distinct { fail refusal.Refusal.DerivedType { token: blamed(tree, node), node: node as u32 } }
     if name == "Describe" and trees.kind_of(tree, trait_name) != trees.Kind.TypeMember { fail blame(tree, node, refusal.Reason.DerivedDescribe) }
     if name != "Equal" { return }
     mut part = trees.first_of(tree, declared)
@@ -306,6 +307,14 @@ fn declared_data(tree: ref trees.Tree, first: usize, name: []u8) -> usize {
         at = trees.next_of(tree, at)
     }
     return last
+}
+
+// Whether a type names a distinct type of this file.
+pub fn is_distinct(tree: ref trees.Tree, of: usize) -> bool {
+    if trees.kind_of(tree, of) != trees.Kind.TypeName { return false }
+    // The root is the first node of a tree.
+    let declared = declared_data(tree, trees.first_of(tree, 1), trees.text_of(tree, of))
+    return declared != trees.NONE and trees.kind_of(tree, declared) == trees.Kind.Distinct
 }
 
 pub fn is_generic(tree: ref trees.Tree, declared: usize) -> bool {

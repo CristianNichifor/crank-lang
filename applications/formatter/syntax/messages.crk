@@ -111,7 +111,12 @@ pub fn explain(tree: ref trees.Tree, names: mut constants.Names, why: constants.
         constants.Failure.DerivedType { token, node } {
             blamed = token
             try add_impl(tree, names, mut m, form, node as usize)
-            try buffer.append(mut m.out, " from fields needs a non-generic record or enum declared in this module")
+            let head = trees.second_of(tree, node as usize)
+            if traits.is_distinct(tree, head) {
+                try buffer.append(mut m.out, " from fields needs a record or enum; the distinct type ")
+                try add_type(tree, names, mut m.out, head)
+                try buffer.append(mut m.out, " has no fields")
+            } else { try buffer.append(mut m.out, " from fields needs a non-generic record or enum declared in this module") }
         }
         constants.Failure.DerivedGeneric { token, node } {
             blamed = token
@@ -461,9 +466,17 @@ fn add_field(tree: ref trees.Tree, out: mut Buffer(u8), part: usize, owner: usiz
         try buffer.append(mut out, trees.text_of(tree, parent))
     }
     if variant and !generic { try buffer.append(mut out, " carries ") } else { try buffer.append(mut out, " has type ") }
-    let held = trees.text_of(tree, traits.held_by(tree, part))
+    let held_type = traits.held_by(tree, part)
+    let held = trees.text_of(tree, held_type)
     try buffer.append(mut out, held)
-    try buffer.append(mut out, ", which does not implement Equal; add impl Equal for ")
+    try buffer.append(mut out, ", which does not implement Equal; ")
+    if traits.is_distinct(tree, held_type) {
+        try buffer.append(mut out, "write equal() for ")
+        try buffer.append(mut out, trees.text_of(tree, owner))
+        try buffer.append(mut out, " by hand")
+        return
+    }
+    try buffer.append(mut out, "add impl Equal for ")
     try buffer.append(mut out, held)
     try buffer.append(mut out, " from fields, or write equal() by hand")
 }
