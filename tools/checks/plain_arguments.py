@@ -207,7 +207,7 @@ class Program:
         lent = r.choice(('T', 'N', 'P', 'A', 'K', 'I', 'items', 'nums'))
         path = () if lent == 'T' else (lent,) if lent in LISTS else self.path(lent)
         kinds = [r.choice('NPAKI') for _ in range(r.randint(1, 3))]
-        first = r.randrange(len(kinds) + 1) if r.random() < 0.1 else 0
+        first = r.randrange(len(kinds) + 1) if r.random() < 0.3 else 0
         arguments, values = [], []
         for at, ty in enumerate(kinds):
             if at == first: arguments.append('mut ' + text_of(path))

@@ -6918,9 +6918,7 @@ class Checker(ViewTypes):
                     if self.root(old_place) == root and self.paths_disjoint(path, old_path): continue
                     if self.shown_apart(actual, old_place, r): continue
                     # An inner call that made a new plain value is over: nothing of it stays in use.
-                    if not was_mut and taken is not None and self.made_plain(old_place, taken):
-                        self.rewritten = True  # lowering makes a constructor or a wrap something else than a call
-                        continue
+                    if not was_mut and taken is not None and self.made_plain(old_place, taken): continue
                     if here and span and disjoint_spans(here, span, self.active_slice_orders()):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
@@ -7321,9 +7319,12 @@ class Checker(ViewTypes):
                 pending += [held for _, held in self.value_fields(ty) if held != VOID]
         return True
     def made_plain(self, argument, want):
-        """Whether an argument is a call, or a try of one, whose result is plain_data."""
+        """Whether an argument makes a new value of plain_data: a call, a try of one, or a literal.
+        Lowering turns a constructor into such a literal, and a wrap or unwrap into its operand."""
         made = argument.children[0] if argument.kind == "prefix" and argument.value == "try" else argument
-        return made.kind == "call" and all(ty is not None and self.plain_data(ty) for ty in (want, argument.attrs.get("resolved")))
+        while made.attrs.get("distinct_operation") in {"wrap", "unwrap"}: made = made.children[1]
+        return (made.kind == "call" or made.kind in _NEW_VALUES) and all(
+            ty is not None and self.plain_data(ty) for ty in (want, argument.attrs.get("resolved")))
     def mark_settled_read(self, argument, want, lent, call=None, lenders=()):
         """Whether a call argument may read the roots that earlier arguments lend as mut.
 

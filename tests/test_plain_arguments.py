@@ -21,10 +21,13 @@ PLACES = '''id 120|id 121|id 123|two 123 1230002 2 2|two 24 24 3 24|point 25 34|
 maybe 30|point 32 31|big 131 131 138 132|32 131|after 32 1 0 2 34 5|after 135 1 5 1 34 5|49 40 143 142 40 41 141|40 41 47|1 78 40
 147 40|40 140 240 240|91|3 247|91|read 6 51'''.replace('\n', '|').split('|')
 
+BEFORE = 'square 1|at 3 4|marked 8|marked 1|square 11|point 4 6|all 6 1|at 3 4|square 9|70'.split('|')
+
 
 class PlainArgumentTests(unittest.TestCase):
     def test_fixtures_match_on_every_backend(self):
-        for name, expected in (('literal-argument-beside-mut.crk', LITERALS), ('plain-argument-beside-mut.crk', PLACES)):
+        for name, expected in (('literal-argument-beside-mut.crk', LITERALS), ('plain-argument-beside-mut.crk', PLACES),
+                               ('new-value-before-mut.crk', BEFORE)):
             for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
                 with self.subTest(fixture=name, backend=backend):
                     run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, ROOT / 'tests' / 'pass' / name],

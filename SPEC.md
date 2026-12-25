@@ -501,8 +501,10 @@ argument may therefore read the lent root when it is a settled read:
 `Checker.mark_settled_read` decides this for both checkers, so they agree. A
 type parameter is not plain data inside a generic body (E112); a buffer
 intrinsic there is judged for each instance (E172). The order counts: a `mut`
-argument after a read of its root (`take(r.end, mut r)`) still overlaps. For
-every refused argument, bind the value with `let` before the call.
+argument after a read of its root (`take(r.end, mut r)`) still overlaps. Only a
+new plain value may come before it: the result of a call, an enum constructor or
+a literal of a record or an array (`put(Shape.Square(r.n), mut r)`). For every
+refused argument, bind the value with `let` before the call.
 
 An inner call may also take the lent root as `mut`:
 `push(mut p.out, try next(mut p))`, `buffer.push(mut p.out, next(mut p))`,

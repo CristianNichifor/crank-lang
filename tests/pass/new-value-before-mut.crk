@@ -1,0 +1,37 @@
+// A constructor, a literal or a call that makes a plain value runs before the callee starts, so the value
+// keeps what the place held although the callee overwrites that place first.
+enum Shape { Dot, Square(i32), At(Point), Marked(Mark) }
+distinct type Mark = i32
+type Point { x: i32, y: i32 }
+type Board { n: i32, at: Point, all: [2]i32, mark: Mark, last: Shape }
+fn board() -> Board { return Board { n: 1, at: Point { x: 3, y: 4 }, all: [2]i32 { 5, 6 }, mark: Mark.wrap(8), last: Shape.Square(9) } }
+fn wipe(b: mut Board) { b.n = 70 b.at = Point { x: 71, y: 72 } b.all = [2]i32 { 73, 74 } b.mark = Mark.wrap(75) b.last = Shape.Dot }
+fn step(b: mut Board) -> i32 { b.n += 10 return b.n }
+fn show(s: Shape) {
+    match s {
+        Shape.Dot { print("dot") }
+        Shape.Square(n) { print("square", n) }
+        Shape.At(p) { print("at", p.x, p.y) }
+        Shape.Marked(m) { print("marked", Mark.unwrap(m)) }
+    }
+}
+fn shape(s: Shape, b: mut Board) { wipe(mut b) show(s) }
+fn point(p: Point, b: mut Board) { wipe(mut b) print("point", p.x, p.y) }
+fn both(all: [2]i32, s: Shape, b: mut Board, t: Shape) { wipe(mut b) print("all", all[0], all[1]) show(s) show(t) }
+fn main() {
+    mut b = board()
+    shape(Shape.Square(b.n), mut b)
+    b = board()
+    shape(Shape.At(b.at), mut b)
+    b = board()
+    shape(Shape.Marked(b.mark), mut b)
+    b = board()
+    shape(Shape.Marked(Mark.wrap(b.n)), mut b)
+    b = board()
+    shape(Shape.Square(step(mut b)), mut b)
+    b = board()
+    point(Point { x: b.at.y, y: b.all[1] }, mut b)
+    b = board()
+    both([2]i32 { b.all[1], b.n }, Shape.At(b.at), mut b, b.last)
+    print(b.n)
+}
