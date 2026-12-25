@@ -471,6 +471,8 @@ class Service(unittest.TestCase):
                     if sys.platform == "linux" and turn % 16 == 0:
                         try: most[0] = max(most[0], len(self.descriptors(child)))
                         except OSError: pass
+            # After its first client the program has started for certain, and the end of that client is its close.
+            with connect(port) as peer: self.assertEqual(exchange(peer, b"first"), b"first")
             before = self.descriptors(child) if sys.platform == "linux" else None
             threads = [threading.Thread(target=clients, args=(seed,)) for seed in range(30)]
             for thread in threads: thread.start()
@@ -490,8 +492,8 @@ class Service(unittest.TestCase):
             finally:
                 for peer in peers: peer.close()
             if before is not None:
-                for _ in range(200):
-                    if self.descriptors(child) == before or child.poll() is not None: break
+                for _ in range(40):
+                    if self.descriptors(child) == before: break
                     threading.Event().wait(0.05)
                 self.assertEqual(self.descriptors(child), before)
             self.assertEqual(child.wait(timeout=LONG), 0)
