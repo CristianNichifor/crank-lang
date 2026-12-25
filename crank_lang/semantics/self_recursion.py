@@ -60,7 +60,8 @@ def _statement(node, name):
     if kind in {"while", "for"}: return ends | _loop(node, name)
     if kind == "if":
         ends |= _block(attrs["body"], name)
-        return ends if attrs.get("literal_match") else ends | _block(attrs["else"], name)
+        # A match always enters its body, and the scope of its wildcard arm in a match on text.
+        return ends if attrs.get("literal_match") or attrs.get("text_search") and attrs.get("match_scope") else ends | _block(attrs["else"], name)
     if kind == "match":
         for arm in attrs["arms"]: ends |= _block(arm.children, name)
         return ends | _block(attrs["else"], name) if attrs.get("wildcard") else ends
