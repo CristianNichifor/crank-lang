@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -224,6 +225,22 @@ class NativeArchiveTests(unittest.TestCase):
                 build(ir, self.output, target='native', native_artifact='exe', foreign_objects=[archive])
         self.assertEqual(self.snapshot(), before)
         self.execute(expected=11)
+
+
+@unittest.skipUnless(shutil.which('clang') and sys.platform != 'win32', 'needs Clang on POSIX')
+class ReproduceTests(unittest.TestCase):
+    def test_a_build_with_a_foreign_object_reproduces(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subprocess.run(['clang', '-x', 'c', '-', '-c', '-o', root / 'one.o'], input='int one(void) { return 1; }', text=True, check=True)
+            (root / 'main.crk').write_text('extern "C" fn one() -> i32;\nfn main() { unsafe { print(one()) } }\n')
+            for options in ((), ('--release',)):
+                with self.subTest(options=options):
+                    done = subprocess.run([sys.executable, Path(__file__).resolve().parents[1] / 'crank', 'build', 'main.crk', '--target', 'native',
+                                           '--foreign-object', 'one.o', '-o', 'out', '--reproduce-check', *options],
+                                          cwd=root, capture_output=True, text=True, timeout=300)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertNotIn('module.native.json', json.loads((root / 'out/build.json').read_text())['outputs'])
 
 
 if __name__ == '__main__':
