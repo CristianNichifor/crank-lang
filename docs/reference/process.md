@@ -32,8 +32,66 @@ flag is true only when the child wrote more than the limit on that stream.
 With a zero limit, the flags report which streams were nonempty. The caller
 owns the builders and can reuse the command.
 
-For a pair of concurrent commands with caller-supplied input, see
+For commands that run side by side, see [below](#several-programs-at-once). For a pair of concurrent commands with caller-supplied input, see
 [Linux process pipelines](process-pipelines.md).
+
+## Several programs at once
+
+`process.Children` owns running programs. One thread starts them and takes back whichever ends first.
+
+| Operation | Contract |
+| --- | --- |
+| `children(mut space) -> Error!Children` | An owner without children. |
+| `start(host.process, mut running, command, tag, limit) -> Error!void` | Start the program and return. `tag: usize` is a number of your own for it. `limit` bounds each stream as in `run_limited`. A program that cannot be started fails here and leaves the others alone. |
+| `wait_any(mut running, mut output, mut errors) -> Error!option.Option(Ended)` | Sleep until a child has ended, append what it wrote and return its `tag`, `status`, `stdout_truncated` and `stderr_truncated`. If several have ended, the one started first comes first. `None` when no child runs. |
+| `count(running) -> usize` | Children that were started and not yet returned by `wait_any`. |
+
+```crk test no-run
+import "core:byte_builder"
+import "core:option"
+import "core:process"
+
+error Error { include process.Error }
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    mut running = try process.children(mut heap)
+    mut next: usize = 0
+    while true {
+        // Ten commands, at most four at a time.
+        while next < 10 and process.count(running) < 4 {
+            let command = try process.command(mut heap, "date")
+            try process.start(host.process, mut running, command, next, 4096)
+            next += 1
+        }
+        mut output = try byte_builder.new(mut heap)
+        mut errors = try byte_builder.new(mut heap)
+        match try process.wait_any(mut running, mut output, mut errors) {
+            option.Option.None { break }
+            option.Option.Some(ended) { print(ended.tag, ended.status, byte_builder.len(mut output)) }
+        }
+    }
+}
+```
+
+- **The end of the owner.** When a `Children` is destroyed, also by `try` or `fail`, the host kills and reaps
+  the direct children that still run. That is after its last use, so go on calling `wait_any` until it returns
+  `None` if every command shall end by itself. Helpers that a child started may live on. A trap, or a signal that
+  ends the program, runs no cleanup, and then the children live on too.
+- **Standard input** of these children is empty. The environment and the working directory are inherited.
+- **Output** is captured as described below. On Linux with a `limit` below the maximum `usize` the host reads the pipes
+  only inside `wait_any`. A child that writes more than a pipe holds (64 KiB by default) pauses until the next
+  call. It cannot block the program.
+- **Errors.** When `wait_any` fails, the child that it is about has been reaped and is no longer counted, and its
+  tag is lost. The others go on.
+- **Rights.** Only `start` needs `host.process`. Nothing else can fill a `Children`.
+- **Open files.** A child waiting for `wait_any` holds two files of the program, and two pipes on Linux. No child
+  gets a file, pipe or socket of another one.
+- **Waiting** asks each child in turn and sleeps in between for 1 to 16 ms. Output and most ends wake it earlier on
+  Linux, and an end among the first 64 children on Windows.
+
+`run`, `run_inherit` and the timed operations can be called while children run. Tasks do not help here: a task that starts a
+program runs on its caller.
 
 ## Capture storage
 
@@ -109,7 +167,7 @@ the builders, and the child may already have run.
 
 ## Authority
 
-All operations take `ref host.ProcessAccess`, the `process` leaf of the `Host`
+All operations that start a program take `ref host.ProcessAccess`, the `process` leaf of the `Host`
 (`host.take_process(move host)` takes it out). A library that reaches any operation needs
 the permission `process` in `[permissions]` of `crank.toml`; without it the build
 fails with E410 (SPEC.md, "Permissions").

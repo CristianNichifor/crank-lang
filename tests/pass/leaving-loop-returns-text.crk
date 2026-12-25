@@ -1,0 +1,26 @@
+// return move inside a loop leaves it, so the owner that every round fills is moved once.
+import "base:mem"
+
+type Reader { line: []u8, at: usize }
+
+fn quoted(r: mut Reader) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    mut text = try buffer.reserve(u8, mut heap, 1)
+    while r.at < r.line.len {
+        let byte = r.line[r.at]
+        r.at += 1
+        if byte == 34 { return move text }
+        try buffer.push(mut text, byte)
+    }
+    try buffer.push(mut text, 33)
+    return move text
+}
+
+fn main() -> mem.Error!void {
+    mut r = Reader { line: view("ab\"cde"), at: 0 }
+    let first = try quoted(mut r)
+    let rest = try quoted(mut r)
+    print(first.len)
+    print(rest.len)
+    print(rest[3])
+}

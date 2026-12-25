@@ -127,7 +127,7 @@ class OriginRepeatedWorkTest(unittest.TestCase):
             self.assertNotIn(name, origins.FIRST_ARGUMENT_MUTATORS)
         self.assertEqual(origins.INSPECTING_INTRINSICS, {
             "view", "print", "assert_equal", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open",
-            "host_process_pipeline", "host_process_run", "host_process_inherit", "host_dir_create", "host_dir_change", "host_dir_rename",
+            "host_process_pipeline", "host_process_run", "host_process_inherit", "host_process_start", "host_dir_create", "host_dir_change", "host_dir_rename",
             "host_dir_mode", "host_file_write", "host_dir_open", "host_dir_open_file"})
 
     def test_facts_of_view_returning_functions_are_unchanged(self):

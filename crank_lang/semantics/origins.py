@@ -27,7 +27,7 @@ FIRST_ARGUMENT_MUTATORS = frozenset(
     | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder.with_capacity_in", "bytes_move", "store_little_endian"})
 INSPECTING_INTRINSICS = frozenset({
     "view", "print", "assert_equal", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open",
-    "host_process_pipeline", "host_process_run", "host_process_inherit", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode",
+    "host_process_pipeline", "host_process_run", "host_process_inherit", "host_process_start", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode",
     "host_file_write", "host_dir_open", "host_dir_open_file"})
 
 
@@ -70,6 +70,7 @@ class Origins:
         self.partial = {}
         self.held_partial = {}
         self.path_views = set()
+        self.ref_places = {}
         self.access_paths = {}
         self.place_nodes = {}  # a name -> the whole place it starts, for task_loans.py
         self.iteration_paths = {}
@@ -381,11 +382,26 @@ class Origins:
             # A view-carrying record pins its sources whether or not its
             # scalar fields are mutable; writes through the record itself pass.
             if (identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents
-                    and identity not in self.path_views and not (self.taken and identity in self.view_records and self.beside(identity, node))):
+                    and identity not in self.path_views and not (self.taken and identity in self.view_records and self.beside(identity, node))
+                    and not (identity in self.ref_places and self.beside_ref(identity, node))):
                 result.update(self.views[identity])
                 if holders is not None: holders[identity] = self.views[identity]
             if identity in self.redirects and not self.redirects[identity][1]: result.update(self.redirects[identity][0])
         return result
+
+    def beside_ref(self, identity, node):
+        """Whether node is in another field than the one the local ref identity was made from."""
+        place = self.access_path(node)
+        return place is not None and self.places_disjoint(place[1:], self.ref_places[identity])
+
+    def ref_place(self, value):
+        """The field place a ref expression names, when the checker marked it (argument_field_path)."""
+        if value.kind != "prefix" or value.value != "ref": return None
+        lent = self.ref_places.get(self.place_identity(value.children[0]))
+        if lent is None and value.children[0].attrs.get("field_place"):
+            place = self.access_path(value.children[0])
+            lent = place and place[2] and place[1:]
+        return lent or None
 
     def allocated_before(self, identity):
         """Whether the calls through this allocator_of local all end before the call or assignment being
@@ -477,6 +493,7 @@ class Origins:
     def node_path(self, node):
         # The binding and field path a read or write of node reaches, or None
         # when it may reach the whole root.
+        if self.ref_places and (lent := self.ref_places.get(self.place_identity(node))): return lent
         if node.kind == "name":
             return self.access_paths.get(id(node)) or self.iteration_paths.get(node.attrs.get("binding"))
         place = self.access_path(node)
@@ -493,15 +510,24 @@ class Origins:
             self.places_disjoint(place, held) for held in partial[root])}
 
     def field_argument(self, node):
-        # A field place of a view-free root (marked by the checker), or the
-        # element alias of an iteration that walks one field path.
-        return node.attrs.get("field_place") or (node.kind == "name" and node.attrs.get("binding") in self.iteration_paths)
+        # A field place that the checker marked, the element alias of an
+        # iteration that walks one field path, or a local ref made from a field.
+        return (node.attrs.get("field_place") or (node.kind == "name" and node.attrs.get("binding") in self.iteration_paths)
+                or self.ref_places and self.place_identity(node) in self.ref_places)
 
     def reached_roots(self, place):
         # The storage root a place resolves to: itself, or through element
         # aliases with field paths the root their outermost iteration walks.
         anchor = self.place_chain(place)[-1][0]
         return {anchor} if anchor not in self.views and anchor not in self.redirects else set()
+
+    def lent_roots(self, place):
+        """reached_roots for an argument of a call, also for a field of a record with views. No view points
+        into the record that holds it, so the call reaches the record, and what its views borrow, only through
+        that field. The checker marks no field that can write its view (lent_whole)."""
+        anchor = self.place_chain(place)[-1][0]
+        if anchor in self.view_records and anchor not in self.mut_results: return self.views[anchor] | {anchor}
+        return self.reached_roots(place)
 
     def check_read(self, roots, exclusive, node):
         self.check_iteration_access(roots, node)
@@ -893,7 +919,7 @@ class Origins:
                 if base is not None or span_writes: self.track_spans(span_writes, roots, writes, base)
                 place = self.node_path(actual) if self.field_argument(actual) else None
                 for root in roots:
-                    if place is not None and place[1] and root in self.reached_roots(place) and (root not in writes or root in self.partial):
+                    if place is not None and place[1] and root in self.lent_roots(place) and (root not in writes or root in self.partial):
                         self.partial[root] = self.partial.get(root, ()) + (place,)
                     else:
                         self.partial.pop(root, None)
@@ -905,7 +931,7 @@ class Origins:
                     if base is not None or span_held: self.track_spans(span_held, roots, held, base)
                     place = self.node_path(actual) if self.field_argument(actual) else None
                     for root in roots:
-                        if place is not None and place[1] and root in self.reached_roots(place) and (root not in held or root in self.held_partial):
+                        if place is not None and place[1] and root in self.lent_roots(place) and (root not in held or root in self.held_partial):
                             self.held_partial[root] = self.held_partial.get(root, ()) + (place,)
                         else:
                             self.held_partial.pop(root, None)
@@ -1232,6 +1258,9 @@ class Origins:
                     self.bind_alias(node, roots)
                 elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]) or "dyn_trait" in node.attrs:
                     self.bind_origins(node, roots)
+                    lent = self.ref_place(node.children[0])
+                    if lent: self.ref_places[node.attrs["binding"]] = lent
+                    else: self.ref_places.pop(node.attrs["binding"], None)
                     if node.attrs.get("dyn_mut"):
                         # The maker has checked the initial exclusive lend. Keep it
                         # live until the last use, including deferred method calls.
@@ -1248,6 +1277,9 @@ class Origins:
                     if node.attrs.get("mut_result"):
                         self.view_records.add(node.attrs["binding"])
                         self.mut_results.add(node.attrs["binding"])
+                        taken = self.taken_places(node.attrs["binding"], node.children[0])
+                        if taken: self.taken[node.attrs["binding"]] = taken
+                        else: self.taken.pop(node.attrs["binding"], None)
                 elif self.view_value(node.attrs["resolved"]) or self.view_result(node.attrs["resolved"]):
                     self.bind_origins(node, roots)
                     self.lend(node.attrs["binding"], node.children[0])
@@ -1437,7 +1469,8 @@ class Origins:
         self.locks = {}
         self.dyn_lenders = {}
         self.lent_by = {}  # a binding -> (lending_places, apart)
-        self.taken = {}  # a view record -> the places that hold all it reaches (taken_places)
+        self.taken = {}  # a view record or mut result -> the places that hold all it reaches (taken_places)
+        self.ref_places = {}  # a local ref -> the field place it was made from
         # Bindings that an assignment sets again; walked only when a view record is made (rebound_bindings).
         self.rebound, self.rebound_roots = None, function.children
         self.field_writes, self.writes = {}, {}  # a record literal -> {mut field: roots}, a binding -> all of them

@@ -1,0 +1,29 @@
+// A range loop whose body binds an owner and always leaves: its step never runs.
+import "base:mem"
+
+fn copy(from: ref Buffer(u8)) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    return try buffer.fill(mut heap, from.len, from[0])
+}
+fn first(from: ref Buffer(u8)) -> mem.Error!Buffer(u8) {
+    for i in 0..2 {
+        let made = try copy(from)
+        return move made
+    }
+    return try copy(from)
+}
+fn last(from: ref Buffer(u8)) -> mem.Error!usize {
+    for i in 1..=2 {
+        let made = try copy(from)
+        return made.len + i
+    }
+    return 0
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let source = try buffer.fill(mut heap, 3, 5 as u8)
+    let made = try first(source)
+    print(made[2])
+    print(try last(source))
+}

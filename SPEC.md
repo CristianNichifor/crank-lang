@@ -438,7 +438,7 @@ path (`h.tag`) stay accessible; `pair.left`, `pair` as a whole, and any
 place under the outer path reached from the root (`h.items[0].count`) overlap.
 
 The arguments of one call apply the same rule. A `mut` argument that names a
-field path of a view-free root (`mut p.right`) holds only that path for the
+field path of a record (`mut p.right`) holds only that path for the
 call, so another argument may read, view, or mutably pass, a place whose path
 diverges from it (`p.left[0]`, a `[]i32` view of `p.left`, `mut p.count`, or
 the element of an active `for mut item in p.left`). Places under an element
@@ -448,6 +448,24 @@ the call's own arguments: a call nested inside an argument sees each outer
 root whole. An argument that reaches the whole root (`p`), the same or a
 prefix path overlaps, unless it is a settled read (below): E112 in the
 checker, E172 in the origin checker.
+
+The same holds for a record with view fields: `scan(mut p.tokens, p.text)` lends
+a buffer of `p` beside the text `p` borrows. A view field never points into the
+record that holds it, so nothing the callee does to `tokens` can move or free
+what `text` shows. What the views borrow stays pinned: `scan(mut p.tokens, mut
+source)` overlaps when `p.text` is a view of `source`. A `mut []T` field can be
+written through and is lent with the whole record (E112), and so is any field of
+a record with a trait view or, in a generic body, a type parameter. An index operand
+or slice bound made of names, fields and arithmetic is evaluated before the call
+and holds nothing, so `scan(mut p.tokens, p.text[p.at..])` is accepted; with a call
+in it, the argument holds the whole root.
+
+A local `ref` made from a field path (`let target = ref build.plan.targets[at]`)
+holds that path until its last use, and a `mut` result holds the paths of its
+arguments (`let notes = mut notes_of(mut build.plan)` holds `build.plan`). Places
+whose path diverges (`build.records`) can be written and lent meanwhile. The
+same field, a prefix of it and the whole record keep E172 or, for a `mut` result, E715.
+A slice local (`let bytes = view(p.tokens)`) still holds the whole root.
 
 A `mut` argument is only an address until the callee starts. Arguments are
 evaluated left to right, so the place, its index operands and its bounds check
@@ -1978,6 +1996,17 @@ waiting for descendants to close their ends. Later writes may fail with a
 broken pipe. Other hosts, `process.run` and the maximum limit use seekable
 temporary files with no bound on the size of the full output.
 
+[`process.Children`](docs/reference/process.md#several-programs-at-once) owns
+several running programs. `process.children(mut space)` makes one,
+`process.start(access, mut running, command, tag, limit)` launches a program and
+returns, and `process.wait_any(mut running, mut output, mut errors)` sleeps until
+one has ended. It appends the captured output and returns `None`, or an `Ended`
+with the tag, status and truncation flags. Of several that have ended, the one
+started first comes first. `process.count(running)` counts those not yet returned.
+Standard input of these children is empty. Destroying a `Children` kills and
+reaps the direct children that still run; a trap does not. Only `start` needs
+`ref ProcessAccess`. Tests: `tests/test_process_children.py`.
+
 On Linux, [two-stage pipelines](docs/reference/process-pipelines.md) use
 `process.pipeline_timeout(access, first, second, input, mut output, mut errors, limit, timeout_ms)`.
 The first stage receives the input slice and pipes stdout to the second.
@@ -3217,7 +3246,7 @@ codec = []
 | --- | --- |
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
-| `process` | `process.run`, `run_limited`, `run_timeout`, `run_env_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
+| `process` | `process.run`, `process.start`, `run_limited`, `run_timeout`, `run_env_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
 | `network` | Request, claim, read, write or release the host-granted connection (`core:net`) |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |

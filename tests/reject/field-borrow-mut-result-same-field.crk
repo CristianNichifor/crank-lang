@@ -1,0 +1,13 @@
+// expect: E715
+import "base:mem"
+type Target { name: Buffer(u8), runs: i32 }
+type Build { targets: Buffer(Target), records: Buffer(u8) }
+type Outer { build: Build, rounds: i32 }
+fn records_of(build: mut Build) -> mut Buffer(u8) { return mut build.records }
+fn step(outer: mut Outer) -> mem.Error!void {
+    let records = mut records_of(mut outer.build)
+    outer.rounds += 1
+    try buffer.push(mut outer.build.records, 1)
+    print(records.len)
+}
+fn main() {}

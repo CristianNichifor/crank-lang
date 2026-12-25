@@ -1,0 +1,56 @@
+// Fields of one record lent together in a call while the record holds views:
+// a parser state with borrowed input, a position and owned output.
+import "base:mem"
+
+type Cursor { text: []u8, at: usize }
+type Part { text: []u8, own: Buffer(u8) }
+type Parser { text: []u8, at: usize, count: usize, tokens: Buffer(u8), part: Part, cursor: Cursor }
+
+fn add(tokens: mut Buffer(u8), at: mut usize) -> mem.Error!void {
+    at += 1
+    try buffer.push(mut tokens, at as u8)
+}
+// Grows tokens, so its old storage is freed while text is still read.
+fn scan(tokens: mut Buffer(u8), text: []u8) -> mem.Error!void {
+    for c in text { for i in 0..20 { try buffer.push(mut tokens, c) } }
+}
+fn take(text: []u8, at: mut usize) -> usize {
+    at += text.len
+    return text[0] as usize + at
+}
+fn advance(cursor: mut Cursor, out: mut Buffer(u8)) -> mem.Error!void {
+    while cursor.at < cursor.text.len {
+        try buffer.push(mut out, cursor.text[cursor.at])
+        cursor.at += 1
+    }
+}
+// Frees the buffer inside part and reads the views beside it.
+fn replace(part: mut Part, text: []u8, count: mut usize) -> mem.Error!void {
+    mut heap = system_allocator()
+    part.own = try buffer.fill(mut heap, text.len, text[1])
+    count += part.own.len + part.text[0] as usize
+}
+fn step(p: mut Parser) -> mem.Error!void {
+    try add(mut p.tokens, mut p.at)
+    try scan(mut p.tokens, p.text[p.at..])
+    p.count += take(p.text[p.at..], mut p.at)
+    try advance(mut p.cursor, mut p.tokens)
+    try replace(mut p.part, p.text, mut p.count)
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut source = try buffer.fill(mut heap, 3, 5 as u8)
+    source[1] = 7
+    let text = view(source)
+    let part = Part { text, own: try buffer.fill(mut heap, 1, 0 as u8) }
+    mut p = Parser { text, at: 0, count: 0, tokens: try buffer.reserve(u8, mut heap, 1), part: move part, cursor: Cursor { text, at: 1 } }
+    try step(mut p)
+    try scan(mut p.part.own, p.part.text)
+    print(p.at)
+    print(p.count)
+    print(p.tokens.len)
+    print(p.part.own.len)
+    print(p.part.own[0], p.tokens[1], p.tokens[42])
+    print(source[1])
+}

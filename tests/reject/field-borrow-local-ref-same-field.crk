@@ -1,0 +1,11 @@
+// expect: E172
+// The push can move the element that target refers to.
+import "base:mem"
+type Target { name: Buffer(u8), runs: i32 }
+type Build { targets: Buffer(Target), records: Buffer(u8) }
+fn step(build: mut Build, more: Target) -> mem.Error!void {
+    let target = ref build.targets[0]
+    try buffer.push(mut build.targets, move more)
+    print(target.runs)
+}
+fn main() {}

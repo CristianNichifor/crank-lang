@@ -1,0 +1,11 @@
+// expect: E172
+// kept is a view of tokens itself, taken before the call and used after it.
+import "base:mem"
+type Parser { text: []u8, tokens: Buffer(u8) }
+fn scan(tokens: mut Buffer(u8), text: []u8) -> mem.Error!void { for c in text { try buffer.push(mut tokens, c) } }
+fn step(p: mut Parser) -> mem.Error!void {
+    let kept = view(p.tokens)
+    try scan(mut p.tokens, p.text)
+    print(kept[0])
+}
+fn main() {}

@@ -2758,6 +2758,13 @@ class CBackend(NativeBoundsFacts):
             self.uses_files = self.uses_process = self._body_uses_process = True
             words = self.expr(args[0])
             return self.temporary(ty, f"uni_process_inherit({words}.data,{self.length(words, self.ty(args[0]))})")
+        if name in {"host_process_start", "host_process_stop", "host_process_wait_any"}:
+            self.uses_files = self.uses_process = self._body_uses_process = True
+            words=[self.expr(args[0])] if name == "host_process_start" else []
+            target=args[-1].children[0]; into=self.expr(target)
+            params=[f"{into}.data",str(self.length(into,self.ty(target)))]
+            if words: params[:0]=[f"{words[0]}.data",str(self.length(words[0],self.ty(args[0])))]
+            return self.temporary(ty, f"uni_{name[5:]}({','.join(params)})")
         if name == "host_process_run":
             self.uses_files = self.uses_process = self._body_uses_process = True
             words=self.expr(args[0]); into=self.place(args[1].children[0])
@@ -3732,6 +3739,9 @@ class CBackend(NativeBoundsFacts):
         for value, param, by_address, mutable in zip(values, params, readonly, lent):
             if not by_address and not mutable: self.clear(value, param)  # the frame or the callee owns a moved argument now
         self.env[n.value] = local
+        # Registered here, so owners end in reverse spawn order as on the interpreter. Every
+        # exit waits for the group first, so none destroys the local before it is written.
+        if owns(ty, self.ir.records): self.scopes.current.add_owner(local, ty)
         if file_executor is not None:
             return frame, local, file_executor
         self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local, executor)
@@ -4808,6 +4818,9 @@ void crank_run_guarded(void (*test)(void)) {
                 header += self.runtime_text("c_process_pipeline.h") + "\n"
             if any("uni_process_inherit(" in body for body in bodies):
                 header += self.runtime_text("c_process_inherit.h") + "\n"
+            # A program that stops children need not start any: it may only hold an empty process.Children.
+            if any(f"uni_process_{part}(" in body for body in bodies for part in ("start", "stop", "wait_any")):
+                header += self.runtime_text("c_process_children.h") + "\n"
         if any("uni_enlarge(" in body for body in bodies):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):

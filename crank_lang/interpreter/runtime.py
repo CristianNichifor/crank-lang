@@ -329,6 +329,7 @@ class Interpreter:
         self.byte_writer = byte_writer
         self.network_grant = self.network_connection = None
         self.network_request = False
+        self.running_children = None  # os_children.Children, once a program starts one
         import os as host_os
         # Host data for os.args / os.env; embedders may replace both before run().
         self.program_args = ()
@@ -1535,6 +1536,12 @@ class Interpreter:
         if name == "host_process_inherit":
             from crank_lang.interpreter import os_process
             return os_process.inherit(bytes(self.expr(args[0])))
+        if name in {"host_process_start", "host_process_stop", "host_process_wait_any"}:
+            from crank_lang.interpreter import os_children
+            if self.running_children is None: self.running_children = os_children.Children()
+            slots = self.expr(args[-1].children[0])
+            if name == "host_process_start": return self.running_children.start(bytes(self.expr(args[0])), slots)
+            return self.running_children.stop(slots) if name == "host_process_stop" else self.running_children.wait_any(slots)
         if name == "host_process_run":
             from crank_lang.interpreter import os_process
             return os_process.run(bytes(self.expr(args[0])), self.expr(args[1].children[0]))

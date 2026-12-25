@@ -145,6 +145,7 @@ the [#271 baseline](https://github.com/CristianNichifor/crank-lang/pull/271) fro
   child. On Linux, nightly bounds temporary file contents for limits
   below the maximum `usize`. Linux `run_group_timeout` can terminate the
   original process group. Cleanup can take longer and helpers can leave the group.
+  `process.Children` runs several programs at once.
 - [JSON Lines](docs/reference/json-children.md#reading-json-lines-in-bounded-space)
   handles chunked input within a caller-supplied line buffer.
   [Decimal parsing](docs/reference/error-context.md) can report the byte

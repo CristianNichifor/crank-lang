@@ -12,18 +12,18 @@ The hashes name the commits that were attacked. Most are branch commits, which
 | Area | Attacked at | State |
 |---|---|---|
 | Borrowed data: stored views, origins, view results, target files, large arrays | 08e7d3ef | done; findings 1 to 5 |
-| Redirected `mut` slices keep their storage in place | 59dbcfc5, 12bb7ea6 | at 59dbcfc5, 771 random programs with a bad access were refused; at 12bb7ea6, about 110 hand programs and no finding. Open: random programs at 12bb7ea6, and the accepted ones on the backends |
+| Redirected `mut` slices keep their storage in place | 59dbcfc5, 12bb7ea6, 1c5bd9b9 | at 12bb7ea6, about 110 hand programs and no finding; at 1c5bd9b9, 2,000 random programs: all 322 with a bad access were refused, and the 974 accepted ones gave the expected result on every backend and with AddressSanitizer. 689 sound programs were refused too |
 | `allocator_of` and arena origins | 097dd091, a2028b13 | no unsound program; not tested: a custom native provider or tasks with the one-line form |
 | Tasks and spawn rules | 99a3b016 | 1,520 random programs compared with a model, and ThreadSanitizer |
 | File capabilities | c5052f9d | no escape, loss or leak; six smaller findings, reported |
 | Files on WASI | f81266fd | reviewed |
 | C exports | 4c8dd10f, db244898 | reviewed, failing cases added as tests |
 | Facts given to Clang, permissions | 31d6210a, fb9a534e | reviewed once, without random programs in release mode |
-| Removed bounds and overflow checks | f31bb101, 911f9447 | findings 6 to 8, corrected; open: random programs in release mode and on Clang Wasm, `--no-trap` builds |
-| `unsafe`: `Ptr`, `c.slice_from`, C imports and callbacks | | open; the text on aliasing and provenance is missing too |
-| Cleanup and ownership: partial moves, failure in the middle of construction, `Cleanup` order | 6e4ea52b, 536e3c52 | partly; open: random programs compared with a model |
+| Removed bounds and overflow checks | f31bb101, 911f9447, 1c5bd9b9 | findings 6 to 8, corrected. Since then a nightly run compares random programs at the limits of these checks on all backends, in debug and release. At 1c5bd9b9, 33,500 generated tests gave the interpreter's result on Clang Wasm. Open: `--no-trap` builds |
+| `unsafe`: `Ptr`, `c.slice_from`, C imports and callbacks | | open: no attack yet. The duties of the author are now in SPEC.md, "base:c types, pointers and callbacks". Known gap: E214 is not checked in an imported module, so its raw pointers can reach safe code ([C handles](../design/c-handles-design.md)) |
+| Cleanup and ownership: partial moves, failure in the middle of construction, `Cleanup` order | 6e4ea52b, 536e3c52, b08afc06 and later | random programs compared with a model, [below](#random-programs-about-ownership): one finding (9), corrected. Open: what that model leaves out |
 | Slabs, pools and ids | f31bb101 | 17 hand programs with a stale or foreign slab id, all refused; pools and random programs are open |
-| Incremental compiler against a full check | | open: its reuse of origin checks was only read |
+| Incremental compiler against a full check | | partly: `tests/test_module_store.py` compares random edits of three small modules, some of which change what a result borrows, with a check of the whole program. Open: larger random programs |
 
 ## Findings of the borrowed data review
 
@@ -67,7 +67,8 @@ fn write(out: mut []u8, text: []u8) {
 ## Findings of the removed checks review
 
 Each is a check that compiled code left out although it could fail. The
-interpreter stopped in every case. The corrections are on `fix/bounds-facts`.
+interpreter stopped in every case. The corrections are on `dev`, with tests in
+`tests/test_missing_checks.py`.
 
 | | Finding | Where | State |
 |---|---|---|---|
@@ -107,6 +108,27 @@ At 911f9447, 6,300 generated tests gave the interpreter's result on Direct
 Wasm, 4,048 of them also on native debug. The same generators report findings
 6 and 8 on f31bb101.
 
+## Random programs about ownership
+
+`tools/checks/ownership_programs.py` writes random programs about moves, partial
+moves, `defer`, failing calls and `Cleanup`. A model that shares nothing with the
+compiler gives the expected output with every cleanup, or the first wrong step.
+`tests/test_ownership_programs.py` runs a fixed set of seeds.
+
+On 2026-12-24 it ran 6,000 programs on the new borrow rules and 600 on the final
+branch. No wrong program was accepted. Compiled code showed no leak, no double
+cleanup and no wrong order, except finding 9:
+
+| | Finding | State |
+|---|---|---|
+| 9 | A payload that a `match` arm leaves unbound was never destroyed in compiled code, when a consuming `match` had another arm that binds its payload | corrected by 6a0d9f17 |
+
+Limits of these runs:
+
+- They did not cover tasks, arenas, views, closures and generic types.
+- The model was adjusted to the compiler in four places about when a value ends. An
+  error of the compiler in one of those places would not show.
+
 ## Method
 
 A generator writes random programs together with a small memory model. The model
@@ -119,4 +141,5 @@ knows for every view its storage, that storage's version, and the expected resul
 At 08e7d3ef this covered 2,024 programs with views. All 924 with a stale access
 were refused, and 515 accepted ones gave the expected result on native, the
 sanitizer build and the interpreter; about half of them also ran on both Wasm
-backends. The generators are not in the repository.
+backends. Generators of this kind for redirected slices, bounds and sums are in
+`tools/review/`; `tests/test_review_generators.py` runs 20 seeds of the slices and two of the others.

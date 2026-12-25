@@ -240,6 +240,11 @@ class RangeSurveyTests(unittest.TestCase):
                               caught.exception.diagnostic.message)
                 self.assertIs(caught.exception.node, scope)
 
+    def test_owner_in_a_body_that_always_leaves_keeps_the_step_last(self):
+        path = Path(__file__).resolve().parent / "pass" / "range-loop-owner-return.crk"
+        with pass_verify.verification("both"):
+            checked(path)
+
     def test_conditional_continue_latch_is_rejected(self):
         scope, loop = range_loops(self.grid)[1]
         latch = loop.attrs["body"][0]

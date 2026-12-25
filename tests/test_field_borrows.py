@@ -46,7 +46,11 @@ class FieldBorrowTests(unittest.TestCase):
 
     def test_call_and_alias_fixtures_match_on_every_backend(self):
         fixtures = {'field-borrow-call-arguments.crk': ['20', '4', '4', '3', '3', '21'],
-                    'field-borrow-element-aliases.crk': ['73', '3', '15', '38', '18']}
+                    'field-borrow-element-aliases.crk': ['73', '3', '15', '38', '18'],
+                    'field-borrow-view-record.crk': ['3', '18', '43', '63', '7 7 5', '7'],
+                    'range-loop-owner-return.crk': ['5', '4'],
+                    'field-borrow-local-ref.crk': ['8', '63', '64', '3', '2'],
+                    'leaving-loop-returns-text.crk': ['2', '4', '33']}
         for name, expected in fixtures.items():
             for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
                 with self.subTest(fixture=name, backend=backend):
@@ -96,6 +100,27 @@ class FieldBorrowTests(unittest.TestCase):
                               'fn show(total: mut i32, by: ref i32) { total += by }\n'
                               'fn next(p: mut Pair) -> usize { p.count += 1 return 0 }\n' + start + statement + ' return }\n',
                               ('E112', 'E172'))
+
+    def test_fields_beside_views_are_apart(self):
+        types = ('type Part { text: []u8, own: Buffer(u8) }\ntype State { text: []u8, name: str, at: usize, own: Buffer(u8), part: Part }\n'
+                 'type Writer { out: mut []u8, text: []u8, at: usize, own: Buffer(u8) }\n'
+                 'fn grow(b: mut Buffer(u8), t: []u8) {}\nfn late(t: []u8, b: mut Buffer(u8)) {}\nfn move_on(at: mut usize, t: []u8) {}\n'
+                 'fn renew(part: mut Part, b: mut Buffer(u8)) {}\nfn named(at: mut usize, s: str) {}\n')
+        for call in ['grow(mut s.own, s.text)', 'late(s.text, mut s.own)', 'grow(mut s.own, s.part.text)', 'grow(mut s.part.own, s.part.text)',
+                     'grow(mut s.own, s.part.own)', 'renew(mut s.part, mut s.own)', 'named(mut s.at, s.name)', 'late(s.text[s.at..], mut s.own)',
+                     'grow(mut s.own, s.text[1..])', 'move_on(mut s.at, s.text[0..s.text.len])', 'grow(mut w.own, w.text)', 'move_on(mut w.at, w.own)']:
+            with self.subTest(call=call):
+                self.compile(types + f'fn f(s: mut State, w: mut Writer) {{ {call} }}\nfn main() {{}}\n')
+        for call in ['grow(mut s.own, s.own)', 'renew(mut s.part, mut s.part.own)', 'grow(mut s.part.own, s.part.own[1..])',
+                     'grow(mut w.own, w.out)', 'move_on(mut w.at, w.out[0..])', 'move_on(mut s.at, s.text[s.at..])']:
+            with self.subTest(call=call):
+                self.rejected(types + f'fn f(s: mut State, w: mut Writer) {{ {call} }}\nfn main() {{}}\n', ('E112', 'E172'))
+
+    def test_message_names_the_writable_view(self):
+        with self.assertRaises(Fault) as caught:
+            self.compile('type Writer { out: mut []u8, at: usize }\nfn put(out: mut []u8, at: mut usize) {}\n'
+                         'fn step(w: mut Writer) { put(mut w.out, mut w.at) }\nfn main() {}\n')
+        self.assertIn('w.out is a mut slice field', caught.exception.diagnostic.hint)
 
     def test_iteration_through_element_aliases_blocks_only_the_walked_path(self):
         types = ('type Holder { items: Buffer(Pair), tag: i32 }\nfn reset(h: mut Holder) { h.tag = 0 }\n'

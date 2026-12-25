@@ -1,0 +1,7 @@
+// expect: E112
+// A mut []T field can be written through, so it is lent with the whole record.
+type Writer { out: mut []u8, at: usize }
+fn put(out: mut []u8, at: mut usize) { out[at] = 1
+    at += 1 }
+fn step(w: mut Writer) { put(mut w.out, mut w.at) }
+fn main() {}
