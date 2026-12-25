@@ -58,7 +58,9 @@ def gather(path, target=None, linked=()):
         file = project / relative
         if any(folder == file.parent or folder in file.parents for folder in inside): continue
         own[relative] = hashlib.sha1(file.read_bytes()).hexdigest(), digest
-    _, checker, diagnostics, sources = compile_path(str(entry), target=target)
+    from crank_lang.frontend.frontend import Fault
+    try: _, checker, diagnostics, sources = compile_path(str(entry), target=target)
+    except Fault as error: diagnostics = error.diagnostics  # of crank.toml or crank.lock
     if diagnostics: raise LockError("\n".join(d.render(entry.read_text(), str(entry)) for d in diagnostics))
     places = []
     for place in collect(checker, linked)["places"]:

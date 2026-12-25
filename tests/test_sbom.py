@@ -310,6 +310,11 @@ class SbomTests(unittest.TestCase):
                     self.assertIn(message, error.getvalue())
                     self.assertEqual(lock.read_text(), malformed)
 
+    def test_faults_of_the_project_file_are_refused(self):
+        self.lock()
+        with (self.root / 'app/crank.toml').open('a', encoding='utf-8') as config: config.write('[permissions]\nlib = 1\n')
+        with self.assertRaisesRegex(ValueError, r'error\[E414\].*permissions of lib must be a list'): sbom_text(self.root / 'app')
+
     def test_a_project_without_a_lock_is_refused(self):
         self.assertEqual(sbom_command(self.root / 'app'), 2)
 
