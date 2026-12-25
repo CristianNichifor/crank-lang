@@ -409,6 +409,9 @@ def _lit(value):
     return f'({value})' if value < 0 else str(value)
 
 
+WIDE_UNSIGNED = tuple(name for name, row in INTEGER_TYPES.items() if not row.signed and row.bits >= 32)
+
+
 class ElisionGen:
     """Programs at the boundary of each check-elision rule."""
 
@@ -568,7 +571,8 @@ class ElisionGen:
     def compared_sum(self):
         """x + k against y, alone and as the condition of a loop that steps x: the native test goes without the sum."""
         r = self.rng
-        ty, top = r.choice((('u32', (1 << 32) - 1), ('u64', (1 << 64) - 1), ('usize', (1 << 64) - 1)))
+        ty = r.choice(WIDE_UNSIGNED)
+        top = INTEGER_TYPES[ty].high
         k = r.choice((1, 2, 7, 8, 255, top - 1, top))
         total = r.choice((f'x + {k}', f'{k} + x'))
         op = r.choice(('<', '<=', '>', '>='))
@@ -590,7 +594,8 @@ class ElisionGen:
     def short_shift(self):
         """A value with a known largest value shifted by a count from the caller, around the last bit that fits."""
         r = self.rng
-        ty, bits = r.choice((('u32', 32), ('u64', 64), ('usize', 64)))
+        ty = r.choice(WIDE_UNSIGNED)
+        bits = INTEGER_TYPES[ty].bits
         text, most = r.choice(((f'(x & 255) as u8 as {ty}', 255), ('(x & 1023)', 1023), (f'(x >> {bits - 5})', 31), ('x', (1 << bits) - 1)))
         name = self.fresh('sh')
         self.helpers += [f'fn {name}(x: {ty}, count: {ty}) -> {ty} {{ return {text} << count }}']
