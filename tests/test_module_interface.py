@@ -255,6 +255,19 @@ class ModuleInterfaceTest(unittest.TestCase):
         declared = json.loads(self.crank(self.file, "--declared", "--json").stdout)["items"]
         self.assertEqual({key for item in declared.values() for key in item}, {"hash", "declared"})
 
+    def test_an_arena_of_the_function_itself_uses_system_memory(self):
+        source = """import "base:mem"
+pub fn work(size: usize, other: mut Arena) -> mem.ArenaError!i32 {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, size)
+    mut row = try buffer.reserve(i32, mut space, 1)
+    try buffer.push(mut row, 1)
+    return row[0]
+}
+"""
+        self.file.write_text(source, encoding="utf-8")
+        self.assertEqual(api_text(source, Interface(self.file)).splitlines()[1:], ["    // uses: system memory"])
+
     def test_what_cannot_be_known_is_written_as_unknown(self):
         # A module that calls an own fn cannot see the closures that other modules make.
         items = self.document('pub extern "C" fn away(x: i32) -> i32;\n')["items"]
