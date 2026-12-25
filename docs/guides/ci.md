@@ -226,6 +226,9 @@ and changed pass fixtures with tests on all four engines. The
 the unit files and fixtures selected for that run. The separate Windows
 ARM64 job exercises the scoped worker team.
 
+Before a pull request, push the branch as `windows/NAME`: `windows-before-pr.yml` runs
+the same focused job against the merge base with `dev`.
+
 At 02:43 UTC and on manual dispatch, Windows runs all four unit shards
 and the entire pass corpus. Use a manual run for broad platform changes
 before a release. Neither desktop workflow repeats the full suite on

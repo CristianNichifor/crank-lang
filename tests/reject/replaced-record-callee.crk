@@ -1,0 +1,14 @@
+// expect: E245
+// A callee cannot make the fields of its mut parameter change places.
+type P { l: mut []u8, r: mut []u8 }
+fn pair(l: mut []u8, r: mut []u8) -> P { return P { l: l[0..], r: r[0..] } }
+fn turn(s: mut P) { s = pair(mut s.r, mut s.l) }
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = P { l: a[0..], r: b[0..] }
+    let v = s.l[0..]
+    turn(mut s)
+    s.r[0] = 99
+    print(v[0])
+}

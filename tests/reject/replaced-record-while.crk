@@ -1,0 +1,17 @@
+// expect: E172
+// fill() runs again after the assignment.
+type S { out: mut []u8, text: []u8 }
+fn fill(o: mut []u8) { o[0] = 77 }
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    let v = s.text
+    mut n = 0
+    while n < 2 {
+        n += 1
+        fill(mut s.out)
+        s = S { out: b[0..], text: a[0..] }
+    }
+    print(v[0])
+}

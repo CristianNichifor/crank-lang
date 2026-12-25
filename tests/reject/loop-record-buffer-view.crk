@@ -1,0 +1,18 @@
+// expect: E172
+// renew() frees the buffer that the loop walks; the record also holds a view.
+import "base:mem"
+type Rec { text: []u8, buf: Buffer(u8) }
+fn renew(r: mut Rec) {
+    mut heap = system_allocator()
+    let buf = buffer.fill(mut heap, 200, 7 as u8) catch return
+    r.buf = move buf
+}
+fn walk(text: []u8) -> mem.Error!void {
+    mut heap = system_allocator()
+    mut r = Rec { text, buf: try buffer.fill(mut heap, 200, 1 as u8) }
+    for x in view(r.buf) {
+        print(x)
+        renew(mut r)
+    }
+}
+fn main() -> mem.Error!void { try walk(view("abc")) }

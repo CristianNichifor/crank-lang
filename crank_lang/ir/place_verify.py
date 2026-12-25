@@ -294,6 +294,26 @@ def _remember_descriptors(node, descriptors, stable, redirected, states):
         descriptors[key, ()] = _spans(value, descriptors, stable, states)
 
 
+def _parts_apart(left, right, descriptors, stable, ranges, edges, states):
+    """Whether no span of one view meets a span of the other, read again for the definition being looked at."""
+    definitions, descriptors = states[1], descriptors.copy()
+
+    def renew(value):
+        for name in listing([value]):
+            key = name.attrs.get("binding") if name.kind == "name" else None
+            if key in definitions.fixed and (key, ()) in descriptors:
+                renew(definitions.fixed[key])
+                descriptors[key, ()] = _spans(definitions.fixed[key], descriptors, stable, states)
+
+    found = []
+    for value in (left, right):
+        renew(value)
+        found.append(_spans(value, descriptors, stable, states))
+    return bool(found[0] and found[1]) and all(
+        getattr(a, "place", a) != getattr(b, "place", b) or _ordered(end, lo, edges, ranges) or _ordered(hi, start, edges, ranges)
+        for a, start, end in found[0] for b, lo, hi in found[1])
+
+
 def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, states):
     """Different descriptors may carry overlapping parts of one allocation."""
     if len(loans) < 2:
@@ -305,14 +325,16 @@ def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, 
             if isinstance(root, _LoopRoot):
                 root = root.place
             base = _place(value.children[0] if value.kind == "slice" else value) or id(value)
-            for previous, other, start, end, exclusive in spans:
+            for previous, other, start, end, exclusive, prior in spans:
                 if base == previous or root != other or not (mutable or exclusive):
                     continue
                 if edges is None:
                     edges = [e for cond, truth in guards() for e in _guards(cond, truth, stable)]
-                if not (_ordered(end, lo, edges, ranges) or _ordered(hi, start, edges, ranges)):
+                if not (_ordered(end, lo, edges, ranges) or _ordered(hi, start, edges, ranges)
+                        or states[1].apart_by_definition(value, prior, lambda: _parts_apart(
+                            value, prior, descriptors, stable, ranges, edges, states))):
                     failure(stage, name, value, "cannot rederive disjoint descriptor loans")
-            spans.append((base, root, lo, hi, mutable))
+            spans.append((base, root, lo, hi, mutable, value))
 
 
 # Only these introduce or combine loans, or guard the loans below them.

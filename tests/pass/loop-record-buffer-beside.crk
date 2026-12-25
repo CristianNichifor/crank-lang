@@ -1,0 +1,17 @@
+// A loop over a buffer in a record with views leaves the other fields of the record free.
+import "base:mem"
+
+type Two { x: []u8, y: []u8, at: usize }
+type Rec { text: []u8, at: usize, buf: Buffer(u8), two: Two }
+
+fn beside_a_loop(text: []u8) -> mem.Error!void {
+    mut heap = system_allocator()
+    mut rec = Rec { text, at: 0, buf: try buffer.fill(mut heap, 3, 2 as u8), two: Two { x: text, y: text, at: 0 } }
+    for x in view(rec.buf) {
+        rec.at += x as usize
+        rec.two = Two { x: text[1..], y: text, at: rec.at }
+    }
+    print("loop", rec.at, rec.two.x[0])
+}
+
+fn main() { beside_a_loop(view("abc")) catch print("no memory") }

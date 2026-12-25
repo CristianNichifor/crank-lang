@@ -1,0 +1,131 @@
+// A record with a mut slice is set again and its fields change places. A view, a task argument or a call
+// that got its place after that holds one field only; one from before holds all of the record while it is live.
+import "base:task"
+
+type S { out: mut []u8, text: []u8 }
+type G(comptime T: Type) { out: mut []T, text: []T }
+type Two { x: []u8, y: []u8, at: usize }
+type Deep { out: mut []u8, two: Two }
+
+fn first(v: []u8) -> u8 { return v[0] }
+fn part(v: []u8) -> []u8 { return v[0..1] }
+fn set(out: mut []u8, v: []u8) {
+    out[0] = out[0] + 10
+    print("set", v[0])
+}
+
+fn before() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    s = S { out: b[0..], text: a[0..] }
+    let v = s.text
+    s.out[0] = 99
+    set(mut s.out, v)
+    print("before", v[0], b[0])
+}
+
+fn dead() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    let v = s.text
+    print("dead", v[0])
+    s = S { out: b[0..], text: a[0..] }
+    s.out[0] = 99
+    print("dead", s.text[0], b[0])
+}
+
+fn each_round() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    for i in 0..4 {
+        let v = part(s.text)
+        let w = v[0..]
+        s.out[1] = 90 + i as u8
+        set(mut s.out, w)
+        set(mut s.out, s.text)
+        s = S { out: b[0..], text: a[0..] }
+        if i == 1 { s = S { out: a[0..], text: b[0..] } }
+    }
+    print("rounds", a[0], a[1], b[0], b[1])
+}
+
+fn other_paths(stop: bool) {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    let v = s.text
+    if stop {
+        s = S { out: b[0..], text: a[0..] }
+        s.out[0] = 5
+        print("stop", s.text[0], b[0])
+        return
+    }
+    s.out[0] = 99
+    print("go", v[0], a[0])
+    if v.len == 3 { s = S { out: b[0..], text: a[0..] } } else {
+        s.out[1] = 98
+        print("else", v[1], a[1])
+    }
+}
+
+fn only_reads() {
+    let a = [2]u8 { 1, 2 }
+    let b = [2]u8 { 3, 4 }
+    mut two = Two { x: a[0..], y: b[0..], at: 0 }
+    let v = two.x
+    two = Two { x: b[0..], y: a[0..], at: 1 }
+    two.at += 1
+    print("reads", v[0], two.x[0], two.at)
+}
+
+fn one_field() {
+    mut a = [2]u8 { 1, 2 }
+    let b = [2]u8 { 3, 4 }
+    let c = [2]u8 { 5, 6 }
+    mut deep = Deep { out: a[0..], two: Two { x: b[0..], y: c[0..], at: 0 } }
+    let v = deep.two.x
+    deep.two = Two { x: c[0..], y: b[0..], at: 1 }
+    deep.out[0] = 99
+    set(mut deep.out, v)
+    print("field", v[0], deep.two.x[0])
+}
+
+fn instance() {
+    mut a = [2]u64 { 1, 2 }
+    mut b = [2]u64 { 3, 4 }
+    mut s = G(u64) { out: a[0..], text: b[0..] }
+    s = G(u64) { out: b[0..], text: a[0..] }
+    let v = s.text
+    s.out[0] = 99
+    print("instance", v[0], b[0])
+}
+
+fn tasks(executor: task.Executor) -> task.Error!void {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    s = S { out: b[0..], text: a[0..] }
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let held = try spawn tasks, first(s.text)
+        s.out[0] = 99
+        print("task", try task.join(move held), b[0])
+        s = S { out: a[0..], text: b[0..] }
+        s.out[0] = 98
+        print("task", s.text[0], a[0])
+    }
+}
+
+fn main() {
+    before()
+    dead()
+    each_round()
+    other_paths(true)
+    other_paths(false)
+    only_reads()
+    one_field()
+    instance()
+    tasks(task.sequential()) catch print("no task")
+}

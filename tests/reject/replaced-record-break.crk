@@ -1,0 +1,17 @@
+// expect: E172
+// The assignment runs before a break.
+type S { out: mut []u8, text: []u8 }
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    let v = s.text
+    for i in 0..3 {
+        if i == 1 {
+            s = S { out: b[0..], text: a[0..] }
+            break
+        }
+    }
+    s.out[0] = 90
+    print(v[0])
+}

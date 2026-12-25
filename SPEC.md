@@ -1599,6 +1599,11 @@ any reassignment of the slice parameters into account. The caller pins all
 possible result origins across all return paths until the record's last use
 (E715). An argument used only for scratch contributes no result origin.
 
+Setting a record with a `mut []T` field again, `w = Out { .. }`, may let `out` write what another field
+showed before. A view, a `ref` or a task argument that was taken from a field of `w` earlier then borrows
+all that `w` can show until its last use, so `w.out[0] = 1` is E172 meanwhile. One taken after it holds
+its own field only.
+
 A view value passed to a call, the left operand of any operator, or a view field of a literal keeps
 its storage borrowed while the later arguments, the right operand or the later fields run (E172). A `mut []T` parameter may be
 assigned other storage (`out = out[1..]`). It stays writable only when that storage is reached

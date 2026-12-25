@@ -1,0 +1,18 @@
+// expect: E172
+// The same in the next round of a loop.
+import "base:task"
+type S { out: mut []u8, text: []u8 }
+fn first(v: []u8) -> u8 { return v[0] }
+fn main() -> task.Error!void {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let held = try spawn tasks, first(s.text)
+        for i in 0..2 {
+            s.out[0] = 99
+            s = S { out: b[0..], text: a[0..] }
+        }
+        print(try task.join(move held))
+    }
+}

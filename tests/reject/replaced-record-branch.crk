@@ -1,0 +1,12 @@
+// expect: E172
+// One of two branches sets s again.
+type S { out: mut []u8, text: []u8 }
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    let v = s.text
+    if b.len == 3 { print(1) } else { s = S { out: b[0..], text: a[0..] } }
+    s.out[0] = 99
+    print(v[0])
+}
