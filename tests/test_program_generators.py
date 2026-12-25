@@ -8,7 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
 from tools.checks import (arm_programs, branch_programs, channel_programs, closure_programs, dyn_programs, error_programs,  # noqa: E402
-                          module_programs, number_programs, simd_programs, task_sharing)
+                          module_programs, number_programs, order_programs, simd_programs, task_sharing)
 
 RACE = '''
 fn case_0(ex: task.Executor) -> E!void {
@@ -83,6 +83,29 @@ class ClosureProgramTests(unittest.TestCase):
             path = Path(folder) / 'main.crk'
             path.write_text(closure_programs.program(accepted), encoding='utf-8')
             self.assertEqual(interpret(checked(path))['output'].decode(), closure_programs.expected(accepted))
+
+
+class OrderProgramTests(unittest.TestCase):
+    def test_cases_repeat_and_have_every_kind_of_effect(self):
+        cases = [order_programs.Case(seed, seed) for seed in range(80)]
+        self.assertEqual([(case.text, case.printed, case.trap) for case in cases[:20]],
+                         [(case.text, case.printed, case.trap) for case in (order_programs.Case(seed, seed) for seed in range(20))])
+        self.assertTrue(any(case.trap for case in cases) and any(case.foreign for case in cases))
+        effects = {effect: sum(effect in case.text for case in cases) for effect in (
+            'fn [mut ', 'set_b(mut ', 'Shrink.shrink(', 'dyn(Move, ', 'dyn(Total, ', 'pooled(ex, ', 'gathered(ex, ', 'atomic.swap(', 'order_poke(', 'order_sum(')}
+        self.assertGreater(min(effects.values()), 0, effects)
+
+    def test_the_interpreter_agrees_with_the_model_and_a_wrong_value_is_reported(self):
+        accepted = []
+        for case in (order_programs.Case(seed, seed) for seed in range(9)):
+            if case.foreign: continue
+            with tempfile.TemporaryDirectory() as folder: refused = task_sharing.refusal(order_programs.program([case])[0], folder)
+            if refused: self.assertIn(refused[0], order_programs.EXPECTED)
+            else: accepted.append(case)
+        self.assertGreater(len(accepted), 4)
+        with tempfile.TemporaryDirectory() as folder: self.assertEqual(order_programs.run(accepted, folder, backends=()), [])
+        next(case for case in accepted if not case.trap).printed.append('wrong')
+        with tempfile.TemporaryDirectory() as folder: self.assertEqual(len(order_programs.run(accepted, folder, backends=())), 1)
 
 
 class TaskSharingTests(unittest.TestCase):
