@@ -53,7 +53,7 @@ class ProgramStartWarningTests(unittest.TestCase):
             extra = ["-o", str(Path(folder) / "out"), "--target", "native"] if command == "build" else []
             done = subprocess.run([sys.executable, str(ROOT / "crank.py"), command, str(source), *extra], capture_output=True, text=True, timeout=120)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            return [line.split(":", 1)[1] for line in (done.stdout + done.stderr).splitlines() if "W300" in line]
+            return [line.split("main.crk:", 1)[1] for line in (done.stdout + done.stderr).splitlines() if "W300" in line]
 
     def spawns(self, *names):
         return [f"let t{at} = try spawn group, {name}" for at, name in enumerate(names)]
