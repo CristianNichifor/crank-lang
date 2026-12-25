@@ -30,6 +30,7 @@ fn reason(status: u16) -> str {
         421 { return "Misdirected Request" }
         431 { return "Request Header Fields Too Large" }
         501 { return "Not Implemented" }
+        503 { return "Service Unavailable" }
         505 { return "HTTP Version Not Supported" }
         507 { return "Insufficient Storage" }
         _ { return "Error" }

@@ -7,7 +7,7 @@ HEAD, BODY, EXTRAS, NAME, ITEMS = 8192, 65536, 4096, 64, 500
 REASONS = {200: "OK", 201: "Created", 204: "No Content", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed",
            408: "Request Timeout", 411: "Length Required", 413: "Content Too Large", 417: "Expectation Failed",
            421: "Misdirected Request", 431: "Request Header Fields Too Large",
-           501: "Not Implemented", 505: "HTTP Version Not Supported", 507: "Insufficient Storage"}
+           501: "Not Implemented", 503: "Service Unavailable", 505: "HTTP Version Not Supported", 507: "Insufficient Storage"}
 TOKEN = rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
 START = re.compile(rb"(%s) ([!-~]+) HTTP/([0-9])\.([0-9])" % TOKEN)
 FIELD = re.compile(rb"(%s):([\t -~\x80-\xff]*)" % TOKEN)
@@ -36,7 +36,7 @@ def answer(status, body=b"", *, close=False, head_only=False, allow=None):
 
 
 REFUSED = {400: "malformed request", 408: "too slow", 413: "body too large", 417: "unknown expectation", 421: "no secured connection",
-           431: "head too large", 501: "not supported", 505: "not HTTP/1"}
+           431: "head too large", 501: "not supported", 503: "too busy", 505: "not HTTP/1"}
 
 
 def refusal(status): return answer(status, said(REFUSED[status]), close=True)
