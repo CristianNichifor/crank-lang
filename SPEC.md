@@ -57,8 +57,24 @@ blocked-peer test. A claim about a removed check needs emitted-code evidence.
 
 ```ebnf
 program      = { declaration } ;
-declaration  = module-line | import-line | ["export"] (record | enum-decl | context | function | foreign-function)
-             | test ;
+declaration  = module-line | import-line
+             | [visibility] (record | alias | distinct | enum-decl | error-decl | context | const
+                             | trait | function | key-policy)
+             | "export" (function | c-export) | foreign-function | impl | test ;
+visibility   = "pub" ["(" "package" ")"] ;
+alias        = "type" identifier "=" type ;
+distinct     = "distinct" "type" identifier "=" type ["{" [identifier {"," identifier}] "}"] ;
+const        = "const" identifier ":" type "=" expression ;
+error-decl   = "error" identifier "{" { error-variant [","] } "}" ;
+error-variant = "include" type | identifier ["{" named-field { [","] named-field } [","] "}"] ["=" string] ;
+trait        = "trait" identifier [":" bound] "{" { "type" identifier | signature [";"] } "}" ;
+impl         = "impl" ["(" "comptime" identifier ":" "Type" {"," "comptime" identifier ":" "Type"} ")"]
+               name "for" type ["where" constraint {"," constraint}]
+               ("{" { function } "}" | "from" "fields") ;
+constraint   = identifier ":" bound ;
+bound        = name {"+" name} ;
+key-policy   = "keypolicy" identifier "(" type ")" "{" "hash" ":" name "," "equal" ":" name "}" ;
+name         = identifier ["." identifier] ;
 record       = "type" identifier [data-params] "{" { field [","] } "}" ;
 enum-decl    = "enum" identifier [data-params] "{" { variant [","] } "}" ;
 data-params  = "(" "comptime" identifier ":" "Type" {"," "comptime" identifier ":" "Type"} ")" ;
@@ -66,21 +82,23 @@ variant      = identifier ["(" type ")" | "{" named-field { [","] named-field } 
 named-field  = identifier ":" type ;
 context      = "context" identifier "{" { field [","] } "}" ;
 field        = ["align" "(" integer ")"] identifier ":" ["mut"] type ;
-function     = "fn" identifier "(" [parameters] ")"
+function     = signature block ;
+signature    = "fn" identifier "(" [parameters] ")"
                ["->" type] ["using" identifier]
-               ["where" constraint {"," constraint}] block ;
+               ["where" constraint {"," constraint}] ;
 foreign-function = "extern" '"C"' "fn" identifier "(" [foreign-parameters] ")"
                    ["->" foreign-result] ";" ;
-c-export     = "export" "extern" '"C"' function ;
+c-export     = "extern" '"C"' function ;
 foreign-parameters = foreign-parameter {"," foreign-parameter} ;
 foreign-parameter = identifier ":" (foreign-scalar | ["mut"] "[]" type | type) ;
 foreign-scalar = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize"
                | "f32" | "f64" | "bool" ;
 foreign-result = foreign-scalar | type | "void" ;
-parameter    = ["comptime"] identifier ":" ["mut"] type ;
+parameters   = parameter {"," parameter} [","] ;
+parameter    = ["comptime"] identifier ":" ["mut" | "ref"] type ;
 test         = "test" string ["(" parameters ")"] ["traps" trap-name] block ;
-type         = identifier | "[" affine-integer "]" type | "[]" type | "!" type
-             | "Buffer" "(" type ")" | identifier "(" type {"," type} ")"
+type         = name | "[" affine-integer "]" type | "[]" type | name "!" type
+             | "Buffer" "(" type ")" | name "(" type {"," type} ")"
              | ["own"] "fn" "(" [type {"," type}] ")" ["->" type] ;
 block        = "{" { statement [";"] } "}" ;
 statement    = ("let" | "mut") identifier [":" type] "=" expression
@@ -141,6 +159,18 @@ character. `\0` is the zero byte, whatever follows it: `"\01"` is that byte and 
 A `str` always holds UTF-8, so a string whose bytes together are not
 valid UTF-8, such as `"\xff"`, is E001, also where a `[]u8` is expected. Bytes
 that are no text are an array: `[2]u8 { 'a', '\xff' }`.
+
+`pub` makes any declaration above visible to importers; `export` is the older
+spelling for functions, and the only one that gives a function to C. `export` before
+a type, constant, enum or error enum is E002.
+
+**Reserved words.** `error` and `fail` name nothing (E002). `try`, `mut` and `move`
+name a field or variant only, and so do the names of the built-in types, `IO` and
+`context` (E104, E130, E140). `fn`, `true`, `false` and the built-in functions, such as `print`,
+do not name a function (E002, E104, E108). `Host` and `stdio` do not name a local
+where they are in scope (E205). Every other word of the grammar is one only at its
+place, so a name may repeat it: `if`, `for` or `match` compile as the name of a
+local, but a statement cannot start with that name (E002). Avoid them.
 
 A bare return ends at a newline. Imports occupy a source line and use
 `import module.path.{public_name,another_name}`.
@@ -1154,7 +1184,7 @@ a use where another type is expected is E103), and an integer constant,
 local or imported, is usable as an array length. A minus and its
 literal are one number, so the lowest value of a type is a constant
 (`const M: i32 = -2147483648`). Constants and aliases are private to their module
-unless declared with `export`; an importer names them in a selective import
+unless declared with `pub` (`export` is E002 here); an importer names them in a selective import
 or reads them through the module's namespace (`limits.MAX`, also as an array
 length: `[limits.MAX]u8`; `limits.Row` for an alias), like any other export.
 Both forms emit the same code. A name the module does not export is E204, an
@@ -1663,7 +1693,7 @@ The rules are those of any owner that a deferred call takes ("Evaluation and cle
 cleanup traits are recognised by their declaring module, `base.cleanup`; a user
 trait spelled `Cleanup` is an ordinary trait. An impl outside the module that
 declares the type is E330, as is an impl for anything but a named record or
-enum, and a `drop` body that uses `try`: destruction cannot fail, so a body
+enum, and a `cleanup` body that uses `try`: destruction cannot fail, so a body
 catches its own failures. Calling `Cleanup.cleanup` from source is E333. A value
 whose type has a `Cleanup` impl, or that contains one, moved on only some paths
 to a join is E332, as is moving one from outside a loop before a `break` (move it
@@ -2688,7 +2718,8 @@ profile; `hosted` is the default.
 `core.host` holds the host capability tokens (stage 1 of
 docs/STDLIB-DESIGN.md, branch `docs/design-stdlib`). A token is an affine value
 of a `core.host` type whose fields are private: `Stream { handle: i32,
-rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
+rights: u32 }`, and `Host { stdin, stdout, stderr: Stream, files: DirectoryAccess,
+anywhere: AnywhereAccess, process: ProcessAccess }`.
 
 - **One root.** `fn main(host: Host)` (or an entry-module C export, below)
   receives the only `Host`. The entry adapter rewrites it during module resolution to `fn main()` with a local
@@ -2798,7 +2829,7 @@ Running out of storage is one error, `mem.Error` of `base:mem`:
 
 | Variant | Message | Fails with it |
 | --- | --- | --- |
-| `OutOfMemory` | `allocation failed` | `buffer`, `buffer.fill`, `buffer.reserve`, `buffer.grow`, `buffer.push`, `buffer.append`, `buffer.extend`, `clone`, `slab_reserve` and the `byte_builder_*` builtins |
+| `OutOfMemory` | `allocation failed` | `buffer`, `buffer.fill`, `buffer.reserve`, `buffer.grow`, `buffer.push`, `buffer.append`, `buffer.extend`, `clone`, `slab_reserve` and the functions of `core:byte_builder` that reserve, as `byte_builder.append_slice` |
 
 A builtin that fails in a way of its own has an enum of its own:
 
@@ -3978,10 +4009,8 @@ qualified and `value.method()` is not a call through a field.
   The table and element section exist only in modules that take a function
   value.
 
-Capturing closures are a later slice: they need an environment record whose
-ownership and lifetime follow the existing value rules, a two-word value
-(code, environment) and a decision on allocation authority for escaping
-environments; none of that is in this slice. The decisions are in
+A function value captures nothing. Literals that capture are the two forms below:
+a borrowed `ref fn` parameter and an owning `own fn` value. The decisions are in
 [docs/design/closures-design.md](docs/design/closures-design.md).
 
 ## Closures (slice 1: non-escaping literals)
@@ -4234,8 +4263,8 @@ empty storage. Existing Buffer layouts and scalar export ABI remain unchanged.
 `core:option` exports `enum Option(comptime T: Type) { None, Some(T) }`, the one
 optional value shared by libraries. `is_some(T, ref value)` tests it without
 consuming it. `unwrap_or(T, value, fallback)` returns the payload or `fallback`
-and drops the other once. `T` follows the generic data rules, so a reference or
-slice payload is rejected. `core.map.get` reports absence as `key not found`; `catch` or a
+and drops the other once. `T` follows the generic data rules: a read-only view is
+a payload, as in `Option([]u8)`, and a reference is not. `core.map.get` reports absence as `key not found`; `catch` or a
 `match` on the result handles it.
 
 ## UTF-8 library boundary
@@ -4824,15 +4853,16 @@ allocation. It can shift the remaining suffix and scan the full index.
 Ordinary `take` and `remove` fill the gap with the last entry. Reinserting
 an absent key appends it.
 
-## Nominal copyable-key policies
+## Nominal key policies
 
 `keypolicy P(K) { hash: h, equal: eq }` registers canonical checked functions
-for concrete copyable K: h(K)->u64 and eq(K,K)->bool. P is a nominal type, retained
+for concrete K: h(K)->u64 and eq(K,K)->bool. P is a nominal type, retained
 in `core.key_map.Map(K,V,P)` and `core.key_set.Set(K,P)`. Policy intrinsics lower
 to direct calls; `key_policy_check(P,K)` becomes constant true after validation.
 Invalid registrations/type pairing report E184, forbidden transitive policy
 effects E185. Hash/equality laws remain a documented caller obligation.
-See docs/reference/key-policies.md. Owning-key readonly borrowing is not provided yet.
+K may also own its storage, as `text.Text` does: hash and eq then take `ref K`.
+See docs/reference/key-policies.md.
 
 ## Structured tasks (slice C1)
 
