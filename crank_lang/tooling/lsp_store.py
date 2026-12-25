@@ -16,12 +16,25 @@ class Superseded(BaseException):
     """The analysis is not needed any more. No handler for faults of a program may take it for one."""
 
 
+class NeedsWhole(Exception):
+    """An answer does not follow from the parts of the modules (lsp_index). later: the state that was asked, if it was made of them."""
+
+    def __init__(self, later=None):
+        super().__init__("the ordinary analysis")
+        self.later = later
+
+
 class BufferStore(FaultStore):
     """A FaultStore that reads the open buffers before the disk, as the loader of the server does."""
 
     def __init__(self, entry, buffers):
         super().__init__(entry)
         self.buffers, self.from_buffers = buffers, set()
+        self.turn, self.index = 0, None  # turn: counts the checks, as a Later belongs to one of them; index: lsp_index.IndexStore
+
+    def check_modules(self):
+        self.turn += 1
+        return super().check_modules()
 
     def exists(self, path): return str(path) in self.buffers or super().exists(path)
 
@@ -70,8 +83,12 @@ class Stores:
 class Later:
     """The Analysis of a state that a store checked, made when something asks for it."""
 
+    stop = None                 # as in SymbolIndex
+    checks = lambda self: None  # told that modules are checked again, which leaves garbage
+
     def __init__(self, path, found, store, analyse, ownership):
         self.path, self.analyse, self.made = path, analyse, None
+        self.store, self.turn, self.whole = store, store.turn, False  # whole: made by the ordinary analysis
         # As in the Analysis: after a fault of the source nothing more is read.
         read = found.read if isinstance(found, Refused) else store.sources
         self.sources = {str(file): store.sources[file] for file in read}
@@ -80,11 +97,30 @@ class Later:
         for diagnostic in found.diagnostics: self.grouped.setdefault(diagnostic.token.file or path, []).append(diagnostic)
         self.loaded = not isinstance(found, Refused) or found.loaded  # whether the Analysis has a program
         self.ownership = ownership and isinstance(found, Refused)  # whether the Analysis has to find a fault of ownership again
+        self.audit = ownership  # after a save: whether the Analysis checks the permissions again as well
 
     def analysis(self):
+        """The ordinary analysis after a save, else one from the parts of the modules (lsp_index), if they are enough."""
         if self.made is None:
+            if self.audit: return self.complete()
+            try: self.made = self._from_parts()
+            except Exception: return self.complete()  # NeedsWhole, or a fault of the parts that must not cost an answer
+        return self.made
+
+    def _from_parts(self):
+        from crank_lang.tooling.lsp_index import Analysis, IndexStore, ModuleAnalysis, SymbolIndex
+        if not self.loaded: return Analysis(self.sources, None, SymbolIndex(self.sources), self.grouped)
+        if self.store.turn != self.turn: raise NeedsWhole
+        self.checks()
+        if self.store.index is None: self.store.index = IndexStore()
+        return ModuleAnalysis(self, self.store.index.index(self.store, self, self.stop))
+
+    def complete(self):
+        """The ordinary analysis."""
+        if not self.whole:
             self.made = self.analyse(self)
-            self.sources, self.texts, self.digests, self.analyse = self.made.sources, None, None, None
+            self.whole = True
+            self.sources, self.texts, self.digests, self.analyse, self.store = self.made.sources, None, None, None, None
         return self.made
 
 
@@ -98,6 +134,10 @@ class Analyses(dict):
     def get(self, entry, default=None): return finished(super().get(entry, default))
     def values(self): return map(finished, super().values())
     def items(self): return ((entry, finished(held)) for entry, held in super().items())
+
+    def from_parts(self):
+        """The states that were answered without the ordinary analysis."""
+        return [held for held in super().values() if isinstance(held, Later) and held.made is not None and not held.whole and held.loaded]
 
     def unfinished(self, entry):
         """The Analysis or the Later of an entry, or None: both have sources."""

@@ -30,7 +30,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               write_bounded_evidence, validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
-from crank_lang.backends.direct_wasm import wasm_numeric
+from crank_lang.backends.direct_wasm import wasm_error_data, wasm_numeric
 from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
 from crank_lang.backends.direct_wasm.wasm_bulk import expand_small_bulk, repeated_functions
 from crank_lang.backends.direct_wasm.wasm_cells import reuse_cells
@@ -292,6 +292,7 @@ class DirectWasmBackend:
         self.module = Module()
         self.functions = {}
         self.helpers = {}
+        self.error_data_sites = None  # wasm_error_data counts them when an error carries data
         self.numeric_forms = {}
         self.manifest = {}
         self.layouts = BackendLayouts(self.ir.records)
@@ -905,8 +906,8 @@ class DirectWasmBackend:
                 define_wasi_start(self, index)
         if self.trap_reports or self.stack_report:
             self.define_trap_report()
-        if unreferenced:
-            self.drop_functions(unreferenced)
+        dropped = unreferenced | wasm_error_data.unused(self, (f.code for index, f in emitted.items() if index not in unreferenced))
+        if dropped: self.drop_functions(dropped)
         # Every internal result returns an i32 status, nonzero on failure.
         self.module.failure_status_functions = frozenset(
             self.functions[name] for name in self.internal_results if name in self.functions)
@@ -1088,7 +1089,7 @@ class DirectWasmBackend:
         """Remove functions no code reaches and renumber the index maps."""
         mapping = self.module.remove_functions(indices)
         self.functions = {name: mapping[index] for name, index in self.functions.items() if index in mapping}
-        self.helpers = {key: mapping[index] for key, index in self.helpers.items()}
+        self.helpers = {key: mapping[index] for key, index in self.helpers.items() if index in mapping}
         self.equalities = {key: mapping[index] for key, index in self.equalities.items()}
 
     def export(self, public, symbol, index, fn, **extra):

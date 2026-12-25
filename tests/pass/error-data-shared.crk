@@ -1,0 +1,130 @@
+// Many variants that lie in memory in several ways, packed at many fails and read at many catches: Direct Wasm shares both.
+enum Word { A, B, C }
+error E {
+    Word0 { a: u32, w: Word },
+    Gap0 { a: u8, b: u32, c: bool },
+    Plain0,
+    Wide0 { v: f64 },
+    Small0 { a: i16 },
+    Float0 { i: i32, v: f32 },
+    Pair0 { a: u32, b: u32 },
+    Flag0 { on: bool },
+    Long0 { v: i64 },
+    Word1 { a: u32, w: Word },
+    Gap1 { a: u8, b: u32, c: bool },
+    Plain1,
+    Wide1 { v: f64 },
+    Small1 { a: i16 },
+    Float1 { i: i32, v: f32 },
+    Pair1 { a: u32, b: u32 },
+    Flag1 { on: bool },
+    Long1 { v: i64 },
+    Word2 { a: u32, w: Word },
+    Gap2 { a: u8, b: u32, c: bool },
+    Plain2,
+    Wide2 { v: f64 },
+    Small2 { a: i16 },
+    Float2 { i: i32, v: f32 },
+    Pair2 { a: u32, b: u32 },
+    Flag2 { on: bool },
+    Long2 { v: i64 },
+}
+fn at(n: u32) -> E {
+    match n {
+        0 { return E.Word0 { a: n, w: Word.B } }
+        1 { return E.Gap0 { a: 250, b: n + 4000000000, c: true } }
+        2 { return E.Plain0 }
+        3 { return E.Wide0 { v: 0.1 + n as f64 } }
+        4 { return E.Small0 { a: -2 - n as i16 } }
+        5 { return E.Float0 { i: -7, v: 1.5 } }
+        6 { return E.Pair0 { a: n, b: 4294967295 - n } }
+        7 { return E.Flag0 { on: n % 2 == 0 } }
+        8 { return E.Long0 { v: -9000000000 + n as i64 } }
+        9 { return E.Word1 { a: n, w: Word.B } }
+        10 { return E.Gap1 { a: 250, b: n + 4000000000, c: true } }
+        11 { return E.Plain1 }
+        12 { return E.Wide1 { v: 0.1 + n as f64 } }
+        13 { return E.Small1 { a: -2 - n as i16 } }
+        14 { return E.Float1 { i: -7, v: 1.5 } }
+        15 { return E.Pair1 { a: n, b: 4294967295 - n } }
+        16 { return E.Flag1 { on: n % 2 == 0 } }
+        17 { return E.Long1 { v: -9000000000 + n as i64 } }
+        18 { return E.Word2 { a: n, w: Word.B } }
+        19 { return E.Gap2 { a: 250, b: n + 4000000000, c: true } }
+        20 { return E.Plain2 }
+        21 { return E.Wide2 { v: 0.1 + n as f64 } }
+        22 { return E.Small2 { a: -2 - n as i16 } }
+        23 { return E.Float2 { i: -7, v: 1.5 } }
+        24 { return E.Pair2 { a: n, b: 4294967295 - n } }
+        25 { return E.Flag2 { on: n % 2 == 0 } }
+        26 { return E.Long2 { v: -9000000000 + n as i64 } }
+        _ { return E.Plain0 }
+    }
+}
+fn number(n: u32, site: u32) -> E!u32 {
+    if site == 0 { fail at(n) }
+    if site == 1 { fail at(n) }
+    if site == 2 { fail at(n) }
+    if site == 3 { fail at(n) }
+    if site == 4 { fail at(n) }
+    if site == 5 { fail at(n) }
+    return n
+}
+fn nothing(n: u32, site: u32) -> E!void {
+    if site == 0 { fail at(n) }
+    if site == 1 { fail at(n) }
+    if site == 2 { fail at(n) }
+}
+fn text(n: u32) -> E!str { fail at(n) }
+fn show(e: E) {
+    match e {
+        E.Word0 { a, w } { print("Word0", a, w) }
+        E.Gap0 { a, b, c } { print("Gap0", a, b, c) }
+        E.Plain0 { print("Plain0") }
+        E.Wide0 { v } { print("Wide0", f64_to_bits(v)) }
+        E.Small0 { a } { print("Small0", a) }
+        E.Float0 { i, v } { print("Float0", i, f32_to_bits(v)) }
+        E.Pair0 { a, b } { print("Pair0", a, b) }
+        E.Flag0 { on } { print("Flag0", on) }
+        E.Long0 { v } { print("Long0", v) }
+        E.Word1 { a, w } { print("Word1", a, w) }
+        E.Gap1 { a, b, c } { print("Gap1", a, b, c) }
+        E.Plain1 { print("Plain1") }
+        E.Wide1 { v } { print("Wide1", f64_to_bits(v)) }
+        E.Small1 { a } { print("Small1", a) }
+        E.Float1 { i, v } { print("Float1", i, f32_to_bits(v)) }
+        E.Pair1 { a, b } { print("Pair1", a, b) }
+        E.Flag1 { on } { print("Flag1", on) }
+        E.Long1 { v } { print("Long1", v) }
+        E.Word2 { a, w } { print("Word2", a, w) }
+        E.Gap2 { a, b, c } { print("Gap2", a, b, c) }
+        E.Plain2 { print("Plain2") }
+        E.Wide2 { v } { print("Wide2", f64_to_bits(v)) }
+        E.Small2 { a } { print("Small2", a) }
+        E.Float2 { i, v } { print("Float2", i, f32_to_bits(v)) }
+        E.Pair2 { a, b } { print("Pair2", a, b) }
+        E.Flag2 { on } { print("Flag2", on) }
+        E.Long2 { v } { print("Long2", v) }
+    }
+}
+fn first(n: u32) {
+    let _n = number(n, n % 6) catch |e| {
+        show(e)
+        return
+    }
+}
+fn second(n: u32) {
+    let _t = text(n) catch |e| {
+        show(e)
+        return
+    }
+}
+fn main() {
+    for n in 0 as u32..28 {
+        first(n)
+        second(n)
+        nothing(n, n % 3) catch |e| show(e)
+        let held = number(n, 1)
+        print(held == number(n, 2), nothing(n, 0) == nothing(n + 1, 1))
+    }
+}

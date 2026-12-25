@@ -176,9 +176,15 @@ class ScalarAnalysisReuseTests(unittest.TestCase):
                 assert 'wrapper' in calls
                 parity(changed_body)
 
+                # An inner call may change the local that the outer call lends.
                 mutable_good = path.read_text()
                 path.write_text(mutable_good.replace(
                     'bump(i32,mut y,1)', 'bump(i32,mut y,bump(i32,mut y,1))'))
+                parity(session.compile(path))
+                parity(session.compile(path))
+
+                path.write_text(mutable_good.replace('mut y=x return bump(i32,mut y,1)',
+                    'mut y=[1]i32{x} return bump(i32,mut y[0],bump(i32,mut y[0],1))'))
                 good_entries = session._entries
                 def diagnostic(compile):
                     try:

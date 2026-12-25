@@ -155,6 +155,7 @@ class MsvcBlockTests(unittest.TestCase):
         import re
         block, names = msvc_block(), set()
         for header in RUNTIME.parent.glob("*.h"):
+            if header.name == "c_wasi_stack_report.h": continue  # Wasm assembly, in debug --wasi modules alone
             for line in header.read_text().splitlines():
                 # Wasm imports and exports never reach MSVC.
                 if "import_module" in line or "export_name" in line: continue

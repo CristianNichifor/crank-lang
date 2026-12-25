@@ -7,7 +7,7 @@ conservative about branches, loops, fields of the same root, and ambient context
 from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, dyn_loan_result, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from crank_lang.semantics.arena_provenance import scc_order
 from crank_lang.semantics.liveness import effective_live, expression_children
-from crank_lang.semantics.ownership import owns
+from crank_lang.semantics.ownership import affine, owns
 from crank_lang.semantics.task_loans import TaskTypes, every as every_node, check as check_task_loans, join as join_task, lend as lend_to_task
 
 TEMPORARY = -1
@@ -54,6 +54,8 @@ class Origins:
         self.refused = set()  # functions whose checks failed while summaries were read (read_once)
         # Lent roots the argument being checked may read (Checker.mark_settled_read).
         self.settled = frozenset()
+        # A name -> the lent roots that argument may also write, through this name only (lent_again).
+        self.rewritten = {}
         self.drops = {}  # drops_view's answer per type
         self.task_types = TaskTypes(ir.records, ir.closure_environments)
         self.ir_drops = any(record.attrs.get("drop") for record in ir.records.values())
@@ -524,10 +526,35 @@ class Origins:
     def lent_roots(self, place):
         """reached_roots for an argument of a call, also for a field of a record with views. No view points
         into the record that holds it, so the call reaches the record, and what its views borrow, only through
-        that field. The checker marks no field that can write its view (lent_whole)."""
+        that field, also a mut []T one: nothing else in the record reaches what it can write (lent_apart)."""
         anchor = self.place_chain(place)[-1][0]
         if anchor in self.view_records and anchor not in self.mut_results: return self.views[anchor] | {anchor}
         return self.reached_roots(place)
+
+    def lent_again(self, lenders, exclusive):
+        """What a settled_write argument may change: for each name, the roots that the earlier arguments of
+        its call lend through that name alone, and what the outer call allows beside them. lenders holds the
+        place, the parameter and the roots of each earlier argument that may be written."""
+        taken = {}
+        for place, parameter, roots in lenders:
+            name = self.fixed_owner(place, parameter)
+            for root in roots | {self.place_identity(place)}: taken.setdefault(root, set()).add(name)
+        found = {name: roots - taken.keys() for name, roots in self.rewritten.items()}
+        for root, names in taken.items():
+            name = next(iter(names))
+            if len(names) == 1 and name is not None and (root not in exclusive or root in self.rewritten.get(name, ())):
+                found[name] = found.get(name, frozenset()) | {root}
+        return found
+
+    @staticmethod
+    def fixed_owner(node, parameter):
+        """The name of a mut argument that is a name or a field path of it, without an index: no write through
+        the name moves or frees that place. None for a slice, a trait view and an allocator, which are passed
+        as what they point to."""
+        ty = parameter.attrs["type"] if parameter else node.attrs["resolved"]
+        if ty.name in {"slice", "ref", "Allocator"} or parameter and parameter.attrs.get("dyn_trait") or ty != node.attrs["resolved"]: return None
+        while node.kind == "member": node = node.children[0]
+        return node.attrs.get("binding") if node.kind == "name" else None
 
     def check_read(self, roots, exclusive, node):
         self.check_iteration_access(roots, node)
@@ -609,8 +636,9 @@ class Origins:
             self.fail("E172", f"Cannot mutate or move {names()} while the slice {out} refers to it", node,
                       f"{out} is used again later, and setting it again does not end that use. Make every change of {own} first and set {out} "
                       f"after the last one; until then lend {own} to one call at a time, as in fill(mut {own}{lent}).")
+        again = self.rewritten.get(through, frozenset()) if self.rewritten else frozenset()
         if roots & (self.loans(node) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
-                    | (exclusive - self.excused(roots & exclusive, node))):
+                    | (exclusive - again - self.excused(roots & exclusive, node))):
             holders = {}
             self.loans(node, holders)
             holder = min((key for key, sources in holders.items() if roots & sources), default=None)
@@ -656,11 +684,11 @@ class Origins:
         return node.kind != "static_table"
 
     def move_writes(self, identity, ty, roots):
-        # Moving an owner with read-only views invalidates its own storage.
+        # Moving an owner or a host token with read-only views invalidates its own storage.
         # The referents are still read (and lent to the new owner). Keep the
         # whole-root check when either side can write through a shared view.
         if (identity not in self.view_records or not self.view_record(ty)
-                or not owns(ty, self.ir.records) or self.writes_through(ty)):
+                or not affine(ty, self.ir.records) or self.writes_through(ty)):
             return roots
         for other in self.live & self.active - {identity}:
             if other in self.redirects and roots & self.redirects[other][0]: return roots
@@ -866,8 +894,8 @@ class Origins:
         # a nested call sees every outer root as whole.
         outer_partial, outer_held_partial = self.partial, self.held_partial
         self.partial, self.held_partial = {}, {}
-        outer_settled, outer_waiting = self.settled, self.waiting
-        actual_origins = []
+        outer_settled, outer_waiting, outer_rewritten = self.settled, self.waiting, self.rewritten
+        actual_origins, lenders = [], []
         type_operand = TYPE_OPERAND_POSITIONS.get(name)
         parameters = self.parameter_facts(name, function) if function else None
         changes_first = name in FIRST_ARGUMENT_MUTATORS
@@ -889,8 +917,13 @@ class Origins:
                 # Nothing is written through the earlier mut arguments before
                 # the callee starts; check_write still refuses any write here.
                 self.settled = outer_settled | (writes - exclusive)
+            if argument.attrs.get("settled_write"): self.rewritten = self.lent_again(lenders, exclusive)
+            elif outer_rewritten and lenders:
+                # What this call lends is not free for its other arguments, whatever the outer call allows.
+                lent = set().union(*(roots for _, _, roots in lenders))
+                self.rewritten = {name: roots - lent for name, roots in outer_rewritten.items()}
+                if not argument.attrs.get("settled_read"): self.settled = outer_settled - lent
             roots = self.expression(actual, seen_held, seen_writes)
-            self.settled = outer_settled
             actual_origins.append(roots)
             if writes_trait:
                 # Pin the descriptor as well as its backing storage. A loan
@@ -908,6 +941,7 @@ class Origins:
                     if self.enforce and roots & (held | writes):
                         self.fail("E172", "Exclusive trait arguments overlap another live loan", argument)
                     writes.update(roots)
+                    lenders.append((actual, parameter, roots))
                 else:
                     self.check_read(roots, writes, argument)
                     held.update(roots)
@@ -918,8 +952,11 @@ class Origins:
                 self.calling = outer_calling
                 if base is not None or span_writes: self.track_spans(span_writes, roots, writes, base)
                 place = self.node_path(actual) if self.field_argument(actual) else None
+                # The outer call lets this argument change these roots, so only this call's own loans count.
+                again = outer_rewritten.get(place[0], frozenset()).difference(*(lent for _, _, lent in lenders)) if outer_rewritten and place else ()
+                lenders.append((actual, parameter, roots))
                 for root in roots:
-                    if place is not None and place[1] and root in self.lent_roots(place) and (root not in writes or root in self.partial):
+                    if place is not None and place[1] and root in self.lent_roots(place) and (root not in writes or root in self.partial or root in again):
                         self.partial[root] = self.partial.get(root, ()) + (place,)
                     else:
                         self.partial.pop(root, None)
@@ -937,6 +974,7 @@ class Origins:
                             self.held_partial.pop(root, None)
                     held.update(roots)
                 if self.ir_drops: self.wait(actual, roots)
+            self.settled, self.rewritten = outer_settled, outer_rewritten
         self.partial, self.held_partial, self.waiting = outer_partial, outer_held_partial, outer_waiting
         if self.enforce and "task_spawn" in node.attrs: lend_to_task(self, node, function, arguments, actual_origins)
         if function and function.attrs.get("using"):
@@ -1503,12 +1541,12 @@ class Origins:
         not reported: run checks the function again in its fixed order, so the first error stays the
         same. Such a function is read for its summary alone, now and in any later round."""
         function = self.ir.functions[name]
-        outer = self.settled, self.waiting, self.calling, self.rebinding, self.statement
+        outer = self.settled, self.waiting, self.calling, self.rebinding, self.statement, self.rewritten
         self.enforce = True
         try:
             return self.analyze_function(function), True
         except Fault:
-            self.settled, self.waiting, self.calling, self.rebinding, self.statement = outer
+            self.settled, self.waiting, self.calling, self.rebinding, self.statement, self.rewritten = outer
             self.refused.add(name)
         finally:
             self.enforce = False

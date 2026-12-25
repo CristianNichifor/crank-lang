@@ -1,0 +1,179 @@
+// Every Cleanup body prints how many allocations are still live, so the output shows where
+// the plain buffers around it are released on each way out of a block.
+import "base:mem"
+import "base:cleanup"
+
+error Low { include mem.ArenaError, include task.Error, Body }
+
+type Loud { id: i64 }
+impl cleanup.Cleanup for Loud {
+    fn cleanup(self: mut Self) { print("drop", self.id, live_allocations()) }
+}
+type Full { id: i64, bytes: Buffer(u8) }
+impl cleanup.Cleanup for Full {
+    fn cleanup(self: mut Self) { print("full", self.id, live_allocations()) }
+}
+type Pair { first: Buffer(u8), second: Buffer(u8) }
+type Mixed { first: Buffer(u8), loud: Loud, second: Buffer(u8) }
+enum Slot { Free, Held(Buffer(u8)) }
+
+fn bytes(how: i64) -> Low!Buffer(u8) {
+    if how == 1 { fail Low.Body }
+    mut heap = system_allocator()
+    return try buffer(u8, mut heap, 8)
+}
+fn loud(id: i64) -> Loud { return Loud { id: id } }
+fn step(how: i64) -> Low!i64 {
+    if how == 1 { fail Low.Body }
+    return how
+}
+fn see(a: ref Buffer(u8), l: ref Loud, b: ref Buffer(u8)) -> i64 { return l.id * 100 + a.len as i64 + b.len as i64 }
+
+fn exits(how: i64) -> Low!i64 {
+    let a = try bytes(0)
+    let l = loud(1)
+    let b = try bytes(0)
+    defer print("defer", see(a, l, b), live_allocations())
+    if how == 0 { return 5 }
+    if how == 1 { fail Low.Body }
+    if how == 2 { print(try step(1)) }
+    if how == 3 { return b.len as i64 }
+    return 6
+}
+fn loops(how: i64) -> Low!i64 {
+    mut sum = 0 as i64
+    for i in 0..3 as i64 {
+        let a = try bytes(0)
+        let l = loud(20 + i)
+        let b = try bytes(0)
+        defer print("turn", see(a, l, b))
+        if i == how { continue }
+        if i == how + 1 { break }
+        sum += i
+    }
+    return sum
+}
+fn moved(how: i64) -> Low!i64 {
+    let a = try bytes(0)
+    let l = loud(30)
+    let kept = try bytes(0)
+    let c = move a
+    let m = loud(31)
+    let pair = Pair { first: move c, second: try bytes(0) }
+    let n = loud(32)
+    if how > 0 { print(try step(how)) }
+    print(pair.first.len, kept.len, l.id, m.id, n.id)
+    return 1
+}
+fn aggregates(how: i64) -> Low!i64 {
+    let slot = Slot.Held(try bytes(0))
+    let f = Full { id: 40, bytes: try bytes(0) }
+    let mixed = Mixed { first: try bytes(0), loud: loud(41), second: try bytes(0) }
+    let left = try bytes(0)
+    let right = try bytes(0)
+    let row = [2]Buffer(u8) {move left, move right}
+    let last = loud(42)
+    print(try step(how))
+    print(f.bytes.len, mixed.first.len, row[0].len, last.id)
+    match borrow slot { Slot.Free { print("free") } Slot.Held(b) { print(b.len) } }
+    return 1
+}
+fn params(a: Buffer(u8), l: Loud, b: Buffer(u8), how: i64) -> Low!i64 {
+    let own = try bytes(0)
+    print(try step(how))
+    return see(a, l, b) + own.len as i64
+}
+fn call(how: i64) -> Low!i64 {
+    let outer = try bytes(0)
+    let got = try params(try bytes(0), loud(50), try bytes(0), how)
+    return got + outer.len as i64
+}
+fn replaced(how: i64) -> Low!i64 {
+    let a = try bytes(0)
+    let l = loud(60)
+    mut pair = Pair { first: try bytes(0), second: try bytes(0) }
+    let m = loud(61)
+    pair.second = try bytes(0)
+    print(try step(how))
+    print(a.len, pair.second.len, l.id, m.id)
+    return 1
+}
+fn taken(how: i64) -> Low!i64 {
+    let slot = Slot.Held(try bytes(0))
+    let l = loud(70)
+    match move slot {
+        Slot.Free { print("free") }
+        Slot.Held(b) {
+            let m = loud(71)
+            let c = try bytes(0)
+            print(try step(how))
+            print(b.len, c.len, m.id)
+        }
+    }
+    let Pair { first, second } = Pair { first: try bytes(0), second: try bytes(0) }
+    let m = loud(72)
+    print(try step(how - 1))
+    print(first.len, second.len, l.id, m.id)
+    return 1
+}
+fn made(how: i64) -> Low!Pair {
+    let a = try bytes(0)
+    let l = loud(80)
+    let b = try bytes(0)
+    let extra = try bytes(0)
+    print(try step(how), l.id, extra.len)
+    let pair = Pair { first: move a, second: move b }
+    if how == 2 { return move pair }
+    let Pair { first, second } = move pair
+    let spare = try bytes(how - 3)
+    print(spare.len)
+    return Pair { first: move second, second: move first }
+}
+fn arenas(how: i64) -> Low!i64 {
+    mut heap = system_allocator()
+    mut arena = try arena(mut heap, 256)
+    let l = loud(90)
+    let a = try buffer(u8, mut arena, 8)
+    let m = loud(91)
+    print(try step(how))
+    print(a.len, l.id, m.id)
+    return 1
+}
+fn give(b: Buffer(u8), how: i64) -> Low!Buffer(u8) {
+    print("task", b.len, try step(how))
+    return move b
+}
+fn tasks(how: i64) -> Low!i64 {
+    let outer = try bytes(0)
+    let l = loud(100)
+    let after = try bytes(0)
+    try task_scope s = task.scope(task.sequential(), task.Policy.join_all) {
+        let a = try bytes(0)
+        let m = loud(101)
+        let gift = try bytes(0)
+        let t = try spawn s, give(move gift, how - 1)
+        let c = try bytes(0)
+        print(try step(how))
+        let got = try task.join(move t)
+        print(a.len, got.len, c.len, m.id)
+    }
+    print(outer.len, after.len, l.id)
+    return 1
+}
+fn main() {
+    for how in 0..5 as i64 { print("exits", how, exits(how) catch -1, live_allocations()) }
+    for how in 0..3 as i64 { print("loops", how, loops(how) catch -1, live_allocations()) }
+    for how in 0..3 as i64 {
+        print("moved", how, moved(how) catch -1, live_allocations())
+        print("aggregates", how, aggregates(how) catch -1, live_allocations())
+        print("call", how, call(how) catch -1, live_allocations())
+        print("replaced", how, replaced(how) catch -1, live_allocations())
+        print("taken", how, taken(how) catch -1, live_allocations())
+        print("tasks", how, tasks(how) catch -1, live_allocations())
+        print("arenas", how, arenas(how) catch -1, live_allocations())
+    }
+    for how in 1..5 as i64 {
+        let pair = made(how) catch { print("made", how, "fails", live_allocations()) continue }
+        print("made", how, pair.first.len, live_allocations())
+    }
+}

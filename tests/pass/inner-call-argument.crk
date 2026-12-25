@@ -1,0 +1,89 @@
+// An inner call may change the record whose field the outer call is about to change. Arguments are evaluated
+// left to right and a mut argument is the address of its place, so the outer call sees what the inner call left.
+import "base:mem"
+
+type Inner { at: usize, own: Buffer(u8) }
+type Parser { out: Buffer(u8), at: usize, inner: Inner, size: [2]usize }
+type Reader { text: []u8, out: Buffer(u8), at: usize }
+type Pos { line: usize, column: usize }
+enum Item { Number(usize), End }
+
+fn filled(n: usize, value: u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    return try buffer.fill(mut heap, n, value)
+}
+
+fn push(out: mut Buffer(u8), value: u8) -> mem.Error!void { try buffer.push(mut out, value) }
+
+// Replaces the buffer and the record that the outer call lends.
+fn next(p: mut Parser) -> mem.Error!u8 {
+    p.at += 1
+    p.out = try filled(20, p.at as u8)
+    p.inner = Inner { at: p.at * 10, own: try filled(2, 9) }
+    return p.at as u8
+}
+
+fn read(r: mut Reader) -> u8 {
+    r.at += 1
+    return r.text[r.at - 1]
+}
+
+fn step(at: mut usize) -> usize { at += 1 return at }
+fn where(p: mut Parser) -> Pos { p.at += 1 return Pos { line: p.at, column: p.size[1] } }
+fn count(p: ref Parser) -> usize { return p.out.len }
+fn scale(to: mut usize, by: usize) { to = to * 10 + by }
+fn jump(to: mut usize, pos: Pos) { to = to * 100 + pos.line * 10 + pos.column }
+fn both(a: mut usize, b: usize, c: mut usize, d: usize) { a = a * 10 + b c = c * 10 + d }
+fn after(value: usize, to: mut usize) { to = to * 10 + value }
+fn name(item: mut Item, by: usize) -> usize {
+    match item {
+        Item.Number(n) { return n * 10 + by }
+        Item.End { return by }
+    }
+}
+fn change(item: mut Item) -> usize { item = Item.Number(4) return 2 }
+
+fn fields(p: mut Parser) -> mem.Error!void {
+    try push(mut p.out, try next(mut p))
+    print(p.out.len, p.out[0], p.out[20])
+    try buffer.push(mut p.out, try next(mut p))
+    print(p.out.len, p.out[0], p.out[20])
+    try push(mut p.inner.own, try next(mut p))
+    print(p.inner.own.len, p.inner.own[2])
+    scale(mut p.inner.at, try next(mut p) as usize)
+    print(p.inner.at)
+    jump(mut p.at, where(mut p))
+    print(p.at)
+    scale(mut p.at, count(p))
+    print(p.at)
+    p.at = 1
+    both(mut p.at, step(mut p.at), mut p.inner.at, step(mut p.size[1]))
+    print(p.at, p.inner.at, p.size[1])
+    after(step(mut p.at), mut p.at)
+    print(p.at)
+}
+
+fn numbers(n: mut usize) {
+    scale(mut n, step(mut n))
+    scale(mut n, step(mut n) + step(mut n))
+    scale(mut n, n + step(mut n))
+}
+
+fn main() -> mem.Error!void {
+    mut p = Parser { out: try filled(1, 1), at: 0, inner: Inner { at: 1, own: try filled(1, 1) }, size: [2]usize { 1, 2 } }
+    try fields(mut p)
+    mut n: usize = 1
+    numbers(mut n)
+    scale(mut n, step(mut n))
+    print(n)
+    let text = filled(3, 65) catch return
+    let shown = view(text)
+    mut r = Reader { text: shown, out: try filled(1, 1), at: 0 }
+    try push(mut r.out, read(mut r))
+    print(r.out[1], r.at)
+    mut item = Item.End
+    print(name(mut item, change(mut item)))
+    mut bytes = try filled(3, 5)
+    try buffer.push(mut bytes, buffer.pop(mut bytes) catch 0)
+    print(bytes.len)
+}

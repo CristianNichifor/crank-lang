@@ -1,0 +1,18 @@
+// expect: E172
+// A captured reference keeps the storage it names borrowed for the call.
+type Inner { id: i32, data: Buffer(i32) }
+type Outer { count: i32, inner: Inner }
+
+fn inner(o: ref Outer) -> ref Inner { return ref o.inner }
+fn end(o: Outer) -> i32 { return o.count }
+fn after(f: ref fn(i32) -> i32, o: Outer) -> i32 {
+    let n = end(move o)
+    return f(n)
+}
+fn main() {
+    mut heap = system_allocator()
+    let data = buffer.fill(mut heap, 2, 30 as i32) catch { return }
+    let o = Outer { count: 1, inner: Inner { id: 3, data: move data } }
+    let r = inner(ref o)
+    print(after(fn [ref r](n: i32) -> i32 { return r.id + n }, move o))
+}

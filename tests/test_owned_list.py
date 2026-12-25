@@ -148,12 +148,13 @@ class OwnedListTests(unittest.TestCase):
 
     def test_capacity_inspection_preserves_mutable_argument_exclusion(self):
         for body, code in [
-            ('return consume(mut rows,buffer.capacity(rows)+consume(mut rows,0))', 'E112'),
+            ('return change(mut rows[0].b,buffer.capacity(rows)+consume(mut rows,0))', 'E112'),
             ('let b=[2]u8{1,2} return buffer.capacity(b)', 'E122'),
         ]:
             with self.subTest(body=body), self.assertRaises(Fault) as err:
                 self.check_module('error Error { Failed }\ntype Item {b:Buffer(u8)} '
                                   'fn consume(rows:mut Buffer(Item),cap:usize)->usize {return cap} '
+                                  'fn change(bytes:mut Buffer(u8),cap:usize)->usize {return cap} '
                                   f'fn use(rows:mut Buffer(Item))->Error!usize {{{body}}}')
             self.assertEqual(err.exception.diagnostic.code, code)
 

@@ -298,6 +298,10 @@ in one process. Slice E puts it on disk and behind `crank check`.
   diagnostics of one faulty module, while its last sound form stands in for its importers
   (`module_faults.py`). Two faulty modules, a changed interface and messages that depend on the whole
   program still go to the ordinary check.
+- The language server keeps what each module resolves (`tooling/lsp_index.py`) and makes that of the edited
+  module again; places in the edited file move with their declaration. Where an answer does not follow from
+  that, as for copies on which modules differ, effects and renames, the ordinary check of the program gives it.
+  The ordinary check also runs after a save, to find a wrong store.
 - A module keeps its number for the life of the store.
 - A module with a file per target is checked whole: its files are compared with each other, and
   `crank check` checks such a program for each target.

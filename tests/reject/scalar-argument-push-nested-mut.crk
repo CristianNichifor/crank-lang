@@ -4,7 +4,8 @@ import "base:mem"
 fn pop(xs: mut Buffer(i32)) -> i32 { return buffer.pop(mut xs) catch 0 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    mut xs = try buffer.fill(mut heap, 3, 1)
-    try buffer.push(mut xs, pop(mut xs))
+    mut rows = try buffer.reserve(Buffer(i32), mut heap, 1)
+    try buffer.push(mut rows, try buffer.fill(mut heap, 3, 1))
+    try buffer.push(mut rows[0], pop(mut rows[0]))
     return
 }

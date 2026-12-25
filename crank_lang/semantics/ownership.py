@@ -29,6 +29,11 @@ def owns(ty, records):
                 pending.append(held.name)
     return False
 
+def owning_fields(ty, records):
+    """The fields of a record type that own storage themselves."""
+    record = records.get(ty.name)
+    return [f.value for f in record.children if owns(f.attrs["type"], records)] if record is not None and record.kind == "type" else []
+
 def affine(ty, records):
     """Owners, host tokens and inline atomic cells. Copying a cell would bypass its atomic operations."""
     if ty.name in {"ref", "slice"} or ty.size == "id": return False
@@ -245,11 +250,22 @@ class Ownership:
         for name in sorted(set(self.env)-self.discharged):
             ty,live,borrowed=self.env[name]
             if live and not borrowed and leaks(ty):
-                raise Fault("E331",f"{name!r} must be consumed, but {where} leaves it open",n.token,
-                            f"Register its release right after it is opened, as in defer fs.discard(move {name}) for a File, or end it before this line.")
+                raise Fault("E331",f"{name!r} must be consumed, but {where} leaves it open",n.token,self.release_help(name,ty))
         if self.pending:
             raise Fault("E331",f"A value that must be consumed is already an operand here, and {where} leaves it open",n.token,
                         "Evaluate the fallible operand first, on a line of its own.")
+    def release_help(self,name,ty):
+        """How to release what holds a host token on every path. A deferred call moves nothing that owns storage."""
+        if not owns(ty,self.ir.records):
+            return f"Register its release right after it is opened, as in defer fs.discard(move {name}) for a File, or end it before this line."
+        owner=next(iter(owning_fields(ty,self.ir.records)),None)
+        shown=f"{name!r} also owns storage{f' in {owner}' if owner else ''}, so a deferred call cannot move it."
+        record=self.ir.records.get(ty.name)
+        if owner is None or record.attrs.get("drop") or any(field.attrs.get("private") for field in record.children): return f"{shown} End it before a line that may leave the function."
+        fields=[field.value for field in record.children]
+        held=next(field.value for field in record.children if self.must_consume.leaks_on_try(field.attrs["type"]))
+        return (f"{shown} Take it apart right after it is opened, as in let {ty.name.split('.')[-1]} {{ {', '.join(fields)} }} = move {name}, "
+                f"and register the release of {held}.")
     def operand(self,n,consume):
         """One of several operands; a later one that propagates would abandon a host token moved here."""
         self.expr(n,consume)
@@ -486,7 +502,14 @@ class Ownership:
                 # A host token has no storage for the exit to free after the defers, so a deferred
                 # call may consume it: it stays usable, but not movable, until this block ends.
                 taken={name for name in old if old[name]!=self.env[name]}
-                if any(owns(old[name][0],self.ir.records) for name in taken): self.fail(n,"Deferred calls may borrow owners but cannot move them")
+                for name in sorted(taken):
+                    ty=old[name][0]
+                    if not owns(ty,self.ir.records): continue
+                    consumed=self.must_consume
+                    if consumed is not None and consumed.leaks_on_try(ty): hint=self.release_help(name,ty)
+                    elif consumed is not None and consumed(ty): hint=f"{name!r} owns storage: consume it in a call before each exit of this block."
+                    else: hint=f"{name!r} is released when this block ends, after its deferred calls: lend it to the call instead."
+                    raise Fault("E160","Deferred calls may borrow owners but cannot move them",n.token,hint)
                 self.env=old
                 # The token ends with this block, so a later use is told which deferred call took it.
                 for name in taken:

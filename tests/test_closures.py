@@ -39,6 +39,27 @@ class ClosureTests(unittest.TestCase):
                 lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
                 self.assertEqual(lines, EXPECTED)
 
+    def test_captures_a_local_that_is_a_reference(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend,
+                                         str(ROOT / 'tests' / 'pass' / 'closure-reference-local.crk')],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                lines = [line for line in result.stdout.splitlines() if not line.startswith('[')]
+                self.assertEqual(lines, ['71', '67', '13', '7', '11', '5 7'])
+
+    def test_two_literals_of_one_call_are_two_functions(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend,
+                                         str(ROOT / 'tests' / 'pass' / 'closure-two-literals.crk')],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], ['205'])
+
+    def test_a_report_calls_every_literal_a_closure(self):
+        from crank_lang.semantics.host_uses import readable
+        for name in ('closure3__main', 'closure3_1__main'): self.assertEqual(readable(name), 'closure')
+
     def test_aggregate_and_error_signatures(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
@@ -66,7 +87,7 @@ class ClosureTests(unittest.TestCase):
                 self.assertEqual([d.code for d in diagnostics][:1], [code])
 
     def test_short_form_runs_on_four_backends(self):
-        expected = {'closure-short.crk': ['1 2', '2 1', '3 3', '16', '5 8', '16', '16', '4 9', '60', '18', '-1', '7 8', '2'],
+        expected = {'closure-short.crk': ['1 2', '2 1', '3 3', '16', '5 8', '10', '10', '4 9', '60', '18', '-1', '7 8', '2'],
                     'closure-short-escaping.crk': ['11 10 -1', 'quiet 2', '5', '10']}
         for name, lines in expected.items():
             for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):

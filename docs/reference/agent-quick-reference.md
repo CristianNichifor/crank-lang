@@ -204,7 +204,9 @@ See [stored views](stored-views.md).
 
 One call can also borrow different fields of one record, as in
 `scan(mut p.tokens, p.text[p.at..], mut p.count)`, also when the record holds
-views. A `mut []T` field is lent with the whole record (E112).
+views or a `mut []T` field: `put(mut w.out, mut w.at)`.
+An inner call may change the record first, as in `push(mut p.out, try next(mut p))`,
+when it returns plain data and the outer argument has no index.
 
 ## Closures and `ref fn`
 

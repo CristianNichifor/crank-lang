@@ -1,0 +1,8 @@
+// Two literals of one call are two functions, also when their types are the same.
+type P { a: i32, b: i32 }
+fn two(f: ref fn(i32) -> i32, g: ref fn(i32) -> i32) -> i32 { return f(1) * 100 + g(1) }
+fn main() {
+    let p = P { a: 1, b: 2 }
+    let q = P { a: 3, b: 4 }
+    print(two(fn [ref p](n: i32) -> i32 { return p.a + n }, fn [ref q](n: i32) -> i32 { return q.b + n }))
+}

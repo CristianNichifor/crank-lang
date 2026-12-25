@@ -1,0 +1,7 @@
+// expect: E172
+// An argument that stays in use for the call may not change below the callee.
+type Parser { out: Buffer(u8), at: usize }
+fn next(p: mut Parser) -> usize { p.at += 1 return p.at }
+fn show(at: mut usize, out: ref Buffer(u8), by: usize) { at = out.len + by }
+fn step(p: mut Parser) { show(mut p.at, p.out, next(mut p)) }
+fn main() {}

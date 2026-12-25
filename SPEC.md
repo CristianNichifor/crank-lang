@@ -445,7 +445,7 @@ the element of an active `for mut item in p.left`). Places under an element
 alias compare at the innermost alias both share, so `add(mut pair.count,
 pair.left[0])` and `swap(mut item, mut p.count)` are admitted. Paths are tracked only for
 the call's own arguments: a call nested inside an argument sees each outer
-root whole. An argument that reaches the whole root (`p`), the same or a
+root whole, unless it is an inner call that may change the root (below). An argument that reaches the whole root (`p`), the same or a
 prefix path overlaps, unless it is a settled read (below): E112 in the
 checker, E172 in the origin checker.
 
@@ -453,9 +453,14 @@ The same holds for a record with view fields: `scan(mut p.tokens, p.text)` lends
 a buffer of `p` beside the text `p` borrows. A view field never points into the
 record that holds it, so nothing the callee does to `tokens` can move or free
 what `text` shows. What the views borrow stays pinned: `scan(mut p.tokens, mut
-source)` overlaps when `p.text` is a view of `source`. A `mut []T` field can be
-written through and is lent with the whole record (E112), and so is any field of
-a record with a trait view or, in a generic body, a type parameter. An index operand
+source)` overlaps when `p.text` is a view of `source`. A `mut []T` field is lent by
+itself too: `put(mut w.out, mut w.at)`, `put(mut w.out, w.text)`. No other field
+reaches what it can write, because a record in which two fields would do so is
+refused when it is made or changed (E172), its view fields are fixed (E245), it is
+never stored in another value (E713) and never has a field that owns what `out`
+borrows. The array or slice behind `w.out` stays pinned (E112, E172). Any field of
+a record with a trait view or, in a generic body, a type parameter is lent with the
+whole record (E112). An index operand
 or slice bound made of names, fields and arithmetic is evaluated before the call
 and holds nothing, so `scan(mut p.tokens, p.text[p.at..])` is accepted; with a call
 in it, the argument holds the whole root.
@@ -477,8 +482,9 @@ argument may therefore read the lent root when it is a settled read:
 - its value and its parameter are a plain number or `bool`, passed by value.
   Views, `ref` parameters, records, arrays and closure captures of the root
   stay in use during the call and are refused;
-- evaluating it only reads the root. It has no `mut` or `move` of the root,
-  and no call that could change it through a `using` context;
+- evaluating it only reads the root, or changes it in an inner call (below). It
+  has no `move` of the root, and no call that could change it through a `using`
+  context;
 - it is made of names, literals, fields, indexing, operators, casts, `try`,
   `catch` with a plain fallback, and direct calls. Raw pointer operations,
   foreign calls and calls of function values are refused.
@@ -488,6 +494,25 @@ type parameter is not a plain number inside a generic body (E112); a buffer
 intrinsic there is judged for each instance (E172). The order counts: a `mut`
 argument after a read of its root (`take(r.end, mut r)`) still overlaps. For
 every refused argument, bind the value with `let` before the call.
+
+An inner call may also take the lent root as `mut`:
+`push(mut p.out, try next(mut p))`, `buffer.push(mut p.out, next(mut p))`,
+`add(mut n, step(mut n))`. It runs to its end before the outer callee starts, and
+the outer callee finds what it left, also when it replaced `p.out`. All of these
+must hold:
+
+- every earlier `mut` argument that shares the root is a name or a field path of
+  that same name, without an index. Such a place never moves. An element
+  (`mut p.out[0]`) or an argument for a `mut []T`, allocator or trait parameter is
+  an address that the inner call could free, and is refused;
+- no earlier argument that stays in use (a view or a `ref`) and no live view
+  shows the root (E172);
+- the inner call obeys the rules of this section by itself.
+
+The result of an inner call may be a number, a `bool`, or an array, record or
+enum of them. It is a new value, so a `mut` argument after the inner call may name
+the root too: `put(next(mut p), mut p.out)`. The arguments of a spawned task are
+not covered (E112).
 
 During a call, the storage of a `mut` argument is reachable only through
 that parameter. No other argument may share its root except through disjoint
@@ -940,8 +965,8 @@ See [nested storage admission](docs/reference/operational-contract.md#8-nested-s
 creates an empty buffer of any admitted storage element with explicitly reserved capacity. Positive capacity owns backing storage even
 at length zero; zero capacity does not allocate on the system heap. The same stride and allocation
 limit checks apply. `buffer.push(mut items, item) -> mem.Error!void` captures the destination
-place before evaluating the item once, retaining exclusive access across that
-evaluation. Named owning items require `move`; copyable items copy. Success transfers the complete item and
+place before evaluating the item once. The item may change `items` only in an
+inner call, and only where `items` is a name or a field path (see the arguments of a call). Named owning items require `move`; copyable items copy. Success transfers the complete item and
 increments length. Argument propagation occurs before push.
 
 A known result type can supply the element type to `buffer.reserve`.

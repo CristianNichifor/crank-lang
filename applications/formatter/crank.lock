@@ -5,10 +5,10 @@ compiler = "crank sha256:5f86cd26b57739dbf7498014931a7eae09a04f163ab6b350a24c847
 [[root]]
 name = "syntax"
 path = "syntax"
-tree = "sha256:c54f88a40c3b57292a231314c55a47018b81db60d1da8a8ba20533e7ab562c07"
+tree = "sha256:4a53cd62fa7326bda514c5305126b72b7e890ffe94895b8980ed2fdbd2f0342d"
 files = [
   ["catches.crk", "sha256:f81f261bc5fc2d8112e425ae3cb650f026f2d9caf28e2fd943016fc26ef9a039"],
-  ["constants.crk", "sha256:7a8211dedd4bbe2ea6c2ab6742d8f106e2351dd0fbb21f18bdb691f90d1234c5"],
+  ["constants.crk", "sha256:4aeb70279058fb96fbd114debee96ef36611ba2d4cd54ec36cc3176724e04476"],
   ["declarations.crk", "sha256:468e32245dc8ed8f1328cd917b60ca0fcfecb1e6603e82d341c84f2c60a7290f"],
   ["layout.crk", "sha256:4dadd469cfa775959247582122bf812f5e9d682d68036899ee45338c95ae51c1"],
   ["lexer.crk", "sha256:a575779ad5225ebd9d8ed7bd6e3ac4795c56f01519e7dc0390058da368b45289"],

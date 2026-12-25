@@ -6,7 +6,10 @@ Each edit rechecks the document and its open importers as entry modules with
 the real ModuleLoader and Checker. An entry under edit also has a ModuleStore,
 which checks only the modules that the edit can reach. When it knows the answer,
 that is published, and the symbol index is made when the client is idle or
-asks for something that needs it (lsp_store). Open buffers overlay the files on disk, and
+asks for something that needs it (lsp_store): from one part per module, of
+which an edit renews one (lsp_index), or by the ordinary analysis where an
+answer does not follow from the parts, such as the effects of a function or a
+rename. A save has the ordinary analysis check the store. Open buffers overlay the files on disk, and
 one process-local ParseCache reuses parse trees of modules whose text did not
 change, so an edit re-parses only the edited module.
 
@@ -46,13 +49,14 @@ from urllib.request import url2pathname
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache
-from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, Later, Stores, Superseded
+from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, Later, NeedsWhole, Stores, Superseded
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SUGGESTION = re.compile(r"Did you mean '?([A-Za-z_][A-Za-z0-9_]*)'?\?")
 _IMPORT_LIST = re.compile(r"^import\s+([\w.]+)\.\{([^}]*)\}", re.MULTILINE)
 _QUALIFIED_IMPORT = re.compile(r'^\s*import\s+"([A-Za-z_]\w*):([A-Za-z_]\w*(?:/[A-Za-z_]\w*)*)"(?:\s+as\s+([A-Za-z_]\w*))?',
                                re.MULTILINE)
+_NUMBERED = re.compile(r"(?<![A-Za-z0-9])m\d+__|@(?:template|constant|data)_\d+|__for_mut_\d+")
 _RENAMED = re.compile(r"(?:m\d+__|@template_\d+_)(.*)")
 _DECLARATION_KINDS = frozenset({"fn", "type", "enum", "context", "foreign_allocator", "trait"})
 # LSP SymbolKind values.
@@ -301,6 +305,9 @@ class SymbolIndex:
             file = self._resolved[token.file] = str(Path(token.file).resolve())
         return file
 
+    def declared(self, program): pass
+    def bodies(self): pass
+
     def missing_arms(self, node, declaration, missing):
         """Keep checked patterns in declaration order. Inner matches can be synthetic."""
         from crank_lang.frontend.frontend import VOID
@@ -439,6 +446,20 @@ class SymbolIndex:
                 best = (start, end, hover, target)
         return best
 
+    def uses(self):
+        """(file, its occurrences in any order)."""
+        return self.occurrences.items()
+
+    def listed(self, file):
+        """The occurrences in a file, in the order of the check."""
+        return self.occurrences.get(file, ())
+
+    def first_hover(self, prefix):
+        return next((hover for items in self.occurrences.values() for _, _, hover, _ in items if hover.startswith(prefix)), None)
+
+    def closure_at(self, file, offset):
+        return next(((start, end, text, None) for (held, start, end), text in self.closures.items() if held == file and start <= offset <= end), None)
+
 
 def _rename_edits(spans, shorthand, target_is_field, new_name, old_name):
     """span -> (replacement, offset of the new name in it).
@@ -524,7 +545,7 @@ class OverlayLoader(ModuleLoader):
 
 
 class Analysis:
-    def __init__(self, sources, program, index, grouped, *, checker=None, ir=None, doc_issues=()):
+    def __init__(self, sources, program, index, grouped, *, checker=None, ir=None, doc_issues=(), refused=None):
         self.sources = sources        # resolved path -> analysed text
         self.program = program        # resolved module tree, or None after a fault
         self.index = index            # SymbolIndex
@@ -533,8 +554,18 @@ class Analysis:
 
         self._line_indexes = {}       # built on demand for this analysis's source texts
         self._checker, self._ir = checker, ir
+        self._refused = refused       # told of a fault that only lowering finds, if this was not lowered to look for one
         self._bounds = None
         self._effects = None if checker is not None or ir is not None else {}
+
+    @property
+    def loaded(self):
+        """Whether the modules could be put together."""
+        return self.program is not None
+
+    def declarations(self):
+        """The top-level declarations of all modules. Their bodies may be missing."""
+        return self.program.children
 
     def _lowered(self):
         if self._checker is not None:
@@ -542,8 +573,13 @@ class Analysis:
             checker, self._checker = self._checker, None
             try:
                 self._ir = lower(checker)
-            except (Fault, RecursionError):
+            except Fault as fault:
+                if self._refused is not None: self._refused(self, fault)
                 return None
+            except RecursionError:
+                return None
+            finally:
+                self._refused = None
         return self._ir
 
     def retained_check(self, path, line, column):
@@ -614,7 +650,7 @@ class Server:
         analysis = self._analyse(path, self.documents, remember=remember, check_ownership=check_ownership)
         if remember:
             self.analyses[path] = analysis
-            if analysis.program is not None:
+            if analysis.loaded:
                 self.last_good[path] = analysis
         return analysis
 
@@ -626,16 +662,35 @@ class Server:
             gc.collect()
 
     def _finish(self, later):
-        """The Analysis of the texts that a store checked."""
-        analysis = self._analyse(later.path, later.texts, digests=later.digests, stop=self.superseded, check_ownership=later.ownership)
+        """The Analysis of the texts that a store checked.
+
+        The store looked for what only lowering finds, so that waits until a hover needs the lowered program. A saved text
+        is lowered here all the same if [permissions] limits it: what the store said about them is then checked again."""
+        def refused(analysis, fault):
+            analysis.grouped = self._by_file(later.path, fault.diagnostics)
+            self._put_right(later, analysis)
+        analysis = self._analyse(later.path, later.texts, digests=later.digests, stop=self.superseded, check_ownership=later.ownership,
+                                 refused=None if later.audit or any(later.grouped.values()) else refused)
+        self._put_right(later, analysis)
+        return analysis
+
+    def _put_right(self, later, analysis):
+        """Publish what an analysis found if the store said something else about the state that still holds."""
         if analysis.grouped != later.grouped and self.analyses.unfinished(later.path) is later:
             # The store was wrong. That is a fault of the compiler, and must not hide one of the program.
             targets = {}
             self._remember_diagnostics(later.path, analysis, targets)
             self._publish_targets(targets)
-        return analysis
 
-    def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None):
+    @staticmethod
+    def _by_file(path, found):
+        grouped = {path: []}
+        for diagnostic in found:
+            grouped.setdefault(str(Path(diagnostic.token.file).resolve()) if diagnostic.token.file else path, []).append(diagnostic)
+        return grouped
+
+    def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None, refused=None):
+        """refused: called if a later lowering finds a fault of the permissions. Without it they are checked here."""
         self.count_garbage()
         loader = OverlayLoader(texts, self.parse_cache, item_docs=remember and self.check_item_docs, digests=digests, stop=stop)
         sources = {}
@@ -647,7 +702,7 @@ class Server:
             program = loader.discover(path)
             sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
             checker, found = loader.check(program, index_sink=index)
-            if (check_ownership or loader.permissions is not None) and not found:
+            if (check_ownership or loader.permissions is not None and refused is None) and not found:
                 from crank_lang.ir.ir import lower
                 ir = lower(checker)  # Ownership and permissions run on the lowered program.
         except Fault as fault:
@@ -663,10 +718,6 @@ class Server:
         if program is not None:
             self._index_declarations(program, index)
             self._index_imports(program, index)
-        grouped = {path: []}
-        for diagnostic in found:
-            target = str(Path(diagnostic.token.file).resolve()) if diagnostic.token.file else path
-            grouped.setdefault(target, []).append(diagnostic)
         doc_issues = ()
         if checker is not None and not found and loader.item_docs is not None:
             from crank_lang.tooling.item_docs import overlay_diagnostics
@@ -674,8 +725,8 @@ class Server:
         if found or not remember:
             checker = ir = None
         index.stop = None
-        return Analysis(sources, program, index, grouped, checker=checker if ir is None else None,
-                        ir=ir, doc_issues=doc_issues)
+        return Analysis(sources, program, index, self._by_file(path, found), checker=checker if ir is None else None,
+                        ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None)
 
     @staticmethod
     def _index_declarations(program, index):
@@ -706,24 +757,33 @@ class Server:
 
     @staticmethod
     def _index_imports(program, index):
-        """Names in import lists refer to the declaration in the imported module's file."""
+        named = Server._importable(program.children)
+        for file in list(index.sources): Server._index_import_lists(file, named, index)
+
+    @staticmethod
+    def _importable(nodes):
+        """The spelling of a declaration -> (file, declaration), in the order of the program."""
         declarations = {}
-        for node in program.children:
+        for node in nodes:
             if node.kind in _DECLARATION_KINDS and node.value and node.token.file:
                 file = str(Path(node.token.file).resolve())
                 declarations.setdefault(short_name(node.attrs.get("display_name", node.value)), []).append((file, node))
-        for file, source in list(index.sources.items()):
-            for listed in _IMPORT_LIST.finditer(source):
-                module_file = "/" + listed.group(1).replace(".", "/")
-                for name in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", listed.group(2)):
-                    node = next((node for declared, node in declarations.get(name.group(), ())
-                                 if Path(declared).as_posix().rpartition(".")[0].endswith(module_file)), None)
-                    site = None if node is None else index.site(node.token, node.value)
-                    if site is None:
-                        continue
-                    start = listed.start(2) + name.start()
-                    hover = signature(node) if node.kind == "fn" else _outline(node)
-                    index.add((file, start, start + len(name.group())), hover, site)
+        return declarations
+
+    @staticmethod
+    def _index_import_lists(file, declarations, index):
+        """Names in the import lists of a file refer to the declaration in the imported module's file."""
+        for listed in _IMPORT_LIST.finditer(index.sources[file]):
+            module_file = "/" + listed.group(1).replace(".", "/")
+            for name in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", listed.group(2)):
+                node = next((node for declared, node in declarations.get(name.group(), ())
+                             if Path(declared).as_posix().rpartition(".")[0].endswith(module_file)), None)
+                site = None if node is None else index.site(node.token, node.value)
+                if site is None:
+                    continue
+                start = listed.start(2) + name.start()
+                hover = signature(node) if node.kind == "fn" else _outline(node)
+                index.add((file, start, start + len(name.group())), hover, site)
 
     def analysis(self, path):
         return self.analyses.get(path) or self.analyse(path)
@@ -772,6 +832,8 @@ class Server:
         if checked is not None:
             self.count_garbage()
             later = self.analyses[path] = Later(path, *checked, self._finish, saved)
+            later.checks = self.count_garbage
+            later.stop = lambda: self.superseded is not None and self.superseded()
             if later.loaded: self.last_good[path] = later
             self._remember_diagnostics(path, Analysis(later.sources, None, None, later.grouped), targets)
             return
@@ -840,7 +902,7 @@ class Server:
 
     def definition(self, params):
         path, analysis, offset, found = self._occurrence(params)
-        if analysis.program is None:
+        if not analysis.loaded:
             if (before := self._before_the_fault(path, offset)) is None or before[1][3] is None: return None
             good, (*_, (file, start, end)), moved = before
             if file != path: return [self._location(good, file, start, end)]
@@ -862,11 +924,11 @@ class Server:
         source = analysis.sources.get(path) or self.text_of(path)
         word = next((m for m in re.finditer(r"[A-Za-z_][A-Za-z0-9_]*", source)
                      if m.start() <= offset <= m.end()), None)
-        if word is None or analysis.program is None:
+        if word is None or not analysis.loaded:
             return None
         span, word = (word.start(), word.end()), word.group()
         found = []
-        for node in analysis.program.children:
+        for node in analysis.declarations():
             if node.kind in _DECLARATION_KINDS and node.kind != "fn" and short_name(node.value) == word:
                 site = analysis.index.site(node.token, node.value)
                 if site is not None:
@@ -885,7 +947,7 @@ class Server:
         for other in [*self._consistent_analyses(analysis, target[0]),
                       *(other for _, other in (self._workspace_analyses(analysis, target[0], name)
                                                if scan_workspace else ()))]:
-            for file, items in other.index.occurrences.items():
+            for file, items in other.index.uses():
                 for start, end, _, site in items:
                     if site == target and (include or (file, start, end) != target):
                         found.setdefault((file, start, end), other)
@@ -905,7 +967,7 @@ class Server:
             # The texts are known before the analysis is finished, and most entries have nothing to add.
             if self.analyses.unfinished(entry).sources.get(declaring_file) != text: continue
             other = self.analyses[entry]
-            if other.program is not None and other is not analysis: found.append((entry, other))
+            if other.loaded and other is not analysis: found.append((entry, other))
         return found
 
     def _workspace_root(self, file):
@@ -994,6 +1056,7 @@ class Server:
         entries = [(path, analysis), *self._other_entries(analysis, target[0])]
         name = (declaring_text or "")[target[1]:target[2]]
         entries += self._workspace_analyses(analysis, target[0], name)
+        for _, other in entries: other.program  # a rename needs the ordinary analysis of every entry: this asks for it
         owners = {}
         for _, other in entries:
             for file, items in other.index.occurrences.items():
@@ -1129,12 +1192,12 @@ class Server:
                 return None
             return {"isIncomplete": False,
                     "items": [item for name, item in sorted(items.items()) if name.startswith(typed)]}
-        good = analysis if analysis.program is not None else self.last_good.get(path)
+        good = analysis if analysis.loaded else self.last_good.get(path)
         if good is None:
             return None
         blocks = _brace_pairs(source)
         items, enclosing = {}, 0
-        for node in good.program.children:
+        for node in good.declarations():
             if (node.kind not in _DECLARATION_KINDS or not node.value or not node.token.file
                     or node.attrs.get("variant_record")):
                 continue
@@ -1146,7 +1209,7 @@ class Server:
             items[name] = {"label": name, "kind": _COMPLETION_KINDS[node.kind],
                            "detail": signature(node) if node.kind == "fn" else node.kind}
         declared = {}
-        for node in good.program.children:
+        for node in good.declarations():
             if node.kind in _DECLARATION_KINDS and node.value and not node.attrs.get("variant_record"):
                 declared.setdefault(short_name(node.attrs.get("display_name", node.value)), node)
         for listed in _IMPORT_LIST.finditer(source):
@@ -1155,7 +1218,7 @@ class Server:
                 if node is not None and name not in items:
                     items[name] = {"label": name, "kind": _COMPLETION_KINDS[node.kind],
                                    "detail": signature(node) if node.kind == "fn" else _outline(node)}
-        for start, end, hover, target in good.index.occurrences.get(path, ()):
+        for start, end, hover, target in good.index.listed(path):
             if target != (path, start, end) or not enclosing <= start < offset:
                 continue
             if offset > _binding_scope_end(source, blocks, start, end):
@@ -1202,7 +1265,7 @@ class Server:
         query = (params.get("query") or "").lower()
         seen, symbols = set(), []
         for analysis in list(self.last_good.values()):
-            for node in analysis.program.children:
+            for node in analysis.declarations():
                 if node.kind not in _SYMBOL_KINDS or not node.value:
                     continue
                 name = short_name(node.attrs.get("display_name", node.value))
@@ -1231,11 +1294,11 @@ class Server:
         from crank_lang.frontend.frontend import lex
         path = path_from_uri(params["textDocument"]["uri"])
         analysis = self.analysis(path)
-        if analysis.program is None:
+        if not analysis.loaded:
             return None
         source = analysis.sources.get(path) or self.text_of(path)
         classified = {}
-        for start, end, hover, target in analysis.index.occurrences.get(path, ()):
+        for start, end, hover, target in analysis.index.listed(path):
             kind = hover.split(" ", 1)[0]
             token_type = {"fn": 0, "type": 3, "enum": 4}.get(kind)
             if token_type is None:
@@ -1243,7 +1306,7 @@ class Server:
                               else 5 if target in analysis.index.variant_sites else 1)
             modifiers = 1 if target == (path, start, end) else 0
             classified[start] = (end, token_type, modifiers)
-        type_names = {short_name(n.value) for n in analysis.program.children if n.kind in {"type", "enum"}}
+        type_names = {short_name(n.value) for n in analysis.declarations() if n.kind in {"type", "enum"}}
         for token in lex(source)[0]:
             if token.kind == "id" and token.start not in classified and token.text in type_names:
                 classified[token.start] = (token.end, 3, 0)
@@ -1264,7 +1327,7 @@ class Server:
         """The inferred type after each binding the source leaves unannotated."""
         path = path_from_uri(params["textDocument"]["uri"])
         analysis = self.analysis(path)
-        if analysis.program is None:
+        if not analysis.loaded:
             return None
         source = analysis.sources.get(path) or self.text_of(path)
         lines = LineIndex(source)
@@ -1272,7 +1335,7 @@ class Server:
         high = lines.offset(params["range"]["end"], self.encoding)
         hints = []
         # A range loop reads its index where it declares it, so one span may occur twice.
-        for start, end, hover, target in dict.fromkeys(analysis.index.occurrences.get(path, ())):
+        for start, end, hover, target in dict.fromkeys(analysis.index.listed(path)):
             if target != (path, start, end) or not low <= start <= high:
                 continue
             if target in analysis.index.field_sites or target in analysis.index.variant_sites:
@@ -1290,16 +1353,12 @@ class Server:
         if good is None:
             return None
         prefix = f"fn {name}("
-        for items in good.index.occurrences.values():
-            for _, _, hover, _ in items:
-                if hover.startswith(prefix):
-                    return hover
-        return None
+        return good.index.first_hover(prefix)
 
     def hover(self, params):
         path, analysis, offset, found = self._occurrence(params)
         lines = self.lines_of(analysis, path)
-        if analysis.program is None:
+        if not analysis.loaded:
             if (before := self._before_the_fault(path, offset)) is None: return None
             _, (start, end, text, _), moved = before
             return {"contents": {"kind": "markdown", "value": f"```crank\n{text}\n```"}, "range": self._range(lines, moved(start), moved(end))}
@@ -1312,8 +1371,7 @@ class Server:
                 return {"contents": {"kind": "markdown", "value": value},
                         "range": self._range(lines, offset, offset + 1)}
         if found is None:
-            found = next(((start, end, text, None) for (file, start, end), text in analysis.index.closures.items()
-                          if file == path and start <= offset <= end), None)
+            found = analysis.index.closure_at(path, offset)
         if found is None:
             declared = self._type_site(path, analysis, offset)
             target = declared and analysis.index.at(declared[0][0], declared[0][1])
@@ -1353,8 +1411,8 @@ class Server:
 
     def _declarations(self, analysis, path, source):
         nodes = []
-        if analysis.program is not None:
-            candidates = [n for n in analysis.program.children
+        if analysis.loaded:
+            candidates = [n for n in analysis.declarations()
                           if n.token.file and str(Path(n.token.file).resolve()) == path]
         else:
             candidates = self._parse_alone(source)
@@ -1459,7 +1517,7 @@ class Server:
             if enough(): return
             try:
                 # Without a program, hover, definition and completion ask the last analysis that had one.
-                if self.analyses[entry].program is None: self.last_good.get(entry)
+                if not self.analyses[entry].loaded: self.last_good.get(entry)
             except Superseded: return
             except Exception: pass  # the request that needs it reports this
 
@@ -1527,7 +1585,15 @@ class Server:
                     "textDocument/documentSymbol": self.document_symbols,
                     "textDocument/formatting": self.formatting}
         if method in requests:
-            return requests[method](params)
+            while True:
+                try: result = requests[method](params)
+                except NeedsWhole as asked:
+                    asked.later.complete()
+                    continue
+                parts = self.analyses.from_parts() + self.last_good.from_parts()
+                # The number of a module or of an instance in a name follows from the whole program.
+                if not parts or not _NUMBERED.search(json.dumps(result)): return result
+                for later in parts: later.complete()
         if method in {"textDocument/didOpen", "textDocument/didChange",
                       "textDocument/didSave", "textDocument/didClose"}:
             document = params["textDocument"]

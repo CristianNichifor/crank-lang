@@ -350,7 +350,7 @@ class Interpreter:
         self.drop_temporaries = []
         # Cleanup values and unbound buffers and arenas share one creation order.
         self.registered = 0
-        # Only programs with a Cleanup impl pay for tracking Cleanup owners.
+        # Only programs with a Cleanup impl can see the order of releases, and pay for it.
         self.drop_plans = None
         if any(isinstance(r.attrs.get("drop"), str) for r in self.checker.records.values()):
             from crank_lang.backends.shared.backend_cleanup import DestructionPlans
@@ -524,6 +524,10 @@ class Interpreter:
         if self.drop_plans is None: return False
         return self.drop_plans.calls_drop(ty)
 
+    def ends_in_order(self, ty):
+        """Whether a binding of type ty is in drop_owners: with a Cleanup impl in the program, every owner."""
+        return self.drop_plans is not None and owns(ty, self.checker.records)
+
     def block(self, body, initial=None, owned_values=(), drop_cells=()):
         self.scopes.append(initial or {})
         self.drop_owners.append(list(drop_cells))
@@ -567,7 +571,7 @@ class Interpreter:
                             self.scopes, self.capabilities = previous_scopes, previous_capabilities
                     # Temporaries of a return that left from this block end after its defers (a try ended them before).
                     self.release_pending(exit_mark, resources)
-                    # Cleanup owners still live here (not moved, not dropped at last use) end now.
+                    # Owners still live here (not moved, not dropped at last use) end now, newest first.
                     for cell, ty in reversed(self.drop_owners[-1]):
                         if cell.get() is not None:
                             value = cell.get(); cell.set(None); self.release(value, ty)
@@ -753,7 +757,7 @@ class Interpreter:
             value = copy.deepcopy(self.adapt(value, child.attrs["resolved"], n.attrs["resolved"], n))
             self.scopes[-1][n.value] = Cell(value)
             if owns(n.attrs["resolved"], self.checker.records): self.mark_bound(value,True)
-            if self.calls_drop(n.attrs["resolved"]): self.drop_owners[-1].append((self.scopes[-1][n.value], n.attrs["resolved"]))
+            if self.ends_in_order(n.attrs["resolved"]): self.drop_owners[-1].append((self.scopes[-1][n.value], n.attrs["resolved"]))
         elif n.kind == "destructure":
             child = n.children[0]
             record = self.expr(child)
@@ -767,7 +771,7 @@ class Interpreter:
                     self.mark_bound(value, True)
                 else: value = copy.deepcopy(value)
                 self.scopes[-1][binding.value] = Cell(value)
-                if self.calls_drop(binding.attrs["resolved"]):
+                if self.ends_in_order(binding.attrs["resolved"]):
                     self.drop_owners[-1].append((self.scopes[-1][binding.value], binding.attrs["resolved"]))
         elif n.kind == "drop":
             cell = self.cell(n.value, n)
@@ -795,7 +799,7 @@ class Interpreter:
             self.consume(value)
             source = n.children[0].attrs["resolved"] if n.children else VOID
             value = copy.deepcopy(self.adapt(value, source, self.return_types[-1], n))
-            if n.children and n.children[0].kind == "name" and self.calls_drop(source): self.cell(n.children[0].value, n).set(None)
+            if n.children and n.children[0].kind == "name" and self.ends_in_order(source): self.cell(n.children[0].value, n).set(None)
             self.transfer(value,self.return_scopes[-1] if self.return_scopes else None)
             self.mark_bound(value,False)
             raise Return(value)
@@ -1881,6 +1885,10 @@ class Interpreter:
             self.adopt(destination, element)
         if name == "buffer.push":
             item = self.expr(args[1])
+            if n.attrs.get("settled_write"):
+                # The item may have replaced the buffer: it goes into the one that is there now.
+                destination = self.ref(place).get()
+                self.adopt(destination, element)
             self.consume(item)
             if not owns(destination.element_type, self.checker.records): item = copy.deepcopy(item)
             slot = destination.initialized
@@ -2047,6 +2055,13 @@ class Interpreter:
             else:
                 moved.append(self.expr(arg))
                 bindings[p.value] = Cell(copy.deepcopy(self.adapt(moved[-1], arg.attrs["resolved"], p.attrs["type"], arg)))
+        if n.attrs.get("settled_write"):
+            # A later argument may have replaced the record around a lent field: take the field as it is now.
+            for p, arg in zip(fn.attrs["params"], args):
+                if p.attrs["mutable"] and p.attrs["type"].name != "slice" and arg.children[0].kind == "member":
+                    bindings[p.value] = self.borrow_place(arg.children[0])
+            loans = [(bindings[p.value] if p.attrs["type"].name != "slice" else bindings[p.value].get(), bool(p.attrs["mutable"]))
+                     for p in fn.attrs["params"] if p.attrs["type"].name == "slice" or p.attrs.get("readonly") or p.attrs["mutable"]]
         # The callee owns its arguments only once every operand succeeded.
         for value in moved: self.consume(value)
         if not loans: return self.invoke(fn, bindings, mapping)
@@ -2129,7 +2144,7 @@ class Interpreter:
             else: self.capabilities = []
             result = None
             owned_values=[self.scopes[0][p.value].get() for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.checker.records)]
-            drop_cells=[(self.scopes[0][p.value], p.attrs["type"]) for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and self.calls_drop(p.attrs["type"])]
+            drop_cells=[(self.scopes[0][p.value], p.attrs["type"]) for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and self.ends_in_order(p.attrs["type"])]
             try: self.block(fn.children,owned_values=owned_values,drop_cells=drop_cells)
             except Return as r: result = r.value
             except Propagate as p: result = p.result

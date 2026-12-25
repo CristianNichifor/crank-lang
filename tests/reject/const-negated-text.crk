@@ -1,0 +1,3 @@
+// expect: E705
+const A: str = -"a"
+fn main() { print(A) }

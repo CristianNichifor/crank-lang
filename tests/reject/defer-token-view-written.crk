@@ -1,0 +1,19 @@
+// expect: E715
+// The deferred call still reads names when the block ends.
+import "core:dir"
+import "core:fs"
+import "core:host" as core_host
+type Side { name: []u8, root: core_host.DirectoryAccess }
+
+fn end(side: Side) {
+    let Side { name, root } = move side
+    print(name[0])
+    dir.discard(move root)
+}
+
+fn main(host: core_host.Host) -> fs.Error!void {
+    mut names = [2]u8 { '.', 'a' }
+    let side = Side { name: names[0..1], root: try dir.open_path(host.anywhere, ".") }
+    defer end(move side)
+    names[0] = 'b'
+}

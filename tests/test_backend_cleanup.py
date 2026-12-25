@@ -262,6 +262,15 @@ class ExitKindOrderTests(unittest.TestCase):
             'renamed inside 1', 'sees 2', 'renamed after 0', 'replaced inside 2', 'sees 2', 'replaced after 0',
             'pushed inside 2', 'sees 2', 'pushed after 0', 'end 0'])
 
+    def test_a_cleanup_body_sees_the_same_live_allocations_on_four_backends(self):
+        lines = self.four_backends('cleanup-live-order.crk')
+        # The buffer declared after the Cleanup value is gone when its body runs, the one before it is not.
+        for how, result in enumerate((5, -1, -1, 8, 6)):
+            at = lines.index(f'exits {how} {result} 0')
+            self.assertEqual(lines[at - 2:at], ['defer 116 2', 'drop 1 1'])
+        at = lines.index('tasks 1 -1 0')
+        self.assertEqual(lines[at - 2:at], ['drop 101 3', 'drop 100 1'])
+
 
 class CleanupSchedulerTests(unittest.TestCase):
     def test_nested_unwind_order_and_repeatability(self):

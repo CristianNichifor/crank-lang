@@ -12,9 +12,12 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+from crank_lang.incremental.module_faults import FaultStore  # noqa: E402
 from crank_lang.tooling import lsp_server  # noqa: E402
 from crank_lang.tooling.lsp_server import Inbox, Server, read_message, run, uri_from_path  # noqa: E402
-from crank_lang.tooling.lsp_store import Later, Stores  # noqa: E402
+from crank_lang.tooling.lsp_index import ModuleAnalysis  # noqa: E402
+from crank_lang.tooling.lsp_store import Later, NeedsWhole, Stores  # noqa: E402
+from lsp_index_oracle import differences  # noqa: E402
 from test_module_store import DEEP, MAIN, MIDDLE, PROJECT  # noqa: E402
 
 FILES = {"deep": DEEP, "middle": MIDDLE, "main": MAIN}
@@ -92,11 +95,21 @@ class StoreTests(unittest.TestCase):
         held = tempfile.TemporaryDirectory()
         self.addCleanup(held.cleanup)
         self.folder = Path(held.name).resolve()
+        self.from_parts = 0  # states that were answered without the ordinary analysis
 
     def same(self, steps, **options):
         """Play steps on a server with stores and on one without, and compare all that they say."""
-        with_stores = Editor(self.folder, **options)
-        found = [with_stores.step(*step) for step in steps]
+        with_stores, real, broken = Editor(self.folder, **options), Later._from_parts, []
+        def from_parts(later):
+            try: made = real(later)
+            except NeedsWhole: raise
+            except Exception as error:  # the server would hide it
+                broken.append(repr(error))
+                raise
+            self.from_parts += isinstance(made, ModuleAnalysis)
+            return made
+        with patch.object(Later, "_from_parts", from_parts): found = [with_stores.step(*step) for step in steps]
+        self.assertEqual(broken, [])
         without = Editor(self.folder, stores=0)
         for number, step in enumerate(steps):
             expected = without.step(*step)
@@ -105,7 +118,8 @@ class StoreTests(unittest.TestCase):
             old, new = getattr(without.server, held), getattr(with_stores.server, held)
             self.assertEqual(list(old), list(new))
             for entry in old:
-                self.assertEqual((new[entry].sources, new[entry].index.occurrences), (old[entry].sources, old[entry].index.occurrences), (held, entry))
+                if isinstance(new[entry], ModuleAnalysis): self.assertEqual(differences(new[entry], old[entry]), [], (held, entry))
+                else: self.assertEqual((new[entry].sources, new[entry].index.occurrences), (old[entry].sources, old[entry].index.occurrences), (held, entry))
         return with_stores.server
 
     def asked(self, *names): return [("ask", name, question) for name in names for question in questions(name)]
@@ -144,6 +158,7 @@ class StoreTests(unittest.TestCase):
                         if kind == "close": opened.remove(name)
                     if opened and chance.random() < .5: steps += [("ask", "", question) for question in chance.sample(questions(chance.choice(opened)), 6)]
                 self.same(steps, stores=chance.choice((1, 2, 4)))
+        self.assertGreater(self.from_parts, 20)
 
     def test_a_closed_buffer_gives_way_to_a_file_of_the_same_bytes(self):
         text = MIDDLE.replace("\n", "\r\n")
@@ -202,7 +217,7 @@ class StoreTests(unittest.TestCase):
         editor.step("change", "middle", MIDDLE.replace("pick(a, b)", "pi(ck(a, b)") + "// 1\n")
         self.assertIsNone(editor.ask("hover", ("middle", "pi(ck"), {})[0])  # the name under edit
 
-    def test_a_wrong_store_is_put_right(self):
+    def test_a_wrong_store_is_put_right_after_a_save(self):
         editor = Editor(self.folder)
         editor.step("open", "middle")
         real = Stores.check
@@ -210,10 +225,30 @@ class StoreTests(unittest.TestCase):
             found, store = real(stores, entry, {**buffers, entry: MIDDLE}, True)
             store.sources[Path(entry)] = buffers[entry]
             return found, store
-        with patch.object(Stores, "check", blind): sent = editor.step("change", "middle", MIDDLE + "fn broken() { missing() }\n")
-        self.assertEqual(sent[0]["params"]["diagnostics"], [])
+        with patch.object(Stores, "check", blind):
+            self.assertEqual(editor.step("change", "middle", MIDDLE + "fn broken() { missing() }\n")[0]["params"]["diagnostics"], [])
+            self.assertEqual(editor.step("save", "middle")[0]["params"]["diagnostics"], [])
         editor.server.finish_analyses(lambda: False)
         self.assertIn("missing", editor.sent()[0]["params"]["diagnostics"][0]["message"])
+
+    def test_a_store_that_is_wrong_about_permissions_is_put_right(self):
+        """Nothing is lowered while the client types. A save or a hover over a function still finds what the store missed."""
+        for asks in ("save", "hover"):
+            editor = Editor(self.folder)
+            editor.step("config", "", "[permissions]\nproject = []\n")
+            for step in (("open", "main"), ("change", "main", MAIN + "// 1\n")): editor.step(*step)
+            with self.subTest(asks), patch.object(FaultStore, "_enforce", lambda store, calls: None):
+                with patch("crank_lang.ir.ir.lower", side_effect=AssertionError("lowered")):
+                    self.assertEqual(editor.step("change", "main", MAIN + "// 2\n")[0]["params"]["diagnostics"], [])
+                    editor.server.finish_analyses(lambda: False)
+                self.assertEqual(editor.sent(), [])
+                if asks == "save":
+                    self.assertEqual(editor.step("save", "main")[0]["params"]["diagnostics"], [])
+                    editor.server.finish_analyses(lambda: False)
+                    sent = editor.sent()
+                else: answer, sent = editor.ask("hover", ("main", "choose(a"), {})
+                self.assertEqual([[item["code"] for item in message["params"]["diagnostics"]] for message in sent], [["E410"]])
+                if asks == "hover": self.assertNotIn("Inferred effects", answer["contents"]["value"])  # as in a server without stores
 
     def test_stores_are_bounded(self):
         stores, buffers = Stores(2), {}
@@ -238,6 +273,11 @@ class StoreTests(unittest.TestCase):
         output.seek(0)
         return server, list(iter(lambda: read_message(output), None))
 
+    def replace(self, *what):
+        patched = patch.object(*what)
+        patched.start()
+        self.addCleanup(patched.stop)
+
     def message(self, event, text=None, **more):
         params = {"textDocument": {"uri": uri_from_path(self.folder / "main.crk"), "text": text}}
         if event == "didChange": params["contentChanges"] = [{"text": text}]
@@ -245,11 +285,11 @@ class StoreTests(unittest.TestCase):
 
     def test_an_edit_stops_the_idle_analysis_and_a_request_does_not(self):
         Editor(self.folder)
+        real = Later._from_parts
         for arriving, made in ((self.message("didChange", MAIN + "// 2\n"), 0), (self.message("documentSymbol", id=5), 1)):
             with self.subTest(arriving["method"]):
                 ended = []
                 def during(server, inbox):
-                    real = server._finish
                     def finish(later):
                         if not ended:
                             ended.append(0)
@@ -258,7 +298,7 @@ class StoreTests(unittest.TestCase):
                         found = real(later)
                         if later.sources[str(self.folder / "main.crk")].endswith("// 1\n"): ended[0] += 1
                         return found
-                    server._finish = finish
+                    self.replace(Later, "_from_parts", finish)
                 self.session([self.message("didOpen", MAIN), self.message("didChange", MAIN + "// 1\n")], during)
                 self.assertEqual(ended, [made])
 
@@ -266,11 +306,11 @@ class StoreTests(unittest.TestCase):
         Editor(self.folder)
         def during(server, inbox):
             server.finish_analyses = lambda enough: None
-            real = server._finish
+            real = Later._from_parts
             def finish(later):
                 inbox.put({"method": "$/cancelRequest", "params": {"id": 5}})
                 return real(later)
-            server._finish = finish
+            self.replace(Later, "_from_parts", finish)
         server, sent = self.session([self.message("didOpen", MAIN), self.message("didChange", MAIN + "// 1\n"), self.message("documentSymbol", id=5), None], during)
         self.assertEqual(sent[-1]["error"]["code"], -32800)
         self.assertIsInstance(server.analyses.unfinished(str(self.folder / "main.crk")), Later)

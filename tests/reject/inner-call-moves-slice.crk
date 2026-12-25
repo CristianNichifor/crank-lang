@@ -1,0 +1,9 @@
+// expect: E112
+// A mut slice is passed as a pointer to the elements, which the inner call moves.
+import "base:mem"
+
+type Parser { out: Buffer(u8), at: usize }
+fn next(p: mut Parser) -> mem.Error!u8 { try buffer.grow(mut p.out, 100) p.at += 1 return 7 }
+fn set(to: mut []u8, by: u8) { to[0] = by }
+fn step(p: mut Parser) -> mem.Error!void { set(mut p.out, try next(mut p)) }
+fn main() {}

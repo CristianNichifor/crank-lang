@@ -14,11 +14,13 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+from crank_lang.frontend.frontend import compile_source  # noqa: E402
 from crank_lang.frontend.modules import compile_path  # noqa: E402
 from crank_lang.backends.c import wasm_tasks  # noqa: E402
 from crank_lang.backends.c.backend import CBackend  # noqa: E402
 from crank_lang.backends.c.native_build import host_target  # noqa: E402
 from crank_lang.backends.direct_wasm import wasm_worker_pool  # noqa: E402
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend  # noqa: E402
 from crank_lang.incremental import module_c, program_join  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore  # noqa: E402
 from crank_lang.ir.pass_verify import verification  # noqa: E402
@@ -213,7 +215,7 @@ class StoreTests(Folder):
 
 class BackendTests(Folder):
     FIXTURES = [ROOT / "tests" / name for name in ("pass/error-data.crk", "pass/error-data-ranges.crk", "pass/error-data-joined.crk",
-                                                   "pass/error-data-modules.crk",
+                                                   "pass/error-data-modules.crk", "pass/error-data-shared.crk",
                                                    "pass/error-data-tasks.crk", "exit/error-data-main.crk")]
 
     def test_fixtures_agree_on_four_backends(self):
@@ -221,6 +223,26 @@ class BackendTests(Folder):
             found = outputs(source, self.folder, status=int("exit" in source.parts))
             self.assertEqual(set(found.values()), {found["interpreter"]}, (source.name, found))
         crank("test", self.FIXTURES[0], "--backend", "all")
+
+    def test_a_fail_of_a_wide_enum_costs_direct_wasm_what_one_of_a_narrow_enum_costs(self):
+        def cost(variants):
+            sizes = []
+            for fails in (10, 30):
+                kinds = ("{ a: u32, b: u32 }", "{ a: u8, b: u32 }", "")
+                self.write("main.crk", f"""error E {{ {", ".join(f"V{i} {kinds[i % 3]}" for i in range(variants))} }}
+fn at(n: u32) -> E {{
+    if n % 2 == 0 {{ return E.V1 {{ a: 1, b: n }} }}
+    return E.V0 {{ a: n, b: 1 }}
+}}
+fn f(n: u32) -> E!u32 {{
+    {" ".join(f"if n == {i} {{ fail at(n) }}" for i in range(fails))}
+    return n
+}}
+fn main() {{ for n in 0 as u32..99 {{ print(f(n) catch 0) }} }}
+""")
+                sizes.append(len(DirectWasmBackend(checked(self.entry)).generate()[0]))
+            return sizes[1] - sizes[0]
+        self.assertEqual(cost(40), cost(4))
 
     @unittest.skipUnless(shutil.which("clang") and host_target().program_name == "program", "needs ELF or Mach-O Clang")
     def test_native_c_is_sound_in_registers_and_through_memory(self):
@@ -280,6 +302,16 @@ class EditorTests(Folder):
             self.assertEqual(found["range"]["start"], self.at(MAIN, "at: u8")["position"])
         found, = self.server.definition(self.at(MAIN, "token, wanted"))
         self.assertEqual(Path(found["uri"]).name, "lexer.crk")
+
+    def test_an_arm_for_several_variants_with_fields_says_what_is_wrong(self):
+        """The braces of the first variant read as a body there, so "a binding is required" would not help."""
+        for head in ("Bad.At { line }, Bad.After { line }", "Bad.At { line, column }, Bad.After { line, column }"):
+            with self.subTest(head):
+                found = compile_source("error Bad { At { line: u16, column: u16 }, After { line: u16, column: u16 }, Other }\n"
+                                        f"fn f(e: Bad) {{ match e {{ {head} {{ print(line) }} Bad.Other {{}} }} }}\nfn main() {{}}\n")[3][0]
+                self.assertEqual(found.code, "E190")
+                self.assertNotIn("require a binding", found.message)
+                self.assertIn("arm for each variant with", found.hint)
 
     def test_missing_arms_are_added_for_variants_with_data(self):
         text = MAIN.replace("        Failure.Own { at } { print(at) }\n", "")
