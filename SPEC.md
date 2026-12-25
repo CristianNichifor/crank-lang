@@ -1522,7 +1522,10 @@ it does not prove that a runtime condition selects only one of several origins.
 
 ## Evaluation and cleanup
 
-Arguments, operands, and fields evaluate left to right. Assignment establishes its
+Arguments, operands, and fields evaluate left to right. The base of an index or a range
+is its first operand: a view gives its pointer and its length before the index expressions
+run, so `b.data[next(mut b)]` reads the old view also when `next` replaces `b.data`, and
+the open range `b.data[next(mut b)..]` ends where that view does. Assignment establishes its
 destination before the right side; compound assignment also snapshots the left
 value. The replacement of an owning field or local is the exception: its right side runs first.
 When the destination is inside an element of a buffer or a slice, the right side may

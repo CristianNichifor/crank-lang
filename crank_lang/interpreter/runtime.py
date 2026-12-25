@@ -953,7 +953,7 @@ class Interpreter:
             return obj[n.value]
         if k == "slice":
             source = self.expr(n.children[0])
-            start = self.expr(n.children[1]); end = self.expr(n.children[2])
+            start = self.expr(n.children[1]); end = len(source) if n.attrs.get("base_first") else self.expr(n.children[2])
             if not 0 <= start <= end <= len(source): raise Fault("R004", "Range is outside its backing storage", n.token)
             return view_of(source, start, end)
         if k == "index": return self.ref(n).get()

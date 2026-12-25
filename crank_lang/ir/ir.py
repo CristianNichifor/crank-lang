@@ -920,6 +920,8 @@ class Lowerer:
                 pass_verify.task_handles(self.ir, "drop insertion")
             else:
                 insert_last_use_drops(weak_ir)
+        from crank_lang.ir.captured_bases import capture_bases
+        capture_bases(self.ir)
         with phase("cleanup verification"):
             verify_arena_cleanup(self.ir)
         if endless is not None:

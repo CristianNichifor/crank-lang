@@ -2276,6 +2276,11 @@ class CBackend(NativeBoundsFacts):
                 f"({self.ctype(ty)}){{" + ", ".join(f".f_{name}={self.adapt(v,self.ty(operand),types[name])}" for name, v, operand in zip(fields, values, operands)) + ("0" if not fields else "") + "}")
         if k == "slice":
             source = self.borrow(n.children[0])
+            if n.attrs.get("base_first"):
+                # An index expression can replace the base: the end is that of the captured view.
+                start = self.expr(n.children[1])
+                self.line(f"uni_range((uni_i64){start}, (uni_i64){source}.len, {source}.len{self.site_argument()});")
+                return self.temporary(ty, f"({self.ctype(ty)}){{{start} ? {source}.data + {start} : {source}.data, {source}.len - {start}}}")
             count = self.counted_end(n.children[1], n.children[2])
             if count is not None:
                 if self.bounds_audit_function is not None:
