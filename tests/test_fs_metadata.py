@@ -22,7 +22,7 @@ def appended(answer, size, contents):
 
 CUT = appended('resized', 14, 'one\nthree\nA1B2')
 # Node on Windows opens a file for appending without the right to cut it (HOST-ABI.md).
-UNCUT = appended('ResizeFailed', 18, 'one\ntwo\nthree\nA1B2')
+UNCUT = appended('Error.ResizeFailed', 18, 'one\ntwo\nthree\nA1B2')
 
 
 class FileMetadataTests(unittest.TestCase):
