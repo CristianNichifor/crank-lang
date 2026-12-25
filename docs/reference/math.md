@@ -137,5 +137,6 @@ decide the last bit are kept as two `f64`, so only the last addition rounds.
 - Special values: IEEE 754-2019, section 9.2.
 
 No code or coefficient comes from another math library. The coefficients are
-those of the Taylor series, and `tools/gen_math_tables.py` computes the tables
+those of the Taylor series, but for the first guess of `cbrt`, a parabola fitted
+for this module, and `tools/gen_math_tables.py` computes the tables
 in `core/math_tables.crk` with integers.
