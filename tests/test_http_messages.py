@@ -356,7 +356,7 @@ class Messages(unittest.TestCase):
         """Every answer is that of the model, and no input ends in a trap."""
         done = run(command, cases)
         self.assertEqual(done.returncode, 0, done.stderr.decode(errors='replace')[-2000:])
-        lines = iter(done.stdout.decode().split('\n'))
+        lines = iter(done.stdout.decode().replace('\r\n', '\n').split('\n'))  # Windows ends a line with both
         accepted = 0
         for case in cases:
             note = (case.kind, case.data, case.numbers)
