@@ -1,0 +1,29 @@
+import "core:server"
+
+// An echo that calls accept in every turn and never looks at turn.incoming.
+
+fn serve(door: mut server.Server, clock: time.Clock) -> server.Error!void {
+    let nobody = server.nobody()
+    mut events = [16]server.Event { repeat nobody }
+    mut block = [64]u8 { repeat 0 }
+    while true {
+        let turn = try server.wait(mut door, clock, mut events, time.from_millis(60000))
+        if turn.stopping { return }
+        for event in events[0..turn.count] {
+            let size = server.read(mut door, event.peer, mut block) catch 0
+            if size == 0 { server.drop(mut door, event.peer) } else { let sent = try server.write(mut door, event.peer, block[0..size]) }
+        }
+        while true {
+            let peer = server.accept(mut door) catch { break }
+            server.watch(mut door, peer, true, false)
+        }
+    }
+}
+
+fn main(system: Host) -> server.Error!void {
+    mut heap = system_allocator()
+    let clock = time.monotonic(system)
+    mut door = try server.open(move system, mut heap)
+    defer server.close(move door)
+    try serve(mut door, clock)
+}

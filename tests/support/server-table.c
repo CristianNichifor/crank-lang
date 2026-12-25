@@ -12,14 +12,15 @@ typedef int64_t uni_i64;
 #define UNI_RUNTIME_INIT(...) __VA_ARGS__
 #include "c_listener_runtime.h"
 
-/* Errors that accept4 reports next, and how many calls of epoll_ctl that add or change fail. */
-static int errors[32], errors_left = 0, watches_failing = 0;
+/* Errors that accept4 reports next, and how many calls of epoll_ctl that add or change pass and then fail. */
+static int errors[32], errors_left = 0, watches_passing = 0, watches_failing = 0;
 static int scripted_accept4(int door, struct sockaddr *peer, socklen_t *size, int flags) {
     if (errors_left) { errno = errors[--errors_left]; return -1; }
     return accept4(door, peer, size, flags);
 }
 static int scripted_epoll_ctl(int queue, int how, int socket, struct epoll_event *event) {
-    if (how != EPOLL_CTL_DEL && watches_failing) { --watches_failing; errno = ENOSPC; return -1; }
+    if (how != EPOLL_CTL_DEL && watches_passing) --watches_passing;
+    else if (how != EPOLL_CTL_DEL && watches_failing) { --watches_failing; errno = ENOSPC; return -1; }
     return epoll_ctl(queue, how, socket, event);
 }
 #define accept4 scripted_accept4
@@ -48,6 +49,12 @@ static int waited(int *more) {
 static uni_i64 accepted(void) {
     int more;
     return waited(&more) < 0 || !(more & INCOMING) ? -9 : ask(5, 0, 0);
+}
+/* The next client, though the door may rest first. */
+static uni_i64 taken(void) {
+    for (int turn = 0; turn < 9; ++turn)
+        if (ask(4, 8, 60000) >> 32 & INCOMING) return ask(5, 0, 0);
+    return -9;
 }
 static uni_u64 listed(int at, int field) { return table[words - 512 + 2 * at + field]; }
 static int granted(int socket, const char *rest) {
@@ -78,7 +85,15 @@ static int checks(void) {
     CHECK(granted(door, grant) == 1 && ask(0, 0, 0) == 3 && ask(1, 0, 0) == (uni_i64)words);
 
     /* Nothing works before the table is open, a table of another size is none, and it opens once. */
-    CHECK(ask(5, 0, 0) == -1 && ask(4, 1, 0) == -1 && ask(7, 0, 0) == -1);
+    CHECK(ask(5, 0, 0) == -1 && ask(4, 1, 0) == -1 && ask(6, 0, 0) == -1);
+    /* Nor does it open when the bell, or the door, cannot be watched. */
+    for (watches_passing = 0; watches_passing < 2;) {
+        int passing = watches_passing;
+        watches_failing = 1;
+        CHECK(ask(2, 0, 0) == -1 && !watches_failing && ask(5, 0, 0) == -1);
+        watches_passing = passing + 1;
+    }
+    watches_passing = 0;
     CHECK(uni_net_serve(2, table, words - 1, 0, 0) == -1 && ask(2, 0, 0) == 0 && ask(2, 0, 0) == -1 && ask(0, 0, 0) == -1 && ask(3, 0, 0) == -1);
     CHECK(ask(5, 0, 0) == -2 && ask(4, 8, 0) == 0);
 
@@ -88,28 +103,28 @@ static int checks(void) {
 
     /* A copy of the table and a part of it reach no socket. */
     memcpy(copy, table, sizeof table);
-    CHECK(uni_net_serve(9, copy, words, (uni_u64)a, 0) == -1 && uni_net_serve_write(copy, words, (uni_u64)a, bytes, 1) == -1);
-    CHECK(uni_net_serve(9, table, words - 1, (uni_u64)a, 0) == -1 && uni_net_serve_read(0, table + 1, words - 1, (uni_u64)a, bytes, 1) == -1);
+    CHECK(uni_net_serve(8, copy, words, (uni_u64)a, 0) == -1 && uni_net_serve_write(copy, words, (uni_u64)a, bytes, 1) == -1);
+    CHECK(uni_net_serve(8, table, words - 1, (uni_u64)a, 0) == -1 && uni_net_serve_read(0, table + 1, words - 1, (uni_u64)a, bytes, 1) == -1);
     /* Nor does a name of a free place, of no place, or with another turn. */
     const uni_u64 forged[] = {2, 3, 65534, 65535, (uni_u64)a + 65536, (uni_u64)b + (1ULL << 40), ~0ULL};
     for (unsigned i = 0; i < sizeof forged / sizeof *forged; ++i) {
-        for (int operation = 8; operation < 11; ++operation) CHECK(ask(operation, forged[i], 3) == -3);
+        for (int operation = 7; operation < 10; ++operation) CHECK(ask(operation, forged[i], 3) == -3);
         CHECK(uni_net_serve_read(0, table, words, forged[i], bytes, 16) == -3 && uni_net_serve_read(1, table, words, forged[i], bytes, 16) == -3);
         CHECK(uni_net_serve_write(table, words, forged[i], bytes, 1) == -3);
     }
-    CHECK(ask(11, (uni_u64)a, 0) == -1 && ask(-1, (uni_u64)a, 0) == -1);
+    CHECK(ask(10, (uni_u64)a, 0) == -1 && ask(-1, (uni_u64)a, 0) == -1);
     CHECK(uni_net_serve_read(1, table, words, (uni_u64)a, bytes, 16) == 4 && !memcmp(bytes, "\177\0\0\1", 4));
     CHECK(uni_net_serve_read(1, table, words, (uni_u64)a, bytes, 15) == -1);
 
     /* A closed place comes back with another name, and the old one stays without effect. */
-    CHECK(ask(9, (uni_u64)a, 0) == 0 && ask(9, (uni_u64)a, 0) == -3);
+    CHECK(ask(8, (uni_u64)a, 0) == 0 && ask(8, (uni_u64)a, 0) == -3);
     uni_i64 c = accepted();
-    CHECK((c & 65535) == (a & 65535) && c != a && ask(9, (uni_u64)a, 0) == -3 && uni_net_serve_write(table, words, (uni_u64)c, bytes, 1) == 1);
+    CHECK((c & 65535) == (a & 65535) && c != a && ask(8, (uni_u64)a, 0) == -3 && uni_net_serve_write(table, words, (uni_u64)c, bytes, 1) == 1);
 
     /* An event of the queue whose place has another client by now is left out. */
     int stray[2];
     CHECK(!pipe(stray) && write(stray[1], "x", 1) == 1);
-    CHECK(!uni_serve_watch(table, EPOLL_CTL_ADD, stray[0], EPOLLIN, (uni_u64)a) && ask(8, (uni_u64)c, 0) == 0);
+    CHECK(!uni_serve_watch(table, EPOLL_CTL_ADD, stray[0], EPOLLIN, (uni_u64)a) && ask(7, (uni_u64)c, 0) == 0);
     for (int i = 0; i < 3; ++i) CHECK((ask(4, 8, 0) & 0xffffffff) == 0);
     CHECK(!uni_serve_watch(table, EPOLL_CTL_DEL, stray[0], 0, 0));
 
@@ -118,49 +133,57 @@ static int checks(void) {
     CHECK(d >= 0 && ask(5, 0, 0) == -3 && !(table[uni_serve_state] & uni_serve_watched));
     int fifth = client();
     CHECK(fifth >= 0 && ask(4, 8, 0) == 0);
-    CHECK(ask(9, (uni_u64)d, 0) == 0 && (d = accepted()) >= 0);
+    /* That may fail; the client gets in all the same. */
+    watches_failing = 1;
+    CHECK(ask(8, (uni_u64)d, 0) == 0 && !watches_failing && ask(4, 8, 0) == 0 && (d = taken()) >= 0);
 
     /* The turns of a place are used up: it is retired, and no name comes back. */
     uni_u64 *line = table + 8 + 4 * (d & 65535);
     d = (uni_i64)((d & 65535) | ((1ULL << 47) - 1) << 16);
     line[0] = (uni_u64)d;
-    CHECK(d > 0 && uni_net_serve_write(table, words, (uni_u64)d, bytes, 1) == 1 && ask(9, (uni_u64)d, 0) == 0);
-    CHECK(ask(9, (uni_u64)d, 0) == -3 && ask(5, 0, 0) == -3);
+    CHECK(d > 0 && uni_net_serve_write(table, words, (uni_u64)d, bytes, 1) == 1 && ask(8, (uni_u64)d, 0) == 0);
+    CHECK(ask(8, (uni_u64)d, 0) == -3 && ask(5, 0, 0) == -3);
 
     /* No watch left for a peer: it is reported at once, and its transfers fail. */
     watches_failing = 1;
-    CHECK(ask(10, (uni_u64)c, 1) == 0 && !watches_failing && waited(&more) == 1);
-    CHECK(listed(0, 0) == (uni_u64)c && listed(0, 1) == 3 && ask(10, (uni_u64)c, 2) == 0 && waited(&more) == 1);
-    CHECK(uni_net_serve_read(0, table, words, (uni_u64)c, bytes, 1) == -1 && ask(9, (uni_u64)c, 0) == 0 && ask(4, 8, 0) == 0);
+    CHECK(ask(9, (uni_u64)c, 1) == 0 && !watches_failing && waited(&more) == 1);
+    CHECK(listed(0, 0) == (uni_u64)c && listed(0, 1) == 3 && ask(9, (uni_u64)c, 2) == 0 && waited(&more) == 1);
+    CHECK(uni_net_serve_read(0, table, words, (uni_u64)c, bytes, 1) == -1 && ask(8, (uni_u64)c, 0) == 0 && ask(4, 8, 0) == 0);
 
-    /* Errors of one client are not the door's. Without a descriptor the door rests until it is asked again. */
+    /* Errors of one client are not the door's. Without a descriptor the door rests for a while. */
     const int lost[] = {EINTR, ECONNABORTED, ENETDOWN, EPROTO, EHOSTUNREACH, EPERM};
     for (unsigned i = 0; i < sizeof lost / sizeof *lost; ++i) errors[errors_left++] = lost[i];
     int sixth = client();
     uni_i64 e = accepted();
-    CHECK(sixth >= 0 && e >= 0 && !errors_left && ask(9, (uni_u64)e, 0) == 0);
+    CHECK(sixth >= 0 && e >= 0 && !errors_left && ask(8, (uni_u64)e, 0) == 0);
     const int none[] = {EMFILE, ENFILE, ENOBUFS, ENOMEM};
     int seventh = client();
     CHECK(seventh >= 0);
     for (unsigned i = 0; i < sizeof none / sizeof *none; ++i) {
         errors[errors_left++] = none[i];
-        CHECK(accepted() == -3 && ask(5, 0, 0) == -3 && ask(4, 8, 0) == 0 && ask(6, 0, 0) == 0);
+        CHECK(taken() == -3);
+        /* Asking does not put the end of the pause off, and a wait finds the client without a drop. */
+        uni_u64 end = table[uni_serve_again];
+        for (int turn = 0; turn < 9; ++turn) CHECK(ask(5, 0, 0) == -3 && table[uni_serve_again] == end);
+        errors[errors_left++] = none[i];
+        CHECK(taken() == -3 && !errors_left);
     }
     errors[errors_left++] = EINVAL;
-    CHECK(accepted() == -1 && ask(4, 8, 0) == 0);
+    CHECK(taken() == -1);
+    /* The door cannot be watched when the pause is over: another pause. */
     watches_failing = 1;
-    CHECK(ask(6, 0, 0) == -1 && ask(4, 8, 0) == 0 && ask(6, 0, 0) == 0 && (e = accepted()) >= 0);
+    CHECK((e = taken()) >= 0 && !watches_failing);
 
     /* A signal ends a wait and closes the door for good; those who are here stay. One that
        came before the wait keeps it from sleeping: a minute here, if it did. */
     struct timespec before, later;
     CHECK(!raise(SIGTERM) && ask(5, 0, 0) == -4 && !clock_gettime(CLOCK_MONOTONIC, &before));
     CHECK(ask(4, 8, 60000) >> 32 == STOPPING && uni_listen_door == -1 && !clock_gettime(CLOCK_MONOTONIC, &later) && later.tv_sec - before.tv_sec < 30);
-    CHECK(!raise(SIGINT) && ask(4, 8, 0) >> 32 == STOPPING && ask(5, 0, 0) == -4 && ask(6, 0, 0) == 0);
+    CHECK(!raise(SIGINT) && ask(4, 8, 0) >> 32 == STOPPING && ask(5, 0, 0) == -4);
     int eighth = client();
     CHECK(eighth < 0 && uni_net_serve_write(table, words, (uni_u64)e, bytes, 1) == 1);
 
-    CHECK(ask(7, 0, 0) == 0 && ask(7, 0, 0) == -1 && ask(9, (uni_u64)e, 0) == -1 && uni_net_serve_write(table, words, (uni_u64)e, bytes, 1) == -1);
+    CHECK(ask(6, 0, 0) == 0 && ask(6, 0, 0) == -1 && ask(8, (uni_u64)e, 0) == -1 && uni_net_serve_write(table, words, (uni_u64)e, bytes, 1) == -1);
     struct sigaction after;
     CHECK(!sigaction(SIGTERM, 0, &after) && after.sa_handler == SIG_DFL && !sigaction(SIGINT, 0, &after) && after.sa_handler == SIG_IGN);
     /* Every socket of the server is closed: the clients see the end. */

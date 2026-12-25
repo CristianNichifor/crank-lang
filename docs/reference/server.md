@@ -135,7 +135,8 @@ move it for each byte: that ends a client that sends one byte a second.
 
 Watch a client that does not take its answers for writing only. Its bytes then stay in the kernel, and its sending stops. While every place
 is taken `wait` does not look at the door: clients wait in the queue of the system, and the loop sleeps. The same
-holds when the process has no descriptor left; then the loop looks again ten times a second and at each `drop`.
+holds when the process has no descriptor left; then the loop looks again ten times a second and at each `drop`, whatever else the program calls.
+When the system cannot watch the door at all, `open` gives `WaitFailed`.
 
 ## Names
 

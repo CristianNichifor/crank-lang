@@ -62,7 +62,7 @@ def setUpModule():
     global _folder
     if not LINUX or not shutil.which("clang"): return
     _folder = tempfile.TemporaryDirectory(prefix="crank-server-")
-    for name in ("lines", "echo", "probe"): BUILDS[name] = compiled(name)
+    for name in ("lines", "echo", "probe", "polls"): BUILDS[name] = compiled(name)
     BUILDS["plain"] = compiled("lines", "-O2")
     # Enough for the table and the clients of the tests, too little for one answer of 8 MB.
     BUILDS["bounded"] = compiled("lines", "-O2", memory_limit=8_000_000)
@@ -520,6 +520,28 @@ class Service(unittest.TestCase):
                 until(lambda: turns(first) > before + 5)
                 resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (1064, 1064))
                 self.assertEqual(answer(second), b"second")
+
+    def test_a_program_that_always_asks_at_the_door_hears_it_again(self):
+        """It calls accept in every turn, which must not put off the time at which the door is looked at again."""
+        import resource
+        with served("polls", places=100) as (child, port), connect(port) as first:
+            first.sendall(b"x")
+            self.assertEqual(first.recv(1), b"x")
+            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (descriptors(child), 1064))
+            with connect(port) as second:
+                second.sendall(b"y")
+                second.setblocking(False)
+
+                def answered():
+                    first.sendall(b"x")
+                    first.recv(1)
+                    try: return second.recv(1) == b"y"
+                    except BlockingIOError: return False
+                for _ in range(50): self.assertFalse(answered())
+                resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (1064, 1064))
+                until(answered)
+            first.close()
+            stopped(self, child)
 
     def test_a_peer_outside_the_range_gets_nothing(self):
         with served("lines", ranges=("10.0.0.0/8", "127.0.0.2/32"), places=2) as (child, port):
