@@ -1,0 +1,4 @@
+// expect: E220
+pub distinct type NodeId = u32 { wrap, unwrap }
+impl Equal for NodeId from fields
+fn main() {}

@@ -5437,7 +5437,8 @@ which `less` succeeds in either direction decides the order. Ties advance
 to the next field. An empty record or a complete tie returns false.
 Enums compare variants in declaration order and then the active payload,
 comparing named fields as for records. E226 and E227 apply. Only `Equal`,
-`Hash`, `Ordered` and `format.Describe` support `from fields` (E220 for another trait).
+`Hash`, `Ordered` and `format.Describe` support `from fields` (E220 for another trait,
+and for a distinct type, which has no fields).
 
 Generic records and enums declared in this module can derive `Equal`.
 For example, `impl(comptime K: Type) Equal for Row(K) where K: Equal from fields`
