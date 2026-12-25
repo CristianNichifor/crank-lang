@@ -3695,7 +3695,9 @@ anything the process can, whatever the permissions say: also before `main`, in a
 constructor or an IFUNC resolver, and to the memory of the program and of other
 libraries. The rules above show what is linked, not what it does. They compare names
 in the files, so code that replaces a function while the program runs is not seen, nor
-is a library of the system that defines a name of another one or of the C library. A system library loads its own
+is a library of the system that defines a name of another one or of the C library. Of two
+section groups (COMDAT) with one name the linker keeps the first, as C++ needs it, and drops
+the code of the other without a message. A system library loads its own
 dependencies, and the loader of the system chooses the file at run time.
 
 Test: `tests/test_c_inputs.py`.
