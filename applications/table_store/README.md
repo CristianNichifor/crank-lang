@@ -61,6 +61,8 @@ program stopped; standard error says why.
 ## What a crash can do
 
 Pages are only added to the file. A change syncs the file before the program ends with status 0.
+A change that fails, also in its last sync, is cut off again before the program ends with status 2. When the disk
+refuses that as well, the message says that the change may be there or not: the next command shows which.
 
 | Found at the end of the file | What happens |
 | --- | --- |

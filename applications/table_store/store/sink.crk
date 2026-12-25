@@ -100,11 +100,11 @@ pub fn sync(s: mut Sink) -> failure.Error!void {
     try fs.sync(mut s.file)
 }
 
-// Removes what lies behind the pages that count, so that the next page has its place.
+// Removes what lies behind the pages that count, so that the next page has its place. Those
+// that count are on the disk after it: their writer may have been stopped before its sync.
 pub fn cut(s: mut Sink, pages: u32) -> failure.Error!void {
     let size = pages as u64 * layout.PAGE as u64
     s.next = pages
-    if try fs.size(s.file) == size { return }
-    try fs.resize(mut s.file, size)
+    if try fs.size(s.file) != size { try fs.resize(mut s.file, size) }
     try fs.sync(mut s.file)
 }
