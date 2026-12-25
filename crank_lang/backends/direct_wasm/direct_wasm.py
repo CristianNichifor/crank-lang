@@ -11,7 +11,7 @@ import math
 import struct
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.builtin_registry import having
-from crank_lang.frontend.frontend import expression_children, HOST_NETWORK_GRANT_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_COUNT_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
+from crank_lang.frontend.frontend import expression_children, HOST_NETWORK_GRANT_INTRINSICS, HOST_NETWORK_SERVE, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_COUNT_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import owners_after
@@ -52,7 +52,7 @@ IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_pa
                  "host_file_read_cancel", "host_file_read_at_cancel", "host_file_write_cancel",
                  "host_stdin_read_cancel", "host_stream_write_cancel",
                  "allocator_read_stdin", "allocator_read_file", "host_random_fill",
-                 "os.args", "os.env", "host_net_listen"} | HOST_NETWORK_GRANT_INTRINSICS
+                 "os.args", "os.env", "host_net_listen"} | HOST_NETWORK_GRANT_INTRINSICS | HOST_NETWORK_SERVE
 FLOAT_FORMATTER_MODULE = "core.format_float"
 PARSE_MODULE = Path(__file__).resolve().parents[3] / "core" / "parse.crk"
 

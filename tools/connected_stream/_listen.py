@@ -1,8 +1,8 @@
-"""crank-stream --listen: bind, listen and hand the open listener to a native program (core:listener).
+"""crank-stream --listen: bind, listen and hand the open listener to a native program (core:listener, core:server).
 
 The launcher owns the address: it binds the exact numeric endpoint, starts the program with the
 listening socket and the rule for its peers, and keeps no copy. The program can only accept.
-docs/design/listener-design.md, slices L1 and L2.
+docs/design/listener-design.md, slices L1 and L2, and docs/design/large-servers-design.md, slice S1.
 """
 import argparse
 from contextlib import ExitStack
@@ -16,10 +16,19 @@ import sys
 
 # The table of core:listener has eight places (core/listener.crk, PLACES).
 PLACES = 8
+# The table of core:server (runtime/c/c_server_runtime.h, uni_serve_most).
+SERVER_PLACES = 10000
+# What a server may hold beside its connections: the standard streams, the door, files of the program.
+SPARE_DESCRIPTORS = 64
+# Bytes that the system takes from one client before the program reads them. Left alone, Linux goes up to 6 MiB.
+RECEIVE_BUFFER = 65536
+# Seconds between SIGTERM and SIGKILL for a program with core:server.
+STOP_TIMEOUT = 10
 RANGES = 8
 # Clients that the program has not accepted yet wait here; beyond it the kernel refuses them.
 BACKLOG = 128
 VARIABLE = 'CRANK_LISTEN'
+SERVER_VARIABLE = 'CRANK_SERVE'
 NATIVE_ONLY = ('--listen requires --backend native: the interpreter and the Wasm backends have no listener, '
                'and listener.open gives ListenerUnavailable there')
 
@@ -64,14 +73,16 @@ def peer_ranges(texts, address):
 
 
 def grant_text(number, places, address, port, ranges):
-    """The one variable that the runtime reads (runtime/c/c_listener_runtime.h)."""
+    """The one variable that the runtime reads (runtime/c/c_listener_runtime.h, runtime/c/c_server_runtime.h)."""
     words = ['1', str(number), str(places), str(port), address.compressed]
     words.extend(f'{network.network_address.compressed}/{network.prefixlen}' for network in ranges)
     return ','.join(words)
 
 
-def bound_listener(family, address, port):
-    """A listening TCP socket on exactly this endpoint, for this family alone."""
+def bound_listener(family, address, port, server_places=0):
+    """A listening TCP socket on exactly this endpoint, for this family alone.
+
+    With server_places, for a server with so many: its clients inherit the receive buffer."""
     listener = socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     try:
         if os.name == 'nt':
@@ -80,12 +91,26 @@ def bound_listener(family, address, port):
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if family == socket.AF_INET6:
             listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        if server_places:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RECEIVE_BUFFER)
         listener.bind((address.compressed, port))
-        listener.listen(BACKLOG)
+        # The system cuts this to its own limit (net.core.somaxconn).
+        listener.listen(max(BACKLOG, server_places))
     except BaseException:
         listener.close()
         raise
     return listener
+
+
+def allow_descriptors(places):
+    """Raise the soft limit of this process, which its child inherits, to what so many connections need."""
+    import resource
+    needed = places + SPARE_DESCRIPTORS
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == resource.RLIM_INFINITY or soft >= needed: return
+    if hard != resource.RLIM_INFINITY and hard < needed:
+        raise ValueError(f'--max-connections {places} needs {needed} open descriptors, and the hard limit is {hard} (ulimit -Hn, LimitNOFILE= of a service)')
+    resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
 
 
 def lowered(path):
@@ -106,11 +131,26 @@ def lowered(path):
     return typed, {effect for fn in graph.reachable(['main']) for effect in graph.direct(fn)[0]}
 
 
-def checked_program(path, clock, files):
-    """The lowered program, refused unless it uses the listener and nothing that was not granted."""
+def serves(typed):
+    """Whether the program holds its connections in core:server, and not in core:listener."""
+    if __package__:
+        from .run import HostUses
+    else:
+        from run import HostUses
+    graph = HostUses(typed)
+    found = {graph.direct(fn)[0]['listen'][0] for fn in graph.reachable(['main']) if 'listen' in graph.direct(fn)[0]}
+    if len(found) > 1:
+        raise PermissionError('a program uses core:listener or core:server, not both: there is one listener')
+    return 'host_net_serve' in found
+
+
+def checked_program(path, clock, files, check=lambda server: None):
+    """The lowered program, refused unless it uses a listener and nothing that was not granted.
+    check hears whether the listener is that of core:server, before the other permissions."""
     typed, used = lowered(path)
     if 'listen' not in used:
-        raise PermissionError('--listen requires a program using core:listener')
+        raise PermissionError('--listen requires a program using core:listener or core:server')
+    check(serves(typed))
     # The arguments are those after --, and none without it.
     allowed = {'input', 'output', 'network', 'listen', 'args'}
     if clock: allowed.add('clock')
@@ -129,21 +169,48 @@ def built(typed, folder):
     return Path(folder) / host_target().program_name
 
 
-def start(program, arguments, cwd, listener, text, **options):
+def start(program, arguments, cwd, listener, text, variable=VARIABLE, **options):
     """Start the program with the listener and nothing else of this process. The caller closes its own copy."""
     if os.name == 'nt':
         return start_windows(program, arguments, cwd, listener, text, options)
-    return subprocess.Popen([program, *arguments], cwd=cwd, stdin=subprocess.DEVNULL, env={**os.environ, VARIABLE: text},
+    return subprocess.Popen([program, *arguments], cwd=cwd, stdin=subprocess.DEVNULL, env={**os.environ, variable: text},
                             pass_fds=(listener.fileno(),), **options)
 
 
-def launch(program, arguments, cwd, listener, text, timeout):
-    """Run the program to its end; its exit status."""
-    with start(program, arguments, cwd, listener, text) as child:
+def launch(program, arguments, cwd, listener, text, timeout, variable=VARIABLE, stop_timeout=None):
+    """Run the program to its end; its exit status.
+
+    With stop_timeout, a signal to this process or the end of timeout asks the program to stop
+    with SIGTERM, and it gets so many seconds for it. Without, it is ended at once."""
+    # A signal while the program starts would leave it behind, running: it counts once somebody waits for it.
+    early = []
+    before = {number: signal.signal(number, lambda number, _: early.append(number)) for number in (signal.SIGTERM, signal.SIGINT)}
+
+    def heard():
+        for number, handler in before.items(): signal.signal(number, handler)
+
+    try: child = start(program, arguments, cwd, listener, text, variable)
+    except BaseException:
+        heard()
+        raise
+    with child:
         try:
+            heard()
+            if early: signal.raise_signal(early[0])
             # The program has the only listener now: a client that comes after its end is refused.
             listener.close()
             status = child.wait(timeout=timeout)
+        except (SystemExit, subprocess.TimeoutExpired) as why:
+            if stop_timeout is None: raise
+            # A second signal changes nothing: the time to stop is running.
+            for number in (signal.SIGTERM, signal.SIGINT): signal.signal(number, signal.SIG_IGN)
+            child.terminate()
+            try: status = child.wait(timeout=stop_timeout)
+            except subprocess.TimeoutExpired:
+                print(f'crank-stream: the program did not stop within {stop_timeout:g} s and was killed', file=sys.stderr, flush=True)
+                child.kill()
+                status = child.wait()
+            if isinstance(why, subprocess.TimeoutExpired): raise
         finally:
             if child.poll() is None:
                 child.kill()
@@ -204,14 +271,14 @@ def asked(argv):
 def parser():
     made = argparse.ArgumentParser(prog='crank-stream', allow_abbrev=False, usage='%(prog)s --listen LOCAL --accept-from RANGE '
                                    '--max-connections N [options] source [-- ARGS ...]',
-                                   description='Bind and listen for a native Crank program that uses core:listener. '
+                                   description='Bind and listen for a native Crank program that uses core:listener or core:server. '
                                    'What follows -- are the arguments of os.args.')
     made.add_argument('source', type=Path)
     made.add_argument('--listen', required=True, metavar='LOCAL',
                       help='bind and listen on this exact numeric IPv4:port or [IPv6]:port; port 0 takes a free one')
     made.add_argument('--accept-from', action='append', default=[], metavar='RANGE',
                       help=f'accept peers of this ADDRESS/LENGTH range (required, up to {RANGES}); anyone is 0.0.0.0/0')
-    made.add_argument('--max-connections', type=int, metavar='N', help=f'connections at once, 1 to {PLACES} (required)')
+    made.add_argument('--max-connections', type=int, metavar='N', help=f'connections at once, 1 to {PLACES} with core:listener, 1 to {SERVER_PLACES} with core:server (required)')
     folder = made.add_mutually_exclusive_group()
     folder.add_argument('--files', type=Path, metavar='DIR', help='an existing folder as the working directory of the program')
     folder.add_argument('--scratch-files', action='store_true', help='an empty folder that is removed afterwards')
@@ -219,6 +286,8 @@ def parser():
     made.add_argument('--network', action='store_true', help='implied by --listen')
     made.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='native')
     made.add_argument('--timeout', type=float, help='stop the program after so many seconds; without it, never')
+    made.add_argument('--stop-timeout', type=float, metavar='SECONDS', help='core:server: seconds from the signal that asks the program to stop '
+                      f'until it is killed (default {STOP_TIMEOUT})')
     return made
 
 
@@ -234,8 +303,11 @@ def main(argv):
     args.arguments = arguments
     if args.backend != 'native':
         made.error(NATIVE_ONLY)
-    if args.max_connections is None or not 1 <= args.max_connections <= PLACES:
-        made.error(f'--listen requires --max-connections N with 1 <= N <= {PLACES}')
+    too_many = f'--listen requires --max-connections N with 1 <= N <= {PLACES} (with core:server up to {SERVER_PLACES})'
+    if args.max_connections is None or not 1 <= args.max_connections <= SERVER_PLACES:
+        made.error(too_many)
+    if args.stop_timeout is not None and not 0 < args.stop_timeout <= 86400:
+        made.error('use a stop timeout in (0, 86400]')
     if args.timeout is not None and not 0 < args.timeout <= 86400:
         made.error('use a timeout in (0, 86400]')
     if args.files is not None and not args.files.is_dir():
@@ -249,9 +321,23 @@ def main(argv):
         made.error(str(exc))
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    server = False
+
+    def check(found):
+        nonlocal server
+        server = found
+        if server:
+            if sys.platform != 'linux':
+                raise ValueError('core:server runs on Linux only so far; elsewhere server.open gives NoBackend')
+            allow_descriptors(args.max_connections)
+        elif args.max_connections > PLACES:
+            made.error(too_many)
+        elif args.stop_timeout is not None:
+            made.error('--stop-timeout is for core:server: a program with core:listener is not asked to stop')
+
     try:
         path = args.source.resolve()
-        typed = checked_program(path, args.clock, args.files is not None or args.scratch_files)
+        typed = checked_program(path, args.clock, args.files is not None or args.scratch_files, check)
         with ExitStack() as session:
             folder = Path(session.enter_context(guest_directory()))
             program = built(typed, folder)
@@ -260,12 +346,14 @@ def main(argv):
             if cwd is None:
                 cwd = folder / 'scratch'
                 cwd.mkdir(mode=0o700)
-            listener = session.enter_context(bound_listener(family, address, port))
+            listener = session.enter_context(bound_listener(family, address, port, args.max_connections if server else 0))
             port = listener.getsockname()[1]
             shown = f'[{address.compressed}]:{port}' if address.version == 6 else f'{address.compressed}:{port}'
             print(f'crank-stream: listening on {shown}', file=sys.stderr, flush=True)
             text = grant_text(listener.fileno(), args.max_connections, address, port, ranges)
-            return launch(program, args.arguments, cwd, listener, text, args.timeout)
+            if not server: return launch(program, args.arguments, cwd, listener, text, args.timeout)
+            return launch(program, args.arguments, cwd, listener, text, args.timeout, SERVER_VARIABLE,
+                          STOP_TIMEOUT if args.stop_timeout is None else args.stop_timeout)
     except subprocess.TimeoutExpired:
         made.exit(1, 'connected stream: the program was stopped after --timeout\n')
     except subprocess.CalledProcessError as exc:

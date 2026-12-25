@@ -18,7 +18,8 @@ from tempfile import TemporaryDirectory
 from crank_lang.frontend.target_files import WASI_SOCKET_MODES
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
 from crank_lang.frontend.frontend import (Fault, Node, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
-                      error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS, HOST_NETWORK_LISTEN)
+                      error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS, HOST_NETWORK_LISTEN,
+                      HOST_NETWORK_SERVE)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
@@ -793,18 +794,23 @@ class CBackend(NativeBoundsFacts):
         """The files of runtime/c that this program's C holds: inputs of the build, for build.json."""
         self.__dict__.setdefault("runtime_headers", set()).update(names)
     def listener_runtime(self, grants, bodies, scheduled):
-        """The grant runtime, or that of core:listener for a native program that names it.
+        """The grant runtime, or that of core:listener and core:server for a native program that names them.
 
         A listener and connections fixed at the build (crank-stream --grant-fd) or task
         I/O under --parallel-io do not go together yet: such a build gets ListenerUnavailable."""
-        if not any(LISTEN_CALL in body for body in bodies): return grants
+        serves = any(SERVE_CALL in body for body in bodies)
+        if not serves and not any(LISTEN_CALL in body for body in bodies): return grants
         fixed = (getattr(self, "_network_grants", None) is not None or getattr(self, "_windows_network_grants", None) is not None
                  or getattr(self, "worker_network", False) == "slots")
-        if fixed or scheduled: return LISTEN_ABSENT + grants
+        absent = LISTEN_ABSENT + (SERVE_ABSENT if serves else "")
+        if fixed or scheduled: return absent + grants
         self.listens = True
-        return ("#ifdef __wasm__\n" + LISTEN_ABSENT + grants + "\n#else\n#ifdef _WIN32\n"
+        # The server takes the checks of the grant and of a peer from the listener's file.
+        self.serves = serves
+        server = self.runtime_text("c_server_runtime.h") + "#ifndef UNI_SERVE_START\n" + SERVE_ABSENT + "#endif\n" if serves else ""
+        return ("#ifdef __wasm__\n" + absent + grants + "\n#else\n#ifdef _WIN32\n"
                 + self.runtime_text("c_process_windows_prelude.h") + "\n#endif\n" + self.runtime_text("c_listener_runtime.h")
-                + "#define UNI_LISTEN_START 1\n#endif\n")
+                + "#define UNI_LISTEN_START 1\n" + server + "#endif\n")
 
     def runtime_text(self, name):
         self.note_runtime(name)
@@ -2985,6 +2991,16 @@ class CBackend(NativeBoundsFacts):
             # The header is chosen by this call's name in the bodies (listener_runtime).
             self.uses_network = self._body_uses_network = True
             return self.temporary(ty, f"{LISTEN_CALL}{self.expr(args[0])})")
+        if name in HOST_NETWORK_SERVE:
+            self.uses_network = self._body_uses_network = True
+            params = []
+            for arg in args:
+                # What is written has to be the storage itself, not a copy of an array.
+                changed = arg.kind == "prefix" and arg.value == "mut"
+                data = arg.children[0] if changed else arg
+                value = self.place(data) if changed else self.expr(data)
+                params.append(f"{value}.data,{self.length(value, self.ty(data))}" if self.ty(data).name in {"slice", "buffer", "array"} else value)
+            return self.temporary(ty, f"uni_{name[5:]}({','.join(params)})")
         if name in HOST_NETWORK_GRANT_INTRINSICS:
             self.uses_network = self._body_uses_network = True
             handle = self.expr(args[0])
@@ -4935,6 +4951,8 @@ class CBackend(NativeBoundsFacts):
                 # Before anything else: the grant leaves the environment (c_listener_runtime.h).
                 hide = "#if defined(_WIN32) && defined(_MSC_VER)\n    uni_listen_hide(envp);\n#endif\n" if uses_os_host(bodies) else ""
                 startup = "\n#ifdef UNI_LISTEN_START\n" + hide + "    uni_listen_start();\n#endif\n" + startup
+            if any(SERVE_CALL in body for body in bodies):
+                startup = "\n#ifdef UNI_SERVE_START\n    uni_serve_start();\n#endif\n" + startup
             if self.profile == "hosted":
                 # Register once in main, even when the workload allocates nothing.
                 startup += "\n#ifdef UNI_ALLOC_PROFILE\n    if (atexit(uni_alloc_profile_dump)) return 1;\n#endif\n"
@@ -5073,8 +5091,11 @@ void crank_run_guarded(void (*test)(void)) {
                 header += "\n" + self.listener_runtime(self.runtime_text(grant_header), bodies, has_grant_group or has_fibers)
             elif any(LISTEN_CALL in body for body in bodies):
                 header += "\n" + LISTEN_ABSENT
+            if getattr(self, "wasi_socket", False) == "grants" and any(SERVE_CALL in body for body in bodies): header += "\n" + SERVE_ABSENT
             # -std=c11 hides unsetenv unless this precedes the first include.
             if getattr(self, "listens", False): header = "#define _DEFAULT_SOURCE 1\n" + header
+            # The same for accept4.
+            if getattr(self, "serves", False): header = "#ifndef _GNU_SOURCE\n#define _GNU_SOURCE 1\n#endif\n" + header
             if getattr(self, "wasi_socket", False):
                 mode = WASI_SOCKET_MODES[self.wasi_socket][0]
                 header += f"\n#define UNI_SOCKET_MODE {mode}\n" + self.runtime_text("c_wasi_socket.h")
@@ -5377,6 +5398,16 @@ def reject_trapping_operations(checker, profile):
 LISTEN_CALL = "uni_net_listen("
 LISTEN_ABSENT = ("/* This build has no listener: core/listener.crk reads -5 as ListenerUnavailable. */\n"
                  "static __attribute__((unused)) int uni_net_listen(int operation) { (void)operation; return -5; }\n")
+# The same for core:server; uni_net_serve_read and uni_net_serve_write begin with this name as well.
+SERVE_CALL = "uni_net_serve"
+SERVE_ABSENT = """/* This build has no server: core/server.crk reads -5 as NoBackend. */
+static __attribute__((unused)) uni_i64 uni_net_serve(int operation, uni_u64 *table, uni_u64 words, uni_u64 name, uni_i64 value) {
+    (void)operation; (void)table; (void)words; (void)name; (void)value; return -5; }
+static __attribute__((unused)) int uni_net_serve_read(int operation, const uni_u64 *table, uni_u64 words, uni_u64 name, uni_u8 *into, uni_u64 len) {
+    (void)operation; (void)table; (void)words; (void)name; (void)into; (void)len; return -5; }
+static __attribute__((unused)) int uni_net_serve_write(const uni_u64 *table, uni_u64 words, uni_u64 name, const uni_u8 *from, uni_u64 len) {
+    (void)table; (void)words; (void)name; (void)from; (void)len; return -5; }
+"""
 
 
 def stack_watch_source():
