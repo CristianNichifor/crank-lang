@@ -289,14 +289,23 @@ def _corpus_test_names(path):
     return [test.attrs.get("test_name", str(test)) for test in _corpus_program(path).tests]
 
 
+def corpus_paths(root=ROOT):
+    """The programs of the corpus: those to refuse, those that run and those that trap.
+
+    A program in a folder of tests/pass, tests/exit or tests/trap is not among them;
+    tests/test_program_folders.py requires a unit test for it.
+    """
+    tests = root/"tests"
+    return ([*sorted((root/"examples"/"invalid").glob("*.crk")), *sorted((tests/"reject").rglob("main.crk")),
+             *sorted((tests/"reject").glob("*.crk"))],
+            [*sorted((root/"examples").glob("*.crk")), *sorted((tests/"pass").glob("*.crk")),
+             *sorted((tests/"exit").glob("*.crk")), root/"examples"/"cli"/"main.crk"],
+            sorted((tests/"trap").glob("*.crk")))
+
+
 def corpus_inventory(root=ROOT, jobs=1):
     """Plan corpus fixture and operation identities without running guests; jobs processes compile the programs."""
-    reject_paths=[*sorted((root/"examples"/"invalid").glob("*.crk")),
-                  *sorted((root/"tests"/"reject").rglob("main.crk")),
-                  *sorted((root/"tests"/"reject").glob("*.crk"))]
-    paths=[*sorted((root/"examples").glob("*.crk")),*sorted((root/"tests"/"pass").glob("*.crk")),
-           *sorted((root/"tests"/"exit").glob("*.crk")),root/"examples"/"cli"/"main.crk"]
-    trap_paths=sorted((root/"tests"/"trap").glob("*.crk"))
+    reject_paths, paths, trap_paths = corpus_paths(root)
     tasks=["corpus:native-c-import-sanitizers"]
     tasks += ["corpus:reject:"+str(path.relative_to(root)) for path in reject_paths]
     operations=[]
@@ -326,12 +335,7 @@ def corpus_shard_inventory(root, shard_index, shard_count):
     if (type(shard_index) is not int or type(shard_count) is not int
             or shard_count < 1 or not 0 <= shard_index < shard_count):
         raise ValueError("invalid corpus shard identity")
-    reject_paths=[*sorted((root/"examples"/"invalid").glob("*.crk")),
-                  *sorted((root/"tests"/"reject").rglob("main.crk")),
-                  *sorted((root/"tests"/"reject").glob("*.crk"))]
-    paths=[*sorted((root/"examples").glob("*.crk")),*sorted((root/"tests"/"pass").glob("*.crk")),
-           *sorted((root/"tests"/"exit").glob("*.crk")),root/"examples"/"cli"/"main.crk"]
-    trap_paths=sorted((root/"tests"/"trap").glob("*.crk"))
+    reject_paths, paths, trap_paths = corpus_paths(root)
     fixture_paths=[*reject_paths,*paths,*trap_paths]
     fixture_labels=sorted({str(path.relative_to(root)) for path in fixture_paths})
     owner={label:ordinal % shard_count for ordinal,label in enumerate(fixture_labels)}
@@ -570,10 +574,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
         for result in verify_native_c_import_sanitizers(output / "native-c-interop"):
             record(result["case"], result["passed"], result["detail"])
     complete(sanitizer_task)
-    reject_paths=[*sorted((ROOT/"examples"/"invalid").glob("*.crk")),*sorted((ROOT/"tests"/"reject").rglob("main.crk")),*sorted((ROOT/"tests"/"reject").glob("*.crk"))]
-    paths=[*sorted((ROOT/"examples").glob("*.crk")),*sorted((ROOT/"tests"/"pass").glob("*.crk")),
-           *sorted((ROOT/"tests"/"exit").glob("*.crk")),ROOT/"examples"/"cli"/"main.crk"]
-    trap_paths=sorted((ROOT/"tests"/"trap").glob("*.crk"))
+    reject_paths, paths, trap_paths = corpus_paths(ROOT)
     if shard_plan is None:
         planning_error=None
         try:
@@ -606,8 +607,6 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
         except Fault as e: record("reject "+str(path.relative_to(ROOT)),e.diagnostic.code==expected,e.diagnostic.code)
         except Exception as e: record("reject "+path.name,False,repr(e))
         complete(key)
-    paths=[*sorted((ROOT/"examples").glob("*.crk")),*sorted((ROOT/"tests"/"pass").glob("*.crk")),
-           *sorted((ROOT/"tests"/"exit").glob("*.crk")),ROOT/"examples"/"cli"/"main.crk"]
     for path in paths:
         label=str(path.relative_to(ROOT)); key="corpus:positive:"+label
         if selected_tasks is not None and key not in selected_tasks:
@@ -676,7 +675,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
             detail=e.stderr.decode() if isinstance(e,subprocess.CalledProcessError) and isinstance(e.stderr,bytes) else getattr(e,"stderr",None) or repr(e)
             record(label,False,detail)
         complete(key)
-    for path in sorted((ROOT/"tests"/"trap").glob("*.crk")):
+    for path in trap_paths:
         key="corpus:trap:"+str(path.relative_to(ROOT))
         if selected_tasks is not None and key not in selected_tasks:
             continue
