@@ -3629,8 +3629,9 @@ license = "MIT"
 
 - All keys are required and there are no others. `path` is relative, with forward
   slashes, without `..`, a hidden part or a link that leaves the folder, and names a
-  regular `.o` or `.a`. Compiler flags, linker options, search paths, scripts, bitcode
-  and C sources cannot be given. A bad file is **E823**.
+  regular `.o` or `.a`. The files of a library have at most 256 MiB together.
+  `license` is an SPDX expression. Compiler flags, linker options, search paths, scripts,
+  bitcode and C sources cannot be given. A bad file is **E823**.
 - **Accepting it.** The program lists the library under `allow-c` in `[package]` of its
   own `crank.toml`. Without that, the import that reaches the library is **E805**: the
   message lists every C input with version and license, and the help is the line to
@@ -3644,16 +3645,29 @@ license = "MIT"
   reach a call into C needs `extern` as for any call. `--foreign-object`,
   `--foreign-bitcode` and `--link-library` still count for `project`.
 - **Lock.** `crank.lock` pins `c-inputs.toml` and each file it names, for all targets. A
-  missing or different one is E802, also with `--unlocked`. `crank lock` prints each C
-  input that is new or changed, and the `allow-c` line where it is missing. For a system
+  missing or different one is E802, also with `--unlocked`. `crank lock` checks the
+  objects of all targets, and prints each C input that is new or changed, the names of the
+  C library that it replaces, and the `allow-c` line where it is missing. For a system
   library the lock pins the entry, not the file.
 - **System libraries.** The build asks the compiler driver for `libNAME.so` and gives the
   linker exactly that file. Its SONAME must be in `soname`. Another one, a linker script
   or no file is **E824**, and a static `libNAME.a` is not taken instead. `c` is libc and
-  needs no `soname`. A system library that two libraries name is linked once and must
+  needs no `soname`; every program has it and `m`. A system library that two libraries name is linked once and must
   satisfy both.
-- **No hidden inputs.** An object or archive member that asks the linker for a further
-  library or option (`.deplibs`, `.linker-options`) is E823.
+- **What an object may hold.** Only sections on a list: code, constants, data, thread
+  storage, constructors and destructors (`.init_array`, `.fini_array`), unwind and debug
+  information, notes, and sections named as a C identifier. Any other is E823, so an
+  object cannot ask for a further library or option (`.deplibs`, `.linker-options`),
+  another program loader (`.interp`), code before the constructors (`.preinit_array`,
+  `.init`), text in the output of the build (`.gnu.warning`) or link-time bytecode. An
+  executable stack and memory that is writable and executable are E823 as well. The
+  linker gets an archive made from the checked members, not the given one.
+- **One definition.** E823 if a global symbol of an object is `main`, `_start`,
+  `__libc_start_main` or another name of the program's start and stack check, a name of the
+  Crank runtime (`uni_`, `UNI_`, `u_function_`, `crank_`) or of the linker; or if another
+  C input, a library of the system or the program itself defines it too, weak or not. An
+  object may replace functions of the C library, as an allocator does: `crank lock` prints
+  those names, and `build.json` and `crank sbom` list them.
 - **Order.** Inputs given by options come first, then those of each library, a library
   before the libraries it imports, in the order of its file. System libraries come after
   all objects.
@@ -3677,7 +3691,11 @@ license = "MIT"
   guest itself or in another library stay refused.
 
 **What it cannot promise.** Version and license are what the author wrote. C can do
-anything the process can, whatever the permissions say. A system library loads its own
+anything the process can, whatever the permissions say: also before `main`, in a
+constructor or an IFUNC resolver, and to the memory of the program and of other
+libraries. The rules above show what is linked, not what it does. They compare names
+in the files, so code that replaces a function while the program runs is not seen, nor
+is a library of the system that defines a name of another one or of the C library. A system library loads its own
 dependencies, and the loader of the system chooses the file at run time.
 
 Test: `tests/test_c_inputs.py`.

@@ -160,6 +160,9 @@ def lock_text(project, roots, origins=None):
         if origins.get(name): lines.append(f"origin = {_quote(origins[name])}")
         brought = read_inputs(root)
         inputs = {} if brought is None else dict(brought.digests)
+        if inputs:
+            from crank_lang.backends.c.c_input_objects import replaced_in
+            replaced_in(root, brought)  # nobody pins an object that no build would link
         lines.append(f"tree = {_quote(tree_digest({**files, **inputs}))}")
         lines.append("files = [")
         lines += [f"  [{_quote(path)}, {_quote(digest)}]," for path, digest in sorted(files.items())]
@@ -284,6 +287,7 @@ def lock_differences(old, new, old_compiler=None, new_compiler=None):
 
 def input_lines(old, new, roots, package, config):
     """What crank lock says of each C input that is new or changed, and the line that accepts it."""
+    from crank_lang.backends.c.c_input_objects import replaced_in
     from crank_lang.frontend.c_inputs import INPUTS_FILE, acceptance, read_inputs
     lines = []
     for name in sorted(new):
@@ -293,12 +297,15 @@ def input_lines(old, new, roots, package, config):
             lines.append(f"{name} brings no C input any more")
             continue
         inputs = read_inputs(roots[name])
+        replaced = replaced_in(roots[name], inputs)
         entries = before.get(INPUTS_FILE) != after[INPUTS_FILE]
         for item in inputs.systems:
             if entries: lines.append(f"C input of {name}: {item.text()}")
         for item in inputs.files:
             if entries or before.get(item.path) != after[item.path]:
                 lines.append(f"C input of {name}: {item.text()}, {after[item.path]}")
+                if replaced[item.path]:
+                    lines.append(f"{name}:{item.path} replaces these names of the C library for the whole program: {', '.join(replaced[item.path])}")
         if package is None or name not in package.allow_c:
             lines.append(f"{name} links C code into the program. After reviewing it, " + acceptance(package, name, config or "crank.toml"))
     return lines

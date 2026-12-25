@@ -56,6 +56,9 @@ def _gather(entry, target, linked):
         locked["path"] = relative_root(folder, project)
         from crank_lang.frontend.c_inputs import read_inputs
         locked["c_inputs"] = found = read_inputs(folder)
+        if found is not None:
+            from crank_lang.backends.c.c_input_objects import replaced_in
+            locked["replaced"] = replaced_in(folder, found)
         if (dict(found.digests) if found is not None else {}) != locked["inputs"]:
             raise LockError(f"the C inputs of {root} differ from crank.lock; run crank lock and review the change")
         locked["files"] = {**locked["files"], **locked["inputs"]}
@@ -132,7 +135,8 @@ def _c_inputs(root, entry):
     library has no digest: the system updates its file, and the document must not depend on this machine."""
     if entry["c_inputs"] is None: return []
     return [*((f"system-{item.name}", item.name, item.version, item.license, None, f"C input of {root}: {item.text()}") for item in entry["c_inputs"].systems),
-            *((f"file-{item.path}", item.path, item.version, item.license, entry["inputs"].get(item.path), f"C input of {root}: {item.text()}")
+            *((f"file-{item.path}", item.path, item.version, item.license, entry["inputs"].get(item.path), f"C input of {root}: {item.text()}"
+               + (f"; replaces in the C library: {', '.join(names)}" if (names := entry["replaced"][item.path]) else ""))
               for item in entry["c_inputs"].files)]
 
 
