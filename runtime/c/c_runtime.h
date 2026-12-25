@@ -279,24 +279,24 @@ static inline __attribute__((unused)) void uni_copy(uni_u8 *to, const uni_u8 *fr
 #pragma clang loop unroll(disable)
         for (uni_u64 i = 0; i < count; ++i) to[i] = from[i];
 }
-/* Equal bytes: words up to 128 bytes. */
-__attribute__((target("bulk-memory")))
-static __attribute__((unused)) void uni_fill_any(void *to, uni_u8 byte, uni_u64 count) {
-    uni_u8 *at = to;
-    if (count > 128) __builtin_memset(at, byte, (__SIZE_TYPE__)count);
-    else if (count >= 8) {
+/* Equal bytes: words from 8 to 128 bytes. The shortest come first, as a test costs more than their bytes. */
+__attribute__((noinline, target("bulk-memory")))
+static __attribute__((unused)) void uni_fill_any(uni_u8 *at, uni_u8 byte, __SIZE_TYPE__ count) {
+    uni_u8 *end = at + count;
+    if (count < 8) {
+#pragma clang loop unroll(disable)
+        while (at != end) *at++ = byte;
+    } else if (count > 128) __builtin_memset(at, byte, count);
+    else {
         uni_u64 word = byte * 0x0101010101010101ull;
-        uni_u8 *last = at + count - 8;
 #pragma clang loop unroll(disable)
-        for (; at < last; at += 8) __builtin_memcpy(at, &word, 8);
-        __builtin_memcpy(last, &word, 8);
-    } else
-#pragma clang loop unroll(disable)
-        for (uni_u64 i = 0; i < count; ++i) at[i] = byte;
+        for (; at < end - 8; at += 8) __builtin_memcpy(at, &word, 8);
+        __builtin_memcpy(end - 8, &word, 8);
+    }
 }
 static inline __attribute__((unused)) void uni_fill(void *to, uni_u8 byte, uni_u64 count) {
     if (UNI_KNOWN_SHORT(count)) for (uni_u64 i = 0; i < count; ++i) ((uni_u8 *)to)[i] = byte;
-    else uni_fill_any(to, byte, count);
+    else uni_fill_any(to, byte, (__SIZE_TYPE__)count);
 }
 #endif
 #if defined(UNI_WATCH_STACK) && defined(__linux__) && !defined(__wasm__)

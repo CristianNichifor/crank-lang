@@ -303,9 +303,13 @@ static __attribute__((unused)) void uni_arena_destroy(uni_u64 token) {
     uni_arena_slot *slot=uni_arena_lookup(token);
     if (!slot) return;
     UNI_ARENA_CHECK(slot->live, return);
+#ifndef UNI_REGION_ONLY
+    /* Read before the scrub, as Clang must assume that the scrub writes it. */
+    uni_u32 owned=slot->generation & UNI_ARENA_OWNED_BACKING;
+#endif
     uni_arena_scrub_region(slot);
 #ifndef UNI_REGION_ONLY
-    if (slot->generation & UNI_ARENA_OWNED_BACKING) uni_release(slot->backing);
+    if (owned) uni_release(slot->backing);
 #endif
     slot->backing=0; slot->budget=0; slot->used=0;
     UNI_ARENA_GIVE(slot);
