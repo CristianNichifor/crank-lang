@@ -208,6 +208,9 @@ shows a shared signal set by a sibling and how to resume on the same connection.
 
 ## Independent native grants
 
+For a service that accepts clients nobody named before, see [the listener](listener.md):
+its `accept` gives the `net.GrantedConnection` of this section.
+
 Both [Node Wasm worker backends](wasm-workers.md#independent-tcp-grants)
 also accept these grant tables with `--workers N`. They keep the sockets
 in the launcher and use the same claim, readiness and transfer API.

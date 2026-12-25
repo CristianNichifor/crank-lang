@@ -1,0 +1,195 @@
+module core.listener
+
+import "base:cleanup"
+import "core:host"
+import "core:net"
+
+// The launcher binds and listens; the program gets the open listener and never an
+// address (docs/design/listener-design.md). Host operations: 0 takes the grant,
+// 1 accepts, 2 stops listening, 3 makes the next close of a token keep its place,
+// 4 names that place, 16 + place gives a kept place back to be claimed.
+
+pub error Error {
+    include net.ReadyError,
+    Full = "every place of the listener is taken",
+    Gone = "the name is not that of a connection the listener keeps",
+    Unavailable = "this backend cannot hold a listener",
+}
+
+/// The most places a listener can have.
+pub const PLACES: usize = 8
+
+/// The open listener and the table of the connections it keeps. It must be closed.
+pub type Listener {
+    private grants: net.Grants,
+    private places: usize,
+    private kept: [8]bool,
+    private turns: [8]u64,
+    private reads: u8,
+    private writes: u8,
+    private first: usize,
+}
+impl cleanup.MustConsume for Listener {}
+
+/// A copyable name of a connection that the listener keeps. It gives no access without the listener.
+pub type Peer { private slot: u8, private turn: u64 }
+
+/// One watched peer that is ready.
+pub type Event { peer: Peer, readable: bool, writable: bool }
+
+/// Take the listener that the launcher granted with `--listen`. `NotGranted` without
+/// the grant; `Unavailable` where the backend has no listener.
+export fn open(system: host.Host) -> Error!Listener {
+    let places = host_net_listen(0)
+    if places == -5 { fail Error.Unavailable }
+    if places < 1 or places > PLACES as i32 { fail Error.NotGranted }
+    return Listener { grants: net.take_grants(move system), places: places as usize, kept: [8]bool { repeat false }, turns: [8]u64 { repeat 0 }, reads: 0, writes: 0, first: 0 }
+}
+
+/// The number of places, as granted with `--max-connections`.
+export fn capacity(door: ref Listener) -> usize { return door.places }
+
+/// Take one waiting client into a free place. Never waits: `WouldBlock` when nobody
+/// is there, `Full` when no place is free.
+export fn accept(door: mut Listener) -> Error!net.GrantedConnection {
+    let at = host_net_listen(1)
+    if at == -2 { fail Error.WouldBlock }
+    if at == -3 { fail Error.Full }
+    if at < 0 { fail Error.OpenFailed }
+    return claimed(mut door, at)
+}
+
+// The token of a place that accept or release has just filled.
+fn claimed(door: mut Listener, at: i32) -> Error!net.GrantedConnection {
+    return net.claim_grant(mut door.grants, at as u8) catch {
+        let ignored = host_net_grant_close(at)
+        fail Error.OpenFailed
+    }
+}
+
+/// Wait up to timeout_ms for a client, then `WouldBlock`. `Full` is reported at once.
+export fn accept_wait(door: mut Listener, timeout_ms: i32) -> Error!net.GrantedConnection {
+    if timeout_ms < 0 { fail Error.TimedOut }
+    let at = host_net_listen(1)
+    if at >= 0 { return claimed(mut door, at) }
+    if at == -3 { fail Error.Full }
+    if at != -2 { fail Error.OpenFailed }
+    if host_net_grant_wait(65536, timeout_ms) < 0 { fail Error.NotGranted }
+    return accept(mut door)
+}
+
+/// Stop listening and close every connection that the listener still keeps.
+export fn close(door: Listener) {
+    let Listener { grants, places, kept, turns, reads, writes, first } = move door
+    let stopped = host_net_listen(2)
+    for slot in 0..places {
+        if kept[slot] { let closed = host_net_grant_close(slot as i32) }
+    }
+}
+
+/// Give the connection to the listener, which closes it at the latest when it is closed itself.
+export fn keep(door: mut Listener, connection: net.GrantedConnection) -> Peer {
+    let armed = host_net_listen(3)
+    net.discard_grant(move connection)
+    let at = host_net_listen(4)
+    if armed != 0 or at < 0 or at as usize >= door.places { return nobody() }
+    let slot = at as usize
+    door.kept[slot] = true
+    return Peer { slot: slot as u8, turn: door.turns[slot] }
+}
+
+// The turn decides: only keep and wait give a name, both with the turn of a kept place, and
+// forget moves the turn on. 64 bits do not come round again in the life of a service.
+// kept says the same once more, so a place that a token owns is never read by a name.
+fn live(door: ref Listener, peer: Peer) -> bool {
+    let slot = peer.slot as usize
+    return slot < door.places and door.kept[slot] and door.turns[slot] == peer.turn
+}
+
+// The place leaves the table: no name made before stays valid.
+fn forget(door: mut Listener, peer: Peer) {
+    let slot = peer.slot as usize
+    door.kept[slot] = false
+    door.turns[slot] += 1
+    let bit = int.wrapping_shift_left(1 as u8, peer.slot)
+    door.reads &= ~bit
+    door.writes &= ~bit
+}
+
+/// The index of the peer among `capacity(door)` places, for the program's own table.
+export fn place(peer: Peer) -> usize { return peer.slot as usize }
+
+/// A name that is never that of a connection, for an empty place in a program's table.
+export fn nobody() -> Peer { return Peer { slot: 255, turn: 0 } }
+
+/// Take a kept connection back as a token. `Gone` for a name that is not live.
+export fn release(door: mut Listener, peer: Peer) -> Error!net.GrantedConnection {
+    if !live(ref door, peer) { fail Error.Gone }
+    forget(mut door, peer)
+    if host_net_listen(16 + peer.slot as i32) != 0 { fail Error.Gone }
+    return claimed(mut door, peer.slot as i32)
+}
+
+/// Try one read. Zero on a nonempty slice means the peer ended its side.
+export fn read(door: mut Listener, peer: Peer, into: mut []u8) -> Error!usize {
+    if !live(ref door, peer) { fail Error.Gone }
+    if into.len == 0 { return 0 }
+    let count = host_net_grant_read(peer.slot as i32, mut into)
+    if count == -2 { fail Error.WouldBlock }
+    if count < 0 { fail Error.ReadFailed }
+    return count as usize
+}
+
+/// Try one write. Go on with the rest after the accepted count.
+export fn write(door: mut Listener, peer: Peer, data: []u8) -> Error!usize {
+    if !live(ref door, peer) { fail Error.Gone }
+    if data.len == 0 { return 0 }
+    let count = host_net_grant_write(peer.slot as i32, data)
+    if count == -2 { fail Error.WouldBlock }
+    if count <= 0 { fail Error.WriteFailed }
+    return count as usize
+}
+
+/// Close a kept connection and free its place. A second close of the same name is `Gone` and closes nothing.
+export fn close_peer(door: mut Listener, peer: Peer) -> Error!void {
+    if !live(ref door, peer) { fail Error.Gone }
+    forget(mut door, peer)
+    if host_net_grant_close(peer.slot as i32) != 0 { fail Error.CloseFailed }
+}
+
+/// Say what the next wait looks at for this peer. A name that is not live is ignored.
+export fn watch(door: mut Listener, peer: Peer, reads: bool, writes: bool) {
+    if !live(ref door, peer) { return }
+    let bit = int.wrapping_shift_left(1 as u8, peer.slot)
+    door.reads &= ~bit
+    door.writes &= ~bit
+    if reads { door.reads |= bit }
+    if writes { door.writes |= bit }
+}
+
+/// Wait up to timeout_ms for a watched peer, and for a client at the door if incoming.
+/// Gives the number of events written; a client at the door alone gives zero. With
+/// nothing to wait for it returns at once.
+export fn wait(door: mut Listener, incoming: bool, events: mut []Event, timeout_ms: i32) -> Error!usize {
+    if timeout_ms < 0 { fail Error.TimedOut }
+    mut mask = (door.writes as i32) * 256 + door.reads as i32
+    if incoming { mask += 65536 }
+    if mask == 0 { return 0 }
+    let ready = host_net_grant_wait(mask, timeout_ms)
+    if ready < 0 { fail Error.NotGranted }
+    // Start after the place that was first the last time, so that a short list starves nobody.
+    mut count: usize = 0
+    let start = door.first
+    for step in 0..door.places {
+        if count == events.len { break }
+        let slot = (start + step) % door.places
+        let reads = (ready >> slot as i32) & 1 == 1
+        let writes = (ready >> (slot as i32 + 8)) & 1 == 1
+        if reads or writes {
+            if count == 0 { door.first = (slot + 1) % door.places }
+            events[count] = Event { peer: Peer { slot: slot as u8, turn: door.turns[slot] }, readable: reads, writable: writes }
+            count += 1
+        }
+    }
+    return count
+}

@@ -1,0 +1,159 @@
+module applications.http_service.session
+
+import "base:mem"
+import "core:bytes"
+import "core:map"
+import "project:items"
+import "project:limits"
+import "project:service"
+import "wire:reply"
+import "wire:request"
+
+// One client from the first byte to the last, without its connection: bytes and times go
+// in, bytes come out. So the same code serves a polled and a waiting connection,
+// and is tested without either.
+
+enum Stage {
+    // Reading and answering.
+    Open,
+    // Nothing more is read as a request; the answers still go out.
+    Last,
+    // All is sent, but the client may still be writing. Closing now would reset the connection
+    // and could take the last answer away from it.
+    Linger,
+    // To be closed.
+    Over,
+    // Closed.
+    Gone,
+}
+impl Equal for Stage from fields
+
+pub type Session {
+    private stage: Stage,
+    private reader: request.Reader,
+    // Bytes of the client that no request has taken yet: unread[at..].
+    private unread: Buffer(u8),
+    private at: usize,
+    // Answers: out[sent..] has not been taken by the client.
+    private out: Buffer(u8),
+    private sent: usize,
+    // The client has closed its side.
+    private ended: bool,
+    // The service ends the connection, and the client may be writing still.
+    private refused: bool,
+    private until: time.Instant,
+}
+
+pub fn new(space: mut Allocator, now: time.Instant) -> mem.Error!Session {
+    return Session {
+        stage: Stage.Open, reader: try request.new(mut space, limits.HEAD, limits.BODY), unread: try buffer.reserve(u8, mut space, 0),
+        at: 0, out: try buffer.reserve(u8, mut space, 512), sent: 0, ended: false, refused: false,
+        until: now + time.from_millis(limits.IDLE)
+    }
+}
+
+pub fn over(client: ref Session) -> bool { return client.stage == Stage.Over }
+pub fn lose(client: mut Session) {
+    client.stage = Stage.Over
+    client.sent = client.out.len
+}
+pub fn close(client: mut Session) { client.stage = Stage.Gone }
+pub fn gone(client: ref Session) -> bool { return client.stage == Stage.Gone }
+pub fn wants_to_send(client: ref Session) -> bool { return client.sent < client.out.len }
+// While answers wait nothing is read: a client that does not take them cannot make them pile up.
+pub fn wants_to_read(client: ref Session) -> bool {
+    return !client.ended and !wants_to_send(client) and (client.stage == Stage.Open or client.stage == Stage.Linger)
+}
+pub fn deadline(client: ref Session) -> time.Instant { return client.until }
+pub fn to_send(client: ref Session) -> []u8 { return client.out[client.sent..client.out.len] }
+
+// The client wrote these bytes; none means that it closed its side.
+pub fn arrived(space: mut Allocator, client: mut Session, all: mut items.Items, data: []u8, now: time.Instant) -> map.Error!void {
+    if data.len == 0 { client.ended = true }
+    if client.stage == Stage.Linger {
+        if client.ended { client.stage = Stage.Over }
+        return
+    }
+    let begun = request.begun(client.reader)
+    try buffer.append(mut client.unread, data)
+    try work(mut space, mut client, mut all, now)
+    if !begun and request.begun(client.reader) and !wants_to_send(client) { client.until = now + time.from_millis(limits.REQUEST) }
+}
+
+// Answer what is whole. Up to so many bytes of answers are made at once.
+const ENOUGH: usize = 65536
+
+fn work(space: mut Allocator, client: mut Session, all: mut items.Items, now: time.Instant) -> map.Error!void {
+    while client.stage == Stage.Open and client.out.len < ENOUGH {
+        mut used: usize = 0
+        let found = try request.feed(mut client.reader, client.unread[client.at..client.unread.len], mut used)
+        client.at += used
+        match found {
+            request.Found.Part {
+                if !client.ended {
+                    if request.take_wait(mut client.reader) { try reply.go_on(mut client.out) }
+                    break
+                }
+                client.stage = Stage.Last
+                // The client stopped in the middle of a request (RFC 9112, 8).
+                if request.begun(client.reader) { try service.refuse(mut client.out, 400) }
+            }
+            request.Found.Whole {
+                if try service.answer(mut space, mut all, client.reader, mut client.out) {
+                    client.stage = Stage.Last
+                    // It was not the client who wanted the end.
+                    client.refused = !client.reader.close
+                }
+                request.next(mut client.reader)
+            }
+            request.Found.Refused(why) {
+                client.stage = Stage.Last
+                client.refused = true
+                try service.refuse(mut client.out, why)
+            }
+        }
+    }
+    let rest = client.unread.len
+    bytes.copy_within(mut client.unread, client.at, rest, 0)
+    buffer.truncate(mut client.unread, rest - client.at)
+    client.at = 0
+    if wants_to_send(client) { client.until = now + time.from_millis(limits.TAKE) } else { rest_after(mut client, now) }
+}
+
+// All answers are sent.
+fn rest_after(client: mut Session, now: time.Instant) {
+    if client.stage != Stage.Last { return }
+    client.stage = Stage.Over
+    if client.refused and !client.ended {
+        client.stage = Stage.Linger
+        client.until = now + time.from_millis(limits.LINGER)
+    }
+}
+
+// The client has taken so many bytes of to_send.
+pub fn taken(space: mut Allocator, client: mut Session, all: mut items.Items, count: usize, now: time.Instant) -> map.Error!void {
+    client.sent += count
+    if wants_to_send(client) { return }
+    buffer.truncate(mut client.out, 0)
+    client.sent = 0
+    if client.stage == Stage.Last {
+        rest_after(mut client, now)
+        return
+    }
+    client.until = now + time.from_millis(limits.IDLE)
+    // Requests that came behind the last one.
+    try work(mut space, mut client, mut all, now)
+    if request.begun(client.reader) and !wants_to_send(client) { client.until = now + time.from_millis(limits.REQUEST) }
+}
+
+// The deadline has passed.
+pub fn expired(client: mut Session, now: time.Instant) -> mem.Error!void {
+    if client.stage == Stage.Open and !wants_to_send(client) and request.begun(client.reader) {
+        client.stage = Stage.Last
+        client.refused = true
+        client.until = now + time.from_millis(limits.TAKE)
+        try service.too_slow(mut client.out)
+        return
+    }
+    client.stage = Stage.Over
+}

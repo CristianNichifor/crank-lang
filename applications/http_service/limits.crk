@@ -1,0 +1,21 @@
+module applications.http_service.limits
+
+// What one client can make the service keep or wait for. The tests build a second
+// program with shorter times.
+
+pub const HEAD: usize = 8192
+pub const BODY: usize = 65536
+pub const NAME: usize = 64
+pub const ITEMS: usize = 500
+// The file of the items is written anew when it would be longer. All items at
+// their longest take less, and a block of memory has at most 64 MiB.
+pub const FILE: usize = 50331648
+
+// Milliseconds. A request has this long from its first byte to its last.
+pub const REQUEST: i64 = 10000
+// Between two requests, and before the first.
+pub const IDLE: i64 = 30000
+// Until the client has taken the answers that are ready.
+pub const TAKE: i64 = 10000
+// After a refusal: until the client has read it and closed (RFC 9112, 9.6).
+pub const LINGER: i64 = 1000

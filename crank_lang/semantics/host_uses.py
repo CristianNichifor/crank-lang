@@ -13,7 +13,7 @@ from crank_lang.frontend.frontend import Node, expression_children
 from crank_lang.semantics.drop_calls import DropCalls
 from crank_lang.semantics.function_effects import _KNOWN_INTRINSICS, _KNOWN_NODES as _EFFECT_NODES
 
-NAMES = ("files", "anywhere", "process", "network", "random", "input", "output", "args", "env", "clock", "threads", "extern", "unsafe")
+NAMES = ("files", "anywhere", "process", "network", "listen", "random", "input", "output", "args", "env", "clock", "threads", "extern", "unsafe")
 # A builtin or syntax this module has no entry for. No list can allow it.
 UNKNOWN = "unknown"
 # The library of a source file whose owner is not certain. No table can name it, so nothing is allowed to it.
@@ -32,6 +32,7 @@ HOST_FUNCTIONS = {
     "host_file_read": "files", "host_file_read_at": "files", "host_file_write": "files", "host_file_sync": "files", "host_file_modified_ns": "files", "host_file_size": "files", "host_file_kind": "files", "host_file_truncate": "files", "host_file_close": "files",
     "host_dir_create": "files", "host_dir_change": "files", "host_dir_rename": "files", "host_dir_mode": "files", "host_dir_open": "files", "host_dir_open_file": "files", "host_dir_list": "files", "allocator_read_file": "files",
     "host_net_grant_wait": "network",
+    "host_net_listen": "listen",
     "host_net_grant_claim": "network", "host_net_grant_read": "network", "host_net_grant_write": "network", "host_net_grant_close": "network",
     "host_net_read_cancel": "network", "host_net_write_cancel": "network",
     "host_net_take": "network", "host_net_read": "network", "host_net_write": "network", "host_net_close": "network",

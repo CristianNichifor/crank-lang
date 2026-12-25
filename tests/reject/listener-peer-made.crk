@@ -1,0 +1,7 @@
+// expect: E206
+import "core:listener"
+
+fn main() {
+    let made = listener.Peer { slot: 0, turn: 0 }
+    print(listener.place(made) as i32)
+}

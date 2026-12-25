@@ -1358,6 +1358,13 @@ def serve_peers(args, path, transfer):
 
 
 def main():
+    if __package__:
+        from . import _listen
+    else:
+        import _listen
+    # A mode of its own: the launcher binds and the program accepts (core:listener).
+    if _listen.asked(sys.argv[1:]):
+        return _listen.main(sys.argv[1:])
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
     parser.add_argument('--tls-ca', metavar='FILE', help='trust only this PEM bundle for outbound TLS (POSIX)')

@@ -73,6 +73,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 ### Applications
 
 - [Crank HTTP service](../applications/crank_http/README.md) with persistent JSON requests over a granted TCP stream
+- [HTTP service](../applications/http_service/README.md) that keeps JSON items in a file for up to eight clients at once
 - [Linux HTTP reactor](../applications/reactor/README.md) with Crank workers, a C11 host and a Go PostgreSQL adapter
 - [HTTP client and server](../applications/http_pair/README.md) with an explicitly granted loopback connection
 - [JSON service](../applications/json_service/README.md) with session-local resources
@@ -170,6 +171,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Binary messages on a stream](reference/framing.md)
 - [Write structured JSON Lines logs](reference/log.md)
 - [TCP grants, connection requests and exact transfers](reference/net.md)
+- [A listener for services that stay up](reference/listener.md)
 - [TCP reconnects and bounded dial retries](reference/tcp-client.md)
 - [UDP datagrams with one granted peer](reference/udp.md)
 - [Single-use DNS lookup grants](reference/dns.md)
@@ -283,6 +285,7 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [Keyed table hash: the seed of core maps](design/keyed-hash.md)
 - [Language direction: what to take, what to refuse, how to replace code step by step](design/language-direction.md)
 - [Lean 4 as an out-of-band verification oracle](design/lean-oracle.md)
+- [A listener: services that stay up](design/listener-design.md)
 - [Memory: allocators, bounds, profiles and failure](design/memory-design.md)
 - [Module interfaces: check a module against its imports, not their source](design/module-interfaces-design.md)
 - [Network capabilities, first slices](design/network-capabilities.md)

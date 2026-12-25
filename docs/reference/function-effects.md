@@ -40,7 +40,7 @@ help to reuse a previous signature, it omits the effect summary.
 
 The report of the command also has `uses` for each function: the outside
 facilities it can reach, each with a shortest chain of calls that ends at the
-host function. The names are `files`, `anywhere`, `process`, `network`, `random`,
+host function. The names are `files`, `anywhere`, `process`, `network`, `listen`, `random`,
 `input`, `output`, `args`, `env`,
 `clock`, `threads`, `extern` (a call into C) and `unsafe` (an `unsafe` block), as in
 [Enforced permissions](../design/enforced-effects-design.md). For example:
