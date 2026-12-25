@@ -4,7 +4,6 @@ from dataclasses import replace
 from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, Node, Ty, TYPE_OPERAND_POSITIONS
 from crank_lang.ir.allocator_lowering import BORROWED, MAKING, system_heap_only
-from crank_lang.backends.shared.backend_cleanup import destruction_functions
 from crank_lang.semantics.host_uses import HostUses
 
 _ARENA_TYPES = frozenset({'Arena', 'Allocator', 'SystemAllocator', 'NativeAllocator'})
@@ -133,33 +132,10 @@ def reached_program(ir, keep=(), graph=None):
     callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get('callback')]
     graph = graph or HostUses(ir)
     reached = graph.reachable([*roots, *callbacks, *keep])
-    destroying = destruction_functions(ir, reached)
-    if len(reached) + len(destroying) == len(functions):
+    if len(reached) == len(functions):
         return ir
-    if destroying: reached |= destruction_functions(ir, reached, _records_named(ir, reached, graph.made))
     return replace(ir, functions={name: fn for name, fn in functions.items() if name in reached},
-                   task_functions=ir.task_functions & reached)
-
-
-def _records_named(ir, names, made):
-    """The records and enums that these functions take, return or make in a literal, with those that their fields hold.
-
-    A value of another type can only be a part of one that a container of these holds, which names its type as well."""
-    found, seen = set(), set()
-    pending = [Ty(name) for function in names if function in made for name in made[function]]
-    for name in names:
-        attrs = ir.functions[name].attrs
-        pending.append(attrs['return'])
-        pending.extend(param.attrs['type'] for param in attrs['params'])
-    while pending:
-        ty = pending.pop()
-        if ty in seen: continue
-        seen.add(ty)
-        pending.extend(part for part in (ty.elem, ty.size, *ty.args) if type(part) is Ty)
-        if ty.name in ir.records and ty.name not in found:
-            found.add(ty.name)
-            pending.extend(field.attrs['type'] for field in ir.records[ty.name].children)
-    return found
+                   task_functions=ir.task_functions & reached, made_records=graph.made_in(reached))
 
 
 def without_unused_arena(ir):

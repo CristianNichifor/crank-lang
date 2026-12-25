@@ -75,17 +75,9 @@ class ClearTag:
     """Set the enum tag to zero after destroying its active owning payload."""
 
 
-def destruction_functions(ir, reached=None, records=None):
-    """The names of the functions of destructions (ir/destruction_functions.py).
-
-    No node of the program calls one, so a step that keeps only the functions that are reached asks for those it
-    has to keep as well: of these records, and where every Cleanup body that would run is reached. A function
-    that destroys such a value reaches these bodies itself (semantics/drop_calls.py)."""
-    found = {name: fn.attrs["params"][0].attrs["type"] for name, fn in ir.functions.items() if "destroys" in fn.attrs}
-    if not found or reached is None: return set(found)
-    plans = DestructionPlans(ir.records)
-    return {name for name, ty in found.items()
-            if (records is None or ty.name in records) and reached.issuperset(plans.drop_functions(ty))}
+DESTROY = "__destroy_"  # before the name of a record: the function that destroys it (destruction_functions.py)
+LONG = 24        # steps from which a destruction is a function; measured over the applications, examples and tests/pass
+VERY_LONG = 100  # steps from which every end of a value calls it, not only a failing exit
 
 
 def nested_plan(action):
@@ -101,7 +93,7 @@ class DestructionPlan:
     ty: Ty
     owns: bool
     actions: tuple[DestructionAction, ...] = ()
-    # The function that runs the actions on the address of a value (ir/destruction_functions.py), and whether
+    # The function that runs the actions on the address of a value (destruction_functions.py), and whether
     # every end of a value calls it or only an exit that propagates an error.
     function: str | None = None
     always: bool = False
@@ -112,10 +104,12 @@ class DestructionPlan:
 
 class DestructionPlans:
     """Cached plans for an immutable set of concrete IR records."""
-    def __init__(self, records=None, functions=None):
-        """functions: those of the program of a backend; a destruction whose function is not there stays in place."""
+    def __init__(self, records=None, named=frozenset()):
+        """named: the records and enums whose destruction becomes a function where it is long."""
         self.records = records if records is not None else {}
-        self.functions = functions
+        self.named = named
+        self.functions = {}  # the name of such a function -> its type
+        self._steps = {}
         self._plans = {}
         self._drops = {}
         self._active = set()
@@ -181,9 +175,13 @@ class DestructionPlans:
             drop = record.attrs.get('drop')
             if isinstance(drop, str):
                 actions, owns = (CallDrop(drop), *actions), True
-            called = record.attrs.get('destroyed_by', ())
-            if called and self.functions is not None and called[0] not in self.functions: called = ()
-            return DestructionPlan(ty, owns, actions, *called)
+            if owns and ty.name in self.named:
+                steps = self._steps[ty] = sum(self._count(action) for action in actions)
+                if steps >= LONG:
+                    function = DESTROY + ty.name
+                    self.functions[function] = ty
+                    return DestructionPlan(ty, owns, actions, function, steps >= VERY_LONG)
+            return DestructionPlan(ty, owns, actions)
         if ty.name in _WITHOUT_DESTRUCTION:
             return DestructionPlan(ty, False)
         if ty.name == 'fn' and ty.size is None:
@@ -194,6 +192,13 @@ class DestructionPlans:
             # The environment buffer, not its address, owns the captures.
             return DestructionPlan(ty, False)
         raise ValueError(f'Unknown destruction type: {ty}')
+
+    def _count(self, action):
+        """The steps of an action: a test or an address, and the end of the value or all steps of its part."""
+        nested = nested_plan(action)
+        if nested is None: return 2
+        if nested.ty not in self._steps: self._steps[nested.ty] = sum(self._count(part) for part in nested.actions)
+        return 2 + self._steps[nested.ty]
 
     def ignored(self, drop) -> tuple:
         """What the drop at the start of an arm that ignores its owners ends: (tag, plan of its payload) if the arm

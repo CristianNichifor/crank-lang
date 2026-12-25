@@ -225,9 +225,9 @@ def _calculate_layout(rep, target, resolve, cache, active):
 
 class BackendLayouts:
     """One registry per concrete IR; do not mutate records after constructing it."""
-    def __init__(self, records=None):
+    def __init__(self, records=None, destruction=None):
         self.records = records if records is not None else {}
-        self._destruction = DestructionPlans(self.records)
+        self._destruction = destruction or DestructionPlans(self.records)
         self._representations = {}
         # One table per target, keyed by type: a repeated request hashes the
         # type once and builds nothing.

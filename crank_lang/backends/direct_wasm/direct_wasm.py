@@ -14,7 +14,8 @@ from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.frontend import expression_children, HOST_NETWORK_GRANT_INTRINSICS, BUFFER_TYPE_OPERANDS, Fault, Ty, VOID, BOOL, NUMERIC_INTRINSICS, INT_CHECKED_INTRINSICS, INT_COUNT_INTRINSICS, INT_WIDE_INTRINSICS, entry_result, error_messages
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
-from crank_lang.backends.shared.backend_cleanup import destruction_functions, owners_after
+from crank_lang.backends.shared.backend_cleanup import owners_after
+from crank_lang.backends.shared.destruction_functions import with_destruction_functions
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
 from crank_lang.backends.shared.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from crank_lang.backends.shared.backend_arena import direct_heap_calls, uses_arena, uses_fixed_regions, reached_program
@@ -22,7 +23,6 @@ from crank_lang.semantics.host_uses import HostUses
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, niche_tag
 from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, MEMORY_PAGES
-from crank_lang.backends.shared.backend_cleanup import DestructionPlans
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, STACK_TOP, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
                               validate_memory_bound, validate_profile, validate_wasm_memory_pages,
@@ -286,6 +286,7 @@ class DirectWasmBackend:
             if self.audit_ir:
                 pruned_functions(reached, self.ir, "Wasm heap specialization", target="direct-wasm")
         self.checked_ir = self.ir  # in the order of the check, for the first fault
+        self.ir, self.destruction = with_destruction_functions(self.ir)
         self.ir = replace(self.ir, functions={name: self.ir.functions[name] for name in function_order(self.ir)})
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = self.profile == "freestanding" and self.region_enabled
@@ -295,7 +296,7 @@ class DirectWasmBackend:
         self.error_data_sites = None  # wasm_error_data counts them when an error carries data
         self.numeric_forms = {}
         self.manifest = {}
-        self.layouts = BackendLayouts(self.ir.records)
+        self.layouts = BackendLayouts(self.ir.records, self.destruction)
         # Storage types that check_type() accepted for this module's records.
         self._checked_types = set()
         self.io_calls = []
@@ -309,7 +310,6 @@ class DirectWasmBackend:
         self.needs_allocator = self.needs_enlarge = False
         self.enlarge_alignments = set()  # the heap alignments (0: none above 16) of the buffers that grow
         self.identity_global = None
-        self.destruction = DestructionPlans(self.ir.records, self.ir.functions)
         self.allocator = None
         self.trap_texts = {}
         self.trap_pool = bytearray()
@@ -347,7 +347,7 @@ class DirectWasmBackend:
         owned = {name for name, fn in functions.items() if fn.token.file == source}
         # Reuse the call graph from reached_program, including function references.
         roots = [*self.float_writer_callees(), *self.ir.exports.values(), *(fn.value for fn in self.ir.tests)]
-        owned -= destruction_functions(self.ir)
+        owned -= self.destruction.functions.keys()
         roots.extend(functions.keys() - owned)
         reached = self.graph.reachable(roots)
         for name in owned - reached:
@@ -1089,9 +1089,9 @@ class DirectWasmBackend:
         return tuple(self.float_formatter[f"append_f{width}_bits"] for width in self.float_writers)
 
     def uncalled_destruction(self):
-        """The functions of destructions (ir/destruction_functions.py) that no function of the program calls."""
+        """The functions of destructions (destruction_functions.py) that no function of the program calls."""
         if not self.inline_calls: return set()  # as for inlined functions: a worker pool holds indices of its own
-        left = destruction_functions(self.ir)
+        left = set(self.destruction.functions)
         pending = [name for name in self.destruction_calls if name not in left]
         while pending:
             called = self.destruction_calls.get(pending.pop(), set()) & left

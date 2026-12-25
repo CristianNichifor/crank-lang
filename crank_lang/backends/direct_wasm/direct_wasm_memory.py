@@ -435,7 +435,8 @@ def masked_limit(node):
 def call_cycle_functions(ir, graph=None):
     """Functions that can re-enter themselves, and their callers (a superset).
 
-    graph is a HostUses that knows the functions of ir; only its calls count.
+    graph is a HostUses that knows the functions of ir; only its calls count. A function that the
+    backend added to destroy a value has an empty body, so no calls, and graph may not know it.
     Kahn elimination removes functions whose callees all terminate the graph;
     what remains reaches a call cycle.
     """
@@ -443,7 +444,7 @@ def call_cycle_functions(ir, graph=None):
     graph = graph or HostUses(ir)
     calls = {name: {edge.target for edge in graph.direct(name)[1]
                     if edge.node.kind == "call" and edge.node.children[0].value == edge.target and edge.target in ir.functions}
-             for name in ir.functions}
+             if name in graph.ir.functions else set() for name in ir.functions}
     callers = {name: set() for name in calls}
     for caller, targets in calls.items():
         for target in targets:
@@ -1493,7 +1494,7 @@ class MemoryEmitter(FunctionEmitter):
         released temporary). Neither: the owned words are zero, but the
         elements of a fixed array are as they were, so the caller rewrites,
         clears or forgets the place. A call of the type's function always
-        disarms (ir/destruction_functions.py), which satisfies all three."""
+        disarms (destruction_functions.py), which satisfies all three."""
         plan, code = plan or self.backend.destruction.plan(ty), b""
         if plan.called(self.failing) and not contents:
             self.backend.destruction_calls.setdefault(self.fn.value, set()).add(plan.function)
