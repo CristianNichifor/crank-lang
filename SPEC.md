@@ -4228,6 +4228,21 @@ Empty input, ASCII NUL, BOM bytes and Unicode noncharacters are valid. Validatio
 performs no normalization or BOM removal and reports no byte offset. It does not
 introduce a Text type or guarantee validity after later mutation of the backing.
 
+One character of any `[]u8` has three functions in the same module:
+
+- `decode(data, at) -> utf8.Error!utf8.Scalar` reads the character that starts at
+  `data[at]`: `value: u32`, its scalar value, and `size: usize`, its 1 to 4 bytes.
+  It fails with `InvalidUtf8` for the same bytes as `validate`, and inside a character.
+- `next(data, at) -> usize` is the position after that character. Broken bytes count
+  together as far as they could have begun a character, and are one byte
+  otherwise, which is how the Unicode Standard and Python replace them by U+FFFD.
+  A loop that takes `next` after a failed `decode` therefore replaces as they do.
+- `append(mut out: Buffer(u8), value: u32) -> mem.Error!void` adds the UTF-8 of a scalar
+  value. A surrogate or a value above U+10FFFF becomes U+FFFD, so valid text stays
+  valid; `scalar` in `core:format` fails for them. When growth fails, `out` is unchanged.
+
+`decode` and `next` trap (R004) unless `at < data.len`.
+
 For chunked input, `utf8_stream.new()` in `core:utf8_stream` creates a
 `Validator`. Each `feed(mut state, chunk)` continues the previous chunk
 without allocating or retaining the input. `valid_bytes(state)` returns

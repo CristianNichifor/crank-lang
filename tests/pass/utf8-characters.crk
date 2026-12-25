@@ -1,0 +1,58 @@
+import "base:mem"
+import "core:utf8"
+
+fn size_of(data: []u8, at: usize) -> usize {
+    let found = utf8.decode(data, at) catch return 0
+    return found.size
+}
+
+test "a character at a position" {
+    let text: []u8 = "aé€😀"
+    mut at: usize = 0
+    for value in [4]u32 { 97, 233, 8364, 128512 } {
+        let found = try utf8.decode(text, at)
+        assert_equal(found.value, value)
+        assert_equal(utf8.next(text, at), at + found.size)
+        at += found.size
+    }
+    assert_equal(at, text.len)
+    // Inside a character there is none.
+    assert_equal(size_of(text, 2), 0)
+    assert_equal(utf8.next(text, 2), 3)
+}
+
+test "broken bytes are taken as far as they could begin a character" {
+    // Four bytes that lack one, five that no character begins with, and half a pair.
+    let broken = [12]u8 { 0xf0, 0x9f, 0x98, 'a', 0xc0, 0xaf, 0xf5, 0xed, 0xa0, 0x80, 0xe2, 0x82 }
+    let steps = [9]usize { 3, 4, 5, 6, 7, 8, 9, 10, 12 }
+    mut at: usize = 0
+    for step in steps {
+        assert_equal(size_of(broken, at) == 0, broken[at] != 'a')
+        at = utf8.next(broken, at)
+        assert_equal(at, step)
+    }
+}
+
+test "a character at the end" traps index_out_of_bounds {
+    let text: []u8 = "a"
+    let at = utf8.next(text, 1)
+}
+
+test "characters are appended" {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, 0)
+    for value in [12]u32 { 0, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xfffd, 0xffff, 0x10000, 0x10ffff, 97 } {
+        let start = out.len
+        try utf8.append(mut out, value)
+        let found = try utf8.decode(out, start)
+        assert_equal(found.value, value)
+        assert_equal(start + found.size, out.len)
+    }
+    try utf8.validate(out)
+    // What is no character becomes U+FFFD.
+    for value in [4]u32 { 0xd800, 0xdfff, 0x110000, 0xffffffff } {
+        buffer.truncate(mut out, 1)
+        try utf8.append(mut out, value)
+        assert_equal(out, "\x00\ufffd")
+    }
+}
