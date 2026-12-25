@@ -1,0 +1,135 @@
+module markdown.characters
+
+import "base:mem"
+import "markdown:symbols"
+
+// Characters in UTF-8: reading one, writing one, and what CommonMark calls it.
+
+pub const REPLACEMENT: u32 = 65533
+
+// One character. valid is false for bytes that are none; size then says how many of
+// them stand for one replacement character, as the Encoding Standard counts them.
+pub type Scalar { value: u32, size: usize, valid: bool }
+
+fn broken(size: usize) -> Scalar { return Scalar { value: REPLACEMENT, size, valid: false } }
+
+fn follows(text: []u8, at: usize, low: u8, high: u8) -> bool {
+    return at < text.len and text[at] >= low and text[at] <= high
+}
+
+// The character that starts at byte at of any text.
+pub fn scalar_at(text: []u8, at: usize) -> Scalar {
+    let first = text[at]
+    if first < 128 { return Scalar { value: first as u32, size: 1, valid: true } }
+    mut low: u8 = 128
+    mut high: u8 = 191
+    mut size: usize = 0
+    mut value: u32 = 0
+    match first {
+        '\xc2'..='\xdf' {
+            size = 2
+            value = (first & 31) as u32
+        }
+        '\xe0'..='\xef' {
+            size = 3
+            value = (first & 15) as u32
+            if first == '\xe0' { low = 160 }
+            if first == '\xed' { high = 159 }
+        }
+        '\xf0'..='\xf4' {
+            size = 4
+            value = (first & 7) as u32
+            if first == '\xf0' { low = 144 }
+            if first == '\xf4' { high = 143 }
+        }
+        _ { return broken(1) }
+    }
+    for next in 1..size {
+        if !follows(text, at + next, low, high) { return broken(next) }
+        value = value << 6 | (text[at + next] & 63) as u32
+        low = 128
+        high = 191
+    }
+    return Scalar { value, size, valid: true }
+}
+
+// The character that ends before byte at of a text that is UTF-8.
+pub fn scalar_before(text: []u8, at: usize) -> u32 {
+    mut start = at - 1
+    while start > 0 and text[start] & 192 == 128 { start -= 1 }
+    return scalar_at(text, start).value
+}
+
+fn tail(value: u32, shift: u32) -> u8 { return (128 | value >> shift & 63) as u8 }
+
+pub fn append_scalar(out: mut Buffer(u8), value: u32) -> mem.Error!void {
+    if value < 128 {
+        try buffer.push(mut out, value as u8)
+        return
+    }
+    if value < 2048 { try buffer.push(mut out, (192 | value >> 6) as u8) }
+    else {
+        if value < 65536 { try buffer.push(mut out, (224 | value >> 12) as u8) }
+        else {
+            try buffer.push(mut out, (240 | value >> 18) as u8)
+            try buffer.push(mut out, tail(value, 12))
+        }
+        try buffer.push(mut out, tail(value, 6))
+    }
+    try buffer.push(mut out, tail(value, 0))
+}
+
+pub fn is_letter(byte: u8) -> bool { return (byte | 32) >= 'a' and (byte | 32) <= 'z' }
+
+pub fn is_digit(byte: u8) -> bool { return byte >= '0' and byte <= '9' }
+
+pub fn is_punctuation(byte: u8) -> bool { return byte > ' ' and byte < '\x7f' and !is_letter(byte) and !is_digit(byte) }
+
+pub fn is_space(byte: u8) -> bool { return byte == ' ' or byte == '\t' }
+
+// What a character does to the emphasis marks beside it.
+pub enum Class { Blank, Symbol, Letter }
+
+impl Equal for Class from fields
+
+pub fn class_of(value: u32) -> Class {
+    if value < 128 {
+        if value == 32 or (value >= 9 and value <= 13 and value != 11) { return Class.Blank }
+        if is_punctuation(value as u8) { return Class.Symbol }
+        return Class.Letter
+    }
+    match value {
+        160, 5760, 8192..=8202, 8239, 8287, 12288 { return Class.Blank }
+        _ {}
+    }
+    if symbols.is_symbol(value) { return Class.Symbol }
+    return Class.Letter
+}
+
+// Whether text starts with word, which is in lower case, in any case.
+pub fn starts_with_word(text: []u8, word: []u8) -> bool {
+    if text.len < word.len { return false }
+    for at in 0..word.len {
+        if lower(text[at]) != word[at] { return false }
+    }
+    return true
+}
+
+pub fn lower(byte: u8) -> u8 {
+    if byte >= 'A' and byte <= 'Z' { return byte + 32 }
+    return byte
+}
+
+// text without the blanks at its end.
+pub fn trim_end(text: []u8) -> []u8 {
+    mut end = text.len
+    while end > 0 and is_space(text[end - 1]) { end -= 1 }
+    return text[0..end]
+}
+
+// The first byte from at on that is no blank, or the end.
+pub fn skip_spaces(text: []u8, at: usize) -> usize {
+    mut next = at
+    while next < text.len and is_space(text[next]) { next += 1 }
+    return next
+}

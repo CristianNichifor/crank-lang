@@ -1,0 +1,100 @@
+module markdown.html
+
+import "base:mem"
+import "markdown:characters"
+import "markdown:entities"
+import "markdown:inlines"
+
+// Text as HTML. All that comes from a page goes through text or url, so that no page can
+// write a tag or leave an attribute.
+
+fn name_of(byte: u8) -> []u8 {
+    match byte {
+        '<' { return "&lt;" }
+        '>' { return "&gt;" }
+        '&' { return "&amp;" }
+        '"' { return "&quot;" }
+        _ { return "" }
+    }
+}
+
+pub fn text(out: mut Buffer(u8), content: []u8) -> mem.Error!void {
+    mut start: usize = 0
+    for at in 0..content.len {
+        match content[at] {
+            '<', '>', '&', '"' {
+                try buffer.append(mut out, content[start..at])
+                try buffer.append(mut out, name_of(content[at]))
+                start = at + 1
+            }
+            _ {}
+        }
+    }
+    try buffer.append(mut out, content[start..])
+}
+
+fn is_url_byte(byte: u8) -> bool {
+    match byte {
+        'a'..='z', 'A'..='Z', '0'..='9', '-', '_', '.', '+', '!', '*', '\'', '(', ')', ',', '%', '#', '@', '?', '=', ';', ':', '/', '$', '~' {
+            return true
+        }
+        _ { return false }
+    }
+}
+
+const HEX: []u8 = "0123456789ABCDEF"
+
+// An address in an attribute. What no address may hold is written as %XX.
+pub fn url(out: mut Buffer(u8), address: []u8) -> mem.Error!void {
+    for byte in address {
+        if is_url_byte(byte) { try buffer.push(mut out, byte) }
+        else if byte == '&' { try buffer.append(mut out, "&amp;") }
+        else {
+            try buffer.push(mut out, '%')
+            try buffer.push(mut out, HEX[(byte >> 4) as usize])
+            try buffer.push(mut out, HEX[(byte & 15) as usize])
+        }
+    }
+}
+
+// raw without its backslashes, and with the characters that references stand for.
+pub fn append_plain(out: mut Buffer(u8), raw: []u8) -> mem.Error!void {
+    mut at: usize = 0
+    while at < raw.len {
+        if raw[at] == '\\' and at + 1 < raw.len and characters.is_punctuation(raw[at + 1]) {
+            try buffer.push(mut out, raw[at + 1])
+            at += 2
+            continue
+        }
+        if raw[at] == '&' {
+            let found = entities.read(raw[at..])
+            if found.size > 0 {
+                try characters.append_scalar(mut out, found.value)
+                at += found.size
+                continue
+            }
+        }
+        try buffer.push(mut out, raw[at])
+        at += 1
+    }
+}
+
+// What is left of the text of a block when all marks are gone.
+pub fn append_words(out: mut Buffer(u8), content: []u8, parsed: ref inlines.Inlines) -> mem.Error!void {
+    for piece in parsed.pieces {
+        match piece.kind {
+            inlines.Kind.Text, inlines.Kind.Address { mail: _ } { try buffer.append(mut out, content[piece.start..piece.end]) }
+            inlines.Kind.Code { try append_code(mut out, content[piece.start..piece.end]) }
+            inlines.Kind.Character { value } { try characters.append_scalar(mut out, value) }
+            inlines.Kind.LineEnd, inlines.Kind.HardBreak { try buffer.push(mut out, ' ') }
+            _ {}
+        }
+    }
+}
+
+// The text of a code span, whose line ends are blanks.
+pub fn append_code(out: mut Buffer(u8), content: []u8) -> mem.Error!void {
+    for byte in content {
+        if byte == '\n' { try buffer.push(mut out, ' ') } else { try buffer.push(mut out, byte) }
+    }
+}

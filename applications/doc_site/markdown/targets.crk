@@ -1,0 +1,157 @@
+module markdown.targets
+
+import "markdown:characters"
+
+// Where links lead: what stands in "(...)" behind a "]", and addresses in "<...>".
+
+// The destination is text[start..end] and the title text[title_start..title_end], both as
+// they are written. at is where the link starts, and next the byte after it; a next of 0
+// means that there is none.
+pub type Target { start: usize, end: usize, title_start: usize, title_end: usize, titled: bool, at: usize, next: usize }
+
+pub const NO_TARGET: Target = Target { start: 0, end: 0, title_start: 0, title_end: 0, titled: false, at: 0, next: 0 }
+
+const NONE: usize = 18446744073709551615
+const DEEPEST: usize = 32
+
+fn skip_blanks(text: []u8, from: usize) -> usize {
+    mut at = from
+    while at < text.len and (characters.is_space(text[at]) or text[at] == '\n') { at += 1 }
+    return at
+}
+
+// Whether text[at] is a "\" that takes the meaning of the next character.
+fn escapes(text: []u8, at: usize) -> bool {
+    return text[at] == '\\' and at + 1 < text.len and characters.is_punctuation(text[at + 1])
+}
+
+// Where mark stands next, or NONE. other must not come before it, nor the end of the line
+// before a ">".
+fn closing(text: []u8, from: usize, mark: u8, other: u8) -> usize {
+    mut at = from
+    while at < text.len {
+        if text[at] == mark { return at }
+        if text[at] == other or (mark == '>' and text[at] == '\n') { return NONE }
+        if escapes(text, at) { at += 1 }
+        at += 1
+    }
+    return NONE
+}
+
+// The end of a destination without "<", which may hold pairs of parentheses.
+fn bare_end(text: []u8, from: usize) -> usize {
+    mut at = from
+    mut depth: usize = 0
+    while at < text.len and text[at] > ' ' and text[at] != '\x7f' {
+        if escapes(text, at) { at += 1 }
+        else if text[at] == '(' {
+            depth += 1
+            if depth > DEEPEST { return NONE }
+        } else if text[at] == ')' {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        at += 1
+    }
+    if depth > 0 { return NONE }
+    return at
+}
+
+pub fn read(text: []u8, from: usize) -> Target {
+    if from >= text.len or text[from] != '(' { return NO_TARGET }
+    mut target = NO_TARGET
+    target.start = skip_blanks(text, from + 1)
+    if target.start == text.len { return NO_TARGET }
+    mut at = target.start
+    if text[at] == '<' {
+        target.start += 1
+        target.end = closing(text, at + 1, '>', '<')
+        if target.end == NONE { return NO_TARGET }
+        at = target.end + 1
+    } else {
+        target.end = bare_end(text, at)
+        if target.end == NONE { return NO_TARGET }
+        at = target.end
+    }
+    let behind = skip_blanks(text, at)
+    if behind > at and behind < text.len {
+        mut mark: u8 = 0
+        mut other: u8 = 0
+        match text[behind] {
+            '"', '\'' { mark = text[behind] }
+            '(' {
+                mark = ')'
+                other = '('
+            }
+            _ {}
+        }
+        if mark != 0 {
+            target.title_start = behind + 1
+            target.title_end = closing(text, behind + 1, mark, other)
+            if target.title_end == NONE { return NO_TARGET }
+            target.titled = true
+            at = target.title_end + 1
+        }
+    }
+    at = skip_blanks(text, at)
+    if at == text.len or text[at] != ')' { return NO_TARGET }
+    target.next = at + 1
+    return target
+}
+
+// size counts the "<" and ">" too, and is 0 when it is no address.
+pub type Address { size: usize, mail: bool }
+
+pub fn address(text: []u8) -> Address {
+    let end = uri_end(text)
+    if end > 0 { return Address { size: end, mail: false } }
+    return Address { size: mail_end(text), mail: true }
+}
+
+fn uri_end(text: []u8) -> usize {
+    let colon = scheme_size(text[1..]) + 1
+    if colon < 3 or colon > 33 { return 0 }
+    mut at = colon + 1
+    while at < text.len and text[at] > ' ' and text[at] != '<' and text[at] != '\x7f' {
+        if text[at] == '>' { return at + 1 }
+        at += 1
+    }
+    return 0
+}
+
+// The length of the scheme that text starts with, less its ":"; 0 without one.
+pub fn scheme_size(text: []u8) -> usize {
+    if text.len == 0 or !characters.is_letter(text[0]) { return 0 }
+    for at in 1..text.len {
+        match text[at] {
+            'a'..='z', 'A'..='Z', '0'..='9', '+', '-', '.' {}
+            ':' { return at }
+            _ { return 0 }
+        }
+    }
+    return 0
+}
+
+fn mail_end(text: []u8) -> usize {
+    mut at: usize = 1
+    while at < text.len and is_mail_byte(text[at]) { at += 1 }
+    if at == 1 or at >= text.len or text[at] != '@' { return 0 }
+    // Labels of a host name, with a "." between them.
+    while true {
+        let start = at + 1
+        at = start
+        while at < text.len and (characters.is_letter(text[at]) or characters.is_digit(text[at]) or text[at] == '-') { at += 1 }
+        if at == start or at - start > 63 or at == text.len or text[start] == '-' or text[at - 1] == '-' { return 0 }
+        if text[at] == '>' { return at + 1 }
+        if text[at] != '.' { return 0 }
+    }
+}
+
+fn is_mail_byte(byte: u8) -> bool {
+    match byte {
+        'a'..='z', 'A'..='Z', '0'..='9', '.', '!', '#', '$', '%', '&', '\'', '*', '+', '/', '=', '?', '^', '_', '`', '{', '|', '}', '~', '-' {
+            return true
+        }
+        _ { return false }
+    }
+}

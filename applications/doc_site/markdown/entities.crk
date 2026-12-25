@@ -1,0 +1,73 @@
+module markdown.entities
+
+import "markdown:characters"
+
+// Character references: numbers, and the few names that hand-written pages use. The whole
+// list of HTML has 2,125 names.
+
+// size is 0 when there is none.
+pub type Entity { value: u32, size: usize }
+
+const NOTHING: Entity = Entity { value: 0, size: 0 }
+
+type Name { name: []u8, value: u32 }
+
+const NAMES: [20]Name = [20]Name {
+    Name { name: "amp", value: '&' },
+    Name { name: "lt", value: '<' },
+    Name { name: "gt", value: '>' },
+    Name { name: "quot", value: '"' },
+    Name { name: "apos", value: '\'' },
+    Name { name: "nbsp", value: 160 },
+    Name { name: "copy", value: 169 },
+    Name { name: "reg", value: 174 },
+    Name { name: "deg", value: 176 },
+    Name { name: "middot", value: 183 },
+    Name { name: "times", value: 215 },
+    Name { name: "ndash", value: 8211 },
+    Name { name: "mdash", value: 8212 },
+    Name { name: "hellip", value: 8230 },
+    Name { name: "trade", value: 8482 },
+    Name { name: "larr", value: 8592 },
+    Name { name: "rarr", value: 8594 },
+    Name { name: "le", value: 8804 },
+    Name { name: "ge", value: 8805 },
+    Name { name: "ne", value: 8800 },
+}
+
+// The digits at the start of text in base 10 or 16, at most limit, and a ";".
+fn number(text: []u8, base: u32, limit: usize, before: usize) -> Entity {
+    mut size: usize = 0
+    mut value: u32 = 0
+    while size < text.len and size < limit {
+        let digit = digit_of(text[size])
+        if digit >= base { break }
+        value = value * base + digit
+        size += 1
+    }
+    if size == 0 or size == text.len or text[size] != ';' { return NOTHING }
+    if value == 0 or value > 1114111 or (value >= 55296 and value <= 57343) { value = characters.REPLACEMENT }
+    return Entity { value, size: before + size + 1 }
+}
+
+fn digit_of(byte: u8) -> u32 {
+    match byte {
+        '0'..='9' { return (byte - '0') as u32 }
+        'a'..='f' { return (byte - 'a' + 10) as u32 }
+        'A'..='F' { return (byte - 'A' + 10) as u32 }
+        _ { return 16 }
+    }
+}
+
+// The reference at the start of text, where a "&" stands.
+pub fn read(text: []u8) -> Entity {
+    if text.len > 2 and text[1] == '#' {
+        if text[2] == 'x' or text[2] == 'X' { return number(text[3..], 16, 6, 3) }
+        return number(text[2..], 10, 7, 2)
+    }
+    for entry in NAMES {
+        let end = entry.name.len + 1
+        if end < text.len and text[end] == ';' and text[1..end] == entry.name { return Entity { value: entry.value, size: end + 1 } }
+    }
+    return NOTHING
+}

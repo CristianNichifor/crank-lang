@@ -1,0 +1,53 @@
+module applications.doc_site.options
+
+import "core:bytes"
+
+pub error Error {
+    Usage = "usage: doc_site [--title TITLE] [--template FILE] [--outside URL] SOURCE OUTPUT",
+    // The next run would take the pages for files of the source.
+    Nested = "OUTPUT is in SOURCE",
+}
+
+// A view of the arguments. The record around it is there because a field that is itself a
+// view cannot get another value.
+pub type Word { text: []u8 }
+
+// An empty one was not given.
+pub type Options { title: Word, template: Word, outside: Word, source: Word, output: Word }
+
+pub fn parse(arguments: []u8) -> Error!Options {
+    let none = Word { text: arguments[0..0] }
+    mut options = Options { title: none, template: none, outside: none, source: none, output: none }
+    mut start: usize = 0
+    mut plain = false
+    while start < arguments.len {
+        let word = bytes.until(arguments, 0, start)
+        start += word.len + 1
+        if !plain and word == "--" {
+            plain = true
+            continue
+        }
+        if !plain and bytes.starts_with(word, "--") {
+            if start >= arguments.len { fail Error.Usage }
+            let value = bytes.until(arguments, 0, start)
+            start += value.len + 1
+            if word == "--title" { options.title = Word { text: value } }
+            else if word == "--template" { options.template = Word { text: value } }
+            else if word == "--outside" { options.outside = Word { text: value } }
+            else { fail Error.Usage }
+        } else if options.source.text.len == 0 { options.source = Word { text: word } }
+        else if options.output.text.len == 0 { options.output = Word { text: word } }
+        else { fail Error.Usage }
+    }
+    if options.output.text.len == 0 { fail Error.Usage }
+    if is_within(options.source.text, options.output.text) { fail Error.Nested }
+    return options
+}
+
+// Whether the path inner is outer or leads into it, as far as the two texts tell.
+fn is_within(outer: []u8, inner: []u8) -> bool {
+    if outer == "." or outer == "./" { return !bytes.starts_with(inner, "/") and !bytes.starts_with(inner, "..") }
+    mut end = outer.len
+    while end > 1 and outer[end - 1] == '/' { end -= 1 }
+    return bytes.starts_with(inner, outer[0..end]) and (inner.len == end or inner[end] == '/')
+}

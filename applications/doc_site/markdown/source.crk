@@ -1,0 +1,61 @@
+module markdown.source
+
+import "base:mem"
+import "markdown:characters"
+
+// The text of a page as the parser reads it: UTF-8, with "\n" at the end of each line.
+
+// A place in a page, counted from 1; columns are characters.
+pub type Place { line: usize, column: usize }
+
+// Bytes that are no character were replaced; the first of them is at damage. A line of 0
+// means that there are none.
+pub type Source { text: Buffer(u8), damage: Place }
+
+pub fn read(raw: []u8) -> mem.Error!Source {
+    mut heap = system_allocator()
+    mut text = try buffer.reserve(u8, mut heap, raw.len + 1)
+    mut damage = Place { line: 0, column: 0 }
+    mut at: usize = 0
+    if raw.len >= 3 and raw[0] == '\xef' and raw[1] == '\xbb' and raw[2] == '\xbf' { at = 3 }
+    while at < raw.len {
+        let start = at
+        while at < raw.len and raw[at] < 128 and raw[at] != 0 and raw[at] != '\r' { at += 1 }
+        try buffer.append(mut text, raw[start..at])
+        if at == raw.len { break }
+        if raw[at] == '\r' {
+            try buffer.push(mut text, '\n')
+            at += 1
+            if at < raw.len and raw[at] == '\n' { at += 1 }
+            continue
+        }
+        let found = characters.scalar_at(raw, at)
+        if found.valid and found.value != 0 { try buffer.append(mut text, raw[at..at + found.size]) }
+        else {
+            if damage.line == 0 {
+                mut steps = walker()
+                damage = walk_to(mut steps, text, text.len)
+            }
+            try characters.append_scalar(mut text, characters.REPLACEMENT)
+        }
+        at += found.size
+    }
+    return Source { text: move text, damage }
+}
+
+// Walks a text from place to place. Going on costs only the text in between.
+pub type Walker { at: usize, place: Place }
+
+pub fn walker() -> Walker { return Walker { at: 0, place: Place { line: 1, column: 1 } } }
+
+// The place of the character at byte at, which is not before the one asked for last.
+pub fn walk_to(w: mut Walker, text: []u8, at: usize) -> Place {
+    for byte in text[w.at..at] {
+        if byte == '\n' {
+            w.place.line += 1
+            w.place.column = 1
+        } else if byte & 192 != 128 { w.place.column += 1 }
+    }
+    w.at = at
+    return w.place
+}

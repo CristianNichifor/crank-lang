@@ -1,0 +1,87 @@
+module markdown.headings
+
+import "base:mem"
+import "core:format"
+import "core:map"
+import "core:unicode"
+import "markdown:characters"
+import "markdown:document" as documents
+import "markdown:html"
+import "markdown:inlines"
+
+// The headings of a page and their names in links, made as GitHub makes them: lower case,
+// "-" for a blank, no punctuation but "-" and "_", and a number for a name that is taken.
+
+pub error Error { include mem.Error, include map.Error }
+
+// The words of the heading are Outline.text[start..middle], its name is text[middle..end].
+pub type Heading { level: u8, start: usize, middle: usize, end: usize }
+
+pub type Outline { headings: Buffer(Heading), text: Buffer(u8) }
+
+pub fn words_of(outline: ref Outline, at: usize) -> []u8 { return outline.text[outline.headings[at].start..outline.headings[at].middle] }
+
+pub fn name_of(outline: ref Outline, at: usize) -> []u8 { return outline.text[outline.headings[at].middle..outline.headings[at].end] }
+
+fn lower(words: []u8) -> mem.Error!Buffer(u8) {
+    mut heap = system_allocator()
+    // A character can become up to three.
+    mut work = try buffer.fill(mut heap, words.len * 3, 0 as u32)
+    mut out = try buffer.fill(mut heap, words.len * 3, 0 as u8)
+    let size = unicode.transform(unicode.Transform.Lower, words, mut work, mut out) catch 0
+    buffer.truncate(mut out, size)
+    return move out
+}
+
+fn append_name(out: mut Buffer(u8), small: []u8) -> mem.Error!void {
+    mut at: usize = 0
+    while at < small.len {
+        let found = characters.scalar_at(small, at)
+        if small[at] == ' ' { try buffer.push(mut out, '-') }
+        else if small[at] == '-' or small[at] == '_' or characters.class_of(found.value) == characters.Class.Letter {
+            try buffer.append(mut out, small[at..at + found.size])
+        }
+        at += found.size
+    }
+}
+
+// Makes the name that text ends with, from start on, one that is not taken yet.
+fn make_unique(text: mut Buffer(u8), start: usize, taken: mut map.Map(u64)) -> Error!void {
+    if text.len == start { try buffer.append(mut text, "section") }
+    let plain = text.len
+    mut count: u64 = map.get(taken, text[start..]) catch {
+        try map.add(mut taken, text[start..], 0)
+        return
+    }
+    while map.contains(taken, text[start..]) {
+        count += 1
+        buffer.truncate(mut text, plain)
+        try buffer.push(mut text, '-')
+        try format.append_u64(mut text, count)
+    }
+    try map.set(mut taken, text[start..plain], count)
+    try map.add(mut taken, text[start..], 0)
+}
+
+pub fn outline_of(document: ref documents.Document) -> Error!Outline {
+    mut heap = system_allocator()
+    mut outline = Outline { headings: try buffer.reserve(Heading, mut heap, 16), text: try buffer.reserve(u8, mut heap, 256) }
+    mut taken = try map.new(u64, mut heap, 16)
+    for at in 0..document.blocks.len {
+        match document.blocks[at].kind {
+            documents.Kind.Heading { level } {
+                let start = outline.text.len
+                let content = documents.text_of(document, at)
+                let parsed = try inlines.parse(content)
+                try html.append_words(mut outline.text, content, parsed)
+                let middle = outline.text.len
+                let small = try lower(outline.text[start..middle])
+                try append_name(mut outline.text, small)
+                try make_unique(mut outline.text, middle, mut taken)
+                try buffer.push(mut outline.headings, Heading { level, start, middle, end: outline.text.len })
+            }
+            _ {}
+        }
+    }
+    return move outline
+}
