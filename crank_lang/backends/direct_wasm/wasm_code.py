@@ -237,7 +237,7 @@ def tee_pairs(code):
         instructions = decode(code)
     except Unsupported:
         return code
-    from crank_lang.backends.direct_wasm.wasm_binary import LOCATION_MARK_BIT, is_line_mark
+    from crank_lang.backends.shared.wasm_binary import LOCATION_MARK_BIT, is_line_mark
     kept, index, count, changed = [], 0, len(instructions), False
     while index < count:
         op, immediate, raw = instructions[index]

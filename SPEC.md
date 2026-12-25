@@ -222,7 +222,7 @@ of the operands, which must agree (E103), and N its width in bits.
 | `int.byte_swap(a)` | the bytes reversed; E380 for `i8` and `u8` | never |
 | `int.truncate(To, a)` | the low bits of `a` as a `To` | never |
 | `int.convert(To, a)` | `number.Error!To`: `a` itself, failing with `Overflow` where `To` cannot hold it | never |
-| `int.min_value(T)`, `int.max_value(T)` | constants | never |
+| `int.min_value(T)`, `int.max_value(T)` | constants of type `T` | never |
 | `int.add_carry(a, b, carry)` | `{ value: T, carry: bool }`; `u32` and `u64` only | never |
 | `int.mul_wide(a, b)` | `{ low: T, high: T }`; `u32` and `u64` only | never |
 
@@ -3175,7 +3175,8 @@ also carry none: a reused function body may have moved to other lines.
 ### Call depth
 
 The interpreter traps with R011 when a call would be the 1001st one active, counting
-`main`. Compiled backends have no counter: they reach that depth on functions
+`main`, or when the bodies of the active calls nest so deeply that together they take more
+than three million Python frames: about 600 nested statements in each of 1000 calls. Compiled backends have no counter: they reach that depth on functions
 with small frames, and how far they go beyond it depends on frame size and on
 the host's stack. In a hosted Linux executable on x86-64 or AArch64, debug or
 release, and in a native test on the same hosts, running out of stack on
@@ -5458,7 +5459,8 @@ which `less` succeeds in either direction decides the order. Ties advance
 to the next field. An empty record or a complete tie returns false.
 Enums compare variants in declaration order and then the active payload,
 comparing named fields as for records. E226 and E227 apply. Only `Equal`,
-`Hash`, `Ordered` and `format.Describe` support `from fields` (E220 for another trait).
+`Hash`, `Ordered` and `format.Describe` support `from fields` (E220 for another trait,
+and for a distinct type, which has no fields).
 
 Generic records and enums declared in this module can derive `Equal`.
 For example, `impl(comptime K: Type) Equal for Row(K) where K: Equal from fields`

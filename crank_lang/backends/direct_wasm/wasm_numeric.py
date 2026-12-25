@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from crank_lang.backends.shared.backend_ops import CheckKind as C, numeric_type, plan_arithmetic, plan_cast
-from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee, uleb
+from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, local_tee, uleb
 from crank_lang.backends.direct_wasm.wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, UNREACHABLE, _signed_leb, decode
 
 

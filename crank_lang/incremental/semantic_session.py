@@ -83,7 +83,7 @@ class _PinnedRuntime(importlib.abc.MetaPathFinder):
         return None
 
     def validate(self, *, _check_compiler=True, verify_executable_hash=False):
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         with phase('semantic session runtime identity'):
             try:
                 valid = (sys.meta_path[0] is self
@@ -443,7 +443,7 @@ class SemanticSession:
         """compile(), together with the identity of the generation that holds the answer."""
         self._validate()
         base = self._published  # Every lookup of this request reads this one version.
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         dep = self._runtime.dependencies
         invocation = str(Path(entry).absolute())
         resolved = str(Path(invocation).resolve())
@@ -514,7 +514,7 @@ class SemanticSession:
 
     def _verified_reuse(self, base, invocation, resolved):
         """Return base's stored IR when its recorded manifest still holds, else None."""
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         manifest = base.manifests.get(invocation)
         if manifest is None:
             return None

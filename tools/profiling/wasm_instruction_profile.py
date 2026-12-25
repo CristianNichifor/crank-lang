@@ -48,7 +48,10 @@ from pathlib import Path
 from types import MappingProxyType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
+try:
+    from crank_lang.backends.shared.wasm_binary import sleb, uleb
+except ModuleNotFoundError:  # bench_changed.py also runs this file against trees from before the move
+    from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / 'tools/profiling/wasm_instruction_profile.mjs'

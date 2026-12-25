@@ -1,5 +1,5 @@
 """Read-only replay of Direct Wasm element addresses at instruction emission."""
-from crank_lang.backends.direct_wasm.wasm_binary import (
+from crank_lang.backends.shared.wasm_binary import (
     BLOCK_VOID, OP, call, const, local_get, local_set, local_tee, memory_op,
 )
 from crank_lang.ir import pass_verify

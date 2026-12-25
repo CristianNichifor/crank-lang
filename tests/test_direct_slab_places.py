@@ -7,7 +7,7 @@ from unittest.mock import patch
 from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
-from crank_lang.backends.direct_wasm.wasm_binary import OP
+from crank_lang.backends.shared.wasm_binary import OP
 from crank_lang.backends.direct_wasm.wasm_code import decode
 import test_arena_domains as helpers
 from test_wasm_stable_views import copy_counts

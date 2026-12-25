@@ -7,7 +7,7 @@ import struct
 import subprocess
 import unittest
 
-from crank_lang.backends.direct_wasm.wasm_binary import (Module, OP, VALTYPE, BLOCK_VOID, uleb, sleb, const,
+from crank_lang.backends.shared.wasm_binary import (Module, OP, VALTYPE, BLOCK_VOID, uleb, sleb, const,
                          local_get, local_set, local_tee, call, global_get, global_set,
                          memory_op, memory_copy, memory_fill)
 

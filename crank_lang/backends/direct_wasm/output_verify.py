@@ -1,10 +1,10 @@
 """Read-only replay of Direct Wasm frame allocations and encoded module layout."""
 from crank_lang.backends.direct_wasm.wasm_code import GLOBAL_SET, Unsupported, decode_structure
-from crank_lang.backends.shared.resource_profile import _Reader
+from crank_lang.backends.shared.wasm_reader import WasmReader
 from crank_lang.ir.pass_verify import failure
 
 from crank_lang.backends.direct_wasm.wasm_abi import ALIGNMENT
-from crank_lang.backends.direct_wasm.wasm_binary import OP, const, global_get, global_set, local_get, local_tee
+from crank_lang.backends.shared.wasm_binary import OP, const, global_get, global_set, local_get, local_tee
 
 
 def _fail(fn, reason):
@@ -78,7 +78,7 @@ def declarations(backend, expected):
         if name not in expected or module._signatures[module._functions[index]] != backend.signature(fn):
             _fail(fn, "missing or mismatched concrete function signature")
         locals_, lines = expected[name]
-        reader = _Reader(module._bodies[index])
+        reader = WasmReader(module._bodies[index])
         slot = 0
         for _ in range(reader.leb()):
             count, kind = reader.leb(), reader.byte()
@@ -104,7 +104,7 @@ def encoded(backend, data):
     names = {index: name for name, index in backend.functions.items()}
     fn = None
     try:
-        reader = _Reader(data)
+        reader = WasmReader(data)
         if reader.take(8) != b"\x00asm\x01\x00\x00\x00":
             _fail(fn, "invalid encoded Wasm header")
         expected, mapped, seen = {}, {}, set()
@@ -113,7 +113,7 @@ def encoded(backend, data):
         while reader:
             tag, length = reader.byte(), reader.leb()
             base = reader.pos
-            section = _Reader(reader.take(length))
+            section = WasmReader(reader.take(length))
             if tag in (1, 3, 10):
                 if tag in sections:
                     _fail(fn, "duplicate type, function or code section")

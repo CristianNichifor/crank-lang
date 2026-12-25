@@ -13,7 +13,7 @@ from unittest.mock import patch
 from crank_lang.backends.c.backend import CBackend, build as build_clang
 from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
-from crank_lang.backends.direct_wasm.wasm_binary import Module
+from crank_lang.backends.shared.wasm_binary import Module
 from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports
 from crank_lang.frontend.frontend import compile_source
 from crank_lang.frontend.modules import BUNDLED_CORE, ModuleLoader, compile_path

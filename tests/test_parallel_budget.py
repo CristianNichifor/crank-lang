@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 from fresh_process import FreshProcessCase
 from crank_lang.ir import parallel_verify
-from crank_lang.tooling import parallel_budget
-from crank_lang.tooling.parallel_budget import Patience, budget, fork_refusal, in_worker, mark_worker
+from crank_lang.support import parallel_budget
+from crank_lang.support.parallel_budget import Patience, budget, fork_refusal, in_worker, mark_worker
 
 FORKS = sys.platform == "linux" and hasattr(os, "fork")
 
@@ -94,7 +94,7 @@ class BudgetTests(Case):
         code = """
 import ctypes, threading
 from crank_lang.ir import parallel_verify
-from crank_lang.tooling import parallel_budget
+from crank_lang.support import parallel_budget
 import os
 os.sched_getaffinity = lambda pid: {0, 1}
 parallel_verify.cpu_quota = lambda: None

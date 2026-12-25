@@ -148,13 +148,14 @@ class CoverageInterpreter(Interpreter):
         if not result and id(n) in self.sites.exits: self.sites.taken.add(self.sites.exits[id(n)])
         return result
 
-    def block(self, body, *args, **kwargs):
+    # Named parameters: CPython keeps a call with *args on the thread's stack, not on the heap (ProgramFrames).
+    def block(self, body, initial=None, owned_values=(), drop_cells=()):
         key = self.sites.entered.get(id(body))
         if key is not None:
             self.sites.taken.add(key)
             if key[2] == "arm": self.sites.executed.add(key[:2])
             elif key[2] == "loop": self.loop_runs += 1
-        return super().block(body, *args, **kwargs)
+        return super().block(body, initial, owned_values, drop_cells)
 
     def expr(self, n):
         sites = self.sites

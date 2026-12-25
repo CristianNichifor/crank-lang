@@ -3,7 +3,7 @@
 Long-lived compiler clients can explicitly share a bounded parsing session:
 
 ```python
-from modules import ParseCache, compile_path
+from crank_lang.frontend.modules import ParseCache, compile_path
 
 cache = ParseCache(max_entries=128)
 program, checker, diagnostics, sources = compile_path(path, parse_cache=cache)

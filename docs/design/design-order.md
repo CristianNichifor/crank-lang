@@ -84,7 +84,7 @@ Blocking facts behind the arrows:
 | Slice | Touches | Note |
 | --- | --- | --- |
 | D6.0 timing receipt, D6.1 `crank fmt` | script, new module | D6.2 (format the tree) waits for a quiet point: it conflicts with every open branch |
-| D6.3 IR `loc`, D6.5 Wasm `name` section | `crank_lang/ir/ir.py`, `crank_lang/backends/direct_wasm/wasm_binary.py` | debug-info groundwork |
+| D6.3 IR `loc`, D6.5 Wasm `name` section | `crank_lang/ir/ir.py`, `crank_lang/backends/shared/wasm_binary.py` | debug-info groundwork |
 | D6.7 checker index sink + LSP | `crank_lang/frontend/frontend.py` (sink), new module | records the latency that decides per-module reuse |
 | D6.11 self-host lexer parity | `selfhost/` | |
 | D2.1 `Slab`/`Id`, checked | `crank_lang/frontend/frontend.py`, backends | no proof yet; counts unchanged |

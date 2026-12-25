@@ -22,7 +22,7 @@ main, forks = os.getpid(), []
 if sabotage == "no fork":
     if hasattr(os, "fork"): del os.fork
 elif sabotage:
-    from crank_lang.tooling import parallel_budget
+    from crank_lang.support import parallel_budget
     parallel_budget.STALL_SECONDS = 0.3
 fork = getattr(os, "fork", None)
 def watched():

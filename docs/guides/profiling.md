@@ -61,7 +61,7 @@ is not yet wired into `crank profile`.
 ## Compiler: `profile --compiler file.crk [--memory]`
 
 Schema `uni.profile.compiler` v1. Compiles the file to a native program in a
-scratch directory and aggregates `crank_lang/tooling/compiler_profile.py` phases: calls,
+scratch directory and aggregates `crank_lang/support/compiler_profile.py` phases: calls,
 inclusive and exclusive wall time. `--memory` adds each phase's peak Python
 heap from tracemalloc (children included); tracing slows the compile, so read
 times from a run without it. Clang and the linker run as subprocesses: their

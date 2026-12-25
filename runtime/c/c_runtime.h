@@ -334,7 +334,7 @@ static __attribute__((unused)) uni_u64 uni_find(const uni_u8 *data, uni_u64 leng
 #define UNI_COUNT_SUB(x, n) ((x) -= (n))
 #endif
 #if UNI_THREADS
-/* Strategy B of docs/CONCURRENCY-DESIGN.md for effect-free scalar tasks: a
+/* Strategy B of docs/design/concurrency-design.md for effect-free scalar tasks: a
    fixed pool of UNI_THREADS - 1 workers plus the caller, one bounded FIFO run
    queue, caller-runs when the queue is full. A waiter takes its own task back
    if no worker has started it, so nested scopes cannot deadlock. The task

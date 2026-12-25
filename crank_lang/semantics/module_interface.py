@@ -8,7 +8,6 @@ wherever the module lies, and no comment, position or order of declarations is i
 """
 from hashlib import sha256
 import json
-from pathlib import Path
 import re
 
 from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty

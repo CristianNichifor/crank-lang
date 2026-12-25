@@ -6,9 +6,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from crank_lang.backends.direct_wasm import wasm_binary, wasm_code
+from crank_lang.backends.direct_wasm import wasm_code
+from crank_lang.backends.shared import wasm_binary
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import OP, Module
+from crank_lang.backends.shared.wasm_binary import OP, Module
 from tools.checks.conformance import checked
 
 SOURCE = """import "base:mem"

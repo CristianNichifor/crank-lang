@@ -3,11 +3,10 @@
 The interpreter prints floats with this module. Each function mirrors the
 Crank function of the same name, and the power-of-five tables come from
 tools/gen_pow5_tables.py, the generator that writes the Crank tables, so
-both read one table definition. tests/test_float_text.py checks the mirror
+both read one table definition. tests/test_format_float.py checks the mirror
 against Python repr and against the Crank source compiled to Direct Wasm.
 """
 import importlib.util
-import math
 import struct
 from pathlib import Path
 

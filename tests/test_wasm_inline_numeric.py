@@ -8,7 +8,7 @@ import unittest
 from crank_lang.backends.shared.backend_ops import numeric_type
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 import test_direct_wasm as scalar
-from crank_lang.backends.direct_wasm.wasm_binary import OP, local_get
+from crank_lang.backends.shared.wasm_binary import OP, local_get
 from crank_lang.backends.direct_wasm.wasm_code import decode
 from crank_lang.backends.direct_wasm import wasm_numeric as numeric
 

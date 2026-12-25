@@ -325,7 +325,7 @@ promises it.
 | `float.min/max` | explicit NaN and zero cases | explicit sequence, not `fmin` | same C | `fNN.min/max` |
 | `to_int_saturating` | clamp | ordered compares then cast | same C | `iNN.trunc_sat_fNN_s/u` (0xFC prefix; crank_lang/backends/direct_wasm/wasm_code.py:86-90 decodes that prefix) |
 | `core:math` | interprets the Crank source | compiled Crank | compiled Crank | compiled Crank |
-| vectors | tuple of lane values through the scalar rules | Clang vector extension types, `__builtin_shufflevector`, `__builtin_convertvector`; SSE2 and NEON are baseline; other targets scalarise in Clang | same C with `-msimd128` added only when the module uses `base:simd`; `--wasm-simd off` omits the flag and Clang scalarises | slice S2: N scalar locals per vector. Slice S3: `v128` (type 0x7B, 0xFD opcodes), which needs crank_lang/backends/direct_wasm/wasm_code.py and crank_lang/backends/direct_wasm/wasm_binary.py to accept them |
+| vectors | tuple of lane values through the scalar rules | Clang vector extension types, `__builtin_shufflevector`, `__builtin_convertvector`; SSE2 and NEON are baseline; other targets scalarise in Clang | same C with `-msimd128` added only when the module uses `base:simd`; `--wasm-simd off` omits the flag and Clang scalarises | slice S2: N scalar locals per vector. Slice S3: `v128` (type 0x7B, 0xFD opcodes), which needs crank_lang/backends/direct_wasm/wasm_code.py and crank_lang/backends/shared/wasm_binary.py to accept them |
 
 The module manifest (`module.json`) records `simd128` as a required feature
 when it is used, so a host can refuse early. The [first-slice proposal](simd-first-slice.md#5-owner-decisions-before-implementation)

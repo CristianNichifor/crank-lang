@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from crank_lang.backends.direct_wasm.wasm_binary import Module
+from crank_lang.backends.shared.wasm_binary import Module
 
 
 ROOT = Path(__file__).resolve().parents[1]

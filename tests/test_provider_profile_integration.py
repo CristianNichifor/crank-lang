@@ -10,7 +10,7 @@ import unittest
 
 from crank_lang.backends.c.backend import CBackend, build
 from crank_lang.backends.c.native_build import COFF, host_target
-from crank_lang.tooling.compiler_profile import CompilerProfiler
+from crank_lang.support.compiler_profile import CompilerProfiler
 from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path
 

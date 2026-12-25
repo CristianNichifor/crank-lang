@@ -194,7 +194,7 @@ def main():
     root = args.source_root.resolve()
     sys.path.insert(0, str(root))
     from tools.bench import benchmark_programs as programs
-    from crank_lang.backends.direct_wasm import wasm_binary as wasm
+    from crank_lang.backends.shared import wasm_binary as wasm
     from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 
     class RecordingModule(wasm.Module):
@@ -214,7 +214,7 @@ def main():
         'modes': MODES, 'common_flags': ['--no-wasm-lazy-compilation', '--trace-wasm-compilation-times'],
         'sample_interval_us': 200, 'sample_runs': 8,
         'sources': {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in
-                    ('crank_lang/backends/direct_wasm/direct_wasm.py', 'crank_lang/backends/direct_wasm/direct_wasm_memory.py', 'crank_lang/backends/direct_wasm/direct_wasm_io.py', 'crank_lang/backends/direct_wasm/wasm_binary.py',
+                    ('crank_lang/backends/direct_wasm/direct_wasm.py', 'crank_lang/backends/direct_wasm/direct_wasm_memory.py', 'crank_lang/backends/direct_wasm/direct_wasm_io.py', 'crank_lang/backends/shared/wasm_binary.py',
                      'tools/bench/benchmark_programs.py', 'examples/expression-evaluator.crk', 'examples/packet-report.crk')},
     })
     for name, cases in [('expressions', programs.expressions()), ('packets', programs.packets())]:

@@ -219,7 +219,7 @@ def measure(path, *, base=ROOT):
     """Compile path once under instrumentation and return its report."""
     from crank_lang.frontend.frontend import Fault
     from crank_lang.ir.ir import lower
-    from crank_lang.tooling.compiler_profile import CompilerProfiler
+    from crank_lang.support.compiler_profile import CompilerProfiler
     path = Path(path).resolve()
     source_lines = None
     profiler = CompilerProfiler()

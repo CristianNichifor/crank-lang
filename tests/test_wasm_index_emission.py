@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import const, OP
+from crank_lang.backends.shared.wasm_binary import const, OP
 from crank_lang.ir import pass_verify
 from crank_lang.ir.ir_verify import IRInvariantError
 from tools.checks.conformance import checked

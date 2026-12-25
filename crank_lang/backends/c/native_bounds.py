@@ -8,7 +8,6 @@ while statements are emitted.
 from crank_lang.backends.c.native_freestanding import proven_no_trap_index
 from crank_lang.ir import bounds_audit, pass_verify
 from crank_lang.ir import bounds_facts as facts_rules
-from crank_lang.ir.bounds_facts import may_write_wide as native_may_write  # noqa: F401 (re-exported)
 
 
 def _source_text(node):
@@ -23,7 +22,7 @@ def _source_text(node):
 
 def _analysis():
     # Imported on first use; the walks are shared with the Direct Wasm emitter.
-    from crank_lang.backends.shared import place_addresses as memory
+    from crank_lang.semantics import place_addresses as memory
     return memory
 
 

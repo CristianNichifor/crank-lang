@@ -1,6 +1,6 @@
 """Experimental language frontend: lossless tokens, AST, structured diagnostics."""
 from __future__ import annotations
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 import copy
 import functools
 import operator
@@ -3111,6 +3111,7 @@ class Checker(ViewTypes):
         self._named_types = {}  # this checker's bare named types (_named_type)
         # (generic data, {substituted application -> its resolved type}) of this checker (substitute).
         self._substituted = (None, {})
+        self._type_answers = (0, {})  # (number of records, {question about a type -> its answer}) (ask_type)
         self._records_synced = (None, None, 0)
         self.dyn_views = {}
         self.failure_enums = None  # error_handlers.failure_enum
@@ -3136,6 +3137,8 @@ class Checker(ViewTypes):
         # Lowering carries the root file's test blocks into the program. Only check and
         # test want them; build and run set this False so a program does not carry them.
         self.include_tests = True
+        # Whether to leave the functions of core: modules that the program does not reach, which are then in unreached.
+        self.reached_only, self.unreached = False, {}
         self.diagnostics = []
         self.warnings = []
         self.scopes = [{}]
@@ -3169,6 +3172,10 @@ class Checker(ViewTypes):
         self.allocating = set()
         # The same set of the source checker, for a recheck that skips the bodies it already read.
         self.source_allocating = None
+        # Functions whose whole body this checker accepted, and those the source checker did
+        # and lowering left as they were: their recheck would find and write the same again.
+        # In a rewritten body a call became another expression, which a second check reads as what it is now.
+        self.checked_bodies, self.settled_bodies, self.rewritten = set(), frozenset(), False
         self.bound_allocator = None  # the allocator_of call that the binding being checked holds
         self.instances = set()
         # Names catch |e| bound in the current function, for E314 after the
@@ -3329,10 +3336,24 @@ class Checker(ViewTypes):
             if held is None or records.get(ty.name) is held: return
         records.update(concrete)
         self._records_synced = (records, concrete, len(concrete))
+    def ask_type(self, question, ty, *detail):
+        """question(ty, *detail) walks every field below ty, so its answer is kept until a type is added.
+
+        A type parameter means another type in each function: there, nothing is kept."""
+        if self.generics: return question(self, ty, *detail)
+        count, answers = self._type_answers
+        if count != len(self.records):
+            answers = {}
+            self._type_answers = (len(self.records), answers)
+        key = (question, ty, *detail)
+        if key not in answers: answers[key] = question(self, ty, *detail)
+        return answers[key]
+    def accessor(self):
+        """The module whose code is checked."""
+        return self.current.attrs.get("module_id", 0) if self.current is not None else 0
     def same_module(self, declaration):
         """Private fields are visible only inside their declaring module (default 0)."""
-        accessor = self.current.attrs.get("module_id", 0) if self.current is not None else 0
-        return declaration.attrs.get("module_id", 0) == accessor
+        return declaration.attrs.get("module_id", 0) == self.accessor()
     def display(self, declaration):
         name = declaration.attrs.get("display_name", declaration.value)
         return re.sub(r"\bm\d+__", "", name)
@@ -3447,6 +3468,9 @@ class Checker(ViewTypes):
 
     def exposes_private(self, ty, *, comparison=False, atomic_only=False, copying=False):
         """Find hidden fields for comparison, printing, or atomic storage checks."""
+        if ty.elem is None and ty.name in _PLAIN_SCALARS: return None
+        return self.ask_type(Checker._find_private, ty, self.accessor(), comparison, atomic_only, copying)
+    def _find_private(self, ty, accessor, comparison, atomic_only, copying):
         seen, pending = set(), [ty]
         while pending:
             t = pending.pop()
@@ -3464,7 +3488,7 @@ class Checker(ViewTypes):
             if comparison and "simd_shape" in declaration.attrs: continue
             # An opaque wrapper cannot hide an atomic cell from the no-copy rule.
             if (not atomic_only or declaration.attrs.get("base_atomic")) and any(
-                    f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
+                    f.attrs.get("private") for f in declaration.children) and declaration.attrs.get("module_id", 0) != accessor:
                 return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
         return None
@@ -3804,13 +3828,16 @@ class Checker(ViewTypes):
             else: result = info
         return result
 
-    def contains_owning_buffer(self, ty, seen=None, *, include_byte_builder=False):
+    def contains_owning_buffer(self, ty, *, include_byte_builder=False):
+        if ty.elem is None and ty.name in _PLAIN_SCALARS: return False
+        return self.ask_type(Checker._find_owning_buffer, ty, include_byte_builder)
+    def _find_owning_buffer(self, ty, include_byte_builder, seen=None):
         if include_byte_builder and ty == BYTE_BUILDER:
             return True
         if ty.name in {"buffer", "slice"}:
             return self.buffer_element_kind(ty.elem) == "owning"
         if ty.elem:
-            return self.contains_owning_buffer(ty.elem, seen, include_byte_builder=include_byte_builder)
+            return self._find_owning_buffer(ty.elem, include_byte_builder, seen)
         declaration = self.nominal_declaration(ty)
         if declaration is None:
             return False
@@ -3819,7 +3846,7 @@ class Checker(ViewTypes):
         if ty in seen:
             return False
         seen.add(ty)
-        return any(self.contains_owning_buffer(field.attrs["type"], seen, include_byte_builder=include_byte_builder)
+        return any(self._find_owning_buffer(field.attrs["type"], include_byte_builder, seen)
                    for field in declaration.children)
 
     def require_viewable(self, ty, node):
@@ -4038,6 +4065,8 @@ class Checker(ViewTypes):
                     else "Pass task.sequential() or task.parallel(host)." if want == TASK_EXECUTOR
                     else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want.name in _VIEWED_NAMES and want.elem == _BYTE_VIEW.elem
                     else "" if want.name in _VIEWED_NAMES or got.name in _VIEWED_NAMES
+                    else self.limit_hint(want, got, node) if "named_limit" in node.attrs
+                    else self.copy_hint(want, got) if "ref" in {want.name, got.name}
                     else "Use an explicit 'as' conversion if appropriate.")
             if node.kind == "name" and want.name in INTEGER_RANGES and want.elem is None:
                 start = next((scope[node.value].literal_start for scope in reversed(self.scopes) if node.value in scope), None)
@@ -4046,6 +4075,20 @@ class Checker(ViewTypes):
             nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_INSTANT, TIME_DURATION} else ty
             expected, found = self.distinct_names(nominal(want), nominal(got))
             self.fail("E103", f"Expected {expected}, found {found}", node, hint)
+    def limit_hint(self, want, got, node):
+        """What to write for int.max_value(got) where a want is expected."""
+        call = node.attrs["named_limit"]
+        if want.name in LANGUAGE_INTEGERS: return f"Write {call}({want}) for the limit of {want}, or {call}({got}) as {want} for that of {got}."
+        return f"Write {call}({got}) as {want}." if want.name in NUMBERS else ""
+    def refuse_try_catch(self, operand):
+        """E151 for the operand of a catch whose error a try has handled."""
+        if operand.kind == "prefix" and operand.value == "try":
+            self.fail("E151", "try hands on the error of this call, so catch has none to handle", operand,
+                      "Write f(...) catch ... without try, or try f(...) without catch.")
+    def copy_hint(self, want, got):
+        """How to copy an enum, record or array out of a borrow. No cast does it, and other mismatches with a borrow have no help."""
+        if got != Ty("ref", want) or not self.plain_value(want): return ""
+        return "Declare fn copied(comptime T: Type, from: ref T) -> T { return from } and write copied(...) around this value."
     def distinct_names(self, *types):
         """The types as a message shows them; with the module of each name where they would read the same."""
         shown = [self.type_name(ty) for ty in types]
@@ -4269,14 +4312,14 @@ class Checker(ViewTypes):
         closures.collect_templates(self)
         self.constants = {n.attrs["constant"].key: n for n in self.functions.values() if "constant" in n.attrs}
         if self.index_sink is not None: self.index_sink.bodies()
-        # A call to an instance-checked generic appends its copy, which this loop reaches.
-        for n in self.program.children:
+        for n in self.bodies():
             if n.kind in {"fn", "test"} and n.value not in self.imported:
                 self.handler_names = set(); self.failed_catches = set()
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.loop_labels = []; self.unsafe_depth = 0
                 self.previous_statement = None
                 self.active_iteration = {}; self.frozen_iteration = frozenset()
                 self._disjoint_iteration_names = set()
+                self.rewritten = False
                 self.current = n
                 self.ret = n.attrs.get("return", VOID)
                 if n.kind == "test":
@@ -4364,7 +4407,7 @@ class Checker(ViewTypes):
                     if cap:
                         if cap not in self.contexts: self.fail("E140", f"Unknown context {cap}", n)
                         self.caps.append(cap)
-                    reused = not closures.must_check(self, n) and ((self._source_body_reuse is not None
+                    reused = n.value in self.settled_bodies or not closures.must_check(self, n) and ((self._source_body_reuse is not None
                                and self._source_body_reuse.skip_source_body_check(n, self))
                               or (self._analysis_reuse is not None
                                   and self._analysis_reuse.skip_body_check(n, self)))
@@ -4377,6 +4420,7 @@ class Checker(ViewTypes):
                         self.block(n.children)
                         if not self.void_result(self.ret) and not self.returns(n.children):
                             self.fail("E105", f"Function {n.value} may finish without returning {self.ret}", n)
+                        if n.kind == "fn" and not self.rewritten: self.checked_bodies.add(n.value)
                     if self.ret.name == "error" and self.void_result(self.ret) and not n.attrs.get("instance_checked"):
                         end = n.attrs.pop("body_end", n.token)
                         # The end of a body without a result is success, as if it ended with return.
@@ -4409,6 +4453,31 @@ class Checker(ViewTypes):
             except Fault as error: self.diagnostics.append(error.diagnostic)
             else: distinct_types.erase(self)
         return self.diagnostics
+    def bodies(self):
+        """The declarations to check: all, or without the functions of core: modules that no checked body names.
+
+        No mistake of the program can lie in one of those, and the tests of the library check them.
+        An impl is found by its type, a key policy uses its functions and a constant is always
+        computed, so none of these is left out."""
+        from crank_lang.frontend.error_handlers import nodes_of
+        found = self.program.children  # a call to an instance-checked generic appends its copy, which is checked as well
+        if not self.reached_only:
+            yield from found
+            return
+        library = {n.value for n in found if n.kind == "fn" and n.attrs.get("core_module") and n.attrs["module_id"] != 0
+                   and n.attrs.keys().isdisjoint(("trait_impl", "trait_dispatch", "constant"))}
+        for policy in self.records.values(): library -= {policy.attrs.get("key_policy_hash"), policy.attrs.get("key_policy_equal")}
+        self.unreached = {name: self.functions[name] for name in library}
+        reached, index = [], 0
+        while reached or index < len(found):
+            if index < len(found):
+                declaration = found[index]
+                index += 1
+                if declaration.value in library: continue
+            else: declaration = reached.pop()
+            yield declaration
+            for node in nodes_of(declaration.children):
+                if type(node.value) is str and node.value in self.unreached: reached.append(self.unreached.pop(node.value))
     def check_literal_match(self, n):
         info = n.attrs["literal_match"]; body = n.attrs["body"]; arms = info["arms"]
         self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
@@ -4604,8 +4673,10 @@ class Checker(ViewTypes):
         field either: origins.py refuses such a record (check_fields) and a new view
         in it, and its fields are fixed when it is made (E245)."""
         ty = self.root_type(n)
+        return isinstance(ty, Ty) and self.ask_type(Checker._fields_apart, ty)
+    def _fields_apart(self, ty):
         if self.view_free(ty): return True
-        declaration = self.value_declaration(ty) if isinstance(ty, Ty) else None
+        declaration = self.value_declaration(ty)
         return declaration is not None and declaration.kind == "type" and self.known_views(ty)
     def known_views(self, root):
         """Whether a record is made of owners, plain values, str and slices only: no
@@ -4893,6 +4964,7 @@ class Checker(ViewTypes):
                 if decl and decl.attrs.get("exclusive_fields"):
                     init.attrs["exclusive_slot"] = True
             ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
+            if ty.name != "error" and n.attrs.get("catch_held"): self.refuse_try_catch(init)
             want = declared or ty
             self.valid_type(want, n, allow_slice=True, allow_fallible_view=True)
             if (want.name == "slice" or borrowed_type(want) or self.view_result(want)) and n.attrs["mutable"]:
@@ -5206,8 +5278,10 @@ class Checker(ViewTypes):
         return f"Take {parameter.value}: mut Buffer({self.type_display(parameter.attrs['type'].elem)}); buffer.swap exchanges two of its elements."
 
     def owns_value(self, ty):
+        if ty.name in {'slice', 'ref'} or ty.elem is None and ty.name in _PLAIN_SCALARS: return False
+        return self.ask_type(Checker._find_owner, ty)
+    def _find_owner(self, ty):
         from crank_lang.semantics.ownership import owns
-        if ty.name in {'slice', 'ref'}: return False
         return owns(ty, self.records) or self.contains_owning_buffer(ty)
     def plain_value(self, ty):
         # Storable and copy-kind: scalars, str, Ids, fixed arrays, records and enums
@@ -5244,7 +5318,7 @@ class Checker(ViewTypes):
         if ty.name != 'ref': return ty
         if not owning and self.owns_value(ty.elem):
             self.fail("E122", "A borrowed owner requires a field projection or ref parameter", n)
-        child = Node(n.kind, n.token, n.value, n.children, dict(n.attrs))
+        child = Node(n.kind, n.token, n.value, n.children, {**n.attrs, 'resolved': ty})
         n.kind, n.value, n.children = 'deref', None, [child]
         n.attrs = {'resolved': ty.elem, 'borrowed_projection': True}
         return ty.elem
@@ -5291,6 +5365,7 @@ class Checker(ViewTypes):
         if k == "call":
             from crank_lang.frontend.error_handlers import builtin_result
             result = builtin_result(self, n, self.call(n))
+            if n.kind != "call": self.rewritten = True
             if self.unsafe_depth and n.kind == "call" and len(n.children) > 2:
                 from crank_lang.frontend.unsafe_advice import arguments
                 arguments(self, n)
@@ -5613,7 +5688,9 @@ class Checker(ViewTypes):
                 elif self.distinct or at.size is not None or bt.size is not None:
                     self.number_operand(at, n, n.value); self.number_operand(bt, n, n.value)
             if n.value == "catch":
-                if at.name != "error": self.fail("E151", "catch requires an error union", n)
+                if at.name != "error":
+                    self.refuse_try_catch(a)
+                    self.fail("E151", "catch requires an error union", n)
                 self.expect_type(at.elem, bt, b); return at.elem
             if n.value in {"==", "!="} and any(borrowed_type(t) for t in (at, bt)):
                 self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
@@ -6215,6 +6292,9 @@ class Checker(ViewTypes):
             if is_function_type(binding.ty):
                 callee.attrs["resolved"] = binding.ty
                 return self.indirect_call(n, binding.ty)
+            if binding.ty.name == "ref" and binding.ty.elem is not None and is_function_type(binding.ty.elem):
+                self.fail("E101", f"{callee.value} is a reference to a function value, and only the value can be called", n,
+                          "Bind the value, as in let f = handlers[0]; a function returns it as fn(...), not as ref fn(...).")
             # In an imported module a local may have the name of a function of the entry, which that module cannot see.
             if callee.value in self.functions: self.fail("E101", f"Unknown function {callee.value}", n)
         name, args = self.call_parts(n)
@@ -6472,14 +6552,15 @@ class Checker(ViewTypes):
                           f"It accepts {', '.join(sorted(LANGUAGE_INTEGERS))}.")
             ty = Ty(operand.value)
             low, high = INTEGER_RANGES[ty.name]
-            if name == "int.max_value":
-                n.kind, n.value, n.children = "literal", high, []
-            elif low < 0:
-                literal = Node("literal", n.token, -low); literal.attrs["resolved"] = ty
-                n.kind, n.value, n.children = "prefix", "-", [literal]
+            # Like a named constant, the literal has the type that is written, not that of its place.
+            typed = {"resolved": ty, "constant_type": ty}
+            if name == "int.max_value" or low == 0:
+                n.kind, n.value, n.children = "literal", high if name == "int.max_value" else 0, []
+                n.attrs.update(typed)
             else:
-                n.kind, n.value, n.children = "literal", 0, []
-            n.attrs["resolved"] = ty
+                n.kind, n.value, n.children = "prefix", "-", [Node("literal", n.token, -low, attrs=typed)]
+                n.attrs["resolved"] = ty
+            n.attrs["named_limit"] = name
             return ty
         if name == "int.convert":
             # The conversion that reports a value outside the target instead of trapping as `as` does.
@@ -6777,7 +6858,9 @@ class Checker(ViewTypes):
                     # Two fields of one record, also where r is what its views borrow (lent_apart).
                     if self.root(old_place) == root and self.paths_disjoint(path, old_path): continue
                     # An inner call that made a new plain value is over: nothing of it stays in use.
-                    if not was_mut and taken is not None and self.made_plain(old_place, taken): continue
+                    if not was_mut and taken is not None and self.made_plain(old_place, taken):
+                        self.rewritten = True  # lowering makes a constructor or a wrap something else than a call
+                        continue
                     if here and span and disjoint_spans(here, span, self.active_slice_orders()):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
@@ -7161,6 +7244,8 @@ class Checker(ViewTypes):
         return n.kind == "name" and n.value != "context" and not n.attrs.get("capture")
     def plain_data(self, ty):
         """Numbers, bool, and arrays, records and enums of them: nothing owned, borrowed or pointed to."""
+        return self.ask_type(Checker._only_plain_data, ty)
+    def _only_plain_data(self, ty):
         from crank_lang.semantics.ownership import affine
         seen, pending = set(), [ty]
         while pending:
@@ -7264,7 +7349,7 @@ class Checker(ViewTypes):
         return result
 
 def compile_source(source):
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     with phase("parse"):
         parser = Parser(source)
         try: program = parser.program()
@@ -7411,7 +7496,7 @@ def reject_foreign_features(program, target, evidence=None):
     evidence is an optional explicit LoweredNativeEvidence from the producer
     of program. It replaces only the body walk, and only for that program.
     """
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     with phase("native evidence"):
         if evidence is None:
             token = native_only_feature_token(program)

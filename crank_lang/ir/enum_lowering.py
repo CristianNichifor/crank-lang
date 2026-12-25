@@ -15,7 +15,7 @@ variant keeps it, and the backends choose by the tag:
   ((ignored field, its type, its token), ...)), ...): one field for each binding, and the ignored owners,
   which are destroyed at once. The operation empties the enum, whichever variant is there.
 """
-from crank_lang.frontend.frontend import Node, Ty, BOOL, NUMBERS, VOID, mentions_ref
+from crank_lang.frontend.frontend import Node, BOOL, NUMBERS, VOID, mentions_ref
 from crank_lang.semantics.ownership import affine
 
 

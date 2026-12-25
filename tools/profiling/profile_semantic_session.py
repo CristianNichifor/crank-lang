@@ -18,7 +18,7 @@ from tools.bench import benchmark_scalability as scaling
 from tools.bench.benchmark_semantic_session import canonical_ir_sha256
 
 from crank_lang.incremental import semantic_session
-from crank_lang.tooling.compiler_profile import CompilerProfiler
+from crank_lang.support.compiler_profile import CompilerProfiler
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 from crank_lang.ir.ir import lower
@@ -98,7 +98,7 @@ def run(output_dir, *, name="small", lines=None, modules=None):
             profile_path = profile_dir / f"{scenario}.json"
             before_cache = _cache(session)
             with CompilerProfiler(profile_path):
-                from crank_lang.tooling.compiler_profile import phase
+                from crank_lang.support.compiler_profile import phase
                 with phase("semantic session request"):
                     candidate = session.compile(workload.source)
             runtime.validate()

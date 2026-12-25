@@ -21,15 +21,16 @@ from crank_lang.ir.bounds_facts import (bound_facts, guard_alias, retained_guard
 from crank_lang.backends.c.native_freestanding import proven_no_trap_index
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
-from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
-from crank_lang.backends.direct_wasm.wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
+from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, ALIGNMENT
+from crank_lang.backends.shared.resource_profile import STACK_TOP
+from crank_lang.backends.shared.wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, local_tee, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
 from crank_lang.backends.direct_wasm.direct_wasm import FunctionEmitter, IO_INTRINSICS
 from crank_lang.backends.direct_wasm import wasm_error_data
 from crank_lang.frontend.error_data import carries_data, result_carries_data
 from crank_lang.backends.shared.backend_layouts import niche_tag
-from crank_lang.backends.shared.place_addresses import address_taken_bindings, stable_view_bindings
+from crank_lang.semantics.place_addresses import address_taken_bindings, stable_view_bindings
 from crank_lang.backends.shared.backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
                              ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag, CallDrop)
 from crank_lang.backends.direct_wasm.wasm_allocator import CAP
@@ -2280,8 +2281,8 @@ class MemoryEmitter(FunctionEmitter):
             held = self.held_probe(n)
             code = local_get(held.code) + const(0, "i32") + OP["i32.ne"]
             if self.backend.audit_ir:
-                from crank_lang.ir import sequence_verify
-                sequence_verify.wasm_held_catch(self.fn.value, n, code, held)
+                from crank_lang.backends.direct_wasm import body_verify
+                body_verify.wasm_held_catch(self.fn.value, n, code, held)
             return code
         if k == "binary" and n.value == "catch" and n.children[0].kind == "name" and isinstance(self.env.get(n.children[0].value), HeldResult):
             held = self.env[n.children[0].value]
@@ -2289,8 +2290,8 @@ class MemoryEmitter(FunctionEmitter):
             code = (local_get(held.code) + OP["if"] + VALTYPE[value_type(ty)] + fallback
                     + OP["else"] + local_get(held.value) + OP["end"])
             if self.backend.audit_ir:
-                from crank_lang.ir import sequence_verify
-                sequence_verify.wasm_held_catch(self.fn.value, n, code, held, fallback)
+                from crank_lang.backends.direct_wasm import body_verify
+                body_verify.wasm_held_catch(self.fn.value, n, code, held, fallback)
             return code
         if k == "binary" and n.value == "catch":
             left, right = n.children
@@ -2317,9 +2318,9 @@ class MemoryEmitter(FunctionEmitter):
             clear = self.clear(local_get(original), source_type, left)
             code += OP["end"] + clear
             if self.backend.audit_ir:
-                from crank_lang.ir import sequence_verify
-                sequence_verify.wasm_catch(self.fn.value, n, code, source, original, self.layout(source_type).offset("failed"),
-                                           fallback, unwind, success, clear, self.owns(source_type))
+                from crank_lang.backends.direct_wasm import body_verify
+                body_verify.wasm_catch(self.fn.value, n, code, source, original, self.layout(source_type).offset("failed"),
+                                       fallback, unwind, success, clear, self.owns(source_type))
             if result is None:
                 return code
             return code + (result if is_aggregate(ty) else result + load(ty))

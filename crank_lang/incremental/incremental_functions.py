@@ -16,7 +16,7 @@ import io
 import pickle
 import re
 
-from crank_lang.tooling.compiler_profile import phase
+from crank_lang.support.compiler_profile import phase
 from crank_lang.frontend.frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, may_spell_native_only, INT_BINARY_INTRINSICS,
                       INT_UNARY_INTRINSICS, INT_CHECKED_INTRINSICS)
 from crank_lang.frontend.modules import ParseCache, _NotRestored

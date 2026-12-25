@@ -17,7 +17,7 @@ from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX
 from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_MODULE_TYPES, C_OPERATIONS
 from crank_lang.frontend.target_files import TARGET_RESTRICTED_MODULES, PLATFORMS, TARGETS, asked, require_platform_module, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
 from crank_lang.semantics.affine import Affine
-from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, entry_place, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS, _STATEMENT_BINDERS, _statement_bindings
+from crank_lang.frontend.frontend import Parser, Checker, construct_unit, Node, Ty, Fault, entry_place, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS, _STATEMENT_BINDERS, _statement_bindings
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 # The namespace pass of ModuleLoader.visit tests a node's kind against these sets once.
@@ -827,7 +827,7 @@ class ModuleLoader:
         elif not self.source_exists(path): self.error("E202", f"Module file not found: {path}", import_token)
         else: source = self.read_source(path)
         self.sources[str(path)] = source
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         with phase("parse"):
             identity = None
             item_docs = self.item_docs if entry and self.item_docs is not None and "///" in source else None
@@ -1573,7 +1573,7 @@ class ModuleLoader:
         the program although no source imports them; their export maps land
         in implicit_symbols.
         """
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         with phase("resolution"):
             try:
                 self.visit(path,entry=True)
@@ -1621,15 +1621,16 @@ class ModuleLoader:
     def public_names(self):
         """The exported declarations of every module of the program, as the program names them."""
         return frozenset(name for public in self.modules.values() for name in public.values())
-    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None):
+    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None, reached_only=False):
         from crank_lang.frontend.instance_chains import release_owner
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
         checker.source_folder = self.real(self._entry).parent if self._entry else None
         checker.source_collections = self.collection_table()
         checker.public_names = self.public_names()
         checker.index_sink = index_sink
+        checker.reached_only = reached_only
         if imported is not None: checker.imported = imported
         checker.source_inputs = dict(self.sources)
         checker.source_byte_digests = dict(self.byte_digests)
@@ -1660,13 +1661,14 @@ def compile_path(path, *, parse_cache=None, target=None, platform=None):
     return ModuleLoader(parse_cache=parse_cache, target=target, platform=platform).load(path)
 
 
-def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None, platform=None, *, compiler_jobs=1):
+def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None, platform=None, *, compiler_jobs=1, reached_only=False):
     """Check a fresh no-cache parse whose AST the caller never sees.
 
     Generic data expansion may consume the parser's declaration graphs, as
     on the unexposed session path. The caller must lower the checker once
     with owned lowering and then discard it. compiler_jobs is an experiment: the
-    most processes that may parse, this one included.
+    most processes that may parse, this one included. reached_only leaves out the functions of core:
+    modules that the program does not reach, for a caller that wants its diagnostics alone.
     """
     loader = ModuleLoader(target=target, platform=platform)
     loader.library_name = library_name
@@ -1677,6 +1679,6 @@ def _compile_path_owned(path, implicit_modules=(), library_name=None, target=Non
         with ParallelParse(path, workers=compiler_jobs - 1, target=target, platform=platform) as loader.parse_cache:
             program = loader.discover(path, implicit_modules)
         loader.parse_cache = None  # checking takes this for a load without a cache
-    checker, diagnostics = loader.check(program, _owned_generic_data=True)
+    checker, diagnostics = loader.check(program, _owned_generic_data=True, reached_only=reached_only)
     checker.implicit_symbols = loader.implicit_symbols
     return checker, diagnostics, loader.sources

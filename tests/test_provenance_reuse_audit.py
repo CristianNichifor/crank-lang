@@ -90,7 +90,7 @@ class Audited(Counted):
     def state(self):
         return copy.deepcopy((self.values, self.aliases, vars(self.found), self.read, self.stale, self.tick,
                               self.epoch, self.defer_mode, sorted(self.operands), dict(self.call_allocators),
-                              dict(self.call_reads), dict(self.received), self.sources, sorted(self.passed_at, key=repr)))
+                              dict(self.call_reads), dict(self.received), self.sources, sorted(((caller, *passed) for caller, found in self.passed_at.items() for passed in found), key=repr)))
 
     def operand(self, node):
         known = self.operands.get(id(node)) if self.reuse_operands else None

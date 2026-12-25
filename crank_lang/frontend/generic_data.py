@@ -9,7 +9,7 @@ _MACHINE_WORD_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr
 from crank_lang.frontend.frontend import (Diagnostic, Fault, Node, Ty, cell_element, clone_ast, TYPES, VOID,
                                           type_operand, TYPE_OPERAND_POSITIONS, ViewTypes, mentions_ref)
 
-# Slice F (incremental/program_join.py): a module that is lowered alone and joined with others later
+# For incremental/program_join.py: a module that is lowered alone and joined with others later
 # numbers the copies of generic types and functions by what they are, not by how many came before.
 # Off for every ordinary build, whose names and output stay as they are.
 CONTENT_NAMES = [False]

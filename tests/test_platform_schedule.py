@@ -1,19 +1,20 @@
 """Platform CI event routing, merge checkout and report identity."""
+import io
 import json
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from scripts import ci_platform_corpus as corpus
 from scripts import ci_windows_focus as focus
-from scripts import ci_windows_reuse as reuse
 
 
 class WindowsScheduleTests(unittest.TestCase):
     def test_pull_requests_are_focused_and_full_runs_retain_all_reports(self):
-        workflow = (focus.ROOT / reuse.WORKFLOW).read_text(encoding='utf-8')
+        workflow = (focus.ROOT / '.github/workflows/platforms-windows.yml').read_text(encoding='utf-8')
         triggers = workflow.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
         self.assertCountEqual(re.findall(r'^  (\w+):', triggers, re.M),
                               ['schedule', 'workflow_dispatch', 'pull_request'])
@@ -29,8 +30,22 @@ class WindowsScheduleTests(unittest.TestCase):
         self.assertIn('if: always()\n        uses: actions/upload-artifact@', workflow)
         self.assertIn('name: platform-${{ matrix.part }}-${{ matrix.shard }}-windows-'
                       '${{ github.run_id }}-${{ github.run_attempt }}', workflow)
-        self.assertCountEqual([f"platform-{part['part']}-{part['shard']}-windows-9-1" for part in full],
-                              [reuse.artifact_name({'id': 9}, name) for name in reuse.JOBS])
+        self.assertCountEqual([(part['part'], part['shard']) for part in full],
+                              [('units', 0), ('units', 1), ('units', 2), ('units', 3), ('corpus', 0)])
+
+    def test_windows_corpus_requires_native_and_all_other_backends(self):
+        path = corpus.ROOT / 'tests/pass/a.crk'
+        log = io.StringIO()
+        with (patch.object(corpus.sys, 'platform', 'win32'),
+              patch.object(corpus.sys, 'argv', ['corpus', '--jobs', '1']),
+              patch.object(corpus, 'files_with_tests', return_value=[path]),
+              patch.object(corpus, 'run', side_effect=lambda f, b: (f, b, Mock(returncode=0), 0.1)),
+              patch('sys.stdout', log)):
+            self.assertEqual(corpus.main(), 0)
+        self.assertEqual(log.getvalue().splitlines(), [
+            '1 files with tests on win32; backends: interpreter, native, wasm, direct-wasm',
+            *(f'ok   tests/pass/a.crk [{backend}] 0.1 s' for backend in ('interpreter', 'native', 'wasm', 'direct-wasm')),
+            '4 of 4 runs passed; 0 file runs skipped by named backend gaps'])
 
     def test_changed_paths_use_merge_first_parent_even_for_renames(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -17,7 +17,7 @@ from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.c.parallel_emit import MAX_WORKERS, SELECTIONS, ParallelCBackend, split
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
-from crank_lang.tooling import parallel_budget
+from crank_lang.support import parallel_budget
 from tools.bench.parallel_emit import summarize
 
 ROOT = Path(__file__).resolve().parents[1]

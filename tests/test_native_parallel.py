@@ -11,7 +11,7 @@ import unittest
 from concurrent.futures import Future, wait
 from unittest.mock import patch
 
-from crank_lang.tooling.compiler_profile import CompilerProfiler
+from crank_lang.support.compiler_profile import CompilerProfiler
 from crank_lang.backends.c import native_build
 
 

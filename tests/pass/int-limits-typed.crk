@@ -1,0 +1,23 @@
+type Limits { high: u64, low: i64 }
+
+fn same(comptime T: Type, value: T) -> T { return value }
+fn byte(value: u8) -> u8 { return value }
+fn long(value: u64) -> u64 { return value }
+
+fn main() {
+    let high = int.max_value(u64)
+    mut small = int.max_value(u8)
+    let low = int.min_value(i64)
+    print(long(high), byte(small), low, int.min_value(usize))
+    let pair = [2]u16 { int.max_value(u16), int.min_value(u16) }
+    print(same(pair[0]), same(int.min_value(i8)), int.max_value(u32))
+    let limits = Limits { high: int.max_value(u64), low: int.min_value(i64) }
+    small -= 1
+    let half = int.max_value(u8) / 2
+    print(byte(small), byte(half), limits.high == int.max_value(u64), int.min_value(i64) == low)
+    let last = int.max_value(u64)
+    match last {
+        18446744073709551615 { print("top") }
+        _ { print("other") }
+    }
+}

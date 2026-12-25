@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from crank_lang.backends.c import native_bounds
 from crank_lang.backends.c.backend import CBackend
-from crank_lang.backends.direct_wasm import direct_wasm, direct_wasm_memory
+from crank_lang.backends.direct_wasm import body_verify, direct_wasm, direct_wasm_memory
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.backends.direct_wasm.wasm_code import drop_masked_range_checks
 from crank_lang.ir import bounds_audit, bounds_facts, pass_verify
@@ -139,10 +139,10 @@ class BackendBoundsAuditTests(unittest.TestCase):
         allowed = masked(3, 4)
         after = drop_masked_range_checks(allowed)
         self.assertNotEqual(after, allowed)
-        bounds_audit.wasm_mask_rewrite("probe", None, allowed, after)
+        body_verify.wasm_mask_rewrite("probe", None, allowed, after)
         before = masked(4, 4)
         with self.assertRaisesRegex(IRInvariantError, "Wasm masked range validation"):
-            bounds_audit.wasm_mask_rewrite("probe", None, before, before.replace(guard(1, 4), b"", 1))
+            body_verify.wasm_mask_rewrite("probe", None, before, before.replace(guard(1, 4), b"", 1))
 
     def test_c_repeated_store_cannot_reuse_a_different_index(self):
         ir = self.program(REPEATED_SOURCE.replace("nodes[a].right", "nodes[b].right"))

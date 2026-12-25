@@ -6,8 +6,9 @@ import subprocess
 import tempfile
 import unittest
 
-from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP
-from crank_lang.backends.direct_wasm.wasm_binary import (
+from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM
+from crank_lang.backends.shared.resource_profile import STACK_TOP
+from crank_lang.backends.shared.wasm_binary import (
     BLOCK_VOID, Module, OP, call, const, global_get, local_get, memory_op,
 )
 from crank_lang.backends.direct_wasm.wasm_code import Unsupported, decode, decode_structure

@@ -176,7 +176,7 @@ not be cast to `u64` (it traps): write `int.truncate(u64, k as i64)`.
 | --- | --- |
 | Interpreter | Ranges come from the table (crank_lang/interpreter/runtime.py:333 is already generic) |
 | Native C, Clang Wasm | `__builtin_*_overflow` into a narrow result works as it is. Two traps: `uint16_t * uint16_t` promotes to `int` and overflows it, which is undefined (clang -fsanitize=undefined reports 65535 * 65535), so wrapping multiply must go through `uni_u32` (crank_lang/backends/c/backend.py:1332); and `__builtin_clz` counts 32 bits, so subtract 32 - width |
-| Direct Wasm | Values live in an i32 that is always sign- or zero-extended. Loads extend by themselves. After `+ - * <<` on a signed type, compare with `i32.extend8_s` or `i32.extend16_s` of the result (opcodes known, crank_lang/backends/direct_wasm/wasm_binary.py:147). Wrapping forms end in an extend or a mask |
+| Direct Wasm | Values live in an i32 that is always sign- or zero-extended. Loads extend by themselves. After `+ - * <<` on a signed type, compare with `i32.extend8_s` or `i32.extend16_s` of the result (opcodes known, crank_lang/backends/shared/wasm_binary.py:147). Wrapping forms end in an extend or a mask |
 
 Checked `+` on `i16` in Direct Wasm is 19 instructions through today's 64-bit
 path and 11 with the sign-extend check; `u8` is 10 and `i32` is 17 (counted from

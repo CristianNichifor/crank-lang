@@ -1,5 +1,5 @@
 """Private WASI 0.2.3 stdout transfer probe, using one deadline per call."""
-from crank_lang.backends.direct_wasm.wasm_binary import (
+from crank_lang.backends.shared.wasm_binary import (
     Module, OP, call, local_get, local_set, local_tee, sleb, uleb,
 )
 from crank_lang.backends.shared.wasm_component import Enum, List, Record

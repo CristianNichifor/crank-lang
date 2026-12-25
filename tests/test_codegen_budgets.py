@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.direct_wasm.wasm_binary import Module
+from crank_lang.backends.shared.wasm_binary import Module
 from tools.checks.codegen_budgets import (BudgetError, check_fixture, declared_locals, main,
                                           parse_budgets, wasm_body_metrics)
 

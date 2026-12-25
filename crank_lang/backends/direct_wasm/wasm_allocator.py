@@ -1,6 +1,6 @@
 """Dependency-free allocator helpers for direct Wasm modules."""
 
-from crank_lang.backends.direct_wasm.wasm_binary import OP, BLOCK_VOID, VALTYPE, const, local_get, local_set, local_tee, global_get, global_set, memory_op, memory_copy, call
+from crank_lang.backends.shared.wasm_binary import OP, BLOCK_VOID, VALTYPE, const, local_get, local_set, local_tee, global_get, global_set, memory_op, memory_copy, call
 
 CAP = 64 * 1024 * 1024
 PAGE = 65536

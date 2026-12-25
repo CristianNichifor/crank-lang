@@ -18,7 +18,7 @@ from crank_lang.semantics import arena_provenance
 from crank_lang.semantics.arena_provenance import (ALLOCATOR_INTRINSICS, ARENA_INTRINSICS, AUTHORITY_TYPES, ArenaProvenance,
                                                    all_atoms, contains_arena, needs_arena_provenance, walk)
 from crank_lang.semantics.ownership import owns
-from tests.test_a295_ref import ACCEPTED, HEAD, MAIN, REJECTED, program
+from tests.test_provenance_reuse_audit import ACCEPTED, HEAD, MAIN, REJECTED, program
 from tests.test_serial_provenance import CARRIED, CORPUS, LEAK, Differential, compile_source
 from tools.checks.conformance import checked
 

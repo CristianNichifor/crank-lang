@@ -10,7 +10,7 @@ import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm_memory import v128_wrapping_add
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, build
-from crank_lang.backends.direct_wasm.wasm_binary import Module, local_get
+from crank_lang.backends.shared.wasm_binary import Module, local_get
 from crank_lang.frontend.modules import compile_path
 from tools.profiling import wasm_instruction_profile as profile
 from tools.profiling.simd_pricing_probe.run import body_counts, candidate_prices, coverage, inventory

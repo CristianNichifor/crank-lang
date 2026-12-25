@@ -35,7 +35,7 @@ carry no hidden intent.
 | A specialisation is keyed by (name, comptime argument tuple) and reused, recursion included; it is created on demand at a call | crank_lang/ir/ir.py:157-165, 337; SPEC.md:99-100 |
 | No argument inference | docs/reference/generic-functions.md:14; a missing argument is an arity error, crank_lang/frontend/frontend.py:1852 (E108) |
 | `Type` values exist only as comptime call arguments | crank_lang/frontend/frontend.py:1495 (E130) |
-| No function type, no function value, no indirect call: `rg "call_indirect|funcref" crank_lang/backends/direct_wasm/direct_wasm.py crank_lang/backends/direct_wasm/wasm_binary.py crank_lang/backends/direct_wasm/wasm_code.py` finds nothing | command run 2026-12-10 on origin/dev 3db5a65 |
+| No function type, no function value, no indirect call: `rg "call_indirect|funcref" crank_lang/backends/direct_wasm/direct_wasm.py crank_lang/backends/shared/wasm_binary.py crank_lang/backends/direct_wasm/wasm_code.py` finds nothing | command run 2026-12-10 on origin/dev 3db5a65 |
 | C imports reject callbacks, generics and function values | SPEC.md:728-729, 752; docs/reference/c-interop.md:85-88 |
 | The count gate already prices an indirect call: `call_indirect` weighs 4 | ROADMAP.md:35 |
 
@@ -444,7 +444,7 @@ every existing benchmark's instruction count unchanged, checked with
 
 | # | Slice | Depends on | Measurable exit |
 | --- | --- | --- | --- |
-| S1 | G1 inference for `Type` parameters; E360, E361; `--explain-generics` | nothing | For every generic call in `core/` and `examples/`, the omitted form yields IR byte-identical to the explicit form (new test compares the lowered IR of both forms); checker time on the largest `applications/` program within 2% by `crank_lang/tooling/compiler_profile.py` |
+| S1 | G1 inference for `Type` parameters; E360, E361; `--explain-generics` | nothing | For every generic call in `core/` and `examples/`, the omitted form yields IR byte-identical to the explicit form (new test compares the lowered IR of both forms); checker time on the largest `applications/` program within 2% by `crank_lang/support/compiler_profile.py` |
 | S2 | G5.2 flags, G5.3 chain diagnostic, G5.4 report, G5.7 stable names | nothing | Report totals equal the `__ct_` function count in emitted C for the fixture set; adding one instance to a fixture changes exactly one emitted C function (diff test) |
 | S3 | G2 integer parameters on data, G1.5, W360 | S1 | `Ring(T, N)` benchmark: instruction count within 1% of a hand-written `RingU8_256` twin on native and Direct Wasm; zero allocations (`live_allocations`) |
 | S4 | `fn` values, G4.1-G4.2; Direct Wasm table and `call_indirect` (D1 slice 5) | nothing | Programs without `fn` values: Wasm binaries byte-identical to base (no table section). Dispatch benchmark: native count within 1% of the C function-pointer twin |

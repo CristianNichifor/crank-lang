@@ -10,7 +10,7 @@ from unittest import mock
 
 from crank_lang.backends.direct_wasm import direct_wasm, wasm_code
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import OP, Module, const, local_get, local_set, local_tee, uleb
+from crank_lang.backends.shared.wasm_binary import OP, Module, const, local_get, local_set, local_tee, uleb
 from crank_lang.backends.direct_wasm.wasm_ranges import drop_decided_checks
 from tools.checks.conformance import checked
 

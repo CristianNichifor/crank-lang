@@ -6,7 +6,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -16,7 +18,10 @@ from crank_lang.backends.c.native_build import host_target
 from tools.checks.conformance import checked, command
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault
+from crank_lang.interpreter import runtime
 from crank_lang.interpreter.runtime import CALL_DEPTH, Interpreter
+from crank_lang.tooling.alloc_profile import ProfilingInterpreter
+from crank_lang.tooling.coverage import CoverageInterpreter, Sites
 
 WIDE_ARGUMENTS = """fn deep(a: [200]i32, n: i32) -> i32 {
     if n == 0 { return a[7] }
@@ -43,6 +48,21 @@ fn main() {
     print("start")
     print(down(DEPTH))
 }
+"""
+
+# One call is some forty Python frames of the interpreter; TERMS makes it as many as wanted.
+NESTED_RECURSION = """fn down(n: u32) -> u32 {
+    if n == 0 { return 0 }
+    if n > 0 { while true { for at in 0..1 { match n {
+        0 { return 0 }
+        _ { if n > 0 { return TERMS } }
+    } } } }
+    return 0
+}
+
+fn main() { print(down(DEPTH)) }
+
+test "nested" { assert_equal(down(DEPTH), TOTAL) }
 """
 
 # A debug Clang frame of deep has 880 bytes, one of Direct Wasm 272.
@@ -104,6 +124,88 @@ class InterpreterDepthTests(unittest.TestCase):
         with self.assertRaises(Fault) as raised:
             self.run_depth(CALL_DEPTH - 1)
         self.assertEqual(raised.exception.diagnostic.code, "R011")
+
+
+class NestedCallDepthTests(unittest.TestCase):
+    """The depth holds for any body, on a small thread stack and in every kind of interpreter."""
+    STEPS = 50_000_000
+
+    def program(self, depth, terms=5):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        source = Path(folder.name) / "main.crk"
+        body = "1 + (" * terms + "down(n - 1)" + ")" * terms
+        source.write_text(NESTED_RECURSION.replace("TERMS", body).replace("DEPTH", str(depth)).replace("TOTAL", str(depth * terms)),
+                          encoding="utf-8")
+        return source
+
+    def on_small_stack(self, action):
+        """The answer of action on a thread with 512 KiB, as macOS gives one; Windows gives 1 MiB."""
+        answers = []
+        def body():
+            try: answers.append(action())
+            except BaseException as error: answers.append(error)
+        before = threading.stack_size(512 * 1024)
+        try:
+            worker = threading.Thread(target=body)
+            worker.start()
+        finally: threading.stack_size(before)
+        worker.join()
+        return answers[0]
+
+    def machine(self, kind, ir):
+        lines = []
+        vm = kind(ir, lines.append, self.STEPS)
+        if kind is CoverageInterpreter: vm.sites = Sites(ir)
+        return vm, lines
+
+    def test_a_nested_body_reaches_the_promised_depth(self):
+        for terms in (5, 60):
+            ir = checked(self.program(CALL_DEPTH - 2, terms))
+            for kind in (Interpreter, CoverageInterpreter, ProfilingInterpreter):
+                with self.subTest(terms=terms, kind=kind.__name__):
+                    vm, lines = self.machine(kind, ir)
+                    frames = sys.getrecursionlimit()
+                    self.assertIsNone(self.on_small_stack(vm.run))
+                    self.assertEqual((lines, vm.depth, sys.getrecursionlimit()), ([str((CALL_DEPTH - 2) * terms)], 0, frames))
+
+    def test_one_call_more_is_r011_with_its_place(self):
+        source = self.program(CALL_DEPTH - 1)
+        ir = checked(source)
+        for kind in (Interpreter, CoverageInterpreter, ProfilingInterpreter):
+            with self.subTest(kind.__name__):
+                fault = self.on_small_stack(self.machine(kind, ir)[0].run)
+                self.assertIsInstance(fault, Fault)
+                diagnostic = fault.diagnostic
+                self.assertEqual((diagnostic.code, diagnostic.message, diagnostic.token.line, diagnostic.token.col),
+                                 ("R011", f"Call depth exceeded ({CALL_DEPTH})", 1, 1))
+
+    def test_running_out_of_frames_is_r011_with_its_place(self):
+        vm, _ = self.machine(Interpreter, checked(self.program(CALL_DEPTH - 2)))
+        frames = sys.getrecursionlimit()
+        with patch.object(runtime, "PROGRAM_FRAMES", 5000):
+            with self.assertRaises(Fault) as raised: vm.run()
+        diagnostic = raised.exception.diagnostic
+        self.assertEqual((diagnostic.code, diagnostic.message, diagnostic.token.line), ("R011", "Call stack exhausted", 1))
+        self.assertEqual((vm.depth, sys.getrecursionlimit()), (0, frames))
+
+    def test_the_commands_reach_the_depth(self):
+        source = self.program(CALL_DEPTH - 2)
+        steps = ["--steps", str(self.STEPS)]
+        for words, expected in ((["run"], str((CALL_DEPTH - 2) * 5)), (["test"], "1/1 tests passed"), (["test", "--coverage"], "1/1 tests passed")):
+            with self.subTest(words):
+                done = command([sys.executable, ROOT / "crank.py", words[0], source, *words[1:], *steps], timeout=180)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(expected, done.stdout.decode().splitlines())
+
+    def test_programs_on_two_threads_leave_the_frame_limit(self):
+        ir, frames = checked(self.program(200)), sys.getrecursionlimit()
+        machines = [self.machine(Interpreter, ir) for _ in range(2)]
+        workers = [threading.Thread(target=vm.run) for vm, _ in machines]
+        for worker in workers: worker.start()
+        for worker in workers: worker.join()
+        self.assertEqual([lines for _, lines in machines], [["1000"]] * 2)
+        self.assertEqual(sys.getrecursionlimit(), frames)
 
 
 @unittest.skipUnless(shutil.which("clang"), "Clang required for native builds")
@@ -232,7 +334,7 @@ class TrapReportTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_engine_stack_exhaustion_is_r011(self):
         # No frame in linear memory: only the engine's own stack can run out.
-        from crank_lang.backends.direct_wasm.wasm_binary import Module, call
+        from crank_lang.backends.shared.wasm_binary import Module, call
         module = Module()
         index = module.declare_function((), None, export="uni_run")
         module.define_function(index, (), call(index))
@@ -254,7 +356,7 @@ class TrapReportTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_engine_trap_without_a_check_names_its_line(self):
-        from crank_lang.backends.direct_wasm.wasm_binary import Module, OP, call, const
+        from crank_lang.backends.shared.wasm_binary import Module, OP, call, const
         module = Module()
         index = module.declare_function((), None, export="uni_run")
         inner = module.declare_function((), None)
@@ -319,7 +421,7 @@ class TrapReportTests(unittest.TestCase):
 
     def test_lines_are_found_where_a_rewrite_merged_two_statements(self):
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, LINE_MARK
-        from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee
+        from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, local_tee
         from crank_lang.backends.direct_wasm.wasm_code import tee_pairs
         backend = object.__new__(DirectWasmBackend)
         backend.line_ids = {("a.crk", 1): 0, ("a.crk", 2): 1, ("a.crk", 3): 2}
@@ -335,7 +437,7 @@ class TrapReportTests(unittest.TestCase):
 
     def test_location_mark_before_any_source_line(self):
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, LINE_MARK, LOCATION_MARK_BIT
-        from crank_lang.backends.direct_wasm.wasm_binary import OP, const
+        from crank_lang.backends.shared.wasm_binary import OP, const
         backend = object.__new__(DirectWasmBackend)
         backend.line_ids = {}
         backend.location_marks = [("f", "store", 1)]
@@ -350,7 +452,7 @@ class TrapReportTests(unittest.TestCase):
         # a debug module has the same code with and without them.
         from unittest import mock
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-        from crank_lang.backends.direct_wasm.wasm_binary import _read_uleb
+        from crank_lang.backends.shared.wasm_binary import _read_uleb
 
         def code_section(binary):
             offset = 8

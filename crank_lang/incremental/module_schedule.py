@@ -32,7 +32,7 @@ from crank_lang.incremental.module_store import ModuleStore, WholeProgram
 from crank_lang.ir.parallel_verify import _host_unmet, _usable_cpus
 from crank_lang.ir.stable_names import module_names
 from crank_lang.semantics.arena_provenance import scc_order
-from crank_lang.tooling.parallel_budget import mark_worker
+from crank_lang.support.parallel_budget import mark_worker
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,8 @@ def schedule(graph):
     counts. So an edit moves a module only if it changes its depth or its name."""
     files = sorted(graph.dependencies, key=lambda file: (graph.names[file], str(file)))
     # Dependencies first, so the frontier of each is known when an importer asks.
-    components = scc_order(files, graph.dependencies)
+    place = {file: at for at, file in enumerate(files)}
+    components = [sorted(members, key=place.__getitem__) for members in scc_order(files, graph.dependencies)]
     owner = {file: number for number, members in enumerate(components) for file in members}
     below, depth, frontiers = [], [], []
     for number, members in enumerate(components):
@@ -77,7 +78,6 @@ def schedule(graph):
         depth.append(1 + max((depth[held] for held in below[number]), default=-1))
         if depth[number] == len(frontiers): frontiers.append([])
         frontiers[depth[number]].append(number)
-    place = {file: at for at, file in enumerate(files)}
     order = [number for frontier in frontiers for number in sorted(frontier, key=lambda held: place[components[held][0]])]
     numbers = {number: at for at, number in enumerate(order)}
     units = tuple(Unit(tuple(components[number]), tuple(sorted(numbers[held] for held in below[number])), depth[number],

@@ -251,7 +251,7 @@ class StepDispatch(unittest.TestCase):
         probe.sequence(tuple(late), operands, invoke=lambda values: "called")
         profiler.disable()
         called = {(function, file) for file, _, function in pstats.Stats(profiler).strip_dirs().stats}
-        self.assertIn(("adapt", "test_a297_exprplan.py"), called)
+        self.assertIn(("adapt", "test_c_step_dispatch.py"), called)
         self.assertNotIn(("__hash__", "enum.py"), called)
 
 

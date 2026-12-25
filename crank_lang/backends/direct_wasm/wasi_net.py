@@ -1,7 +1,7 @@
 """Explicit stream, request channel, or independent socket grants on WASI Preview 1."""
 from crank_lang.frontend.target_files import WASI_SOCKET_MODES
 from crank_lang.backends.direct_wasm.wasi_files import WASI_MODULE, answer, either, i32, when
-from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, OP, call, const, global_get, global_set, local_get, local_set, memory_op
+from crank_lang.backends.shared.wasm_binary import BLOCK_VOID, OP, call, const, global_get, global_set, local_get, local_set, memory_op
 from crank_lang.backends.shared.wasi_target import CLOCK_IMPORT, POLL_IMPORT
 
 

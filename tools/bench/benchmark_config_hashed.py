@@ -124,8 +124,9 @@ def inventory(dest, keys):
 
 def memory_limits(binary):
     """Record emitted local memory limits outside measured intervals."""
-    from crank_lang.backends.shared.resource_profile import _Reader, _sections
-    memory = _Reader(_sections(binary).get(5, b'\0'))
+    from crank_lang.backends.shared.resource_profile import _sections
+    from crank_lang.backends.shared.wasm_reader import WasmReader
+    memory = WasmReader(_sections(binary).get(5, b'\0'))
     if memory.leb() != 1:
         raise ValueError('expected exactly one local memory')
     flags = memory.leb()

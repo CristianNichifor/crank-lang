@@ -1,13 +1,13 @@
-"""Static traits, slice 1: declarations, impls and direct-call dispatch.
+"""Static traits: declarations, impls and direct-call dispatch.
 
 An impl method becomes an ordinary function named Trait__Type__method before
 module resolution, so every later pass and every backend sees plain functions
-and direct calls. See SPEC.md "Static traits".
+and direct calls. See SPEC.md, "Static traits".
 """
 import copy
 import re
 
-from crank_lang.frontend.frontend import Diagnostic, Fault, Node, Ty, VOID, forget_declaration
+from crank_lang.frontend.frontend import Diagnostic, Fault, Node, NUMBERS, Ty, VOID, forget_declaration
 from crank_lang.ir.stable_names import StableNames
 
 
@@ -238,6 +238,23 @@ def _may_call_equal(ty, decls, written):
     return False
 
 
+def _equal_advice(name, owner, decls):
+    """How a field of type name in owner can be compared. == does not apply to a distinct type, with or without an impl."""
+    if decls[name].attrs.get("distinct"): return f"write equal() for {owner} by hand"
+    return f"add impl Equal for {name} from fields, or write equal() by hand"
+
+
+def _distinct_advice(trait, name, decl):
+    """What to write in place of from fields for a distinct type.
+
+    A function and not an impl by hand: checking erases the type to its base, so the
+    impls of two distinct types over one base conflict (E226)."""
+    base = decl.children[0].attrs["type"]
+    if trait == "Equal" and base in {Ty(number) for number in NUMBERS} | {Ty("bool")}:
+        return f"Write fn same(a: ref {name}, b: ref {name}) -> bool {{ return {name}.unwrap(a) == {name}.unwrap(b) }}"
+    return f"Write a function that reads the base with {name}.unwrap(value) or {name}.base(ref value)."
+
+
 def _generic_equal_body(decl, head, trait, decls, sites, equal_types, report):
     """Use trait calls to check symbolic fields and preserve custom equality after specialization."""
     lines, missing = [], []
@@ -280,7 +297,7 @@ def _generic_equal_body(decl, head, trait, decls, sites, equal_types, report):
         lines.append("}")
     for label, absent, token in missing:
         report("E237", f"{label} has type {absent}, which does not implement Equal; "
-                       f"add impl Equal for {absent} from fields, or write equal() by hand", token)
+                       + _equal_advice(absent, decl.value, decls), token)
     return None if missing else "\n".join(lines)
 
 
@@ -291,7 +308,7 @@ def _equal_body(decl, head, decls, equal_types, report, written=frozenset()):
         missing = _lacks_equal(field.attrs["type"], decls, equal_types)
         if missing is not None:
             report("E237", f"Field {field.value} of {owner} has type {missing}, which does not implement Equal; "
-                           f"add impl Equal for {missing} from fields, or write equal() by hand", field.token)
+                           + _equal_advice(missing, name, decls), field.token)
             return False
         return True
     if decl.kind == "type":
@@ -316,7 +333,7 @@ def _equal_body(decl, head, decls, equal_types, report, written=frozenset()):
             missing = _lacks_equal(payload, decls, equal_types)
             if missing is not None:
                 report("E237", f"Variant {v.value} of {name} carries {missing}, which does not implement Equal; "
-                               f"add impl Equal for {missing} from fields, or write equal() by hand", v.token)
+                               + _equal_advice(missing, name, decls), v.token)
                 ok = False
             left, right, compared = f"{tag}(left)", f"{tag}(right)", "left == right"
         other = f"{right} {{ return {compared} }}" + (" _ { return false }" if len(decl.children) > 1 else "")
@@ -490,6 +507,9 @@ def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
     elif decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
         report("E220", f"impl {n.value} for {head} from fields needs a non-generic record or enum declared in this module",
                n.token); return False
+    if decl.attrs.get("distinct"):
+        report("E220", f"impl {n.value} for {head} from fields needs a record or enum; the distinct type {head} has no fields",
+               n.token, _distinct_advice(trait, head.name, decl)); return False
     sites = {}
     if trait == "Describe":
         if "." not in n.value:
@@ -549,7 +569,7 @@ def expand(nodes, diagnostics, attrs):
     An impl of a trait this module does not declare is left pending in
     attrs: only module resolution knows which declaration the name imports.
     """
-    def report(code, message, token): diagnostics.append(Diagnostic(code, message, token, ""))
+    def report(code, message, token, hint=""): diagnostics.append(Diagnostic(code, message, token, hint))
     traits, local_types = {}, set()
     for n in nodes:
         if n.kind in {"type", "enum", "context"}: local_types.add(n.value)

@@ -38,8 +38,8 @@ from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty
 from crank_lang.frontend.modules import (COMPILER_MODULES, PRELUDE_MODULES, ModuleLoader, _parse_module, bundled_core,
                                          file_target)
 from crank_lang.semantics.affine import Affine
-from crank_lang.tooling import parallel_budget
-from crank_lang.tooling.parallel_budget import budget
+from crank_lang.support import parallel_budget
+from crank_lang.support.parallel_budget import budget
 
 MAX_WORKERS = 8
 # Smaller programs are parsed serially. Measured on 4 CPUs (tools/bench/parallel_parse.py): programs of 160 KB

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.direct_wasm.wasm_binary import (Module, OP, BLOCK_VOID, call, const, global_get, global_set, local_get,
+from crank_lang.backends.shared.wasm_binary import (Module, OP, BLOCK_VOID, call, const, global_get, global_set, local_get,
                          local_set, memory_copy, memory_fill, memory_op, uleb)
 from tools.profiling import wasm_instruction_profile as profile
 from test_borrowing_workload import SOURCE, expected_digest
@@ -64,14 +64,14 @@ class SimdDecodingTests(unittest.TestCase):
             base = Path(directory)
             for name in ('crank_lang/__init__.py', 'crank_lang/backends/__init__.py',
                          'crank_lang/backends/direct_wasm/__init__.py',
-                         'crank_lang/backends/direct_wasm/wasm_binary.py'):
+                         'crank_lang/backends/shared/wasm_binary.py'):
                 destination = base / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(root / name, destination)
             script = """
 import importlib.util, sys
 sys.path.insert(0, sys.argv[1])
-from crank_lang.backends.direct_wasm import wasm_binary
+from crank_lang.backends.shared import wasm_binary
 spec = importlib.util.spec_from_file_location('gate_profile', sys.argv[2])
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)

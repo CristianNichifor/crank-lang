@@ -15,7 +15,7 @@ the backends and to encode_component.
 """
 from dataclasses import dataclass
 
-from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
+from crank_lang.backends.shared.wasm_binary import sleb, uleb
 from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES, WIT_INTEGERS
 
 MAX_FLAT_PARAMS, MAX_FLAT_RESULTS = 16, 1
@@ -217,7 +217,7 @@ class _Component:
 
 def _imports(core_module):
     """Whether a core module has an import section with entries."""
-    from crank_lang.backends.direct_wasm.wasm_binary import _read_uleb
+    from crank_lang.backends.shared.wasm_binary import _read_uleb
     at = 8
     while at < len(core_module):
         kind = core_module[at]

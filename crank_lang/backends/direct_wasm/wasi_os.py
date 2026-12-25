@@ -14,7 +14,7 @@ Module refuses function imports after the first declare_function(), so the
 WASI imports come from import_wasi_os(), which must run where install_wasi_imports
 runs.
 """
-from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, OP, call, const, local_get, local_set, local_tee, memory_copy, memory_op
+from crank_lang.backends.shared.wasm_binary import BLOCK_VOID, OP, call, const, local_get, local_set, local_tee, memory_copy, memory_op
 
 WASI_MODULE = "wasi_snapshot_preview1"
 WASI_OS_IMPORTS = {

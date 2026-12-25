@@ -8,7 +8,7 @@ from unittest import mock
 
 from crank_lang.backends.direct_wasm import direct_wasm
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import OP, call, const, local_get, local_set, local_tee, uleb
+from crank_lang.backends.shared.wasm_binary import OP, call, const, local_get, local_set, local_tee, uleb
 from crank_lang.backends.direct_wasm.wasm_tidy import tidy
 from tools.checks.conformance import checked
 

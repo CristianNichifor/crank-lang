@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from crank_lang.backends.direct_wasm.wasm_binary import (OP, Module, const, local_get, local_set, local_tee,
+from crank_lang.backends.shared.wasm_binary import (OP, Module, const, local_get, local_set, local_tee,
                                                          memory_copy, memory_fill, memory_op, uleb)
 from crank_lang.backends.direct_wasm.wasm_bulk import (MAX_BYTES, MAX_COLD_BYTES, expand_small_bulk,
                                                        repeated_functions)

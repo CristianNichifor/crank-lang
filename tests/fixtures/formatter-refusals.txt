@@ -193,6 +193,14 @@ enum R(comptime T: Type) { A(T) } impl(comptime T: Type) format.Describe for R(T
 type R { a: u8 } impl Describe for R from fields
 impl a.Hash for R from fields
 impl Show for R from fields
+distinct type A = u32 impl Equal for A from fields
+distinct type A = u32 { wrap, unwrap } impl Hash for A from fields
+distinct type A = u32 impl(comptime T: Type) Equal for A(T) from fields
+distinct type A = u32 type R { a: A } impl Equal for R from fields
+distinct type A = u32 type R { a: []A } impl Equal for R from fields
+distinct type A = u32 enum R { P(A) } impl Equal for R from fields
+distinct type A = u32 enum R { P { a: A } } impl Equal for R from fields
+distinct type A = u32 enum R(comptime T: Type) { P(A) } impl(comptime T: Type) Equal for R(T) from fields
 impl a.Show for b.R {} impl a.Show for b.R {}
 fn f(a: Self b) {}
 test f {}

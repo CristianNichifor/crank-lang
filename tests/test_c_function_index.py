@@ -8,12 +8,13 @@ from unittest import mock
 
 from crank_lang.backends.c import backend as c_backend
 from crank_lang.backends.c.backend import CBackend
-from crank_lang.backends.shared import function_index, place_addresses
+from crank_lang.backends.shared import function_index
 from crank_lang.backends.shared.function_index import FunctionIndex, index_for
 from crank_lang.frontend.frontend import Node, Token, Ty, VOID
 from crank_lang.frontend.modules import ModuleLoader
 from crank_lang.ir.ir import ProgramIR, lower
 from crank_lang.ir.monotone_offsets import monotone_offsets
+from crank_lang.semantics import place_addresses
 from crank_lang.semantics.liveness import expression_children
 
 ROOT = Path(__file__).resolve().parents[1]

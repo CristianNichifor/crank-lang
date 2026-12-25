@@ -161,11 +161,11 @@ class SettledPassTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
-    def test_components_run_callees_first_in_definition_order(self):
+    def test_components_run_callees_first(self):
         analysis = ArenaProvenance.__new__(ArenaProvenance)
         analysis.ir = SimpleNamespace(functions=dict.fromkeys(['main', 'left', 'right', 'leaf']))
         graph = {'main': {'right', 'left'}, 'left': {'right', 'leaf'}, 'right': {'left'}, 'leaf': set()}
-        self.assertEqual(scc_order(analysis.ir.functions, graph), [['leaf'], ['left', 'right'], ['main']])
+        self.assertEqual(scc_order(analysis.ir.functions, graph), [['leaf'], ['right', 'left'], ['main']])
 
 
 if __name__ == '__main__':

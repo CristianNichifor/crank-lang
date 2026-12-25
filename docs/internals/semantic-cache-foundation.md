@@ -7,7 +7,7 @@ Existing `compile_path`, `ParseCache` and ordinary CLI/build behavior are unchan
 Neither API introduces a performance claim.
 
 ```python
-from semantic_dependencies import capture_manifest
+from crank_lang.incremental.semantic_dependencies import capture_manifest
 
 manifest = capture_manifest("examples/numeric.crk")
 identity = manifest.key
@@ -126,7 +126,7 @@ imports. For example, save this client as `/tmp/semantic-client.py`:
 
 ```python
 import sys
-from semantic_session import SemanticSession
+from crank_lang.incremental.semantic_session import SemanticSession
 
 session = SemanticSession(max_entries=4)
 for _ in range(2):

@@ -28,6 +28,7 @@ REJECTS = {
     "distinct-index.crk": "E404",
     "distinct-print.crk": "E405",
     "distinct-cycle.crk": "E709",
+    "distinct-equal-from-fields.crk": "E220",
 }
 HEADER = "distinct type UserId = u64\nenum Kind { A, B }\ndistinct type Tag = Kind\n"
 
@@ -63,6 +64,33 @@ class DistinctTypeTests(unittest.TestCase):
         for body, code in cases.items():
             with self.subTest(body):
                 self.assertEqual(first_code(HEADER + body + "\nfn main() {}\n"), [code])
+
+    def test_from_fields_names_the_missing_fields_and_what_to_write(self):
+        def first(source): return compile_source(source)[3][0]
+        for base in ("u32", "bool"):
+            with self.subTest(base=base):
+                fault = first(f"distinct type NodeId = {base}\nimpl Equal for NodeId from fields\nfn main() {{}}")
+                self.assertEqual((fault.code, fault.message), ("E220", "impl Equal for NodeId from fields needs a record or enum; "
+                                                                       "the distinct type NodeId has no fields"))
+                written = fault.hint.removeprefix("Write ")
+                self.assertTrue(written.startswith("fn same("), fault.hint)
+                # What the help says compiles, for two types over one base as well.
+                other = written.replace("NodeId", "EdgeId").replace("same", "same_edge")
+                self.assertEqual(compile_source(f"distinct type NodeId = {base}\ndistinct type EdgeId = {base}\n{written}\n{other}")[3], [])
+        fault = first("type P { a: u32 }\ndistinct type Wrapped = P\nimpl Equal for Wrapped from fields")
+        self.assertEqual((fault.code, fault.hint), ("E220", "Write a function that reads the base with "
+                                                            "Wrapped.unwrap(value) or Wrapped.base(ref value)."))
+
+    def test_a_distinct_field_is_compared_by_hand(self):
+        for owner in ("type R { id: UserId, n: u32 }", "type R { ids: [2]UserId }", "enum R { None, Some(UserId) }", "enum R { None, Some { id: UserId } }"):
+            with self.subTest(owner):
+                fault = compile_source(HEADER + owner + "\nimpl Equal for R from fields")[3][0]
+                self.assertEqual(fault.code, "E237")
+                self.assertTrue(fault.message.endswith("which does not implement Equal; write equal() for R by hand"), fault.message)
+        by_hand = ("type R { id: UserId, n: u32 }\nimpl Equal for R { fn equal(self: ref Self, other: ref Self) -> bool "
+                   "{ return UserId.unwrap(self.id) == UserId.unwrap(other.id) and self.n == other.n } }\n"
+                   "fn f(a: R, b: R) -> bool { return a == b }")
+        self.assertEqual(compile_source(HEADER + by_hand)[3], [])
 
     def test_unexported_operation_is_private(self):
         for folder in ("distinct-private-wrap", "distinct-private-zeros"):

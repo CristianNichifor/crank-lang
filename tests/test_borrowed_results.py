@@ -582,3 +582,53 @@ class BorrowedResultTests(unittest.TestCase):
             }
             export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
         ''', 75)
+
+    DATA = '''
+            enum Entry { Free, At(u32) }
+            type Pair { left: u32, entry: Entry }
+            type Box(comptime T: Type) { value: T }
+            fn entry(items: ref [2]Entry) -> ref Entry { return ref items[0] }
+            fn pair(items: ref [2]Pair) -> ref Pair { return ref items[0] }
+            fn box(items: ref [2]Box(u32)) -> ref Box(u32) { return ref items[0] }
+            fn owner(items: ref [2]Buffer(u8)) -> ref Buffer(u8) { return ref items[0] }
+    '''
+
+    def hint(self, function):
+        from crank_lang.frontend.frontend import compile_source
+        diagnostics = compile_source(program(self.DATA + function))[3]
+        self.assertEqual([d.code for d in diagnostics], ["E103"])
+        return diagnostics[0].hint
+
+    def test_the_help_for_a_value_behind_a_reference_copies_it(self):
+        helps = {self.hint(function) for function in (
+            "fn f(items: ref [2]Entry) { let found: Entry = entry(items) }",
+            "fn f(items: ref [2]Entry) -> Entry { return entry(items) }",
+            "fn f(items: ref [2]Entry) { mut found = Entry.Free found = entry(items) }",
+            "fn f(items: ref Buffer(Entry)) -> Entry { let found: Entry = at(Entry, items, 0) catch { return Entry.Free } return found }",
+            "fn f(items: ref [2]Pair) { let found: Pair = pair(items) }",
+            "fn f(items: ref [2]Box(u32)) { let found: Box(u32) = box(items) }")}
+        self.assertEqual(helps, {"Declare fn copied(comptime T: Type, from: ref T) -> T { return from } "
+                                 "and write copied(...) around this value."})
+        declared = helps.pop().removeprefix("Declare ").split(" and write")[0]
+        self.compare(self.DATA + declared + '''
+            fn number(value: Entry) -> u32 { match value { Entry.Free { return 0 } Entry.At(n) { return n } } }
+            fn work() -> Error!i32 {
+                mut heap = system_allocator()
+                mut items = try buffer.reserve(Entry, mut heap, 1)
+                try buffer.push(mut items, Entry.At(7))
+                let first: Entry = copied(at(Entry, items, 0) catch { return 1 })
+                items[0] = Entry.At(9)
+                mut pairs = [2]Pair { Pair { left: 1, entry: Entry.At(20) }, Pair { left: 2, entry: Entry.Free } }
+                let second: Pair = copied(pair(pairs))
+                pairs[0].entry = Entry.Free
+                let third: Box(u32) = copied(box([2]Box(u32) { Box(u32) { value: 5 }, Box(u32) { value: 6 } }))
+                return (number(first) + number(second.entry) + second.left + third.value) as i32
+            }
+            export extern "C" fn probe()->i32{let n=work() catch -1 assert_equal(live_allocations(),0) return n}
+        ''', 33)
+
+    def test_no_help_where_a_copy_is_not_possible(self):
+        for function in ("fn f(items: ref [2]Buffer(u8)) { let found: Buffer(u8) = owner(items) }",
+                         "fn f(items: ref [2]Pair) { let found: Entry = pair(items) }",
+                         "fn f(items: ref Buffer(Entry)) { let found = at(Entry, items, 0) catch Entry.Free }"):
+            with self.subTest(function): self.assertEqual(self.hint(function), "")

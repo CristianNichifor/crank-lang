@@ -27,7 +27,7 @@ import struct
 import time
 
 from crank_lang.backends.c.backend import CBackend
-from crank_lang.tooling.parallel_budget import Patience, budget, fork_refusal, mark_worker
+from crank_lang.support.parallel_budget import Patience, budget, fork_refusal, mark_worker
 
 MAX_WORKERS = 4         # emitting processes, the parent included
 MIN_NODES = 3000        # IR nodes; programs of 3,200 still gained, smaller ones were not measured

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
-from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, Module, OP, call, local_get
+from crank_lang.backends.shared.wasm_binary import BLOCK_VOID, Module, OP, call, local_get
 from crank_lang.backends.direct_wasm.wasm_code import Unsupported, decode, decode_structure
 from crank_lang.frontend.modules import compile_path
 

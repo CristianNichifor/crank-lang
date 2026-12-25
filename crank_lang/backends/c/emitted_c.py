@@ -28,7 +28,7 @@ from hashlib import sha256
 from io import BytesIO, TextIOWrapper
 import pickle
 from pathlib import Path
-from crank_lang.tooling.compiler_profile import collector_paused, phase
+from crank_lang.support.compiler_profile import collector_paused, phase
 from crank_lang.incremental.incremental_functions import FunctionReuseSession, _EmissionIdentity, _SnapshotMode, _scalar
 
 
@@ -638,7 +638,7 @@ class CEmissionSession:
                         backend, self._fragments, self._fragment_environment, transaction.contents)
                 with phase("C emission"):
                     source, manifest = backend.generate()
-                from crank_lang.tooling.compiler_profile import active
+                from crank_lang.support.compiler_profile import active
                 profiler = active()
                 if profiler is not None:
                     profiler.add_counter("session_fragment_hits", transaction.fragments.hits)
@@ -671,7 +671,7 @@ class CEmissionSession:
         vars(backend).pop("declare_shared_for", None)
 
     def _reuse_bundle(self, entry, profile):
-        from crank_lang.tooling.compiler_profile import active, phase
+        from crank_lang.support.compiler_profile import active, phase
         bundle = self._bundle
         if (bundle is None or type(profile) is not str or bundle.profile != profile
                 or str(Path(entry).absolute()) != bundle.manifest.entry_path):

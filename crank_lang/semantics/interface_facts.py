@@ -55,6 +55,17 @@ def borrow_facts(origins, summary, slabs, ids, clears, projections=()):
     }
 
 
+def calls_growth(ir, fn, called=None):
+    # called: the names fn's call nodes name, when the caller already walked fn.
+    if called is None: called = {ir.call_parts(n)[0] for n in walk(fn) if n.kind == "call"}
+    if "buffer.grow" in called: return True
+    # An insert whose push grows by itself is still that slow path when it
+    # may also rebuild an index (core.map append, core.key_map append).
+    return bool(called & {"buffer.push", "buffer.append"}) and any(
+        n.kind == "call" and ir.call_parts(n)[0] == "buffer.grow"
+        for name in called if name in ir.functions for n in walk(ir.functions[name]))
+
+
 class TaskFacts:
     """Read from the program before its check, as the pass that places the tasks reads it."""
 
@@ -141,14 +152,13 @@ class ModuleFacts:
         return {"safe": why_on_caller((name,), self.drops, {}) is None, **self.tasks[name]}
 
     def _emit(self, name):
-        from crank_lang.backends.c.backend import CBackend
         from crank_lang.ir.loop_accumulators import is_comparison
         function = self.ir.functions[name]
         calls_none = not self.drops.of_function(function) and not any(
             node.kind == "function_ref" or node.kind == "call" and (node.attrs.get("indirect") or self.ir.call_parts(node)[0] in self.ir.functions)
             for node in walk(function))
         # The C units of importers hold a copy of a leaf of core:, whose text follows from its body.
-        return {"grows_storage": CBackend.calls_growth(self.ir, function),
+        return {"grows_storage": calls_growth(self.ir, function),
                 "comparison": self.bodies[name] if is_comparison(function) else None,
                 "inline": self.bodies[name] if calls_none and function.attrs.get("core_module") else None}
 

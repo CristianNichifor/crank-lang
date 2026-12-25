@@ -16,15 +16,15 @@ from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import owners_after
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
-from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
+from crank_lang.backends.shared.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from crank_lang.backends.shared.backend_arena import direct_heap_calls, uses_arena, uses_fixed_regions, reached_program
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, niche_tag
 from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
-from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_TOP, MEMORY_PAGES
+from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, MEMORY_PAGES
 from crank_lang.backends.shared.backend_cleanup import DestructionPlans
-from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
+from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, STACK_TOP, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
                               validate_memory_bound, validate_profile, validate_wasm_memory_pages,
                               write_bounded_evidence, validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
@@ -92,7 +92,7 @@ class FloatFormatterRequired(Exception):
 # Where a failed check copies its report: the words below STACK_BOTTOM, which
 # nothing else uses. A WASI build puts its iovec in front.
 TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
-from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL, LOCATION_MARK_BIT
+from crank_lang.backends.shared.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL, LOCATION_MARK_BIT
 
 
 def _rewritten(code, local_count, function_arity, debug_frames=(), *, verify=None, repeated=None):
@@ -774,7 +774,7 @@ class DirectWasmBackend:
             from crank_lang.backends.direct_wasm.direct_wasm_memory import call_cycle_functions
             cyclic = call_cycle_functions(self.ir, self.graph)
         if self.audit_ir:
-            from crank_lang.backends.direct_wasm import output_verify
+            from crank_lang.backends.direct_wasm import body_verify, output_verify
             expected_layout = {}
         emitted, debug_frames = {}, {}
         for name, fn in self.ir.functions.items():
@@ -802,13 +802,12 @@ class DirectWasmBackend:
             if not self.memory and fn.attrs["return"] != VOID: code += OP["unreachable"]
             emitted[self.functions[name]] = wasm_inline.Function(*self.signature(fn), emitter.locals, code)
         if self.left_out is not None: return None
-        from crank_lang.ir import pass_verify
         unreferenced = set()
         names = {index: name for name, index in self.functions.items()}
         if self.audit_ir:
             for index, function in emitted.items():
                 name = names[index]
-                pass_verify.wasm_body("Wasm function lowering", name, self.ir.functions[name], function.code,
+                body_verify.wasm_body("Wasm function lowering", name, self.ir.functions[name], function.code,
                                       len(function.params) + len(function.locals), self.module)
         if self.inline_calls:
             # Wrappers and the run entry call these; nothing else outside
@@ -829,7 +828,7 @@ class DirectWasmBackend:
             for index, function in emitted.items():
                 if index not in unreferenced:
                     name = names[index]
-                    pass_verify.wasm_body("Wasm call inlining", name, self.ir.functions[name], function.code,
+                    body_verify.wasm_body("Wasm call inlining", name, self.ir.functions[name], function.code,
                                           len(function.params) + len(function.locals), self.module, dead=unreferenced)
         plain = not (self.trap_reports or self.line_table or self.dwarf_slots is not None)
         repeated = repeated_functions({index: function for index, function in emitted.items()
@@ -842,9 +841,8 @@ class DirectWasmBackend:
                 name = names[index]
                 def verify(stage, body, added, *, masked_before=None):
                     if masked_before is not None:
-                        from crank_lang.ir import bounds_audit
-                        bounds_audit.wasm_mask_rewrite(name, self.ir.functions[name], masked_before, body)
-                    pass_verify.wasm_body(f"Wasm {stage}", name, self.ir.functions[name], body,
+                        body_verify.wasm_mask_rewrite(name, self.ir.functions[name], masked_before, body)
+                    body_verify.wasm_body(f"Wasm {stage}", name, self.ir.functions[name], body,
                                           local_count + added, self.module)
             if function.decoded is not None:
                 _remember(function.code, function.decoded)
@@ -868,7 +866,7 @@ class DirectWasmBackend:
                 code, lines = self.source_lines(code, names.get(index))
             if self.audit_ir:
                 name = names[index]
-                pass_verify.wasm_body("Wasm instruction rewriting", name, self.ir.functions[name], code,
+                body_verify.wasm_body("Wasm instruction rewriting", name, self.ir.functions[name], code,
                                       len(function.params) + len(locals_), self.module, lines=lines)
                 expected_layout[name] = locals_, output_verify.sites(code, lines)
             if self.line_ids or self.location_marks:
@@ -883,7 +881,7 @@ class DirectWasmBackend:
                         test_name=fn.attrs["test_name"])
         if self.ir.tests and self.allocator is not None:
             # crank test reads these around a test that returns. Without an allocator nothing can leak.
-            from crank_lang.backends.direct_wasm.wasm_binary import global_get
+            from crank_lang.backends.shared.wasm_binary import global_get
             for reader, counter in (("crank_live_allocations", self.allocator.live),
                                     ("crank_live_bytes", self.allocator.live_bytes)):
                 if counter is not None:
@@ -900,7 +898,7 @@ class DirectWasmBackend:
                 locals_ = ()
                 code = call(self.functions["main"])
                 if self.memory:
-                    from crank_lang.backends.direct_wasm.wasm_binary import global_set
+                    from crank_lang.backends.shared.wasm_binary import global_set
                     code = const(STACK_TOP, "i32") + global_set(self.stack_global) + code
                 if main.attrs["return"] == VOID: code += const(0, "i32")
             self.module.define_function(index, locals_, code)
@@ -918,7 +916,7 @@ class DirectWasmBackend:
         if self.trap_reports:
             self.set_debug_data()
         if self.audit_ir:
-            pass_verify.wasm_module("Wasm module assembly", self)
+            body_verify.wasm_module("Wasm module assembly", self)
             output_verify.declarations(self, expected_layout)
         data = self.module.encode()
         if self.audit_ir:
@@ -1098,7 +1096,7 @@ class DirectWasmBackend:
 
     def export(self, public, symbol, index, fn, **extra):
         if self.memory:
-            from crank_lang.backends.direct_wasm.wasm_binary import global_set
+            from crank_lang.backends.shared.wasm_binary import global_set
             params, result = signature(fn)
             wrapper = self.module.declare_function(params, result)
             code = const(STACK_TOP, "i32") + global_set(self.stack_global)
@@ -1606,8 +1604,8 @@ class FunctionEmitter:
         else:
             code += const(1, "i32") + OP["else"] + rhs + OP["end"]
         if self.backend.audit_ir:
-            from crank_lang.ir import sequence_verify
-            sequence_verify.wasm_boolean(self.fn.value, n, code, lhs, rhs)
+            from crank_lang.backends.direct_wasm import body_verify
+            body_verify.wasm_boolean(self.fn.value, n, code, lhs, rhs)
         return code
 
     def expr(self, n):
@@ -2044,7 +2042,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     if component:
         # Before the module is emitted: E217 for an export that WIT cannot state.
         world = emitter.world
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
         if dwarf:

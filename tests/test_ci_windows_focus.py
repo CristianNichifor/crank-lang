@@ -5,7 +5,6 @@ import unittest
 from unittest.mock import patch
 
 from scripts import ci_windows_focus as focus
-from scripts import ci_windows_reuse as reuse
 
 
 class WindowsFocusTests(unittest.TestCase):
@@ -41,10 +40,6 @@ class WindowsFocusTests(unittest.TestCase):
         with patch.object(subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'git')):
             with self.assertRaises(subprocess.CalledProcessError):
                 focus.changed_paths()
-
-    def test_focus_cannot_replace_full_job_inventory(self):
-        with self.assertRaisesRegex(ValueError, 'inventory'):
-            reuse.check_job_inventory({'total_count': 1, 'jobs': [{'name': 'focused (windows-latest)', 'id': 1}]})
 
     def test_probe_must_run_even_if_other_tests_pass(self):
         names = ('test_scoped_jobs_drain_cancel_and_retire_partial_startup',
@@ -102,7 +97,7 @@ class WindowsFocusTests(unittest.TestCase):
                     focus.worker_report('<testsuite/>', 3)
 
     def test_windows_checks_are_run_before_report_upload(self):
-        workflow = (focus.ROOT / reuse.WORKFLOW).read_text(encoding='utf-8')
+        workflow = (focus.ROOT / '.github/workflows/platforms-windows.yml').read_text(encoding='utf-8')
         self.assertIn('scripts/ci_windows_wasmtime.txt', workflow)
         self.assertIn('python -m scripts.ci_windows_focus --addon', workflow)
         self.assertLess(workflow.index('CRANK_NODE_DIR_ADDON ='), workflow.index('ci_windows_focus --addon'))

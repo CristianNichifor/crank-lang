@@ -273,7 +273,7 @@ class Lowerer:
             self.ir.target_restricted_imports = clone_ast(checker.target_restricted_imports)
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         with phase("native evidence"):
             # A loader's checker holds the text of every module, bodies of imported ones aside.
             sources = getattr(checker, "source_inputs", None)
@@ -423,7 +423,7 @@ class Lowerer:
         return key
 
     def _note_request(self, key, grows):
-        """Slice F: which function asks for which copies, in the order of its body (incremental/program_join.py)."""
+        """For incremental/program_join.py: which function asks for which copies, in the order of its body."""
         asking = self._active_source_function
         requests = self.ir.__dict__.setdefault("requests", {})
         requests.setdefault(None if asking is None else asking.value, []).append(key)
@@ -671,10 +671,9 @@ class Lowerer:
                         if old_index in injections}
                 args = [a for a, param in zip(args, params) if not param.comptime]
             head = n.children[0].attrs
-            n.children = [Node("name", n.token, name, attrs={"names_top_level": True} if "names_top_level" in head else {}), *args]
-            # The replacement indirect callee has no signature annotation.
-            if indirect and self._function_reuse is not None and self._active_source_function is not None:
-                self._function_reuse.needs_operand_types.add(self._active_source_function.value)
+            kept = {"names_top_level": True} if "names_top_level" in head else {}
+            if indirect: kept["resolved"] = self.subst(head["resolved"], mapping)
+            n.children = [Node("name", n.token, name, attrs=kept), *args]
             n.attrs["callee"] = self.ir.call_parts(n)[0]
             if not indirect and self._active_source_function is not None and name == self._active_source_function.value:
                 self._self_recursive.add(name)
@@ -730,7 +729,7 @@ class Lowerer:
         consumed = getattr(self.checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED, False)
         if consumed != self._transfer_owned_functions:
             raise RuntimeError("Checker lowering mode does not match its ownership state")
-        from crank_lang.tooling.compiler_profile import phase
+        from crank_lang.support.compiler_profile import phase
         from crank_lang.semantics.task_loans import mark_shareable, refuse_extern, refuse_pointers
         if _TASK_FORMS_PARSED[0]: refuse_pointers(self.checker)
         self.ir.closure_environments = self.checker.program.attrs.get("closure_environments", {})
@@ -738,7 +737,7 @@ class Lowerer:
         with phase("specialization"):
             include_tests = getattr(self.checker, "include_tests", True)
             for name, fn in self.checker.functions.items():
-                if fn.attrs.get("test_only") and not include_tests: continue
+                if fn.attrs.get("test_only") and not include_tests or name in self.checker.unreached: continue
                 if fn.attrs.get("foreign"):
                     symbol = fn.attrs["c_symbol"]
                     signature = (tuple(p.attrs["type"] for p in fn.attrs["params"]), fn.attrs["return"])
@@ -821,6 +820,14 @@ class Lowerer:
         checked = Checker(program, _analysis_reuse=self._function_reuse, _lowered=True)
         checked.imported = self.ir.imported
         checked.source_allocating = self.checker.allocating
+        from crank_lang.ir import pass_verify
+        audit = pass_verify.enabled()
+        # A function that is no copy of a template comes out of lowering with the types and marks of
+        # its check. Where erased types make instances one, only a full recheck finds the clash.
+        # A body with an error in it has parts without a type.
+        if not audit and self._function_reuse is None and not self.data.may_unify and not self.checker.diagnostics:
+            checked.settled_bodies = {name for name in self.checker.checked_bodies
+                                      if name in self.ir.functions and "test_name" not in self.ir.functions[name].attrs}
         with phase("specialization checking"):
             try: errors = list(self.data.invalid_cells.values()) if self.data.invalid_cells else checked.check()
             finally: release_owner(checked)
@@ -841,8 +848,6 @@ class Lowerer:
         if endless is None and len(self.ir.functions) > 1:
             from crank_lang.semantics.self_recursion import mutual_recursion
             endless = mutual_recursion(self.ir.functions)
-        from crank_lang.ir import pass_verify
-        audit = pass_verify.enabled()
         if audit:
             pass_verify.concrete_calls(self.ir, "concrete specialization", self.source_function_names)
         from crank_lang.ir.allocator_lowering import lower_allocators
@@ -956,7 +961,7 @@ def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None, 
         raise TypeError("Owned lowering requires a compiler Checker")
     if checker.__dict__.get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     if checker.data.may_unify:
         # Lowering may have to start again, so it copies instead.
         try:
@@ -1007,7 +1012,7 @@ def lower(checker, *, stable_bindings=False, borrowed_dispatch=None, _function_r
 
     _observe is called once the bodies are analysed, before drops are inserted: with the program, its
     ArenaProvenance, or None without allocators, and its Brands."""
-    from crank_lang.tooling.compiler_profile import phase
+    from crank_lang.support.compiler_profile import phase
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
     if borrowed_dispatch is not None:

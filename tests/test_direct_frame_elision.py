@@ -103,7 +103,7 @@ class FrameElisionTests(unittest.TestCase):
             DirectWasmBackend(self.ir, elide_frames=1)
 
     def test_frame_is_kept_when_any_other_stack_pointer_use_remains(self):
-        from crank_lang.backends.direct_wasm.wasm_binary import OP, const, global_get, global_set, local_get, local_set
+        from crank_lang.backends.shared.wasm_binary import OP, const, global_get, global_set, local_get, local_set
         restore = local_get(3) + global_set(0)
         body = local_get(0) + restore + OP['return'] + const(1, 'i64') + restore
         self.assertEqual(without_frame(body, 3, 2, 0), local_get(0) + OP['return'] + const(1, 'i64'))

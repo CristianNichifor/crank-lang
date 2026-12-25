@@ -25,7 +25,7 @@ this, which nothing else reads.
 """
 from itertools import repeat
 
-from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, memory_op
+from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, memory_op
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, CALL, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP,
                                                        MEMORY_COPY, MEMORY_FILL, Unsupported, _remember,
                                                        _signed_leb, _small_const, decode, decode_structure)

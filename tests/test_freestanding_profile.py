@@ -16,7 +16,7 @@ from crank_lang.frontend.frontend import Fault, compile_source
 from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path
 from crank_lang.backends.shared.resource_profile import verify_freestanding_wasm, wasm_opcode_counts
-from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, Module, OP, const, memory_init, uleb
+from crank_lang.backends.shared.wasm_binary import BLOCK_VOID, Module, OP, const, memory_init, uleb
 
 
 ROOT = Path(__file__).resolve().parents[1]

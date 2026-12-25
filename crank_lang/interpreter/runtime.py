@@ -308,11 +308,31 @@ class Continue(LoopExit): pass
 # Call depth every backend reaches on ordinary functions: a debug Clang Wasm
 # module, the shallowest, has a 64 KiB stack.
 CALL_DEPTH = 1000
-# Calls deeper than this continue on a thread with room for CALL_DEPTH.
-SHALLOW_CALLS = 32
-# Windows takes a thread stack below 256 MiB only (CPython thread_nt.h).
+# For the thread on which crank.py repeats a command. Windows takes a thread stack below 256 MiB only (CPython thread_nt.h).
 DEEP_STACK_BYTES = 256 * 1024 * 1024 - (1 << 20 if sys.platform == "win32" else 0)
 DEEP_PYTHON_FRAMES = 200_000
+# Python frames of a running program. How many one call takes depends on the nesting of its
+# body, about five for a statement in another and two for an operand, so no number of calls
+# bounds them. CPython keeps the frames of Python functions that call each other on the heap,
+# about 250 bytes for each in use, so any thread's stack will do. That holds for a plain call;
+# one with *args to a bound method takes the C stack, so nothing between expr() and invoke() uses it.
+PROGRAM_FRAMES = 3_000_000
+
+
+class ProgramFrames:
+    """Raises Python's frame limit while a program runs. The limit is one for all threads,
+    so the last program that ends puts it back."""
+    lock, running, before = threading.Lock(), 0, 0
+    def __enter__(self):
+        with self.lock:
+            if not ProgramFrames.running:
+                ProgramFrames.before = sys.getrecursionlimit()
+                sys.setrecursionlimit(max(ProgramFrames.before, PROGRAM_FRAMES))
+            ProgramFrames.running += 1
+    def __exit__(self, *_):
+        with self.lock:
+            ProgramFrames.running -= 1
+            if not ProgramFrames.running: sys.setrecursionlimit(ProgramFrames.before)
 
 
 class Interpreter:
@@ -344,7 +364,6 @@ class Interpreter:
         self.limit = limit
         self.depth = 0
         self._raw_generation = 0
-        self.on_deep_stack = False
         self.resource_scopes = []
         self.drop_owners = []
         self.drop_temporaries = []
@@ -2118,38 +2137,7 @@ class Interpreter:
     def call_count_sums(self, fn):
         if fn.kind != "fn": return frozenset()
         return call_count_additions(fn, self.checker.functions, self.checker.call_parts, self.resolve)
-    def invoke_on_deep_stack(self, fn, bindings, mapping):
-        """Run one call, and all it calls, on a thread whose stack fits CALL_DEPTH.
-
-        The main thread's stack and Python's frame limit are sized for shallow
-        programs; those never reach this and stay on the caller's thread."""
-        outcome = []
-        def body():
-            try: outcome.append((self.invoke(fn, bindings, mapping), None))
-            except RecursionError:
-                outcome.append((None, Fault("R011", "Call stack exhausted", fn.token)))
-            except BaseException as error: outcome.append((None, error))
-        frames, stack = sys.getrecursionlimit(), threading.stack_size()
-        sys.setrecursionlimit(max(frames, DEEP_PYTHON_FRAMES))
-        self.on_deep_stack = True
-        try:
-            threading.stack_size(DEEP_STACK_BYTES)
-            worker = threading.Thread(target=body, name="crank-deep-calls", daemon=True)
-            try: worker.start()
-            finally: threading.stack_size(stack)
-            worker.join()
-        except BaseException:
-            self.limit = -1  # an interrupted caller also stops the worker at its next step
-            raise
-        finally:
-            self.on_deep_stack = False
-            sys.setrecursionlimit(frames)
-        result, error = outcome[0]
-        if error is not None: raise error
-        return result
     def invoke(self, fn, bindings=None, mapping=None):
-        if self.depth == SHALLOW_CALLS and not self.on_deep_stack:
-            return self.invoke_on_deep_stack(fn, bindings, mapping)
         if self.depth == CALL_DEPTH:
             raise Fault("R011", f"Call depth exceeded ({CALL_DEPTH})", fn.token)
         self.depth += 1
@@ -2180,6 +2168,8 @@ class Interpreter:
             except Return as r: result = r.value
             except Propagate as p: result = p.result
             return self.coerce(copy.deepcopy(result), fn.attrs.get("return", VOID), fn)
+        except RecursionError:
+            raise Fault("R011", "Call stack exhausted", fn.token) from None
         finally:
             # The argument scope lives outside block(). Only by-value
             # parameters own storage here. Borrowed places outlive the call.
@@ -2198,7 +2188,7 @@ class Interpreter:
         fn = self.checker.functions.get(name)
         if not fn: raise ValueError(f"No function named {name!r}")
         if fn.attrs["params"] or fn.attrs["using"]: raise ValueError("Entry function must have no parameters or using clause; bind capabilities inside it.")
-        return self.invoke(fn)
+        with ProgramFrames(): return self.invoke(fn)
     def test(self, node):
         self.steps = 0
-        self.invoke(node)
+        with ProgramFrames(): self.invoke(node)

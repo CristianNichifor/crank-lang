@@ -424,6 +424,37 @@ def native_runs(program, count):
     return runs
 
 
+class Spread:
+    """A number k from 0 to 4095 as a value of an integer type: far from zero, and in 8 bits as the rest of a division."""
+    def __init__(self, ty):
+        (low, high), self.ty = RANGE[ty], ty
+        self.rest = high - low + 1 if low == 0 and high < 256 else high + 1 if high < 256 else 0
+        self.step, self.high = high // 4096, high
+
+    def write(self, k):
+        """The text, from a number or from the text of one."""
+        if self.rest: return f'{k % self.rest} as {self.ty}' if type(k) is int else f'(({k}) % {self.rest}) as {self.ty}'
+        k = k if type(k) is int else f'({k})'
+        return f'{k} as {self.ty} * -{self.step}' if self.ty[0] == 'i' else f'{self.high} - {k} as {self.ty}'
+
+    def held(self, k): return k % self.rest if self.rest else k * -self.step if self.ty[0] == 'i' else self.high - k
+
+    def read(self, x):
+        """The text that gives kept(k) back as an i32."""
+        return f'{x} as i32' if self.rest else f'({x} / -{self.step}) as i32' if self.ty[0] == 'i' else f'({self.high} - {x}) as i32'
+
+    def kept(self, k): return k % self.rest if self.rest else k
+
+
+SPREAD = {ty: Spread(ty) for ty in WIDTH}
+
+
+def modules_of(source):
+    """[(file, text)] of a program: "//// name" starts the text of another module; the entry comes first."""
+    entry, *others = source.split('\n//// ')
+    return [('main.crk', entry), *((name, text) for name, _, text in (other.partition('\n') for other in others))]
+
+
 def run_all(source, count, folder, backends=('native', 'release', 'clang-wasm', 'direct-wasm')):
     """{backend: [(status, output) for each choice]}."""
     from tools.checks.conformance import checked
@@ -433,17 +464,21 @@ def run_all(source, count, folder, backends=('native', 'release', 'clang-wasm', 
     from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
     folder = Path(folder)
     path = folder / 'main.crk'
-    path.write_text(source, encoding='utf-8')
+    for name, text in modules_of(source): (folder / name).write_text(text, encoding='utf-8')
     typed, results = checked(path), {}
     found = [interpret(typed, bytes([which]), steps=5_000_000) for which in range(count)]
     results['interpreter'] = [('trap' if r['status'] == 'trap' else 'done', r['output'].decode()) for r in found]
     target = host_target()
-    if 'native' in backends:
-        code, program = folder / 'program.c', folder / 'program'
-        code.write_text(CBackend(typed).generate()[0], encoding='utf-8')
-        subprocess.run(['clang', '-g', '-O1', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-w', *target.link_options(),
+    vectors = {f'experimental_{name}': True for name in ('narrow_add', 'narrow_compare', 'wide_compare', 'add32', 'add64', 'simd_int')}
+    for name, options in (('native', {}), ('vectors', vectors)):  # plain C, and C with the vectors of a hosted native build
+        if name not in backends: continue
+        code, program, emitter = folder / f'{name}.c', folder / name, CBackend(typed, **options)
+        if options: emitter._native_simd = True
+        code.write_text(emitter.generate()[0], encoding='utf-8')
+        subprocess.run(['clang', '-g', '-O1', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-w',
+                        *(['-DUNI_NATIVE_SIMD=1'] if options else []), *target.link_options(),
                         *target.math_library(), '-o', str(program), str(code)], check=True, capture_output=True, timeout=600)
-        results['native'] = native_runs(program, count)
+        results[name] = native_runs(program, count)
     if 'release' in backends:
         build(typed, folder / 'release', target='native', optimize=True)
         results['release'] = native_runs(folder / 'release' / target.program_name, count)
@@ -471,6 +506,32 @@ def differences(source, output, before, folder, **options):
             at, (got, want) = next(((i, pair) for i, pair in enumerate(lines) if pair[0] != pair[1]), (-1, ('', '')))
             found.append(f'{backend}, choice {which}: {status}, the model says {expected}; line {at}: {got!r}, the model says {want!r}')
     return found
+
+
+def whole_programs(generate, description, argv=None, backends=('native', 'release', 'clang-wasm', 'direct-wasm')):
+    """The command line of a generator whose generate(seed) returns (source, output)."""
+    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--seeds', default='0:20')
+    parser.add_argument('--seed', type=int)
+    parser.add_argument('--show', action='store_true', help='print the program of the seed and stop')
+    parser.add_argument('--backends', default=','.join(backends), help='beside the interpreter, which always runs')
+    parser.add_argument('--folder', help='where the programs are built (default: the folder for temporary files)')
+    args = parser.parse_args(argv)
+    low, high = (args.seed, args.seed + 1) if args.seed is not None else map(int, args.seeds.split(':'))
+    if args.show:
+        print(generate(low)[0], end='')
+        return 0
+    failed = printed = 0
+    for seed in range(low, high):
+        source, output = generate(seed)
+        printed += output.count('\n')
+        with tempfile.TemporaryDirectory(dir=args.folder) as folder:
+            try: found = differences(source, output, [], folder, backends=tuple(filter(None, args.backends.split(','))))
+            except Exception as error: found = [f'{type(error).__name__}: {getattr(error, "stderr", None) or error}'[:1500]]
+        failed += bool(found)
+        for line in found: print(f'seed {seed}: {line}', flush=True)
+    print(f'{high - low} programs, {printed} lines, {failed} programs with a problem')
+    return 1 if failed else 0
 
 
 def main(argv=None):

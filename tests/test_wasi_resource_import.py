@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from crank_lang.backends.direct_wasm.wasm_binary import Module, _read_uleb, call, const, local_get, local_tee
+from crank_lang.backends.shared.wasm_binary import Module, _read_uleb, call, const, local_get, local_tee
 from crank_lang.backends.shared.wasm_component import encode_component
 from crank_lang.backends.shared.wasm_input_component import (
     encode_cancellable_reader, encode_chunk_reader, encode_fill_reader, encode_filter, encode_input, input_guest,

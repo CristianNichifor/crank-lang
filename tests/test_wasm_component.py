@@ -143,7 +143,7 @@ class ComponentBuildTests(CExportTestCase):
         return self.out / 'module.component.wasm'
 
     def test_module_wit_and_the_component_have_the_same_names(self):
-        from crank_lang.backends.direct_wasm.wasm_binary import _read_uleb
+        from crank_lang.backends.shared.wasm_binary import _read_uleb
         def sections(binary):
             at = 8
             while at < len(binary):

@@ -2,6 +2,7 @@
 import ctypes
 import json
 import math
+import re
 import struct
 import subprocess
 import sys
@@ -251,6 +252,34 @@ class NumericIntrinsicTests(unittest.TestCase):
     def test_min_and_max_value_take_an_integer_type(self):
         _, _, _, diagnostics = compile_source('export fn f() -> f64 { return int.max_value(f64) }')
         self.assertEqual([d.code for d in diagnostics][:1], ['E380'], diagnostics)
+
+    def test_min_and_max_value_have_the_type_that_is_named(self):
+        uses = ('let x = LIMIT', 'mut x = LIMIT', 'let x = same(LIMIT)', 'let a = [2]TYPE { LIMIT, LIMIT }\nlet x = a[1]',
+                'let r = Held { value: LIMIT }\nlet x = r.value', 'let x = LIMIT & LIMIT', 'let x = LIMIT\nassert(x == LIMIT and LIMIT == x)',
+                'let x = LIMIT\nmatch x { 7 { return } _ { } }', 'let x = LIMIT + 0', 'let x: TYPE = LIMIT')
+        for ty in INTEGERS:
+            for op in ('min_value', 'max_value'):
+                for use in uses:
+                    with self.subTest(ty=ty, op=op, use=use):
+                        text = ('type Held { value: TYPE }\nfn same(comptime T: Type, v: T) -> T { return v }\nfn read(v: TYPE) { print(v) }\n'
+                                f'fn main() {{\n{use}\nread(x)\n}}').replace('LIMIT', f'int.{op}({ty})').replace('TYPE', ty)
+                        _, _, checker, diagnostics = compile_source(text)
+                        self.assertEqual(diagnostics, [])
+                        lines = []
+                        Interpreter(lower(checker), lines.append).run()
+                        self.assertEqual(lines, [str(reference(f'{op}_{ty}', ()))])
+
+    def test_a_limit_of_another_type_says_what_to_write(self):
+        for want, limit, got, hint in (
+                ('u64', 'int.max_value(u32)', 'u32', 'Write int.max_value(u64) for the limit of u64, or int.max_value(u32) as u64 for that of u32.'),
+                ('i64', 'int.min_value(i8)', 'i8', 'Write int.min_value(i64) for the limit of i64, or int.min_value(i8) as i64 for that of i8.'),
+                ('f64', 'int.max_value(u32)', 'u32', 'Write int.max_value(u32) as f64.'),
+                ('bool', 'int.max_value(u32)', 'u32', '')):
+            with self.subTest(want=want, limit=limit):
+                _, _, _, diagnostics = compile_source(f'fn main() {{ let x: {want} = {limit}\nprint(x) }}')
+                self.assertEqual([(d.code, d.message, d.hint) for d in diagnostics], [('E103', f'Expected {want}, found {got}', hint)])
+                for written in re.findall(r'(int\.m\w+\(\w+\)(?: as \w+)?)', hint):
+                    self.assertEqual(compile_source(f'fn main() {{ let x: {want} = {written}\nprint(x) }}')[3], [])
 
     def test_unqualified_names_stay_unknown(self):
         _, _, _, diagnostics = compile_source('export fn f() -> u64 { return count_ones(1 as u64) }')

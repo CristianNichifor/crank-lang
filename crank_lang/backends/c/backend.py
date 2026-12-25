@@ -41,10 +41,9 @@ from crank_lang.backends.shared.backend_sequence import (StepKind, Gate, Paramet
 from crank_lang.backends.shared.backend_access import plan_index, plan_range
 from crank_lang.backends.shared.function_index import FunctionIndex
 from crank_lang.backends.c.native_bounds import NativeBoundsFacts
-from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
 from crank_lang.ir.float_facts import never_negative, record_binding
-from crank_lang.tooling.compiler_profile import phase
+from crank_lang.support.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, masked_count, proven_floor_divisor,
                                  proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.shared.build_files import release_source_name
@@ -52,7 +51,7 @@ from crank_lang.backends.c.c_memory_limit import apply_memory_limit
 from crank_lang.backends.c import c_concurrent, c_error_data, compiler_process
 from crank_lang.backends.c.range_sums import range_sums
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
-from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
+from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, STACK_TOP, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
                               validate_memory_bound, validate_profile, validate_wasm_memory_pages,
                               validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,
@@ -193,8 +192,6 @@ def small_integer_typedefs(names):
     """C definitions of the given small types, which c_runtime.h leaves out, all but uni_i8."""
     return "".join(f"typedef {'' if INTEGER_TYPES[name].signed else 'unsigned '}short {c_name};\n"
                    for name, c_name in _SMALL_INTEGERS.items() if name in names and INTEGER_TYPES[name].bits == 16)
-# Integer and bool payloads that make an error result small enough to return by value.
-_INTEGER_RESULTS = frozenset(INTEGER_TYPES) | {"bool"}
 # The values that share one 64-bit word with an error code.
 _HALF_WORD_RESULTS = frozenset(row.name for row in INTEGER_TYPES.values() if row.bits <= 32) | {"bool"}
 
@@ -1406,22 +1403,11 @@ class CBackend(NativeBoundsFacts):
         cache = self.__dict__.setdefault("_grows_storage", {})
         if fn.value not in cache:
             called, functions = self.function_shape(fn)[1], self.ir.functions
-            # calls_growth() with every walk it would make already done.
+            # interface_facts.calls_growth() with every walk it would make already done.
             cache[fn.value] = "buffer.grow" in called or (
                 ("buffer.push" in called or "buffer.append" in called)
                 and any("buffer.grow" in self.linkage_facts(functions[name])[2] for name in called if name in functions))
         return cache[fn.value]
-    @staticmethod
-    def calls_growth(ir, fn, called=None):
-        # called: the names fn's call nodes name, when the caller already walked fn.
-        from crank_lang.semantics.arena_provenance import walk
-        if called is None: called = {ir.call_parts(n)[0] for n in walk(fn) if n.kind == "call"}
-        if "buffer.grow" in called: return True
-        # An insert whose push grows by itself is still that slow path when it
-        # may also rebuild an index (core.map append, core.key_map append).
-        return bool(called & {"buffer.push", "buffer.append"}) and any(
-            n.kind == "call" and ir.call_parts(n)[0] == "buffer.grow"
-            for name in called if name in ir.functions for n in walk(ir.functions[name]))
     RECURSION_LEAF_NODES = 96
     def recursion_leaf(self, fn):
         """A fallible leaf that only functions in a call cycle call, with a mid-sized body.
@@ -3701,6 +3687,9 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"{name} = {self.payload_field(source, tag, field)}{test};")
             for field, ty in dropped: self.destroy(self.payload_field(source, tag, field), ty)
             self.indent -= 1; self.line("}")
+        # The body need not read a name; an owner is read where it ends.
+        unread = "".join(f"(void){name}; " for _, name, ty in bound if not owns(ty, self.ir.records))
+        if unread: self.line(unread.rstrip())
         if n.attrs["owning"]:
             if take.attrs.get("payload_left"): self.zero(source, enum)  # still tracked (enum_lowering)
             else: self.clear(source, enum)
@@ -4679,7 +4668,7 @@ class CBackend(NativeBoundsFacts):
                     if self.kept_checks is None:
                         self.kept_checks = []
                     first_check = len(self.kept_checks)
-                from crank_lang.backends.shared.place_addresses import address_taken_bindings
+                from crank_lang.semantics.place_addresses import address_taken_bindings
                 self.address_taken = address_taken_bindings(fn, self.ir, index=body_index)
                 self.reset_bounds_facts(fn, body_index)
                 self.shared_slices = {p.attrs["binding"] for p in fn.attrs["params"]
@@ -5492,7 +5481,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if parallel := compiler_jobs != 1 and emitter_type is CBackend:
         # Imported on request only: a serial build pays nothing for the experiment.
         from crank_lang.backends.c.parallel_emit import MAX_WORKERS, ParallelCBackend
-        from crank_lang.tooling.parallel_budget import budget
+        from crank_lang.support.parallel_budget import budget
         emitter_type = ParallelCBackend
     emitter=emitter_type(checker, profile=profile, _owned_lowering=_owned_lowering,
                      borrowed_dispatch=borrowed_dispatch,
@@ -6050,7 +6039,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # Staged builds link against a seeded copy and publish new entries
     # with the object cache.
     from crank_lang.backends.c.native_build import thinlto_cache_options, thinlto_cache_entries, seed_thinlto_cache
-    from crank_lang.tooling.compiler_profile import active as active_profile
+    from crank_lang.support.compiler_profile import active as active_profile
     if native_lto == "thin" and debug_dir is not None:
         seed_thinlto_cache(debug_dir, output)
     cache_options = thinlto_cache_options(native_lto, output)

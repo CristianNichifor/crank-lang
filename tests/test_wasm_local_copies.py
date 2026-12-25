@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
-from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, OP, const, local_get, local_set, local_tee, uleb
+from crank_lang.backends.shared.wasm_binary import BLOCK_VOID, OP, const, local_get, local_set, local_tee, uleb
 from crank_lang.backends.direct_wasm.wasm_code import remove_local_copies
 from crank_lang.frontend.frontend import Fault
 from crank_lang.interpreter.runtime import Interpreter

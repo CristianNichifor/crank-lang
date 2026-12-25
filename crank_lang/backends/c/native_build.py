@@ -9,7 +9,7 @@ folders of one user on one machine (SharedObjectCache). It is off when unset or
 empty. The folder is trusted: digests find damage, not a deliberate forgery.
 """
 from crank_lang.backends.c.compiler_process import run, stop_all, worker
-from crank_lang.tooling.compiler_profile import phase
+from crank_lang.support.compiler_profile import phase
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -708,7 +708,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     # (subprocesses release the GIL). Publication waits for every scheduled
     # compile and then follows unit order, so objects, reports, receipts and the
     # reported failure match a sequential build.
-    from crank_lang.tooling.compiler_profile import active
+    from crank_lang.support.compiler_profile import active
     entries, objects, reports = [], [], []
     pool, stop, compiling_started = None, threading.Event(), False
 
