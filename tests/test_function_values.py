@@ -47,6 +47,19 @@ class FunctionValueTests(unittest.TestCase):
                                         cwd=ROOT, capture_output=True, text=True, check=True)
                 self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], [expected])
 
+    def test_a_call_through_a_reference_says_what_to_write(self):
+        head = 'type P { f: fn(i32) -> i32 }\nfn dbl(x: i32) -> i32 { return x * 2 }\n'
+        pick = 'fn pick(a: ref [1]fn(i32) -> i32) -> ref fn(i32) -> i32 { return ref a[0] }\n'
+        main = 'fn main() { let a = [1]fn(i32) -> i32 { dbl } let b = [1]P { P { f: dbl } } LINE print(r(3)) }\n'
+        for line in ('let r = pick(a)', 'let r = ref a[0]', 'let r = ref b[0].f'):
+            with self.subTest(line=line):
+                diagnostics = compile_source(head + pick + main.replace('LINE', line))[3]
+                self.assertEqual([(d.code, d.message) for d in diagnostics],
+                                 [('E101', 'r is a reference to a function value, and only the value can be called')])
+        for source in (head + main.replace('LINE', 'let r = a[0]'), head + main.replace('LINE', 'let r = b[0].f'),
+                       head + pick.replace('ref fn', 'fn').replace('ref a[0]', 'a[0]') + main.replace('LINE', 'let r = pick(a)')):
+            with self.subTest(source=source): self.assertEqual(compile_source(source)[3], [])
+
     def test_a_parameter_named_like_a_function_of_another_module(self):
         from crank_lang.backends.c.backend import CBackend
         from crank_lang.frontend.modules import compile_path

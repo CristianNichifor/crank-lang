@@ -6290,6 +6290,9 @@ class Checker(ViewTypes):
             if is_function_type(binding.ty):
                 callee.attrs["resolved"] = binding.ty
                 return self.indirect_call(n, binding.ty)
+            if binding.ty.name == "ref" and binding.ty.elem is not None and is_function_type(binding.ty.elem):
+                self.fail("E101", f"{callee.value} is a reference to a function value, and only the value can be called", n,
+                          "Bind the value, as in let f = handlers[0]; a function returns it as fn(...), not as ref fn(...).")
             # In an imported module a local may have the name of a function of the entry, which that module cannot see.
             if callee.value in self.functions: self.fail("E101", f"Unknown function {callee.value}", n)
         name, args = self.call_parts(n)
