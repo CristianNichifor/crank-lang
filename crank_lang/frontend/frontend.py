@@ -1,6 +1,6 @@
 """Experimental language frontend: lossless tokens, AST, structured diagnostics."""
 from __future__ import annotations
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 import copy
 import functools
 import operator

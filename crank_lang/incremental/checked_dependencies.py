@@ -6,7 +6,7 @@ identity is producer-stamped; missing or ambiguous identity data fails closed.
 from dataclasses import dataclass
 
 from crank_lang.semantics.affine import Affine
-from crank_lang.frontend.frontend import Node, NUMBERS, NUMERIC_INTRINSICS, RESERVED_DECLARATIONS, TYPES, Ty, VOID
+from crank_lang.frontend.frontend import Node, NUMBERS, NUMERIC_INTRINSICS, RESERVED_DECLARATIONS, TYPES, Ty
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,16 +332,6 @@ def _source_metadata(node, *, require_instance=False):
     if instance is not None and instance[1]:
         generic = GenericSourceDependency(source_id, signature, body)
     return source_id, instance, signature, body, location, generic
-
-
-def _layout_id(node, name):
-    metadata = _source_metadata(node)
-    if metadata is None:
-        return None
-    source_id, _, _, _, _, _ = metadata
-    display = node.attrs.get('display_name')
-    instance = (source_id, ('display', display)) if type(display) is str else (source_id, ())
-    return name, instance
 
 
 def _record_layout_edges(ir, name):

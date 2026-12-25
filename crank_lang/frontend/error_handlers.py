@@ -17,7 +17,7 @@ from dataclasses import replace
 from operator import attrgetter
 from pathlib import Path
 import re
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_TYPES, BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Token, Ty, deepcopy, lex
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_TYPES, BOOL, LEAVING, VOID, Fault, Node, STRING, Token, Ty, deepcopy, lex
 
 HELD = "@catch_"
 CAUGHT = "@caught_"

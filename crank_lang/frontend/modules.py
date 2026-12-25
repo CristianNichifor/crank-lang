@@ -17,7 +17,7 @@ from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX
 from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_MODULE_TYPES, C_OPERATIONS
 from crank_lang.frontend.target_files import TARGET_RESTRICTED_MODULES, PLATFORMS, TARGETS, asked, require_platform_module, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
 from crank_lang.semantics.affine import Affine
-from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, entry_place, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS, _STATEMENT_BINDERS, _statement_bindings
+from crank_lang.frontend.frontend import Parser, Checker, construct_unit, Node, Ty, Fault, entry_place, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS, _STATEMENT_BINDERS, _statement_bindings
 
 _RESERVED_NAME = re.compile(r"m\d+__")
 # The namespace pass of ModuleLoader.visit tests a node's kind against these sets once.

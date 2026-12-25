@@ -8,22 +8,10 @@
    another thread, or the next start, may launch a child at any moment. */
 #define UNI_CHILD_SLOT 72
 #ifndef _WIN32
-extern int mkostemp(char *, int);
 typedef struct {
     uni_process_stream stream[2];
     pid_t process;
 } uni_child;
-
-static int uni_child_capture(void) {
-    const char *folder=getenv("TMPDIR");
-    char name[4096];
-    if (!folder || !*folder) folder="/tmp";
-    if (snprintf(name,sizeof name,"%s/crank-process-XXXXXX",folder)>=(int)sizeof name) return -1;
-    int handle=mkostemp(name,O_CLOEXEC);
-    if (handle<0) return -1;
-    if (unlink(name)<0) { close(handle); return -1; }
-    return uni_file_above(handle);
-}
 
 static void uni_child_close(int *handle) {
     if (*handle>=0) close(*handle);
@@ -51,7 +39,7 @@ static uni_i32 uni_child_launch(uni_child *child, char **argv, uni_u64 limit) {
     posix_spawn_file_actions_t actions;
     for (int i=0; i<2; ++i) {
         uni_process_stream *stream=&child->stream[i];
-        writer[i]=stream->file=uni_child_capture();
+        writer[i]=stream->file=uni_process_capture();
         if (stream->file<0) goto done;
 #ifdef __linux__
         if (limit!=(uni_u64)-1) {

@@ -14,7 +14,6 @@ from crank_lang.frontend.frontend import (Binding, FUNCTION_VALUE_SCALARS, VOID,
                       type_operand)
 from crank_lang.frontend.instance_chains import asking
 
-CAPTURE_MODES = frozenset({"ref", "copy", "mut", "move"})
 _NO_SYNTAX = frozenset({Ty, str, bool, int, type(None)})  # exact types of attributes that hold no node
 
 

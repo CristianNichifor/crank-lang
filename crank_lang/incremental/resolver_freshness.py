@@ -7,7 +7,6 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
-import re
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import (_parse_module, import_cycle_message, named_collections,

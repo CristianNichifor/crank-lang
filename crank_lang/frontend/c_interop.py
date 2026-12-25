@@ -18,8 +18,6 @@ POINTER_LAYOUT = (8, 8)
 C_INTRINSIC_PREFIX = "@c."
 C_OPERATIONS = ("function_of", "non_null", "null", "size_of", "align_of", "pointer_of", "cast", "read",
                 "write", "offset", "errno", "slice_from", "mut_slice_from")
-# Operations folded into a cast node that the backend lowers to one C expression.
-C_EXPRESSION_ATTRS = ("c_non_null", "c_pointer_of", "c_cast", "c_read", "c_write", "c_offset", "c_slice_from")
 _UNSAFE_OPERATIONS = ("pointer_of", "cast", "read", "write", "offset", "slice_from", "mut_slice_from")
 # The scalars of the C boundary and their C spelling: parameters, results, record
 # fields and pointees, in imports and callbacks alike.
@@ -69,11 +67,6 @@ def validate_vector_boundaries(checker):
             for field in record.children:
                 if contains_vector(field.attrs["type"], checker.records):
                     checker.fail("E389", "A SIMD vector cannot occur in a C-layout type", field)
-
-
-def nullable_form(name):
-    """The nullable spelling of a pointer type name (itself when already nullable)."""
-    return {"Ptr": "NullablePtr", "MutPtr": "NullableMutPtr"}.get(name, name)
 
 
 def non_null_form(name):

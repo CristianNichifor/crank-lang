@@ -7,7 +7,6 @@ both read one table definition. tests/test_float_text.py checks the mirror
 against Python repr and against the Crank source compiled to Direct Wasm.
 """
 import importlib.util
-import math
 import struct
 from pathlib import Path
 

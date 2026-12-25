@@ -193,8 +193,6 @@ def small_integer_typedefs(names):
     """C definitions of the given small types, which c_runtime.h leaves out, all but uni_i8."""
     return "".join(f"typedef {'' if INTEGER_TYPES[name].signed else 'unsigned '}short {c_name};\n"
                    for name, c_name in _SMALL_INTEGERS.items() if name in names and INTEGER_TYPES[name].bits == 16)
-# Integer and bool payloads that make an error result small enough to return by value.
-_INTEGER_RESULTS = frozenset(INTEGER_TYPES) | {"bool"}
 # The values that share one 64-bit word with an error code.
 _HALF_WORD_RESULTS = frozenset(row.name for row in INTEGER_TYPES.values() if row.bits <= 32) | {"bool"}
 
