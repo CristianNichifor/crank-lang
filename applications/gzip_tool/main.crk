@@ -205,23 +205,42 @@ fn to_file(host: ref core_host.Host, from: []u8, to: []u8, wanted: options.Optio
     let root = try dir.open_path(host.anywhere, path.folder(to))
     defer dir.discard(move root)
     let name = try path.parse(mut heap, path.last(to))
+    if is_folder(root, name) {
+        try say(host, to, error_message(fs.Error.IsDirectory))
+        return 2
+    }
     mut text = try clone(mut heap, path.last(to))
     try buffer.append(mut text, ".part")
     let part = try path.parse(mut heap, text)
     // Never one that is there: it may be a file of the user.
     mut target = try dir.create_new(root, part)
     let result = to_target(host, from, mut target, wanted)
-    let written = fs.close(move target)
     let code = result catch 2
-    if code == 0 and is_done(written) {
-        try dir.rename(root, part, name)
-    } else { try dir.delete_file(root, part) }
-    try written
-    return try result
+    if code != 0 {
+        fs.discard(move target)
+        dir.delete_file(root, part) catch {}
+        return try result
+    }
+    give_name(root, part, name, move target) catch |why| {
+        dir.delete_file(root, part) catch {}
+        fail why
+    }
+    return code
 }
 
-fn is_done(result: fs.Error!void) -> bool {
-    result catch return false
+// On the disk before it has the name: a power loss leaves the old file or the whole new one.
+fn give_name(root: ref core_host.DirectoryAccess, part: ref path.Path, name: ref path.Path, target: core_host.FileAccess) -> fs.Error!void {
+    mut file = move target
+    let synced = fs.sync(mut file)
+    let closed = fs.close(move file)
+    try synced
+    try closed
+    try dir.rename(root, part, name)
+}
+
+fn is_folder(root: ref core_host.DirectoryAccess, name: ref path.Path) -> bool {
+    let folder = dir.open_dir(root, name) catch return false
+    dir.discard(move folder)
     return true
 }
 

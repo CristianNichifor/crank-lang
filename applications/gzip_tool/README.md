@@ -40,8 +40,9 @@ read or write a file. Damage is said with the byte of the file, counted from 0, 
 gzip_tool: notes.txt.gz: byte 4711: the checksum of the content is wrong
 ```
 
-`OUT` is written as `OUT.part` and gets its name when it is complete, so a damaged file leaves the old `OUT` as it was. If
-`OUT.part` is there already, the tool stops. On standard output, what was right before the damage is already written.
+`OUT` is written as `OUT.part` and gets its name when it is complete and on the disk, so a damaged file, a full disk or a
+power loss leaves the old `OUT` as it was. The tool deletes an `OUT.part` that it cannot finish; one that a killed run
+left is yours to delete: if `OUT.part` is there already, the tool stops. It refuses an `OUT` that is a folder. On standard output, what was right before the damage is already written.
 
 ## Limits
 
