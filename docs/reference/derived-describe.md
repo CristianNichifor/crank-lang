@@ -48,7 +48,8 @@ test "append a description" {
 ```
 
 It calls `describe` again with more room as long as that fails with `NoRoom`, so a
-handwritten method must pass the error on and do nothing but write.
+handwritten method must pass the error on and do nothing but write. A `NoRoom` of its
+own, from a scratch that is too small, ends as `OutOfMemory` once the buffer can grow no more.
 
 Records visit their fields in declaration order. An empty record prints
 `Empty { }`. Enums render only the active variant. A unit case renders

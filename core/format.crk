@@ -276,7 +276,8 @@ pub error AppendError {
 /// Appends the description of value to out, which grows in its own allocator, so that
 /// nobody has to know its length. When that fails, out keeps what it held. describe
 /// runs again with more room as long as it fails with NoRoom, so it must pass that on
-/// and may do nothing but write.
+/// and may do nothing but write. A NoRoom of its own, from a scratch that is too small,
+/// ends as OutOfMemory once out can grow no more, and out keeps that capacity.
 ///
 /// ```crk test
 /// import "core:format"
@@ -297,13 +298,19 @@ pub error AppendError {
 /// ```
 export fn append(comptime T: Type, out: mut Buffer(u8), value: ref T) -> AppendError!void where T: Describe {
     let start = out.len
-    mut size: usize = 32
+    mut wanted: usize = 32
+    mut tried: usize = 0
     while true {
+        // All room that out has is tried before it grows, and no more is cleared than wanted.
+        let spare = buffer.capacity(out) - start
+        mut size = wanted
+        if spare < wanted and spare > tried { size = spare }
         try buffer.extend(mut out, size, 0)
         let used = describe_into(mut out[start..], value) catch |why| {
             buffer.truncate(mut out, start)
             if why != Error.NoRoom { fail why }
-            size = int.checked_mul(size, 2) catch fail mem.Error.OutOfMemory
+            tried = size
+            if size == wanted { wanted = int.checked_mul(wanted, 2) catch fail mem.Error.OutOfMemory }
             continue
         }
         buffer.truncate(mut out, start + used)

@@ -4280,8 +4280,11 @@ allocator; growth fails with `mem.Error` and leaves the buffer unchanged.
 length: `format.append(mut line, count)` for a `usize`, or a record described
 `from fields`. It fails with `format.AppendError`, which is `format.Error` and
 `mem.Error` together, and then `out` holds what it held. It gives `describe` 32 bytes
-at first and calls it again with twice the room as long as it fails with `NoRoom`,
-so a handwritten `describe` must pass that error on and do nothing but write.
+at first and calls it again with up to twice the room as long as it fails with `NoRoom`;
+`out` grows only when all its spare capacity was too little. A handwritten `describe`
+must therefore pass that error on and do nothing but write. When it fails with a
+`NoRoom` of its own, from a scratch that is too small, `append` ends with `OutOfMemory`
+once `out` can grow no more, and `out` keeps that capacity.
 A `str` is described in quotes; its bare bytes are `buffer.append(mut out, text)`.
 A program that does not import the module emits no code from it.
 
