@@ -249,7 +249,7 @@ def build(folder, *flags):
     subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source), "--target", "native", "--release",
                     "--native-artifact", "shared", "-o", str(folder / "library"), *flags],
                    check=True, stdout=subprocess.DEVNULL)
-    return folder / "library" / "module.so"
+    return next(path for path in (folder / "library").iterdir() if path.suffix in {".so", ".dylib", ".dll"})
 
 
 def functions_of(library):

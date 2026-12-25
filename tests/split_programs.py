@@ -86,7 +86,7 @@ def corpus():
     seen, found = set(), []
     for folder in ("tests", "examples", "benchmarks", "selfhost"):
         for path in sorted((ROOT / folder).rglob("*.crk")):
-            try: source = path.read_text()
+            try: source = path.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError): continue
             digest = hashlib.sha256(source.encode()).digest()
             if digest in seen or len(source) > 30_000 or not re.search(r"^(?:export |pub )?fn main\b", source, re.M): continue

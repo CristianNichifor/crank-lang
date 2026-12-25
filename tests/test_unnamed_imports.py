@@ -245,17 +245,17 @@ def taken_apart(path, folder, seed, modules=(2, 3), edits=True):
     """(what the store said, how it differs, the files) for a program of the corpus in several modules: first, and after an edit in each module."""
     chosen = random.Random(f"{seed} {path.relative_to(ROOT).as_posix()}")
     for count in modules:
-        files = apart(path.read_text(), chosen, count)
+        files = apart(path.read_text(encoding="utf-8"), chosen, count)
         if files is None: continue
         held = Path(tempfile.mkdtemp(dir=folder)).resolve()
-        for file, text in files.items(): (held / file).write_text(text)
+        for file, text in files.items(): (held / file).write_text(text, encoding="utf-8")
         store, ordinary = FaultStore(held / "main.crk"), checked(held / "main.crk")
         yield *compared(store, held / "main.crk", ordinary), files
         for _ in range(2):  # written, then read
             found = cached(held / "main.crk", held / "cache")
             yield "whole" if found is None else "ok", None if found is None or found == ordinary[1:3] else (found, ordinary[1:3]), files
         for file in sorted(files) if edits else ():
-            (held / file).write_text("// moved\n" + files[file])
+            (held / file).write_text("// moved\n" + files[file], encoding="utf-8")
             yield *compared(store, held / "main.crk"), files
 
 
@@ -282,7 +282,7 @@ class UnnamedImportTests(unittest.TestCase):
             for options in ({}, {"stores": 0}):
                 with tempfile.TemporaryDirectory(dir=self.folder) as folder:
                     editor = Editor(Path(folder), **options)
-                    for file, text in files.items(): editor.path(file).write_text(text)
+                    for file, text in files.items(): editor.path(file).write_text(text, encoding="utf-8")
                     said.append([json.dumps(editor.step(*step)).replace(folder, "") for step in steps])
             with self.subTest(name):
                 self.assertEqual(*said)
@@ -291,7 +291,7 @@ class UnnamedImportTests(unittest.TestCase):
     def test_programs_of_the_repository_in_several_modules(self):
         """A sample. All of them: python3 tests/test_unnamed_imports.py --corpus [seed]"""
         chosen, groups, said = random.Random(1), {}, Counter()
-        for path in corpus(): groups.setdefault(("impl " in path.read_text(), "reject" in path.parts), []).append(path)
+        for path in corpus(): groups.setdefault(("impl " in path.read_text(encoding="utf-8"), "reject" in path.parts), []).append(path)
         for path in [path for _, group in sorted(groups.items()) for path in chosen.sample(group, 9)]:
             for answer, differs, files in taken_apart(path, self.folder, 1, modules=(chosen.choice((2, 3)),)):
                 said[answer] += 1
@@ -313,15 +313,15 @@ class UnnamedImportTests(unittest.TestCase):
         for name, (files, codes, (edited, old, new, then)) in WARNED.items():
             folder = Path(tempfile.mkdtemp(dir=self.folder)).resolve()
             entry, cache = folder / "main.crk", folder / "cache"
-            for file, text in files.items(): (folder / f"{file}.crk").write_text(text)
+            for file, text in files.items(): (folder / f"{file}.crk").write_text(text, encoding="utf-8")
             store = FaultStore(entry)
             with self.subTest(name):
                 self.assertIn(old, files[edited])
                 self.assertEqual(self.answers(store, entry, cache), codes)
                 self.assertIsInstance(store.check_resident().warnings, list)  # not left to the ordinary check
-                (folder / f"{edited}.crk").write_text(files[edited].replace(old, new))
+                (folder / f"{edited}.crk").write_text(files[edited].replace(old, new), encoding="utf-8")
                 self.assertEqual(self.answers(store, entry, cache), then)
-                (folder / f"{edited}.crk").write_text("// moved\n" + files[edited])
+                (folder / f"{edited}.crk").write_text("// moved\n" + files[edited], encoding="utf-8")
                 self.assertEqual(self.answers(store, entry, cache), codes)
 
     def test_permissions_and_pins_of_an_import(self):
@@ -330,18 +330,18 @@ class UnnamedImportTests(unittest.TestCase):
             folder = Path(tempfile.mkdtemp(dir=self.folder)).resolve()
             entry, cache = folder / "main.crk", folder / "cache"
             (folder / "lib").mkdir()
-            (folder / "crank.toml").write_text(config)
-            for file, text in files.items(): (folder / f"{file}.crk").write_text(text)
+            (folder / "crank.toml").write_text(config, encoding="utf-8")
+            for file, text in files.items(): (folder / f"{file}.crk").write_text(text, encoding="utf-8")
             with self.subTest(name):
                 if "[collections]" in config: lock()
                 store = FaultStore(entry)
                 self.assertEqual(self.answers(store, entry, cache), [code])
-                (folder / f"{edited}.crk").write_text(sound)
+                (folder / f"{edited}.crk").write_text(sound, encoding="utf-8")
                 if "[collections]" in config:
                     self.assertEqual(self.answers(store, entry, cache), ["E802"])
                     lock()
                 self.assertEqual(self.answers(store, entry, cache), [])
-                (folder / f"{edited}.crk").write_text(files[edited])
+                (folder / f"{edited}.crk").write_text(files[edited], encoding="utf-8")
                 if "[collections]" in config: lock()
                 self.assertEqual(self.answers(store, entry, cache), [code])
 
@@ -349,7 +349,7 @@ class UnnamedImportTests(unittest.TestCase):
         for name, (files, wrong) in CASES.items():
             folder = self.folder / str(len(list(self.folder.iterdir())))
             folder.mkdir()
-            def write(changed): [(folder / f"{file}.crk").write_text(text) for file, text in changed.items()]
+            def write(changed): [(folder / f"{file}.crk").write_text(text, encoding="utf-8") for file, text in changed.items()]
             write(files)
             yield name, folder, files, wrong, write
 
