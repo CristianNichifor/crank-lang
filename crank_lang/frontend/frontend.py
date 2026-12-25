@@ -3417,11 +3417,30 @@ class Checker(ViewTypes):
             trait = source_name(fn.attrs["trait_impl"][0]).replace("__", ".").rsplit(".", 1)[-1]
             if trait == "Equal" and match_impl(self, fn, ty) is not None:
                 # A derived equal() is the built-in structural ==: keep it, operands need no place.
-                return None if fn.attrs.get("from_fields") else fn.value
+                # That does not hold when a part has an equal() of its own, which only the function calls.
+                if fn.attrs.get("from_fields") and (fn is self.current or not self.has_written_equality(ty)): return None
+                return fn.value
         if self.current is not None and self.current.attrs.get("trait_impl", ("", ""))[1] == "equal": return None
         shown = source_name(ty.name)
         self.fail("E223", f"{shown} does not implement Equal, so == cannot compare it",
                   site, f"Add impl Equal for {shown} from fields, or write the impl by hand.")
+
+    def has_written_equality(self, ty):
+        """Whether == on a part of this record or enum calls an equal() that the program wrote."""
+        from crank_lang.frontend.traits import match_impl, source_name
+        written = [fn for fn in getattr(self, "trait_methods", {}).get("equal", []) if not fn.attrs.get("from_fields")
+                   and source_name(fn.attrs["trait_impl"][0]).replace("__", ".").rsplit(".", 1)[-1] == "Equal"]
+        seen, pending = set(), [ty]
+        while written and pending:
+            whole = self.records.get(pending.pop().name)
+            for part in whole.children if whole is not None else ():
+                inner = part.attrs.get("type")
+                # The rest compares structurally, as in user_equality.
+                if inner is None or inner in seen or inner.elem is not None or inner.args or inner.name in self.data.applications: continue
+                seen.add(inner)
+                if inner.name in self.records and any(match_impl(self, fn, inner) is not None for fn in written): return True
+                pending.append(inner)
+        return False
 
     def exposes_private(self, ty, *, comparison=False, atomic_only=False, copying=False):
         """Find hidden fields for comparison, printing, or atomic storage checks."""
@@ -6175,7 +6194,7 @@ class Checker(ViewTypes):
             checked = closures.specialise_call(self, n, self.fallible_expected(expected, success, template.attrs["return"]))
             if checked is not None: return checked
             callee = n.children[0]
-        if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
+        if callee.kind == "name" and "names_top_level" not in callee.attrs and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)
             owned = binding.ty.elem if binding.ty.name == "ref" and binding.ty.elem is not None else binding.ty
             if owned.name == "fn" and owned.size == "own":
@@ -6188,7 +6207,7 @@ class Checker(ViewTypes):
         if self.trait_dispatch and callee.kind == "member":
             from crank_lang.frontend.traits import resolve_call
             resolve_call(self, n)
-        if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
+        if callee.kind == "name" and "names_top_level" not in callee.attrs and any(callee.value in scope for scope in self.scopes):
             binding = self.lookup(callee.value, callee)
             if is_function_type(binding.ty):
                 callee.attrs["resolved"] = binding.ty

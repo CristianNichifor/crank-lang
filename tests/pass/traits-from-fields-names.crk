@@ -1,0 +1,21 @@
+// expect: true false 3 true false 4
+// An equality written from fields next to functions that have the names of its locals.
+type Digit { v: i32 }
+impl Equal for Digit { fn equal(self: ref Self, o: ref Self) -> bool { return self.v % 10 == o.v % 10 } }
+type Pair { x: i32, other: i32 }
+impl Equal for Pair from fields
+enum Shape { A(Digit), B { left_x: Digit, x: i32 }, C }
+impl Equal for Shape from fields
+
+fn other(n: i32) -> i32 { return n }
+fn left(n: i32) -> i32 { return n }
+fn right(n: i32) -> i32 { return n }
+fn left_x(n: i32) -> i32 { return n }
+
+fn main() {
+    let p = Pair { x: 1, other: 2 }
+    let q = Pair { x: 1, other: 4 }
+    let a = Shape.B { left_x: Digit { v: 2 }, x: 1 }
+    let b = Shape.B { left_x: Digit { v: 12 }, x: 1 }
+    print(p == p, p == q, other(3), a == b, a == Shape.C, left(right(left_x(4))))
+}

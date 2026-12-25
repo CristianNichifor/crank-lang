@@ -203,6 +203,33 @@ def _param(token, name, ty, readonly, mutable=False):
     return Node("param", token, name, attrs=attrs)
 
 
+def _function_head(token, function, locals_there):
+    """The head of a call that this rewrite puts where locals_there are the names in use. A local or a
+    parameter may be spelled like the function, above all in the module of another file."""
+    return Node("name", token, function, attrs={"names_top_level": True} if function in locals_there else {})
+
+
+def _function_name(checker, name):
+    """A name for a function that is made here; the program may have one of its own under this name."""
+    while name in checker.functions: name += "_"
+    return name
+
+
+def place_root(node):
+    """The local that a place such as `mut p.items[0]` belongs to, or None."""
+    while node.kind in {"prefix", "member", "index", "slice"}: node = node.children[0]
+    return node.value if node.kind == "name" else None
+
+
+def _rename_hidden(hidden, names):
+    """Give the parameter of a capture another name if the copied body has or reads one like it.
+    `hidden` has, for each, its place in the names of its target and the parameter."""
+    for captures, index, param in hidden:
+        while param.value in names: param.value += "_"
+        names.add(param.value)
+        captures[index] = (param.value, captures[index][1])
+
+
 def _argument(token, name, mutable):
     """A capture forwarded as an argument; a mut capture is an explicit mut borrow.
 
@@ -252,7 +279,7 @@ def _lift(checker, literal, want, number, nth=0):
         if n.value not in declared and _in_scope(checker, n.value):
             checker.fail("E229", f"Closure uses {n.value} without capturing it", n, capture_hint(literal, n.value))
     # The literals of one call share its number.
-    name = f"closure{number}{'_' + str(nth) if nth else ''}__{''.join(c if c.isalnum() else '_' for c in str(checker.current.value))}"
+    name = _function_name(checker, f"closure{number}{'_' + str(nth) if nth else ''}__{''.join(c if c.isalnum() else '_' for c in str(checker.current.value))}")
     # Its stable name counts the literals of one function, not of the program.
     literals = checker.__dict__.setdefault("closure_literals", {})
     literals[checker.current.value] = literals.get(checker.current.value, 0) + 1
@@ -292,7 +319,7 @@ def _forwarding_literal(token, target, names, want):
     target with the same captures, so g is specialised in turn."""
     params = [Node("param", token, f"arg{i}", attrs={"type": ty, "mutable": False, "comptime": False})
               for i, ty in enumerate(want.args)]
-    call = Node("call", token, children=[Node("name", token, target),
+    call = Node("call", token, children=[_function_head(token, target, {p.value for p in params}),
                                          *(_argument(token, name, mode == "mut") for name, mode in names),
                                          *(Node("name", token, p.value) for p in params)], attrs={"supplied": "closure"})
     body = [Node("expr", token, children=[call]) if want.elem == VOID else Node("return", token, children=[call])]
@@ -553,7 +580,9 @@ def specialise_call(checker, n, expected=None):
     number = checker.closure_count
     targets, extra_params, extra_args, kept, key, lifted_count = {}, [], [], [], [callee.value], 0
     if mapping: key.append(tuple((name, str(ty)) for name, ty in mapping.items()))
-    for p, arg in zip(params, args):
+    renamed = []  # what _rename_hidden takes
+    placed = {}  # ref fn parameter -> the parameters of its captures, if they stand in its place
+    for position, (p, arg) in enumerate(zip(params, args)):
         if p.attrs["comptime"]:
             continue
         if not is_ref_fn_param(p):
@@ -573,6 +602,7 @@ def specialise_call(checker, n, expected=None):
                 hidden = f"{p.value}__{index}"
                 extra_params.append(_param(arg.token, hidden, ty, mode == "ref", mode == "mut"))
                 extra_args.append(_argument(arg.token, name, mode == "mut"))
+                renamed.append((names, len(names), extra_params[-1]))
                 names.append((hidden, mode))
                 shape.append((mode, str(ty)))
             targets[p.value] = (target, names, want)
@@ -586,15 +616,22 @@ def specialise_call(checker, n, expected=None):
             checker.functions[lifted.value] = lifted
             checker.chains.record(lifted.value, lifted.value, (), asking(checker), n.token)
             lifted_count += 1
-            names = []
+            names, here, given = [], extra_params, extra_args
+            # The captures go last, unless a later argument can change one: a literal reads them where it stands.
+            later = args[position + 1:] if captures else []
+            if any(a.kind not in {"name", "literal"} for a in later):
+                changed = {m.value if m.attrs.get("mode") == "mut" else place_root(m) for m in _nodes(later)
+                           if m.kind == "prefix" and m.value == "mut" or m.attrs.get("mode") == "mut"}
+                if not changed.isdisjoint(capture.value for capture, _ in captures): here, given = placed.setdefault(p.value, []), kept
             for capture, ty in captures:
                 hidden = f"{p.value}__{capture.value}"
                 mutable = capture.attrs["mode"] == "mut"
-                extra_params.append(_param(capture.token, hidden, ty, _by_address(capture.attrs["mode"], ty), mutable))
+                here.append(_param(capture.token, hidden, ty, _by_address(capture.attrs["mode"], ty), mutable))
                 # A scalar ref capture passes a copy, yet a task that has it still reads the variable (task_loans.lend).
-                if capture.attrs["mode"] == "ref": extra_params[-1].attrs["ref_capture"] = True
-                extra_args.append(_argument(capture.token, capture.value, mutable))
+                if capture.attrs["mode"] == "ref": here[-1].attrs["ref_capture"] = True
+                given.append(_argument(capture.token, capture.value, mutable))
                 mode = "mut" if mutable else "ref" if _by_address(capture.attrs["mode"], ty) else "copy"
+                renamed.append((names, len(names), here[-1]))
                 names.append((hidden, mode))
             targets[p.value] = (lifted.value, names, want)
         elif arg.kind == "name" and arg.value in checker.functions and not _in_scope(checker, arg.value):
@@ -609,29 +646,34 @@ def specialise_call(checker, n, expected=None):
         n.attrs["forwards_closures"] = True
     specs = checker.__dict__.setdefault("closure_specs", {})
     key = tuple(key) if key is not None else None
+    visible = set().union(*checker.scopes)
     if key is not None and key in specs:
-        n.children = [Node("name", callee.token, specs[key]), *kept, *extra_args]
+        n.children = [_function_head(callee.token, specs[key], visible), *kept, *extra_args]
         return None
     spec = clone_ast(template)
-    spec.value = f"{callee.value}__closure{number}"
+    spec.value = _function_name(checker, f"{callee.value}__closure{number}")
     if key is not None: specs[key] = spec.value
     passed = ", ".join(f"{parameter} = {target} {names}" for parameter, (target, names, _) in targets.items())
     checker.made_names[spec.value] = f"{callee.value} of {key or mapping}: {passed}"
     spec.attrs.pop("export", None)
     forget_declaration(spec)
     checker.__dict__.setdefault("display_names", {})[spec.value] = _display_name(checker, callee.value)
-    spec.attrs["params"] = [q for q in spec.attrs["params"]
-                            if q.value not in targets and not q.attrs["comptime"]] + extra_params
+    spec.attrs["params"] = [part for q in spec.attrs["params"] if not q.attrs["comptime"]
+                            for part in (placed.get(q.value, ()) if q.value in targets else (q,))] + extra_params
     if mapping:
         spec.attrs["instance"] = ", ".join(f"{name} = {ty}" for name, ty in mapping.items())
         _instantiate(checker, spec, mapping)
         spec.attrs["return"] = checker.substitute(template.attrs["return"], mapping)
-    callees = set()
+    callees, nodes, taken = set(), list(_nodes(spec.children)), {q.value for q in template.attrs["params"]}
+    for node in nodes:
+        if type(node.value) is str: taken.add(node.value)
+        _bind(node, taken)
+    _rename_hidden(renamed, set(taken))
     # Uses of a ref fn parameter that this walk neither calls nor passes on.
     # The second walk, which reports one, runs only if some are left or a name
     # this rewrite writes is itself the name of a ref fn parameter.
     stray = 0
-    for node in list(_nodes(spec.children)):
+    for node in nodes:
         kind = node.kind
         if kind == "name":
             if node.value in targets: stray += 1
@@ -646,7 +688,7 @@ def specialise_call(checker, n, expected=None):
             head = node.children[0]
             target, names, _ = targets[head.value]
             callees.add(id(head))
-            node.children = [Node("name", head.token, target),
+            node.children = [_function_head(head.token, target, taken),
                              *(_argument(head.token, name, mode == "mut") for name, mode in names), *node.children[1:]]
             callees.add(id(node.children[0]))
             node.attrs["supplied"] = "closure"  # whoever wrote the closure answers for it (semantics/host_uses.py)
@@ -659,4 +701,4 @@ def specialise_call(checker, n, expected=None):
     checker.program.children.append(spec)
     checker.functions[spec.value] = spec
     checker.chains.record_checked(checker, spec.value, callee.value, tuple(mapping.values()), n.token, lifted_count + 1, closures=True)
-    n.children = [Node("name", callee.token, spec.value), *kept, *extra_args]
+    n.children = [_function_head(callee.token, spec.value, visible), *kept, *extra_args]

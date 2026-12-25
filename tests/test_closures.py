@@ -27,6 +27,8 @@ REJECTS = {
     'closure-short-no-return.crk': 'E105',
     'closure-short-ref-write.crk': 'E110',
     'closure-short-escaping-untyped.crk': 'E234',
+    'closure-ref-then-grown.crk': 'E172',
+    'closure-mut-then-lent.crk': 'E112',
 }
 
 
@@ -55,6 +57,37 @@ class ClosureTests(unittest.TestCase):
                                          str(ROOT / 'tests' / 'pass' / 'closure-two-literals.crk')],
                                         cwd=ROOT, capture_output=True, text=True, check=True)
                 self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], ['205'])
+
+    def test_generated_names_leave_those_of_the_program_alone(self):
+        fixture = ROOT / 'tests' / 'pass' / 'closure-names-of-the-program.crk'
+        expected = fixture.read_text(encoding='utf-8').splitlines()[0].removeprefix('// expect: ')
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend, str(fixture)],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], [expected])
+
+    def test_a_local_of_an_imported_template_named_like_the_function_passed(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for local, expected in (('let helper = double', '1005'), ('let helper = 4', '1005')):
+                use = 'helper(2)' if 'double' in local else 'helper'
+                (root / 'lib.crk').write_text('fn double(x: i32) -> i32 { return x * 2 }\n'
+                                              f'export fn apply(f: ref fn(i32) -> i32) -> i32 {{\n    {local}\n    return f(1) + {use}\n}}\n')
+                (root / 'main.crk').write_text('import lib.{apply}\nfn helper(x: i32) -> i32 { return x + 1000 }\nfn main() { print(apply(helper)) }\n')
+                with self.subTest(local=local):
+                    result = subprocess.run([sys.executable, 'crank', 'run', str(root / 'main.crk')], cwd=ROOT, capture_output=True, text=True)
+                    self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], [expected], result.stderr)
+
+    def test_captures_are_read_in_the_order_of_the_arguments(self):
+        fixture = ROOT / 'tests' / 'pass' / 'closure-captures-in-order.crk'
+        expected = fixture.read_text(encoding='utf-8').splitlines()[0].removeprefix('// expect: ')
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend):
+                result = subprocess.run([sys.executable, 'crank', 'run', '--backend', backend, str(fixture)],
+                                        cwd=ROOT, capture_output=True, text=True, check=True)
+                self.assertEqual([line for line in result.stdout.splitlines() if not line.startswith('[')], [expected])
 
     def test_a_report_calls_every_literal_a_closure(self):
         from crank_lang.semantics.host_uses import readable

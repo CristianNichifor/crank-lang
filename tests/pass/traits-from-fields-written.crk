@@ -1,0 +1,59 @@
+// expect: true false true true true false true true true false true / true false true
+// An equality from fields compares each part with the equality that the program wrote for it.
+import "base:mem"
+import "core:option"
+import "core:sort"
+
+trait Hash { fn hash(self: ref Self) -> u64 }
+impl Hash for i32 { fn hash(self: ref Self) -> u64 { return self as u64 } }
+
+type Digit { v: i32 }
+impl Equal for Digit { fn equal(self: ref Self, o: ref Self) -> bool { return self.v % 10 == o.v % 10 } }
+impl Hash for Digit { fn hash(self: ref Self) -> u64 { return (self.v % 10) as u64 } }
+impl sort.Ordered for Digit { fn less(self: ref Self, o: ref Self) -> bool { return self.v % 10 < o.v % 10 } }
+type Pair { left: Digit, x: i32 }
+impl Equal for Pair from fields
+impl Hash for Pair from fields
+impl sort.Ordered for Pair from fields
+// A generic record compares structurally with ==, and with the written equalities through its method.
+type Box(comptime T: Type) { item: T, pair: Pair }
+impl(comptime T: Type) Equal for Box(T) where T: Equal from fields
+enum Shape { Named { l: Pair, x: i32 }, Whole(Pair), One(Digit), None }
+impl Equal for Shape from fields
+type Deep { shape: Shape, more: option.Option(i32), name: str }
+impl Equal for Deep from fields
+
+fn deep(v: i32, x: i32) -> Deep {
+    return Deep { shape: Shape.Whole(Pair { left: Digit { v: v }, x: x }), more: option.Option(i32).Some(1), name: "a" }
+}
+
+fn one(v: i32) -> Shape { return Shape.One(Digit { v: v }) }
+fn named(v: i32) -> Shape { return Shape.Named { l: Pair { left: Digit { v: v }, x: 1 }, x: 3 } }
+fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Equal { return a == b }
+
+fn pair(v: i32) -> Pair { return Pair { left: Digit { v: v }, x: 1 } }
+
+// Equal pairs have one hash and no order; the operands may be elements, borrowed values and results.
+fn agree(a: ref Pair, b: ref Pair) -> bool {
+    let ordered = sort.Ordered.less(a, b) or sort.Ordered.less(b, a)
+    return a == b and !(a != b) and Hash.hash(a) == Hash.hash(b) and !ordered
+}
+
+fn places() -> mem.Error!bool {
+    mut heap = system_allocator()
+    mut all = try buffer.reserve(Pair, mut heap, 2)
+    try buffer.push(mut all, pair(1))
+    try buffer.push(mut all, pair(11))
+    let seen = view(all)
+    return all[0] == all[1] and seen[0] == pair(21) and pair(31) == seen[1] and agree(all[0], seen[1]) and !agree(all[0], pair(2))
+}
+
+fn main() -> mem.Error!void {
+    let a = deep(2, 1)
+    let b = deep(12, 1)
+    print(a == b, a == deep(12, 2), a != deep(13, 1), Equal.equal(a, b), same(Deep, a, b), one(1) == one(2), one(1) == one(21),
+        Shape.None == Shape.None, named(1) == named(11), named(1) == named(12), a.shape == b.shape)
+    let box = Box(Pair) { item: pair(1), pair: pair(2) }
+    let other = Box(Pair) { item: pair(11), pair: pair(12) }
+    print(try places(), box == other, Equal.equal(box, other))
+}
