@@ -1773,7 +1773,8 @@ class FunctionEmitter:
 
     def block(self, body):
         previous = self.env.copy()
-        ranges = dict(self.__dict__.setdefault("slot_ranges", {}))
+        ranges = self.__dict__.setdefault("slot_ranges", {})
+        self.slot_ranges = dict(ranges)  # learn_range writes to it, and the caller may hold the old one
         code = b""
         for n in body:
             code += self.backend.line_mark(n) + self.statement(n)
