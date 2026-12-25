@@ -1429,11 +1429,14 @@ class MemoryEmitter(FunctionEmitter):
 
     def block(self, body):
         self.cleanup.push()
+        # An address that a branch computes is unknown to the next one and after both.
+        addresses = self.element_addresses
         code = super().block(body)
         # A block ending in return/break/continue unwound on that exit; a
         # block-end unwind after it could never execute.
         if not body or body[-1].kind not in {"return", "break", "continue"}:
             code += self.emit_unwind(len(self.cleanup) - 1)
+        self.element_addresses = addresses
         self.cleanup.pop()
         return code
 
