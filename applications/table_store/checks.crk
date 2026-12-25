@@ -1,0 +1,181 @@
+module applications.table_store.checks
+
+import "core:bytes"
+import "crc:checksum"
+import "pages:changes"
+import "pages:layout"
+import "project:options"
+
+// Tests of the pages, of the changes in memory and of the commands. Those of whole files are
+// in tests/test_table_store.py.
+
+test "keys are in the order of their bytes, and the shorter one is first" {
+    let keys = [8]str { "", "a", "a\x00", "ab", "abcdefgh", "abcdefghi", "abcdefgi", "b" }
+    for left in 0..keys.len {
+        for right in 0..keys.len {
+            let order = layout.compare(view(keys[left]), view(keys[right]))
+            assert_equal(order < 0, left < right)
+            assert_equal(order == 0, left == right)
+        }
+    }
+    assert(layout.compare([1]u8 { 200 }, [1]u8 { 100 }) > 0)
+}
+
+// A leaf with the keys "ab" and "cd" and the values "one" and "", as page 7.
+fn two_keys() -> [layout.PAGE]u8 {
+    mut page = [layout.PAGE]u8 { repeat 0 }
+    bytes.write_le(u16, mut page, 32, 36)
+    bytes.write_le(u16, mut page, 34, 47)
+    let first = [11]u8 { 2, 0, 3, 0, 0, 0, 'a', 'b', 'o', 'n', 'e' }
+    let second = [8]u8 { 2, 0, 0, 0, 0, 0, 'c', 'd' }
+    for at in 0..first.len { page[36 + at] = first[at] }
+    for at in 0..second.len { page[47 + at] = second[at] }
+    return page
+}
+
+const LEAF: layout.Head = layout.Head { kind: layout.Kind.Leaf, level: 0, count: 2, number: 7, base: 3, change: 9, used: 55 }
+
+test "a leaf gives its keys and values back" {
+    let tables = checksum.new_tables()
+    mut page = two_keys()
+    layout.seal(tables, mut page, LEAF)
+    let head = try layout.open(tables, page, 7)
+    assert(head.kind == layout.Kind.Leaf and head.count == 2 and head.base == 3 and head.change == 9)
+    assert(layout.leaf_key(page, 1) == "cd")
+    match layout.leaf_value(page, 0) {
+        layout.Value.Near { start, end } { assert(page[start..end] == "one") }
+        layout.Value.Far { first: _, size: _ } { assert(false) }
+    }
+    assert(layout.find(page, 2, "cd").found)
+    assert_equal(layout.find(page, 2, "b").index, 1)
+    assert_equal(layout.find(page, 2, "d").index, 2)
+}
+
+// Why a page is refused, or None.
+fn refusal(tables: ref checksum.Tables, page: []u8, number: u32) -> str {
+    let _head = layout.open(tables, page, number) catch |why| {
+        match why { layout.Error.Damaged { page: _, why: reason } { return layout.reason(reason) } }
+    }
+    return "none"
+}
+
+test "a page that is damaged or in another place is refused" {
+    let tables = checksum.new_tables()
+    mut page = two_keys()
+    layout.seal(tables, mut page, LEAF)
+    assert_equal(refusal(tables, page, 7), "none")
+    assert_equal(refusal(tables, page, 8), layout.reason(layout.Why.Place))
+    assert_equal(refusal(tables, page[0..4000], 7), layout.reason(layout.Why.Missing))
+    page[4000] = 1
+    assert_equal(refusal(tables, page, 7), layout.reason(layout.Why.Checksum))
+}
+
+test "a page with a right checksum and wrong lengths is refused" {
+    let tables = checksum.new_tables()
+    let shape = layout.reason(layout.Why.Shape)
+    // The start of a cell, the length of a key, the length of a value.
+    for place in [3]usize { 34, 36, 40 } {
+        mut page = two_keys()
+        page[place] = 255
+        layout.seal(tables, mut page, LEAF)
+        assert_equal(refusal(tables, page, 7), shape)
+    }
+    mut page = two_keys()
+    layout.seal(tables, mut page, layout.Head { kind: layout.Kind.Leaf, level: 0, count: 0, number: 7, base: 3, change: 9, used: 32 })
+    assert_equal(refusal(tables, page, 7), shape)
+}
+
+test "the last change of a key counts, and a drop forgets what was before it" {
+    mut heap = system_allocator()
+    mut c = try changes.new(mut heap)
+    try changes.put(mut c, "tree", "oak", "old")
+    try changes.put(mut c, "fruit", "pear", "1")
+    try changes.put(mut c, "fruit", "apple", "2")
+    try changes.drop_table(mut c, "tree")
+    try changes.put(mut c, "tree", "beech and ash", "3")
+    try changes.delete(mut c, "fruit", "pear")
+    for sorted in 0..2 {
+        if sorted == 1 { try changes.sort(mut c, mut heap) }
+        assert(changes.latest(c, "fruit", "pear") == changes.Latest.Gone)
+        assert(changes.latest(c, "tree", "oak") == changes.Latest.Gone)
+        assert(changes.latest(c, "fruit", "plum") == changes.Latest.Unknown)
+        assert(changes.latest(c, "stone", "oak") == changes.Latest.Unknown)
+        match changes.latest(c, "tree", "beech and ash") {
+            changes.Latest.Put { index } { assert(changes.value_of(c, index) == "3") }
+            _ { assert(false) }
+        }
+    }
+    assert_equal(c.groups.len, 2)
+    let fruit = changes.group_of(c, "fruit")
+    assert(!fruit.dropped and fruit.end - fruit.first == 2)
+    assert(changes.key_of(c, fruit.first) == "apple" and changes.is_put(c, fruit.first))
+    assert(!changes.is_put(c, fruit.first + 1))
+    assert(changes.group_of(c, "tree").dropped)
+}
+
+fn is_broken(data: []u8) -> changes.Error!bool {
+    mut heap = system_allocator()
+    mut c = try changes.new(mut heap)
+    try buffer.append(mut c.bytes, data)
+    changes.read_new(mut c) catch |why| { return why == changes.Error.Broken }
+    return false
+}
+
+test "a change in the log is not trusted" {
+    assert(!try is_broken("\x01\x01\x01\x00\x01\x00\x00\x00tkv"))
+    assert(!try is_broken("\x02\x01\x01\x00\x00\x00\x00\x00tk"))
+    assert(!try is_broken("\x03\x01\x00\x00\x00\x00\x00\x00t"))
+    assert(try is_broken("\x01"))
+    assert(try is_broken("\x00\x01\x01\x00\x01\x00\x00\x00tkv"))
+    assert(try is_broken("\x04\x01\x01\x00\x01\x00\x00\x00tkv"))
+    assert(try is_broken("\x01\x00\x01\x00\x01\x00\x00\x00kv"))
+    assert(try is_broken("\x01\x01\x01\x00\x02\x00\x00\x00tkv"))
+    assert(try is_broken([11]u8 { 1, 1, 1, 0, 255, 255, 255, 255, 't', 'k', 'v' }))
+    assert(try is_broken("\x02\x01\x01\x00\x01\x00\x00\x00tkv"))
+    assert(try is_broken("\x03\x01\x01\x00\x00\x00\x00\x00tk"))
+}
+
+fn said(arguments: []u8) -> str {
+    let _asked = options.parse(arguments) catch |why| { return error_message(why) }
+    return "right"
+}
+
+test "commands come from the arguments" {
+    let asked = try options.parse("--memory\x0016\x00f\x00scan\x00t\x00--to\x00x\x00--limit\x003\x00")
+    assert_equal(asked.memory, 16777216)
+    assert(asked.file == "f")
+    match asked.command {
+        options.Command.Scan { table, range } { assert(table == "t" and range.from == "" and range.to == "x" and range.limit == 3) }
+        _ { assert(false) }
+    }
+    assert_equal(said("f\x00put\x00t\x00k\x00\x00"), "right")
+    assert_equal(said("f\x00drop\x00t\x00"), "right")
+    let usage = error_message(options.Error.Usage)
+    assert_equal(said(""), usage)
+    assert_equal(said("f\x00"), usage)
+    assert_equal(said("f\x00put\x00t\x00k\x00"), usage)
+    assert_equal(said("f\x00tables\x00t\x00"), usage)
+    assert_equal(said("f\x00scan\x00t\x00--from\x00"), usage)
+    assert_equal(said("--memory\x000\x00f\x00tables\x00"), usage)
+    assert_equal(said("--memory\x0033\x00f\x00tables\x00"), usage)
+    assert_equal(said("f\x00get\x00t\x00\x00"), error_message(options.Error.BadKey))
+    assert_equal(said("f\x00get\x00\x00k\x00"), error_message(options.Error.BadTable))
+    assert_equal(said("f\x00put\x00t\x00k\x00a\nb\x00"), error_message(options.Error.BadValue))
+}
+
+fn line_says(line: []u8) -> str {
+    let _change = options.from_line(line) catch |why| { return error_message(why) }
+    return "right"
+}
+
+test "changes come from the lines of a batch" {
+    match try options.from_line("put\tt\ta key\ta\tvalue") {
+        options.Change.Put { table, key, value } { assert(table == "t" and key == "a key" and value == "a\tvalue") }
+        _ { assert(false) }
+    }
+    for line in [3]str { "put\tt\tk\t", "delete\tt\tk", "drop\tt" } { assert_equal(line_says(view(line)), "right") }
+    let bad = error_message(options.Error.BadLine)
+    for line in [7]str { "", "put", "put\tt", "put\tt\tk", "delete\tt", "delete\tt\tk\tv", "Put\tt\tk\tv" } { assert_equal(line_says(view(line)), bad) }
+    assert_equal(line_says("put\tt\t\tv"), error_message(options.Error.BadKey))
+    assert_equal(line_says("drop\t"), error_message(options.Error.BadTable))
+}

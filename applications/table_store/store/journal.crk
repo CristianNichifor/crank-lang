@@ -1,0 +1,206 @@
+module store.journal
+
+import "core:dir"
+import "core:host"
+import "core:path"
+import "pages:changes"
+import "pages:layout"
+import "store:builder" as builders
+import "store:failure"
+import "store:fold"
+import "store:pager" as pagers
+import "store:sink" as sinks
+import "store:tables"
+
+// The order of the pages in the file, and with it what counts after a crash. The file starts
+// with a checkpoint. After a checkpoint come the pages of the log, one or more for each
+// change. When the log gets long, or a change is large, all that is new goes into the
+// trees: their pages follow, and then a checkpoint with the new root. Nothing is written
+// before all that it relies on is on the disk, so:
+//   - a change counts when its last log page, or its checkpoint, is whole;
+//   - what follows the last change that counts is an unfinished one, and is cut off by the
+//     next writer;
+//   - a page of a later change proves that the changes before it were finished, so one of
+//     those that is broken is damage and no crash.
+
+// The log pages after a checkpoint, and so the memory and time that opening takes.
+pub const LOG_PAGES: u32 = 256
+// Flags in the level of a log page.
+const FIRST: u32 = 1
+const LAST: u32 = 2
+
+// What counts: the last checkpoint, the root in it, the last change, and the pages up to it.
+pub type State { base: u32, tables: layout.Root, change: u64, end: u32 }
+
+// The frame of a page, or None when the page is damaged.
+enum Read { Whole { frame: usize }, Broken }
+
+fn try_load(p: mut pagers.Pager, page: u32) -> failure.Error!Read {
+    let frame = pagers.load(mut p, page) catch |why| {
+        match why {
+            failure.Error.Damaged { page: _, why: _ } { return Read.Broken }
+            _ { fail why }
+        }
+    }
+    return Read.Whole { frame }
+}
+
+// Finds what counts in the file, and adds the changes of its log to c, which is empty.
+pub fn recover(p: mut pagers.Pager, c: mut changes.Changes) -> failure.Error!State {
+    if !try pagers.is_ours(mut p) { fail failure.Error.NotOurs }
+    // The last whole page tells which checkpoint was in force. Page 0 is one.
+    mut page = p.pages - 1
+    mut last = layout.NO_HEAD
+    while true {
+        match try try_load(mut p, page) {
+            Read.Whole { frame } {
+                last = pagers.head(p, frame)
+                break
+            }
+            Read.Broken { if page == 0 { fail layout.damaged(0, layout.Why.Checksum) } }
+        }
+        page -= 1
+    }
+    mut base = last.base
+    if last.kind == layout.Kind.Checkpoint { base = last.number }
+    let frame = try pagers.load(mut p, base)
+    let start = pagers.head(p, frame)
+    mut state = State { base, tables: try layout.checkpoint_root(pagers.data(p, frame), start), change: start.change, end: base + 1 }
+    try read_log(mut p, mut c, mut state)
+    // The change that the last page belongs to may be unfinished, but no one before it.
+    if last.change > state.change + 1 { fail layout.damaged(state.end, layout.Why.History) }
+    return state
+}
+
+fn read_log(p: mut pagers.Pager, c: mut changes.Changes, state: mut State) -> failure.Error!void {
+    mut page = state.end
+    mut finished: usize = 0
+    mut inside = false
+    while page < p.pages and page - state.base <= LOG_PAGES {
+        mut head = layout.NO_HEAD
+        match try try_load(mut p, page) {
+            Read.Broken { break }
+            Read.Whole { frame } {
+                head = pagers.head(p, frame)
+                let starts = head.level & FIRST != 0
+                if head.kind != layout.Kind.Log or head.base != state.base or head.change != state.change + 1 or starts == inside { break }
+                try buffer.append(mut c.bytes, pagers.data(p, frame)[layout.HEADER..head.used])
+            }
+        }
+        inside = head.level & LAST == 0
+        page += 1
+        if inside { continue }
+        changes.read_new(mut c) catch |why| {
+            if why == changes.Error.Broken { fail layout.damaged(page - 1, layout.Why.History) }
+            fail why
+        }
+        finished = c.bytes.len
+        state.change += 1
+        state.end = page
+    }
+    buffer.truncate(mut c.bytes, finished)
+}
+
+// Makes a file without a table. A crash leaves the whole file or none.
+pub fn create(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path) -> failure.Error!void {
+    return try dir.replace_file(folder, at, try sinks.first_page(mut space))
+}
+
+// A change that is being made. What it adds is in the Changes, together with the log.
+pub type Writer {
+    private b: builders.Builder,
+    private state: State,
+    // How much of the changes is in the log already.
+    private logged: usize,
+    // Whether a part of the change is in trees that no checkpoint knows yet.
+    private folded: bool,
+    // The memory that changes may take.
+    private most: usize,
+}
+
+pub fn begin(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path, state: State, c: ref changes.Changes, most: usize) -> failure.Error!Writer {
+    let sink = try sinks.open(mut space, folder, at)
+    let b = try builders.new(mut space, move sink)
+    mut w = Writer { b: move b, state, logged: c.bytes.len, folded: false, most }
+    prepare(mut w) catch |why| {
+        close(move w)
+        fail why
+    }
+    return move w
+}
+
+fn prepare(w: mut Writer) -> failure.Error!void {
+    try sinks.cut(mut w.b.sink, w.state.end)
+    w.b.sink.base = w.state.base
+    w.b.sink.change = w.state.change + 1
+}
+
+pub fn close(w: Writer) {
+    let b = move w.b
+    builders.close(move b)
+}
+
+// Takes back what a change that will not be finished wrote already.
+pub fn undo(w: mut Writer) -> failure.Error!void { try sinks.cut(mut w.b.sink, w.state.end) }
+
+// To be called after each change that was added: when they take too much memory, they move
+// into the trees, which still say nothing until the end.
+pub fn make_room(space: mut Allocator, w: mut Writer, p: mut pagers.Pager, c: mut changes.Changes) -> failure.Error!void {
+    if changes.weight(c) >= w.most { try move_to_trees(mut space, mut w, mut p, mut c) }
+}
+
+fn move_to_trees(space: mut Allocator, w: mut Writer, p: mut pagers.Pager, c: mut changes.Changes) -> failure.Error!void {
+    try changes.sort(mut c, mut space)
+    w.state.tables = try fold.all(mut space, mut p, mut w.b, c, w.state.tables)
+    try sinks.flush(mut w.b.sink)
+    try pagers.refresh(mut p)
+    try changes.clear(mut c, mut space)
+    w.logged = 0
+    w.folded = true
+}
+
+// Makes the change count, as a whole.
+pub fn commit(space: mut Allocator, w: mut Writer, p: mut pagers.Pager, c: mut changes.Changes) -> failure.Error!void {
+    let new = c.bytes.len - w.logged
+    if new == 0 and !w.folded { return }
+    let pages = (new + layout.ROOM - 1) / layout.ROOM
+    if !w.folded and pages + (w.state.end - w.state.base) as usize <= LOG_PAGES as usize + 1 {
+        try write_log(mut w.b.sink, c.bytes[w.logged..])
+        return try sinks.sync(mut w.b.sink)
+    }
+    if new > 0 { try move_to_trees(mut space, mut w, mut p, mut c) }
+    // The checkpoint may reach the disk only after the trees that it names.
+    try sinks.sync(mut w.b.sink)
+    let _page = try sinks.write_checkpoint(mut w.b.sink, w.state.tables)
+    return try sinks.sync(mut w.b.sink)
+}
+
+fn write_log(sink: mut sinks.Sink, data: []u8) -> failure.Error!void {
+    mut at: usize = 0
+    while at < data.len {
+        mut end = at + layout.ROOM
+        if end > data.len { end = data.len }
+        mut flags: u32 = 0
+        if at == 0 { flags = FIRST }
+        if end == data.len { flags = flags | LAST }
+        let start = try sinks.begin(mut sink)
+        try sinks.add(mut sink, data[at..end])
+        let _page = try sinks.end(mut sink, start, layout.Kind.Log, flags, 0)
+        at = end
+    }
+}
+
+// Writes all that counts into a new file: a checkpoint without a table, the trees, and the
+// checkpoint that makes them count.
+pub fn write_compact(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path, p: mut pagers.Pager, c: ref changes.Changes, state: State) -> failure.Error!void {
+    let sink = try sinks.open(mut space, folder, at)
+    mut b = try builders.new(mut space, move sink)
+    defer builders.close(move b)
+    try sinks.cut(mut b.sink, 0)
+    let _first = try sinks.write_checkpoint(mut b.sink, layout.NO_ROOT)
+    b.sink.change = 1
+    let root = try tables.copy(mut space, mut p, c, state.tables, mut b)
+    try sinks.sync(mut b.sink)
+    let _last = try sinks.write_checkpoint(mut b.sink, root)
+    return try sinks.sync(mut b.sink)
+}

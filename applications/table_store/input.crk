@@ -1,0 +1,61 @@
+module applications.table_store.input
+
+import "base:mem"
+import "core:bytes"
+import "core:host"
+import "core:io"
+import "core:option"
+
+// The lines of standard input, one after another, in as much memory as the longest needs.
+
+pub error Error { include mem.Error, include io.Error, LongLine = "a line is longer than any change can be" }
+
+const BLOCK: usize = 65536
+// The longest put: the word, a table, a key and a value, and what is between them.
+const LONGEST: usize = 1114112
+
+pub type Lines { private held: Buffer(u8), private start: usize, private end: usize, private finished: bool, count: u64 }
+
+pub fn new(space: mut Allocator) -> Error!Lines {
+    return Lines { held: try buffer.reserve(u8, mut space, BLOCK), start: 0, end: 0, finished: false, count: 0 }
+}
+
+// Goes on to the next line, which is without its line end. The last line may have none.
+pub fn next(l: mut Lines, input: ref host.Stream) -> Error!bool {
+    if l.count > 0 { l.start = l.end + 1 }
+    mut looked = l.start
+    while true {
+        match bytes.index_of_from(l.held, '\n', looked) {
+            option.Option.Some(end) {
+                l.end = end
+                l.count += 1
+                return true
+            }
+            option.Option.None {}
+        }
+        if l.finished {
+            l.end = l.held.len
+            l.count += 1
+            return l.start < l.held.len
+        }
+        if l.start > 0 {
+            let left = l.held.len - min(l.start, l.held.len)
+            bytes.copy_within(mut l.held, l.held.len - left, l.held.len, 0)
+            buffer.truncate(mut l.held, left)
+            l.start = 0
+        }
+        looked = l.held.len
+        if looked >= LONGEST { fail Error.LongLine }
+        try buffer.extend(mut l.held, BLOCK, 0)
+        let count = try io.read(input, mut l.held[looked..looked + BLOCK])
+        buffer.truncate(mut l.held, looked + count)
+        if count == 0 { l.finished = true }
+    }
+}
+
+fn min(a: usize, b: usize) -> usize {
+    if a < b { return a }
+    return b
+}
+
+pub fn line(l: ref Lines) -> []u8 { return l.held[l.start..l.end] }
