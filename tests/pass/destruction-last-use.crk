@@ -1,0 +1,178 @@
+import "base:mem"
+
+// The destruction of these records has 22, 24, 98 and 100 steps, about the two limits of
+// crank_lang/ir/destruction_functions.py. Each value ends after its last use, before the end of its
+// function; what is allocated next takes its storage, and no later exit may free that again.
+error Stop { Late = "late", include mem.Error }
+
+fn own(x: u8) -> Stop!Buffer(u8) {
+    mut heap = system_allocator()
+    mut made = try buffer.reserve(u8, mut heap, 8)
+    try buffer.push(mut made, x)
+    return move made
+}
+
+type Steps22 {
+    few: [2]Buffer(u8), f0: Buffer(u8), f1: Buffer(u8), f2: Buffer(u8), f3: Buffer(u8),
+}
+fn make22() -> Stop!Steps22 {
+    return Steps22 {
+        few: [2]Buffer(u8) { try own(1), try own(2) }, f0: try own(9), f1: try own(10), f2: try own(11),
+        f3: try own(12),
+    }
+}
+fn run22(late: bool) -> Stop![6]Buffer(u8) {
+    let held = try make22()
+    print("made", held.few[1][0], held.f3[0], live_allocations())
+    let kept = [6]Buffer(u8) {
+        try own(40), try own(41), try own(42), try own(43), try own(44), try own(45),
+    }
+    print("kept", kept[0][0], live_allocations())
+    if late { fail Stop.Late }
+    return move kept
+}
+fn end22() -> Stop!void {
+    let held = try make22()
+    print("made", held.few[0][0])
+    print("end", live_allocations())
+}
+fn use22(late: bool) -> Stop!void {
+    let kept = try run22(late)
+    let after = try own(200)
+    let last = try own(201)
+    for i in 0..6 { assert(kept[i][0] == (40 + i) as u8) }
+    print("steps 22", kept[0][0], kept[1][0], after[0], last[0], live_allocations())
+}
+
+type Steps24 {
+    few: [2]Buffer(u8), more: [2]Buffer(u8), f0: Buffer(u8), f1: Buffer(u8), f2: Buffer(u8),
+}
+fn make24() -> Stop!Steps24 {
+    return Steps24 {
+        few: [2]Buffer(u8) { try own(1), try own(2) }, more: [2]Buffer(u8) { try own(3), try own(4) },
+        f0: try own(9), f1: try own(10), f2: try own(11),
+    }
+}
+fn run24(late: bool) -> Stop![7]Buffer(u8) {
+    let held = try make24()
+    print("made", held.few[1][0], held.f2[0], live_allocations())
+    let kept = [7]Buffer(u8) {
+        try own(40), try own(41), try own(42), try own(43), try own(44), try own(45), try own(46),
+    }
+    print("kept", kept[0][0], live_allocations())
+    if late { fail Stop.Late }
+    return move kept
+}
+fn end24() -> Stop!void {
+    let held = try make24()
+    print("made", held.few[0][0])
+    print("end", live_allocations())
+}
+fn use24(late: bool) -> Stop!void {
+    let kept = try run24(late)
+    let after = try own(200)
+    let last = try own(201)
+    for i in 0..7 { assert(kept[i][0] == (40 + i) as u8) }
+    print("steps 24", kept[0][0], kept[1][0], after[0], last[0], live_allocations())
+}
+
+type Steps98 {
+    few: [2]Buffer(u8), f0: Buffer(u8), f1: Buffer(u8), f2: Buffer(u8), f3: Buffer(u8),
+    f4: Buffer(u8), f5: Buffer(u8), f6: Buffer(u8), f7: Buffer(u8), f8: Buffer(u8), f9: Buffer(u8),
+    f10: Buffer(u8), f11: Buffer(u8), f12: Buffer(u8), f13: Buffer(u8), f14: Buffer(u8),
+    f15: Buffer(u8), f16: Buffer(u8), f17: Buffer(u8), f18: Buffer(u8), f19: Buffer(u8),
+    f20: Buffer(u8), f21: Buffer(u8), f22: Buffer(u8),
+}
+fn make98() -> Stop!Steps98 {
+    return Steps98 {
+        few: [2]Buffer(u8) { try own(1), try own(2) }, f0: try own(9), f1: try own(10), f2: try own(11),
+        f3: try own(12), f4: try own(13), f5: try own(14), f6: try own(15), f7: try own(16),
+        f8: try own(17), f9: try own(18), f10: try own(19), f11: try own(20), f12: try own(21),
+        f13: try own(22), f14: try own(23), f15: try own(24), f16: try own(25), f17: try own(26),
+        f18: try own(27), f19: try own(28), f20: try own(29), f21: try own(30), f22: try own(31),
+    }
+}
+fn run98(late: bool) -> Stop![25]Buffer(u8) {
+    let held = try make98()
+    print("made", held.few[1][0], held.f22[0], live_allocations())
+    let kept = [25]Buffer(u8) {
+        try own(40), try own(41), try own(42), try own(43), try own(44), try own(45), try own(46),
+        try own(47), try own(48), try own(49), try own(50), try own(51), try own(52), try own(53),
+        try own(54), try own(55), try own(56), try own(57), try own(58), try own(59), try own(60),
+        try own(61), try own(62), try own(63), try own(64),
+    }
+    print("kept", kept[0][0], live_allocations())
+    if late { fail Stop.Late }
+    return move kept
+}
+fn end98() -> Stop!void {
+    let held = try make98()
+    print("made", held.few[0][0])
+    print("end", live_allocations())
+}
+fn use98(late: bool) -> Stop!void {
+    let kept = try run98(late)
+    let after = try own(200)
+    let last = try own(201)
+    for i in 0..25 { assert(kept[i][0] == (40 + i) as u8) }
+    print("steps 98", kept[0][0], kept[1][0], after[0], last[0], live_allocations())
+}
+
+type Steps100 {
+    few: [2]Buffer(u8), more: [2]Buffer(u8), f0: Buffer(u8), f1: Buffer(u8), f2: Buffer(u8),
+    f3: Buffer(u8), f4: Buffer(u8), f5: Buffer(u8), f6: Buffer(u8), f7: Buffer(u8), f8: Buffer(u8),
+    f9: Buffer(u8), f10: Buffer(u8), f11: Buffer(u8), f12: Buffer(u8), f13: Buffer(u8),
+    f14: Buffer(u8), f15: Buffer(u8), f16: Buffer(u8), f17: Buffer(u8), f18: Buffer(u8),
+    f19: Buffer(u8), f20: Buffer(u8), f21: Buffer(u8),
+}
+fn make100() -> Stop!Steps100 {
+    return Steps100 {
+        few: [2]Buffer(u8) { try own(1), try own(2) }, more: [2]Buffer(u8) { try own(3), try own(4) },
+        f0: try own(9), f1: try own(10), f2: try own(11), f3: try own(12), f4: try own(13),
+        f5: try own(14), f6: try own(15), f7: try own(16), f8: try own(17), f9: try own(18),
+        f10: try own(19), f11: try own(20), f12: try own(21), f13: try own(22), f14: try own(23),
+        f15: try own(24), f16: try own(25), f17: try own(26), f18: try own(27), f19: try own(28),
+        f20: try own(29), f21: try own(30),
+    }
+}
+fn run100(late: bool) -> Stop![26]Buffer(u8) {
+    let held = try make100()
+    print("made", held.few[1][0], held.f21[0], live_allocations())
+    let kept = [26]Buffer(u8) {
+        try own(40), try own(41), try own(42), try own(43), try own(44), try own(45), try own(46),
+        try own(47), try own(48), try own(49), try own(50), try own(51), try own(52), try own(53),
+        try own(54), try own(55), try own(56), try own(57), try own(58), try own(59), try own(60),
+        try own(61), try own(62), try own(63), try own(64), try own(65),
+    }
+    print("kept", kept[0][0], live_allocations())
+    if late { fail Stop.Late }
+    return move kept
+}
+fn end100() -> Stop!void {
+    let held = try make100()
+    print("made", held.few[0][0])
+    print("end", live_allocations())
+}
+fn use100(late: bool) -> Stop!void {
+    let kept = try run100(late)
+    let after = try own(200)
+    let last = try own(201)
+    for i in 0..26 { assert(kept[i][0] == (40 + i) as u8) }
+    print("steps 100", kept[0][0], kept[1][0], after[0], last[0], live_allocations())
+}
+
+fn main() -> Stop!void {
+    try end22()
+    try use22(false)
+    use22(true) catch print("late", live_allocations())
+    try end24()
+    try use24(false)
+    use24(true) catch print("late", live_allocations())
+    try end98()
+    try use98(false)
+    use98(true) catch print("late", live_allocations())
+    try end100()
+    try use100(false)
+    use100(true) catch print("late", live_allocations())
+    print("live", live_allocations())
+}

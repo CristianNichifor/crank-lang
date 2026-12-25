@@ -1207,7 +1207,7 @@ class MemoryEmitter(FunctionEmitter):
             body = super().block(self.fn.children)
             if "destroys" in self.fn.attrs:
                 value = self.fn.attrs["params"][0]
-                body += self.destroy(self.env[value.value], value.attrs["type"], contents=True)
+                body += self.destroy(self.env[value.value], value.attrs["type"], disarm=True, contents=True)
         else:
             body += self.epilogue() + OP["return"]
         body += self.emit_unwind(0)
@@ -1485,11 +1485,15 @@ class MemoryEmitter(FunctionEmitter):
         return code
 
     def destroy(self, address, ty, dead=False, disarm=False, contents=False, plan=None):
-        """Release what `address` owns, then zero it unless `dead`.
+        """Release what `address` owns, and leave there what the caller asks for.
 
-        Zeroing lets a later destroy of the same place find nothing to free;
-        storage that is never read again (a scope's owners when it exits, a
-        released temporary) skips it, since its next use rewrites it whole."""
+        disarm: a later destroy of the same place finds nothing to free (the
+        drop after a last use, whose scope destroys the owner again). dead:
+        the storage is not read again (a scope's owners when it exits, a
+        released temporary). Neither: the owned words are zero, but the
+        elements of a fixed array are as they were, so the caller rewrites,
+        clears or forgets the place. A call of the type's function always
+        disarms (ir/destruction_functions.py), which satisfies all three."""
         plan, code = plan or self.backend.destruction.plan(ty), b""
         if plan.called(self.failing) and not contents:
             self.backend.destruction_calls.setdefault(self.fn.value, set()).add(plan.function)

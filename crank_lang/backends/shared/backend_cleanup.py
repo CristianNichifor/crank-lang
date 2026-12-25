@@ -198,7 +198,7 @@ class DestructionPlans:
         payloads = {action.tag: action.payload for action in plan.actions if isinstance(action, OnVariant)}
         if drop.attrs['tag_known']: return tags[0], payloads[tags[0]]
         if plan.always: return None, plan
-        return None, replace(plan, actions=tuple(action for action in plan.actions if not isinstance(action, OnVariant) or action.tag in tags))
+        return None, replace(plan, function=None, actions=tuple(action for action in plan.actions if not isinstance(action, OnVariant) or action.tag in tags))
 
     def calls_drop(self, ty) -> bool:
         """True when destroying ty runs a Cleanup body, so a second destruction is observable."""

@@ -1,7 +1,9 @@
 """A long destruction is one function of the program, and its text does not grow with the exits that end such a value."""
 from pathlib import Path
 import re
+import shutil
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,8 +12,10 @@ from crank_lang.backends.c.backend import CBackend  # noqa: E402
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend  # noqa: E402
 from crank_lang.frontend.frontend import compile_source  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
+from tools.checks import number_programs  # noqa: E402
 
 FIXTURE = ROOT / 'tests' / 'pass' / 'destruction-functions.crk'
+LAST_USE = ROOT / 'tests' / 'pass' / 'destruction-last-use.crk'
 
 
 CHECKS = '    try check(held.f0.len)\n    try check(held.f2.len)\n'  # one call would be inlined
@@ -74,6 +78,24 @@ class DestructionFunctionTests(unittest.TestCase):
         for name, function in found.items():
             self.assertEqual(function.children, [])  # the backends write it from the DestructionPlan
             self.assertTrue(function.attrs['params'][0].attrs['mutable'], name)
+
+    def test_the_limits_and_the_storage_of_a_value_that_ended_after_its_last_use(self):
+        source = LAST_USE.read_text(encoding='utf-8')
+        checker, faults = compile_source(source)[2:]
+        self.assertEqual(faults, [])
+        records = lower(checker).records
+        self.assertEqual([records[f'Steps{steps}'].attrs.get('destroyed_by', (None, None))[1] for steps in (22, 24, 98, 100)],
+                         [None, False, False, True])
+        expected = []
+        for few, count in ((4, 6), (3, 7), (23, 25), (22, 26)):
+            steps = 4 * few + 6 * (count - few) // 2
+            lines = [f'made 2 {few + 8} {count}', f'kept 40 {count}']
+            expected += ['made 1', 'end 0', *lines, f'steps {steps} 40 41 200 201 {count + 2}', *lines, 'late 0']
+        output = ''.join(line + '\n' for line in [*expected, 'live 0'])
+        backends = [name for name, tools in (('native', ()), ('release', ()), ('clang-wasm', ('node', 'clang', 'wasm-ld')), ('direct-wasm', ('node',)))
+                    if sys.platform == 'linux' and all(map(shutil.which, tools))]
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(number_programs.differences(source, output, [], folder, backends=backends), [])
 
     def test_an_exit_adds_a_call_and_not_a_release_for_each_closure(self):
         # A failing exit calls the function of a long destruction, and every exit that of a very long one.

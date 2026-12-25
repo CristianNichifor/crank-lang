@@ -157,10 +157,11 @@ Five other generators in `tools/checks` compare each backend with a Python model
 `closure_programs.py` (closures that are passed, forwarded and stored),
 `order_programs.py` (indexes and ranges whose operands change their base) and
 `task_sharing.py` (what tasks may share, also under the thread and address
-sanitizers). Six more do the same for one part of the language each:
+sanitizers). Seven more do the same for one part of the language each:
 `simd_programs.py` (every element type, lane count and operation of the vectors),
 `error_programs.py` (errors with data, `try`, `catch`, `defer` and cleanup),
 `arm_programs.py` (arms that several variants with fields share),
+`record_programs.py` (the end of large records, and allocations after it),
 `dyn_programs.py` (borrowed trait views), `channel_programs.py` (`core:sync` and
 cancellation, also under the thread sanitizer) and `module_programs.py` (function
 values of other modules). `tests/test_program_generators.py` runs a few seeds of each.
