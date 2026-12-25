@@ -4253,8 +4253,15 @@ right), writes wider values whole, and fails with `FillNotAscii`
 to a `ByteBuilder` and empties the scratch; growth fails with `mem.Error`
 and leaves the scratch unchanged. `append_u64(mut out, value)` needs no `Writer`:
 it appends the decimal digits to a `Buffer(u8)`, which grows in its own
-allocator; growth fails with `mem.Error` and leaves the buffer unchanged. A
-program that does not import the module emits no code from it.
+allocator; growth fails with `mem.Error` and leaves the buffer unchanged.
+`append(mut out, value)` does the same with the `Describe` of any value, of any
+length: `format.append(mut line, count)` for a `usize`, or a record described
+`from fields`. It fails with `format.AppendError`, which is `format.Error` and
+`mem.Error` together, and then `out` holds what it held. It gives `describe` 32 bytes
+at first and calls it again with twice the room as long as it fails with `NoRoom`,
+so a handwritten `describe` must pass that error on and do nothing but write.
+A `str` is described in quotes; its bare bytes are `buffer.append(mut out, text)`.
+A program that does not import the module emits no code from it.
 
 ## Text parsing library
 
