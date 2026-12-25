@@ -3154,7 +3154,8 @@ also carry none: a reused function body may have moved to other lines.
 ### Call depth
 
 The interpreter traps with R011 when a call would be the 1001st one active, counting
-`main`. Compiled backends have no counter: they reach that depth on functions
+`main`, or when the bodies of the active calls nest so deeply that together they take more
+than three million Python frames: about 600 nested statements in each of 1000 calls. Compiled backends have no counter: they reach that depth on functions
 with small frames, and how far they go beyond it depends on frame size and on
 the host's stack. In a hosted Linux executable on x86-64 or AArch64, debug or
 release, and in a native test on the same hosts, running out of stack on

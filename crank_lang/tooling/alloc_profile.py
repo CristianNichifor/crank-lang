@@ -122,9 +122,10 @@ class ProfilingInterpreter(Interpreter):
             self._reconcile()
             self._calls.pop()
 
-    def invoke(self, fn, *args, **kwargs):
+    # Named parameters: CPython keeps a call with *args on the thread's stack, not on the heap (ProgramFrames).
+    def invoke(self, fn, bindings=None, mapping=None):
         self._functions.append(fn.value)
-        try: return super().invoke(fn, *args, **kwargs)
+        try: return super().invoke(fn, bindings, mapping)
         finally:
             self._reconcile()
             self._functions.pop()
