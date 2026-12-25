@@ -3135,6 +3135,8 @@ class Checker(ViewTypes):
         # Lowering carries the root file's test blocks into the program. Only check and
         # test want them; build and run set this False so a program does not carry them.
         self.include_tests = True
+        # Whether to leave the functions of core: modules that the program does not reach, which are then in unreached.
+        self.reached_only, self.unreached = False, {}
         self.diagnostics = []
         self.warnings = []
         self.scopes = [{}]
@@ -4292,8 +4294,7 @@ class Checker(ViewTypes):
         closures.collect_templates(self)
         self.constants = {n.attrs["constant"].key: n for n in self.functions.values() if "constant" in n.attrs}
         if self.index_sink is not None: self.index_sink.bodies()
-        # A call to an instance-checked generic appends its copy, which this loop reaches.
-        for n in self.program.children:
+        for n in self.bodies():
             if n.kind in {"fn", "test"} and n.value not in self.imported:
                 self.handler_names = set(); self.failed_catches = set()
                 self.scopes = [{}]; self.caps = []; self.loop = 0; self.loop_labels = []; self.unsafe_depth = 0
@@ -4434,6 +4435,31 @@ class Checker(ViewTypes):
             except Fault as error: self.diagnostics.append(error.diagnostic)
             else: distinct_types.erase(self)
         return self.diagnostics
+    def bodies(self):
+        """The declarations to check: all, or without the functions of core: modules that no checked body names.
+
+        No mistake of the program can lie in one of those, and the tests of the library check them.
+        An impl is found by its type, a key policy uses its functions and a constant is always
+        computed, so none of these is left out."""
+        from crank_lang.frontend.error_handlers import nodes_of
+        found = self.program.children  # a call to an instance-checked generic appends its copy, which is checked as well
+        if not self.reached_only:
+            yield from found
+            return
+        library = {n.value for n in found if n.kind == "fn" and n.attrs.get("core_module") and n.attrs["module_id"] != 0
+                   and n.attrs.keys().isdisjoint(("trait_impl", "trait_dispatch", "constant"))}
+        for policy in self.records.values(): library -= {policy.attrs.get("key_policy_hash"), policy.attrs.get("key_policy_equal")}
+        self.unreached = {name: self.functions[name] for name in library}
+        reached, index = [], 0
+        while reached or index < len(found):
+            if index < len(found):
+                declaration = found[index]
+                index += 1
+                if declaration.value in library: continue
+            else: declaration = reached.pop()
+            yield declaration
+            for node in nodes_of(declaration.children):
+                if type(node.value) is str and node.value in self.unreached: reached.append(self.unreached.pop(node.value))
     def check_literal_match(self, n):
         info = n.attrs["literal_match"]; body = n.attrs["body"]; arms = info["arms"]
         self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])

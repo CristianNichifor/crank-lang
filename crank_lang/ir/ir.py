@@ -737,7 +737,7 @@ class Lowerer:
         with phase("specialization"):
             include_tests = getattr(self.checker, "include_tests", True)
             for name, fn in self.checker.functions.items():
-                if fn.attrs.get("test_only") and not include_tests: continue
+                if fn.attrs.get("test_only") and not include_tests or name in self.checker.unreached: continue
                 if fn.attrs.get("foreign"):
                     symbol = fn.attrs["c_symbol"]
                     signature = (tuple(p.attrs["type"] for p in fn.attrs["params"]), fn.attrs["return"])

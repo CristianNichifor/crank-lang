@@ -1463,7 +1463,8 @@ def run_command(folders, words=None, stored=None):
         if owned:
             from crank_lang.frontend.modules import _compile_path_owned
             ast = None
-            checker, diagnostics, sources = _compile_path_owned(args.file, target=target, platform=platform)
+            checker, diagnostics, sources = _compile_path_owned(args.file, target=target, platform=platform,
+                                                                reached_only=not args.explain_generics)
         else: ast, checker, diagnostics, sources = compile_path(args.file, target=target, platform=platform)
         if args.command == "check": diagnostics = check_target_imports(checker, diagnostics, target)
         diagnostics = unsafe_policy(args, checker, diagnostics)

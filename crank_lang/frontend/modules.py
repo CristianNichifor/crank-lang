@@ -1621,7 +1621,7 @@ class ModuleLoader:
     def public_names(self):
         """The exported declarations of every module of the program, as the program names them."""
         return frozenset(name for public in self.modules.values() for name in public.values())
-    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None):
+    def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None, reached_only=False):
         from crank_lang.frontend.instance_chains import release_owner
         from crank_lang.support.compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
@@ -1630,6 +1630,7 @@ class ModuleLoader:
         checker.source_collections = self.collection_table()
         checker.public_names = self.public_names()
         checker.index_sink = index_sink
+        checker.reached_only = reached_only
         if imported is not None: checker.imported = imported
         checker.source_inputs = dict(self.sources)
         checker.source_byte_digests = dict(self.byte_digests)
@@ -1660,13 +1661,14 @@ def compile_path(path, *, parse_cache=None, target=None, platform=None):
     return ModuleLoader(parse_cache=parse_cache, target=target, platform=platform).load(path)
 
 
-def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None, platform=None, *, compiler_jobs=1):
+def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None, platform=None, *, compiler_jobs=1, reached_only=False):
     """Check a fresh no-cache parse whose AST the caller never sees.
 
     Generic data expansion may consume the parser's declaration graphs, as
     on the unexposed session path. The caller must lower the checker once
     with owned lowering and then discard it. compiler_jobs is an experiment: the
-    most processes that may parse, this one included.
+    most processes that may parse, this one included. reached_only leaves out the functions of core:
+    modules that the program does not reach, for a caller that wants its diagnostics alone.
     """
     loader = ModuleLoader(target=target, platform=platform)
     loader.library_name = library_name
@@ -1677,6 +1679,6 @@ def _compile_path_owned(path, implicit_modules=(), library_name=None, target=Non
         with ParallelParse(path, workers=compiler_jobs - 1, target=target, platform=platform) as loader.parse_cache:
             program = loader.discover(path, implicit_modules)
         loader.parse_cache = None  # checking takes this for a load without a cache
-    checker, diagnostics = loader.check(program, _owned_generic_data=True)
+    checker, diagnostics = loader.check(program, _owned_generic_data=True, reached_only=reached_only)
     checker.implicit_symbols = loader.implicit_symbols
     return checker, diagnostics, loader.sources
