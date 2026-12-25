@@ -153,6 +153,19 @@ class NativeArchiveTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 native_build.foreign_object_inputs([path])
 
+    def test_an_object_cannot_ask_the_linker_for_a_library_that_nobody_named(self):
+        body = 'int32_t foreign_value(int32_t x) {return x;}\n'
+        plain = self.object(body, 'plain')
+        asks = self.object('#pragma comment(lib, "z")\n' + body, 'asks')
+        options = self.root / 'options.o'
+        assembly = self.root / 'options.s'
+        assembly.write_text('.section ".linker-options","e",@llvm_linker_options\n.asciz "lib"\n.asciz "z"\n')
+        subprocess.run([CLANG, '-c', str(assembly), '-o', str(options)], check=True, capture_output=True, timeout=30)
+        self.assertEqual(len(native_build.foreign_object_inputs([plain])), 1)
+        for path in (asks, options, self.archive('both.a', plain, asks)):
+            with self.subTest(path=path.name), self.assertRaisesRegex(ValueError, 'further library or option'):
+                native_build.foreign_object_inputs([path])
+
     @staticmethod
     def _raw_member(name, content):
         """Write a GNU ar member around unvalidated bytes for negative cases."""
