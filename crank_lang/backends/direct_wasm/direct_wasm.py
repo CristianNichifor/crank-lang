@@ -309,7 +309,7 @@ class DirectWasmBackend:
         self.needs_allocator = self.needs_enlarge = False
         self.enlarge_alignments = set()  # the heap alignments (0: none above 16) of the buffers that grow
         self.identity_global = None
-        self.destruction = DestructionPlans(self.ir.records)
+        self.destruction = DestructionPlans(self.ir.records, self.ir.functions)
         self.allocator = None
         self.trap_texts = {}
         self.trap_pool = bytearray()

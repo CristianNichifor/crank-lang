@@ -112,8 +112,10 @@ class DestructionPlan:
 
 class DestructionPlans:
     """Cached plans for an immutable set of concrete IR records."""
-    def __init__(self, records=None):
+    def __init__(self, records=None, functions=None):
+        """functions: those of the program of a backend; a destruction whose function is not there stays in place."""
         self.records = records if records is not None else {}
+        self.functions = functions
         self._plans = {}
         self._drops = {}
         self._active = set()
@@ -179,7 +181,9 @@ class DestructionPlans:
             drop = record.attrs.get('drop')
             if isinstance(drop, str):
                 actions, owns = (CallDrop(drop), *actions), True
-            return DestructionPlan(ty, owns, actions, *record.attrs.get('destroyed_by', ()))
+            called = record.attrs.get('destroyed_by', ())
+            if called and self.functions is not None and called[0] not in self.functions: called = ()
+            return DestructionPlan(ty, owns, actions, *called)
         if ty.name in _WITHOUT_DESTRUCTION:
             return DestructionPlan(ty, False)
         if ty.name == 'fn' and ty.size is None:

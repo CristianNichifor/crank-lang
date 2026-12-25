@@ -131,20 +131,26 @@ def reached_program(ir, keep=(), graph=None):
     if not roots:
         return ir
     callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get('callback')]
-    reached = (graph or HostUses(ir)).reachable([*roots, *callbacks, *keep])
+    graph = graph or HostUses(ir)
+    reached = graph.reachable([*roots, *callbacks, *keep])
     destroying = destruction_functions(ir, reached)
     if len(reached) + len(destroying) == len(functions):
         return ir
-    if destroying: reached |= destruction_functions(ir, reached, _records_named(ir, reached))
+    if destroying: reached |= destruction_functions(ir, reached, _records_named(ir, reached, graph.made))
     return replace(ir, functions={name: fn for name, fn in functions.items() if name in reached},
                    task_functions=ir.task_functions & reached)
 
 
-def _records_named(ir, names):
-    """The records and enums of the values in these functions, with those that their fields hold."""
+def _records_named(ir, names, made):
+    """The records and enums that these functions take, return or make in a literal, with those that their fields hold.
+
+    A value of another type can only be a part of one that a container of these holds, which names its type as well."""
     found, seen = set(), set()
-    pending = [ty for name in names for node in nodes_of(ir.functions[name])
-               for ty in node.attrs.values() if type(ty) is Ty]
+    pending = [Ty(name) for function in names if function in made for name in made[function]]
+    for name in names:
+        attrs = ir.functions[name].attrs
+        pending.append(attrs['return'])
+        pending.extend(param.attrs['type'] for param in attrs['params'])
     while pending:
         ty = pending.pop()
         if ty in seen: continue

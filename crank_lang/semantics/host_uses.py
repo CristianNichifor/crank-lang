@@ -50,7 +50,7 @@ ALSO_REACHED = {"host_process_inherit": ("input", "output")}
 # edge that no pass marks is charged: a missing mark can only refuse too much.
 _CLOSURE, _TYPE, _VALUE = "closure", "type", "value"
 # The only nodes that name a function or a use themselves; every other node is read for its kind and its parts.
-_NAMING_NODES = frozenset({"unsafe", "function_ref", "c_function", "call"})
+_NAMING_NODES = frozenset({"unsafe", "function_ref", "c_function", "call", "record", "variant"})  # a function, a use or a type
 
 
 class _Edge:
@@ -69,6 +69,7 @@ class HostUses:
         self.ir = ir
         self.drops = DropCalls(ir)
         self.known = {}
+        self.made = {}  # function -> the records and enums that its literals make
 
     def direct(self, name):
         """({use: (host function, node)}, [edges]) of one function, in source order."""
@@ -92,7 +93,8 @@ class HostUses:
             if kind not in known_nodes: uses.setdefault(UNKNOWN, (kind, node))
             if kind in _NAMING_NODES:
                 target = None
-                if kind == "unsafe": uses.setdefault("unsafe", ("unsafe", node))
+                if kind == "record" or kind == "variant": self.made.setdefault(function.value, set()).add(attrs["resolved"].name)
+                elif kind == "unsafe": uses.setdefault("unsafe", ("unsafe", node))
                 elif kind == "function_ref": target = node.value
                 elif kind == "c_function": target = attrs["callee"]
                 elif kind == "call" and not attrs.get("indirect"): target = call_parts(node)[0]
