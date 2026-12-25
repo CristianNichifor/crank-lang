@@ -246,6 +246,10 @@ pub fn check(tree: ref trees.Tree, root: usize, names: mut Names) -> Failure!voi
         if place_of(names, trees.text_of(tree, node)) != at or names.waits[at] { continue }
         let held = element(tree, names, declared)
         let kind = trees.kind_of(tree, held)
+        // The compiler's own names of [N]T and []T.
+        if types.is_named(tree, held, "array") or types.is_named(tree, held, "slice") {
+            fail refusal.Refusal.ConstantUnknown { token: trees.token_of(tree, node) as u32, of: held as u32 }
+        }
         let owner = kind == trees.Kind.TypeName and is_owner(trees.text_of(tree, held))
         let owning = kind == trees.Kind.TypeApplied and (trees.text_of(tree, held) == "Buffer" or trees.text_of(tree, held) == "Slab")
         let borrowed = kind == trees.Kind.TypeRef or (kind == trees.Kind.TypeSlice and !is_bytes(tree, names, held))

@@ -81,6 +81,7 @@ test "a message names what was expected and what was found" {
 test "what the compiler refuses before it checks types is refused" {
     assert(try refuses("const A: u8 = 200 + 56", 1, 19, "E706: Constant evaluation gives 256, outside u8"))
     assert(try refuses("type A = B\ntype B = A", 2, 1, "E709: Type alias A refers to itself"))
+    assert(try refuses("const A: [2]array = 1", 1, 7, "E102: Unknown type array"))
     assert(try refuses("trait T { fn f(x: Self) }\nimpl T for u8 {\n    fn g(x: Self) {}\n}", 3, 5, "E222: Trait T has no method g"))
 }
 

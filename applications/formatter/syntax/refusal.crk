@@ -25,6 +25,7 @@ pub error Refusal {
     ConstantNumber { token: u32, name: u32 } = "E705: Constant % is not an integer",
     // A token and the node of a type.
     TypeArgument { token: u32, of: u32 } = "E130: []% cannot be written as a compile-time argument",
+    ConstantUnknown { token: u32, of: u32 } = "E102: Unknown type %",
     ConstantOwner { token: u32, of: u32 } = "E708: A constant cannot hold the owning or capability type %",
     ConstantToken { token: u32, of: u32 } = "E708: A constant cannot hold a %: ",
     ConstantType { token: u32, of: u32 } = "E705: Constants of type % are not supported; use an integer, bool, str, record or enum",
