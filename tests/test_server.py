@@ -184,18 +184,43 @@ class Launcher(unittest.TestCase):
         self.assertIn("--max-connections 1000 needs 1064 open descriptors, and the hard limit is 500", done.stderr)
 
     @unittest.skipUnless(LINUX, "needs Linux")
-    def test_a_signal_while_the_program_starts(self):
-        """It stops the program that has just started, and does not leave it behind."""
-        made = []
+    def test_signals_at_any_point_of_a_launch(self):
+        """While the program starts, while it runs, and again and again while it is being stopped: it is never left behind."""
+        for stop_timeout, script, expected in (
+                (None, "signal.pause()", -signal.SIGKILL),
+                # It ends itself, with a status of its own.
+                (LONG, "signal.signal(15, lambda *_: sys.exit(7)); print(flush=True); signal.pause()", 7)):
+            for early in (False, True):
+                with self.subTest(stop_timeout=stop_timeout, early=early):
+                    made, stops = [], _listen.Stops()
+                    for number in (signal.SIGTERM, signal.SIGINT):
+                        self.addCleanup(signal.signal, number, signal.signal(number, stops))
 
-        def start(*_):
-            made.append(subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"]))
-            signal.raise_signal(signal.SIGTERM)
-            return made[0]
-        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number)))
-        with mock.patch.object(_listen, "start", start), socket.socket() as listener, self.assertRaises(SystemExit) as ended:
-            _listen.launch("program", [], ".", listener, "", None)
-        self.assertEqual((ended.exception.code, made[0].returncode), (128 + signal.SIGTERM, -signal.SIGKILL))
+                    class Child(subprocess.Popen):
+                        def wait(self, timeout=None):
+                            # Python hears of a signal at its next step, so these come at each step of the end.
+                            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGTERM): signal.raise_signal(number)
+                            return super().wait(timeout)
+
+                    def start(*_):
+                        made.append(Child([sys.executable, "-c", "import signal, sys; " + script], stdout=subprocess.PIPE))
+                        if stop_timeout: made[0].stdout.readline()
+                        if early: signal.raise_signal(signal.SIGTERM)
+                        return made[0]
+                    status = None
+                    with mock.patch.object(_listen, "start", start), socket.socket() as listener:
+                        try: status = _listen.launch("program", [], ".", listener, "", None, stop_timeout=stop_timeout, stops=stops)
+                        except SystemExit as ended: status = ended.code
+                    first = signal.SIGTERM if early else signal.SIGINT
+                    self.assertEqual((status, made[0].returncode), (7 if stop_timeout else 128 + first, expected))
+
+    @unittest.skipUnless(LINUX, "needs Linux")
+    def test_only_the_first_signal_ends_what_comes_before_the_program(self):
+        stops = _listen.Stops()
+        with self.assertRaises(SystemExit) as ended: stops(signal.SIGINT)
+        self.assertEqual(ended.exception.code, 128 + signal.SIGINT)
+        # The build folder is given back in peace.
+        stops(signal.SIGTERM)
 
     def test_one_listener_for_one_module(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -256,6 +281,19 @@ class Launch(unittest.TestCase):
             slow.close()
             half.close()
             self.assertEqual((launcher.wait(timeout=LONG), launcher.stderr.read()), (0, ""))
+
+    def test_two_signals_at_the_same_moment(self):
+        """The launcher finds both at once, as when it was not running for a while. The answer still goes out whole."""
+        for pair in ((signal.SIGTERM, signal.SIGINT), (signal.SIGINT, signal.SIGTERM)):
+            with self.subTest(pair=pair), self.launched("--stop-timeout", str(LONG)) as (launcher, port), connect(port) as slow:
+                slow.sendall(b"big 9000000\n")
+                self.assertEqual(slow.recv(1), b"b")
+                launcher.send_signal(signal.SIGSTOP)
+                for number in pair: launcher.send_signal(number)
+                launcher.send_signal(signal.SIGCONT)
+                self.assertEqual(len(answer(slow)), 8999999)
+                slow.close()
+                self.assertEqual((launcher.wait(timeout=LONG), launcher.stderr.read()), (0, ""))
 
     def test_a_program_that_does_not_stop_is_killed(self):
         with self.launched("--stop-timeout", "0.5") as (launcher, port), connect(port) as peer:
