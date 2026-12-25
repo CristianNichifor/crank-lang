@@ -1,8 +1,15 @@
 # A listener: services that stay up
 
-Status: decisions 1 to 3 of section 10 are approved, and **slices L1 and L2 are built** (native; [reference](../reference/listener.md); section 11 says what differs from the
-text below). L3 to L8 are not approved and not built: `finish`, `finish_peer`, `Stopping`, `accept_until`, `--client-idle` and `--stop-timeout` in the programs and tables below do
-not exist. Programs 1.1 and 1.2 first ran in a prototype on a copy of 8100bc03 (native, Linux, 2026-12-25); section 9 says what that proved. The gaps are entries 1 to 4 and 7 of the gap list of the HTTP service, shown again on this base: E144, E331 and E172 are still reported.
+Status: partly built.
+
+- Built: slices L1 and L2, native only: `core:listener` and `crank-stream --listen`, with the permission `listen` off by
+  default ([reference](../reference/listener.md)). Section 11 says what differs from the text below. The
+  [HTTP service](../../applications/http_service/README.md) uses them. Not run on macOS or Windows yet.
+- Not built: L3 to L8, which are not approved: `finish`, `finish_peer`, `Stopping`, `accept_until`, `--client-idle` and
+  `--stop-timeout` in the programs and tables below do not exist.
+
+Decisions 1 to 3 of section 10 are approved. Programs 1.1 and 1.2 first ran in a prototype on a copy of 8100bc03 (native, Linux, 2026-12-25);
+section 9 says what that proved. The gaps are entries 1 to 4 and 7 of the gap list of the HTTP service, shown again on this base: E144, E331 and E172 are still reported.
 
 ## 1. What a service looks like
 
