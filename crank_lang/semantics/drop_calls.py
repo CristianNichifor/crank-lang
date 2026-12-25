@@ -136,6 +136,7 @@ def _unmark(body, drops, verdicts, warnings):
                                    "with task.sequential() the scope says that it wants one after the other"))
 
 
+PROGRAM_START = "host_process_"  # a text without it starts none by itself
 _PROGRAM_STARTS = frozenset({"host_process_run", "host_process_inherit", "host_process_pipeline", "host_process_start"})
 
 
@@ -143,16 +144,37 @@ def _starts_program(call, ir):
     """Whether this spawned call, or a function given to it, can reach the start of another program."""
     pending, seen = [call], set()
     while pending:
-        start = pending.pop()
-        for node in (start, *_nodes(start)):
-            name = node.value if node.kind == "function_ref" else ir.call_parts(node)[0] if node.kind == "call" and not node.attrs.get("indirect") else None
+        for name in _named_functions(pending.pop(), ir):
             if name in _PROGRAM_STARTS: return True
             if name not in ir.functions or name in seen: continue
             seen.add(name)
             if name in ir.imported:
-                if "process" in ir.imported[name].host: return True
+                if ir.imported[name].starts_program: return True
             else: pending.append(ir.functions[name])
     return False
+
+
+def _named_functions(start, ir):
+    """What this node and those in it call by name or pass on as a function."""
+    for node in (start, *_nodes(start)):
+        if node.kind == "function_ref": yield node.value
+        elif node.kind == "call" and not node.attrs.get("indirect"): yield ir.call_parts(node)[0]
+
+
+def program_starters(ir):
+    """The functions of ir that can reach the start of another program, as _starts_program finds it for one call."""
+    callers, pending = {}, []
+    for name, function in ir.functions.items():
+        if name in ir.imported:
+            if ir.imported[name].starts_program: pending.append(name)
+            continue
+        for called in _named_functions(function, ir): callers.setdefault(called, set()).add(name)
+    pending += _PROGRAM_STARTS
+    found = set()
+    while pending:
+        for caller in callers.get(pending.pop(), ()):
+            if caller not in found: found.add(caller); pending.append(caller)
+    return found
 
 
 def _spawn_on_caller(call, drops, verdicts):
@@ -170,6 +192,7 @@ def why_on_caller(roots, drops, verdicts):
         while pending and reason is None:
             name, destroyed = pending.pop()
             function = drops.ir.functions.get(name)
+            if name in drops.ir.imported and drops.ir.imported[name].starts_program: reason = "it starts a program in another module"; break
             if function is None or function.attrs.get("using"): reason = "it calls a function that is not known here"; break
             reached = [(drop, node.token.line) for drop, node in drops.of_function(function).items()]
             for node in _nodes(function):

@@ -14,6 +14,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+from crank_lang.frontend.lockfile import lock_command  # noqa: E402
+from crank_lang.incremental.module_cache import check_cached  # noqa: E402
 from crank_lang.incremental.module_faults import FaultStore, Refused  # noqa: E402
 from crank_lang.incremental.module_store import WholeProgram  # noqa: E402
 from crank_lang.tooling.check_watch import _as_a_new_process  # noqa: E402
@@ -134,6 +136,90 @@ CASES = {
 }
 
 
+STARTS = '''import "core:byte_builder"
+import "core:host" as host_api
+import "core:process"
+pub error Failure { include process.Error, include host_api.Error, include task.Error }
+pub fn once(access: ref host_api.ProcessAccess) -> Failure!i32 {
+    mut heap = system_allocator()
+    let command = try process.command(mut heap, "true")
+    mut output = try byte_builder.new(mut heap)
+    mut errors = try byte_builder.new(mut heap)
+    return try process.run(access, command, mut output, mut errors)
+}
+pub fn says(access: ref host_api.ProcessAccess) -> Failure!i32 {
+    print("only output")
+    return 0
+}
+'''
+PASSED_ON = """import low.{Failure, once}
+import "core:host" as host_api
+import "core:process"
+pub fn again(access: ref host_api.ProcessAccess) -> Failure!i32 { return try once(access) }
+"""
+SCOPE = """import "core:host" as host_api
+import "core:process"
+fn main(host: Host) -> Failure!void {
+    try task_scope group = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn group, once(host.process)
+        let b = try spawn group, once(host.process)
+    }
+}
+"""
+LOUD = """import "base:cleanup"
+pub type Loud { n: i32 }
+impl cleanup.Cleanup for Loud { fn cleanup(self: mut Loud) { print(self.n) } }
+pub fn loud() -> Loud { return Loud { n: 1 } }
+"""
+RAW = """import "base:ptr"
+pub fn load(i: usize) -> i32 {
+    let a = [2]i32 { 4, 5 }
+    unsafe {
+        let p = ptr.of(ref a)
+        return ptr.read(ptr.offset(p, i))
+    }
+}
+"""
+
+# name -> (the program, the codes of its warnings, an edit of one module: (file, what is replaced, by what, the codes then))
+WARNED = {
+    "tasks that start programs": ({"low": STARTS, "main": "import low.{Failure, once}\n" + SCOPE}, ["W300"],
+                                  ("low", "return try process.run(access, command, mut output, mut errors)", "return 1", [])),
+    "tasks that do not yet": ({"low": STARTS, "main": "import low.{Failure, once, says}\n" + SCOPE.replace("once(", "says(")}, [],
+                              ("low", "    print(\"only output\")\n    return 0", "    return try once(access)", ["W300"])),
+    "tasks that start programs two modules away": (
+        {"low": STARTS, "middle": PASSED_ON, "main": "import low.{Failure}\nimport middle.{again}\n" + SCOPE.replace("once(", "again(")}, ["W300"],
+        ("middle", "return try once(access)", "return 2", [])),
+    "one task that does not": ({"low": STARTS, "main": "import low.{Failure, once, says}\n" + SCOPE.replace("let b = try spawn group, once(", "let b = try spawn group, says(")}, [],
+                               ("main", "says(host", "once(host", ["W300"])),
+    "an imported type with a cleanup": ({"low": LOUD, "main": "import low.{loud}\nfn main() {\n    let a = loud()\n    print(1)\n}\n"}, ["W330"],
+                                        ("low", "impl cleanup.Cleanup for Loud { fn cleanup(self: mut Loud) { print(self.n) } }\n", "", [])),
+    "a record of such a type": ({"deep": LOUD, "low": "import deep.{Loud, loud}\npub type Held { a: Loud }\npub fn held() -> Held { return Held { a: loud() } }\n",
+                                 "main": "import low.{held}\nfn main() {\n    let a = held()\n    print(1)\n}\n"}, ["W330"],
+                                ("main", "    print(1)\n", "    print(a.a.n)\n", [])),
+    "one copy of a generic function in two modules": (
+        {"deep": LOUD + "pub fn drops(comptime T: Type, value: T) {\n    let held = move value\n    print(1)\n}\n", "low": "import deep.{drops, loud, Loud}\npub fn low() { drops(Loud, loud()) }\n",
+         "main": "import deep.{drops, loud, Loud}\nimport low.{low}\nfn main() {\n    low()\n    drops(Loud, loud())\n}\n"}, ["W330"],
+        ("low", "drops(Loud, loud())", "print(2)", ["W330"])),
+    "unsafe code in an import": ({"low": RAW, "main": "import low.{load}\nfn main() {\n    unsafe { print(load(0)) }\n}\n"}, ["W378", "W370"],
+                                 ("low", "ptr.offset(p, i)", "p", ["W370"])),
+}
+LOCKED = '[collections]\nlib = "lib"\n'
+PRINTS = "pub fn act() { print(1) }\n"
+QUIET = "pub fn act() { }\n"
+ACTS = 'import "lib:low" as low\nfn main() { low.act() }\n'
+UNSAFE = 'import "base:ptr"\npub fn act() {\n    let x = 1\n    unsafe { assert(ptr.read(ptr.of(ref x)) == 1) }\n}\n'
+# name -> (crank.toml, the program, the code of its fault, the file and the text that are without it)
+REFUSED = {
+    "a use without permission": (LOCKED + "[permissions]\nproject = []\nlib = []\n", {"lib/low": PRINTS, "main": ACTS}, "E410", ("lib/low", QUIET)),
+    "a use two modules away": (LOCKED + "[permissions]\nproject = []\nlib = []\n",
+                               {"lib/deep": PRINTS.replace("act", "deep"), "lib/low": "import deep.{deep}\npub fn act() { deep() }\n", "main": ACTS}, "E410",
+                               ("lib/deep", QUIET.replace("act", "deep"))),
+    "a use of the project": ("[permissions]\nproject = []\n", {"low": PRINTS, "main": "import low.{act}\nfn main() { act() }\n"}, "E410", ("low", QUIET)),
+    "unsafe without permission": (LOCKED, {"lib/low": UNSAFE, "main": ACTS}, "E805", ("lib/low", QUIET)),
+}
+
+
 LEFT = {"two traits of one name for one type"}  # to the ordinary check, which sees all modules
 
 
@@ -156,11 +242,21 @@ def taken_apart(path, folder, seed, modules=(2, 3), edits=True):
         if files is None: continue
         held = Path(tempfile.mkdtemp(dir=folder)).resolve()
         for file, text in files.items(): (held / file).write_text(text)
-        store = FaultStore(held / "main.crk")
-        yield *compared(store, held / "main.crk"), files
+        store, ordinary = FaultStore(held / "main.crk"), whole(held / "main.crk")
+        yield *compared(store, held / "main.crk", ordinary), files
+        for _ in range(2):  # written, then read
+            found = cached(held / "main.crk", held / "cache")
+            yield "whole" if found is None else "ok", None if found is None or found == ordinary[1:3] else (found, ordinary[1:3]), files
         for file in sorted(files) if edits else ():
             (held / file).write_text("// moved\n" + files[file])
             yield *compared(store, held / "main.crk"), files
+
+
+def cached(entry, folder):
+    """The warnings of check --cache on, or None when it asks the ordinary check."""
+    _as_a_new_process()
+    found, _ = check_cached(entry, folder)
+    return None if found is None else (found.diagnostics, found.warnings)
 
 
 class UnnamedImportTests(unittest.TestCase):
@@ -170,8 +266,9 @@ class UnnamedImportTests(unittest.TestCase):
         self.folder = Path(held.name).resolve()
 
     def test_the_language_server_answers_as_the_ordinary_check(self):
-        for name in ("a loop", "a loop two modules away", "== of a trait of the program", "a supertrait of a bound", "the end of a scope"):
-            files, wrong = CASES[name]
+        names = "a loop", "a loop two modules away", "== of a trait of the program", "a supertrait of a bound", "the end of a scope"
+        warned = {name: (files, {"": edit[:3]}) for name, (files, _, edit) in WARNED.items() if "generic" not in name}
+        for name, (files, wrong) in {**{name: CASES[name] for name in names}, **warned}.items():
             steps = [("open", "main", None), *(step for file, old, new in wrong.values() for step in (
                 ("open", file, None), ("change", file, files[file].replace(old, new)), ("change", file, files[file]), ("save", file, None)))]
             said = []
@@ -193,6 +290,53 @@ class UnnamedImportTests(unittest.TestCase):
                 said[answer] += 1
                 with self.subTest(path.name, files=files): self.assertIsNone(differs)
         self.assertGreater(min(said["ok"], said["fault"]), 10, said)
+
+    def answers(self, store, entry, cache):
+        """The codes that the ordinary check gives, after a comparison with the session and with the files of --cache on, written and read."""
+        ordinary = whole(entry)
+        said, differs = compared(store, entry, ordinary)
+        self.assertIsNone(differs)
+        for _ in range(2):
+            found = cached(entry, cache)
+            if found is not None: self.assertEqual(found, tuple(ordinary[1:3]))
+            else: self.assertTrue(ordinary[1] or said == "whole")
+        return [diagnostic.code for diagnostic in (*ordinary[1], *ordinary[2])]
+
+    def test_warnings_that_depend_on_an_import(self):
+        for name, (files, codes, (edited, old, new, then)) in WARNED.items():
+            folder = Path(tempfile.mkdtemp(dir=self.folder)).resolve()
+            entry, cache = folder / "main.crk", folder / "cache"
+            for file, text in files.items(): (folder / f"{file}.crk").write_text(text)
+            store = FaultStore(entry)
+            with self.subTest(name):
+                self.assertIn(old, files[edited])
+                self.assertEqual(self.answers(store, entry, cache), codes)
+                self.assertIsInstance(store.check_resident().warnings, list)  # not left to the ordinary check
+                (folder / f"{edited}.crk").write_text(files[edited].replace(old, new))
+                self.assertEqual(self.answers(store, entry, cache), then)
+                (folder / f"{edited}.crk").write_text("// moved\n" + files[edited])
+                self.assertEqual(self.answers(store, entry, cache), codes)
+
+    def test_permissions_and_pins_of_an_import(self):
+        def lock(): self.assertEqual(lock_command(folder, out=lambda line: None), 0)
+        for name, (config, files, code, (edited, sound)) in REFUSED.items():
+            folder = Path(tempfile.mkdtemp(dir=self.folder)).resolve()
+            entry, cache = folder / "main.crk", folder / "cache"
+            (folder / "lib").mkdir()
+            (folder / "crank.toml").write_text(config)
+            for file, text in files.items(): (folder / f"{file}.crk").write_text(text)
+            with self.subTest(name):
+                if "[collections]" in config: lock()
+                store = FaultStore(entry)
+                self.assertEqual(self.answers(store, entry, cache), [code])
+                (folder / f"{edited}.crk").write_text(sound)
+                if "[collections]" in config:
+                    self.assertEqual(self.answers(store, entry, cache), ["E802"])
+                    lock()
+                self.assertEqual(self.answers(store, entry, cache), [])
+                (folder / f"{edited}.crk").write_text(files[edited])
+                if "[collections]" in config: lock()
+                self.assertEqual(self.answers(store, entry, cache), [code])
 
     def programs(self):
         for name, (files, wrong) in CASES.items():

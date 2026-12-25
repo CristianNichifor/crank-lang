@@ -16,6 +16,7 @@ from crank_lang.ir.ir import _lower_owned_fresh
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.semantics.affine import Affine
 from crank_lang.semantics.arena_provenance import summaries_without_allocators
+from crank_lang.semantics.drop_calls import PROGRAM_START, program_starters
 from crank_lang.semantics.host_uses import HostUses, module_calls
 from crank_lang.semantics.interface_facts import ImportedFunction, borrow_facts
 from crank_lang.semantics.module_interface import DECLARATIONS, PlainData, compiled_by_importers, digest, without_body
@@ -127,7 +128,7 @@ class CheckedModule(PlainData):
             except Fault:
                 self.warnings = checker.warnings
                 raise
-        self._infer(ir, permissions)
+        self._infer(ir, permissions, program_starters(ir) if self.analysed and unit._spells((PROGRAM_START,)) else ())
         self.warnings = checker.warnings
         # The interpreter, which crank check asks last, refuses these programs by their whole tree.
         if ir.source_native_only_token is not None: raise WholeProgram("native only")
@@ -176,7 +177,7 @@ class CheckedModule(PlainData):
         self.makes_arenas = provenance is not None and any(summary.constructs - {"system"} for summary in provenance.summaries.values())
         self.memory = provenance.summaries if provenance is not None else summaries_without_allocators(ir, [name for name in self.analysed if name in ir.functions])
 
-    def _infer(self, ir, permissions):
+    def _infer(self, ir, permissions, starters):
         from crank_lang.frontend.key_policies import allowed_calls
         from crank_lang.ir.descriptor_results import projection_summary
         names = [name for name in self.analysed if name in ir.functions]
@@ -187,7 +188,7 @@ class CheckedModule(PlainData):
             self.imported[name] = ImportedFunction(
                 None if origins is None else tuple(origins), self.memory[name], brands.requirements[name], frozenset(brands.results[name]),
                 frozenset(brands.clears[name]), tuple(graph.charged([name])) if permissions else (), name in allowed,
-                projection_summary(ir, name) if origins else (), ir.tokens_apart.get(name, ()))
+                projection_summary(ir, name) if origins else (), ir.tokens_apart.get(name, ()), name in starters)
         # Who calls what, for the rules of [permissions]: they are about the whole program.
         if permissions: self.calls = module_calls(graph, _BUNDLED_FOLDERS)
 
@@ -213,7 +214,7 @@ class CheckedModule(PlainData):
         facts, held = self.imported.get(name), {"declared": self.data(self.forms[name])}
         if facts is None: return held
         return {**held, "borrow": self.data(borrow_facts(facts.origins, facts.memory, facts.slabs, facts.ids, facts.clears, facts.projections, facts.apart)),
-                "host": list(facts.host), "key_policy": facts.key_policy}
+                "host": list(facts.host), "key_policy": facts.key_policy, "starts_program": facts.starts_program}
 
     def declares_the_same(self, new):
         """Whether importers find in another check of this module the declarations of this one. What the compiler infers is left out."""
