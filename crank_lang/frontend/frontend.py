@@ -4063,6 +4063,7 @@ class Checker(ViewTypes):
                     else "Pass task.sequential() or task.parallel(host)." if want == TASK_EXECUTOR
                     else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want.name in _VIEWED_NAMES and want.elem == _BYTE_VIEW.elem
                     else "" if want.name in _VIEWED_NAMES or got.name in _VIEWED_NAMES
+                    else self.copy_hint(want, got) if "ref" in {want.name, got.name}
                     else "Use an explicit 'as' conversion if appropriate.")
             if node.kind == "name" and want.name in INTEGER_RANGES and want.elem is None:
                 start = next((scope[node.value].literal_start for scope in reversed(self.scopes) if node.value in scope), None)
@@ -4071,6 +4072,10 @@ class Checker(ViewTypes):
             nominal = lambda ty: ty.size if ty in {TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_INSTANT, TIME_DURATION} else ty
             expected, found = self.distinct_names(nominal(want), nominal(got))
             self.fail("E103", f"Expected {expected}, found {found}", node, hint)
+    def copy_hint(self, want, got):
+        """How to copy an enum, record or array out of a borrow. No cast does it, and other mismatches with a borrow have no help."""
+        if got != Ty("ref", want) or not self.plain_value(want): return ""
+        return "Declare fn copied(comptime T: Type, from: ref T) -> T { return from } and write copied(...) around this value."
     def distinct_names(self, *types):
         """The types as a message shows them; with the module of each name where they would read the same."""
         shown = [self.type_name(ty) for ty in types]
