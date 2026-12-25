@@ -28,12 +28,12 @@ fn map_changes() -> Error!void {
 
 fn set_changes() -> Error!void {
     mut heap = system_allocator()
-    mut members = try set.create(mut heap, 1)
+    mut members = try set.new(mut heap, 1)
     let key = [1]u8 {107}
     assert(try set.insert(mut members, key))
     let removed = set.remove(mut members, key)
     let again = set.remove(mut members, key)
-    print("set removed", removed, "again", again, "size", set.size(members))
+    print("set removed", removed, "again", again, "size", set.len(members))
 }
 
 fn main() -> Error!void {

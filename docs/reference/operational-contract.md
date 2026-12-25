@@ -404,7 +404,7 @@ pA owns the parser contract (`docs/reports/config-hashed.md`). The linear parser
 
 ## 16. Insert-only Set (independent checks)
 
-pA owns the library contract (`docs/reference/set.md`). `core.set` wraps a private `Map(bool)` and provides `create`, `insert`, `has` and `size`. Removal, iteration and union are not in this slice. Evidence is in `tests/test_set.py`.
+pA owns the library contract (`docs/reference/set.md`). `core.set` wraps a private `Map(bool)` and provides `new`, `insert`, `contains` and `len`. Removal, iteration and union are not in this slice. Evidence is in `tests/test_set.py`.
 
 - **Duplicates.** `insert` of a present key returns `false`, with `live_allocations` and `size` unchanged. This holds for 40 keys, the empty key, 240 colliding keys and an instance with no memory left.
 - **Invalid UTF-8.** Malformed, overlong, surrogate and out-of-range keys give `invalid UTF-8`, never `false`, with no allocation and no change. `has` of an invalid slice is `false`. Valid multibyte keys work.

@@ -46,7 +46,7 @@ fn if_huge(yes: bool) -> usize {
 
 fn members() -> key_map.Error!bool {
     mut heap = system_allocator()
-    mut set = try key_set.create(u64, Number, mut heap, 1)
+    mut set = try key_set.new(u64, Number, mut heap, 1)
     let first = try key_set.insert(mut set, 5)
     let again = try key_set.insert(mut set, 5)
     return first and !again

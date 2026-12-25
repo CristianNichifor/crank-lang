@@ -104,7 +104,7 @@ fn run() -> Error!i32 {
     try map.add(Buffer(u8), mut table, view([1]u8 {97}), try buffer.fill(mut heap, 2, 7 as u8))
     try map.add(Buffer(u8), mut table, view([1]u8 {98}), try buffer.fill(mut heap, 2, 8 as u8))
     try map.add(Buffer(u8), mut table, view([1]u8 {99}), try buffer.fill(mut heap, 2, 9 as u8))
-    mut words = try set.create(mut heap, 1)
+    mut words = try set.new(mut heap, 1)
     assert(try set.insert(mut words, view([1]u8 {97})))
     assert(try set.insert(mut words, view([1]u8 {98})))
     let offered = try buffer.fill(mut heap, 2, 42 as u8)
@@ -119,7 +119,7 @@ fn run() -> Error!i32 {
     assert(!erase(mut words, view([1]u8 {255})))
     assert(!erase(mut words, view([1]u8 {100})))
     assert_equal(map.len(Buffer(u8), table), 3)
-    assert_equal(set.size(words), 2)
+    assert_equal(set.len(words), 2)
     assert_equal(live_allocations(), live)
     let old = try map.update(Buffer(u8), mut table, view([1]u8 {97}), move offered)
     assert_equal(live_allocations(), live)
@@ -140,9 +140,9 @@ fn run() -> Error!i32 {
     assert(map.contains(Buffer(u8), table, view([1]u8 {99})))
     try exhaust(mut hogs)
     assert(erase(mut words, view([1]u8 {97})))
-    assert_equal(set.size(words), 1)
-    assert(set.has(words, view([1]u8 {98})))
-    assert(!set.has(words, view([1]u8 {97})))
+    assert_equal(set.len(words), 1)
+    assert(set.contains(words, view([1]u8 {98})))
+    assert(!set.contains(words, view([1]u8 {97})))
     return 42
 }
 export extern "C" fn probe() -> i32 {

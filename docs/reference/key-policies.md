@@ -50,7 +50,7 @@ Set insertion follows the same rule, including duplicate insertion returning
 false. These are ordinary error-cleanup guarantees; runtime traps do not unwind.
 
 `contains`, `get`, `take`, `update` and `remove` borrow the lookup key without
-consuming it. Set `has` and `remove` do likewise. `take` destroys the stored key
+consuming it. Set `contains` and `remove` do likewise. `take` destroys the stored key
 and transfers its value. `remove` destroys both stored owners. `update` retains
 the stored key, transfers the new value and returns the previous value. Rehash
 borrows keys while planning, then moves complete entries during commit.

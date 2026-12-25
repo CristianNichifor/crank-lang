@@ -234,7 +234,7 @@ fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: 
     try enter(mut c, mut found, c.pos, depth)
     c.pos += 1
     syntax.skip_space(mut c)
-    mut seen = try set.create(mut heap, 16)
+    mut seen = try set.new(mut heap, 16)
     mut present: u32 = 0
     if c.pos >= c.data.len {
         c.fault = c.pos

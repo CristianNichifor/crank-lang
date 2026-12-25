@@ -19,7 +19,7 @@ include them beside `fs.Error`, `net.Error` or `random.Error`. The messages are 
 
 `process.WaitError` and any enum that includes these errors has the new names as well.
 
-Remove the explicit `mut` argument from `map.contains` and `set.has`. See
+Remove the explicit `mut` argument from `map.contains` and `set.contains`. See
 the [migration examples](collection-operations.md#migrating-callers) for
 explicit type arguments and the operations that still need `mut`. Refresh
 the lock after selecting the new toolchain. Existing half-open loops and

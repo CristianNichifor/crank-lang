@@ -10,7 +10,7 @@ fn word(id: usize) -> [4]u8 {
 
 fn too_large() -> Error!void {
     mut heap = system_allocator()
-    let s = try set.create(mut heap, 2000000)
+    let s = try set.new(mut heap, 2000000)
 }
 
 fn bad_key(s: mut set.Set) -> Error!void {
@@ -20,14 +20,14 @@ fn bad_key(s: mut set.Set) -> Error!void {
 
 fn run() -> Error!i32 {
     mut heap = system_allocator()
-    mut s = try set.create(mut heap, 0)
+    mut s = try set.new(mut heap, 0)
     mut id: usize = 0
     mut fresh: i32 = 0
     while id < 12 {
         if try set.insert(mut s, word(id)) { fresh += 1 }
         id += 1
     }
-    assert_equal(set.size(s), 12)
+    assert_equal(set.len(s), 12)
     let before = live_allocations()
     id = 0
     mut again: i32 = 0
@@ -35,13 +35,13 @@ fn run() -> Error!i32 {
         if try set.insert(mut s, word(id)) { again += 1 }
         id += 1
     }
-    print("fresh", fresh, "again", again, "size", set.size(s), "no allocation", live_allocations() == before)
+    print("fresh", fresh, "again", again, "size", set.len(s), "no allocation", live_allocations() == before)
     let accent = [3]u8 { 99, 195, 169 }
-    print("accent", try set.insert(mut s, accent), try set.insert(mut s, accent), set.has(s, accent), set.size(s))
-    print("has", set.has(s, word(3)), set.has(s, word(500)), set.has(s, [2]u8 { 255, 0 }))
+    print("accent", try set.insert(mut s, accent), try set.insert(mut s, accent), set.contains(s, accent), set.len(s))
+    print("has", set.contains(s, word(3)), set.contains(s, word(500)), set.contains(s, [2]u8 { 255, 0 }))
     let mid = live_allocations()
-    bad_key(mut s) catch print("invalid key rejected, size", set.size(s), "live same", live_allocations() == mid)
-    return set.size(s) as i32
+    bad_key(mut s) catch print("invalid key rejected, size", set.len(s), "live same", live_allocations() == mid)
+    return set.len(s) as i32
 }
 
 fn main() -> Error!void {

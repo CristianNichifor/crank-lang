@@ -121,7 +121,7 @@ test "an empty key survives a compaction" { assert(empty_key() catch false) }
 
 fn stored() -> map.Error!usize {
     mut heap = system_allocator()
-    mut names = try set.create(mut heap, 1)
+    mut names = try set.new(mut heap, 1)
     assert(try set.insert(mut names, "alpha"))
     assert(!try set.insert(mut names, "alpha"))
     return (try set.get(names, "alpha")).len

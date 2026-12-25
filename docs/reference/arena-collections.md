@@ -14,9 +14,9 @@ extraction, and checks reset and destruction after scheduled cleanup.
 | `core.byte_builder` | `new(mut a) -> mem.Error!ByteBuilder` |
 | `core.byte_builder` | `with_capacity(mut a, capacity) -> mem.Error!ByteBuilder` |
 | `core.map` | `new(V, mut a, keys) -> map.Error!Map(V)` |
-| `core.set` | `create(mut a, keys) -> map.Error!Set` |
+| `core.set` | `new(mut a, keys) -> map.Error!Set` |
 | `core.key_map` | `new(K, V, P, mut a, buckets) -> key_map.Error!Map(K, V, P)` |
-| `core.key_set` | `create(K, P, mut a, buckets) -> key_map.Error!Set(K, P)` |
+| `core.key_set` | `new(K, P, mut a, buckets) -> key_map.Error!Set(K, P)` |
 
 List constructors allocate their storage slab in `a`. Existing `push` grows that
 slab in its original domain. `pop`, `replace` and `swap_remove` transfer the

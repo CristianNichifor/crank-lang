@@ -232,9 +232,9 @@ import "base:mem"
 
 error Error { include map.Error, include mem.ArenaError }
 
-            fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 1024) mut words=try set.create(mut a,1)
+            fn work()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 1024) mut words=try set.new(mut a,1)
                 assert(try set.insert(mut words,[1]u8{97}))
-                arena_reset(mut a) assert(set.has(words,[1]u8{97})) return}''',
+                arena_reset(mut a) assert(set.contains(words,[1]u8{97})) return}''',
             '''import "base:mem"
 
 error Error { include mem.ArenaError, include mem.Error }

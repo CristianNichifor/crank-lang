@@ -5,7 +5,7 @@ fn invalid() -> map.Error!bool { fail map.Error.InvalidUtf8 }
 
 fn run() -> map.Error!usize {
     mut heap = system_allocator()
-    mut s = try set.create(mut heap, 0)
+    mut s = try set.new(mut heap, 0)
     // ant bee ant cow
     let words = [12]u8 {97, 110, 116, 98, 101, 101, 97, 110, 116, 99, 111, 119}
     mut fresh: usize = 0
@@ -16,12 +16,12 @@ fn run() -> map.Error!usize {
     }
     print(fresh)
     print(try set.insert(mut s, words[3..6]))
-    print(set.has(s, view([3]u8 {99, 111, 119})))
+    print(set.contains(s, view([3]u8 {99, 111, 119})))
     mut rejected: usize = 0
     if set.insert(mut s, view([1]u8 {255})) == invalid() { rejected += 1 }
-    if set.has(s, view([1]u8 {255})) { rejected += 10 }
+    if set.contains(s, view([1]u8 {255})) { rejected += 10 }
     print(rejected + 1)
-    return set.size(s) - 3
+    return set.len(s) - 3
 }
 
 fn main() -> map.Error!void {
