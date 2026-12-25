@@ -125,6 +125,76 @@ def projection_summary(ir, name):
     return ()
 
 
+def _results(fn):
+    """The expressions that a function returns."""
+    results = []
+
+    def collect(stmt, state):
+        if stmt.kind == "return" and stmt.children:
+            results.append(stmt.children[0])
+
+    _descriptor_flow(fn.children, (), collect)
+    return results
+
+
+def returned_parameters(ir, name):
+    """Positions of the parameters whose storage a result may hold, through mutual recursion too.
+
+    Take the least fixed point over the functions that the results call, without paths or offsets.
+    Every position counts for a function with a result that this replay cannot follow.
+    """
+    budget = iter(range(1024))
+    bodies, found = {}, {name: set()}
+
+    def replay(callee):
+        fn = ir.functions[callee]
+        params = fn.attrs["params"]
+        if callee not in bodies:
+            bodies[callee] = _results(fn), DescriptorDefinitions(fn, ir), {
+                p.attrs["binding"]: i for i, p in enumerate(params) if "binding" in p.attrs and not p.attrs.get("mutable")}
+        results, definitions, positions = bodies[callee]
+        reached, seen, pending = set(), set(), list(results)
+        while pending:
+            node = pending.pop()
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            if next(budget, None) is None:
+                return set(range(len(params)))
+            key = node.attrs.get("binding")
+            if node.kind == "literal":
+                continue
+            elif node.kind == "name" and key in positions:
+                reached.add(positions[key])
+            elif node.kind == "name" and key in definitions.fixed and key not in definitions.aliases:
+                pending.append(definitions.fixed[key])
+            elif node.kind in {"member", "slice", "index", "deref"} or node.kind == "prefix" and node.value in {"ref", "move", "try"}:
+                pending.append(node.children[0])
+            elif node.kind == "record":
+                pending.extend(node.attrs["fields"].values())
+            elif node.kind == "call" and not node.attrs.get("indirect"):
+                called, args = ir.call_parts(node)
+                if called == "view" and len(args) == 1:
+                    pending.append(args[0])
+                elif called in ir.functions and called not in ir.imported:
+                    pending.extend(args[i] for i in found.setdefault(called, set()))
+                else:
+                    return set(range(len(params)))
+            else:
+                return set(range(len(params)))
+        return reached
+
+    grows = True
+    while grows:
+        grows, known = False, len(found)
+        for callee in list(found):
+            reached = replay(callee) - found[callee]  # may add the functions that it calls
+            found[callee] |= reached
+            grows = grows or bool(reached)
+        grows = grows or len(found) > known
+    return sorted(found[name])
+
+
 def sources(ir, definitions, value, fields=()):
     """Walk a projection back across concrete calls, mapping each formal at its use.
 
@@ -133,12 +203,18 @@ def sources(ir, definitions, value, fields=()):
     its enclosing range. Discard offsets taken after an unknown crop.
     """
     budget = iter(range(1024))
-    bodies, summaries = {}, {}
+    bodies, summaries, positions, visited = {}, {}, {}, set()
     pending = [(value, fields, (), (), False, frozenset())]
     while pending:
         if next(budget, None) is None:
             raise IRInvariantError("descriptor source budget exhausted", value)
         node, path, stack, crops, widened, seen = pending.pop()
+        # Two results with the same expression, or two orders of the same steps, lead to one state.
+        state = (id(node), path, tuple(frame[3] for frame in stack),
+                 tuple(crop if isinstance(crop, tuple) else id(crop) for crop in crops), widened, seen)
+        if state in visited:
+            continue
+        visited.add(state)
         key = id(node), path, tuple(frame[3] for frame in stack)
         if len(seen) >= 128:
             raise IRInvariantError("descriptor source depth exhausted", value)
@@ -167,7 +243,8 @@ def sources(ir, definitions, value, fields=()):
                 elif not stack and binding is not None:
                     yield node, path, crops, widened
                 elif stack and binding in stack[-1][2]:
-                    pending.append((stack[-1][2][binding], path, stack[:-1], crops, widened, seen))
+                    # What was seen inside the callee ends with it: its cycles do not come back.
+                    pending.append((stack[-1][2][binding], path, stack[:-1], crops, widened, stack[-1][4]))
         elif node.kind == "call" and not node.attrs.get("indirect"):
             callee, args = ir.call_parts(node)
             if callee == "view" and len(args) == 1 and not path:
@@ -201,7 +278,12 @@ def sources(ir, definitions, value, fields=()):
                         pending.append((args[i], field, stack, ((lo, hi),) + crops, widened, seen))
                     continue
             if callee in ir.imported or len(stack) >= 32 or recursive:
-                origins = ir.imported[callee].origins if callee in ir.imported else range(len(params))
+                if callee in ir.imported:
+                    origins = ir.imported[callee].origins
+                else:
+                    if callee not in positions:
+                        positions[callee] = tuple(returned_parameters(ir, callee))
+                    origins = positions[callee]
                 for i in origins if isinstance(origins, (tuple, range)) else ():
                     if type(i) is int and 0 <= i < min(len(args), len(params)):
                         for field in _slice_paths(ir, params[i].attrs["type"], budget):
@@ -210,15 +292,8 @@ def sources(ir, definitions, value, fields=()):
                     raise IRInvariantError("descriptor source budget exhausted", value)
                 continue
             if callee not in bodies:
-                results = []
-
-                def collect(stmt, state):
-                    if stmt.kind == "return" and stmt.children:
-                        results.append(stmt.children[0])
-
-                _descriptor_flow(fn.children, (), collect)
-                bodies[callee] = DescriptorDefinitions(fn, ir), results
+                bodies[callee] = DescriptorDefinitions(fn, ir), _results(fn)
             inner, results = bodies[callee]
             actuals = {p.attrs["binding"]: a for p, a in zip(params, args) if "binding" in p.attrs}
-            frame = (callee, inner, actuals, id(node))
+            frame = (callee, inner, actuals, id(node), seen)
             pending.extend((result, path, stack + (frame,), crops, widened, seen) for result in results)

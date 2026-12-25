@@ -31,6 +31,24 @@ fn nested(data: mut []u8, spare: mut []u8) {
     let copy = forward(first)
     use_parts(mut spare[0..2], copy.pair.right)
 }
+fn ping(a: []u8, b: []u8, unused: []u8, n: usize) -> []u8 {
+    if n == 0 { return same(a, unused) }
+    return pong(b, a, unused, n - 1)
+}
+fn pong(a: []u8, b: []u8, unused: []u8, n: usize) -> []u8 {
+    if n == 0 { return b }
+    return ping(a, b, unused, n - 1)
+}
+fn same(a: []u8, unused: []u8) -> []u8 {
+    let kept = a
+    if unused.len == 0 { return a }
+    return kept
+}
+fn mutual(data: mut []u8, spare: mut []u8, n: usize) {
+    let section = ping(data[0..2], data[2..4], data[4..6], n)
+    let again = ping(same(same(same(section, section), section), section), section, section, n)
+    use_parts(mut spare[0..2], ping(same(again, again), again, again, n))
+}
 fn main() {}
 """
 
@@ -65,6 +83,21 @@ class RecursiveDescriptorTests(unittest.TestCase):
         for lo, hi, overlap in ((0, 3, False), (6, 8, False), (2, 4, True), (5, 6, True)):
             with self.subTest(lo=lo):
                 self.verify_window("nested", lo, hi, overlap)
+
+    def test_mutual_recursion_lends_only_what_a_result_can_return(self):
+        fn = self.ir.functions["mutual"]
+        calls = [node for node in nodes(fn.children) if node.kind == "call"]
+        lent = next(node for node in calls if node.children[0].value == "ping").children[1:4]
+        writer = next(node for node in calls if node.children[0].value == "use_parts").children[1].children[0]
+        writer.children[0] = deepcopy(lent[0].children[0])
+        for lo, hi, overlap in ((0, 1, True), (2, 3, True), (4, 5, False)):
+            writer.children[1].value, writer.children[2].value = lo, hi
+            with self.subTest(lo=lo), verification("native"):
+                if overlap:
+                    with self.assertRaisesRegex(IRInvariantError, "cannot rederive disjoint descriptor loans"):
+                        structural(self.ir, "reused IR")
+                else:
+                    structural(self.ir, "reused IR")
 
     def test_immediate_record_projection_follows_the_call(self):
         fn = self.ir.functions["nested"]
