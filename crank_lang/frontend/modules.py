@@ -1578,11 +1578,11 @@ class ModuleLoader:
     def check(self, program, *, _source_body_reuse=None, _owned_generic_data=False, index_sink=None, imported=None):
         from crank_lang.frontend.instance_chains import release_owner
         from crank_lang.tooling.compiler_profile import phase
-        program.attrs["public_names"] = self.public_names()
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
         checker.source_folder = self.real(self._entry).parent if self._entry else None
         checker.source_collections = self.collection_table()
+        checker.public_names = self.public_names()
         checker.index_sink = index_sink
         if imported is not None: checker.imported = imported
         checker.source_inputs = dict(self.sources)

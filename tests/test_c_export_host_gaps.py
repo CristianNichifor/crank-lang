@@ -307,7 +307,8 @@ class HostGapTests(unittest.TestCase):
         for name, kind in (('geo', 'i32'), ('map', 'i64'), ('handle', None)):
             body = f'type Pt {{ x: {kind} }}' if kind else 'type Pt;'
             (self.folder / f'{name}.crk').write_text(f'extern "C" {body}\nextern "C" fn {name}_c(p: Ptr(Pt)) -> i32;\n'
-                                                     f'pub fn {name}(p: Ptr(Pt)) -> i32 {{ unsafe {{ return {name}_c(p) }} }}\n')
+                                                     f'extern "C" fn {name}_first() -> Ptr(Pt);\n'
+                                                     f'pub fn {name}() -> i32 {{ unsafe {{ return {name}_c({name}_first()) }} }}\n')
         use = 'export extern "C" fn one() -> i32 { return 1 }\n'
         text = self.refused('clash', 'import geo.{geo}\nimport map.{map}\n' + use)
         self.assertRegex(text, r'map.crk:1:\d+: error\[E325\]: C imports need two different records named Pt, the other one in .*geo.crk:1')

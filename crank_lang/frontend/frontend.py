@@ -832,7 +832,7 @@ def check_exported_pointers(checker):
     A private field of a type with a Cleanup impl may hold one: no other module can
     read it or make such a value, and none can copy it, so it is released once.
     """
-    public = checker.program.attrs.get("public_names", ())
+    public = getattr(checker, "public_names", ())
     for n in checker.program.children:
         if not (n.attrs.get("export") or n.value in public) or n.attrs.get("foreign"): continue
         if n.kind == "fn":
