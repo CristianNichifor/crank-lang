@@ -3099,7 +3099,8 @@ cover pool workers, standalone executables or AddressSanitizer builds.
 
 Both Wasm backends give the same line when their stack in linear memory or the
 engine's call stack runs out. A release Clang Wasm module is told apart only in the
-second case. A program that recurses deeper than 1000 calls is therefore
+second case. How large the stack in linear memory is, and when a debug Clang module
+has a larger one, is in HOST-ABI.md. A program that recurses deeper than 1000 calls is therefore
 not portable across backends.
 
 A function that calls itself on every path is E712 at the function, on every
