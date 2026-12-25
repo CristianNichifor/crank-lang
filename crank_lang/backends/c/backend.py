@@ -40,6 +40,7 @@ from crank_lang.backends.shared.backend_sequence import (StepKind, Gate, Paramet
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
 from crank_lang.backends.shared.backend_access import plan_index, plan_range
+from crank_lang.backends.shared.copy_loops import BULK_ROUNDS, copy_loop, within
 from crank_lang.backends.shared.function_index import FunctionIndex
 from crank_lang.backends.c.native_bounds import NativeBoundsFacts
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
@@ -4382,6 +4383,7 @@ class CBackend(NativeBoundsFacts):
             self.proven = outer
             self.scopes.restore(owners_after(n, after_body, self.scopes.snapshot()))
         elif k == "while":
+            self.copy_rounds(n)
             if len(n.attrs["body"]) == 1: self.only_step = n.attrs["body"][0]
             def rounds():
                 condition = self.range_end(n)
@@ -4531,6 +4533,35 @@ class CBackend(NativeBoundsFacts):
         held = self.fresh("end")
         self.line(f"{self.ctype(self.ty(end))} {held} = {self.expr(end)}; UNI_LOOP_END({held});")
         return f"({self.place(index)} < {held})"
+    def copy_rounds(self, n):
+        """On Wasm, in front of a loop that only copies elements: all rounds at once where that is the same (copy_loops)."""
+        loop = copy_loop(n)
+        if loop is None or self.byte_storage(loop.to.run) is not None or self.byte_storage(loop.source.run) is not None: return
+        self.lines.append("#ifdef __wasm__")
+        self.line("{"); self.indent += 1
+        index, end = self.place(loop.index), self.temporary(Ty("usize"), self.expr(loop.end))
+        self.line(f"if ({end} - {index} >= {BULK_ROUNDS} && {index} < {end}) {{"); self.indent += 1
+        test, addresses = [], []
+        for side in (loop.to, loop.source):
+            ty, run = self.ty(side.run), self.place(side.run)
+            first, last = index, end
+            if side.offset is not None:
+                offset = self.temporary(Ty("usize"), self.expr(side.offset))
+                last = self.temporary(Ty("usize"), f"{end} {side.sign} {offset}")
+                first = f"{index} {side.sign} {offset}"
+                # No round's index wraps: neither the last sum nor the first difference does.
+                test.append(f"{last if side.sign == '+' else index} >= {offset}")
+            if not within(side, loop): test.append(f"{last} <= {self.length(run, ty)}")
+            # An address, not a pointer: it may lie outside until the test has passed.
+            addresses.append(self.temporary(Ty("u32"), f"(uni_u32)({run}).data + (uni_u32)({first}) * (uni_u32)sizeof({self.ctype(ty.elem)})"))
+        to, source = addresses
+        size = f"(uni_u32)({end} - {index}) * (uni_u32)sizeof({self.ctype(ty.elem)})"
+        # to - source wraps when to is lower: then no store reaches what a later round reads.
+        test.append(f"{to} - {source} >= {size}")
+        self.line(f"if ({' && '.join(test)}) {{ uni_move((uni_u8 *){to}, (const uni_u8 *){source}, {size}); {index} = {end}; }}")
+        self.indent -= 1; self.line("}")
+        self.indent -= 1; self.line("}")
+        self.lines.append("#endif")
     def loop_body(self, n, body, bindings=None):
         """Emit a loop body and close the loop opened by the caller.
 

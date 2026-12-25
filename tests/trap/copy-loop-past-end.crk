@@ -1,0 +1,8 @@
+// expect: R004
+// The last round is outside, so all rounds run one by one up to it.
+fn copy(to: mut []u8, from: []u8) { for at in 0..to.len { to[at] = from[at] } }
+fn main() {
+    let from = [39]u8 { repeat 1 }
+    mut to = [40]u8 { repeat 0 }
+    copy(mut to, from)
+}

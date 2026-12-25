@@ -1,0 +1,10 @@
+// expect: R002
+// The first index wraps although every wrapped one is inside.
+fn copy(to: mut []u8, from: []u8, start: usize, end: usize, back: usize) {
+    for at in start..end { to[at - back] = from[at] }
+}
+fn main() {
+    let from = [40]u8 { repeat 1 }
+    mut to = [40]u8 { repeat 0 }
+    copy(mut to, from, 0, 40, 1)
+}
