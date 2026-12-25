@@ -1,0 +1,49 @@
+import "core:host" as core_host
+import "core:dir"
+import "core:fs"
+import "core:io"
+import "core:path"
+
+error Failure {
+    include fs.Error,
+    include io.Error,
+    include path.Error,
+}
+
+// Sync, cut and go on: what is written after a cut starts at the new end.
+fn change(root: ref core_host.DirectoryAccess, at: ref path.Path) -> fs.Error!void {
+    mut out = try dir.append(root, at)
+    defer fs.discard(move out)
+    try fs.write(mut out, "one\ntwo\n")
+    try fs.sync(mut out)
+    print("synced")
+    if resize(mut out, 4) { print("resized") }
+    try fs.write(mut out, "three\n")
+    // Two handles take turns, and neither writes over the other.
+    mut other = try dir.append(root, at)
+    defer fs.discard(move other)
+    try fs.write(mut other, "A1")
+    try fs.write(mut out, "B2")
+    try fs.sync(mut other)
+    print(try fs.size(out))
+}
+
+fn resize(out: mut core_host.FileAccess, length: u64) -> bool {
+    fs.resize(mut out, length) catch |why| {
+        print(error_name(why))
+        return false
+    }
+    return true
+}
+
+fn main(host: core_host.Host) -> Failure!void {
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, "log.txt")
+    try change(host.files, at)
+    let seen = try dir.read_file(host.files, mut heap, at)
+    try io.write_stream(host.stdout, seen)
+    print("")
+    // A host that cannot sync a directory says so and does not fail.
+    dir.sync(host.files) catch |why| { if why != fs.Error.SyncUnsupported { fail why } }
+    print("synced")
+}

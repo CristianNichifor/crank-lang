@@ -2444,7 +2444,8 @@ right, and `core:fs` streams through it:
 - `resize(mut FileAccess, length: u64) -> fs.Error!void` cuts the file to `length` bytes, or
   grows it with zero bytes to that length, as POSIX `ftruncate` does. It fails with
   `NoWriteRight` without the write right, then `ResizeFailed`. It does not move the place
-  where `read` and `write` go on.
+  where `read` and `write` go on. Under `--wasi`, Node on Windows cannot cut a file from
+  `dir.append` (`ResizeFailed`).
 - `close(FileAccess) -> fs.Error!void` consumes the token and fails with
   `CloseFailed` when the host reports an error. A `FileAccess` is affine like every
   token: a use after `close(move f)` is E160.
@@ -2465,7 +2466,7 @@ the native calls. The `host_path_open`, `host_file_read`, `host_file_write`,
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,
 `tests/fixtures/host-file-scope.crk`, `tests/fixtures/fs-metadata.crk`,
-`tests/fixtures/fs-kind.crk`, `tests/fixtures/fs-read-exact.crk`, `tests/reject/host-file-*.crk`.
+`tests/fixtures/fs-append.crk`, `tests/fixtures/fs-kind.crk`, `tests/fixtures/fs-read-exact.crk`, `tests/reject/host-file-*.crk`.
 
 Why a file call failed. `core:fs` and `core:dir` fail with `fs.Error`, and the
 same cause gives the same variant on all four backends:

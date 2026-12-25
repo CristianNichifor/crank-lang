@@ -1619,15 +1619,14 @@ class Interpreter:
                     into[index] = byte
             return status
         if name in {"host_file_size", "host_file_truncate"}:
-            import os
+            from crank_lang.interpreter import os_dirs
             handle = self.expr(args[0])
             try:
                 if name == "host_file_size":
-                    from crank_lang.interpreter import os_dirs
                     return os_dirs.file_stat(handle).st_size
                 size = self.expr(args[1])
                 if size >= 1 << 63: return -1
-                os.ftruncate(handle, size)
+                os_dirs.truncate(handle, size)
             except (OSError, OverflowError): return -1
             return 0
         if name == "host_file_kind":

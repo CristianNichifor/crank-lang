@@ -71,6 +71,7 @@ __declspec(dllimport) unsigned long __stdcall GetFileAttributesW(const wchar_t *
 struct _SECURITY_ATTRIBUTES;
 __declspec(dllimport) void *__stdcall CreateFileW(const wchar_t *,unsigned long,unsigned long,
     struct _SECURITY_ATTRIBUTES *,unsigned long,unsigned long,void *);
+__declspec(dllimport) void *__stdcall ReOpenFile(void *,unsigned long,unsigned long,unsigned long);
 __declspec(dllimport) unsigned long __stdcall GetLastError(void);
 __declspec(dllimport) int __stdcall CloseHandle(void *);
 static int uni_win_file_failure(unsigned long cause) {
@@ -374,7 +375,18 @@ static int uni_file_kind(uni_i32 file) {
 static int uni_file_truncate(uni_i32 file, uni_u64 size) {
     if (size>>63) return -1;
 #ifdef _WIN32
-    return _chsize_s(file,(long long)size) ? -1 : 0;
+    if (!_chsize_s(file,(long long)size)) return 0;
+    /* A handle of dir.append may only add to the file, and SetEndOfFile wants
+       GENERIC_WRITE. Open the same file again for this one call. The flush first
+       refuses a handle that may neither write nor append. */
+    if (_commit(file)) return -1;
+    void *opened=ReOpenFile((void *)_get_osfhandle(file),0x40000000UL,7,0); /* GENERIC_WRITE, all sharing */
+    if (opened==(void *)(intptr_t)-1) return -1;
+    int writer=uni_win_file_descriptor(opened,_O_WRONLY);
+    if (writer<0) return -1;
+    int failed=_chsize_s(writer,(long long)size);
+    _close(writer);
+    return failed ? -1 : 0;
 #else
     int failed;
     do failed=ftruncate(file,(off_t)size); while (failed && errno==EINTR);

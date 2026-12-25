@@ -47,6 +47,7 @@ if os.name == 'nt':
     kernel = c.WinDLL('kernel32', use_last_error=True)
     nt = c.WinDLL('ntdll', use_last_error=True)
     _create = _api(kernel, 'CreateFileW', HANDLE, c.c_wchar_p, ULONG, ULONG, HANDLE, ULONG, ULONG, HANDLE)
+    _open_again = _api(kernel, 'ReOpenFile', HANDLE, HANDLE, ULONG, ULONG, ULONG)
     _close = _api(kernel, 'CloseHandle', c.c_int, HANDLE)
     _get_info = _api(kernel, 'GetFileInformationByHandleEx', c.c_int, HANDLE, ULONG, HANDLE, ULONG)
     _set_info = _api(kernel, 'SetFileInformationByHandle', c.c_int, HANDLE, ULONG, HANDLE, ULONG)
@@ -208,6 +209,23 @@ def create(root, path, how):
         disposition = OPEN_IF if how in (fs.EMPTY, fs.APPEND) else CREATE
         handle = _child(parent, name, access, disposition=disposition)
         return _descriptor(handle, writing=True, truncate=how == fs.EMPTY)
+
+
+def truncate(handle, size):
+    """As uni_file_truncate: a handle that only appends is opened again for this one call."""
+    try:
+        os.ftruncate(handle, size)
+        return
+    except OSError:
+        os.fsync(handle)  # refuses a handle that may neither write nor append
+    opened = _open_again(msvcrt.get_osfhandle(handle), 0x40000000, SHARE_ALL, 0)
+    if opened == HANDLE(-1).value:
+        raise _error(c.get_last_error())
+    writer = _descriptor(opened, writing=True)
+    try:
+        os.ftruncate(writer, size)
+    finally:
+        os.close(writer)
 
 
 @_status
