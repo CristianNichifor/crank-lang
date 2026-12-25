@@ -429,6 +429,8 @@ class GenericData(ViewTypes):
         if diagnostic.notes: diagnostic.notes = tuple((self.readable(text), token) for text, token in diagnostic.notes)
 
     def display_type(self, ty, site):
+        if ty == Ty(ty.name) and ty.name in {"array", "buffer", "slice"}:
+            return ty.name  # not that type: a name of the source, as in the match arm buffer.Full
         if ty.name == "buffer":
             return self.display_application("Buffer", [self.display_type(ty.elem, site)], site)
         if ty.name in self.concrete:

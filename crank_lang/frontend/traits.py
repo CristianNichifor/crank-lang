@@ -533,7 +533,14 @@ def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
         body = _equal_body(decl, head, decls, equal_types, report, written)
         if body is None: return False
     text = f"fn {signature} {{\n{body} }}"
-    method = Parser(text, internal=True).program().children[0]
+    parser = Parser(text, internal=True)
+    methods = parser.program().children
+    if parser.diagnostics and "." in n.value:
+        # Only this name comes from the source as it is: ref.Writer, for one, is no name of a type.
+        # Module resolution, which knows whether the name is one of an import, refuses the impl.
+        n.attrs["unspelled"] = True
+        return True
+    method = methods[0]
     _retarget(method, n.token, sites)
     # Only generated equality gets structural comparison privileges.
     if trait == "Equal" and not n.attrs["generics"]:
@@ -644,6 +651,7 @@ def expand(nodes, diagnostics, attrs):
             if not pending:
                 m = _marker(n, self_type)
                 m.attrs["trait_pending"] = ""
+                if n.attrs.get("unspelled"): m.attrs["derived_unspelled"] = True
                 pending.append(m); out.append(m)
             attrs.setdefault("pending_impls", []).append((n.value, self_type, n.token, pending))
             continue

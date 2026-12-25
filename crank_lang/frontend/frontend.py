@@ -1791,7 +1791,9 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs
         """The type of a constant without aliases, or the Fault of one that no constant can have."""
         ty = declaration.attrs["type"] = substitute_type(declaration.attrs["type"], declaration.token)
         held = ty
-        while held.name == "array": held = held.elem
+        while held.name == "array" and held.elem is not None: held = held.elem
+        if held.name in {"array", "slice"} and held.elem is None:
+            raise Fault("E102", f"Unknown type {held.name}", declaration.token)
         if is_token(held): raise Fault("E708", f"A constant cannot hold a {held}: {TOKEN_NUMBERS[held.size][1]}", declaration.token)
         if held.name in _CONSTANT_OWNING_NAMES or held.name in {"slice", "ref"} and held != Ty("slice", Ty("u8")):
             raise Fault("E708", f"A constant cannot hold the owning or capability type {held}", declaration.token)
@@ -4246,7 +4248,7 @@ class Checker(ViewTypes):
                     seen.add(f.value)
                     if n.kind == "enum" and f.attrs["type"] == VOID: continue
                     # Stored views (docs/reference/stored-views.md): a record field or a payload may be a view.
-                    view_field = (n.kind in {"type", "enum"} and f.attrs["type"].name == "slice"
+                    view_field = (n.kind in {"type", "enum"} and f.attrs["type"].name == "slice" and f.attrs["type"].elem is not None
                                   and not self.owns_value(f.attrs["type"].elem))
                     self.valid_type(f.attrs["type"], f, allow_slice=view_field)
                     if self.index_sink is not None and n.kind == "type":
@@ -4780,8 +4782,9 @@ class Checker(ViewTypes):
         if value.kind != "prefix" or value.value != "mut": return
         place = base = value.children[0]
         while base.kind in {"member", "index"}: base = base.children[0]
-        lent = next(p for p in self.current.attrs["params"] if p.attrs.get("mutable"))
-        if base.kind != "name" or base.value != lent.value:
+        lent = next((p for p in self.current.attrs["params"] if p.attrs.get("mutable")), None)
+        # Without a mut parameter the signature has its own E393.
+        if lent is not None and (base.kind != "name" or base.value != lent.value):
             self.fail("E393", f"The returned place must be rooted at the mut parameter {lent.value}", place)
         value.value = "ref"
         value.attrs["mut_place"] = True
@@ -5714,7 +5717,7 @@ class Checker(ViewTypes):
                 else: n.children, n.value = [call, Node("literal", n.token, False)], "=="
                 return self.expr(n)
             if n.value in {"==", "!="} and at.name in {"array","slice","buffer"} and bt.name in {"array","slice","buffer"}:
-                self.expect_type(at.elem, bt.elem, b)
+                if at.elem is not None: self.expect_type(at.elem, bt.elem, b)  # a bare slice is an unknown type
                 return BOOL
             # Numeric literal on either side takes its peer's type.
             # A byte literal keeps u8 beside a plain number: 'a' + 1 has the type of 1 + 'a'.

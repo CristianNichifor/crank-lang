@@ -310,6 +310,15 @@ class SbomTests(unittest.TestCase):
                     self.assertIn(message, error.getvalue())
                     self.assertEqual(lock.read_text(), malformed)
 
+    def test_faults_of_the_project_file_are_refused(self):
+        self.lock()
+        config = self.root / 'app/crank.toml'
+        good = config.read_text(encoding='utf-8')
+        for added, code in (('[permissions]\nlib = 1\n', 'E414'), ('[package.more]\n', 'E800')):
+            with self.subTest(code):
+                config.write_text(good + added, encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, code): sbom_text(self.root / 'app')
+
     def test_a_project_without_a_lock_is_refused(self):
         self.assertEqual(sbom_command(self.root / 'app'), 2)
 

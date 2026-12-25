@@ -92,7 +92,8 @@ def _function_notes(item):
     def owners(roots, besides=None):
         """The parameters and allocators that roots name, without an argument that only moves."""
         found = {SYSTEM if root["kind"] == "system" else names[root["index"]] for root in roots
-                 if root["kind"] == "system" or root["index"] != besides and (besides is not None or root["kind"] != "input" or root["index"] in lent)}
+                 # An arena of the function itself has no parameter.
+                 if root["kind"] == "system" or root["kind"] != "local" and root["index"] != besides and (besides is not None or root["kind"] != "input" or root["index"] in lent)}
         return sorted(found)
 
     notes = []
@@ -107,7 +108,10 @@ def _function_notes(item):
         note(f"{name} keeps a view of: ", owners([root for store in borrow["borrow_stores"] if store["parameter"] == index for root in store["from"]], index))
     for held in borrow["ids"]["slab_of"]: notes.append(f"{names[held['parameter']]}: id of {names[held['slab']]}")
     note("ends the ids of: ", sorted({names[held["parameter"]] for held in borrow["ids"]["clears"]}))
-    note("uses: ", [owner if owner == SYSTEM else f"memory of {owner}" for owner in owners(effects["allocates_from"])])
+    allocates = effects["allocates_from"]
+    if any(root["kind"] == "local" for root in allocates) and not {"hosted", "native"}.isdisjoint(effects["constructs"]):
+        allocates = [*allocates, {"kind": "system"}]  # which backs an arena of the function itself
+    note("uses: ", [owner if owner == SYSTEM else f"memory of {owner}" for owner in owners(allocates)])
     return notes + _host_notes(effects, "")
 
 

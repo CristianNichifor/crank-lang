@@ -1,0 +1,4 @@
+// expect: E102
+// array is the compiler's own name of [N]T, and here only an unknown type.
+const TABLE: array = 1
+fn main() { print(TABLE) }

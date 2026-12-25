@@ -22,14 +22,22 @@ def gather(path, target=None, linked=()):
     """What both formats print: (name, compiler identity, {root: lock entry}, places with files below the project,
     {path: (SHA-1, SHA-256)} of the source files of the project, which no lock pins,
     the same of the base: and core: files the program read, by "folder/path")."""
+    from crank_lang.frontend.frontend import Fault
+    from crank_lang.frontend.lockfile import LockError
+    path = Path(path)
+    entry = path / "main.crk" if path.is_dir() else path
+    try: return _gather(entry, target, linked)
+    except Fault as error:  # of crank.toml
+        raise LockError("\n".join(d.render(entry.read_text(), str(entry)) for d in error.diagnostics)) from None
+
+
+def _gather(entry, target, linked):
     from crank_lang.frontend.lockfile import (
         LockError, compiler_identity, lock_place, pinned_roots, read_lock, read_package,
         relative_root, root_files, tree_digest,
     )
     from crank_lang.frontend.modules import compile_path, named_collections
     from crank_lang.tooling.unsafe_report import collect
-    path = Path(path)
-    entry = path / "main.crk" if path.is_dir() else path
     if not entry.is_file(): raise LockError(f"{entry} is not a source file")
     project, lock, config = lock_place(entry)
     package = read_package(config) if config is not None else None

@@ -1,0 +1,11 @@
+// expect: E190
+// buffer is the compiler's own name of Buffer(T), and here only a wrong name.
+type Rows { len: usize }
+enum Batch { Empty, Full(Rows) }
+fn consume(batch: Batch) -> usize {
+    match move batch {
+        Batch.Empty { return 0 }
+        buffer.Full(rows) { return rows.len }
+    }
+}
+fn main() {}

@@ -390,7 +390,8 @@ def expand_includes(program, checker):
         expanding.pop()
 
     try:
-        for enum in declared.values():
+        # Not declared.values(): a second enum of one name is refused later, and until then it is read as well.
+        for enum in program.children:
             if enum.attrs.get("error_enum"): expand(enum)
     finally:
         expand = None  # its own closure cell would keep the checker until a full collection
@@ -709,7 +710,9 @@ def add_text_functions(program):
     used = [text for text in lacking if text in used]
     for enum in enums:
         for text in used:
-            if text_function(text, enum.value) not in declared: program.children.append(text_declaration(text, enum))
+            if (name := text_function(text, enum.value)) not in declared:
+                declared.add(name)  # once for two enums of one name
+                program.children.append(text_declaration(text, enum))
 
 
 def text_declaration(text, enum):

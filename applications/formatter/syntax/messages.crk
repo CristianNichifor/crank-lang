@@ -47,6 +47,7 @@ pub fn explain(tree: ref trees.Tree, names: mut constants.Names, why: constants.
             try finish(tree, mut m, form, token)
         }
         constants.Failure.TypeArgument { token, of }, constants.Failure.ConstantOwner { token, of }, constants.Failure.ConstantType { token, of },
+        constants.Failure.ConstantUnknown { token, of },
         constants.Failure.ConstantText { token, of }, constants.Failure.ConstantNoText { token, of },
         constants.Failure.ConstantInteger { token, of }, constants.Failure.TableElement { token, of }, constants.Failure.TableForm { token, of } {
             blamed = token

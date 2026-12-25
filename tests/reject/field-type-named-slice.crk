@@ -1,0 +1,4 @@
+// expect: E102
+// slice is the compiler's own name of []T, and here only an unknown type.
+type Row { items: slice }
+fn main() {}
