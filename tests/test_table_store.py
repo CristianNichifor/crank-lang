@@ -1,6 +1,5 @@
 """applications/table_store: ordered tables in one file, against a model, after crashes and with hostile files."""
 import copy
-import os
 from pathlib import Path
 import random
 import re
@@ -8,119 +7,30 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import unittest
 import zlib
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from applications.table_store import oracle  # noqa: E402
-from check_wasi import wasi_command  # noqa: E402
+from table_store_cases import GIVEN, LIMIT, PROGRAM, STEPS, Store, oracle  # noqa: E402
 
-APPLICATION = ROOT / "applications/table_store"
-BACKENDS = ("clang", "direct")
-PROGRAM = "program.exe" if sys.platform == "win32" else "program"
 PAGE = oracle.PAGE
 LOCKED = "another table_store is writing to this file, or one was stopped; delete the .lock file if none is running"
-# The memory of the program in the test of large files, in all.
-LIMIT = 8 << 20
 
 
-def crank(*arguments):
-    return subprocess.run([sys.executable, str(ROOT / "crank"), *map(str, arguments)], cwd=ROOT, stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, timeout=600)
-
-
-@unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
-class TableStoreTests(unittest.TestCase):
-    ALL = ("interpreter", "native", *BACKENDS, *(f"{backend}-wasi" for backend in BACKENDS))
-
-    @classmethod
-    def setUpClass(cls):
-        scratch = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(scratch.cleanup)
-        cls.folder = Path(scratch.name)
-        wasm = {backend: ("--target", "wasm", "--wasm-backend", backend) for backend in BACKENDS}
-        for name, options in (("native", ("--target", "native")), ("limited", ("--target", "native", "--memory-limit", LIMIT)),
-                              *((b, wasm[b]) for b in BACKENDS), *((f"{b}-wasi", (*wasm[b], "--wasi")) for b in BACKENDS)):
-            built = crank("build", APPLICATION / "main.crk", "--release", *options, "-o", cls.folder / name)
-            assert built.returncode == 0, built.stderr
-
-    def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name)
-        self.file = self.root / "t.db"
-
-    def command(self, way, words):
-        if way in ("native", "limited", "sanitized"): return [self.folder / way / PROGRAM, *words]
-        if way == "interpreter":
-            return [sys.executable, ROOT / "crank", "run", "--steps", "200000000", APPLICATION / "main.crk", "--", *words]
-        if way.endswith("-wasi"): return wasi_command(self.folder / way / "module.wasm", list(words), folder=self.root)
-        return ["node", ROOT / "runtime/js/wasm-call.mjs", self.folder / way, "__run", *words]
-
-    def run_store(self, *words, given=b"", way="native", options=()):
-        """Status, output and what the program says about it."""
-        run = subprocess.run([str(word) for word in self.command(way, (*options, "t.db", *words))], cwd=self.root, input=given,
-                             capture_output=True, timeout=300)
-        said = run.stderr.decode()
-        # Node warns about node:wasi.
-        if way not in ("native", "limited", "sanitized"):
-            said = "".join(line for line in said.splitlines(True) if line.startswith("table_store: "))
-        return run.returncode, run.stdout, said.removeprefix("table_store: ").rstrip("\n")
-
-    def right(self, *words, **options):
-        """The output of a command that has nothing to complain about."""
-        status, output, said = self.run_store(*words, **options)
-        self.assertEqual((status, said), (0, ""), words)
-        return output
-
-    def batch(self, model, changes, **options):
-        self.right("batch", given=oracle.lines(changes), **options)
-        for change in changes: oracle.apply(model, *change)
+@unittest.skipUnless(shutil.which("clang"), "needs clang")
+class TableStoreTests(Store, unittest.TestCase):
+    """The native program. test_table_store_wasm.py and test_table_store_interpreter.py have the rest."""
+    WAYS = ("native", "limited")
 
     # The commands
 
-    def test_every_command_and_the_same_bytes_on_every_backend(self):
-        long = "long " * 2000
-        steps = (
-            (("tables",), 2, "", "no such file or directory"),
-            (("put", "fruit", "pear", "green"), 0, "", ""),
-            (("put", "fruit", "apple", "red, sour"), 0, "", ""),
-            (("put", "tree", "oak", long), 0, "", ""),
-            (("get", "fruit", "apple"), 0, "red, sour\n", ""),
-            (("get", "fruit", "plum"), 1, "", "no such key"),
-            (("get", "stone", "plum"), 1, "", "no such key"),
-            (("scan", "fruit"), 0, "apple\tred, sour\npear\tgreen\n", ""),
-            (("batch",), 0, "", ""),
-            (("scan", "fruit", "--from", "b", "--to", "d"), 0, "banana\t\ncherry\ta\tb\n", ""),
-            (("scan", "fruit", "--limit", "1"), 0, "apple\tred, sour\n", ""),
-            (("count", "fruit", "--from", "b"), 0, "3\n", ""),
-            (("lookup", "fruit"), 1, "pear\tgreen\n", ""),
-            (("tables",), 0, "fruit\t4\ntree\t1\n", ""),
-            (("compact",), 0, "", ""),
-            (("get", "tree", "oak"), 0, long + "\n", ""),
-            (("delete", "fruit", "pear"), 0, "", ""),
-            (("delete", "fruit", "pear"), 1, "", "no such key"),
-            (("drop", "tree"), 0, "", ""),
-            (("drop", "tree"), 1, "", "no such table"),
-            (("dump",), 0, "put\tfruit\tapple\tred, sour\nput\tfruit\tbanana\t\nput\tfruit\tcherry\ta\tb\n", ""),
-            (("check",), 0, "tables in trees: 2\nkeys in trees: 5\nchanges in the log: 1\npages: 10\npages in trees: 6\n"
-                            "pages of an unfinished change: 0\n", ""),
-        )
-        given = {"batch": b"put\tfruit\tbanana\t\nput\tfruit\tcherry\ta\tb", "lookup": b"pear\nplum\n"}
-        wanted = None
-        for way in self.ALL:
-            with self.subTest(way):
-                self.file.unlink(missing_ok=True)
-                for words, *expected in steps:
-                    status, output, said = self.run_store(*words, given=given.get(words[0], b""), way=way)
-                    self.assertEqual([status, output.decode(), said], expected, words)
-                self.assertEqual([path.name for path in self.root.iterdir()], ["t.db"])
-                wanted = wanted or self.file.read_bytes()
-                self.assertEqual(self.file.read_bytes(), wanted)
+    def test_every_command_and_the_same_bytes(self): self.every_command("native")
+
+    def test_the_interpreter_as_a_command(self):
+        for words, *expected in STEPS[:2]:
+            status, output, said = self.run_store(*words, given=GIVEN.get(words[0], b""), way="interpreter")
+            self.assertEqual([status, output.decode(), said], expected, words)
 
     def test_a_wrong_line_undoes_the_whole_batch(self):
         self.right("put", "t", "k", "old")
@@ -147,37 +57,6 @@ class TableStoreTests(unittest.TestCase):
 
     # The model
 
-    def random_changes(self, random, count, keys, size=30):
-        for _ in range(count):
-            table, key = random.choice([b"a", b"ab", "é".encode()]), b"k%d" % random.randrange(keys)
-            kind = random.random()
-            if kind < 0.001: yield "drop", table
-            elif kind < 0.4: yield "delete", table, key
-            else: yield "put", table, key * random.choice([1, 1, 40]), random.randbytes(random.randrange(size)).hex().encode()
-
-    def random_run(self, seed, way="native", rounds=8):
-        chance, model = random.Random(seed), {}
-        self.file.unlink(missing_ok=True)
-        for _ in range(rounds):
-            count = chance.choice([1, 40, 2000, 8000])
-            self.batch(model, list(self.random_changes(chance, count, chance.choice([30, 3000]), chance.choice([10, 60, 1500 if count < 8000 else 60]))),
-                       options=chance.choice([(), ("--memory", "1")]), way=way)
-            if chance.random() < 0.2: self.right("compact", way=way)
-            table = chance.choice([b"a", b"ab"])
-            rows, start, end = model.get(table, {}), b"k%d" % chance.randrange(3000), b"k%d" % chance.randrange(3000)
-            limit = chance.choice([1, 100, 10 ** 6])
-            bounds = ("--from", start.decode(), "--to", end.decode(), "--limit", str(limit))
-            self.assertEqual(self.right("scan", table.decode(), *bounds, way=way), oracle.scan(rows, start, end, limit))
-            self.assertEqual(self.right("count", table.decode(), *bounds, way=way), b"%d\n" % len(oracle.between(rows, start, end, limit)))
-            held = oracle.between(rows, limit=200)
-            self.assertEqual(self.right("lookup", table.decode(), given=b"\n".join(held), way=way), oracle.scan(rows, b"", b"", 200))
-            self.assertEqual(self.right("dump", way=way), oracle.dump(model))
-        self.assertEqual(self.right("tables", way=way), b"".join(b"%s\t%d\n" % (name, len(model[name])) for name in sorted(model)))
-        report = dict(line.split(": ") for line in self.right("check", way=way).decode().splitlines())
-        reading = oracle.Reading(self.file.read_bytes())
-        self.assertEqual(reading.tables, model)
-        self.assertEqual((int(report["pages"]), int(report["pages in trees"])), (reading.end, reading.live))
-
     def test_random_changes_agree_with_the_model(self):
         for seed in range(6):
             with self.subTest(seed): self.random_run(seed)
@@ -187,9 +66,6 @@ class TableStoreTests(unittest.TestCase):
         before = self.file.stat().st_size
         self.right("batch", given=b"".join(b"put\tt\tk%05d\t%s\n" % (n, b"y" * 600) for n in range(2000)))
         self.assertLess(self.file.stat().st_size - before, before // 2)
-
-    def test_random_changes_on_direct_wasm(self):
-        self.random_run(100, "direct-wasi", 4)
 
     # Crashes
 
@@ -377,14 +253,6 @@ class TableStoreTests(unittest.TestCase):
                         self.folder / "native/module.c", "-lm", "-o", folder / PROGRAM], check=True, capture_output=True, timeout=600)
         self.random_run(7, "sanitized", 4)
         self.hostile_run("sanitized", 2, 60)
-
-
-@unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
-class TableStoreUnitTests(unittest.TestCase):
-    def test_unit_tests_pass_on_every_backend(self):
-        run = crank("test", "--backend", "all", "--steps", "5000000", APPLICATION / "checks.crk")
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(run.stdout.count("8/8 tests passed"), 4)
 
 
 if __name__ == "__main__":

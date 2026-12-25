@@ -118,7 +118,7 @@ A file is untrusted. Each page is verified when it is read, and a broken one end
 ## Tests
 
 ```sh
-python3 -m unittest tests.test_table_store
+python3 -m unittest tests.test_table_store tests.test_table_store_wasm tests.test_table_store_interpreter
 ./crank test --backend all --steps 5000000 applications/table_store/checks.crk
 ```
 
