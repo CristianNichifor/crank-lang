@@ -82,6 +82,13 @@ __int128 __multi3(__int128 a, __int128 b) {
         + (unsigned long long)(a >> 64) * bl + al * (unsigned long long)(b >> 64);
     return (__int128)(((unsigned __int128)hi << 64) | lo);
 }
+/* A product with 1 << n becomes a 128-bit shift. Clang folds the shifts by 64 below. */
+__int128 __ashlti3(__int128 a, int n) {
+    unsigned long long lo = (unsigned long long)a, hi = (unsigned long long)(a >> 64);
+    if (n & 64) { hi = lo << (n & 63); lo = 0; }
+    else if (n) { hi = hi << n | lo >> (64 - n); lo <<= n; }
+    return (__int128)(((unsigned __int128)hi << 64) | lo);
+}
 #endif"""
 def _clang_builtin(name, builtin, fallback):
     """A name that is the Clang builtin where the compiler has it and the fallback elsewhere, as in GCC."""
@@ -2387,7 +2394,7 @@ class CBackend(NativeBoundsFacts):
                     sequence_verify.conditional(self.bounds_audit_function, n, steps)
                 return self.sequence(steps, n.children)[0]
             compared = None if self.no_trap or self.wrapping_add else checked_forms.compared_sum(n)
-            if (compared is not None and id(compared.total) not in self.call_count_sums
+            if (compared is not None and self.tested_loop is not None and id(compared.total) not in self.call_count_sums
                     and id(compared.total) not in self.accumulator_operations and not self.only_limit_moves(compared)):
                 return self.temporary(ty, self.compare_sum(n, compared))
             a, b = self.eager(n.children)
@@ -2415,13 +2422,14 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
         self.fail(n, f"Unsupported typed IR expression {k}")
-    innermost_loop = None  # the while or for whose condition or body is being emitted
+    # The while whose condition is being emitted. Elsewhere a compared sum stays plain: it is tested
+    # once, there is nothing to hoist, and the sum itself is often needed next.
+    tested_loop = None
     def only_limit_moves(self, compared):
-        """Whether the innermost loop writes y but not x of `x + K < y`: Clang then hoists the checked sum itself."""
-        loop = self.innermost_loop
+        """Whether the tested loop writes y but not x of `x + K < y`: Clang then hoists the checked sum itself."""
         moving, still = checked_forms.storage_key(compared.limit), checked_forms.storage_key(compared.base)
-        return (loop is not None and None not in (moving, still)
-                and self.may_write_index(loop, moving) and not self.may_write_index(loop, still))
+        return (None not in (moving, still) and self.may_write_index(self.tested_loop, moving)
+                and not self.may_write_index(self.tested_loop, still))
     def compare_sum(self, n, compared):
         """A comparison of `x + K` with y as one helper: the overflow test only runs when `x + K < y` fails."""
         if self.bounds_audit_function is not None:
@@ -4192,8 +4200,6 @@ class CBackend(NativeBoundsFacts):
         outer = self.enter_statement(n)
         scope = self.scopes.current
         start = scope.mark()
-        enclosing_loop = self.innermost_loop
-        if n.kind in {"while", "for"}: self.innermost_loop = n
         try:
             self.emit_statement(n, file_group=file_group, previous=previous)
             if self.debug_lines:
@@ -4206,7 +4212,6 @@ class CBackend(NativeBoundsFacts):
             if scope.mark() != start and n.kind not in {"return", "break", "continue"}:
                 self.release_temporaries(scope, start)
         finally:
-            self.innermost_loop = enclosing_loop
             learned = self.leave_statement(n, outer)
             # What follows a nested statement, such as a cleanup, belongs to the enclosing one.
             if self.debug_lines: self.trap_site = enclosing
@@ -4392,7 +4397,9 @@ class CBackend(NativeBoundsFacts):
             def rounds():
                 condition = self.range_end(n)
                 self.line("while (1) {"); self.indent += 1
+                self.tested_loop = n
                 condition = condition or self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
+                self.tested_loop = None
                 self.line(f"if (!{condition}) break;")
                 # The body starts right after the condition held; each body
                 # statement drops the facts it may invalidate.

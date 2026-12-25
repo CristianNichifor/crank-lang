@@ -363,7 +363,7 @@ class Generator:
             try: total = fit(ty, x + k)
             except Trap: return [], None
             return [], str(work(total, y) if first else work(y, total)).lower()
-        return [f'fn {name}(x: {ty}, y: {ty}) -> bool {{ return {text} }}'], calls, call
+        return [f'fn {name}(x: {ty}, y: {ty}) -> bool {{ while {text} {{ return true }} return false }}'], calls, call
 
     def short_shift(self, name):
         """A value with few bits shifted by a count from the caller, up to and past the last bit that fits."""

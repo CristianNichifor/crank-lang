@@ -75,7 +75,7 @@ def cases():
             for sign, relation in COMPARE.items():
                 for shape, form in enumerate((f"x + {offset} {sign} y", f"y {sign} x + {offset}", f"{offset} + x {sign} y")):
                     name = f"f_{ty}_{number}_{['lt', 'le', 'gt', 'ge'][list(COMPARE).index(sign)]}_{shape}"
-                    text = f"fn {name}(x: {ty}, y: {ty}) -> bool {{ return {form} }}"
+                    text = f"fn {name}(x: {ty}, y: {ty}) -> bool {{ while {form} {{ return true }} return false }}"
                     for x in {0, 1, top - offset, min(top, top - offset + 1), top}:
                         for y in {0, offset - 1, offset, min(top, offset + 1), min(top, x + offset), top}:
                             total = x + offset
@@ -157,28 +157,33 @@ class CheckedFormPlaceTests(unittest.TestCase):
         """Expressions over several lines: the sum, the shift and the range report their own line and column, not those around them."""
         top = TOP["u64"]
         source = MAIN + f"""fn right(x: u64, y: u64) -> bool {{
-    return y <
-        x + 1
+    while y <
+        x + 1 {{ return true }}
+    return false
 }}
 fn left(x: u64, y: u64) -> bool {{
-    return x
+    while x
         + 7
-        >= y
+        >= y {{ return true }}
+    return false
 }}
 fn literal_first(x: u64, y: u64) -> bool {{
-    return y
+    while y
         >= 7
-        + x
+        + x {{ return true }}
+    return false
 }}
 fn joined(x: u64, y: u64) -> bool {{
-    return y == 3 and
+    while y == 3 and
         y <=
-        x + 1
+        x + 1 {{ return true }}
+    return false
 }}
 fn base(data: []u8, at: usize, y: usize) -> bool {{
-    return y <
+    while y <
         data[at] as usize
-        + 1
+        + 1 {{ return true }}
+    return false
 }}
 fn shifted(x: u64, count: u64) -> u64 {{
     return 1 |
@@ -229,7 +234,7 @@ class CheckedFormShapeTests(unittest.TestCase):
     def test_a_limit_with_an_effect_or_a_trap_keeps_the_order_of_the_sum(self):
         for body in ("x + 4 < next(mut y)", "next(mut y) > x + 4", "x + 4 < data[y]", "x + 4 < y + 1", "x + 4 < y - 1", "x - 4 < y", "x + y < y"):
             text = ("module shapes\nfn next(y: mut u64) -> u64 { y += 1  return y }\n"
-                    f"export fn probe(data: []u64, x: u64, start: usize) -> bool {{ mut y: u64 = 7  let _s = start  return {body} }}\n")
+                    f"export fn probe(data: []u64, x: u64, start: usize) -> bool {{ mut y: u64 = 7  let _s = start  while {body} {{ return true }} return false }}\n")
             if "data[y]" in body: text = text.replace("data[y]", "data[start]")
             with self.subTest(body=body):
                 self.assertNotIn("uni_sum_", emitted(text))
@@ -237,7 +242,13 @@ class CheckedFormShapeTests(unittest.TestCase):
     def test_narrow_and_signed_sums_stay_plain(self):
         for ty in ("u8", "u16", "i32", "i64"):
             with self.subTest(ty=ty):
-                self.assertNotIn("uni_sum_", emitted(f"module shapes\nexport fn probe(x: {ty}, y: {ty}) -> bool {{ return x + 1 < y }}\n"))
+                self.assertNotIn("uni_sum_", emitted(f"module shapes\nexport fn probe(x: {ty}, y: {ty}) -> bool {{ while x + 1 < y {{ return true }} return false }}\n"))
+
+    def test_a_sum_that_is_tested_once_stays_plain(self):
+        # examples/packet-report.crk tests one sum for each packet, and took 0.5% more instructions.
+        for body in ("return x + 4 < y", "if x + 4 < y { return true } return false", "while y > 0 { if x + 4 < y { return true } } return false"):
+            with self.subTest(body=body):
+                self.assertNotIn("uni_sum_", emitted(f"module shapes\nexport fn probe(x: u64, y: u64) -> bool {{ {body} }}\n"))
 
     def test_a_sum_that_a_loop_leaves_alone_stays_for_clang_to_hoist(self):
         def probe(step):
@@ -269,7 +280,7 @@ class CheckedFormShapeTests(unittest.TestCase):
             found = original(node)
             return found and found._replace(negated=not found.negated)
 
-        text = "module shapes\nexport fn probe(x: usize, y: usize) -> bool { return y >= x + 3 }\n"
+        text = "module shapes\nexport fn probe(x: usize, y: usize) -> bool { while y >= x + 3 { return true } return false }\n"
         with pass_verify.verification("native"):
             self.assertIn("uni_sum_at_most_usize(", emitted(text))
             for forged in (strict, negated):
