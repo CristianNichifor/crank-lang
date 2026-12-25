@@ -13,6 +13,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 
 # The table of core:listener has eight places (core/listener.crk, PLACES).
 PLACES = 8
@@ -177,44 +178,66 @@ def start(program, arguments, cwd, listener, text, variable=VARIABLE, **options)
                             pass_fds=(listener.fileno(),), **options)
 
 
-def launch(program, arguments, cwd, listener, text, timeout, variable=VARIABLE, stop_timeout=None):
+class Stops:
+    """What SIGTERM and SIGINT do to this launcher, from its first line to its last.
+
+    The first one counts and later ones change nothing. It ends the launcher with SystemExit, so
+    that everything that is open is given back, until hold() says that somebody looks at first."""
+    def __init__(self):
+        self.first, self.held = None, False
+
+    def __call__(self, number, _=None):
+        if self.first is not None: return
+        self.first = number
+        if not self.held: raise SystemExit(128 + number)
+
+    def hold(self): self.held = True
+
+
+# Seconds until a signal or the end of --timeout is seen. The end of the program is seen sooner.
+LOOK = 0.1
+
+
+def launch(program, arguments, cwd, listener, text, timeout, variable=VARIABLE, stop_timeout=None, stops=None):
     """Run the program to its end; its exit status.
 
     With stop_timeout, a signal to this process or the end of timeout asks the program to stop
-    with SIGTERM, and it gets so many seconds for it. Without, it is ended at once."""
-    # A signal while the program starts would leave it behind, running: it counts once somebody waits for it.
-    early = []
-    before = {number: signal.signal(number, lambda number, _: early.append(number)) for number in (signal.SIGTERM, signal.SIGINT)}
-
-    def heard():
-        for number, handler in before.items(): signal.signal(number, handler)
-
-    try: child = start(program, arguments, cwd, listener, text, variable)
-    except BaseException:
-        heard()
-        raise
-    with child:
+    with SIGTERM, and it gets so many seconds for it. Without, it is ended at once. No signal
+    interrupts any of this, so the program is never left behind."""
+    if stops is None: stops = Stops()
+    stops.hold()
+    late = False
+    with start(program, arguments, cwd, listener, text, variable) as child:
         try:
-            heard()
-            if early: signal.raise_signal(early[0])
             # The program has the only listener now: a client that comes after its end is refused.
             listener.close()
-            status = child.wait(timeout=timeout)
-        except (SystemExit, subprocess.TimeoutExpired) as why:
-            if stop_timeout is None: raise
-            # A second signal changes nothing: the time to stop is running.
-            for number in (signal.SIGTERM, signal.SIGINT): signal.signal(number, signal.SIG_IGN)
-            child.terminate()
-            try: status = child.wait(timeout=stop_timeout)
-            except subprocess.TimeoutExpired:
-                print(f'crank-stream: the program did not stop within {stop_timeout:g} s and was killed', file=sys.stderr, flush=True)
-                child.kill()
-                status = child.wait()
-            if isinstance(why, subprocess.TimeoutExpired): raise
+            end = None if timeout is None else time.monotonic() + timeout
+            status = None
+            while status is None:
+                late = end is not None and time.monotonic() >= end
+                if stops.first is not None or late: status = ended(child, stop_timeout)
+                else:
+                    try: status = child.wait(timeout=LOOK)
+                    except subprocess.TimeoutExpired: pass
         finally:
             if child.poll() is None:
                 child.kill()
+    if late: raise subprocess.TimeoutExpired(program, timeout)
+    if stops.first is not None and stop_timeout is None: raise SystemExit(128 + stops.first)
     return status if status >= 0 else 128 - status
+
+
+def ended(child, stop_timeout):
+    """End the program and give its status. A stop_timeout is the time that it gets to do so itself."""
+    if stop_timeout is not None:
+        child.terminate()
+        try: return child.wait(timeout=stop_timeout)
+        except subprocess.TimeoutExpired: pass
+    child.kill()
+    status = child.wait()
+    if stop_timeout is not None:
+        print(f'crank-stream: the program did not stop within {stop_timeout:g} s and was killed', file=sys.stderr, flush=True)
+    return status
 
 
 def start_windows(program, arguments, cwd, listener, text, options):
@@ -294,9 +317,9 @@ def parser():
 def main(argv):
     """The listen mode of crank-stream. Nothing of the other modes is read or changed."""
     if __package__:
-        from .run import Fault, guest_directory, stop
+        from .run import Fault, guest_directory
     else:
-        from run import Fault, guest_directory, stop
+        from run import Fault, guest_directory
     made = parser()
     own, arguments = own_arguments(argv)
     args = made.parse_args(own)
@@ -319,8 +342,9 @@ def main(argv):
         ranges = peer_ranges(args.accept_from, address)
     except ValueError as exc:
         made.error(str(exc))
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
+    stops = Stops()
+    signal.signal(signal.SIGTERM, stops)
+    signal.signal(signal.SIGINT, stops)
     server = False
 
     def check(found):
@@ -351,9 +375,9 @@ def main(argv):
             shown = f'[{address.compressed}]:{port}' if address.version == 6 else f'{address.compressed}:{port}'
             print(f'crank-stream: listening on {shown}', file=sys.stderr, flush=True)
             text = grant_text(listener.fileno(), args.max_connections, address, port, ranges)
-            if not server: return launch(program, args.arguments, cwd, listener, text, args.timeout)
+            if not server: return launch(program, args.arguments, cwd, listener, text, args.timeout, stops=stops)
             return launch(program, args.arguments, cwd, listener, text, args.timeout, SERVER_VARIABLE,
-                          STOP_TIMEOUT if args.stop_timeout is None else args.stop_timeout)
+                          STOP_TIMEOUT if args.stop_timeout is None else args.stop_timeout, stops)
     except subprocess.TimeoutExpired:
         made.exit(1, 'connected stream: the program was stopped after --timeout\n')
     except subprocess.CalledProcessError as exc:
