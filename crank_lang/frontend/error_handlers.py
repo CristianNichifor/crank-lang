@@ -532,12 +532,18 @@ def declare_hint(name, declaration):
     return f"{name} is an ordinary enum. Write error {name} {{ ... }} in place of enum {name} {{ ... }}; its variants carry nothing, or named fields of plain data."
 
 
-def text_hint(checker, want, got):
-    """The help where a str and the value of an error enum meet, or None."""
-    other = got if want == STRING else want if got == STRING else None
-    enum = checker.records.get(other.name) if other is not None and other.elem is None else None
-    if enum is None or not enum.attrs.get("error_enum"): return None
-    return "Write error_message(e) for the text of an error value e."
+def error_value_hint(checker, want, got, node):
+    """The help where the value of an error enum meets another type, or None. No 'as' converts one."""
+    wide, narrow = (ty.elem is None and (enum := checker.records.get(ty.name)) is not None and enum.attrs.get("error_enum")
+                    for ty in (want, got))
+    if not (wide or narrow): return None
+    if STRING in {want, got}: return "Write error_message(e) for the text of an error value e."
+    if not (wide and narrow): return ""
+    outer, inner = enum_name(checker, want, node), enum_name(checker, got, node)
+    if included_runs(checker, got, want) is None:
+        return f"One error enum does not convert to another: match on the value and name the variant of {outer} to use."
+    return (f"fail, try and return try pass {inner} on as {outer}. Elsewhere its type stays: "
+            f"take {inner} here, or call a function that fails with {outer}.")
 
 
 def failure_enum(checker, module, title):
