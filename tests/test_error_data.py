@@ -19,6 +19,7 @@ from crank_lang.backends.c import wasm_tasks  # noqa: E402
 from crank_lang.backends.c.backend import CBackend  # noqa: E402
 from crank_lang.backends.c.native_build import host_target  # noqa: E402
 from crank_lang.backends.direct_wasm import wasm_worker_pool  # noqa: E402
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend  # noqa: E402
 from crank_lang.incremental import module_c, program_join  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore  # noqa: E402
 from crank_lang.ir.pass_verify import verification  # noqa: E402
@@ -213,7 +214,7 @@ class StoreTests(Folder):
 
 class BackendTests(Folder):
     FIXTURES = [ROOT / "tests" / name for name in ("pass/error-data.crk", "pass/error-data-ranges.crk", "pass/error-data-joined.crk",
-                                                   "pass/error-data-modules.crk",
+                                                   "pass/error-data-modules.crk", "pass/error-data-shared.crk",
                                                    "pass/error-data-tasks.crk", "exit/error-data-main.crk")]
 
     def test_fixtures_agree_on_four_backends(self):
@@ -221,6 +222,26 @@ class BackendTests(Folder):
             found = outputs(source, self.folder, status=int("exit" in source.parts))
             self.assertEqual(set(found.values()), {found["interpreter"]}, (source.name, found))
         crank("test", self.FIXTURES[0], "--backend", "all")
+
+    def test_a_fail_of_a_wide_enum_costs_direct_wasm_what_one_of_a_narrow_enum_costs(self):
+        def cost(variants):
+            sizes = []
+            for fails in (10, 30):
+                kinds = ("{ a: u32, b: u32 }", "{ a: u8, b: u32 }", "")
+                self.write("main.crk", f"""error E {{ {", ".join(f"V{i} {kinds[i % 3]}" for i in range(variants))} }}
+fn at(n: u32) -> E {{
+    if n % 2 == 0 {{ return E.V1 {{ a: 1, b: n }} }}
+    return E.V0 {{ a: n, b: 1 }}
+}}
+fn f(n: u32) -> E!u32 {{
+    {" ".join(f"if n == {i} {{ fail at(n) }}" for i in range(fails))}
+    return n
+}}
+fn main() {{ for n in 0 as u32..99 {{ print(f(n) catch 0) }} }}
+""")
+                sizes.append(len(DirectWasmBackend(checked(self.entry)).generate()[0]))
+            return sizes[1] - sizes[0]
+        self.assertEqual(cost(40), cost(4))
 
     @unittest.skipUnless(shutil.which("clang") and host_target().program_name == "program", "needs ELF or Mach-O Clang")
     def test_native_c_is_sound_in_registers_and_through_memory(self):

@@ -35,7 +35,7 @@ DIRECT_REQUIRED = {
     "tests/pass/error-void-calls.crk", "tests/trap/error-include-bounds.crk", "tests/pass/error-include-diamond.crk",
     "tests/pass/error-memory.crk", "tests/trap/error-memory-bounds.crk",
     "tests/pass/error-data.crk", "tests/pass/error-data-ranges.crk", "tests/pass/error-data-joined.crk",
-    "tests/pass/error-data-modules.crk", "tests/pass/error-data-tasks.crk", "tests/exit/error-data-main.crk",
+    "tests/pass/error-data-modules.crk", "tests/pass/error-data-shared.crk", "tests/pass/error-data-tasks.crk", "tests/exit/error-data-main.crk",
     "tests/pass/owned-list-errors.crk", "tests/pass/text-errors.crk", "tests/pass/map-errors.crk", "tests/pass/map-dense.crk",
     "tests/pass/byte-builder-errors.crk", "tests/pass/format-errors.crk",
     "tests/pass/open-constructors.crk", "tests/pass/many-copies.crk",
