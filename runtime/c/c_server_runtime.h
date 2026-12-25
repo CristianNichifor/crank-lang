@@ -257,7 +257,11 @@ static uni_i64 uni_serve_wait(uni_u64 *table, uni_u64 room, uni_i64 timeout) {
     uni_u64 *list = table + uni_serve_words() - 2 * uni_serve_list;
     unsigned count = 0, incoming = 0;
     if (room > uni_serve_list) room = uni_serve_list;
-    if (uni_serve_asked) uni_serve_stop(table);
+    if (uni_serve_asked && !(table[uni_serve_state] & uni_serve_shut)) {
+        /* The signal came between two waits. The program has not heard of it, so this one does not sleep. */
+        uni_serve_stop(table);
+        timeout = 0;
+    }
     for (uni_u64 place = 0; table[uni_serve_broken] && place < uni_serve_places && count < room; ++place) {
         uni_u64 *line = table + uni_serve_head + place * uni_serve_line;
         if (!(uni_serve_flags(line) & uni_serve_live) || !(uni_serve_flags(line) & uni_serve_lost)) continue;

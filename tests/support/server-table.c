@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/epoll.h>
+#include <time.h>
 typedef uint64_t uni_u64;
 typedef int64_t uni_i64;
 #define UNI_RUNTIME_STORAGE static __attribute__((unused))
@@ -150,8 +151,11 @@ static int checks(void) {
     watches_failing = 1;
     CHECK(ask(6, 0, 0) == -1 && ask(4, 8, 0) == 0 && ask(6, 0, 0) == 0 && (e = accepted()) >= 0);
 
-    /* A signal ends a wait and closes the door for good; those who are here stay. */
-    CHECK(!raise(SIGTERM) && ask(5, 0, 0) == -4 && waited(&more) == 0 && more == STOPPING && uni_listen_door == -1);
+    /* A signal ends a wait and closes the door for good; those who are here stay. One that
+       came before the wait keeps it from sleeping: a minute here, if it did. */
+    struct timespec before, later;
+    CHECK(!raise(SIGTERM) && ask(5, 0, 0) == -4 && !clock_gettime(CLOCK_MONOTONIC, &before));
+    CHECK(ask(4, 8, 60000) >> 32 == STOPPING && uni_listen_door == -1 && !clock_gettime(CLOCK_MONOTONIC, &later) && later.tv_sec - before.tv_sec < 30);
     CHECK(!raise(SIGINT) && ask(4, 8, 0) >> 32 == STOPPING && ask(5, 0, 0) == -4 && ask(6, 0, 0) == 0);
     int eighth = client();
     CHECK(eighth < 0 && uni_net_serve_write(table, words, (uni_u64)e, bytes, 1) == 1);
