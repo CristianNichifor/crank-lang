@@ -478,20 +478,23 @@ evaluated left to right, so the place, its index operands and its bounds check
 come first, and then every later argument still sees the old value. A later
 argument may therefore read the lent root when it is a settled read:
 `buffer.push(mut xs, xs.len)`, `take(mut r, r.end)`,
-`add(mut xs[1], sum(view(xs)))`. All of these must hold:
+`add(mut xs[1], sum(view(xs)))`, `declare(mut t, Entry.Module(t.items[i].file))`,
+`move_to(mut t, t.items[i].at)`. All of these must hold:
 
-- its value and its parameter are a plain number or `bool`, passed by value.
-  Views, `ref` parameters, records, arrays and closure captures of the root
-  stay in use during the call and are refused;
+- its value and its parameter are plain data, passed by value: a number, a `bool`,
+  or an array, record or enum of them. The argument is copied before the callee
+  starts. A distinct type counts as its base. Views, `ref` parameters, values that
+  own something and closure captures of the root stay in use during the call and
+  are refused;
 - evaluating it only reads the root, or changes it in an inner call (below). It
   has no `move` of the root, and no call that could change it through a `using`
   context;
-- it is made of names, literals, fields, indexing, operators, casts, `try`,
-  `catch` with a plain fallback, and direct calls. Raw pointer operations,
-  foreign calls and calls of function values are refused.
+- it is made of names, literals (also of plain records, arrays and enums), fields,
+  indexing, operators, casts, `try`, `catch` with a plain fallback, and direct calls.
+  Raw pointer operations, foreign calls and calls of function values are refused.
 
 `Checker.mark_settled_read` decides this for both checkers, so they agree. A
-type parameter is not a plain number inside a generic body (E112); a buffer
+type parameter is not plain data inside a generic body (E112); a buffer
 intrinsic there is judged for each instance (E172). The order counts: a `mut`
 argument after a read of its root (`take(r.end, mut r)`) still overlaps. For
 every refused argument, bind the value with `let` before the call.

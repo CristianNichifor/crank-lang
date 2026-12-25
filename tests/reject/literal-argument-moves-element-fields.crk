@@ -1,0 +1,9 @@
+// expect: E172
+// As literal-argument-moves-element.crk, with a call inside a record inside an enum.
+type Point { x: u32, y: u32 }
+type Tree { points: Buffer(Point) }
+enum Kind { None, At(Point) }
+fn next(t: mut Tree) -> u32 { buffer.truncate(mut t.points, 0) return 1 }
+fn change(point: mut Point, kind: Kind) { point.x = 1 }
+fn f(t: mut Tree) { change(mut t.points[0], Kind.At(Point { x: next(mut t), y: 1 })) }
+fn main() {}

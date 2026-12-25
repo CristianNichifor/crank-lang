@@ -1,0 +1,11 @@
+// expect: E172
+import "base:mem"
+
+// The address of the element is taken before the right side, which may move the elements.
+type Tree { ids: Buffer(usize) }
+fn add(t: mut Tree) -> mem.Error!usize {
+    try buffer.push(mut t.ids, 1)
+    return t.ids.len
+}
+fn f(t: mut Tree) -> mem.Error!void { t.ids[0] = try add(mut t) }
+fn main() {}

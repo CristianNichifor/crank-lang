@@ -108,6 +108,16 @@ At 911f9447, 6,300 generated tests gave the interpreter's result on Direct
 Wasm, 4,048 of them also on native debug. The same generators report findings
 6 and 8 on f31bb101.
 
+## Random calls that read what they lend
+
+`tools/checks/plain_arguments.py` writes random calls that lend a place as `mut`
+and read the same variable in a later argument: places, literals and results of
+calls, some with an inner call that changes the variable. Its own model gives the
+expected output or the reason for a refusal. `tests/test_plain_arguments.py` runs
+a fixed set of seeds. On 2026-12-25 it ran 400 programs on the interpreter, native
+with sanitizers, release, Clang Wasm and Direct Wasm: 318 accepted, 82 refused, no
+finding.
+
 ## Random programs about ownership
 
 `tools/checks/ownership_programs.py` writes random programs about moves, partial

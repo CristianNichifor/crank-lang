@@ -1,13 +1,13 @@
-// expect: E172
-// The inner call admits the read of n only; points is lent by the outer call.
-import "base:mem"
-
+// expect: E112
+// The inner call admits its own change of n only; the outer call lends an element, which next frees.
 type Point { x: usize }
+type Tree { points: Buffer(Point) }
+enum Kind { None, Number(usize) }
 fn add(n: mut usize, by: usize) -> usize { n += by return n }
-fn main() -> mem.Error!void {
-    mut heap = system_allocator()
-    mut points = try buffer.reserve(Point, mut heap, 1)
+fn next(t: mut Tree) -> usize { buffer.truncate(mut t.points, 0) return 1 }
+fn change(point: mut Point, kind: Kind) { point.x = 1 }
+fn f(t: mut Tree) {
     mut n: usize = 1
-    try buffer.push(mut points, Point { x: add(mut n, n + points.len) })
-    return
+    change(mut t.points[0], Kind.Number(add(mut n, n + next(mut t))))
 }
+fn main() {}

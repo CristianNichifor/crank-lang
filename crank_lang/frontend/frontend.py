@@ -697,8 +697,10 @@ NUMERIC_INTRINSICS = INT_BINARY_INTRINSICS | INT_UNARY_INTRINSICS | INT_TYPE_INT
 # new one cannot be known to one pass and missing from another (tests/test_builtin_registry.py).
 FLOAT_BITS_INTRINSICS = frozenset({"f64_to_bits", "f32_to_bits", "f64_from_bits", "f32_from_bits"})
 PURE_SCALAR_INTRINSICS = NUMERIC_INTRINSICS | FLOAT_BITS_INTRINSICS | {"sqrt"}
-# What a scalar argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
+# What a plain argument beside a mut argument of the same variable may be built from (Checker.mark_settled_read).
 SETTLED_READ_KINDS = frozenset({"literal", "name", "member", "index", "slice", "deref", "binary", "prefix", "cast", "call"})
+# The literals of a new value, which may stand there when their type is plain_data.
+_NEW_VALUES = frozenset({"record", "array", "variant"})
 SETTLED_READ_INTRINSICS = having("settled_read")
 RESERVED_DECLARATIONS = TYPES | having("reserved")
 
@@ -1145,6 +1147,12 @@ def expression_children(node):
         if fields:
             return [*node.children, *fields.values()]
     return node.children
+
+
+def operand_nodes(node):
+    """The children of a checked expression, and the values of the fields of a record literal."""
+    fields = node.attrs.get("fields") if node.kind == "record" else None
+    return [*node.children, *fields.values()] if fields else node.children
 
 
 # Token kinds in match order, each with the pattern of its spellings.
@@ -4135,6 +4143,9 @@ class Checker(ViewTypes):
                 from crank_lang.frontend.error_handlers import add_text_functions
                 add_text_functions(self.program)
             if self.index_sink is not None: self.index_sink.declared(self.program)
+            if "reserved_declarations" in self.program.attrs or any(n.value in RESERVED_DECLARATIONS for n in self.program.children):
+                from crank_lang.frontend.reserved_names import set_aside
+                self.diagnostics.extend(set_aside(self.program, RESERVED_DECLARATIONS))
             self.data = GenericData(self.program)
             self.program, data_arguments = self.data.run(RESERVED_DECLARATIONS, _owned=self._owned_generic_data)
             self.chains = InstanceChains(self.data, _function_spelling(self))
@@ -4143,9 +4154,6 @@ class Checker(ViewTypes):
             return self.diagnostics
         except RecursionError:
             self.diagnostics.append(Diagnostic("E183", "Generic data specialization exceeds the nesting limit", self.program.token))
-            if "reserved_declarations" in self.program.attrs or any(n.value in RESERVED_DECLARATIONS for n in self.program.children):
-                from crank_lang.frontend.reserved_names import set_aside
-                self.diagnostics.extend(set_aside(self.program, RESERVED_DECLARATIONS))
             return self.diagnostics
         self.records["IO"] = self.contexts["IO"] = self.io_context()
         names = set()
@@ -7273,9 +7281,10 @@ class Checker(ViewTypes):
         """Whether a call argument may read the roots that earlier arguments lend as mut.
 
         A mut argument is only an address until the callee starts, and arguments
-        are evaluated left to right. So the read is sound when nothing of its
-        value can point into those roots (a plain number or bool) and evaluating
-        it cannot move or change them, which could leave the address stale. Forms
+        are evaluated left to right, each into a value of its own. So the read is
+        sound when nothing of its value can point into those roots (plain_data, a
+        record too: it is copied) and evaluating it cannot move or change them,
+        which could leave the address stale. Forms
         not listed here are refused. A closure capture is refused too: it stands
         for the place, whose write during the call would go unseen. The mark
         tells the origin checker, which still refuses every write of a lent root.
@@ -7284,17 +7293,21 @@ class Checker(ViewTypes):
         when every earlier mut argument that reaches it is a fixed_place of the same
         name (lenders): the root stays where it is, so the address stays right, and
         the callee sees what the inner call left. settled_write tells the origin
-        checker. The result of a call may be any plain_data: it is a new value."""
+        checker."""
         if argument.attrs.get("capture") or not lent: return False
-        if any(ty is None or ty.elem is not None or ty.name not in NUMBERS and ty != BOOL for ty in (want, argument.attrs.get("resolved"))) \
-                and not self.made_plain(argument, want): return False
         if not lent & self.mentioned_roots(argument): return False
+        if any(ty is None or not self.plain_data(ty) for ty in (want, argument.attrs.get("resolved"))): return False
         again = lenders if lenders and "task_spawn" not in call.attrs else ()
         wrote = False
         pending = [argument]
         while pending:
             n = pending.pop()
             if "comptime_type" in n.attrs: continue
+            if n.kind in _NEW_VALUES or n.kind == "call" and "enum_constructor" in n.attrs or n.attrs.get("distinct_operation") in {"wrap", "unwrap"}:
+                # The parts are copied into it. The callee of such a call is a type, no operand.
+                if not self.plain_data(n.attrs["resolved"]): return False
+                pending.extend(operand_nodes(n)[n.kind == "call":])
+                continue
             if n.kind not in SETTLED_READ_KINDS or any(key.startswith(("raw_", "c_", "volatile_")) for key in n.attrs): return False
             if n.kind == "prefix" and n.value not in {"-", "!", "try"} and lent & self.mentioned_roots(n.children[0]):
                 if n.value != "mut" or not again or not self.lent_again(n, again): return False
@@ -7322,14 +7335,14 @@ class Checker(ViewTypes):
                    for place, ty in lenders if roots & self.mentioned_roots(place))
     def lends(self, n, roots):
         """Whether a call in n takes a place of these roots as mut."""
-        return n.kind == "prefix" and n.value == "mut" and bool(roots & self.mentioned_roots(n)) or any(self.lends(c, roots) for c in n.children)
+        return n.kind == "prefix" and n.value == "mut" and bool(roots & self.mentioned_roots(n)) or any(self.lends(c, roots) for c in operand_nodes(n))
     def mentioned_roots(self, n):
         """shared_roots of every name in n, index operands included."""
         roots, pending = set(), [n]
         while pending:
             item = pending.pop()
             if item.kind == "name": roots |= self.shared_roots(item)
-            pending.extend(item.children)
+            pending.extend(operand_nodes(item))
         return roots
     def report_order(self, n, roots):
         """roots in a stable order for diagnostics: the names written in n, in

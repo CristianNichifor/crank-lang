@@ -135,8 +135,10 @@ class FieldBorrowTests(unittest.TestCase):
         from crank_lang.semantics.origins import Origins
         types = ('type Row { own: Buffer(u8), at: usize }\ntype State { own: Buffer(u8), rows: Buffer(Row), at: usize }\n'
                  'fn next(s: mut State) -> usize { buffer.truncate(mut s.own, 0) s.at += 1 return s.at }\n'
-                 'fn grow(b: mut Buffer(u8), n: usize) {}\nfn cell(b: mut u8, n: usize) {}\nfn fill(b: mut []u8, n: usize) {}\n')
-        calls = {'cell(mut s.own[0], next(mut s))': 'E172', 'grow(mut s.rows[0].own, next(mut s))': 'E172', 'fill(mut s.own, next(mut s))': 'E172',
+                 'fn grow(b: mut Buffer(u8), n: usize) {}\nfn cell(b: mut u8, n: usize) {}\nfn fill(b: mut []u8, n: usize) {}\n'
+                 'type Size { a: usize, b: bool }\nenum Item { Sized(Size), End }\nfn sized(b: mut u8, n: Size) {}\nfn item(b: mut u8, n: Item) {}\n')
+        calls = {'sized(mut s.own[0], Size { a: next(mut s), b: true })': 'E172', 'item(mut s.own[0], Item.Sized(Size { a: 1, b: next(mut s) == 1 }))': 'E172',
+                 'cell(mut s.own[0], next(mut s))': 'E172', 'grow(mut s.rows[0].own, next(mut s))': 'E172', 'fill(mut s.own, next(mut s))': 'E172',
                  'let row = mut s.rows[0] grow(mut row.own, next(mut s))': 'E172'}
         whole = lambda _, node, parameter: Origins.place_identity(None, node)
         for call, code in calls.items():

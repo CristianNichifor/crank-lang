@@ -1,0 +1,7 @@
+// expect: E112
+// The enum holds a view of the bytes that the callee changes.
+type Tree { bytes: Buffer(u8) }
+enum Shown { None, Text([]u8) }
+fn change(t: mut Tree, shown: Shown) { buffer.truncate(mut t.bytes, 0) }
+fn f(t: mut Tree) { change(mut t, Shown.Text(view(t.bytes))) }
+fn main() {}
