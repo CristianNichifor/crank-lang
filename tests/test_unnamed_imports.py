@@ -283,7 +283,7 @@ class UnnamedImportTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory(dir=self.folder) as folder:
                     editor = Editor(Path(folder), **options)
                     for file, text in files.items(): editor.path(file).write_text(text, encoding="utf-8")
-                    said.append([json.dumps(editor.step(*step)).replace(folder, "") for step in steps])
+                    said.append([json.dumps(editor.step(*step)).replace(Path(folder).name, "") for step in steps])
             with self.subTest(name):
                 self.assertEqual(*said)
                 self.assertIn('"diagnostics": []', said[0][0])
