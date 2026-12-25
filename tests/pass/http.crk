@@ -18,7 +18,7 @@ fn refuses(head: []u8, max_head: usize, max_body: usize, expected: http.Error) -
 }
 
 fn invalid(head: []u8) -> bool {
-    return refuses(head, 256, 256, http.Error.Invalid)
+    return refuses(head, 256, 256, http.Error.InvalidHead)
 }
 
 test "exact limits, byte offsets and all incomplete prefixes" {

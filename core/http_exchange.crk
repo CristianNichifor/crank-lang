@@ -14,7 +14,7 @@ pub error Error {
 
 fn encode_error(why: http_write.Error) -> Error {
     if why == http_write.Error.NoRoom { return Error.NoRoom }
-    return Error.Invalid
+    return Error.InvalidHead
 }
 
 // Read only through the terminator. The next byte may belong to a later request.
@@ -47,7 +47,7 @@ export fn read_request(conn: mut net.Connection, head: mut []u8, body: mut []u8)
 }
 
 fn prepare_response(status: u16, reason: []u8, length: usize, close: bool, head: mut []u8) -> Error!usize {
-    if status < 200 { fail Error.Invalid }
+    if status < 200 { fail Error.InvalidHead }
     return http_write.response_head(status, reason, length, close, mut head) catch |why| { fail encode_error(why) }
 }
 
@@ -64,17 +64,17 @@ export fn write_response(conn: mut net.Connection, status: u16, reason: []u8, bo
 fn parse_reply(head: []u8, head_only: bool, limit: usize) -> Error!http.Response {
     if head_only {
         let reply = try http.response_to_head(head, head.len, limit)
-        if reply.status < 200 { fail Error.Invalid }
+        if reply.status < 200 { fail Error.InvalidHead }
         return reply
     }
     let reply = try http.response_head(head, head.len, limit)
-    if reply.status < 200 { fail Error.Invalid }
+    if reply.status < 200 { fail Error.InvalidHead }
     return reply
 }
 
 /// Send one request, reuse head for the response, and fill the body_length prefix of into.
 export fn request(conn: mut net.Connection, method: []u8, target: []u8, authority: []u8, body: []u8, close: bool, head: mut []u8, into: mut []u8) -> Error!http.Response {
-    if method == view("CONNECT") { fail Error.Invalid }
+    if method == view("CONNECT") { fail Error.InvalidHead }
     let count = http_write.request_head(method, target, authority, body.len, close, mut head) catch |why| { fail encode_error(why) }
     try send(mut conn, head[0..count], body)
     let n = try read_head(mut conn, mut head)

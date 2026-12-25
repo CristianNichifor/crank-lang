@@ -1673,7 +1673,7 @@ class Interpreter:
             return 0
         if name in HOST_NETWORK_GRANT_INTRINSICS:
             return -1
-        # No listener outside a native build: core/listener.crk reads this as Unavailable.
+        # No listener outside a native build: core/listener.crk reads this as ListenerUnavailable.
         if name == "host_net_listen":
             self.expr(args[0])
             return -5

@@ -796,7 +796,7 @@ class CBackend(NativeBoundsFacts):
         """The grant runtime, or that of core:listener for a native program that names it.
 
         A listener and connections fixed at the build (crank-stream --grant-fd) or task
-        I/O under --parallel-io do not go together yet: such a build gets Unavailable."""
+        I/O under --parallel-io do not go together yet: such a build gets ListenerUnavailable."""
         if not any(LISTEN_CALL in body for body in bodies): return grants
         fixed = (getattr(self, "_network_grants", None) is not None or getattr(self, "_windows_network_grants", None) is not None
                  or getattr(self, "worker_network", False) == "slots")
@@ -5375,7 +5375,7 @@ def reject_trapping_operations(checker, profile):
 
 # How a body names the listener; a program without this text gets no line of it.
 LISTEN_CALL = "uni_net_listen("
-LISTEN_ABSENT = ("/* This build has no listener: core/listener.crk reads -5 as Unavailable. */\n"
+LISTEN_ABSENT = ("/* This build has no listener: core/listener.crk reads -5 as ListenerUnavailable. */\n"
                  "static __attribute__((unused)) int uni_net_listen(int operation) { (void)operation; return -5; }\n")
 
 

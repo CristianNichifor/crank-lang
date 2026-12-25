@@ -21,7 +21,7 @@ RANGES = 8
 BACKLOG = 128
 VARIABLE = 'CRANK_LISTEN'
 NATIVE_ONLY = ('--listen requires --backend native: the interpreter and the Wasm backends have no listener, '
-               'and listener.open gives Unavailable there')
+               'and listener.open gives ListenerUnavailable there')
 
 
 def local_endpoint(text):

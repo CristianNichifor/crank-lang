@@ -14,7 +14,7 @@ pub error Error {
     include net.ReadyError,
     include full_error.Error,
     Gone = "the name is not that of a connection the listener keeps",
-    Unavailable = "this backend cannot hold a listener",
+    ListenerUnavailable = "this backend cannot hold a listener",
 }
 
 /// The most places a listener can have.
@@ -39,10 +39,10 @@ pub type Peer { private slot: u8, private turn: u64 }
 pub type Event { peer: Peer, readable: bool, writable: bool }
 
 /// Take the listener that the launcher granted with `--listen`. `ConnectionNotGranted` without
-/// the grant; `Unavailable` where the backend has no listener.
+/// the grant; `ListenerUnavailable` where the backend has no listener.
 export fn open(system: host.Host) -> Error!Listener {
     let places = host_net_listen(0)
-    if places == -5 { fail Error.Unavailable }
+    if places == -5 { fail Error.ListenerUnavailable }
     if places < 1 or places > PLACES as i32 { fail Error.ConnectionNotGranted }
     return Listener { grants: net.take_grants(move system), places: places as usize, kept: [8]bool { repeat false }, turns: [8]u64 { repeat 0 }, reads: 0, writes: 0, first: 0 }
 }

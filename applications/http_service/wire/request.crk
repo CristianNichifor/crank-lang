@@ -104,7 +104,7 @@ pub fn feed(reader: mut Reader, input: []u8, used: mut usize) -> mem.Error!Found
         try buffer.extend(mut reader.body, rest.len, 0 as u8)
         let step = http_chunked.feed(mut reader.chunks, rest, mut reader.body[start..start + rest.len]) catch |why| {
             match why {
-                http_chunked.Error.ChunkLimit, http_chunked.Error.BodyLimit, http_chunked.Error.ExtrasLimit { return Found.Refused(413) }
+                http_chunked.Error.ChunkLimit, http_chunked.Error.DecodedBodyLimit, http_chunked.Error.ExtrasLimit { return Found.Refused(413) }
                 _ { return Found.Refused(400) }
             }
         }

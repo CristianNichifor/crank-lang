@@ -26,8 +26,8 @@ head bytes across all chunks. At completion keep the unconsumed suffix for
 the body and any following message. Subsequent calls on this reader consume
 zero bytes. The byte limit includes the four-byte delimiter. Its final LF
 may occupy the last allowed byte. Reaching the limit without that LF gives
-`Error.HeadLimit`, which is terminal. At EOF, `finish` returns the complete
-length or reports `Error.Truncated` for incomplete input below the limit.
+`Error.HeadLimitReached`, which is terminal. At EOF, `finish` returns the complete
+length or reports `Error.HeadTruncated` for incomplete input below the limit.
 
 The reader locates a boundary only. Retain the head bytes in caller storage
 and [parse the head](http.md) before trusting lengths or reusing the

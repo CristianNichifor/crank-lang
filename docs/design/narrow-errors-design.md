@@ -2,7 +2,7 @@
 
 Status: partly built.
 
-- Built: the help text, the new names outside `core:http` and `core:listener`, and the test of all pairs (`tests/test_core_error_names.py`).
+- Built: the help text, the new names, and the test of all pairs (`tests/test_core_error_names.py`).
 - Not built: what section 4 refuses. What works today is in SPEC.md "Typed errors".
 
 **Recommendation: build a smaller part, without a language change.** Rename the variants of `core:` that clash, keep them apart with a
