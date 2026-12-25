@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = ROOT / 'docs' / 'design/design-order.md'
 CODE = re.compile(r'(?<![A-Za-z0-9_-])([EWRP])(\d{3})(?![0-9A-Za-z_])')
 SPAN = re.compile(r'([EWRP])(\d{3})(?:-[EWRP]?(\d{3}))?')
+# This program checks a small language that has error codes of its own.
+OWN_LANGUAGE = 'applications/type_checker/'
 TEXT_TOKENS = {tokenize.STRING, getattr(tokenize, 'FSTRING_MIDDLE', tokenize.STRING)}
 
 
@@ -54,7 +56,7 @@ def used():
                            capture_output=True, text=True).stdout.split()
     found = {}
     for name in files:
-        if name.startswith('tests/'):
+        if name.startswith(('tests/', OWN_LANGUAGE)):
             continue
         source = (ROOT / name).read_text()
         for token in tokenize.generate_tokens(io.StringIO(source).readline):
