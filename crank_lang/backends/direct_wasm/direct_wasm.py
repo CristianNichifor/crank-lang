@@ -774,7 +774,7 @@ class DirectWasmBackend:
             from crank_lang.backends.direct_wasm.direct_wasm_memory import call_cycle_functions
             cyclic = call_cycle_functions(self.ir, self.graph)
         if self.audit_ir:
-            from crank_lang.backends.direct_wasm import output_verify
+            from crank_lang.backends.direct_wasm import body_verify, output_verify
             expected_layout = {}
         emitted, debug_frames = {}, {}
         for name, fn in self.ir.functions.items():
@@ -802,13 +802,12 @@ class DirectWasmBackend:
             if not self.memory and fn.attrs["return"] != VOID: code += OP["unreachable"]
             emitted[self.functions[name]] = wasm_inline.Function(*self.signature(fn), emitter.locals, code)
         if self.left_out is not None: return None
-        from crank_lang.ir import pass_verify
         unreferenced = set()
         names = {index: name for name, index in self.functions.items()}
         if self.audit_ir:
             for index, function in emitted.items():
                 name = names[index]
-                pass_verify.wasm_body("Wasm function lowering", name, self.ir.functions[name], function.code,
+                body_verify.wasm_body("Wasm function lowering", name, self.ir.functions[name], function.code,
                                       len(function.params) + len(function.locals), self.module)
         if self.inline_calls:
             # Wrappers and the run entry call these; nothing else outside
@@ -829,7 +828,7 @@ class DirectWasmBackend:
             for index, function in emitted.items():
                 if index not in unreferenced:
                     name = names[index]
-                    pass_verify.wasm_body("Wasm call inlining", name, self.ir.functions[name], function.code,
+                    body_verify.wasm_body("Wasm call inlining", name, self.ir.functions[name], function.code,
                                           len(function.params) + len(function.locals), self.module, dead=unreferenced)
         plain = not (self.trap_reports or self.line_table or self.dwarf_slots is not None)
         repeated = repeated_functions({index: function for index, function in emitted.items()
@@ -842,9 +841,8 @@ class DirectWasmBackend:
                 name = names[index]
                 def verify(stage, body, added, *, masked_before=None):
                     if masked_before is not None:
-                        from crank_lang.ir import bounds_audit
-                        bounds_audit.wasm_mask_rewrite(name, self.ir.functions[name], masked_before, body)
-                    pass_verify.wasm_body(f"Wasm {stage}", name, self.ir.functions[name], body,
+                        body_verify.wasm_mask_rewrite(name, self.ir.functions[name], masked_before, body)
+                    body_verify.wasm_body(f"Wasm {stage}", name, self.ir.functions[name], body,
                                           local_count + added, self.module)
             if function.decoded is not None:
                 _remember(function.code, function.decoded)
@@ -868,7 +866,7 @@ class DirectWasmBackend:
                 code, lines = self.source_lines(code, names.get(index))
             if self.audit_ir:
                 name = names[index]
-                pass_verify.wasm_body("Wasm instruction rewriting", name, self.ir.functions[name], code,
+                body_verify.wasm_body("Wasm instruction rewriting", name, self.ir.functions[name], code,
                                       len(function.params) + len(locals_), self.module, lines=lines)
                 expected_layout[name] = locals_, output_verify.sites(code, lines)
             if self.line_ids or self.location_marks:
@@ -918,7 +916,7 @@ class DirectWasmBackend:
         if self.trap_reports:
             self.set_debug_data()
         if self.audit_ir:
-            pass_verify.wasm_module("Wasm module assembly", self)
+            body_verify.wasm_module("Wasm module assembly", self)
             output_verify.declarations(self, expected_layout)
         data = self.module.encode()
         if self.audit_ir:
@@ -1606,8 +1604,8 @@ class FunctionEmitter:
         else:
             code += const(1, "i32") + OP["else"] + rhs + OP["end"]
         if self.backend.audit_ir:
-            from crank_lang.ir import sequence_verify
-            sequence_verify.wasm_boolean(self.fn.value, n, code, lhs, rhs)
+            from crank_lang.backends.direct_wasm import body_verify
+            body_verify.wasm_boolean(self.fn.value, n, code, lhs, rhs)
         return code
 
     def expr(self, n):

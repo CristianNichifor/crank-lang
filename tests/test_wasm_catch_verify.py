@@ -4,9 +4,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from crank_lang.backends.direct_wasm import body_verify
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
-from crank_lang.ir import pass_verify, sequence_verify
+from crank_lang.ir import pass_verify
 from crank_lang.ir.ir_verify import IRInvariantError
 from tools.checks.conformance import checked
 
@@ -35,7 +36,7 @@ class WasmCatchTests(unittest.TestCase):
             self.assertEqual(ordinary, DirectWasmBackend(program()).generate()[0])
 
     def test_held_result(self):
-        original = sequence_verify.wasm_held_catch
+        original = body_verify.wasm_held_catch
         for fold in (False, True):
             def corrupt(fn, node, code, held, fallback=None):
                 if fold == (fallback is None):
@@ -44,12 +45,12 @@ class WasmCatchTests(unittest.TestCase):
                 original(fn, node, code, held, fallback)
 
             with self.subTest(fold=fold), pass_verify.verification("direct-wasm"), \
-                    patch.object(sequence_verify, "wasm_held_catch", corrupt), \
+                    patch.object(body_verify, "wasm_held_catch", corrupt), \
                     self.assertRaisesRegex(IRInvariantError, "Wasm catch sequencing"):
                 DirectWasmBackend(program()).generate()
 
     def test_guard_and_void_arm(self):
-        original = sequence_verify.wasm_catch
+        original = body_verify.wasm_catch
         for empty in (False, True):
             def corrupt(fn, node, code, source, index, offset, fallback, unwind, success, clear, owns):
                 if empty == (success is None):
@@ -57,12 +58,12 @@ class WasmCatchTests(unittest.TestCase):
                 original(fn, node, code, source, index, offset, fallback, unwind, success, clear, owns)
 
             with self.subTest(empty=empty), pass_verify.verification("direct-wasm"), \
-                    patch.object(sequence_verify, "wasm_catch", corrupt), \
+                    patch.object(body_verify, "wasm_catch", corrupt), \
                     self.assertRaisesRegex(IRInvariantError, "Wasm catch sequencing"):
                 DirectWasmBackend(program()).generate()
 
     def test_owner_clear_must_follow_branch(self):
-        original = sequence_verify.wasm_catch
+        original = body_verify.wasm_catch
 
         def corrupt(fn, node, code, source, index, offset, fallback, unwind, success, clear, owns):
             if owns:
@@ -70,7 +71,7 @@ class WasmCatchTests(unittest.TestCase):
                 code = code[:-len(clear)-1] + clear + b"\x0b"
             original(fn, node, code, source, index, offset, fallback, unwind, success, clear, owns)
 
-        with pass_verify.verification("direct-wasm"), patch.object(sequence_verify, "wasm_catch", corrupt), \
+        with pass_verify.verification("direct-wasm"), patch.object(body_verify, "wasm_catch", corrupt), \
                 self.assertRaisesRegex(IRInvariantError, "Wasm catch sequencing"):
             DirectWasmBackend(checked(Path(__file__).parent / "pass" / "view-catch-fallback.crk")).generate()
 

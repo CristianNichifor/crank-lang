@@ -330,56 +330,6 @@ def _same_read(first, second):
     return True
 
 
-def wasm_mask_rewrite(function, node, before, after):
-    """Replay the masked-range deletions from the guard back to the local write."""
-    if before == after:
-        return
-    from crank_lang.backends.direct_wasm.wasm_code import (
-        END, IF, LOCAL_GET, LOCAL_SET, UNREACHABLE, Unsupported, decode,
-    )
-    from crank_lang.backends.shared.resource_profile import _Reader
-
-    def constant(raw, bits):
-        reader = _Reader(raw)
-        reader.byte()
-        return reader.leb(bits, signed=True)
-
-    def rejected():
-        pass_verify.failure("Wasm masked range validation", function, node,
-                            "rewrite changed instructions outside a proved mask guard", target="direct-wasm")
-
-    try:
-        original = decode(before)
-        removed = set()
-        for start in range(len(original) - 5):
-            window = original[start:start + 6]
-            ops = tuple(item[0] for item in window)
-            if ops == (LOCAL_GET, 0x41, 0x4f, IF, UNREACHABLE, END):
-                const, bit_and, bits = 0x41, 0x71, 32
-            elif ops == (LOCAL_GET, 0x42, 0x5a, IF, UNREACHABLE, END):
-                const, bit_and, bits = 0x42, 0x83, 64
-            else:
-                continue
-            if window[3][1] != 0x40:
-                continue
-            local = window[0][1]
-            write = start - 1
-            while write >= 0 and original[write][0] == LOCAL_SET and original[write][1] != local:
-                write -= 1
-            if (write < 2 or original[write][0] != LOCAL_SET or original[write][1] != local
-                    or original[write - 1][0] != bit_and or original[write - 2][0] != const):
-                continue
-            mask = constant(original[write - 2][2], bits)
-            limit = constant(window[1][2], bits)
-            if 0 <= mask < limit:
-                removed.update(range(start, start + 6))
-        expected = b"".join(raw for position, (_, _, raw) in enumerate(original) if position not in removed)
-    except (ValueError, Unsupported):
-        rejected()
-    if after != expected:
-        rejected()
-
-
 def repeated_store(function, previous, current, repeated):
     """Reuse a C buffer check only across adjacent scalar stores to the same element."""
     prior = _buffer_store(previous)
