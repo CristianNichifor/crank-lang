@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import unicodedata
 
 from crank_lang.frontend.frontend import Fault
 
@@ -25,7 +26,6 @@ PACKAGE_KEYS = ("name", "allow-unsafe", "allow-c")
 HEADER = '# crank.lock: written by "crank lock"; do not edit'
 _NAME = re.compile(r"[A-Za-z_][\w-]*")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069]")  # also those that turn the direction of writing
 _SHOWN_NAMES = 40  # of the C library, in one line of crank lock
 _UNSAFE_WORD = re.compile(r"\b(?:unsafe|extern)\b")
 # --unlocked: skip the lock for this one command. There is no manifest key for it.
@@ -287,9 +287,14 @@ def lock_differences(old, new, old_compiler=None, new_compiler=None):
     return lines
 
 
-def plain(text):
-    """The text with every control character written as an escape: a library chooses the names of its files."""
-    return _CONTROLS.sub(lambda found: f"\\u{ord(found[0]):04x}", text)
+def plain(text, *, in_json=False):
+    """The text with every control character written as an escape of TOML, or of JSON: a library chooses the names of its files."""
+    if text.isascii() and text.isprintable(): return text
+    # Controls, and the invisible characters that change the direction or the order of what is shown.
+    def shown(letter):
+        if unicodedata.category(letter) not in {"Cc", "Cf", "Zl", "Zp"}: return letter
+        return json.dumps(letter)[1:-1] if in_json or letter < "\U00010000" else f"\\U{ord(letter):08x}"
+    return "".join(map(shown, text))
 
 
 def input_lines(old, new, roots, package, config):

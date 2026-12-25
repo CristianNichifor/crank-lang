@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -345,6 +346,10 @@ class ObjectTests(unittest.TestCase):
 
     def test_control_characters_of_file_names_are_not_printed(self):
         self.assertEqual(lockfile.plain('low/\x9b2J\u202ex é.crk'), 'low/\\u009b2J\\u202ex é.crk')
+        odd = 'a\u061cb\x7f\U000e0041\n é'
+        self.assertEqual(lockfile.plain(odd), 'a\\u061cb\\u007f\\U000e0041\\n é')
+        self.assertEqual(tomllib.loads(f'name = {lockfile._quote(odd)}')['name'], odd)
+        self.assertEqual(json.loads(lockfile.plain(json.dumps(odd, ensure_ascii=False), in_json=True)), odd)
 
     def test_the_names_of_the_c_library_are_known(self):
         from crank_lang.backends.c.c_input_objects import replaced_names

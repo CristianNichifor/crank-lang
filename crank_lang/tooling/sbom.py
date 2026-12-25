@@ -255,7 +255,7 @@ def sbom_text(path, format="spdx", target=None, linked=()):
     """The document as text: sorted keys and a final newline, so it is byte-stable."""
     document = {"spdx": spdx, "cyclonedx": cyclonedx}[format](*gather(path, target, linked))
     from crank_lang.frontend.lockfile import plain
-    return "\n".join(map(plain, json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False).split("\n"))) + "\n"
+    return "\n".join(plain(line, in_json=True) for line in json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False).split("\n")) + "\n"
 
 
 def sbom_command(path, format="spdx", target=None, linked=()):
