@@ -46,7 +46,7 @@ from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.support.compiler_profile import phase
 from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, masked_count, proven_floor_divisor,
                                  proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
-from crank_lang.backends.shared.build_files import TOOLS, release_source_name
+from crank_lang.backends.shared.build_files import TOOLS, release_source_name, umask
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
 from crank_lang.backends.c import c_concurrent, c_error_data, compiler_process
 from crank_lang.backends.c.range_sums import range_sums
@@ -6214,9 +6214,10 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None, l
     key = content_key({"format": link_format, "command": keyed_command,
                        "compiler": [str(compiler), digest_file(compiler)],
                        "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
-                       "environment": environment, **({"linking": linking} if native == ELF else {})})
+                       "environment": environment, **({"linking": linking, "umask": umask()} if native == ELF else {})})
     def receipt_for_outputs():
         record = {"key": key, "output": digest_file(dest)}
+        if native == ELF: record["mode"] = dest.stat().st_mode  # a program that lost its x bits is linked again
         if native == COFF:
             record["pdb"] = digest_file(dest.with_suffix(".pdb"))
         return record
@@ -6339,7 +6340,10 @@ class _WasmBuild:
             cached = self.cache / (key + ".wasm")
             for found in (self.published_cache / (key + ".wasm") if self.published_cache else None, cached) if self.known else ():
                 if found is not None and found.is_file() and found.stat().st_size:
-                    shutil.copyfile(found, self.dest)
+                    # wasm-ld makes a new file that may be executed, so a copy is made like that too.
+                    self.dest.unlink(missing_ok=True)
+                    with open(found, "rb") as cached, open(self.dest, "xb", opener=lambda path, flags: os.open(path, flags, 0o777)) as copy:
+                        shutil.copyfileobj(cached, copy)
                     self.reused = True
                     return
             self._spawn(self.command)

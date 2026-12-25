@@ -35,6 +35,14 @@ def split_trace(trace):
     return compiling + "\n", link
 
 
+def umask():
+    """The umask of this process, or None where only setting it tells. Linux says it without a change."""
+    try:
+        with open("/proc/self/status", encoding="utf-8") as stream:
+            return next((line.split()[1] for line in stream if line.startswith("Umask:")), None)
+    except OSError: return None
+
+
 def write_atomic(path, text):
     """Publish complete text; readers never observe a partial cache receipt."""
     with NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
