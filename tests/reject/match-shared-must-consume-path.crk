@@ -1,0 +1,16 @@
+// expect: E331
+import "base:cleanup"
+type File { data: Buffer(u8) }
+impl cleanup.MustConsume for File {}
+fn close(file: File) { let File { data: _data } = move file }
+enum E { A(File), B { n: u32, file: File }, C }
+fn f(e: E, now: bool) -> u32 {
+    match move e {
+        E.A(file), E.B { n: _, file } {
+            if now { close(move file) }
+            return 1
+        }
+        E.C { return 0 }
+    }
+}
+fn main() { print(f(E.C, true)) }

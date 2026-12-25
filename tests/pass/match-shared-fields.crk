@@ -1,0 +1,107 @@
+// One arm names several variants when every pattern binds the same names with the same types.
+import "base:mem"
+
+type Spot { x: u32, y: u32 }
+
+// The fields lie at different places: behind a byte, behind a word, and first.
+enum Event {
+    Down { key: u8, at: u32 },
+    Up { at: u32, key: u8 },
+    Move { time: u64, key: u8, at: u32 },
+    Whole(u32),
+    Quiet,
+    Text { line: []u8, count: u32 },
+    Mark { count: u32, line: []u8, wide: u64 },
+    Here { spot: Spot, flag: bool },
+    There { flag: bool, spot: Spot, more: u64 },
+}
+
+fn at_of(event: Event) -> u32 {
+    match event {
+        Event.Down { at, key }, Event.Up { at, key }, Event.Move { time: _, at, key } { return at * 10 + key as u32 }
+        Event.Whole(count), Event.Text { line: _, count }, Event.Mark { count, line: _, wide: _ } { return count }
+        Event.Here { flag: _, spot }, Event.There { spot, flag: _, more: _ } { return spot.x * 100 + spot.y }
+        Event.Quiet { return 0 }
+    }
+}
+
+// Without `_` the last arm has only the failed tests of the others.
+fn flag_of(event: ref Event) -> u32 {
+    match borrow event {
+        Event.Quiet, Event.Whole(_), Event.Down { key: _, at: _ }, Event.Up { at: _, key: _ }, Event.Move { time: _, key: _, at: _ } { return 7 }
+        Event.Text { line, count }, Event.Mark { count, line, wide: _ } { return line.len as u32 + count + line[0] as u32 }
+        Event.Here { spot, flag }, Event.There { flag, spot, more: _ } {
+            if flag { return spot.x }
+            return spot.y
+        }
+    }
+}
+
+enum Num { Int(i64), Long(i64), Small(i8), Tiny(i8), None }
+
+fn sum(value: Num) -> i64 {
+    match value {
+        Num.Int(n), Num.Long(n) { return n }
+        Num.Small(n), Num.Tiny(n) { return n as i64 * 2 }
+        Num.None { return -1 }
+    }
+}
+
+enum Either(comptime L: Type, comptime R: Type) { Left(L), Right(R), Both { left: L, right: R }, Same { twice: L, by: R, last: L } }
+
+fn left(comptime L: Type, comptime R: Type, value: Either(L, R), other: L) -> L {
+    match value {
+        Either.Left(l), Either.Both { left: l, right: _ }, Either.Same { twice: _, by: _, last: l } { return l }
+        Either.Right(_) { return other }
+    }
+}
+
+error Bad { At { line: u32, column: u16 }, After { column: u16, line: u32 }, Other }
+
+fn check(n: u32) -> Bad!u32 {
+    if n == 1 { fail Bad.At { line: 11, column: 2 } }
+    if n == 2 { fail Bad.After { line: 22, column: 3 } }
+    if n == 3 { fail Bad.Other }
+    return n
+}
+
+fn told(n: u32) -> u32 {
+    return check(n) catch |why| {
+        match why {
+            Bad.At { line, column }, Bad.After { line, column } { return line * 10 + column as u32 }
+            Bad.Other { return 1 }
+        }
+    }
+}
+
+fn main() {
+    let text = view("abc")
+    print(at_of(Event.Down { key: 1, at: 2 }))
+    print(at_of(Event.Up { key: 3, at: 4 }))
+    print(at_of(Event.Move { key: 5, at: 6, time: 99 }))
+    print(at_of(Event.Whole(8)))
+    print(at_of(Event.Text { line: text, count: 9 }))
+    print(at_of(Event.Mark { line: text, count: 10, wide: 5 }))
+    print(at_of(Event.Here { spot: Spot { x: 3, y: 4 }, flag: true }))
+    print(at_of(Event.There { spot: Spot { x: 5, y: 6 }, flag: true, more: 1 }))
+    print(at_of(Event.Quiet))
+    print(flag_of(Event.Quiet))
+    print(flag_of(Event.Move { key: 5, at: 6, time: 99 }))
+    print(flag_of(Event.Text { line: text, count: 9 }))
+    print(flag_of(Event.Mark { line: text, count: 10, wide: 5 }))
+    print(flag_of(Event.Here { spot: Spot { x: 3, y: 4 }, flag: true }))
+    print(flag_of(Event.There { spot: Spot { x: 5, y: 6 }, flag: false, more: 1 }))
+    print(sum(Num.Int(5)))
+    print(sum(Num.Long(6)))
+    print(sum(Num.Small(-7)))
+    print(sum(Num.Tiny(8)))
+    print(sum(Num.None))
+    print(left(u8, u64, Either(u8, u64).Left(1), 9))
+    print(left(u8, u64, Either(u8, u64).Right(1), 9))
+    print(left(u64, u8, Either(u64, u8).Both { left: 2, right: 3 }, 9))
+    print(left(u64, u8, Either(u64, u8).Same { twice: 4, by: 5, last: 6 }, 9))
+    print(told(1))
+    print(told(2))
+    print(told(3))
+    print(told(4))
+}

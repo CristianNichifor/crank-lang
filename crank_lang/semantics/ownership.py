@@ -487,6 +487,15 @@ class Ownership:
                 source=n.children[0].children[0] if "field_taken" in n.attrs else None
                 if source is not None and self.env[source.value][2]:
                     self.fail(n,f"Cannot move {n.attrs['field_taken']} out of the borrowed binding {source.value!r}")
+                for _,payload,_,dropped in n.children[0].attrs.get("layouts",()):
+                    # An arm of several variants: the enum gives up its payload whichever variant is there.
+                    if self.has_drop is not None and self.has_drop(payload): n.attrs["owning"] = True
+                    if self.must_consume is None: continue
+                    for field,ty,at in dropped:
+                        if self.must_consume(ty):
+                            raise Fault("E331",f"The ignored field {field} must be consumed, but it is destroyed implicitly at this pattern; "
+                                        "move it into its consuming function, to the caller or into a container",at,
+                                        "Give the field a name in every pattern of the arm, or write a separate arm.")
                 self.borrowed_take(n.children[0])
                 # A host token owns no storage, so it is copied out, but it still ends here.
                 self.expr(n.children[0], n.attrs["owning"] or self.owned(n.children[0]))

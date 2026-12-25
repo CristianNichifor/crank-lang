@@ -31,7 +31,36 @@ responses and 204, which omit Content-Length, and for 205, which writes
 an explicit zero. For 304 and responses to HEAD, supply the representation
 length as metadata and send no body. The caller handles method semantics.
 
-Both functions write `Connection: close` only when the close argument is
-true. They report `Error.Invalid` for unsupported field values and
+## Further fields
+
+`add_field(mut out, used, name, value)` adds one line to a complete head in
+`out[0..used]` and returns its new size. The head is complete after each call.
+
+```crk test
+import "core:http_write"
+
+test "an answer to a method that is not allowed" {
+    mut head = [160]u8 { repeat 0 }
+    let methods = view("GET, HEAD")
+    mut n = try http_write.response_head(405, "Method Not Allowed", 2, false, mut head)
+    n = try http_write.add_field(mut head, n, "Content-Type", "application/json")
+    n = try http_write.add_field(mut head, n, "Allow", methods)
+    assert(head[0..n] == view("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 2\r\nContent-Type: application/json\r\nAllow: GET, HEAD\r\n\r\n"))
+}
+```
+
+The name is a token. The value may hold visible ASCII, spaces, tabs and bytes
+above 127, but no other control byte, so it cannot end its line, and no space
+or tab at its ends. `Host`, `Connection`, `Content-Length` and
+`Transfer-Encoding` belong to the head writers and are refused in any case.
+Other names can come twice, as `Set-Cookie` has to. Each refusal is
+`Error.Invalid`, and so is a `used` that is not behind a
+blank line. Add all fields before a body follows in the same storage. It works for
+requests as well.
+
+## Closing and errors
+
+The head writers write `Connection: close` only when the close argument is
+true. All functions report `Error.Invalid` for unsupported field values and
 `Error.NoRoom` for insufficient capacity. Either error leaves all bytes
 untouched. A successful call preserves bytes beyond the returned prefix.

@@ -1,0 +1,7 @@
+// expect: E190
+// T is u32 in the only call, yet the two fields have different types.
+enum G(comptime T: Type) { K { a: T }, L { a: u32 } }
+fn f(comptime T: Type, e: G(T)) -> u32 {
+    match e { G.K { a }, G.L { a } { return 1 } }
+}
+fn main() { print(f(u32, G(u32).L { a: 1 })) }

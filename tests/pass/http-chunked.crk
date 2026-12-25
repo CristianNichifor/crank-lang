@@ -98,6 +98,38 @@ fn rejected(head: []u8) -> bool {
     return false
 }
 
+test "drop extensions and trailers within one limit at any split" {
+    let wire = view("4;a=\"b;c\"\r\nWiki\r\n0 ;x\r\n\r\n")
+    let whole = view("4;a=\"b\t\"\r\nWiki\r\n0;x\r\nX-Sum: 1\r\nEmpty:\r\n\r\nGET")
+    for split in 0..whole.len - 3 {
+        mut reader = chunks.dropping_extras(4, 4, 23)
+        mut out = [4]u8 { repeat 0 }
+        let a = try chunks.feed(mut reader, whole[0..split], mut out[0..])
+        let b = try chunks.feed(mut reader, whole[split..whole.len], mut out[a.written..])
+        assert(b.done and a.consumed + b.consumed == whole.len - 3)
+        assert(view(out) == view("Wiki"))
+    }
+    assert(dropped(whole, 22, chunks.Error.ExtrasLimit))
+    // White space before the semicolon is refused, also here.
+    assert(dropped(wire, 99, chunks.Error.Invalid))
+    assert(dropped("1;a\nb\r\n", 99, chunks.Error.Invalid))
+    assert(dropped("1;a\rb\r\n", 99, chunks.Error.Invalid))
+    assert(dropped(";a\r\n", 99, chunks.Error.Invalid))
+    assert(dropped("0\r\nX : 1\r\n\r\n", 99, chunks.Error.Invalid))
+    assert(dropped("0\r\n: 1\r\n\r\n", 99, chunks.Error.Invalid))
+    assert(dropped("0\r\nX: 1\r\n y\r\n\r\n", 99, chunks.Error.Invalid))
+    assert(dropped("0\r\nX: 1\n\r\n", 99, chunks.Error.Invalid))
+    assert(dropped("0\r\nX: 1\r\n", 99, chunks.Error.Truncated))
+}
+
+fn dropped(wire: []u8, extras: usize, expected: chunks.Error) -> bool {
+    mut reader = chunks.dropping_extras(9, 9, extras)
+    mut out = [9]u8 { repeat 0 }
+    let result = chunks.feed(mut reader, wire, mut out) catch |why| { return why == expected }
+    chunks.finish(ref reader) catch |why| { return why == expected }
+    return false
+}
+
 test "chunked heads require one coding and no content length or trailers" {
     let request = view("POST /data HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: CHUNKED\r\n\r\n")
     let req = try http.chunked_request_head(request, request.len)
@@ -108,9 +140,18 @@ test "chunked heads require one coding and no content length or trailers" {
     assert(meta.status == 200 and meta.close)
     assert(rejected("HTTP/1.1 200 OK\r\n\r\n"))
     assert(rejected("HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n"))
-    assert(rejected("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"))
+    assert(rejected("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n"))
+    let zipped = view("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n")
+    assert(!rejected(zipped))
+    let none = http.chunked_response_head(zipped, zipped.len) catch |why| {
+        assert(why == http.Error.UnsupportedCoding)
+        return
+    }
+    assert(false)
     assert(rejected("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n"))
     assert(rejected("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n"))
     assert(rejected("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"))
-    assert(rejected("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: more\r\n\r\n"))
+    // Whether trailers are read is the choice of the decoder.
+    let announced = view("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: more\r\n\r\n")
+    assert_equal((try http.chunked_response_head(announced, announced.len)).status, 200)
 }

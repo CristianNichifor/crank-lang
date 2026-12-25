@@ -1,0 +1,13 @@
+// expect: E331
+// Only the second pattern drops a value that must be consumed.
+import "base:cleanup"
+type File { data: Buffer(u8) }
+impl cleanup.MustConsume for File {}
+enum E { A { n: u32 }, B { file: File, n: u32 }, C }
+fn f(e: E) -> u32 {
+    match move e {
+        E.A { n }, E.B { file: _, n } { return n }
+        E.C { return 0 }
+    }
+}
+fn main() { print(f(E.C)) }

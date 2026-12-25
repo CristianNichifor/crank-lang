@@ -74,6 +74,8 @@ test "typed errors" {
 - A variant may carry named fields of plain data, at most 8 bytes together:
   `error Bad { At { line: u32 } = "bad line", Empty }`, `fail Bad.At { line: n }`,
   and in `match why { Bad.At { line } { ... } Bad.Empty { ... } }`. The message stays static.
+- One arm may name several variants when their patterns bind the same names with the
+  same types: `E.A { at, size: _ }, E.B { at } { ... }`.
 - Running out of memory is `mem.Error.OutOfMemory` of `base:mem`; every
   allocating call is fallible and needs `try`.
 

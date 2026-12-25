@@ -1,0 +1,128 @@
+import "core:host"
+import "core:http"
+import "core:http_chunked" as chunks
+import "core:http_stream"
+import "core:http_write"
+import "core:io"
+
+// Cases of tests/test_http_messages.py: a kind, five little-endian u16, and as many bytes as the last one says.
+// One line of output for each.
+type Case { kind: u8, a: usize, b: usize, c: usize, d: usize, size: usize }
+
+fn word(data: []u8, at: usize) -> usize { return data[at] as usize + data[at + 1] as usize * 256 }
+
+fn digest(data: []u8) -> u64 {
+    mut sum: u64 = 7
+    for b in data { sum = (sum * 31 + b as u64) % 1000000007 }
+    return sum
+}
+
+fn any_head(head: []u8, limits: http.Limits) {
+    let found = http.any_request_head(head, limits) catch |why| {
+        print(error_name(why), http.refusal_status(why))
+        return
+    }
+    print(found.method.start, found.method.end, found.target.start, found.target.end, found.path.start, found.path.end)
+    print(found.query.start, found.query.end, found.host.start, found.host.end, found.close, found.expect_continue, found.http_1_0)
+    match found.framing {
+        http.Framing.None { print("none") }
+        http.Framing.Length(n) { print("length", n) }
+        http.Framing.Chunked { print("chunked") }
+    }
+}
+
+fn plain_head(head: []u8, limits: http.Limits) {
+    let found = http.request_head(head, limits.head, limits.body) catch |why| {
+        print(error_name(why))
+        return
+    }
+    print(found.method_end, found.target_end, found.length, found.has_length, found.close)
+}
+
+fn chunked_head(head: []u8, limits: http.Limits) {
+    let found = http.chunked_request_head(head, limits.head) catch |why| {
+        print(error_name(why))
+        return
+    }
+    print(found.method_end, found.target_end, found.close)
+}
+
+type Decoded { why: str, used: usize, size: usize, sum: u64 }
+
+fn decode(wire: []u8, split: usize, item: Case) -> Decoded {
+    mut out = [512]u8 { repeat 0 }
+    mut reader = chunks.new(item.a, item.d)
+    if item.c > 0 { reader = chunks.dropping_extras(item.a, item.d, item.b) }
+    let first = chunks.feed(mut reader, wire[0..split], mut out) catch |why| { return Decoded { why: error_name(why), used: 0, size: 0, sum: 0 } }
+    mut used = first.consumed
+    mut size = first.written
+    if !first.done {
+        let second = chunks.feed(mut reader, wire[split..wire.len], mut out[size..]) catch |why| {
+            return Decoded { why: error_name(why), used: 0, size: 0, sum: 0 }
+        }
+        used += second.consumed
+        size += second.written
+    }
+    chunks.finish(ref reader) catch |why| { return Decoded { why: error_name(why), used: 0, size: 0, sum: 0 } }
+    return Decoded { why: "done", used, size, sum: digest(out[0..size]) }
+}
+
+fn body(wire: []u8, item: Case) {
+    let whole = decode(wire, 0, item)
+    for split in 1..wire.len + 1 {
+        let other = decode(wire, split, item)
+        assert(other.why == whole.why and other.used == whole.used and other.size == whole.size and other.sum == whole.sum)
+    }
+    print(whole.why, whole.used, whole.size, whole.sum)
+}
+
+fn head_end(wire: []u8, split: usize, limit: usize) -> http_stream.Error!usize {
+    mut reader = http_stream.new(limit)
+    let first = try http_stream.feed(mut reader, wire[0..split])
+    if first.complete { return first.consumed }
+    let second = try http_stream.feed(mut reader, wire[split..wire.len])
+    assert_equal(first.consumed + second.consumed, http_stream.length(ref reader))
+    return http_stream.finish(ref reader)
+}
+
+// Where the head ends must not depend on how it arrives.
+fn stream(wire: []u8, limit: usize) {
+    let end = head_end(wire, 0, limit) catch 0
+    for split in 1..wire.len + 1 { assert_equal(head_end(wire, split, limit) catch 0, end) }
+    print(end)
+}
+
+fn field(data: []u8, item: Case) {
+    mut out = [512]u8 { repeat 33 }
+    let before = http_write.response_head(200, "OK", 1, false, mut out) catch 0
+    let was = digest(out)
+    let n = http_write.add_field(mut out[0..item.a], before, data[0..item.b], data[item.b..data.len]) catch |why| {
+        assert_equal(digest(out), was)
+        print(error_name(why))
+        return
+    }
+    print(n, digest(out[0..n]))
+}
+
+fn main(system: host.Host) -> io.ExactReadError!void {
+    mut data = [2048]u8 { repeat 0 }
+    while true {
+        mut start = [11]u8 { repeat 0 }
+        if try io.read(ref system.stdin, mut start[0..1]) == 0 { return }
+        mut got: usize = 0
+        try io.read_exact(ref system.stdin, mut start[1..], mut got)
+        let item = Case { kind: start[0], a: word(start, 1), b: word(start, 3), c: word(start, 5), d: word(start, 7), size: word(start, 9) }
+        got = 0
+        try io.read_exact(ref system.stdin, mut data[0..item.size], mut got)
+        let input = data[0..item.size]
+        let limits = http.Limits { head: item.a, target: item.b, fields: item.c, body: item.d }
+        match item.kind {
+            'A' { any_head(input, limits) }
+            'P' { plain_head(input, limits) }
+            'C' { chunked_head(input, limits) }
+            'B' { body(input, item) }
+            'S' { stream(input, item.a) }
+            _ { field(input, item) }
+        }
+    }
+}

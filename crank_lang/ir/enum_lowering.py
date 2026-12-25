@@ -5,6 +5,15 @@ and take its active payload. Borrowed matches capture places for both values.
 An arm with named fields reads them from the payload record: as aliases when
 borrowed, as plain copies when nothing is owned, and otherwise through one
 destructure operation, which transfers every owner at once.
+
+An arm of several variants that bind names has one body. What it reads says where each
+variant keeps it, and the backends choose by the tag:
+- "tags" on enum_take or enum_borrow: whole payloads of one type, which start at one place.
+- "layouts" on enum_borrow, ((tag, field or None), ...): the place is that field of the
+  variant that is there, or its whole payload (None). resolved is the type of the field.
+- "layouts" on the enum_take of a destructure, ((tag, payload type, (field or None, ...),
+  ((ignored field, its type, its token), ...)), ...): one field for each binding, and the ignored owners,
+  which are destroyed at once. The operation empties the enum, whichever variant is there.
 """
 from crank_lang.frontend.frontend import Node, Ty, BOOL, NUMBERS, VOID, mentions_ref
 from crank_lang.semantics.ownership import affine
@@ -39,6 +48,46 @@ def _field_reads(arm, access, borrowed, owning, drop_impls, returns_ref):
             # instead of through its address, unless a ref to it may be returned.
             scalar = read.attrs["type"].elem is None and (read.attrs["type"].name in NUMBERS or read.attrs["type"] == BOOL)
             if returns_ref or not scalar: read.attrs["borrow_alias"] = True
+    return reads
+
+
+def _shared_reads(arm, access, borrowed, records, drop_impls, returns_ref):
+    """The statements that bind the names of an arm of several variants, not all of them whole payloads.
+
+    access(kind, tag, type) makes a payload access to the scrutinee."""
+    parts = [arm, *arm.attrs["alternatives"]]
+    named = [b for b in arm.attrs["bindings"] if b.value != "_"] if "bindings" in arm.attrs else [arm]
+    names = [arm.attrs["payload_name"] if b is arm else b.value for b in named]
+    # name -> the field that holds it, or None for the whole payload.
+    places = [{b.value: b.attrs["field"] for b in part.attrs["bindings"] if b.value != "_"} if "bindings" in part.attrs
+              else {part.attrs["payload_name"]: None} for part in parts]
+    if not borrowed and (drop_impls or any(affine(part.attrs["type"], records) for part in parts)):
+        # The owners of all variants leave the enum at once. A record that owns stands for the others.
+        first = next((part for part in parts if "bindings" in part.attrs and affine(part.attrs["type"], records)),
+                     next(part for part in parts if "bindings" in part.attrs))
+        payload, bound = first.attrs["type"], {b.value: b for b in first.attrs["bindings"]}
+        take = access("enum_take", first.attrs["tag"], payload)
+        take.attrs["layouts"] = tuple(
+            (part.attrs["tag"], part.attrs["type"], tuple(place[name] for name in names),
+             # The last field ends first, as when each had a name.
+             tuple((b.attrs["field"], b.attrs["type"], b.token) for b in reversed(part.attrs.get("bindings", ()))
+                   if b.value == "_" and affine(b.attrs["type"], records)))
+            for part, place in zip(parts, places))
+        bindings = [bound[name] for name in names]
+        return [Node("destructure", arm.token, payload.name, [take],
+                     {"type": payload, "resolved": payload, "pattern": {b.attrs["field"]: b for b in bindings},
+                      "bindings": bindings, "owning": any(affine(part.attrs["type"], records) for part in parts)})]
+    reads = []
+    for name, declared in zip(names, named):
+        ty = declared.attrs["type"]
+        place = access("enum_borrow", arm.attrs["tag"], ty)
+        place.attrs["layouts"] = tuple((part.attrs["tag"], fields[name]) for part, fields in zip(parts, places))
+        if reads: place.attrs["tag_known"] = "tested"  # by the read before it
+        read = Node("bind", declared.token, name, [place], {"type": ty, "resolved": ty, "mutable": False})
+        # As for one variant, a scalar is read once.
+        scalar = ty.elem is None and (ty.name in NUMBERS or ty == BOOL)
+        if borrowed and (returns_ref or not scalar): read.attrs["borrow_alias"] = True
+        reads.append(read)
     return reads
 
 
@@ -94,8 +143,9 @@ def lower_matches(ir, checker=None):
                 else:
                     # Payloads no arm binds end with the scrutinee; ownership refuses one that must be consumed.
                     # A field pattern takes the payload apart, and each field answers for itself.
-                    bound = {arm.value for arm in node.attrs["arms"] if arm.attrs["payload_name"] not in {None,"_"}
-                             or any(field.value != "_" for field in arm.attrs.get("bindings",()))}
+                    bound = {part.value for arm in node.attrs["arms"] for part in (arm, *arm.attrs.get("alternatives", ()))
+                             if part.attrs["payload_name"] not in {None,"_"}
+                             or any(field.value != "_" for field in part.attrs.get("bindings",()))}
                     unbound = tuple(v.attrs["type"] for v in ir.records[ty.name].children
                                     if v.value not in bound and v.attrs.get("type") is not None and affine(v.attrs["type"],ir.records))
                     if unbound: binding.attrs["unbound_payloads"] = unbound
@@ -116,7 +166,18 @@ def lower_matches(ir, checker=None):
                     arm_body = block(arm.children)
                     payload_name = arm.attrs["payload_name"]
                     access = None
-                    if "bindings" in arm.attrs:
+                    parts = (arm, *arm.attrs.get("alternatives", ()))
+                    reads = payload_name not in {None,"_"} or any(field.value != "_" for field in arm.attrs.get("bindings",()))
+                    if len(parts) > 1 and (not reads or any("bindings" in part.attrs for part in parts)):
+                        if reads:
+                            if drop_impls: mark_drops()
+                            known = "tested" if branches else "rest"
+                            def shared(kind, tag, held):
+                                return Node(kind, arm.token, children=[reference()], attrs={"tag": tag, "resolved": held, "tag_known": known})
+                            first = _shared_reads(arm, shared, borrowed, ir.records, drop_impls, returns_ref)
+                            if first[0].kind == "destructure": access = first[0].children[0]
+                            arm_body[:0] = first
+                    elif "bindings" in arm.attrs:
                         payload = arm.attrs["type"]
                         access = Node("enum_borrow" if borrowed else "enum_take", arm.token,
                                       children=[reference()], attrs={"tag": arm.attrs["tag"], "resolved": payload})
@@ -125,6 +186,7 @@ def lower_matches(ir, checker=None):
                         payload = arm.attrs["type"]
                         access = Node("enum_borrow" if borrowed else "enum_take", arm.token,
                                       children=[reference()], attrs={"tag": arm.attrs["tag"], "resolved": payload})
+                        if len(parts) > 1: access.attrs["tags"] = tuple(arm.attrs["tags"])
                         payload_binding = Node("bind", arm.token, payload_name, [access],
                                                {"type": payload, "resolved": payload, "mutable": False})
                         if borrowed: payload_binding.attrs["borrow_alias"] = True

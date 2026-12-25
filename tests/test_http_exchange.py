@@ -36,7 +36,7 @@ class ExchangeTests(unittest.TestCase):
                 (b'x' * 128, 11),
                 (start + b'Content-Length: 5\r\n\r\n', 12),
                 (start + b'Content-Length: 0\r\nContent-Length: 0\r\n\r\n', 13),
-                (start + b'Transfer-Encoding: chunked\r\n\r\n', 13),
+                (start + b'Transfer-Encoding: chunked\r\n\r\n', 16),
                 (start, 14),
                 (start + b'Content-Length: 4\r\n\r\nabc', 14)):
             with self.subTest(data=data):

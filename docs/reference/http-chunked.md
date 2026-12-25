@@ -1,11 +1,11 @@
 # HTTP/1.1 chunked body framing
 
-Use `http.chunked_request_head(head, head_limit)` for a request or
-`http.chunked_response_head(head, head_limit)` for an ordinary response
-with a body. Each requires one Transfer-Encoding field containing only
-`chunked`. Both reject Content-Length and advertised trailers. The response
-parser also rejects informational replies, 204, 205 and 304. Use the
-[fixed-length APIs](http.md) for ordinary lengths and HEAD metadata.
+A service learns from [`http.any_request_head`](http.md) that a body is
+chunked. `http.chunked_response_head(head, head_limit)` is for an ordinary
+response with a body, and `http.chunked_request_head` for a program that takes
+no other requests. Both require one Transfer-Encoding field containing only
+`chunked` and reject Content-Length. The response parser also rejects
+informational replies, 204, 205 and 304.
 
 The head parser supplies no bound on a decoded body. Set separate chunk
 and total limits on the decoder. Neither step needs a socket or allocator.
@@ -32,8 +32,16 @@ test "a chunk split across two reads" {
 The two arguments to `new` bound each decoded chunk and the entire decoded
 body in bytes. A size line contains 1 to 16 hexadecimal digits in either
 case followed by CRLF. Each nonempty payload ends in CRLF. A zero size and
-an empty line terminate the message. Extensions, trailers, whitespace in
-sizes and bare LF are rejected.
+an empty line terminate the message. Whitespace in sizes, bare CR and bare LF
+are rejected.
+
+RFC 9112 obliges a recipient to ignore chunk extensions it does not know, and
+allows it to drop trailers. `new` refuses both with `Invalid`. A server uses
+`dropping_extras(chunk_limit, body_limit, extras_limit)`, which reads and drops
+them. The last argument bounds the bytes of extensions and trailer fields of
+one message together, without line ends. One byte more gives `ExtrasLimit`.
+A trailer line needs a field name and a colon, and neither may hold a control
+byte other than a tab in its text. Trailers never reach the program.
 
 Each successful `feed` returns the number of input bytes consumed, the
 number of payload bytes written starting at output offset zero and a

@@ -1,15 +1,18 @@
 module core.http_chunked
 
+import "core:http_fields" as fields
+
 pub error Error {
     Invalid = "invalid chunk framing",
     ChunkLimit = "chunk exceeds configured size",
     BodyLimit = "decoded body exceeds configured size",
     Truncated = "incomplete chunked body",
     Inactive = "chunked reader already failed or finished",
+    ExtrasLimit = "chunk extensions and trailers exceed configured size",
     OutputTooSmall = "insufficient space for complete chunk",
 }
 
-enum Phase { Size, SizeLF, Data, DataCR, DataLF, FinalCR, FinalLF, Done, Failed }
+enum Phase { Size, SizeLF, Data, DataCR, DataLF, FinalCR, FinalLF, Extension, TrailerName, TrailerValue, TrailerLF, Done, Failed }
 impl Equal for Phase from fields
 
 pub type Reader {
@@ -17,13 +20,26 @@ pub type Reader {
     private remaining: usize,
     private digits: usize,
     private limit: usize,
-    private budget: usize
+    private budget: usize,
+    private lenient: bool,
+    private extras: usize
 }
 
 pub type Progress { consumed: usize, written: usize, done: bool }
 
+/// Refuse chunk extensions and trailers.
 export fn new(chunk_limit: usize, body_limit: usize) -> Reader {
-    return Reader { phase: Phase.Size, remaining: 0, digits: 0, limit: chunk_limit, budget: body_limit }
+    return Reader { phase: Phase.Size, remaining: 0, digits: 0, limit: chunk_limit, budget: body_limit, lenient: false, extras: 0 }
+}
+
+/// Read and drop chunk extensions and trailer fields, up to extras_limit bytes of both in one message.
+export fn dropping_extras(chunk_limit: usize, body_limit: usize, extras_limit: usize) -> Reader {
+    return Reader { phase: Phase.Size, remaining: 0, digits: 0, limit: chunk_limit, budget: body_limit, lenient: true, extras: extras_limit }
+}
+
+fn take_extra(reader: mut Reader) -> Error!void {
+    if reader.extras == 0 { fail Error.ExtrasLimit }
+    reader.extras -= 1
 }
 
 fn hex(b: u8) -> Error!usize {
@@ -32,6 +48,8 @@ fn hex(b: u8) -> Error!usize {
     if b >= 'A' and b <= 'F' { return (b - 'A' + 10) as usize }
     fail Error.Invalid
 }
+
+fn copy(into: mut []u8, part: []u8) { for i in 0..part.len { into[i] = part[i] } }
 
 /// Consume framing and decode as much payload as fits. Keep the unconsumed suffix.
 export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progress {
@@ -44,14 +62,22 @@ export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progr
         let b = input[i]
         if phase == Phase.Data {
             if n == output.len { break }
-            output[n] = b
-            n += 1
-            reader.remaining -= 1
+            mut count = reader.remaining
+            if count > input.len - i { count = input.len - i }
+            if count > output.len - n { count = output.len - n }
+            copy(mut output[n..n + count], input[i..i + count])
+            n += count
+            i += count
+            reader.remaining -= count
             if reader.remaining == 0 { phase = Phase.DataCR }
+            continue
         } else if phase == Phase.Size {
             if b == 13 {
                 if reader.digits == 0 { fail Error.Invalid }
                 phase = Phase.SizeLF
+            } else if b == ';' and reader.lenient and reader.digits > 0 {
+                try take_extra(mut reader)
+                phase = Phase.Extension
             } else {
                 if reader.digits == 16 { fail Error.Invalid }
                 let digit = try hex(b)
@@ -74,8 +100,34 @@ export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progr
             if b != 10 { fail Error.Invalid }
             phase = Phase.Size
         } else if phase == Phase.FinalCR {
-            if b != 13 { fail Error.Invalid }
-            phase = Phase.FinalLF
+            if b == 13 {
+                phase = Phase.FinalLF
+            } else {
+                if !reader.lenient or !fields.token_byte(b) { fail Error.Invalid }
+                try take_extra(mut reader)
+                phase = Phase.TrailerName
+            }
+        } else if phase == Phase.Extension {
+            if b == 13 {
+                phase = Phase.SizeLF
+            } else {
+                if !fields.value_byte(b) { fail Error.Invalid }
+                try take_extra(mut reader)
+            }
+        } else if phase == Phase.TrailerName {
+            if b != ':' and !fields.token_byte(b) { fail Error.Invalid }
+            try take_extra(mut reader)
+            if b == ':' { phase = Phase.TrailerValue }
+        } else if phase == Phase.TrailerValue {
+            if b == 13 {
+                phase = Phase.TrailerLF
+            } else {
+                if !fields.value_byte(b) { fail Error.Invalid }
+                try take_extra(mut reader)
+            }
+        } else if phase == Phase.TrailerLF {
+            if b != 10 { fail Error.Invalid }
+            phase = Phase.FinalCR
         } else {
             if b != 10 { fail Error.Invalid }
             phase = Phase.Done

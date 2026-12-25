@@ -8,7 +8,8 @@ locals that get another value, often after a move (renew), references and slices
 Buffer that are replaced, removed or popped (element), deferred calls that take an owner
 (Generator.hand), generic records, enums and
 functions, closure literals that borrow owners (literal), closures that own them
-and buffers in one arena, and sequential task scopes (scope). Its main calls every
+and buffers in one arena, and sequential task scopes (scope). A match may give several
+variants one arm, whose names lie at other fields in each (matching). Its main calls every
 generated function with sixteen numbers, whose bits decide the branches.
 
 The model (class Model) executes the same tree from the rules in SPEC.md
@@ -55,9 +56,11 @@ FIELDS = {'P': (('a', 'T'), ('b', 'F')), 'R': (('a', 'B'), ('b', 'B')), 'D': (('
           'G': (('a', 'F'), ('b', 'F')), 'V': (('a', 'B'), ('b', 'B')), 'H': (('a', 'T'), ('f', 'C'))}
 VARIANTS = {'S': {'No': (), 'One': (('0', 'F'),), 'Two': (('a', 'T'), ('b', 'B'))},
             'Q': {'Nil': (), 'Has': (('0', 'B'),)},
+            'W': {'Nil': (), 'One': (('0', 'F'),), 'Ab': (('a', 'T'), ('b', 'F')), 'Abc': (('b', 'F'), ('c', 'B'), ('a', 'T')),
+                  'Two': (('a', 'F'), ('b', 'F'), ('c', 'T')), 'Bc': (('b', 'B'), ('c', 'F'))},
             'O': {'Nil': (), 'Some': (('0', 'F'),), 'Both': (('0', 'G'),)}}
 FLAT = {'B', 'R', 'Q', 'V'}
-NAMES = {'T': 'T', 'F': 'F', 'B': 'Buffer(i32)', 'P': 'P', 'R': 'R', 'D': 'D', 'M': 'M', 'S': 'S', 'Q': 'Q',
+NAMES = {'T': 'T', 'F': 'F', 'B': 'Buffer(i32)', 'P': 'P', 'R': 'R', 'D': 'D', 'M': 'M', 'S': 'S', 'Q': 'Q', 'W': 'W',
          'L': 'Buffer(F)', 'G': 'Duo(F)', 'V': 'Duo(Buffer(i32))', 'O': 'Opt(F)', 'H': 'H', 'C': 'own fn(i32) -> i32',
          'Z': 'Arena', 'int': 'i32', 'void': 'void'}
 OWNERS = tuple(name for name in NAMES if name not in {'Z', 'int', 'void'})
@@ -86,6 +89,9 @@ type M { a: F }
 impl cleanup.MustConsume for M {}
 enum S { No, One(F), Two { a: T, b: Buffer(i32) } }
 enum Q { Nil, Has(Buffer(i32)) }
+enum W {
+    Nil, One(F), Ab { a: T, b: F }, Abc { b: F, c: Buffer(i32), a: T }, Two { a: F, b: F, c: T }, Bc { b: Buffer(i32), c: F }
+}
 fn mkT(id: i32) -> T { return T { id } }
 fn mkB(id: i32) -> Buffer(i32) { mut heap = system_allocator() return buffer.fill(mut heap, 2, id) catch { return mkB(id) } }
 fn mkF(id: i32) -> F { return F { id, data: mkB(id) } }
@@ -342,6 +348,8 @@ class Text:
     def pattern(ty, variant, names):
         if variant == '_':
             return '_'
+        if isinstance(variant, tuple):  # an arm of several variants
+            return ', '.join(Text.pattern(ty, one, bound) for one, bound in zip(variant, names))
         fields, ty = VARIANTS[ty][variant], NAMES[ty].split('(')[0]
         if not fields:
             return f'{ty}.{variant}'
@@ -855,7 +863,12 @@ class Model:
             value = source.value
         else:
             value = self.full(scrutinee, True)
+        declared = None
         for variant, names, body in arms:
+            if isinstance(variant, tuple) and value.variant in variant:
+                declared = [name for name in names[0] if name]  # the first pattern declares the names of all
+                names = names[variant.index(value.variant)]
+                break
             if variant in {'_', value.variant}:
                 break
         else:
@@ -873,6 +886,14 @@ class Model:
                 self.block(body)
             return
         value.gone = True
+        if declared:  # what the pattern drops ends first, then the names are there
+            for name, part in reversed([*zip(names, value.parts)]):
+                if not name:
+                    self.destroy(part)
+            owners = [Slot(name, value.parts[names.index(name)]) for name in declared]
+            self.env.update((slot.name, slot) for slot in owners)
+            self.arm(body, owners)
+            return
         owners = []
         for number, (name, part) in enumerate(zip(names, value.parts)):
             slot = Slot(name or f'_{number}', part)
@@ -1791,14 +1812,31 @@ class Generator:
         taking = bool(borrowed) or self.chance(0.9)
         if self.chance(0.3):
             variants = r.sample(variants, r.randint(1, len(variants) - 1)) + ['_']
+        if len(variants) > 2 and self.chance(0.6):  # one arm for several variants, each of them named
+            shared = tuple(r.sample([v for v in variants if v != '_'], r.randint(2, len(variants) - 1)))
+            variants = [shared, *[v for v in variants if v not in shared]]
         before, arms, ends = dict(self.state), [], []
         for variant in variants:
-            fields = VARIANTS[ty].get(variant, ())
+            several = isinstance(variant, tuple)
+            if several:
+                parts = [[part for _, part in VARIANTS[ty][one]] for one in variant]
+                fields = [(None, part) for part in OWNERS for _ in range(min(have.count(part) for have in parts))]
+            else:
+                fields = VARIANTS[ty].get(variant, ())
             bound = [Var(self.name('v'), part, 'ref' if borrowed else 'own', False, len(self.loops))
                      if taking and self.chance(0.75) else None for _, part in fields]
             self.state = dict(before)
             body, after = self.nested(depth + 1, self.exit_kind() if self.chance(0.25) else None, [v for v in bound if v])
-            arms.append((variant, tuple(v and v.name for v in bound), body))
+            names = tuple(v and v.name for v in bound)
+            if several:  # the same names in each pattern, at any field of their type
+                patterns = []
+                for have in parts:
+                    places = [None] * len(have)
+                    for v in filter(None, bound):
+                        places[r.choice([at for at, part in enumerate(have) if part == v.ty and not places[at]])] = v.name
+                    patterns.append(tuple(places))
+                names = tuple(patterns)
+            arms.append((variant, names, body))
             if after is not None:
                 ends.append((body, after))
         for body, after in ends:

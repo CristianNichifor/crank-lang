@@ -167,7 +167,7 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
             if not work_statement and node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
                                  'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
-                                 'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant'}:
+                                 'cast', 'call', 'enum_take', *(['enum_borrow'] if 'layouts' in node.attrs else ()), 'enum_is', 'record', 'variant'}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')
             check_type(node.attrs.get('resolved'), worker)
             pending.extend(expression_children(node))

@@ -236,27 +236,35 @@ def _brace_pairs(source):
     return pairs
 
 
+_GAP = r"(?>(?:\s|//[^\n]*)*)"
+# From the end of one pattern of an arm over the further ones, as in ", E.B { x, y: _ }, E.C(x) {", to the brace of the body.
+_ARM_BODY = re.compile(rf"(?:{_GAP},{_GAP}[\w.]+(?:\([^(){{}}]*\)\.\w+)?(?:{_GAP}(?:\([^(){{}}]*\)|\{{[^{{}}]*\}}))?)*{_GAP}\{{")
+
+
 def _binding_scope_end(source, blocks, start, end):
     """Offset of the closing brace that ends the scope of the binding spelled at source[start:end].
 
     A loop variable (`for x in`) and a match-arm payload (`Variant(x) {`)
     and a match-arm field (`Variant { x } {`) belong to the block that
-    follows them; any other binding to the innermost block around it, where
-    the braces of a `let Type { x } =` pattern do not count. An unclosed scope
-    runs to the end of source.
+    follows them, behind the further patterns of the arm; any other binding to
+    the innermost block around it, where the braces of a `let Type { x } =`
+    pattern do not count. An unclosed scope runs to the end of source.
     """
     line_start = source.rfind("\n", 0, start) + 1
     header = source[line_start:start].split()
-    after = source[end:source.find("\n", end) if "\n" in source[end:] else len(source)]
-    if header[-2:] == ["for", "mut"] or header[-1:] == ["for"] or re.match(r"\s*\)\s*\{", after):
+    payload = re.compile(r"\s*\)").match(source, end)
+    body = payload and _ARM_BODY.match(source, payload.end())
+    if body: return next((close for opening, close in blocks if opening == body.end() - 1), len(source))
+    if header[-2:] == ["for", "mut"] or header[-1:] == ["for"]:
         following = [pair for pair in blocks if pair[0] > end]
         return min(following)[1] if following else len(source)
     around = [pair for pair in blocks if pair[0] < start < pair[1]]
     pattern = max(around, default=None)
     if pattern is not None:
+        # A block that declares a local has a "=", and a field pattern has none.
+        body = "=" not in source[pattern[0]:pattern[1]] and _ARM_BODY.match(source, pattern[1] + 1)
+        if body: return next((close for opening, close in blocks if opening == body.end() - 1), len(source))
         after = source[pattern[1] + 1:pattern[1] + 64].lstrip(" \t")
-        if after.startswith("{"):
-            return min((pair for pair in blocks if pair[0] > pattern[1]), default=(0, len(source)))[1]
         if after.startswith("=") and not after.startswith("=="): around.remove(pattern)
     return max(around)[1] if around else len(source)
 

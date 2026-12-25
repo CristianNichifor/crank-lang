@@ -235,7 +235,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E183 | storage, type arguments or a chain of copies nests too deep, or owner analysis exceeds its work budget |
 | E184 | key policy does not declare `hash` and `equal` exactly once |
 | E185 | key-policy function has no checked body |
-| E190 | malformed enum declaration (no variants, or parentheses on a payload-free variant), an unknown variant, a variant built with a missing or extra payload, or a match on an enum out of scope |
+| E190 | malformed enum declaration (no variants, or parentheses on a payload-free variant), an unknown variant, a variant built with a missing or extra payload, a match on an enum out of scope, or patterns of one arm that bind different names or types |
 | E191 | duplicate `match` arm, or a variant named twice in one arm |
 | E192 | non-exhaustive `match` |
 | E193 | value cannot be printed: a field or variant payload is not printable |

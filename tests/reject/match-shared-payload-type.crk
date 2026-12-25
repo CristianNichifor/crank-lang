@@ -1,0 +1,10 @@
+// expect: E190
+// An owner beside a number.
+enum E { A(u32), B(Buffer(u32)), C }
+fn f(e: E) -> u32 {
+    match move e {
+        E.A(x), E.B(x) { return 1 }
+        E.C { return 0 }
+    }
+}
+fn main() { print(f(E.C)) }

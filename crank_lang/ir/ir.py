@@ -617,6 +617,9 @@ class Lowerer:
             n.attrs["static_table"].ty = n.attrs["resolved"]  # with the instance names of generic types
         if "bindings" in n.attrs and n.kind in {"destructure", "arm"}:
             for binding in n.attrs["bindings"]: binding.attrs = self.subst(binding.attrs, mapping)
+        for named in n.attrs.get("alternatives", ()) if n.kind == "arm" else ():
+            named.attrs = self.subst(named.attrs, mapping)
+            for binding in named.attrs.get("bindings", ()): binding.attrs = self.subst(binding.attrs, mapping)
         if n.kind == "record" and "instance_type" in n.attrs:
             n.value = n.attrs.pop("instance_type").name
         if n.kind == "arm" and "enum_type" in n.attrs:

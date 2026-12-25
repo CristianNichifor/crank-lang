@@ -427,6 +427,8 @@ class Replay:
                 elif identity in self.required:
                     self.live.add(identity)
             elif kind == "destructure":
+                if any(self.obligation(ty) for _, _, _, dropped in node.children[0].attrs.get("layouts", ()) for _, ty, _ in dropped):
+                    self.reject(node, "MustConsume: a pattern drops a field")
                 self.live.update(b.attrs.get("binding") for b in node.attrs["bindings"]
                                  if b.attrs.get("binding") in self.required)
                 declared.update(binding.attrs.get("binding") for binding in node.attrs["bindings"]

@@ -149,6 +149,18 @@ fn f() { match a { x.E.A, y.F(u8).B {} } }
 fn f() { match a { Option(u8).A, Option(i8).B {} } }
 fn f() { match a { E.A(b), E.B {} } }
 fn f() { match a { E.A, E.B(b) {} } }
+fn f() { match a { E.A(F.B), E.C {} } }
+fn f() { match a { E.A(F.B(c)), _ {} } }
+fn f() { match a { E.A(b), E.C(F(u8).B(c)) {} } }
+fn f() { match a { E.A(b), _ {} } }
+fn f() { match a { E.A(b), F.B(b) {} } }
+fn f() { match a { E.A { x }, F.B { x } {} } }
+fn f() { match a { E.A { x }, x.F.B { x } {} } }
+fn f() { match a { E(u8).A { x }, E(i8).B { x } {} } }
+fn f() { match a { E.A { x: y, z }, E.B { x: F.B } {} } }
+fn f() { match a { E.A { x }, 1 {} } }
+fn f() { match a { E.A { x }, x {} } }
+fn f() { match a { E.A { x }, E.B { x }, {} } }
 fn f() { match a { E.A { x: F.B } {} } }
 fn f() { match a { _ {} E.A {} } }
 fn f() { g([]fn()) }

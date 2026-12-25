@@ -1,0 +1,203 @@
+// Owners, Cleanup values and MustConsume values in one arm of several variants: moved or ended exactly once.
+import "base:cleanup"
+import "base:mem"
+import "base:task"
+
+error Error { include mem.Error, include task.Error, Odd { at: u32 } = "odd", Even { by: u8, at: u32 } = "even" }
+
+type File { id: i32, data: Buffer(i32) }
+impl cleanup.Cleanup for File { fn cleanup(self: mut Self) { print("close", self.id) } }
+type Mark { id: i32 }
+impl cleanup.Cleanup for Mark { fn cleanup(self: mut Self) { print("mark", self.id) } }
+type Lease { data: Buffer(u8) }
+impl cleanup.MustConsume for Lease {}
+
+// Owners at different places, of different types where they are dropped.
+enum Job {
+    Read { file: File, n: i32 },
+    Write { n: i32, extra: Buffer(u8), file: File },
+    Both { mark: Mark, old: File, file: File, n: i32 },
+    Only(File),
+    Idle,
+}
+
+enum Text { Short { bytes: Buffer(u8), size: u32 }, Long { size: u32, more: Buffer(u8), bytes: Buffer(u8) }, Plain(u32), None }
+enum Loan { Fixed { lease: Lease, rate: u32 }, Open { rate: u32, lease: Lease }, Paid }
+
+fn opened(id: i32) -> mem.Error!File { mut heap = system_allocator() return File { id, data: try buffer.fill(mut heap, 2, id) } }
+fn made(size: usize, value: u8) -> mem.Error!Buffer(u8) { mut heap = system_allocator() return buffer.fill(mut heap, size, value) }
+
+fn job(kind: i32) -> mem.Error!Job {
+    if kind == 0 { return Job.Read { file: try opened(1), n: 10 } }
+    if kind == 1 { return Job.Write { n: 20, extra: try made(3, 1), file: try opened(2) } }
+    if kind == 2 { return Job.Both { mark: Mark { id: 5 }, old: try opened(3), file: try opened(4), n: 30 } }
+    if kind == 3 { return Job.Only(try opened(6)) }
+    return Job.Idle
+}
+
+fn text(kind: i32) -> mem.Error!Text {
+    if kind == 0 { return Text.Short { bytes: try made(2, 3), size: 7 } }
+    if kind == 1 { return Text.Long { size: 8, more: try made(5, 4), bytes: try made(4, 5) } }
+    if kind == 2 { return Text.Plain(9) }
+    return Text.None
+}
+
+fn keep(file: File) -> i32 { print("keep", file.id) return file.id }
+
+// Each way out of the arm, with the owners moved, read or left.
+fn run(kind: i32, way: i32) -> Error!i32 {
+    let held = try job(kind)
+    match move held {
+        Job.Read { file, n }, Job.Write { n, extra: _, file }, Job.Both { mark: _, old: _, file, n } {
+            print("in", file.id, n)
+            defer print("out", n)
+            if way == 0 { return keep(move file) }
+            if way == 1 { return n }
+            if way == 2 { fail Error.Odd { at: n as u32 } }
+            if way == 3 { let _more = try risky(n) }
+            if way == 4 { return file.data[1] }
+        }
+        Job.Only(file) { return keep(move file) }
+        Job.Idle { return -1 }
+    }
+    return 0
+}
+
+fn risky(n: i32) -> Error!i32 { fail Error.Even { by: 2, at: n as u32 } }
+
+fn dropped(kind: i32) -> mem.Error!i32 {
+    match try job(kind) {
+        Job.Read { file: _, n }, Job.Write { n, extra: _, file: _ }, Job.Both { n, mark: _, old: _, file: _ } { print("body") return n }
+        Job.Only(_), Job.Idle { return 0 }
+    }
+}
+
+// An arm that keeps its payload in the enum beside one that takes it.
+fn mixed(kind: i32) -> mem.Error!i32 {
+    mut n: i32 = 0
+    match try job(kind) {
+        Job.Read { file, n: _ }, Job.Only(file) { n = file.id }
+        Job.Write { file: _, extra: _, n: _ }, Job.Both { n: _, mark: _, old: _, file: _ }, Job.Idle { print("left") }
+    }
+    print("after")
+    return n
+}
+
+fn loops(way: i32) -> mem.Error!usize {
+    mut total: usize = 0
+    outer: for round in 0 as i32..3 {
+        for kind in 0 as i32..4 {
+            match try text(kind) {
+                Text.Short { bytes, size }, Text.Long { size, more: _, bytes } {
+                    if way == 1 { continue }
+                    if way == 2 and round == 1 { break outer }
+                    if way == 3 { continue outer }
+                    total += bytes.len + size as usize + bytes[0] as usize
+                }
+                Text.Plain(size) { total += size as usize }
+                Text.None { break }
+            }
+        }
+    }
+    return total
+}
+
+fn passed(kind: i32) -> mem.Error!Buffer(u8) {
+    match try text(kind) {
+        Text.Long { size: _, more: _, bytes }, Text.Short { bytes, size: _ } { return move bytes }
+        Text.Plain(_), Text.None { return made(1, 9) }
+    }
+}
+
+fn apply(comptime T: Type, n: i32, f: ref fn(i32) -> T) -> T { return f(n) }
+
+fn captured(kind: i32) -> mem.Error!i32 {
+    let held = try job(kind)
+    match borrow held {
+        Job.Read { file, n }, Job.Both { mark: _, old: _, file, n }, Job.Write { n, extra: _, file } {
+            return apply(i32, 100, fn [ref file, copy n](k) { return file.id + file.data[0] + n + k })
+        }
+        Job.Only(file) { return file.id }
+        Job.Idle { return 0 }
+    }
+}
+
+fn owned(kind: i32) -> mem.Error!i32 {
+    match try job(kind) {
+        Job.Read { file, n }, Job.Write { n, extra: _, file }, Job.Both { mark: _, old: _, file, n } {
+            let first = apply(i32, n, fn [ref file](k) { return file.id + k })
+            return first + apply(i32, 1, fn [ref file](k) { return file.data[0] + k })
+        }
+        Job.Only(file) { return keep(move file) }
+        Job.Idle { return 0 }
+    }
+}
+
+fn loan(open: bool) -> mem.Error!Loan {
+    let lease = Lease { data: try made(3, 2) }
+    if open { return Loan.Open { rate: 5, lease: move lease } }
+    return Loan.Fixed { lease: move lease, rate: 6 }
+}
+
+fn give_back(lease: Lease) -> u32 {
+    let Lease { data } = move lease
+    return data.len as u32
+}
+
+fn pay(open: bool) -> mem.Error!u32 {
+    match try loan(open) {
+        Loan.Fixed { lease, rate }, Loan.Open { rate, lease } { return give_back(move lease) * 10 + rate }
+        Loan.Paid { return 0 }
+    }
+}
+
+fn beside(kind: i32) -> Error!i32 {
+    mut sum: i32 = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let a = try spawn tasks, run(kind, 0)
+        match try job(kind) {
+            Job.Read { file, n }, Job.Write { n, extra: _, file }, Job.Both { mark: _, old: _, file, n } { sum += file.id + n }
+            Job.Only(_), Job.Idle {}
+        }
+        sum += try task.join(move a)
+    }
+    return sum
+}
+
+enum Parcel { Empty, Small { file: File, n: u8 }, Large { n: u32, more: Buffer(u8), file: File } }
+
+// The shared arm that takes its fields comes last.
+fn last(kind: i32) -> mem.Error!i32 {
+    mut parcel = Parcel.Empty
+    if kind == 1 { parcel = Parcel.Small { file: try opened(70), n: 1 } }
+    if kind == 2 { parcel = Parcel.Large { n: 1, more: try made(3, 1), file: try opened(80) } }
+    match move parcel {
+        Parcel.Empty { return 0 }
+        Parcel.Small { file, n: _ }, Parcel.Large { n: _, more: _, file } { return file.id }
+    }
+}
+
+fn main() {
+    for kind in 0 as i32..5 {
+        for way in 0 as i32..6 {
+            print("run", kind, way)
+            print(run(kind, way) catch |why| {
+                    match why {
+                        Error.Odd { at }, Error.Even { by: _, at } { print("failed", at) }
+                        _ { print(error_message(why)) }
+                    }
+                    continue
+            })
+        }
+        print(dropped(kind) catch -9)
+        print(mixed(kind) catch -9)
+        print(captured(kind) catch -9)
+        print(owned(kind) catch -9)
+        print(beside(kind) catch -9)
+        print((passed(kind) catch { return }).len)
+    }
+    for way in 0 as i32..4 { print(loops(way) catch 0) }
+    print(pay(true) catch 0, pay(false) catch 0)
+    for kind in 0 as i32..3 { print(last(kind) catch -9) }
+    print(live_allocations())
+}

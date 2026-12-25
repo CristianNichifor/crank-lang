@@ -1,0 +1,10 @@
+// expect: E190
+enum In { A(u32), B(u32) }
+enum Out { L(In), R(In) }
+fn f(e: Out) -> u32 {
+    match e {
+        Out.L(In.A(x)), Out.R(In.A(x)) { return x }
+        _ { return 0 }
+    }
+}
+fn main() { print(f(Out.L(In.A(1)))) }

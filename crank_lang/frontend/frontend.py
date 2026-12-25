@@ -2459,7 +2459,8 @@ class Parser:
         """True when an arm's "{" opens a field pattern rather than its body.
 
         No body statement starts with "name ,", and "name :" there is only a
-        loop label. "{ name }" and "{ }" are patterns when a body follows.
+        loop label. "{ name }" and "{ }" are patterns when a body follows, and
+        "{ name }," is one when another variant of the arm follows.
         """
         tokens, pos = self.tokens, self.pos
         if tokens[pos].text != "{": return False
@@ -2467,7 +2468,10 @@ class Parser:
         if tokens[pos + 1].kind != "id": return False
         after = tokens[pos + 2].text
         if after == ":": return tokens[pos + 3].text not in {"while", "for"}
-        return after == "," or after == "}" and tokens[pos + 3].text == "{"
+        if after == ",": return True
+        if after != "}": return False
+        return tokens[pos + 3].text == "{" or (tokens[pos + 3].text == "," and tokens[pos + 4].kind == "id"
+                                               and tokens[pos + 5].text in {".", "("})
     def destructure(self, keyword):
         """let Type {field: binding, field, ...} = source"""
         head = self.t
@@ -2530,18 +2534,12 @@ class Parser:
                 # Enum.Variant, or namespace.Enum.Variant for a qualified enum.
                 enum_type = self.typ(qualified=self.arm_enum_is_qualified())
                 self.expect("."); variant = self.ident()
-                binding = None; nested = None; pattern = None
-                if self.field_pattern_follows(): pattern = self.field_pattern(True)
-                elif self.accept("("):
-                    if self.t.kind == "id" and self.tokens[self.pos + 1].text in {".", "("}:
-                        nested = self.nested_pattern()
-                    else: binding = self.ident().text
-                    self.expect(")")
+                binding, nested, pattern, inner = self.arm_pattern()
                 attrs = {"enum": enum_type.name, "payload_name": binding}
                 if enum_type != Ty(enum_type.name):
                     attrs["enum_type"] = enum_type
                 if pattern is not None: attrs["pattern"] = pattern
-                alternatives = self.arm_alternatives(enum_type, binding is not None or nested is not None or pattern is not None)
+                alternatives = self.arm_alternatives(enum_type, inner)
                 if alternatives: attrs["alternatives"] = alternatives
                 arm = Node("arm", variant, variant.text, self.block(), attrs)
                 if nested is not None: arm.attrs["nested"] = nested
@@ -2695,27 +2693,39 @@ class Parser:
         self.expect(")")
         ret = self.typ() if self.accept("->") else None
         return Node("closure", t, None, self.block(), {"captures": captures, "params": params, "return": ret})
-    def arm_alternatives(self, enum_type, has_payload):
-        """The further variants of one arm, as in Shape.Dot, Shape.Empty { ... }.
+    def arm_pattern(self):
+        """What an arm binds of its variant: (payload name, nested arm, field pattern, first token of a nested pattern)."""
+        if self.field_pattern_follows(): return None, None, self.field_pattern(True), None
+        if not self.accept("("): return None, None, None, None
+        binding = nested = inner = None
+        if self.t.kind == "id" and self.tokens[self.pos + 1].text in {".", "("}:
+            inner = self.t; nested = self.nested_pattern()
+        else: binding = self.ident().text
+        self.expect(")")
+        return binding, nested, None, inner
+    def arm_alternatives(self, enum_type, inner):
+        """The further variants of one arm, as in Shape.Dot(x), Shape.Ring { x, r: _ } { ... }.
 
-        Each is written in full with the enum of the first and takes no payload.
+        Each is written in full with the enum of the first. The checker compares what they
+        bind (shared_arms.py). inner is the nested pattern of the first, which stands alone.
         """
         alternatives = []
         while self.accept(","):
             token = self.t
-            if has_payload:
-                raise Fault("E190", "An arm that names several variants takes no payload or fields", token,
-                            "Write a separate arm for each variant with a payload.")
-            if token.text == "_":
-                raise Fault("E700", "The wildcard arm _ stands alone", token)
-            alternative_type = self.typ(qualified=self.arm_enum_is_qualified())
-            if alternative_type != enum_type:
-                raise Fault("E190", f"One arm names variants of one enum: {alternative_type.name} is not {enum_type.name}", token)
-            self.expect("."); variant = self.ident()
-            if self.t.text == "(" or self.field_pattern_follows():
-                raise Fault("E190", "An arm that names several variants takes no payload or fields", self.t,
-                            "Write a separate arm for each variant with a payload.")
-            alternatives.append(Node("variant", variant, variant.text))
+            if inner is None:
+                if token.text == "_":
+                    raise Fault("E700", "The wildcard arm _ stands alone", token)
+                alternative_type = self.typ(qualified=self.arm_enum_is_qualified())
+                if alternative_type != enum_type:
+                    raise Fault("E190", f"One arm names variants of one enum: {alternative_type.name} is not {enum_type.name}", token)
+                self.expect("."); variant = self.ident()
+                binding, _, pattern, inner = self.arm_pattern()
+            if inner is not None:
+                raise Fault("E190", "An arm that names several variants takes no nested pattern", inner,
+                            "Write a separate arm for it, or match the payload in the arm body.")
+            attrs = {"payload_name": binding}
+            if pattern is not None: attrs["pattern"] = pattern
+            alternatives.append(Node("variant", variant, variant.text, attrs=attrs))
         return alternatives
     def nested_pattern(self):
         """Parse a payload variant. Only the terminal variant can introduce names."""
@@ -3207,6 +3217,11 @@ class Checker(ViewTypes):
         binding.site = site
         self.index_sink.definition(site.token, name, binding.ty)
         self.index_sink.annotation(site.token, name, self.nominal_declarations(binding.ty))
+    def index_shared_names(self, alternatives, scope):
+        """The further patterns of an arm name the bindings that its first pattern declares."""
+        from crank_lang.frontend.shared_arms import bound_names
+        for named in alternatives:
+            for name, (ty, node) in bound_names(named).items(): self.index_sink.reference(node.token, name, scope[name].site, ty)
     def unknown_arm(self, arm, arm_type, ty, variants):
         """E190 for a match arm that names no variant of the matched enum, with the import when that is what is missing."""
         from pathlib import Path
@@ -4506,7 +4521,8 @@ class Checker(ViewTypes):
                 finally: self.caps.pop()
             elif n.kind == "match":
                 for arm in n.attrs["arms"]:
-                    names = [(arm.attrs["payload_name"], arm.token), *((b.value, b.token) for b in arm.attrs.get("pattern", {}).values())]
+                    names = [found for part in (*arm.attrs.get("alternatives", ()), arm)
+                             for found in ((part.attrs["payload_name"], part.token), *((b.value, b.token) for b in part.attrs.get("pattern", {}).values()))]
                     self.scopes.append({name: FailedBinding(name, token) for name, token in names if name not in {None, "_"}})
                     try: self.block(arm.children)
                     finally: self.scopes.pop()
@@ -4760,15 +4776,16 @@ class Checker(ViewTypes):
                 view_sources=self.view_sources(source) if self.view_value(binding.attrs["type"]) else None)
             if self.index_sink is not None and "field_taken" not in n.attrs: self.index_declaration(binding.value, declared, binding)
         n.attrs.update({"bindings": bindings, "resolved": ty, "type": ty, "owning": owns(ty, self.records)})
-    def unread_pattern(self, arm, payload):
-        """E190 when the body of an arm is only { field }, as in E.A { at }, E.B { at } { ... }."""
-        body = arm.children
+    def unread_pattern(self, arm, payload, body):
+        """E190 when the body of an arm is only { field }, as in E.A { at } without a body after it."""
         if len(body) != 1 or body[0].kind != "expr" or body[0].children[0].kind != "name": return
         name = self.function_display(body[0].children[0].value)
         if name in {field.value for field in self.nominal_declaration(payload, arm).children}:
             self.fail("E190", f"{{ {name} }} is read as the body of this arm, not as the fields of {arm.value}", arm,
-                      f"Write one arm for each variant with fields, as in {arm.value} {{ {name} }} {{ ... }}; "
-                      "an arm that names several variants takes no fields.")
+                      f"Write the pattern before the body, as in {arm.value} {{ {name} }} {{ ... }}.")
+    def no_named_fields(self, arm, ty):
+        self.fail("E190", f"{self.type_display(ty)}.{arm.value} has no named fields", arm,
+                  "Write no pattern for a unit variant, and (name) for a payload.")
     def pattern_bindings(self, n, declaration, pattern, scope, root=None):
         """Check a field pattern against its record and type its bindings, in declaration order."""
         names = {f.value for f in declaration.children}
@@ -4992,6 +5009,7 @@ class Checker(ViewTypes):
                 tag,payload = variants[arm.value]; binding = arm.attrs["payload_name"]
                 alternatives = arm.attrs.get("alternatives", ())
                 if alternatives:
+                    from crank_lang.frontend.shared_arms import check_names, check_pattern
                     tags = []
                     for named in (arm, *alternatives):
                         if named is not arm:
@@ -4999,9 +5017,9 @@ class Checker(ViewTypes):
                             if named.value in seen: self.fail("E191", f"Duplicate match arm {named.value}", named)
                             seen.add(named.value)
                         named_tag, named_payload = variants[named.value]
-                        if named_payload != VOID:
-                            self.fail("E190", f"{self.type_display(ty)}.{named.value} has a payload; an arm that names several variants takes only variants without payload",
-                                      named, "Write a separate arm for each variant with a payload.")
+                        check_pattern(self, named, named_payload, declaration.children[named_tag-1], ty, arm.children)
+                        named.attrs["tag"] = named_tag
+                        if named is not arm: check_names(self, arm, named)
                         tags.append(named_tag)
                         if self.index_sink is not None and named is not arm:
                             self.index_sink.reference(named.token, named.value, declaration.children[named_tag-1], ty)
@@ -5011,10 +5029,8 @@ class Checker(ViewTypes):
                     self.index_sink.reference(arm.token, arm.value, declaration.children[tag-1], ty)
                 pattern = arm.attrs.get("pattern")
                 if pattern is not None:
-                    if "named_fields" not in declaration.children[tag-1].attrs:
-                        self.fail("E190", f"{self.type_display(ty)}.{arm.value} has no named fields", arm,
-                                  "Write no pattern for a unit variant, and (name) for a payload.")
-                    bindings = self.pattern_bindings(arm, self.nominal_declaration(payload, arm), pattern, {})
+                    if "named_fields" not in declaration.children[tag-1].attrs: self.no_named_fields(arm, ty)
+                    bindings = arm.attrs["bindings"] if alternatives else self.pattern_bindings(arm, self.nominal_declaration(payload, arm), pattern, {})
                     arm.attrs.update({"tag": tag, "type": payload, "bindings": bindings})
                     scope = {}
                     for field in bindings:
@@ -5022,9 +5038,10 @@ class Checker(ViewTypes):
                         declared = scope[field.value] = Binding(field.attrs["type"], False, borrowed,
                             view_sources=self.view_sources(source) if self.view_value(field.attrs["type"]) else None)
                         if self.index_sink is not None: self.index_declaration(field.value, declared, field)
+                    if alternatives and self.index_sink is not None: self.index_shared_names(alternatives, scope)
                     self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
                     continue
-                if payload != VOID and binding is None and "named_fields" in declaration.children[tag-1].attrs: self.unread_pattern(arm, payload)
+                if payload != VOID and binding is None and "named_fields" in declaration.children[tag-1].attrs: self.unread_pattern(arm, payload, arm.children)
                 if (payload == VOID) != (binding is None): self.fail("E190", "Payload variants require a binding (or _); unit variants have no binding",arm)
                 if binding in self.integer_params or binding in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter",arm)
                 arm.attrs.update({"tag":tag,"type":payload})
@@ -5033,6 +5050,7 @@ class Checker(ViewTypes):
                     declared = scope[binding] = Binding(payload,False,borrowed,
                         view_sources=self.view_sources(n.children[0]) if self.view_value(payload) else None)
                     if self.index_sink is not None: self.index_declaration(binding, declared, arm)
+                if alternatives and self.index_sink is not None: self.index_shared_names(alternatives, scope)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
             if n.attrs.get("wildcard"):
                 uncovered = bool(set(variants) - seen) or any(

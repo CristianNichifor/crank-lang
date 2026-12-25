@@ -1,0 +1,11 @@
+// expect: E332
+import "base:cleanup"
+enum E { A { x: u32, y: u8 }, B { x: u32 }, Held(Buffer(u8)) }
+impl cleanup.Cleanup for E { fn cleanup(self: mut Self) { print("end") } }
+fn f(e: E) -> u32 {
+    match move e {
+        E.A { x, y: _ }, E.B { x } { return x }
+        E.Held(_) { return 0 }
+    }
+}
+fn main() { print(f(E.B { x: 1 })) }

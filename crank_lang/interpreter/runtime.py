@@ -448,7 +448,12 @@ class Interpreter:
             return Ref(items, i)
         if n.kind == "enum_borrow":
             source = self.expr(n.children[0])
-            if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
+            if "layouts" in n.attrs:
+                # An arm of several variants: the name is a field, or the payload, of the one that is there.
+                fields = dict(n.attrs["layouts"])
+                if source.tag not in fields: raise Fault("R006","Invalid enum payload access",n.token)
+                return EnumPayloadRef(source) if fields[source.tag] is None else Ref(source.value, fields[source.tag])
+            if source.tag not in n.attrs.get("tags", (n.attrs["tag"],)): raise Fault("R006","Invalid enum payload access",n.token)
             return EnumPayloadRef(source)
         raise Fault("R003", "Expression is not assignable", n.token)
     def static_values(self, n):
@@ -761,6 +766,7 @@ class Interpreter:
             self.scopes[-1][n.value] = Cell(value)
             if owns(n.attrs["resolved"], self.checker.records): self.mark_bound(value,True)
             if self.ends_in_order(n.attrs["resolved"]): self.drop_owners[-1].append((self.scopes[-1][n.value], n.attrs["resolved"]))
+        elif n.kind == "destructure" and "layouts" in n.children[0].attrs: self.take_shared(n)
         elif n.kind == "destructure":
             child = n.children[0]
             record = self.expr(child)
@@ -850,6 +856,24 @@ class Interpreter:
             finally: self.capabilities.pop()
         elif n.kind == "break": raise Break(n.value)
         elif n.kind == "continue": raise Continue(n.value)
+    def take_shared(self, n):
+        """Bind the fields of the variant that is there, end its ignored owners and empty the enum."""
+        take = n.children[0]
+        source = self.expr(take.children[0])
+        layout = next((layout for layout in take.attrs["layouts"] if layout[0] == source.tag), None)
+        if layout is None: raise Fault("R006", "Invalid enum payload access", take.token)
+        _, _, fields, dropped = layout
+        payload = source.value
+        if n.attrs["owning"]: source.tag, source.value = 0, None
+        for field, ty, _ in dropped: self.release(payload[field], ty)
+        for binding, field in zip(n.attrs["bindings"], fields):
+            value, ty = payload if field is None else payload[field], binding.attrs["resolved"]
+            if n.attrs["owning"]:
+                self.transfer(value, self.resource_scopes[-1])
+                self.mark_bound(value, True)
+            else: value = copy.deepcopy(value)
+            self.scopes[-1][binding.value] = Cell(value)
+            if self.ends_in_order(ty): self.drop_owners[-1].append((self.scopes[-1][binding.value], ty))
     def expr(self, n):
         self.tick(n)
         value = self._expr(n)
@@ -875,7 +899,7 @@ class Interpreter:
         return value if ty and owns(ty, self.checker.records) else copy.deepcopy(value)
     def _expr(self, n):
         k = n.kind
-        if k == "deref": return self.ref(n).get()
+        if k == "deref" or k == "enum_borrow": return self.ref(n).get()
         if k == "prefix" and n.value == "ref":
             return (MutReference if n.attrs.get("mut_place") else ReadonlyReference)(self.borrow_place(n.children[0]))
         if k == "literal": return n.value
@@ -910,7 +934,7 @@ class Interpreter:
                     return source.value
                 return copy.deepcopy(source.value)
             if k == "enum_is": return source.tag == n.attrs["tag"]
-            if source.tag != n.attrs["tag"]: raise Fault("R006","Invalid enum payload access",n.token)
+            if source.tag not in n.attrs.get("tags", (n.attrs["tag"],)): raise Fault("R006","Invalid enum payload access",n.token)
             value = copy.deepcopy(source.value)
             if owns(n.children[0].attrs["resolved"],self.checker.records): source.tag=0; source.value=None
             self.transfer(value,self.resource_scopes[-1]); self.mark_bound(value,False)

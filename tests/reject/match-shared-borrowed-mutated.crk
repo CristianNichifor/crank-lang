@@ -1,0 +1,12 @@
+// expect: E172
+enum E { A { n: u32, held: [2]u8 }, B { held: [2]u8 }, C }
+fn f(e: mut E) -> u8 {
+    match borrow e {
+        E.A { n: _, held }, E.B { held } {
+            e = E.C
+            return held[0]
+        }
+        E.C { return 0 }
+    }
+}
+fn main() { mut e = E.C print(f(mut e)) }
