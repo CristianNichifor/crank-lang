@@ -1,4 +1,4 @@
-"""The generators of random programs (numbers, branches, closures, tasks that share storage): the model, and a short run."""
+"""The generators of random programs in tools/checks: the model, and a short run."""
 from pathlib import Path
 import shutil
 import sys
@@ -7,7 +7,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
-from tools.checks import branch_programs, closure_programs, number_programs, task_sharing  # noqa: E402
+from tools.checks import (arm_programs, branch_programs, channel_programs, closure_programs, dyn_programs, error_programs,  # noqa: E402
+                          module_programs, number_programs, simd_programs, task_sharing)
 
 RACE = '''
 fn case_0(ex: task.Executor) -> E!void {
@@ -45,6 +46,24 @@ class BranchProgramTests(unittest.TestCase):
             self.assertTrue(before and all(part in source for part in ('match step', ' catch ', 'break', 'continue', '} else {')))
             with self.subTest(seed=seed), tempfile.TemporaryDirectory() as folder:
                 self.assertEqual(number_programs.differences(source, output, before, folder, backends=()), [])
+
+
+class WholeProgramTests(unittest.TestCase):
+    def test_programs_repeat_and_the_interpreter_agrees_with_the_model(self):
+        for module, seed, parts in ((error_programs, 0, ('catch |', 'defer ', 'try ', 'fail ')), (dyn_programs, 0, ('dyn(', 'mut dyn', 'ref dyn')),
+                                    (arm_programs, 0, ('match borrow', 'match move')), (module_programs, 0, ('import one.', '//// two.crk')),
+                                    (channel_programs, 3, ('spawn', 'cancel_token'))):
+            with self.subTest(module.__name__), tempfile.TemporaryDirectory() as folder:
+                source, output = module.generate(seed)
+                self.assertEqual((source, output), module.generate(seed))
+                for part in parts: self.assertIn(part, source)
+                self.assertEqual(number_programs.differences(source, output, [], folder, backends=()), [])
+
+    def test_vectors_repeat_and_the_interpreter_agrees_with_the_model(self):
+        source, output = simd_programs.generate(1)
+        self.assertEqual((source, output), simd_programs.generate(1))
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(number_programs.differences(source, output, [], folder, backends=()), [])
 
 
 class ClosureProgramTests(unittest.TestCase):
