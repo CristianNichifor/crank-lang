@@ -270,15 +270,18 @@ static __attribute__((unused)) void uni_copy_long(uni_u8 *to, const uni_u8 *from
     }
     __builtin_memcpy(to + count - 8, &last, 8);
 }
+/* A short run whose length Clang knows: it unrolls the loop and often folds it away. */
+#define UNI_KNOWN_SHORT(count) (__builtin_constant_p(count) && (count) <= 64)
 static inline __attribute__((unused)) void uni_copy(uni_u8 *to, const uni_u8 *from, uni_u64 count) {
-    if (count >= 8) uni_copy_long(to, from, (__SIZE_TYPE__)count);
+    if (UNI_KNOWN_SHORT(count)) for (uni_u64 i = 0; i < count; ++i) to[i] = from[i];
+    else if (count >= 8) uni_copy_long(to, from, (__SIZE_TYPE__)count);
     else
 #pragma clang loop unroll(disable)
         for (uni_u64 i = 0; i < count; ++i) to[i] = from[i];
 }
 /* Equal bytes: words up to 128 bytes. */
 __attribute__((target("bulk-memory")))
-static __attribute__((unused)) void uni_fill(void *to, uni_u8 byte, uni_u64 count) {
+static __attribute__((unused)) void uni_fill_any(void *to, uni_u8 byte, uni_u64 count) {
     uni_u8 *at = to;
     if (count > 128) __builtin_memset(at, byte, (__SIZE_TYPE__)count);
     else if (count >= 8) {
@@ -289,6 +292,10 @@ static __attribute__((unused)) void uni_fill(void *to, uni_u8 byte, uni_u64 coun
     } else
 #pragma clang loop unroll(disable)
         for (uni_u64 i = 0; i < count; ++i) at[i] = byte;
+}
+static inline __attribute__((unused)) void uni_fill(void *to, uni_u8 byte, uni_u64 count) {
+    if (UNI_KNOWN_SHORT(count)) for (uni_u64 i = 0; i < count; ++i) ((uni_u8 *)to)[i] = byte;
+    else uni_fill_any(to, byte, count);
 }
 #endif
 #if defined(UNI_WATCH_STACK) && defined(__linux__) && !defined(__wasm__)
@@ -696,7 +703,6 @@ int memcmp(const void *a, const void *b, __SIZE_TYPE__ n) {
     for (__SIZE_TYPE__ i = 0; i < n; ++i) if (p[i] != q[i]) return p[i] < q[i] ? -1 : 1;
     return 0;
 }
-__attribute__((target("bulk-memory")))
 void *memset(void *dst, int value, __SIZE_TYPE__ n) {
     uni_fill(dst, (uni_u8)value, n);
     return dst;
