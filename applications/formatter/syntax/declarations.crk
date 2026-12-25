@@ -434,7 +434,7 @@ fn constraints(p: mut reader.Parser, parent: usize) -> refusal.Refusal!void {
 
 fn is_trap(name: []u8) -> bool {
     return name == "integer_overflow" or name == "index_out_of_bounds" or name == "division_by_zero" or name == "wrong_variant" or
-    name == "invalid_shift" or name == "negative_square_root" or name == "identities_exhausted" or name == "assertion_failed" or
+    name == "invalid_shift" or name == "identities_exhausted" or name == "assertion_failed" or
     name == "stack_overflow" or name == "invalid_pointer" or name == "pointer_out_of_bounds"
 }
 

@@ -73,8 +73,6 @@ def failures(category, *args):
 
     The last entry also stands for every later check."""
     overflow = ("R002", f"Integer overflow for {args[-1]}")
-    if category == "sqrt":
-        return [("R008", "sqrt requires a nonnegative argument")]
     if category == "arithmetic" and args[0] in {"<<", ">>"}:
         return [("R007", f"Shift amount must be in 0..{numeric_type(args[1]).bits - 1}"), overflow]
     if category == "arithmetic" and args[0] in {"/", "%"}:
@@ -359,15 +357,6 @@ def comparison(op: str, type_name: str) -> Helper:
     if ty.signed is not None and op not in {"==", "!="}:
         name += "_s" if ty.signed else "_u"
     return _plain((w, w), "i32", _op(f"{w}.{name}"))
-
-
-def sqrt(type_name: str) -> Helper:
-    ty = numeric_type(type_name)
-    if ty.signed is not None:
-        raise ValueError("sqrt requires a floating-point type")
-    w = _type(ty)
-    code = _trap(_compare_const(w, "lt", 0, 0.0))
-    return Helper((w,), w, (), code + local_get(0) + _op(f"{w}.sqrt"))
 
 
 def negate(type_name: str) -> Helper:

@@ -61,7 +61,7 @@ fn advance(bodies: mut [5]Body, dt: f64) {
             let dy = bodies[i].y - bodies[j].y
             let dz = bodies[i].z - bodies[j].z
             let distance2 = dx * dx + dy * dy + dz * dz
-            let magnitude = dt / (distance2 * sqrt(distance2))
+            let magnitude = dt / (distance2 * float.sqrt(distance2))
             let mi = bodies[i].mass * magnitude
             let mj = bodies[j].mass * magnitude
             bodies[i].vx -= dx * mj
@@ -91,7 +91,7 @@ fn energy(bodies: [5]Body) -> f64 {
             let dx = b.x - bodies[j].x
             let dy = b.y - bodies[j].y
             let dz = b.z - bodies[j].z
-            e -= b.mass * bodies[j].mass / sqrt(dx * dx + dy * dy + dz * dz)
+            e -= b.mass * bodies[j].mass / float.sqrt(dx * dx + dy * dy + dz * dz)
         }
     }
     return e

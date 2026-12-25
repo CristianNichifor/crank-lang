@@ -261,7 +261,7 @@ class DirectWasmTests(unittest.TestCase):
         export extern "C" fn byte(a: f64) -> u8 { return a as u8 }
         export extern "C" fn to_signed(a: u64) -> i64 { return a as i64 }
         export extern "C" fn to_unsigned(a: i64) -> u64 { return a as u64 }
-        export extern "C" fn root(a: f64) -> f64 { return sqrt(a) }
+        export extern "C" fn root(a: f64) -> f64 { return float.sqrt(a) }
         export extern "C" fn check(a: i32) { assert_equal(a, 7) }
         '''
         cases = [('divide', ['-0', '1']), ('divide', ['1', '0']),

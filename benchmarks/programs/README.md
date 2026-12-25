@@ -37,7 +37,7 @@ parsers. Each has a Uni program under `examples/` and C, Rust, Go and Zig ports
 here; select workloads with `--workloads` (validate and measure must match).
 
 - **nbody** (`benchmarks/programs/nbody/main.crk`): Benchmarks Game five-body simulation, f64 math and
-  `sqrt`. Stdin is the step count (1 to 9 digits, optional LF, at most 100,000,000).
+  `float.sqrt`. Stdin is the step count (1 to 9 digits, optional LF, at most 100,000,000).
   Prints the energy before and after, times 1e9 truncated toward zero. Python
   recomputes both with the same operation order; the C port disables FP contraction.
 - **binary-trees** (`benchmarks/programs/binary-trees/main.crk`): Benchmarks Game output over a

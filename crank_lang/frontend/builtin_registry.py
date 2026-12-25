@@ -178,7 +178,6 @@ BUILTINS = {
     'slab_clear': _row('reserved effect_summary mutates_allocator no_owner_effect task_safe profile_allocates wasm_direct wasm_allocates'),
     'slab_push': _row('reserved effect_summary allocates mutates_allocator no_owner_effect task_safe task_allocates profile_allocates wasm_direct wasm_allocates'),
     'slab_reserve': _row('reserved effect_summary allocates no_owner_effect task_safe task_allocates profile_allocates wasm_direct wasm_allocates'),
-    'sqrt': _row('pure_scalar reserved settled_read key_policy_pure effect_summary no_native_callback no_owner_effect task_safe profile_pure wasm_direct'),
     'store_little_endian': _row('reserved effect_summary no_native_callback no_owner_effect task_safe profile_pure wasm_direct'),
     'system_allocator': _row('reserved effect_summary allocates no_native_callback task_safe wasm_direct wasm_allocates'),
     'view': _row('reserved settled_read key_policy_pure effect_summary no_native_callback task_safe profile_pure wasm_direct'),

@@ -17,8 +17,8 @@ Case enumeration is deterministic (no randomness; every list is sorted):
 * Float types f32, f64. Operand set: +-0, +-1, 0.5, 1.5, -2.5, 3, largest
   finite, -largest finite, smallest normal, smallest subnormal, +-inf, NaN
   (values rounded to the type). + - * / and all comparisons run on every
-  ordered pair; negation on every operand; sqrt on f64, and on f32 through
-  sqrt(x as f64) as f32 because the language's sqrt takes f64.
+  ordered pair; negation on every operand; float.sqrt on both
+  float types.
 * Casts: every ordered pair of the eleven types. Integer sources use their
   operand set plus each target boundary (MIN-1, MIN, MAX, MAX+1) that the
   source can hold. Float sources use the float operand set plus, for every
@@ -219,8 +219,7 @@ def enumerate_program():
             cases += [(f'{label} {ty}', name, (ty, ty), (a, b)) for a in values for b in values]
         name = define(f'neg_{ty}', (ty,), ty, '-a')
         cases += [(f'neg {ty}', name, (ty,), (a,)) for a in values]
-        body = 'sqrt(a)' if ty == 'f64' else 'sqrt(a as f64) as f32'
-        name = define(f'sqrt_{ty}', (ty,), ty, body)
+        name = define(f'sqrt_{ty}', (ty,), ty, 'float.sqrt(a)')
         cases += [(f'sqrt {ty}', name, (ty,), (a,)) for a in values]
     for source in TYPES:
         if source in FLOATS:
@@ -344,13 +343,14 @@ class CheckedNumericDifferentialTests(unittest.TestCase):
         # gate that silently stopped trapping (or always trapped) is caught.
         trapping = [f'{label} {ty}' for ty in INTEGERS
                     for label in ('add', 'sub', 'mul', 'div', 'rem', 'shl', 'shr', 'neg')]
-        trapping += ['sqrt f64', 'sqrt f32']
         for group in trapping:
             self.assertEqual(groups[group], {'trap', 'value'}, group)
         # And the counterparts that can never trap do not. Float division is
-        # IEEE 754: a zero divisor gives an infinity or NaN.
+        # IEEE 754: a zero divisor gives an infinity or NaN, and the root
+        # of a number below zero is NaN.
         for ty in FLOATS:
             self.assertEqual(groups[f'div {ty}'], {'value'}, ty)
+            self.assertEqual(groups[f'sqrt {ty}'], {'value'}, ty)
         for ty in INTEGERS:
             for label, _ in (('and', ''), ('or', ''), ('xor', '')) + COMPARISONS:
                 self.assertEqual(groups[f'{label} {ty}'], {'value'}, (label, ty))

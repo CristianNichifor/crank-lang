@@ -117,7 +117,7 @@ def _node_cost(node):
     if node.kind == "call" and node.children[0].kind in {"name", "member"}:
         name = node.children[0].value
         if name in _ALLOCATING_INTRINSICS: return _ALLOCATING_CALL_COST
-        if name == "sqrt": return _SQRT_COST
+        if name == "float.sqrt": return _SQRT_COST
     return _NODE_COST.get(node.kind, _DEFAULT_NODE_COST)
 
 

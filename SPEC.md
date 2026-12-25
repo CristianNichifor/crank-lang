@@ -243,6 +243,13 @@ a type or a value that is not an integer is E380.
 `f32_from_bits` do the same between `f32` and `u32`. Neither direction changes a
 bit or fails, so a NaN keeps its payload.
 
+`float.sqrt(x)` is the square root of an `f32` or `f64`, rounded to the type of `x`
+(E380 for another type). Like the float operators it never traps: the root of a
+number below zero is NaN, and of `-0.0` it is `-0.0`. Where a negative number is a
+mistake, test `if x < 0.0 { ... }` before the call, or `root != root`, which only a
+NaN fulfils, after it. A bare `sqrt(x)` is E384 unless the program declares a
+function of that name. Fixtures: `tests/pass/float-sqrt.crk`, `tests/reject/sqrt-bare-name.crk`.
+
 ### Explicit SIMD
 
 Import `"base:simd"` to use `simd.Vector(T, N)`. The element type and lane count
@@ -3285,7 +3292,6 @@ every backend reports:
 | `division_by_zero` | R005 | an integer division or remainder by zero |
 | `wrong_variant` | R006 | an enum payload read under another variant |
 | `invalid_shift` | R007 | a shift or rotate count outside the width |
-| `negative_square_root` | R008 | `sqrt` of a value below zero |
 | `identities_exhausted` | R009 | `identity_token` has no unused token left |
 | `assertion_failed` | R010 | a failed `assert` or `assert_equal` |
 | `stack_overflow` | R011 | the call stack is exhausted |
@@ -3515,7 +3521,7 @@ Supported types include bool, void results, and all numeric scalar types, preser
 64-bit usize. Supported operations include literals, local bindings/assignment,
 function calls and recursion, concrete generic specializations, if/while,
 break/continue, short-circuit and/or, checked arithmetic/casts, scalar comparisons,
-assert/assert_equal, and sqrt. Integer arithmetic never silently wraps; integer division
+assert/assert_equal, and `float.sqrt`. Integer arithmetic never silently wraps; integer division
 by zero, invalid shifts, and invalid casts trap under the ordinary language rules.
 Float division is IEEE 754 and never traps.
 

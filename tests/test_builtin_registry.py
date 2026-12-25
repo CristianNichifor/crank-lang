@@ -34,7 +34,7 @@ fn sized(room: usize, bits: u64) -> mem.ArenaError!f64 {
     let value = f64_from_bits(bits)
     let small = f32_from_bits(int.truncate(u32, bits))
     let narrow = int.convert(u8, bits) catch 255
-    return value + (f32_to_bits(small) as f64) + (narrow as f64) + sqrt(4.0)
+    return value + (f32_to_bits(small) as f64) + (narrow as f64) + float.sqrt(4.0)
 }
 fn main() {
     let value = sized(64, f64_to_bits(1.5)) catch 0.0
@@ -45,7 +45,7 @@ fn main() {
 
 class BuiltinRegistryTests(unittest.TestCase):
     def test_the_registry_holds_the_numeric_and_bit_builtins(self):
-        self.assertLessEqual(NUMERIC_INTRINSICS | FLOAT_BITS_INTRINSICS | {'sqrt'}, PURE_SCALAR_INTRINSICS)
+        self.assertLessEqual(NUMERIC_INTRINSICS | FLOAT_BITS_INTRINSICS, PURE_SCALAR_INTRINSICS)
 
     def test_every_pass_has_every_pure_scalar_builtin(self):
         for summary, names in SUMMARIES.items():

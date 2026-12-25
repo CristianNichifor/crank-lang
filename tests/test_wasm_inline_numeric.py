@@ -19,7 +19,7 @@ ARITHMETIC = ("+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^")
 COMPARISONS = ("==", "!=", "<", "<=", ">", ">=")
 # SHA-256 of every helper request below. A helper body is the one source of
 # its check, inline or called, so it changes only on purpose.
-HELPER_DIGEST = "181995642d368d2be5e92b30aae95f2d2c4966749f03b6fdfb3922006ded19bb"
+HELPER_DIGEST = "b7389542424adbf97b3c701873ea15f79ec3fd37e394f7a2755b2105695a3876"
 
 
 def helper_requests():
@@ -30,7 +30,6 @@ def helper_requests():
             yield ("comparison", op, ty)
         for target in TYPES:
             yield ("cast", ty, target)
-        yield ("sqrt", ty)
         yield ("negate", ty)
 
 
@@ -71,7 +70,7 @@ class InlineNumericTests(unittest.TestCase):
                 line = repr((key, h.params, h.result, h.locals, h.code.hex()))
                 count += 1
             digest.update(line.encode() + b"\n")
-        self.assertEqual((count, digest.hexdigest()), (184, HELPER_DIGEST))
+        self.assertEqual((count, digest.hexdigest()), (182, HELPER_DIGEST))
 
     def test_narrow_overflow_checks_do_not_widen(self):
         requests = [(op, "u8") for op in "+-*"] + [(op, ty) for op in "+-" for ty in ("i32", "u32")]
@@ -117,9 +116,8 @@ class InlineNumericTests(unittest.TestCase):
                 add(f"q{i}_{j}", (("x", ty), ("y", ty)), "bool", f"return x {op} y", pairs)
             for j, target in enumerate(TYPES):
                 add(f"k{i}_{j}", (("x", ty),), target, f"return x as {target}", [(v,) for v in vs])
-            if ty == "f64":  # sqrt is declared for f64 only
-                add(f"s{i}", (("x", ty),), ty, "return sqrt(x)", [(v,) for v in vs])
             if ty.startswith("f"):
+                add(f"s{i}", (("x", ty),), ty, "return float.sqrt(x)", [(v,) for v in vs])
                 add(f"n{i}", (("x", ty),), ty, "return -x", [(v,) for v in vs])
             elif ty.startswith("i"):
                 add(f"n{i}", (("x", ty),), ty, "return -x", [(v,) for v in vs])

@@ -316,7 +316,7 @@ does not change; only library and builtin names do.
 | `fn let mut ref move own comptime impl pub` | keep | frequent keywords | no |
 | `Hash`, `MustConsume` | keep | one well-known word / already words | no |
 | `mem`, `fs`, `ptr`, `Ptr`, `CFn`, `dir`, `stdio` | keep | short, learned, no collision | no |
-| `len`, `os.args`, `os.env`, `sqrt`, `mul_wide`, `add_carry` | keep | short, universal | no |
+| `len`, `os.args`, `os.env`, `mul_wide`, `add_carry` | keep | short, universal | no |
 | `->`, `fn [copy x](y)`, `'0'` literals, `"..."` as `[]u8` | keep | approved 2026-12-12 | no |
 | `keeps cb`, `impl X for T from fields` (design) | keep | read test 2/2 and 4/4 | `from fields` built for `Equal` |
 
