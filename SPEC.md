@@ -2638,7 +2638,8 @@ rights: u32 }`, and `Host { stdin, stdout, stderr: Stream }`.
   declare `fn main(host: Host)`.
 - **Unforgeable.** Outside `core.host` a token cannot be constructed (E141),
   cast (E141), compared (E141), have its fields read (E206) or be stored in
-  `Buffer`, array or other element storage (E144).
+  `Buffer`, array or other element storage (E144), also inside a record or an enum
+  payload of the element.
 - **Affine.** A token is moved, never copied: a second use after `move` and an
   implicit copy are E160, as for owning values. Tokens own no storage, so they
   add no cleanup. `ref` borrows one; `host.stdin` borrows a leaf.
