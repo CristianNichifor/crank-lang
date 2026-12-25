@@ -59,10 +59,13 @@ class TableStoreStoppedTests(Store, unittest.TestCase):
                 self.file.write_bytes(start)
                 run = self.stopped(f"{how}:{number}", victim)
                 lock = self.root / "t.db.lock"
-                if how in ("error", "full"):
-                    self.assertIn(run.returncode, (0, 2), label)
+                if how in ("error", "full", "broken"):
+                    # A full disk does not stop a sync.
+                    self.assertIn(run.returncode, (0, 2) if how == "full" else (2,), label)
                     self.assertFalse(lock.exists(), label)
-                    model = done if run.returncode == 0 else base
+                    unknown = b"may be in the file or not" in run.stderr
+                    self.assertTrue(how == "broken" or not unknown, (label, run.stderr))
+                    model = done if run.returncode == 0 or unknown and self.right("dump") == oracle.dump(done) else base
                 else:
                     self.assertEqual(run.returncode, -9, label)
                     lock.unlink()
@@ -76,6 +79,7 @@ class TableStoreStoppedTests(Store, unittest.TestCase):
 
     def test_sorted_batches_after_a_killed_one(self): self.follow("sorted", ("before", "after", "half"))
     def test_shuffled_batches_after_a_killed_one(self): self.follow("shuffled", ("before", "after", "half"))
+    def test_batches_after_one_that_failed(self): self.follow("shuffled", ("error", "full", "broken"))
 
 
 if __name__ == "__main__":

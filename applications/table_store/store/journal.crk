@@ -163,8 +163,17 @@ fn move_to_trees(space: mut Allocator, w: mut Writer, p: mut pagers.Pager, c: mu
     w.folded = true
 }
 
-// Makes the change count, as a whole.
+// Makes the change count, as a whole. When that fails it is taken back: after a sync that
+// failed its pages may look right and never reach the disk, and the next change would build
+// on them.
 pub fn commit(space: mut Allocator, w: mut Writer, p: mut pagers.Pager, c: mut changes.Changes) -> failure.Error!void {
+    finish(mut space, mut w, mut p, mut c) catch |why| {
+        undo(mut w, mut p) catch { fail failure.Error.Uncertain }
+        fail why
+    }
+}
+
+fn finish(space: mut Allocator, w: mut Writer, p: mut pagers.Pager, c: mut changes.Changes) -> failure.Error!void {
     let new = c.bytes.len - w.logged
     if new == 0 and !w.folded { return }
     let pages = (new + layout.ROOM - 1) / layout.ROOM
