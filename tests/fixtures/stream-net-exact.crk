@@ -13,12 +13,12 @@ fn exchange(conn: mut net.Connection) -> i32 {
     net.read_exact(mut conn, mut block, mut count) catch |why| {
         if count >= block.len or block[count] != 255 { return 5 }
         if why == net.Error.UnexpectedEof { return 10 + count as i32 }
-        if why == net.Error.ReadFailed { return 20 + count as i32 }
+        if why == net.Error.ConnectionReadFailed { return 20 + count as i32 }
         return 6
     }
     if count != block.len { return 7 }
     net.write_all(mut conn, view(block), mut count) catch |why| {
-        if why == net.Error.WriteFailed { return 30 + count as i32 }
+        if why == net.Error.ConnectionWriteFailed { return 30 + count as i32 }
         return 8
     }
     if count != block.len { return 9 }

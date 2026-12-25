@@ -41,7 +41,7 @@ test "resolver errors and malformed replies" {
     reply[129] = 1
     rejects(view(reply), dns.Error.InvalidReply)
     reply[0] = 1
-    rejects(view(reply), dns.Error.NotGranted)
+    rejects(view(reply), dns.Error.ConnectionNotGranted)
     reply[0] = 2
     rejects(view(reply), dns.Error.LookupFailed)
     reply[0] = 3

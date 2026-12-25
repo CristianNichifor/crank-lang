@@ -78,7 +78,7 @@ fn main(system: Host) -> i32 {
 
 | Call | Result |
 | --- | --- |
-| `listener.open(move system) -> Error!Listener` | takes the grant. The listener must be closed (E331). `NotGranted` without the grant, `Unavailable` where the backend has no listener |
+| `listener.open(move system) -> Error!Listener` | takes the grant. The listener must be closed (E331). `ConnectionNotGranted` without the grant, `Unavailable` where the backend has no listener |
 | `listener.capacity(door) -> usize` | the places, as given with `--max-connections` |
 | `listener.accept(mut door) -> Error!net.GrantedConnection` | never waits. `WouldBlock`: nobody is there. `Full`: no place is free |
 | `listener.accept_wait(mut door, timeout_ms)` | waits that long at most, then `WouldBlock`. `Full` at once |
@@ -129,7 +129,7 @@ A `Peer` alone gives no access; every call takes the listener.
   HTTP service. Stopping the launcher, or its `--timeout`, ends the program at once and
   with it every connection; nothing is flushed.
 - A client that is gone before it is accepted, or that the network reports as lost, is left
-  out: `accept` goes on with the next one. `OpenFailed` means that the system refuses, such as
+  out: `accept` goes on with the next one. `ConnectionOpenFailed` means that the system refuses, such as
   when the process has no descriptor left.
 - Ending the launcher with `kill -9` (or the task manager on Windows) leaves the program running
   with its listener; end the program itself then.
@@ -148,7 +148,7 @@ dial. `crank effects` and `crank fix permissions` name it.
 | Where | `listener.open` |
 | --- | --- |
 | native, started by `crank-stream --listen` | the listener |
-| native, started in any other way | `NotGranted` |
+| native, started in any other way | `ConnectionNotGranted` |
 | interpreter, Clang Wasm, Direct Wasm | `Unavailable`; `crank-stream --listen` refuses these backends before it binds |
 | WASI Preview 1 without a socket adapter, components, freestanding | E209 at the import, as for `core:net` |
 | native with connections fixed at the build (`--grant-fd`, `--grant-shared`) or with task I/O under `--parallel-io` | `Unavailable` |

@@ -13,7 +13,7 @@ fn exchange(client: mut tcp.Client) -> net.Error!void {
         try tcp.write_all(mut client, data[0..count], mut count)
         return
     }
-    fail net.Error.ReadFailed
+    fail net.Error.ConnectionReadFailed
 }
 
 fn main(system: Host) -> net.Error!void {

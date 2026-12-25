@@ -34,7 +34,7 @@ fn main(system: host.Host) -> i32 {
     net.close_grant(move second) catch return 3
     if !ok { return 4 }
     let invalid = net.claim_grant(mut grants, 1) catch |why| {
-        if why == net.Error.NotGranted { return 0 }
+        if why == net.Error.ConnectionNotGranted { return 0 }
         return 5
     }
     net.discard_grant(move invalid)

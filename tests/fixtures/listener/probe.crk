@@ -67,7 +67,7 @@ fn release(door: mut listener.Listener) -> listener.Error!void {
     let name = listener.keep(mut door, move a)
     mut token = try listener.release(mut door, name)
     defer net.discard_grant(move token)
-    net.try_write_grant(mut token, "token") catch { fail listener.Error.WriteFailed }
+    net.try_write_grant(mut token, "token") catch { fail listener.Error.ConnectionWriteFailed }
     print("token: wrote")
     reads(mut door, name, "old name:")
 }

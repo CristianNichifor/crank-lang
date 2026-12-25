@@ -32,14 +32,14 @@ fn negotiate(control: mut net.Connection, peer: net_address.Endpoint) -> Error!v
     frame[0] = size as u8
     mut count: usize = 0
     try net.write_all(mut control, frame, mut count)
-    try status(mut control, Error.OpenFailed)
+    try status(mut control, Error.ConnectionOpenFailed)
 }
 
 fn status(control: mut net.Connection, failure: Error) -> Error!void {
     mut reply = [1]u8 { 0 }
     mut count: usize = 0
     try net.read_exact(mut control, mut reply, mut count)
-    if reply[0] == 1 { fail Error.NotGranted }
+    if reply[0] == 1 { fail Error.ConnectionNotGranted }
     if reply[0] == 2 { fail Error.TimedOut }
     if reply[0] == 3 { fail Error.TooLarge }
     if reply[0] != 0 { fail failure }
@@ -57,7 +57,7 @@ export fn send(socket: mut Socket, data: []u8) -> Error!void {
     try command(mut socket, 1, data.len)
     mut count: usize = 0
     try net.write_all(mut socket.control, data, mut count)
-    try status(mut socket.control, Error.WriteFailed)
+    try status(mut socket.control, Error.ConnectionWriteFailed)
 }
 
 /// Consume one packet. TooLarge discards it and leaves the destination unchanged.
@@ -65,12 +65,12 @@ export fn receive(socket: mut Socket, into: mut []u8) -> Error!usize {
     mut capacity = into.len
     if capacity > max_payload() { capacity = max_payload() }
     try command(mut socket, 2, capacity)
-    try status(mut socket.control, Error.ReadFailed)
+    try status(mut socket.control, Error.ConnectionReadFailed)
     mut length = [2]u8 { 0, 0 }
     mut count: usize = 0
     try net.read_exact(mut socket.control, mut length, mut count)
     let size = (length[0] as usize) * 256 + length[1] as usize
-    if size > capacity { fail Error.ReadFailed }
+    if size > capacity { fail Error.ConnectionReadFailed }
     try net.read_exact(mut socket.control, mut into[0..size], mut count)
     return size
 }

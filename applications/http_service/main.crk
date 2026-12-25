@@ -11,7 +11,7 @@ import "project:session"
 // The service behind a listener that the launcher bound (crank-stream --listen), for as
 // many clients at once as the listener has places. The items are in the working directory.
 
-// listener.Error cannot be included as well: both have NotGranted (E310).
+// listener.Error cannot be included as well: both have Unavailable (E310).
 error Failure {
     include items.Error,
     WaitFailed = "the connections cannot be waited for",

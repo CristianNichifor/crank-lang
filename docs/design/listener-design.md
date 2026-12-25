@@ -136,7 +136,7 @@ fn worker(door: ref listener.Listener, served: ref sync.Guarded(u64), stop: ref 
 
 | Flag | Meaning | Without it |
 | --- | --- | --- |
-| `--listen LOCAL` | the launcher binds and listens on this exact numeric endpoint; port 0 takes a free one and prints it | `listener.open` gives `NotGranted` |
+| `--listen LOCAL` | the launcher binds and listens on this exact numeric endpoint; port 0 takes a free one and prints it | `listener.open` gives `ConnectionNotGranted` |
 | `--accept-from RANGE` | a prefix as `net_address.Prefix` reads it, up to 8 times; "anyone" must be typed as `0.0.0.0/0` | the launcher refuses to start |
 | `--max-connections N` | the size of the table, 1 to 64 at first | the launcher refuses to start |
 | `--client-idle SECONDS` | the runtime shuts down a connection that moved no byte for this long | no limit by the host |
@@ -216,7 +216,7 @@ every function of an imported module is written. Hence a module of its own; `cor
 
 | | Slice | Acceptance |
 | --- | --- | --- |
-| L1, built | Native: `--listen`, `--accept-from`, `--max-connections`, `--files`, `-- ARGS`; `open`, `accept`, `accept_wait`, `close` | 1.1 serves 2,000 clients one after another, then N at once still get in (no place lost); no grant gives `NotGranted`; a peer outside the range reads the end and the program sees nothing; no `bind` symbol |
+| L1, built | Native: `--listen`, `--accept-from`, `--max-connections`, `--files`, `-- ARGS`; `open`, `accept`, `accept_wait`, `close` | 1.1 serves 2,000 clients one after another, then N at once still get in (no place lost); no grant gives `ConnectionNotGranted`; a peer outside the range reads the end and the program sees nothing; no `bind` symbol |
 | L2, built | `keep`, `release`, `Peer`, `read`, `write`, `close_peer`, `watch`, `wait`: Crank code only | 1.2 serves 3,900 clients from 30 threads on 8 places without a wrong byte; a second close and a read by an old name give `Gone`; `close` ends kept peers; the HTTP service drops `lines.crk` and `serve.py` |
 | L3 | `finish`, stop on a signal, `--stop-timeout`, `--client-idle`, `net.receive_until` | a client held over the stop gets its whole answer, exit 0, a new client is refused; a silent client is ended by the host limit alone |
 | L4 | Interpreter and both Wasm backends on Node | the tests of L1 to L3 on four backends, same output |

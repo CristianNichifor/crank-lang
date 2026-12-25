@@ -2183,7 +2183,7 @@ streams at descriptors 6 through 13. The first three adapters use blocking
 descriptors at claim time. The host must match requests to the exact
 grants before making contact and validate preconnected sockets before
 launch. A wrong claim kind, missing socket, wrong blocking mode or
-insufficient read/write rights gives `NotGranted`. Combining any socket
+insufficient read/write rights gives `ConnectionNotGranted`. Combining any socket
 adapter with WASI filesystem operations is **E214**. Reachable network calls in freestanding
 native builds are **P001**.
 
@@ -2204,7 +2204,7 @@ sees it, and at most N connections, 1 to 8, are open at once.
 - Native builds only. The interpreter and both Wasm backends give `Unavailable` from
   `open`, and so does a native build with connections fixed at the build or with task
   I/O under `--parallel-io`. A native program that the launcher did not start gets
-  `NotGranted`. WASI without a socket adapter, components and freestanding builds are
+  `ConnectionNotGranted`. WASI without a socket adapter, components and freestanding builds are
   E209 at the import, as for `core:net`.
 - A program without `core:listener` has the same generated code as without the module.
 
@@ -2244,8 +2244,8 @@ The following operations use TCP streams.
   The launcher checks direction, family, address bytes and nonzero ports
   against the grant before opening an endpoint. It refuses wildcard,
   scoped and mapped endpoints. No name lookup, fallback or retry occurs.
-  Missing, mismatched and OS-denied grants give `NotGranted`, setup timeout
-  gives `TimedOut` and other socket setup failures give `OpenFailed`.
+  Missing, mismatched and OS-denied grants give `ConnectionNotGranted`, setup timeout
+  gives `TimedOut` and other socket setup failures give `ConnectionOpenFailed`.
   Transport errors can also surface during negotiation.
 - `net.read(mut conn, mut into) -> net.Error!usize` and
   `net.write(mut conn, data) -> net.Error!usize` transfer bytes through
@@ -2254,15 +2254,15 @@ The following operations use TCP streams.
   returns zero immediately for an empty slice. A zero read into a nonempty
   slice means EOF. A successful nonempty write reports progress into
   the host channel. It gives no guarantee of delivery to the peer. The
-  caller advances by the returned count. Errors are `ReadFailed` and
-  `WriteFailed`, respectively.
+  caller advances by the returned count. Errors are `ConnectionReadFailed` and
+  `ConnectionWriteFailed`, respectively.
 - [Exact transfers](docs/reference/net.md) repeat short operations until
   the slice is complete or an error occurs. Both helpers return
   `net.Error!void` and reset a mutable `usize` counter to zero on entry.
   `net.read_exact(mut conn, mut into, mut received)` reports the number of
-  bytes read, including on `UnexpectedEof` or `ReadFailed`.
+  bytes read, including on `UnexpectedEof` or `ConnectionReadFailed`.
   `net.write_all(mut conn, data, mut sent)` reports bytes accepted by the
-  host channel, including on `WriteFailed`. An empty slice succeeds
+  host channel, including on `ConnectionWriteFailed`. An empty slice succeeds
   without performing I/O.
 - `net.read_exact_cancellable` and `net.write_all_cancellable` take the
   same arguments as their exact counterparts followed by a `task.Cancel`.
@@ -2273,7 +2273,7 @@ The following operations use TCP streams.
   each wait on the guest channel by the original absolute deadline.
   A completed transfer counts even if the deadline passes during the
   operation. There is no check after the final transfer. An adapter
-  unable to bound the wait reports `ReadFailed` or `WriteFailed`
+  unable to bound the wait reports `ConnectionReadFailed` or `ConnectionWriteFailed`
   before attempting the transfer. See [network deadlines](docs/reference/net.md#cancellation-and-deadlines)
   for host coverage. A copied token cannot observe a later cancellation
   request in a different task.
@@ -2287,10 +2287,10 @@ The following operations use TCP streams.
   On observation of the signal, they return `Cancelled` with the transferred
   prefix counted and the connection still open. An empty slice succeeds
   with a zero counter. The test clock or an adapter without bounded waits
-  reports `ReadFailed` or `WriteFailed` before any host transfer.
+  reports `ConnectionReadFailed` or `ConnectionWriteFailed` before any host transfer.
 - A connection is affine, implements `MustConsume` and cannot be shared
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
-  even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
+  even on `ConnectionCloseFailed`. `net.discard(move conn)` closes it and ignores
   the status. The host retains responsibility for the TCP socket.
 
 - `net.split(move conn) -> net.Duplex` consumes a connection and gives
@@ -2313,7 +2313,7 @@ two to eight connections in the same guest. `net.batch(move system)`
 consumes the Host and returns `net.Error!net.Batch`. This affine
 `MustConsume` token requires a distinct launch grant. Single-connection
 claims cannot consume batch slots and batch claims cannot use a single
-stream. A mismatch consumes the launch grant and fails with `NotGranted`.
+stream. A mismatch consumes the launch grant and fails with `ConnectionNotGranted`.
 
 `net.dial_next` and `net.accept_next` borrow the batch mutably and request
 only its next exact endpoint. All slots share one direction. For accepts

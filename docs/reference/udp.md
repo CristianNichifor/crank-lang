@@ -36,7 +36,7 @@ component, worker or listener mode.
 ## Socket lifetime and packet limits
 
 `connect` consumes the host. A missing grant, another mode or a different
-peer returns `NotGranted`. The launcher accepts IPv4 or bracketed IPv6
+peer returns `ConnectionNotGranted`. The launcher accepts IPv4 or bracketed IPv6
 with a nonzero port. It rejects names, wildcard, multicast, scoped and
 IPv4-mapped IPv6 addresses. The OS chooses a local endpoint. The launcher
 uses a connected UDP socket, checks the connected address and checks each
