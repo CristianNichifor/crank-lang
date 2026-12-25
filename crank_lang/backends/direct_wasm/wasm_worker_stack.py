@@ -6,8 +6,9 @@ the rest of page zero's header once, before other pages can be claimed.
 Optional static bytes and the owner heap follow all stack pages. Discard trapped
 instances and never recycle a slot in live memory.
 """
-from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP, align
-from crank_lang.backends.direct_wasm.wasm_binary import (
+from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, align
+from crank_lang.backends.shared.resource_profile import STACK_TOP
+from crank_lang.backends.shared.wasm_binary import (
     BLOCK_VOID, OP, const, global_get, global_set, local_get, local_tee, memory_init,
 )
 

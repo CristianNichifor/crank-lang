@@ -4,7 +4,7 @@ The same code as runtime/c/c_wasi_files_runtime.h, statuses included: every path
 is opened one name at a time, beneath the directory before it, and no link is
 followed, so neither ".." nor a link can leave the directory it starts from. Only a program that reaches a file call gets any of it.
 """
-from crank_lang.backends.direct_wasm.wasm_binary import (BLOCK_VOID, OP, VALTYPE, call, const, global_get, global_set,
+from crank_lang.backends.shared.wasm_binary import (BLOCK_VOID, OP, VALTYPE, call, const, global_get, global_set,
                                                          local_get, local_set, local_tee, memory_op)
 
 WASI_MODULE = "wasi_snapshot_preview1"

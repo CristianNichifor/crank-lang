@@ -374,7 +374,7 @@ class LeakTests(unittest.TestCase):
         from crank_lang.backends.direct_wasm import direct_wasm_memory
         from crank_lang.interpreter import runtime
         from crank_lang.frontend.frontend import Ty
-        from crank_lang.backends.direct_wasm.wasm_binary import OP, call, const, global_get, global_set
+        from crank_lang.backends.shared.wasm_binary import OP, call, const, global_get, global_set
         release = runtime.Interpreter.release
         emit, destroy = backend.CBackend.emit_destruction, direct_wasm_memory.MemoryEmitter.destroy
 

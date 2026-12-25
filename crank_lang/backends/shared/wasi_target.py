@@ -7,7 +7,7 @@ directory (c_wasi_files_runtime.h, wasi_files.py). Builds without --wasi are unt
 """
 from pathlib import Path
 
-from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, OP, call, const, local_get, local_set, memory_op
+from crank_lang.backends.shared.wasm_binary import BLOCK_VOID, OP, call, const, local_get, local_set, memory_op
 
 WASI_MODULE = "wasi_snapshot_preview1"
 WASI_IMPORTS = {

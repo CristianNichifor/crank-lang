@@ -7,7 +7,7 @@ from unittest.mock import patch
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
-from crank_lang.backends.direct_wasm.wasm_binary import OP
+from crank_lang.backends.shared.wasm_binary import OP
 from crank_lang.backends.direct_wasm.wasm_code import decode
 from tools.checks.conformance import checked
 from test_native_bounds_facts import function_bodies

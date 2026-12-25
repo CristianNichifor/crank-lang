@@ -20,7 +20,7 @@ and worker atomics) is returned unchanged.
 """
 from collections import Counter
 
-from crank_lang.backends.direct_wasm.wasm_binary import const
+from crank_lang.backends.shared.wasm_binary import const
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, GLOBAL_SET, IF,
                                                        LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY,
                                                        MEMORY_FILL, RETURN, UNREACHABLE, Unsupported, _encode_u32,

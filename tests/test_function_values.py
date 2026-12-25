@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from crank_lang.frontend.frontend import compile_source
-from crank_lang.backends.direct_wasm.wasm_binary import Module, _read_uleb
+from crank_lang.backends.shared.wasm_binary import Module, _read_uleb
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / 'examples' / 'function-values.crk'

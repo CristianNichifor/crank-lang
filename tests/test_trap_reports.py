@@ -232,7 +232,7 @@ class TrapReportTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_engine_stack_exhaustion_is_r011(self):
         # No frame in linear memory: only the engine's own stack can run out.
-        from crank_lang.backends.direct_wasm.wasm_binary import Module, call
+        from crank_lang.backends.shared.wasm_binary import Module, call
         module = Module()
         index = module.declare_function((), None, export="uni_run")
         module.define_function(index, (), call(index))
@@ -254,7 +254,7 @@ class TrapReportTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node required for Wasm")
     def test_engine_trap_without_a_check_names_its_line(self):
-        from crank_lang.backends.direct_wasm.wasm_binary import Module, OP, call, const
+        from crank_lang.backends.shared.wasm_binary import Module, OP, call, const
         module = Module()
         index = module.declare_function((), None, export="uni_run")
         inner = module.declare_function((), None)
@@ -319,7 +319,7 @@ class TrapReportTests(unittest.TestCase):
 
     def test_lines_are_found_where_a_rewrite_merged_two_statements(self):
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, LINE_MARK
-        from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee
+        from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, local_tee
         from crank_lang.backends.direct_wasm.wasm_code import tee_pairs
         backend = object.__new__(DirectWasmBackend)
         backend.line_ids = {("a.crk", 1): 0, ("a.crk", 2): 1, ("a.crk", 3): 2}
@@ -335,7 +335,7 @@ class TrapReportTests(unittest.TestCase):
 
     def test_location_mark_before_any_source_line(self):
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, LINE_MARK, LOCATION_MARK_BIT
-        from crank_lang.backends.direct_wasm.wasm_binary import OP, const
+        from crank_lang.backends.shared.wasm_binary import OP, const
         backend = object.__new__(DirectWasmBackend)
         backend.line_ids = {}
         backend.location_marks = [("f", "store", 1)]
@@ -350,7 +350,7 @@ class TrapReportTests(unittest.TestCase):
         # a debug module has the same code with and without them.
         from unittest import mock
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-        from crank_lang.backends.direct_wasm.wasm_binary import _read_uleb
+        from crank_lang.backends.shared.wasm_binary import _read_uleb
 
         def code_section(binary):
             offset = 8

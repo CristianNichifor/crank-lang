@@ -12,7 +12,7 @@ from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
 from tools.profiling import wasm_instruction_profile as profile
-from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, memory_op
+from crank_lang.backends.shared.wasm_binary import OP, const, local_get, memory_op
 
 SOURCE = """pub error Error { Three = "three", Nine = "nine" }
 

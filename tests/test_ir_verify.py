@@ -300,7 +300,7 @@ class PassVerificationTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
         from crank_lang.backends.direct_wasm import direct_wasm
-        from crank_lang.backends.direct_wasm.wasm_binary import local_get
+        from crank_lang.backends.shared.wasm_binary import local_get
 
         checker = self.checked("fn main() -> i32 { return 1 }")
         with TemporaryDirectory() as temp:

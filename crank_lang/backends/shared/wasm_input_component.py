@@ -4,7 +4,7 @@ The guest may poll input, a deadline and a caller-supplied cancellation
 source. It reads up to 4096 bytes per call and shares scratch storage through
 core functions, never an ambient filesystem handle.
 """
-from crank_lang.backends.direct_wasm.wasm_binary import (
+from crank_lang.backends.shared.wasm_binary import (
     Module, OP, call, const, local_get, local_set, local_tee, memory_copy, memory_op, sleb, uleb,
 )
 from crank_lang.backends.shared.wasm_component import (

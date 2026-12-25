@@ -1,5 +1,5 @@
 """WASI 0.2.3 imports for compiler-generated monotonic clock operations."""
-from crank_lang.backends.direct_wasm.wasm_binary import Module, call, const, local_get, local_tee, uleb
+from crank_lang.backends.shared.wasm_binary import Module, call, const, local_get, local_tee, uleb
 from crank_lang.backends.shared.wasi_target import wasm_imports
 from crank_lang.backends.shared.wasm_component import (
     REALLOC, _lift_exports, _name, _vec, encode_component,

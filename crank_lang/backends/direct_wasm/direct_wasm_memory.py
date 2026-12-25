@@ -21,8 +21,9 @@ from crank_lang.ir.bounds_facts import (bound_facts, guard_alias, retained_guard
 from crank_lang.backends.c.native_freestanding import proven_no_trap_index
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
-from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, STACK_TOP, ALIGNMENT
-from crank_lang.backends.direct_wasm.wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
+from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, ALIGNMENT
+from crank_lang.backends.shared.resource_profile import STACK_TOP
+from crank_lang.backends.shared.wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, local_tee, global_get, global_set, memory_op,
                          memory_copy, memory_fill)
 from crank_lang.backends.direct_wasm.direct_wasm import FunctionEmitter, IO_INTRINSICS

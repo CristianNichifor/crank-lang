@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.shared.resource_profile import _Reader
+from crank_lang.backends.shared.wasm_reader import WasmReader
 from crank_lang.frontend.modules import ModuleLoader, ParseCache, compile_path
 from crank_lang.tooling import doc_tests, item_docs
 from tools.checks.conformance import command
@@ -48,14 +48,14 @@ SETTINGS = "// An ordinary comment with [missing] and {UNKNOWN}.\npub const BASE
 
 def wasm_executable(wasm):
     """Drop source-position custom sections and retain all standard sections."""
-    reader = _Reader(wasm)
+    reader = WasmReader(wasm)
     executable = bytearray(reader.take(8))
     while reader:
         start = reader.pos
         kind = reader.byte()
         payload = reader.take(reader.leb())
         if kind == 0:
-            custom = _Reader(payload)
+            custom = WasmReader(payload)
             name = bytes(custom.take(custom.leb()))
             if name in {b"crank.lines", b"crank.places"} or name.startswith(b".debug_"):
                 continue

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, uleb
+from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, uleb
 from crank_lang.backends.direct_wasm.wasm_code import CALL, decode
 from crank_lang.backends.direct_wasm.wasm_inline import Function, inline_calls
 

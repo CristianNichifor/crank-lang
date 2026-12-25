@@ -9,7 +9,7 @@ from unittest import mock
 from crank_lang.backends.direct_wasm import direct_wasm
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee, memory_op, uleb
+from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, local_tee, memory_op, uleb
 from crank_lang.backends.direct_wasm.wasm_code import forward_loads
 
 LOAD, STORE = memory_op("i64.load", offset=8), memory_op("i64.store", offset=8)

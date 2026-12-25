@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import unittest
 
-from crank_lang.backends.direct_wasm.wasm_binary import Module, OP, call, const, global_get, global_set
+from crank_lang.backends.shared.wasm_binary import Module, OP, call, const, global_get, global_set
 from crank_lang.backends.shared.resource_profile import verify_wasm_memory
 from tools.profiling import wasm_instruction_profile as profile
 

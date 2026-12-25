@@ -1,11 +1,11 @@
 """Read-only checks of encoded Wasm: bodies, the assembled module and what a rewrite deleted."""
 from crank_lang.backends.direct_wasm.wasm_abi import value_type
-from crank_lang.backends.direct_wasm.wasm_binary import uleb
+from crank_lang.backends.shared.wasm_binary import uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
     BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, GLOBAL_GET, GLOBAL_SET, IF,
     LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, UNREACHABLE, Unsupported, decode, decode_structure,
 )
-from crank_lang.backends.shared.resource_profile import _Reader
+from crank_lang.backends.shared.wasm_reader import WasmReader
 from crank_lang.frontend.frontend import VOID
 from crank_lang.ir.pass_verify import failure
 
@@ -30,13 +30,13 @@ def wasm_body(stage, function, node, code, locals_count, module, *, dead=(), lin
         if op == CALL and (index >= len(module._functions) or index in dead):
             invalid(f"Wasm call names missing function {index}")
         if op == 0x11:
-            operand = _Reader(raw[1:])
+            operand = WasmReader(raw[1:])
             if operand.leb() >= len(module._signatures) or operand.leb() != 0:
                 invalid("Wasm indirect call has an invalid signature or table index")
         if op in (BR, BR_IF) and index > len(depth):
             invalid(f"Wasm branch depth {index} has no enclosing target")
         if op == BR_TABLE:
-            operand = _Reader(raw[1:])
+            operand = WasmReader(raw[1:])
             if any(operand.leb() > len(depth) for _ in range(operand.leb() + 1)):
                 invalid("Wasm branch table has a missing target")
         if op in (BLOCK, LOOP, IF):
@@ -70,7 +70,7 @@ def wasm_module(stage, backend):
         if index not in module._bodies:
             failure(stage, name, fn, "Wasm definition has no body", target="direct-wasm")
         try:
-            reader = _Reader(module._bodies[index])
+            reader = WasmReader(module._bodies[index])
             count = len(module._signatures[module._functions[index]][0])
             for _ in range(reader.leb()):
                 count += reader.leb()
@@ -93,7 +93,7 @@ def wasm_mask_rewrite(function, node, before, after):
         return
 
     def constant(raw, bits):
-        reader = _Reader(raw)
+        reader = WasmReader(raw)
         reader.byte()
         return reader.leb(bits, signed=True)
 

@@ -16,15 +16,15 @@ from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.backends.shared.backend_ops import report_path
 from crank_lang.backends.shared.backend_cleanup import owners_after
 from crank_lang.backends.shared.backend_sequence import plan_eager, plan_assignment, plan_return, StepKind
-from crank_lang.backends.direct_wasm.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
+from crank_lang.backends.shared.wasm_binary import memory_init, memory_op, Module, OP, BLOCK_VOID, VALTYPE, uleb, local_get, local_set, local_tee, global_get, global_set, const, call, call_indirect
 from crank_lang.backends.shared.backend_arena import direct_heap_calls, uses_arena, uses_fixed_regions, reached_program
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, niche_tag
 from crank_lang.integer_types import INTEGER_TYPES, LANGUAGE_INTEGERS
-from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_TOP, MEMORY_PAGES
+from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, MEMORY_PAGES
 from crank_lang.backends.shared.backend_cleanup import DestructionPlans
-from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
+from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, STACK_TOP, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
                               validate_memory_bound, validate_profile, validate_wasm_memory_pages,
                               write_bounded_evidence, validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages, static_pages,
@@ -92,7 +92,7 @@ class FloatFormatterRequired(Exception):
 # Where a failed check copies its report: the words below STACK_BOTTOM, which
 # nothing else uses. A WASI build puts its iovec in front.
 TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
-from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL, LOCATION_MARK_BIT
+from crank_lang.backends.shared.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL, LOCATION_MARK_BIT
 
 
 def _rewritten(code, local_count, function_arity, debug_frames=(), *, verify=None, repeated=None):
@@ -881,7 +881,7 @@ class DirectWasmBackend:
                         test_name=fn.attrs["test_name"])
         if self.ir.tests and self.allocator is not None:
             # crank test reads these around a test that returns. Without an allocator nothing can leak.
-            from crank_lang.backends.direct_wasm.wasm_binary import global_get
+            from crank_lang.backends.shared.wasm_binary import global_get
             for reader, counter in (("crank_live_allocations", self.allocator.live),
                                     ("crank_live_bytes", self.allocator.live_bytes)):
                 if counter is not None:
@@ -898,7 +898,7 @@ class DirectWasmBackend:
                 locals_ = ()
                 code = call(self.functions["main"])
                 if self.memory:
-                    from crank_lang.backends.direct_wasm.wasm_binary import global_set
+                    from crank_lang.backends.shared.wasm_binary import global_set
                     code = const(STACK_TOP, "i32") + global_set(self.stack_global) + code
                 if main.attrs["return"] == VOID: code += const(0, "i32")
             self.module.define_function(index, locals_, code)
@@ -1096,7 +1096,7 @@ class DirectWasmBackend:
 
     def export(self, public, symbol, index, fn, **extra):
         if self.memory:
-            from crank_lang.backends.direct_wasm.wasm_binary import global_set
+            from crank_lang.backends.shared.wasm_binary import global_set
             params, result = signature(fn)
             wrapper = self.module.declare_function(params, result)
             code = const(STACK_TOP, "i32") + global_set(self.stack_global)

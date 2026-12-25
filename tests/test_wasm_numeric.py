@@ -10,7 +10,7 @@ import subprocess
 import unittest
 
 from crank_lang.backends.shared.backend_ops import numeric_type
-from crank_lang.backends.direct_wasm.wasm_binary import Module
+from crank_lang.backends.shared.wasm_binary import Module
 from crank_lang.backends.direct_wasm import wasm_numeric as numeric
 
 

@@ -15,7 +15,7 @@ from crank_lang.frontend.frontend import compile_source
 from crank_lang.frontend.modules import compile_path
 from crank_lang.backends.shared.resource_profile import verify_wasm_memory
 from test_wasm_binary import read_uleb, sections
-from crank_lang.backends.direct_wasm.wasm_binary import uleb
+from crank_lang.backends.shared.wasm_binary import uleb
 
 
 ROOT = Path(__file__).resolve().parents[1]

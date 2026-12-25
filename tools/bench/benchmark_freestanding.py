@@ -30,10 +30,10 @@ VARIANTS = {
 }
 COMPILER_SOURCES = (
     "crank.py", "crank_lang/frontend/modules.py", "crank_lang/frontend/frontend.py", "crank_lang/ir/ir.py", "crank_lang/ir/enum_lowering.py", "crank_lang/semantics/ownership.py",
-    "crank_lang/semantics/liveness.py", "crank_lang/semantics/origins.py", "crank_lang/semantics/affine.py", "crank_lang/frontend/compiler_data.py", "crank_lang/backends/shared/resource_profile.py", "crank_lang/backends/c/backend.py", "runtime/c/c_runtime.h",
+    "crank_lang/semantics/liveness.py", "crank_lang/semantics/origins.py", "crank_lang/semantics/affine.py", "crank_lang/frontend/compiler_data.py", "crank_lang/backends/shared/resource_profile.py", "crank_lang/backends/shared/wasm_reader.py", "crank_lang/backends/c/backend.py", "runtime/c/c_runtime.h",
     "crank_lang/backends/shared/backend_access.py", "crank_lang/backends/shared/backend_cleanup.py", "crank_lang/backends/shared/backend_layouts.py", "crank_lang/backends/shared/backend_ops.py",
     "crank_lang/backends/shared/backend_sequence.py", "crank_lang/backends/direct_wasm/direct_wasm.py", "crank_lang/backends/direct_wasm/direct_wasm_memory.py", "crank_lang/backends/direct_wasm/direct_wasm_io.py",
-    "crank_lang/backends/direct_wasm/wasm_abi.py", "crank_lang/backends/direct_wasm/wasm_allocator.py", "crank_lang/backends/direct_wasm/wasm_binary.py", "crank_lang/backends/direct_wasm/wasm_numeric.py",
+    "crank_lang/backends/direct_wasm/wasm_abi.py", "crank_lang/backends/direct_wasm/wasm_allocator.py", "crank_lang/backends/shared/wasm_binary.py", "crank_lang/backends/direct_wasm/wasm_numeric.py",
 )
 ENVIRONMENT = {
     "quiet_window": "Coordinator-approved project quiet window. Unrelated machine activity is uncontrolled.",

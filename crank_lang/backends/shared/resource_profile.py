@@ -3,6 +3,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 
+from crank_lang.backends.shared.wasm_reader import WasmReader
 from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.frontend import BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, ALLOCATOR_FORMS, ALLOCATOR_NAMES, ARENA_FORMS, BYTE_BUILDER_INTRINSICS, Fault, Ty, expression_children
 from crank_lang.semantics.drop_calls import DropCalls
@@ -15,6 +16,7 @@ _HOST_INTRINSICS = having("profile_host")
 PROFILE_ARTIFACT = "module.profile.json"
 MEMORY_ARTIFACT = "module.memory.json"
 WASM_PAGE_BYTES = 65536
+STACK_TOP = 65536  # the shadow stack ends here: Clang links with it, Direct Wasm descends from it (wasm_abi.py)
 
 
 def validate_profile(profile, target):
@@ -98,7 +100,7 @@ def resolve_wasm_memory_pages(pages, limit, target):
 
 def wasm_initial_pages(binary):
     """Initial pages of the one local memory a linked module declares."""
-    memory = _Reader(_sections(binary).get(5, b"\0"))
+    memory = WasmReader(_sections(binary).get(5, b"\0"))
     if memory.leb() != 1:
         raise ValueError("expected one local memory")
     memory.leb()  # Limits flags.
@@ -423,40 +425,6 @@ def _prepare_fixed_regions(ir):
         'runtime': 'fixed-region', 'region_only': True}
 
 
-class _Reader:
-    def __init__(self, data):
-        self.data = memoryview(data)
-        self.pos = 0
-
-    def __bool__(self):
-        return self.pos < len(self.data)
-
-    def take(self, length):
-        end = self.pos + length
-        if end > len(self.data):
-            raise ValueError("truncated Wasm")
-        value = self.data[self.pos:end]
-        self.pos = end
-        return value
-
-    def byte(self):
-        return self.take(1)[0]
-
-    def leb(self, bits=32, *, signed=False):
-        value = 0
-        for shift in range(0, bits, 7):
-            byte = self.byte()
-            value |= (byte & 0x7f) << shift
-            if not byte & 0x80:
-                if signed and byte & 0x40:
-                    value -= 1 << (shift + 7)
-                bound = 1 << (bits - signed)
-                if (-bound if signed else 0) <= value < bound:
-                    return value
-                break
-        raise ValueError("invalid Wasm LEB integer")
-
-
 _VALUE_TYPES = {0x7f, 0x7e, 0x7d, 0x7c}
 
 
@@ -525,14 +493,14 @@ def _instructions(body, seen=None):
 
 def wasm_opcode_counts(binary):
     """Executable opcode counts over every function body of a core Wasm module."""
-    code, seen = _Reader(_sections(binary).get(10, b"\0")), {}
+    code, seen = WasmReader(_sections(binary).get(10, b"\0")), {}
     for _ in range(code.leb()):
-        _instructions(_Reader(code.take(code.leb())), seen)
+        _instructions(WasmReader(code.take(code.leb())), seen)
     return seen
 
 
 def _sections(binary):
-    reader = _Reader(binary)
+    reader = WasmReader(binary)
     if reader.take(8) != b"\0asm\x01\0\0\0":
         raise ValueError("expected a core Wasm module")
     sections = {}
@@ -551,25 +519,25 @@ def verify_freestanding_wasm(binary, *, fixed_memory=False):
     try:
         sections = _sections(binary)
         if 2 in sections:
-            imports = _Reader(sections[2])
+            imports = WasmReader(sections[2])
             if imports.leb():
                 raise ValueError("Wasm contains imports")
             if imports:
                 raise ValueError("invalid Wasm import section")
-        declarations = _Reader(sections.get(3, b"\0"))
+        declarations = WasmReader(sections.get(3, b"\0"))
         count = declarations.leb()
         for _ in range(count):
             declarations.leb()
-        code = _Reader(sections.get(10, b"\0"))
+        code = WasmReader(sections.get(10, b"\0"))
         if declarations or code.leb() != count:
             raise ValueError("Wasm function and code sections disagree")
         for _ in range(count):
-            _instructions(_Reader(code.take(code.leb())))
+            _instructions(WasmReader(code.take(code.leb())))
         if code:
             raise ValueError("unexpected bytes after Wasm code section")
         limits = {}
         if fixed_memory:
-            memory = _Reader(sections.get(5, b"\0"))
+            memory = WasmReader(sections.get(5, b"\0"))
             if memory.leb() != 1 or memory.leb() != 1:
                 raise ValueError("region-only Wasm requires one local unshared memory with a maximum")
             initial, maximum = memory.leb(), memory.leb()
@@ -586,7 +554,7 @@ def verify_wasm_memory(binary, expected_pages):
     """Verify one local, unshared memory32 with exactly the requested limits."""
     try:
         sections = _sections(binary)
-        imports = _Reader(sections.get(2, b"\0"))
+        imports = WasmReader(sections.get(2, b"\0"))
         for _ in range(imports.leb()):
             imports.take(imports.leb())  # Module name.
             imports.take(imports.leb())  # Import name.
@@ -599,7 +567,7 @@ def verify_wasm_memory(binary, expected_pages):
         if imports:
             raise ValueError("invalid Wasm import section")
 
-        memory = _Reader(sections.get(5, b"\0"))
+        memory = WasmReader(sections.get(5, b"\0"))
         if memory.leb() != 1 or memory.leb() != 1:
             raise ValueError("expected one local, unshared memory32 with a maximum")
         initial, maximum = memory.leb(), memory.leb()

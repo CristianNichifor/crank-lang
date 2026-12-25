@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import call
+from crank_lang.backends.shared.wasm_binary import call
 from crank_lang.backends.direct_wasm.wasm_code import Unsupported, decode, decode_structure
 from crank_lang.frontend.modules import compile_path
 from tools.profiling.simd_pricing_probe.run import body_counts

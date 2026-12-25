@@ -8,7 +8,7 @@ from pathlib import Path
 
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM
-from crank_lang.backends.direct_wasm.wasm_binary import (
+from crank_lang.backends.shared.wasm_binary import (
     BLOCK_VOID, OP, call, const, global_get, local_get, local_set, local_tee, memory_op,
 )
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks

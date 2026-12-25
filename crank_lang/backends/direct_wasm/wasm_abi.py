@@ -37,7 +37,6 @@ SCALARS = {**{name: row.wasm_value for name, row in INTEGER_TYPES.items()},
            # An own fn environment word is a linear-memory address.
            'EnvPtr': 'i32'}
 STACK_BOTTOM = 1024
-STACK_TOP = 65536
 MEMORY_PAGES = 1
 ALIGNMENT = 16
 

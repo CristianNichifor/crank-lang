@@ -31,8 +31,8 @@ What the emitter guarantees, and where (checked 2026-12-16):
 """
 from collections import Counter
 
-from crank_lang.backends.direct_wasm.wasm_binary import is_line_mark
-from crank_lang.backends.direct_wasm.wasm_binary import const as _const_code, local_get as _get_code, local_set as _set_code
+from crank_lang.backends.shared.wasm_binary import is_line_mark
+from crank_lang.backends.shared.wasm_binary import const as _const_code, local_get as _get_code, local_set as _set_code
 
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, ELSE, END, GLOBAL_GET, GLOBAL_SET, IF, LOCAL_GET,
                                                          LOCAL_SET, LOCAL_TEE, LOOP, RETURN, Unsupported, _encode_s64, _leb,

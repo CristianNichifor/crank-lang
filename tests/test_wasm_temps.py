@@ -1,7 +1,7 @@
 """Temporaries left by dropped checks go without moving an effect or a trap."""
 import unittest
 
-from crank_lang.backends.direct_wasm.wasm_binary import OP, call, const, local_get, local_set, local_tee, memory_op
+from crank_lang.backends.shared.wasm_binary import OP, call, const, local_get, local_set, local_tee, memory_op
 from crank_lang.backends.direct_wasm.wasm_temps import float_offsets, forward_temporaries, narrow_extended_locals
 import test_wasm_stack_operands as programs
 

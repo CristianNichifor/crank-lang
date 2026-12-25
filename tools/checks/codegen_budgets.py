@@ -19,7 +19,7 @@ import tempfile
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE
+from crank_lang.backends.shared.wasm_binary import VALTYPE
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 from tools.profiling.wasm_instruction_profile import Reader, _imports, sections

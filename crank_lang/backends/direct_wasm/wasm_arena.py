@@ -1,5 +1,5 @@
 """Hosted/fixed Arena helpers. Header tags describe live blocks only."""
-from crank_lang.backends.direct_wasm.wasm_binary import (OP, BLOCK_VOID, const, local_get as L, local_set as S,
+from crank_lang.backends.shared.wasm_binary import (OP, BLOCK_VOID, const, local_get as L, local_set as S,
                          local_tee as T, global_get, global_set, memory_op as M, call,
                          memory_fill)
 

@@ -1,6 +1,6 @@
 import unittest
 
-from crank_lang.backends.direct_wasm.wasm_binary import OP, const, global_get, global_set, local_get, local_set, local_tee, memory_op, uleb
+from crank_lang.backends.shared.wasm_binary import OP, const, global_get, global_set, local_get, local_set, local_tee, memory_op, uleb
 from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
 
 VOID = b"\x40"

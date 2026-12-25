@@ -7,7 +7,7 @@ from tools.checks.conformance import checked
 import test_direct_wasm as direct_tests
 import test_wasm_binary as wasm_binary_tests
 from crank_lang.backends.direct_wasm.wasm_numeric import comparison
-from crank_lang.backends.direct_wasm.wasm_binary import local_get, OP
+from crank_lang.backends.shared.wasm_binary import local_get, OP
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS as _WASM_SCALARS
 
 # A function value ('fn') is a table slot, not a numeric leaf.

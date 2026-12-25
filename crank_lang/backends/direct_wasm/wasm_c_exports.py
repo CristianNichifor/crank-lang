@@ -4,8 +4,9 @@ frontend/c_interop.wasm_export_wrapper states the same signatures in C for the
 Clang backend: a slice is an address and an i32 count, a record crosses as an
 address, and a record result goes through a leading one.
 """
-from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP, align, is_aggregate, value_type
-from crank_lang.backends.direct_wasm.wasm_binary import (BLOCK_VOID, OP, call, const, global_set, local_get, local_tee,
+from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, align, is_aggregate, value_type
+from crank_lang.backends.shared.resource_profile import STACK_TOP
+from crank_lang.backends.shared.wasm_binary import (BLOCK_VOID, OP, call, const, global_set, local_get, local_tee,
                                                          memory_copy, memory_op)
 from crank_lang.backends.direct_wasm.direct_wasm_memory import load, store
 from crank_lang.frontend.c_interop import UNKNOWN_ERROR, null_record, null_slice, wasm_export_uses_memory

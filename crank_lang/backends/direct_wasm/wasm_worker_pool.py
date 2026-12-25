@@ -13,8 +13,9 @@ import tempfile
 
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter, load
-from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP, value_type
-from crank_lang.backends.direct_wasm.wasm_binary import (
+from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, value_type
+from crank_lang.backends.shared.resource_profile import STACK_TOP
+from crank_lang.backends.shared.wasm_binary import (
     BLOCK_VOID, OP, VALTYPE, call, const, global_get, global_set, local_get, local_set,
     local_tee, memory_op,
 )
@@ -465,7 +466,7 @@ class DirectTaskBackend(DirectWasmBackend):
         if self.expected != self.emitted:
             raise ValueError('emitted task groups differ from the checked groups')
         self.define_entries()
-        from crank_lang.backends.direct_wasm.wasm_binary import uleb
+        from crank_lang.backends.shared.wasm_binary import uleb
         name = b'crank.worker.static-pages'
         metadata = uleb(len(name)) + name + self.static_pages.to_bytes(4, 'little')
         data = self.module.encode() + b'\0' + uleb(len(metadata)) + metadata

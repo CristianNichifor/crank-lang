@@ -2,7 +2,7 @@
 import json
 import subprocess
 
-from crank_lang.backends.direct_wasm.wasm_binary import Module, OP, uleb
+from crank_lang.backends.shared.wasm_binary import Module, OP, uleb
 from tools.profiling import wasm_instruction_profile as profile
 
 

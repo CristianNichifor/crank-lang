@@ -1,6 +1,6 @@
 import unittest
 
-from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, memory_op
+from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, memory_op
 from crank_lang.backends.direct_wasm.wasm_code import FOLD_LIMIT, fold_offsets
 
 

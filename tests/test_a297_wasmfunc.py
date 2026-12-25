@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from crank_lang.backends.direct_wasm import direct_wasm, wasm_bulk, wasm_code
-from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LOCATION_MARK_BIT, const
+from crank_lang.backends.shared.wasm_binary import LINE_MARK, LOCATION_MARK_BIT, const
 from crank_lang.backends.direct_wasm.wasm_code import (
     _decode, decode, drop_masked_range_checks, flatten_or, fold_offsets, mask_tests, tee_pairs, thread_width_chains)
 

@@ -33,7 +33,7 @@ Leaf expansions in one caller never overlap, since a leaf holds no call, so
 they share one pool of locals per caller and value type. A single-call-site
 expansion may enclose later expansions, so it gets fresh locals.
 """
-from crank_lang.backends.direct_wasm.wasm_binary import OP, VALTYPE, const, is_line_mark, local_set, uleb, unmarked_size
+from crank_lang.backends.shared.wasm_binary import OP, VALTYPE, const, is_line_mark, local_set, uleb, unmarked_size
 from crank_lang.backends.direct_wasm.wasm_code import (Unsupported, decode, BLOCK, LOOP, IF, ELSE, END, RETURN, CALL,
                        BR, BR_IF, BR_TABLE, UNREACHABLE, LOCAL_GET, LOCAL_SET, LOCAL_TEE)
 

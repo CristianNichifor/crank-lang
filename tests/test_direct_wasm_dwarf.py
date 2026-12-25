@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
-from crank_lang.backends.direct_wasm.wasm_binary import Module
+from crank_lang.backends.shared.wasm_binary import Module
 from crank_lang.backends.direct_wasm.wasm_dwarf import (
     AliasSlot, AliasType, BorrowedRecord, BorrowedScalar, CachedScalar, FrameSlot, _slots, append_dwarf,
 )

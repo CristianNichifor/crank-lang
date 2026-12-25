@@ -9,12 +9,12 @@ from collections import namedtuple
 from dataclasses import dataclass
 import struct
 
-from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, local_get, local_set, local_tee, sleb, uleb
+from crank_lang.backends.shared.wasm_binary import VALTYPE, local_get, local_set, local_tee, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
     BLOCK, BR_IF, CALL, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY, MEMORY_FILL, RETURN,
     Unsupported, decode_structure,
 )
-from crank_lang.backends.shared.resource_profile import _Reader
+from crank_lang.backends.shared.wasm_reader import WasmReader
 from crank_lang.frontend.frontend import VOID
 from crank_lang.integer_types import INTEGER_TYPES
 from crank_lang.ir.bounds_facts import descriptor_untouched
@@ -32,7 +32,7 @@ def _name_map(reader, names, kind):
 def _read_names(payload, names, locals_by_function):
     while payload:
         kind = payload.byte()
-        subsection = _Reader(payload.take(payload.leb()))
+        subsection = WasmReader(payload.take(payload.leb()))
         if kind == 1:
             _name_map(subsection, names, 'function')
         elif kind == 2:
@@ -427,7 +427,7 @@ class _FrameTrace:
 
 def _reload_end(body, after, index, initializers):
     """Match a direct call followed immediately by a reload of the same cache."""
-    reader = _Reader(body[after:])
+    reader = WasmReader(body[after:])
     if not reader or reader.byte() != CALL:
         return None
     try:
@@ -496,7 +496,7 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None, location
     machine = {}
     if not slots and not wasm_locals and not bindings:
         return {}, machine, {}
-    reader = _Reader(body)
+    reader = WasmReader(body)
     # Keep run-length declarations compressed even for huge local counts.
     bounds, types, total = [], [], arity
     for _ in range(reader.leb()):
@@ -647,7 +647,7 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None, location
 
 
 def _sections(binary):
-    reader = _Reader(binary)
+    reader = WasmReader(binary)
     if reader.take(8) != b'\0asm\x01\0\0\0':
         raise ValueError('expected a core Wasm module')
     code = lines = None
@@ -656,7 +656,7 @@ def _sections(binary):
     while reader:
         kind, length = reader.byte(), reader.leb()
         start = reader.pos
-        payload = _Reader(reader.take(length))
+        payload = WasmReader(reader.take(length))
         if kind == 1:
             for _ in range(payload.leb()):
                 if payload.byte() != 0x60:
@@ -837,7 +837,7 @@ def _inline_scopes(body, params, events, bindings, inline_sources, files):
     if not inline_sources:
         return []
     sources, rows = inline_sources
-    reader = _Reader(body)
+    reader = WasmReader(body)
     for _ in range(reader.leb()):
         reader.leb()
         reader.byte()

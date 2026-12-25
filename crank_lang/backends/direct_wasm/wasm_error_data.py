@@ -12,7 +12,7 @@ call one function for that; Clang does as well with the C text of each place.
 from collections import Counter
 
 from crank_lang.backends.direct_wasm.wasm_abi import value_type
-from crank_lang.backends.direct_wasm.wasm_binary import OP, BLOCK_VOID, VALTYPE, call, const, local_get, memory_op, uleb
+from crank_lang.backends.shared.wasm_binary import OP, BLOCK_VOID, VALTYPE, call, const, local_get, memory_op, uleb
 from crank_lang.frontend.error_data import packed_fields, word_type
 from crank_lang.frontend.frontend import Ty, VOID
 

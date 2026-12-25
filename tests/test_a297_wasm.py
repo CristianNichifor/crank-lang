@@ -6,7 +6,7 @@ from unittest import mock
 
 from crank_lang.backends.direct_wasm import direct_wasm, direct_wasm_memory, wasm_code
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee, memory_op
+from crank_lang.backends.shared.wasm_binary import OP, const, local_get, local_set, local_tee, memory_op
 from crank_lang.backends.direct_wasm.wasm_code import Unsupported, _leb, reuse_checked_byte_loads
 from crank_lang.backends.shared.place_addresses import address_taken_bindings
 from crank_lang.frontend.frontend import Fault, Ty

@@ -25,7 +25,7 @@ What makes the local hold the bytes the load would read:
 The load that goes cannot trap: the same bytes were accessed on the way. No
 store and no other load is changed, so traps keep their order.
 """
-from crank_lang.backends.direct_wasm.wasm_binary import local_get, local_tee
+from crank_lang.backends.shared.wasm_binary import local_get, local_tee
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, ELSE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP,
                                                        Unsupported, _remember, _small_const, _stack_effect, decode)
 from crank_lang.backends.direct_wasm.wasm_frame import _LOAD_WIDTH, _STORE_WIDTH, _memarg, _store_address

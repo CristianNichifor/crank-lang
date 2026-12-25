@@ -41,7 +41,6 @@ from crank_lang.backends.shared.backend_sequence import (StepKind, Gate, Paramet
 from crank_lang.backends.shared.backend_access import plan_index, plan_range
 from crank_lang.backends.shared.function_index import FunctionIndex
 from crank_lang.backends.c.native_bounds import NativeBoundsFacts
-from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.tooling.compiler_profile import phase
@@ -52,7 +51,7 @@ from crank_lang.backends.c.c_memory_limit import apply_memory_limit
 from crank_lang.backends.c import c_concurrent, c_error_data, compiler_process
 from crank_lang.backends.c.range_sums import range_sums
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
-from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, WASM_PAGE_BYTES,
+from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, STACK_TOP, WASM_PAGE_BYTES,
                               check_base_modules, emitted_profile, has_wasm_evidence, prepare_freestanding,
                               validate_memory_bound, validate_profile, validate_wasm_memory_pages,
                               validate_memory_limit, resolve_wasm_memory_pages, memory_limit_pages,

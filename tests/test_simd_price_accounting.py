@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.direct_wasm.wasm_binary import Module, OP, const, memory_fill
+from crank_lang.backends.shared.wasm_binary import Module, OP, const, memory_fill
 from tools.profiling import wasm_instruction_profile as profile
 from tools.profiling.simd_pricing_probe import accounting, audit, dynamic, run
 

@@ -6,7 +6,7 @@ import struct
 import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, Module, OP, const, local_get, uleb
+from crank_lang.backends.shared.wasm_binary import BLOCK_VOID, Module, OP, const, local_get, uleb
 from crank_lang.frontend.modules import compile_path
 from tools.profiling import wasm_instruction_profile as profile
 

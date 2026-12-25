@@ -4,7 +4,7 @@ from crank_lang.frontend.frontend import HOST_FILE_INTRINSICS, HOST_NETWORK_GRAN
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS
 from crank_lang.backends.shared.backend_layouts import niche_tag
 from crank_lang.backends.direct_wasm.wasm_allocator import CAP
-from crank_lang.backends.direct_wasm.wasm_binary import (BLOCK_VOID, OP, call, const, local_get, local_set,
+from crank_lang.backends.shared.wasm_binary import (BLOCK_VOID, OP, call, const, local_get, local_set,
                          local_tee, memory_copy, memory_fill, memory_op, uleb, global_get, global_set)
 
 

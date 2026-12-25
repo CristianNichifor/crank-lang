@@ -10,7 +10,7 @@ from crank_lang.backends.c.backend import build
 from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
-from crank_lang.backends.direct_wasm.wasm_binary import Module, global_get
+from crank_lang.backends.shared.wasm_binary import Module, global_get
 
 FIXTURES = Path(__file__).resolve().parent / 'pass'
 RUNTIME = Path(__file__).resolve().parents[1] / 'runtime' / 'c'

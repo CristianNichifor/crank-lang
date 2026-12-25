@@ -5,7 +5,8 @@ import unittest
 from crank_lang.frontend.frontend import Ty, VOID
 from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.backends.direct_wasm.wasm_abi import (SCALARS, is_aggregate, signature, align, STACK_BOTTOM,
-                      STACK_TOP, MEMORY_PAGES, ALIGNMENT)
+                      MEMORY_PAGES, ALIGNMENT)
+from crank_lang.backends.shared.resource_profile import STACK_TOP
 
 
 def fn(params=(), result=VOID, using=None):
