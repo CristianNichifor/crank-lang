@@ -1,0 +1,54 @@
+module checker.bundle
+
+import "checker:check"
+import "checker:context"
+import "checker:ids"
+import "checker:modules"
+import "checker:parser"
+import "checker:report"
+
+// A program in one text: each module starts with a line "--- name", and the first
+// one is where the check starts. A text without such a line is the module main.
+
+type Section { name_start: usize, name_end: usize, start: usize, end: usize }
+
+fn sections(text: []u8) -> context.Failure!Buffer(Section) {
+    mut heap = system_allocator()
+    mut found = try buffer.reserve(Section, mut heap, 4)
+    mut at: usize = 0
+    while at < text.len {
+        mut end = at
+        while end < text.len and text[end] != '\n' { end += 1 }
+        mut next = end
+        if next < text.len { next += 1 }
+        if end >= at + 4 and text[at..at + 4] == "--- " {
+            if found.len > 0 { found[found.len - 1].end = at }
+            mut name_end = end
+            if text[name_end - 1] == '\r' { name_end -= 1 }
+            try buffer.push(mut found, Section { name_start: at + 4, name_end, start: next, end: text.len })
+        }
+        at = next
+    }
+    return move found
+}
+
+// Checks the program and appends what report.render says of it to out.
+pub fn run(text: []u8, brief: bool, out: mut Buffer(u8)) -> parser.Stop!void {
+    mut heap = system_allocator()
+    mut ctx = try context.new(mut heap)
+    let parts = try sections(text)
+    if parts.len == 0 {
+        try modules.add(mut ctx, try modules.symbol(mut ctx, "main"), text)
+    } else {
+        try modules.add(mut ctx, try modules.symbol(mut ctx, text[parts[0].name_start..parts[0].name_end]), text[parts[0].start..parts[0].end])
+    }
+    while true {
+        let wanted = try modules.wanted(mut ctx)
+        if wanted == ids.NO_SYMBOL { break }
+        mut at: usize = 0
+        while at < parts.len and text[parts[at].name_start..parts[at].name_end] != context.name(ctx, wanted) { at += 1 }
+        if at < parts.len { try modules.add(mut ctx, wanted, text[parts[at].start..parts[at].end]) } else { try modules.add_missing(mut ctx, wanted) }
+    }
+    try check.run(mut ctx)
+    try report.render(ctx, mut out, "", brief)
+}

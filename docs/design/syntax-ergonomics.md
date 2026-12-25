@@ -1,6 +1,13 @@
 # Syntax ergonomics: less to write, nothing hidden
 
-Status: **proposal**, 2026-12-12. No compiler code changes. Base d5c81620.
+Status: partly built.
+
+- Built: proposals 1 to 9 (SPEC.md "Grammar outline", "Range loops", "String bytes" and "Tests";
+  `tests/test_short_forms.py`). `crank fix` rewrites old spellings.
+- Not built: proposal 10, formatted output in one call.
+
+Written 2026-12-12 on base d5c81620, approved by the owner the same day. "Today" in the text is that
+commit.
 
 ## Summary
 

@@ -1,8 +1,15 @@
 # Numerics: integers, floats, conversions and SIMD (design)
 
-Status: design only, 2026-12-10. Nothing here is implemented unless a
-"Today" paragraph says so with a file and line. Line numbers refer to
-origin/dev at 3db5a65.
+Status: partly built.
+
+- Built: the `int.*` functions and the narrow integers (#178, SPEC.md "Integer functions"), `0x`,
+  `0o` and `0b` literals, `float.sqrt` and bit casts, `core:float` sums (SPEC.md "Float sum and dot
+  library") and ten 128-bit vector shapes on all four backends (#242 to #251, SPEC.md "Explicit
+  SIMD"). A cast that reports is `int.convert`.
+- Not built: the other functions of `base:float` (rounding, minimum, saturating conversion to an
+  integer), `int.saturate`, `_` in numbers, `core:math` (N5) and 256-bit shapes (S4).
+
+Written 2026-12-10. "Today" and line numbers refer to origin/dev at 3db5a65.
 
 Scheduling update (2026-12-18): explicit vectors are roadmap phase A2, a
 feature to complete on all four backends before dedicated performance phase A

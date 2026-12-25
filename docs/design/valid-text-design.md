@@ -1,8 +1,11 @@
 # Carrying valid text through types (design)
 
-Status: parked 2026-12-17 — saves at most 0.81% on word-count; the map path is the larger gap.
+Status: parked.
 
-Nothing here is implemented. Evidence labels as in
+- Not built: everything. Parked 2026-12-17: it saves at most 0.81% on word-count; the map path is
+  the larger gap.
+
+Evidence labels as in
 [distinct types](distinct-types-design.md): **cited** (file in this tree),
 **measured** (command below), **estimate**, **proposal**.
 

@@ -1,8 +1,12 @@
 # Enum variants with a text (design)
 
-Status: **parked** by the owner, 2026-12-24. Nothing is built. It stays preferred to `match` on text. The second real program,
-`applications/build_tool`, gave little evidence for either: one table of five words, from text to variant only. Take it up
-again when a program needs more.
+Status: parked.
+
+- Not built: everything. The owner parked it on 2026-12-24.
+
+It stays preferred to `match` on text. The second real program, `applications/build_tool`, gave
+little evidence for either: one table of five words, from text to variant only. Take it up again
+when a program needs more.
 
 **Recommendation.** Let a variant without payload have a text, in the form that error enums have. The compiler then finds
 the variant of a text and the text of a variant.

@@ -1,11 +1,15 @@
 # Borrowed lookup results: proposed contract
 
-This records the design that preceded implementation. The implemented API
-and validation evidence are in [docs/reference/borrowed-lookup.md](../reference/borrowed-lookup.md). The first
-read-only library slice returns copyable-element slices from shared `ref`
-parameters. This subsequent proposal adds a reference to one existing value;
-it does not enable slices of owning elements, stored views or new optional
-types. See [docs/reference/readonly-library-access.md](../reference/readonly-library-access.md).
+Status: built.
+
+- Built: borrowed results, SPEC.md "Read-only views and origins"; the API and its evidence are in
+  [borrowed lookup](../reference/borrowed-lookup.md). `mut` results came with [cleanup values in
+  core](drop-values-in-core-design.md).
+
+The text below is the design that preceded the implementation. The first read-only library slice
+returned copyable-element slices from shared `ref` parameters. This proposal adds a reference to one
+existing value; it does not enable slices of owning elements, stored views or new optional types.
+See [read-only library access](../reference/readonly-library-access.md).
 
 ## Representation and absence
 

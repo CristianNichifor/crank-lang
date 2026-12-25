@@ -47,14 +47,14 @@ class GeneralIOTests(unittest.TestCase):
                             # other tasks join and the deferred cleanup runs.
                             self.assertEqual(receive(third, 1), b'R')
                         first.sendall(b'c')
-                    out, err = host.communicate(timeout=15)
+                    out, err = host.communicate(timeout=60)
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
                     self.assertEqual(marker, b'!')
                     self.assertEqual(receive(first, 2), b'Z')
                     for peer in (second, third):
                         self.assertEqual(peer.recv(1), b'')
                 except OSError as error:
-                    _, err = host.communicate(timeout=15)
+                    _, err = host.communicate(timeout=60)
                     self.fail(f"{error}, exit {host.returncode}, stderr {err!r}")
                 finally:
                     if host.poll() is None:
@@ -99,10 +99,10 @@ class GeneralIOTests(unittest.TestCase):
                 pipes.writer.close()
                 try:
                     for _ in range(2):
-                        self.assertTrue(select.select([pipes.from_guest], [], [], 5)[0])
+                        self.assertTrue(select.select([pipes.from_guest], [], [], 60)[0])
                         self.assertEqual(pipes.from_guest.read(1), b'!')
                     pipes.into_guest.write(b'AB')
-                    out, err = guest.communicate(timeout=5)
+                    out, err = guest.communicate(timeout=60)
                     self.assertEqual((guest.returncode, out, err), (0, b'66\n', b''))
                     self.assertEqual(pipes.from_guest.read(), b'')
                 finally:

@@ -1,0 +1,616 @@
+module checker.parser
+
+import "checker:context"
+import "checker:ids"
+import "checker:problems"
+import "checker:tokens"
+import "checker:tree"
+
+// Tokens to the tree. A mistake ends the item it is in: the parser says it once and
+// goes on with the next item. What it read of the item stays, marked as broken, so
+// that the passes after it know the name and stay silent about its uses.
+
+// One level takes up to six calls here and three in infer.crk. The interpreter allows
+// 1000 active calls, but it is Direct Wasm that sets the limit: its stack has 64 KiB,
+// and a level of nested records takes about 1.7 KiB of it.
+const DEEPEST: u32 = 20
+
+// What the parser wanted that is no single token.
+pub enum Sort { Item, Statement, Expression, Pattern, TypeName, ModuleName }
+
+// Why an item ends early. The place is the token that the parser is at.
+pub error Stop {
+    include context.Failure,
+    Token { wanted: tokens.Kind } = "a token is missing",
+    Other { wanted: Sort } = "something else is expected here",
+    TooDeep = "the nesting is too deep",
+}
+
+type Parser {
+    at: usize,
+    depth: u32,
+    // The children of the lists that are being read.
+    stack: Buffer(u32),
+}
+
+fn kind(p: ref Parser, ctx: ref context.Context) -> tokens.Kind { return ctx.tokens[p.at].kind }
+
+fn kind_after(p: ref Parser, ctx: ref context.Context) -> tokens.Kind {
+    if kind(p, ctx) == tokens.Kind.End { return tokens.Kind.End }
+    return ctx.tokens[p.at + 1].kind
+}
+
+fn here(p: ref Parser) -> ids.TokenId { return ids.TokenId { at: p.at as u32 } }
+
+fn symbol(p: ref Parser, ctx: ref context.Context) -> ids.Symbol { return ids.Symbol { id: ctx.tokens[p.at].value } }
+
+fn accept(p: mut Parser, ctx: ref context.Context, wanted: tokens.Kind) -> bool {
+    if kind(p, ctx) != wanted { return false }
+    p.at += 1
+    return true
+}
+
+fn expect(p: mut Parser, ctx: ref context.Context, wanted: tokens.Kind) -> Stop!ids.TokenId {
+    if kind(p, ctx) != wanted { fail Stop.Token { wanted } }
+    p.at += 1
+    return ids.TokenId { at: (p.at - 1) as u32 }
+}
+
+fn enter(p: mut Parser) -> Stop!void {
+    p.depth += 1
+    if p.depth > DEEPEST { fail Stop.TooDeep }
+}
+
+fn keep(p: mut Parser, place: u32) -> Stop!void { try buffer.push(mut p.stack, place) }
+
+// Whether a list goes on: after a comma that is not the last thing in it.
+fn more(p: mut Parser, ctx: ref context.Context, close: tokens.Kind) -> bool {
+    if !accept(mut p, ctx, tokens.Kind.Comma) { return false }
+    return kind(p, ctx) != close
+}
+
+// Types and paths.
+
+// Name, or module.Name.
+fn path(p: mut Parser, ctx: ref context.Context) -> Stop!tree.Path {
+    mut module = ids.NO_SYMBOL
+    if kind(p, ctx) == tokens.Kind.Name {
+        module = symbol(p, ctx)
+        p.at += 1
+        try expect(mut p, ctx, tokens.Kind.Dot)
+    }
+    if kind(p, ctx) != tokens.Kind.TypeName { fail Stop.Other { wanted: Sort.TypeName } }
+    p.at += 1
+    return tree.Path { module, name: ids.Symbol { id: ctx.tokens[p.at - 1].value }, at: ids.TokenId { at: (p.at - 1) as u32 } }
+}
+
+fn type_ref(p: mut Parser, ctx: mut context.Context) -> Stop!ids.TypeRefId {
+    try enter(mut p)
+    let named = try path(mut p, ctx)
+    let mark = p.stack.len
+    if accept(mut p, ctx, tokens.Kind.OpenBracket) {
+        while kind(p, ctx) != tokens.Kind.CloseBracket {
+            try keep(mut p, (try type_ref(mut p, mut ctx)).at)
+            if !more(mut p, ctx, tokens.Kind.CloseBracket) { break }
+        }
+        try expect(mut p, ctx, tokens.Kind.CloseBracket)
+    }
+    p.depth -= 1
+    return try tree.add_type_ref(mut ctx.tree, named, try tree.finish(mut ctx.tree, mut p.stack, mark))
+}
+
+// Patterns.
+
+fn pattern(p: mut Parser, ctx: mut context.Context) -> Stop!ids.PatId {
+    let first = here(p)
+    match kind(p, ctx) {
+        tokens.Kind.Underscore {
+            p.at += 1
+            return try tree.add_pat(mut ctx.tree, tree.Pat.Wild, first)
+        }
+        tokens.Kind.Int {
+            p.at += 1
+            let number = ctx.tokens[p.at - 1].value
+            return try tree.add_pat(mut ctx.tree, tree.Pat.Int(number), first)
+        }
+        tokens.Kind.Str {
+            p.at += 1
+            return try tree.add_pat(mut ctx.tree, tree.Pat.Str, first)
+        }
+        tokens.Kind.True, tokens.Kind.False {
+            let truth = kind(p, ctx) == tokens.Kind.True
+            p.at += 1
+            return try tree.add_pat(mut ctx.tree, tree.Pat.Bool(truth), first)
+        }
+        tokens.Kind.Name {
+            if kind_after(p, ctx) != tokens.Kind.Dot {
+                p.at += 1
+                return try tree.add_pat(mut ctx.tree, tree.Pat.Bind(ids.Symbol { id: ctx.tokens[p.at - 1].value }), first)
+            }
+        }
+        tokens.Kind.TypeName {}
+        _ { fail Stop.Other { wanted: Sort.Pattern } }
+    }
+    try enter(mut p)
+    let named = try path(mut p, ctx)
+    try expect(mut p, ctx, tokens.Kind.Dot)
+    if kind(p, ctx) != tokens.Kind.TypeName { fail Stop.Other { wanted: Sort.TypeName } }
+    let name = symbol(p, ctx)
+    let at = here(p)
+    p.at += 1
+    let mark = p.stack.len
+    if accept(mut p, ctx, tokens.Kind.OpenParen) {
+        while kind(p, ctx) != tokens.Kind.CloseParen {
+            try keep(mut p, (try pattern(mut p, mut ctx)).at)
+            if !more(mut p, ctx, tokens.Kind.CloseParen) { break }
+        }
+        try expect(mut p, ctx, tokens.Kind.CloseParen)
+    }
+    p.depth -= 1
+    let args = try tree.finish(mut ctx.tree, mut p.stack, mark)
+    return try tree.add_pat(mut ctx.tree, tree.Pat.Variant { path: named, name, at, args }, first)
+}
+
+// Expressions.
+
+type Operator { op: tree.Binary, power: u32 }
+
+// The binary operator of a token and how tightly it binds; 0 when it is none.
+fn operator(of: tokens.Kind) -> Operator {
+    match of {
+        tokens.Kind.Or { return Operator { op: tree.Binary.Or, power: 1 } }
+        tokens.Kind.And { return Operator { op: tree.Binary.And, power: 2 } }
+        tokens.Kind.Equal { return Operator { op: tree.Binary.Equal, power: 3 } }
+        tokens.Kind.NotEqual { return Operator { op: tree.Binary.NotEqual, power: 3 } }
+        tokens.Kind.Less { return Operator { op: tree.Binary.Less, power: 4 } }
+        tokens.Kind.LessEqual { return Operator { op: tree.Binary.LessEqual, power: 4 } }
+        tokens.Kind.Greater { return Operator { op: tree.Binary.Greater, power: 4 } }
+        tokens.Kind.GreaterEqual { return Operator { op: tree.Binary.GreaterEqual, power: 4 } }
+        tokens.Kind.Plus { return Operator { op: tree.Binary.Add, power: 5 } }
+        tokens.Kind.Minus { return Operator { op: tree.Binary.Subtract, power: 5 } }
+        tokens.Kind.Star { return Operator { op: tree.Binary.Multiply, power: 6 } }
+        tokens.Kind.Slash { return Operator { op: tree.Binary.Divide, power: 6 } }
+        tokens.Kind.Percent { return Operator { op: tree.Binary.Remainder, power: 6 } }
+        _ { return Operator { op: tree.Binary.Or, power: 0 } }
+    }
+}
+
+fn expression(p: mut Parser, ctx: mut context.Context) -> Stop!ids.ExprId {
+    try enter(mut p)
+    let read = try binary(mut p, mut ctx, 1)
+    p.depth -= 1
+    return read
+}
+
+// An operand and the operators after it that bind at least as tightly as floor.
+// Each operator of a chain counts as a level, since the tree grows by one with it.
+fn binary(p: mut Parser, ctx: mut context.Context, floor: u32) -> Stop!ids.ExprId {
+    let before = p.depth
+    let first = here(p)
+    mut left = try unary(mut p, mut ctx)
+    while true {
+        let found = operator(kind(p, ctx))
+        if found.power < floor { break }
+        try enter(mut p)
+        p.at += 1
+        let right = try binary(mut p, mut ctx, found.power + 1)
+        left = try tree.add_expr(mut ctx.tree, tree.Expr.Binary { op: found.op, left, right }, first)
+    }
+    p.depth = before
+    return left
+}
+
+fn unary(p: mut Parser, ctx: mut context.Context) -> Stop!ids.ExprId {
+    let first = here(p)
+    mut op = tree.Unary.Negate
+    match kind(p, ctx) {
+        tokens.Kind.Minus {}
+        tokens.Kind.Not { op = tree.Unary.Not }
+        _ { return postfix(mut p, mut ctx) }
+    }
+    try enter(mut p)
+    p.at += 1
+    let operand = try unary(mut p, mut ctx)
+    p.depth -= 1
+    return try tree.add_expr(mut ctx.tree, tree.Expr.Unary { op, operand }, first)
+}
+
+fn postfix(p: mut Parser, ctx: mut context.Context) -> Stop!ids.ExprId {
+    let before = p.depth
+    let first = here(p)
+    mut base = try primary(mut p, mut ctx)
+    while true {
+        if kind(p, ctx) != tokens.Kind.Dot and kind(p, ctx) != tokens.Kind.OpenParen { break }
+        try enter(mut p)
+        if accept(mut p, ctx, tokens.Kind.Dot) {
+            if kind(p, ctx) != tokens.Kind.Name { fail Stop.Token { wanted: tokens.Kind.Name } }
+            let name = symbol(p, ctx)
+            base = try tree.add_expr(mut ctx.tree, tree.Expr.Field { base, name, at: here(p) }, first)
+            p.at += 1
+        } else {
+            let args = try arguments(mut p, mut ctx)
+            base = try tree.add_expr(mut ctx.tree, tree.Expr.Call { callee: base, args }, first)
+        }
+    }
+    p.depth = before
+    return base
+}
+
+// The expressions between parentheses. Each call and each field of a chain counts as
+// a level, as the operators do.
+fn arguments(p: mut Parser, ctx: mut context.Context) -> Stop!ids.List {
+    try expect(mut p, ctx, tokens.Kind.OpenParen)
+    let mark = p.stack.len
+    while kind(p, ctx) != tokens.Kind.CloseParen {
+        try keep(mut p, (try expression(mut p, mut ctx)).at)
+        if !more(mut p, ctx, tokens.Kind.CloseParen) { break }
+    }
+    try expect(mut p, ctx, tokens.Kind.CloseParen)
+    return try tree.finish(mut ctx.tree, mut p.stack, mark)
+}
+
+fn primary(p: mut Parser, ctx: mut context.Context) -> Stop!ids.ExprId {
+    let first = here(p)
+    match kind(p, ctx) {
+        tokens.Kind.Int {
+            p.at += 1
+            let number = ctx.tokens[p.at - 1].value
+            return try tree.add_expr(mut ctx.tree, tree.Expr.Int(number), first)
+        }
+        tokens.Kind.Str {
+            p.at += 1
+            return try tree.add_expr(mut ctx.tree, tree.Expr.Str, first)
+        }
+        tokens.Kind.True, tokens.Kind.False {
+            let truth = kind(p, ctx) == tokens.Kind.True
+            p.at += 1
+            return try tree.add_expr(mut ctx.tree, tree.Expr.Bool(truth), first)
+        }
+        tokens.Kind.OpenParen {
+            p.at += 1
+            let inner = try expression(mut p, mut ctx)
+            try expect(mut p, ctx, tokens.Kind.CloseParen)
+            return inner
+        }
+        tokens.Kind.Name {
+            if kind_after(p, ctx) != tokens.Kind.Dot or ctx.tokens[p.at + 2].kind != tokens.Kind.TypeName {
+                p.at += 1
+                return try tree.add_expr(mut ctx.tree, tree.Expr.Name(ids.Symbol { id: ctx.tokens[p.at - 1].value }), first)
+            }
+        }
+        tokens.Kind.TypeName {}
+        _ { fail Stop.Other { wanted: Sort.Expression } }
+    }
+    let named = try path(mut p, ctx)
+    if kind(p, ctx) == tokens.Kind.OpenBrace { return record(mut p, mut ctx, named, first) }
+    try expect(mut p, ctx, tokens.Kind.Dot)
+    if kind(p, ctx) != tokens.Kind.TypeName { fail Stop.Other { wanted: Sort.TypeName } }
+    let name = symbol(p, ctx)
+    let at = here(p)
+    p.at += 1
+    mut args = ids.EMPTY
+    if kind(p, ctx) == tokens.Kind.OpenParen { args = try arguments(mut p, mut ctx) }
+    return try tree.add_expr(mut ctx.tree, tree.Expr.Variant { path: named, name, at, args }, first)
+}
+
+// Name { field: value, ... }
+fn record(p: mut Parser, ctx: mut context.Context, named: tree.Path, first: ids.TokenId) -> Stop!ids.ExprId {
+    p.at += 1
+    let mark = p.stack.len
+    while kind(p, ctx) != tokens.Kind.CloseBrace {
+        if kind(p, ctx) != tokens.Kind.Name { fail Stop.Token { wanted: tokens.Kind.Name } }
+        let name = symbol(p, ctx)
+        let at = here(p)
+        p.at += 1
+        try expect(mut p, ctx, tokens.Kind.Colon)
+        let value = try expression(mut p, mut ctx)
+        try buffer.push(mut ctx.tree.inits, tree.Init { name, at, value })
+        try keep(mut p, (ctx.tree.inits.len - 1) as u32)
+        if !more(mut p, ctx, tokens.Kind.CloseBrace) { break }
+    }
+    try expect(mut p, ctx, tokens.Kind.CloseBrace)
+    let inits = try tree.finish(mut ctx.tree, mut p.stack, mark)
+    return try tree.add_expr(mut ctx.tree, tree.Expr.Record { path: named, inits }, first)
+}
+
+// Statements.
+
+fn block(p: mut Parser, ctx: mut context.Context) -> Stop!ids.List {
+    try enter(mut p)
+    try expect(mut p, ctx, tokens.Kind.OpenBrace)
+    let mark = p.stack.len
+    while kind(p, ctx) != tokens.Kind.CloseBrace { try keep(mut p, (try statement(mut p, mut ctx)).at) }
+    p.at += 1
+    p.depth -= 1
+    return try tree.finish(mut ctx.tree, mut p.stack, mark)
+}
+
+fn statement(p: mut Parser, ctx: mut context.Context) -> Stop!ids.StmtId {
+    let first = here(p)
+    match kind(p, ctx) {
+        tokens.Kind.Let {
+            p.at += 1
+            if kind(p, ctx) != tokens.Kind.Name { fail Stop.Token { wanted: tokens.Kind.Name } }
+            let name = symbol(p, ctx)
+            let at = here(p)
+            p.at += 1
+            mut annotation = ids.NO_TYPE_REF
+            if accept(mut p, ctx, tokens.Kind.Colon) { annotation = try type_ref(mut p, mut ctx) }
+            try expect(mut p, ctx, tokens.Kind.Assign)
+            let value = try expression(mut p, mut ctx)
+            try expect(mut p, ctx, tokens.Kind.Semicolon)
+            return try tree.add_stmt(mut ctx.tree, tree.Stmt.Let { name, annotation, value }, at)
+        }
+        tokens.Kind.Return {
+            p.at += 1
+            mut value = ids.NO_EXPR
+            if kind(p, ctx) != tokens.Kind.Semicolon { value = try expression(mut p, mut ctx) }
+            try expect(mut p, ctx, tokens.Kind.Semicolon)
+            return try tree.add_stmt(mut ctx.tree, tree.Stmt.Return { value }, first)
+        }
+        tokens.Kind.If { return conditional(mut p, mut ctx) }
+        tokens.Kind.While {
+            p.at += 1
+            let condition = try expression(mut p, mut ctx)
+            let body = try block(mut p, mut ctx)
+            return try tree.add_stmt(mut ctx.tree, tree.Stmt.While { condition, body }, first)
+        }
+        tokens.Kind.Match { return matching(mut p, mut ctx) }
+        tokens.Kind.Name {
+            if kind_after(p, ctx) == tokens.Kind.Assign {
+                let name = symbol(p, ctx)
+                p.at += 2
+                let value = try expression(mut p, mut ctx)
+                try expect(mut p, ctx, tokens.Kind.Semicolon)
+                return try tree.add_stmt(mut ctx.tree, tree.Stmt.Assign { name, value }, first)
+            }
+        }
+        tokens.Kind.TypeName, tokens.Kind.Int, tokens.Kind.Str, tokens.Kind.True, tokens.Kind.False, tokens.Kind.OpenParen,
+        tokens.Kind.Minus, tokens.Kind.Not {}
+        _ { fail Stop.Other { wanted: Sort.Statement } }
+    }
+    let value = try expression(mut p, mut ctx)
+    try expect(mut p, ctx, tokens.Kind.Semicolon)
+    return try tree.add_stmt(mut ctx.tree, tree.Stmt.Evaluate { value }, first)
+}
+
+// if condition { ... } else { ... }, where else if is an else with one statement.
+fn conditional(p: mut Parser, ctx: mut context.Context) -> Stop!ids.StmtId {
+    let first = here(p)
+    try enter(mut p)
+    p.at += 1
+    let condition = try expression(mut p, mut ctx)
+    let then = try block(mut p, mut ctx)
+    mut otherwise = ids.EMPTY
+    let has_else = accept(mut p, ctx, tokens.Kind.Else)
+    if has_else {
+        if kind(p, ctx) == tokens.Kind.If {
+            let mark = p.stack.len
+            try keep(mut p, (try conditional(mut p, mut ctx)).at)
+            otherwise = try tree.finish(mut ctx.tree, mut p.stack, mark)
+        } else {
+            otherwise = try block(mut p, mut ctx)
+        }
+    }
+    p.depth -= 1
+    return try tree.add_stmt(mut ctx.tree, tree.Stmt.If { condition, then, otherwise, has_else }, first)
+}
+
+fn matching(p: mut Parser, ctx: mut context.Context) -> Stop!ids.StmtId {
+    let first = here(p)
+    p.at += 1
+    let value = try expression(mut p, mut ctx)
+    try expect(mut p, ctx, tokens.Kind.OpenBrace)
+    let mark = p.stack.len
+    while kind(p, ctx) != tokens.Kind.CloseBrace {
+        let found = try pattern(mut p, mut ctx)
+        try expect(mut p, ctx, tokens.Kind.FatArrow)
+        let body = try block(mut p, mut ctx)
+        try buffer.push(mut ctx.tree.arms, tree.Arm { pattern: found, body })
+        try keep(mut p, (ctx.tree.arms.len - 1) as u32)
+    }
+    p.at += 1
+    let arms = try tree.finish(mut ctx.tree, mut p.stack, mark)
+    return try tree.add_stmt(mut ctx.tree, tree.Stmt.Match { value, arms }, first)
+}
+
+// Items.
+
+fn add_member(ctx: mut context.Context, name: ids.Symbol, at: ids.TokenId, of: ids.TypeRefId, payload: ids.List) -> Stop!void {
+    try buffer.push(mut ctx.tree.members, tree.Member { name, at, of, payload })
+}
+
+fn list_from(ctx: ref context.Context, start: usize) -> ids.List {
+    return ids.List { start: start as u32, len: (ctx.tree.members.len - start) as u32 }
+}
+
+// [T, U]
+fn type_params(p: mut Parser, ctx: mut context.Context) -> Stop!ids.List {
+    let start = ctx.tree.members.len
+    if !accept(mut p, ctx, tokens.Kind.OpenBracket) { return ids.EMPTY }
+    while kind(p, ctx) != tokens.Kind.CloseBracket {
+        if kind(p, ctx) != tokens.Kind.TypeName { fail Stop.Other { wanted: Sort.TypeName } }
+        try add_member(mut ctx, symbol(p, ctx), here(p), ids.NO_TYPE_REF, ids.EMPTY)
+        p.at += 1
+        if !more(mut p, ctx, tokens.Kind.CloseBracket) { break }
+    }
+    try expect(mut p, ctx, tokens.Kind.CloseBracket)
+    return list_from(ctx, start)
+}
+
+// name: Type, ... up to close, for parameters and fields. Their types are read
+// first, since a type has no members.
+fn named_members(p: mut Parser, ctx: mut context.Context, close: tokens.Kind) -> Stop!ids.List {
+    let mark = p.stack.len
+    while kind(p, ctx) != close {
+        if kind(p, ctx) != tokens.Kind.Name { fail Stop.Token { wanted: tokens.Kind.Name } }
+        try keep(mut p, p.at as u32)
+        p.at += 1
+        try expect(mut p, ctx, tokens.Kind.Colon)
+        try keep(mut p, (try type_ref(mut p, mut ctx)).at)
+        if !more(mut p, ctx, close) { break }
+    }
+    try expect(mut p, ctx, close)
+    let start = ctx.tree.members.len
+    mut at = mark
+    while at < p.stack.len {
+        let name = ids.TokenId { at: p.stack[at] }
+        let named = ids.Symbol { id: context.token(ctx, name).value }
+        try add_member(mut ctx, named, name, ids.TypeRefId { at: p.stack[at + 1] }, ids.EMPTY)
+        at += 2
+    }
+    buffer.truncate(mut p.stack, mark)
+    return list_from(ctx, start)
+}
+
+fn function(p: mut Parser, ctx: mut context.Context, read: mut tree.Item) -> Stop!void {
+    read.type_params = try type_params(mut p, mut ctx)
+    try expect(mut p, ctx, tokens.Kind.OpenParen)
+    read.members = try named_members(mut p, mut ctx, tokens.Kind.CloseParen)
+    if accept(mut p, ctx, tokens.Kind.Arrow) { read.result = try type_ref(mut p, mut ctx) }
+    if kind(p, ctx) != tokens.Kind.OpenBrace { fail Stop.Token { wanted: tokens.Kind.OpenBrace } }
+    read.broken = tree.Broken.Body
+    read.body = try block(mut p, mut ctx)
+    read.close = ids.TokenId { at: (p.at - 1) as u32 }
+    read.broken = tree.Broken.No
+}
+
+fn record_type(p: mut Parser, ctx: mut context.Context, read: mut tree.Item) -> Stop!void {
+    read.type_params = try type_params(mut p, mut ctx)
+    try expect(mut p, ctx, tokens.Kind.OpenBrace)
+    read.members = try named_members(mut p, mut ctx, tokens.Kind.CloseBrace)
+    read.broken = tree.Broken.No
+}
+
+// Name, or Name(Type, ...), with the payload types read before the variant is added.
+fn enum_type(p: mut Parser, ctx: mut context.Context, read: mut tree.Item) -> Stop!void {
+    read.type_params = try type_params(mut p, mut ctx)
+    try expect(mut p, ctx, tokens.Kind.OpenBrace)
+    let mark = p.stack.len
+    while kind(p, ctx) != tokens.Kind.CloseBrace {
+        if kind(p, ctx) != tokens.Kind.TypeName { fail Stop.Other { wanted: Sort.TypeName } }
+        let name = here(p)
+        p.at += 1
+        let types = p.stack.len
+        if accept(mut p, ctx, tokens.Kind.OpenParen) {
+            while kind(p, ctx) != tokens.Kind.CloseParen {
+                try keep(mut p, (try type_ref(mut p, mut ctx)).at)
+                if !more(mut p, ctx, tokens.Kind.CloseParen) { break }
+            }
+            try expect(mut p, ctx, tokens.Kind.CloseParen)
+        }
+        let payload = try tree.finish(mut ctx.tree, mut p.stack, types)
+        try keep(mut p, name.at)
+        try keep(mut p, payload.start)
+        try keep(mut p, payload.len)
+        if !more(mut p, ctx, tokens.Kind.CloseBrace) { break }
+    }
+    try expect(mut p, ctx, tokens.Kind.CloseBrace)
+    let start = ctx.tree.members.len
+    mut at = mark
+    while at < p.stack.len {
+        let name = ids.TokenId { at: p.stack[at] }
+        let payload = ids.List { start: p.stack[at + 1], len: p.stack[at + 2] }
+        let named = ids.Symbol { id: context.token(ctx, name).value }
+        try add_member(mut ctx, named, name, ids.NO_TYPE_REF, payload)
+        at += 3
+    }
+    buffer.truncate(mut p.stack, mark)
+    read.members = list_from(ctx, start)
+    read.broken = tree.Broken.No
+}
+
+// Reads the item whose keyword the parser is at. An item with a name is added
+// even when the rest of it cannot be read.
+fn item(p: mut Parser, ctx: mut context.Context, of: ids.FileId) -> Stop!void {
+    mut kind_of = tree.ItemKind.Function
+    mut wanted = tokens.Kind.Name
+    match kind(p, ctx) {
+        tokens.Kind.Fn {}
+        tokens.Kind.Type {
+            kind_of = tree.ItemKind.Record
+            wanted = tokens.Kind.TypeName
+        }
+        _ {
+            kind_of = tree.ItemKind.Enum
+            wanted = tokens.Kind.TypeName
+        }
+    }
+    p.at += 1
+    let at = try expect(mut p, ctx, wanted)
+    mut read = tree.Item {
+        kind: kind_of, name: ids.Symbol { id: context.token(ctx, at).value }, at, file: of, type_params: ids.EMPTY, members: ids.EMPTY,
+        result: ids.NO_TYPE_REF, body: ids.EMPTY, close: ids.NO_TOKEN, broken: tree.Broken.Signature, doubtful: false,
+    }
+    match kind_of {
+        tree.ItemKind.Function { function(mut p, mut ctx, mut read) catch |why| { return leave(mut ctx, read, why) } }
+        tree.ItemKind.Record { record_type(mut p, mut ctx, mut read) catch |why| { return leave(mut ctx, read, why) } }
+        tree.ItemKind.Enum { enum_type(mut p, mut ctx, mut read) catch |why| { return leave(mut ctx, read, why) } }
+    }
+    try buffer.push(mut ctx.tree.items, read)
+}
+
+fn leave(ctx: mut context.Context, read: tree.Item, why: Stop) -> Stop!void {
+    try buffer.push(mut ctx.tree.items, read)
+    fail why
+}
+
+fn import_line(p: mut Parser, ctx: mut context.Context) -> Stop!void {
+    p.at += 1
+    if kind(p, ctx) != tokens.Kind.Name { fail Stop.Other { wanted: Sort.ModuleName } }
+    let name = symbol(p, ctx)
+    try buffer.push(mut ctx.tree.imports, tree.Import { name, at: here(p) })
+    p.at += 1
+}
+
+fn starts_item(of: tokens.Kind) -> bool {
+    match of {
+        tokens.Kind.Fn, tokens.Kind.Type, tokens.Kind.Enum, tokens.Kind.Import, tokens.Kind.End { return true }
+        _ { return false }
+    }
+}
+
+// Says why an item ended early, unless the lexer has said it, and goes to the next item.
+fn recover(p: mut Parser, ctx: mut context.Context, why: Stop) -> Stop!void {
+    let found = kind(p, ctx)
+    let at = context.span(ctx, here(p))
+    mut what = problems.What.TooDeep
+    match why {
+        Stop.Token { wanted } { what = problems.What.Expected { wanted: problems.Wanted.Token(wanted), found } }
+        Stop.Other { wanted } {
+            match wanted {
+                Sort.Item { what = problems.What.Expected { wanted: problems.Wanted.Item, found } }
+                Sort.Statement { what = problems.What.Expected { wanted: problems.Wanted.Statement, found } }
+                Sort.Expression { what = problems.What.Expected { wanted: problems.Wanted.Expression, found } }
+                Sort.Pattern { what = problems.What.Expected { wanted: problems.Wanted.Pattern, found } }
+                Sort.TypeName { what = problems.What.Expected { wanted: problems.Wanted.TypeName, found } }
+                Sort.ModuleName { what = problems.What.Expected { wanted: problems.Wanted.ModuleName, found } }
+            }
+        }
+        Stop.TooDeep {}
+        _ { fail why }
+    }
+    if found != tokens.Kind.Bad { try problems.add(mut ctx.problems, what, at) }
+    while !starts_item(kind(p, ctx)) { p.at += 1 }
+    p.depth = 0
+    buffer.truncate(mut p.stack, 0)
+}
+
+// Adds the imports and the items of a file, whose tokens start at first, to the tree.
+pub fn file(ctx: mut context.Context, of: ids.FileId, first: usize) -> Stop!void {
+    mut heap = system_allocator()
+    mut p = Parser { at: first, depth: 0, stack: try buffer.reserve(u32, mut heap, 64) }
+    let imports = ctx.tree.imports.len
+    let items = ctx.tree.items.len
+    while kind(p, ctx) != tokens.Kind.End {
+        match kind(p, ctx) {
+            tokens.Kind.Import { import_line(mut p, mut ctx) catch |why| { try recover(mut p, mut ctx, why) } }
+            tokens.Kind.Fn, tokens.Kind.Type, tokens.Kind.Enum { item(mut p, mut ctx, of) catch |why| { try recover(mut p, mut ctx, why) } }
+            _ { try recover(mut p, mut ctx, Stop.Other { wanted: Sort.Item }) }
+        }
+    }
+    try buffer.push(mut ctx.tree.parts, tree.Parts {
+            imports: ids.List { start: imports as u32, len: (ctx.tree.imports.len - imports) as u32 },
+            items: ids.List { start: items as u32, len: (ctx.tree.items.len - items) as u32 },
+    })
+}

@@ -1,7 +1,14 @@
 # C handles: owning a pointer from a C library
 
-Status: proposal, waits for the owner. The programs below were built and run on
-2026-12-24 (native, with a small C library). Nothing new is built.
+Status: partly built.
+
+- Built: the core of option A (#335): E214 holds in imported modules too, and a private pointer
+  field is allowed in a type with `Cleanup`, SPEC.md "base:c types, pointers and callbacks".
+- Not built: the guide in [c-interop.md](../reference/c-interop.md), the test with a parent, a child
+  and a close that can fail, and the warning of option B.
+
+The owner chose option A on 2026-12-25. "Problem" describes the state before #335. The programs
+below were built and run on 2026-12-24 (native, with a small C library).
 
 ## What a program can write today
 
@@ -23,9 +30,9 @@ closes each one once. A copy without `move` and a use after `move` are refused
 
 ## Problem
 
-**The rules forbid this record, and do not check it.** SPEC.md refuses an exported
-record with a pointer field (E214), private or not. `crank check` on the module
-itself reports it. A program that imports the module is accepted. The gap also lets
+**Before #335 the rules forbade this record, and did not check it.** SPEC.md refused an
+exported record with a pointer field (E214), private or not. `crank check` on the module
+itself reports it. A program that imports the module was accepted. The gap also let
 through what E214 is for: with a public field `raw`, safe code in the importing
 program built a second `Store` from the first, and C closed one object twice.
 

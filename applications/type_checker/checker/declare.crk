@@ -1,0 +1,93 @@
+module checker.declare
+
+import "checker:context"
+import "checker:ids"
+import "checker:lookup"
+import "checker:problems"
+import "checker:scopes"
+import "checker:tokens"
+import "checker:tree"
+import "checker:types"
+
+// The names of each module, and then the types that the items name in their
+// parameters, results, fields and variants.
+
+fn reserved(name: ids.Symbol) -> bool { return name.id >= tokens.KEYWORDS and name.id < tokens.FIXED_SYMBOLS }
+
+// The token that gave a name of a module its meaning.
+fn first_token(ctx: ref context.Context, file: ids.FileId, name: ids.Symbol, entry: scopes.Entry) -> ids.TokenId {
+    match entry {
+        scopes.Entry.Item(item) { return ctx.tree.items[item.at as usize].at }
+        _ {}
+    }
+    let imports = ctx.tree.parts[file.at as usize].imports
+    for index in 0..imports.len {
+        if ctx.tree.imports[(imports.start + index) as usize].name == name { return ctx.tree.imports[(imports.start + index) as usize].at }
+    }
+    return ids.NO_TOKEN
+}
+
+fn declare(ctx: mut context.Context, file: ids.FileId, name: ids.Symbol, at: ids.TokenId, entry: scopes.Entry) -> context.Failure!void {
+    let before = try scopes.declare(mut ctx.scopes, file, name, entry)
+    match before {
+        scopes.Entry.None { return }
+        _ {}
+    }
+    try context.noted(mut ctx, problems.What.Duplicate(name), at, problems.Note.First, first_token(ctx, file, name, before))
+}
+
+// Members with the name of an earlier one of the list, and type names that are taken.
+fn members(ctx: mut context.Context, list: ids.List, types_only: bool) -> context.Failure!void {
+    for index in 0..list.len {
+        let member = tree.member(ctx.tree, list, index)
+        if types_only and reserved(member.name) {
+            try context.problem(mut ctx, problems.What.Reserved(member.name), member.at)
+            continue
+        }
+        for earlier in 0..index {
+            let other = tree.member(ctx.tree, list, earlier)
+            if other.name == member.name {
+                try context.noted(mut ctx, problems.What.Duplicate(member.name), member.at, problems.Note.First, other.at)
+                break
+            }
+        }
+    }
+}
+
+pub fn names(ctx: mut context.Context) -> context.Failure!void {
+    for at in 0..ctx.source.files.len {
+        let file = ids.FileId { at: at as u32 }
+        let parts = ctx.tree.parts[at]
+        for index in 0..parts.imports.len {
+            let found = ctx.tree.imports[(parts.imports.start + index) as usize]
+            let target = ctx.scopes.imported[(parts.imports.start + index) as usize]
+            try declare(mut ctx, file, found.name, found.at, scopes.Entry.Module(target))
+        }
+        for index in 0..parts.items.len {
+            let id = ids.ItemId { at: parts.items.start + index }
+            let item = ctx.tree.items[id.at as usize]
+            if reserved(item.name) { try context.problem(mut ctx, problems.What.Reserved(item.name), item.at) } else { try declare(mut ctx, file, item.name, item.at, scopes.Entry.Item(id)) }
+            try members(mut ctx, item.type_params, true)
+            try members(mut ctx, item.members, false)
+        }
+    }
+}
+
+fn signature(ctx: mut context.Context, of: ids.TypeRefId, owner: ids.ItemId) -> context.Failure!void {
+    let found = try lookup.type_of(mut ctx, of, owner)
+    if types.wrong(ctx.types, found) { ctx.tree.items[owner.at as usize].doubtful = true }
+}
+
+pub fn signatures(ctx: mut context.Context) -> context.Failure!void {
+    try buffer.extend(mut ctx.ref_types, ctx.tree.type_refs.len, types.ERROR)
+    for at in 0..ctx.tree.items.len {
+        let id = ids.ItemId { at: at as u32 }
+        let item = ctx.tree.items[at]
+        for index in 0..item.members.len {
+            let member = tree.member(ctx.tree, item.members, index)
+            if member.of != ids.NO_TYPE_REF { try signature(mut ctx, member.of, id) }
+            for part in 0..member.payload.len { try signature(mut ctx, tree.type_ref_at(ctx.tree, member.payload, part), id) }
+        }
+        if item.result != ids.NO_TYPE_REF { try signature(mut ctx, item.result, id) }
+    }
+}

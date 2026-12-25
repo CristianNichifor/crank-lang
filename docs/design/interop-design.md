@@ -1,15 +1,23 @@
 # Interop design, phase 5: full C interop and library packages at zero overhead
 
-Status: design plus one measurement prototype (`tools/interop_call_overhead.py`).
-Nothing here changes the compiler. This is the one interop design. It
-supersedes the earlier D5 version of this file (branch `docs/design-interop`,
-1b1ae1e, merged here), which is kept verbatim as appendix A: "D5 section n"
-means appendix A section n and "D5 slice n" a row of its implementation plan.
-This document keeps D5's surface and codes E213-E217 where it names them, and
-D5's decisions D5-1 to D5-3 (section 8). It adds what D5 leaves open:
-a measured overhead target, cross-language inlining, status-to-error wrappers,
-user Wasm imports, the WASI 0.1 / 0.2 choice and `vendor:` packages. Section 7
-lists every place where this document changes D5.
+Status: partly built.
+
+- Built: pinned bitcode (C1), C records and slices (C2), pointers and opaque handles (C3), callbacks
+  (C4), `c.errno` (part of C5) and `crank bindgen` (C6): SPEC.md "Native scalar C imports", "base:c
+  types, pointers and callbacks" and "Declarations from a C header". WASI preview 1 hosts for
+  `core:io` and `core:fs` (W2). C exports and `--component` came from section 2.5: SPEC.md "C
+  exports" and "Component exports".
+- Not built: `take` and `give` contracts, the `vendor:` packages (V1, V2), user imports with `extern
+  "wasm"` (W1), C packages on Wasm (W3) and the canonical ABI for native code (W4).
+
+Written 2026-12-10, with one measurement prototype (`tools/interop_call_overhead.py`). This is the
+one interop design. It supersedes the earlier D5 version of this file (branch `docs/design-interop`,
+1b1ae1e, merged here), which is kept verbatim as appendix A: "D5 section n" means appendix A section
+n and "D5 slice n" a row of its implementation plan. This document keeps D5's surface and codes
+E213-E217 where it names them, and D5's decisions D5-1 to D5-3 (section 8). It adds what D5 leaves
+open: a measured overhead target, cross-language inlining, status-to-error wrappers, user Wasm
+imports, the WASI 0.1 / 0.2 choice and `vendor:` packages. Section 7 lists every place where this
+document changes D5.
 
 Sources carry a URL. A claim marked **(unverified)** is from memory and was
 not fetched while writing; a claim marked **(fetched 2026-12-10)** was read
@@ -205,7 +213,7 @@ measured by slice C4: at most 4 added instructions per callback entry over a
 C-to-C indirect call.
 
 There are no closures at the boundary; state travels through user data. D1's
-closures do not cross C (DESIGN-ORDER, D5 row).
+closures do not cross C (docs/design/design-order.md, D5 row).
 
 ### 1.6 `errno` and status codes to error enums in safe wrappers
 
@@ -920,10 +928,10 @@ fn count_lines(dir: fs.Descriptor, name: Text) -> fs.Error!u64 using fs.Fs {
 ```
 
 `IO` (today an empty marker, ROADMAP phase 2) becomes the private-field
-context of STDLIB-DESIGN.md section 3 (`with IO = stdio(host)`); its streams
+context of SPEC.md "Host capability tokens" (`with IO = stdio(host)`); its streams
 are the `wasi:cli` stdin and stdout resources. `Host` tokens and WIT
 resources are one mechanism. Core modules keep the `wasi_snapshot_preview1`
-lowering of STDLIB-DESIGN.md slice 4 until slice 8 here adds the WASI 0.2
+lowering of today until slice 8 here adds the WASI 0.2
 component build; library and user code do not change at that point.
 Resource owners obey ownership exactly like `Buffer`: no copy, move on
 transfer, drop calls the destructor import. Handles are i32 indices into the
@@ -1064,7 +1072,7 @@ exactly today's module (no `cabi_realloc`, no extra imports).
    `wasm-tools` for packaging. Departure: `result<T, E>` whose E is not an enum maps to an
    explicit `Result` enum rather than `E!T`, recorded here.
 8. **Measure, record.** Each slice below lands with its benchmark under the count
-   gate and its numbers in `docs/INTEROP-BENCHMARK.md`, including negative results.
+   gate and its numbers in `docs/reports/`, including negative results.
 
 ### Benchmark that gates it
 

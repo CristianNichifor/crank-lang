@@ -227,6 +227,18 @@ trait Hidden { fn points(self: ref Self) -> i32 }
         self.assertEqual(results["interpreter"]["output"].decode().split(),
                          ["false", "true", "true", "false", "true", "false", "true", "93", "16", "-1", "16"])
 
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    def test_a_trait_named_through_its_module_agrees_on_four_backends(self):
+        from tools.checks import fuzz_differential as fuzz
+        root = Path(__file__).resolve().parent / "pass/trait-qualified"
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copy(root / "shown.crk", folder)
+            results = fuzz.execute((root / "main.crk").read_text(encoding="utf-8"), folder)
+        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+        self.assertFalse(fuzz.divergence(results), results)
+        self.assertEqual(results["interpreter"]["status"], "exit:0")
+        self.assertEqual(results["interpreter"]["output"].split(), [b"1058"])
+
     def test_diagnostics_show_source_names(self):
         library = LIB + "pub type Box(comptime T: Type) { value: T }\n"
         cases = [

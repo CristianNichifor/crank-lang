@@ -1,5 +1,6 @@
 """Fail-closed tests for split CI receipt aggregation."""
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -233,13 +234,10 @@ class AggregateReceiptTests(unittest.TestCase):
 
     def test_real_wasmtime_planner_has_all_variants_and_calls(self):
         worktree = Path(__file__).parents[1]
-        planner = worktree / 'outputs' / 'portability-tools' / 'bin' / 'python'
-        if not planner.exists():
-            planner = worktree.parents[2] / 'outputs' / 'portability-tools' / 'bin' / 'python'
-        if not planner.exists():
+        if importlib.util.find_spec('wasmtime') is None:
             self.skipTest('pinned portability interpreter is unavailable')
         probe = subprocess.run(
-            [str(planner), '-c',
+            [sys.executable, '-c',
              'from scripts.ci_aggregate import expected_wasmtime_schedule as f; '
              'x=f(); print(len(x)); print(sum(len(v) for v in x.values()))'],
             cwd=worktree, capture_output=True, text=True, check=True)

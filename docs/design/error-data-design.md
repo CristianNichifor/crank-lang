@@ -1,9 +1,14 @@
 # Errors that carry data (design)
 
-Status: **agreed** and step 1 **built**, 2026-12-24, on all four backends; only its consumer is open: the formatter does not
-use it yet. Step 2 (more than 8 bytes) is not started. The rules are in SPEC.md, "Errors that carry data". It answers TE-3 of
-[typed errors](typed-errors-design.md), which postponed this until there was a measured consumer. Costs are estimates unless
-marked as measured or as seen in the output.
+Status: partly built.
+
+- Built: step 1 on all four backends (#331), SPEC.md "Errors that carry data". Its first consumer,
+  `applications/formatter`, uses it for the text of every fault.
+- Not built: step 2, more than 8 bytes. It waits for a program that needs it.
+
+Agreed 2026-12-24. It answers TE-3 of [typed errors](typed-errors-design.md), which postponed this
+until there was a measured consumer. Costs are estimates unless marked as measured or as seen in the
+output.
 
 **Design.** A variant of an error enum may have named fields of plain data. A failed call already leaves
 the place of its result unused, so up to 8 bytes can travel there. Step 1 stops at that size; step 2 lifts the limit, and

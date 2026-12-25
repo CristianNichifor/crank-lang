@@ -1,14 +1,17 @@
 # Network capabilities, first slices
 
-The numeric IPv4 and IPv6 foundation is implemented in [core:net_address](../../core/net_address.crk).
-[core:net](../../core/net.crk) supports a preconnected stream on the
-interpreter, native and both hosted Wasm backends. On POSIX and Windows
-a guest can request a single TCP dial or accept, or consume an ordered
-batch of up to eight connections. Reusable connectors and listeners
-remain proposals. These operations follow the host token rules in
-[SPEC.md](../../SPEC.md) and the [thread and I/O plan](threads-and-task-io.md).
-There are no new host capabilities, permissions or socket imports in the
-numeric slice.
+Status: partly built.
+
+- Built: [core:net_address](../../core/net_address.crk) (#242, #243; SPEC.md "Numeric network
+  addresses") and [core:net](../reference/net.md) (#257, #259): a preconnected stream on the
+  interpreter, native and both hosted Wasm backends, and on POSIX and Windows a single dial or
+  accept or an ordered batch of up to eight connections.
+- Not built: connectors and listeners that a guest can use again. These are section 3 and remain a
+  proposal.
+
+These operations follow the host token rules in [SPEC.md](../../SPEC.md) and the [thread and I/O
+plan](threads-and-task-io.md). There are no new host capabilities, permissions or socket imports in
+the numeric slice.
 
 ## 1. Pure address values
 

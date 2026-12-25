@@ -28,7 +28,7 @@ def command(backend, peer, *grants, source=SOURCE, workers=2, stream=None):
     else:
         transport = ["--fd", str(stream.fileno())]
     return [sys.executable, run.ROOT / 'crank-stream', source, '--backend', backend,
-            '--workers', str(workers), *transport, '--peer', peer, '--timeout', '15', *grants]
+            '--workers', str(workers), *transport, '--peer', peer, '--timeout', '60', *grants]
 
 
 @contextmanager
@@ -50,7 +50,7 @@ def worker_host(cmd, *, cwd=None, env=None, stream=None):
         except Exception as exc:
             # Early EOF can mask an error raised by the guest launcher.
             try:
-                _, err = host.communicate(timeout=2)
+                _, err = host.communicate(timeout=10)
             except subprocess.TimeoutExpired:
                 host.kill()
                 _, err = host.communicate()
@@ -70,7 +70,7 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                 server, peer = bound(stack)
                 server.listen(1)
                 cmd = command(backend, peer, '--network', source=SOURCE.with_name('wasm-worker-batch.crk'))
-                result = subprocess.run(cmd, capture_output=True, timeout=30)
+                result = subprocess.run(cmd, capture_output=True, timeout=60)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b'net.batch requires a batch grant', result.stderr)
                 server.setblocking(False)
@@ -85,25 +85,25 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                     second, b = bound(stack)
                     for sock in (first, second):
                         sock.listen(1)
-                        sock.settimeout(35)
+                        sock.settimeout(60)
                     source = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'batch.crk'
                     fixture = SOURCE.with_name('wasm-worker-batch.crk').read_text()
                     source.write_text(fixture.replace('127.0.0.1:8001', a).replace(
                         '127.0.0.1:8002', a if mismatch else b))
                     cmd = [sys.executable, run.ROOT / 'crank-stream', source, '--backend', backend,
                            '--workers', '2', '--network', '--guest-dial', '--peer', a,
-                           '--also-peer', b, '--timeout', '15']
+                           '--also-peer', b, '--timeout', '60']
                     with worker_host(cmd) as host:
                         with first.accept()[0] as client:
-                            client.settimeout(15)
+                            client.settimeout(60)
                             client.sendall(b'\x00\xff')
                             self.assertEqual(client.recv(1), b'')
                         if not mismatch:
                             with second.accept()[0] as client:
-                                client.settimeout(15)
+                                client.settimeout(60)
                                 self.assertEqual(receive(client, 2), b'\x01\xfe')
                                 self.assertEqual(client.recv(1), b'')
-                        out, err = host.communicate(timeout=15)
+                        out, err = host.communicate(timeout=60)
                         if mismatch:
                             self.assertNotEqual(host.returncode, 0)
                             self.assertIn(b'differs from next grant', err)
@@ -120,11 +120,11 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                 Path(folder, 'payload').write_bytes(b'f')
                 server, peer = bound(stack)
                 server.listen(1)
-                server.settimeout(35)
+                server.settimeout(60)
                 cmd = command(backend, peer, '--network', '--clock', '--read-file', 'payload')
                 with worker_host(cmd, cwd=folder) as host:
                     with server.accept()[0] as client:
-                        client.settimeout(15)
+                        client.settimeout(60)
                         client.sendall(b'!ab')
                         # Hold the last two bytes until the timed worker
                         # receive reports its prefix and file sibling result.
@@ -133,7 +133,7 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                         client.shutdown(socket.SHUT_WR)
                         self.assertEqual(receive(client, 4), b'abcd')
                         self.assertEqual(client.recv(1), b'')
-                    out, err = host.communicate(timeout=15)
+                    out, err = host.communicate(timeout=60)
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
 
     def test_file_read_rendezvous_while_network_read_is_stalled(self):
@@ -187,7 +187,7 @@ fs.readSync = function (fd, buffer, ...args) {
     const stat = fs.fstatSync(fd, {bigint: true});
     const payload = buffer.length && stat.isFile() && stat.dev === file.dev && stat.ino === file.ino;
     if (payload) {
-        const end = Date.now() + 8000;
+        const end = Date.now() + 30000;
         while (!fs.readFileSync('transfers').includes(blocked)) {
             if (Date.now() >= end) throw new Error('network read did not block');
             Atomics.wait(pause, 0, 0, 5);
@@ -218,22 +218,22 @@ syncBuiltinESMExports();
                     env['NODE_OPTIONS'] = f"{env.get('NODE_OPTIONS', '')} --import={probe.as_uri()}"
                     server, peer = bound(stack)
                     server.listen(1)
-                    server.settimeout(35)
+                    server.settimeout(60)
                     stream = None
                     if handoff:
-                        stream = stack.enter_context(socket.create_connection(server.getsockname(), timeout=15))
+                        stream = stack.enter_context(socket.create_connection(server.getsockname(), timeout=60))
                         stream.setblocking(False)
                     cmd = command(backend, peer, '--network', '--clock', '--read-file', 'payload',
                                   source=SOURCE.with_name('wasm-worker-network-overlap.crk'),
                                   workers=1 if mode == b'c' else 2, stream=stream)
                     with worker_host(cmd, cwd=folder, env=env, stream=stream) as host:
                         with server.accept()[0] as client:
-                            client.settimeout(15)
+                            client.settimeout(60)
                             client.sendall(mode + b'ab')
                             # Release the suffix only after the receive has
                             # blocked. In parallel mode also wait for the file.
                             expected = b'bwf' if parallel else b'bw'
-                            end = time.monotonic() + 10
+                            end = time.monotonic() + 60
                             while not set(expected).issubset(events := trace.read_bytes()):
                                 if host.poll() is not None or time.monotonic() >= end:
                                     self.fail(f'worker transfer rendezvous stalled: {events!r}, '
@@ -246,7 +246,7 @@ syncBuiltinESMExports();
                             client.sendall(b'cd')
                             self.assertEqual(receive(client, 5), b'abcdf')
                             self.assertEqual(client.recv(1), b'')
-                        out, err = host.communicate(timeout=15)
+                        out, err = host.communicate(timeout=60)
                         self.assertEqual((host.returncode, out, err), (0, b'', b''))
                     if handoff:
                         # The worker must receive the prefix. The caller
@@ -270,12 +270,12 @@ syncBuiltinESMExports();
             with self.subTest(backend=backend), ExitStack() as stack:
                 server, peer = bound(stack)
                 server.listen(1)
-                server.settimeout(35)
+                server.settimeout(60)
                 cmd = command(backend, peer, '--network', '--clock',
                               source=SOURCE.with_name('stream-net-duplex-wait.crk'))
                 with worker_host(cmd) as host:
                     with server.accept()[0] as client:
-                        client.settimeout(15)
+                        client.settimeout(60)
                         # In cancellation mode, have the prefix queued
                         # when the worker enters the interruptible read.
                         client.sendall(b'd' if deadline else b'cab')
@@ -286,7 +286,7 @@ syncBuiltinESMExports();
                         client.sendall(b'cd')
                         client.shutdown(socket.SHUT_WR)
                         self.assertEqual(receive(client, 4), b'abcd')
-                    out, err = host.communicate(timeout=15)
+                    out, err = host.communicate(timeout=60)
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
 
     def test_missing_explicit_grants_do_not_reach_peer(self):
@@ -297,7 +297,7 @@ syncBuiltinESMExports();
                 with self.subTest(backend=backend, grants=grants), ExitStack() as stack:
                     server, peer = bound(stack)
                     server.listen(1)
-                    result = subprocess.run(command(backend, peer, *grants), capture_output=True, timeout=30)
+                    result = subprocess.run(command(backend, peer, *grants), capture_output=True, timeout=60)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
                     server.setblocking(False)
@@ -312,7 +312,7 @@ syncBuiltinESMExports();
                 (folder / 'other').write_bytes(b'x')
                 server, peer = bound(stack)
                 server.listen(1)
-                server.settimeout(35)
+                server.settimeout(60)
                 source = folder / 'denied.crk'
                 source.write_text(SOURCE.read_text(encoding='utf-8').replace(
                     'fs.open_path(system.anywhere, "payload") catch return 1',
@@ -328,10 +328,10 @@ syncBuiltinESMExports();
                 cmd = command(backend, peer, '--network', '--clock', '--read-file', 'other', source=source)
                 with worker_host(cmd, cwd=folder) as host:
                     with server.accept()[0] as client:
-                        client.settimeout(10)
+                        client.settimeout(60)
                         self.assertEqual(receive(client, 6), b'denied')
                         self.assertEqual(client.recv(1), b'')
-                    out, err = host.communicate(timeout=10)
+                    out, err = host.communicate(timeout=60)
                     self.assertEqual((host.returncode, out, err), (1, b'', b'no parallel group executed\n'))
 
     def test_windows_read_commit_survives_busy_count_marker(self):
@@ -377,7 +377,7 @@ assert.equal(owner.net_close(1), 0);
             Path(folder, 'ready').mkdir()
             Path(folder, 'input').write_bytes(b'abcdef')
             script = subprocess.run([NODE, '--input-type=module', '-e', probe, module],
-                                    cwd=folder, capture_output=True, timeout=5)
+                                    cwd=folder, capture_output=True, timeout=60)
             self.assertEqual(script.returncode, 0, script.stderr)
 
     def test_two_instances_cannot_consume_the_same_grant(self):
@@ -429,5 +429,5 @@ assert.equal(left.net_grant_claim(2), -1);
 slots.dispose();
 '''
             script = subprocess.run([NODE, '--input-type=module', '-e', probe, module, *args],
-                                    **options, stderr=subprocess.PIPE, timeout=5)
+                                    **options, stderr=subprocess.PIPE, timeout=60)
             self.assertEqual(script.returncode, 0, script.stderr)

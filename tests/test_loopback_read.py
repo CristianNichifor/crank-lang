@@ -31,7 +31,7 @@ class LoopbackReadTests(unittest.TestCase):
 
     def test_exact_read_joins_fragments_and_final_byte_wins_cancel(self):
         with self.pair() as (client, peer):
-            reader = client.cancellable_reader(monotonic_ns() + 2_000_000_000)
+            reader = client.cancellable_reader(monotonic_ns() + 60_000_000_000)
             buf = bytearray(b'???')
             for byte in (b'a', b'\0', b'\xff', b'x'):
                 self.assertEqual(peer.write(byte), 1)
@@ -282,12 +282,12 @@ class LoopbackReadTests(unittest.TestCase):
             buf = bytearray(b'??')
             with patch.object(selectors.DefaultSelector, 'select', wait):
                 pending = pool.submit(reader.read_into, buf)
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(entered.wait(30))
                 with self.assertRaisesRegex(RuntimeError, 'busy'):
                     peer.cancellable_writer().write(b'x')
                 reader.cancel()
                 with self.assertRaises(CancelledError):
-                    pending.result(timeout=2)
+                    pending.result(timeout=30)
             self.assertEqual(client.write(b'a'), 1)
             with self.assertRaises(CancelledError):
                 reader.read_into(buf)

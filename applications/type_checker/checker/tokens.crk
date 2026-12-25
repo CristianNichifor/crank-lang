@@ -1,0 +1,126 @@
+module checker.tokens
+
+import "checker:ids"
+
+pub enum Kind {
+    Name, TypeName, Int, Str, Underscore,
+    // The keywords, in the order in which context.new gives them their symbols.
+    Fn, Type, Enum, Import, Let, Return, If, Else, While, Match, True, False,
+    OpenParen, CloseParen, OpenBrace, CloseBrace, OpenBracket, CloseBracket,
+    Comma, Colon, Semicolon, Dot, Arrow, FatArrow, Assign,
+    Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual,
+    Plus, Minus, Star, Slash, Percent, Not, And, Or,
+    // Text that is no token; the lexer has said so. End closes each file.
+    Bad, End,
+}
+
+impl Equal for Kind from fields
+
+// value is the symbol of a name and the place of a number in Context.numbers.
+pub type Token { kind: Kind, start: u32, end: u32, value: u32 }
+
+pub const KEYWORDS: u32 = 12
+
+// The spelling of each keyword, by symbol.
+pub fn keyword_text(symbol: u32) -> str {
+    match symbol {
+        0 { return "fn" }
+        1 { return "type" }
+        2 { return "enum" }
+        3 { return "import" }
+        4 { return "let" }
+        5 { return "return" }
+        6 { return "if" }
+        7 { return "else" }
+        8 { return "while" }
+        9 { return "match" }
+        10 { return "true" }
+        _ { return "false" }
+    }
+}
+
+pub fn keyword(symbol: u32) -> Kind {
+    match symbol {
+        0 { return Kind.Fn }
+        1 { return Kind.Type }
+        2 { return Kind.Enum }
+        3 { return Kind.Import }
+        4 { return Kind.Let }
+        5 { return Kind.Return }
+        6 { return Kind.If }
+        7 { return Kind.Else }
+        8 { return Kind.While }
+        9 { return Kind.Match }
+        10 { return Kind.True }
+        _ { return Kind.False }
+    }
+}
+
+// The symbols of the types that every module knows, after the keywords.
+pub const INT: ids.Symbol = ids.Symbol { id: 12 }
+pub const BOOL: ids.Symbol = ids.Symbol { id: 13 }
+pub const STR: ids.Symbol = ids.Symbol { id: 14 }
+pub const UNIT: ids.Symbol = ids.Symbol { id: 15 }
+pub const FIXED_SYMBOLS: u32 = 16
+
+pub fn fixed_text(symbol: u32) -> str {
+    match symbol {
+        12 { return "Int" }
+        13 { return "Bool" }
+        14 { return "Str" }
+        15 { return "Unit" }
+        _ { return keyword_text(symbol) }
+    }
+}
+
+// How a message names a kind of token.
+pub fn describe(kind: Kind) -> str {
+    match kind {
+        Kind.Name { return "a name" }
+        Kind.TypeName { return "a type name" }
+        Kind.Int { return "a number" }
+        Kind.Str { return "a text" }
+        Kind.Underscore { return "'_'" }
+        Kind.Fn { return "'fn'" }
+        Kind.Type { return "'type'" }
+        Kind.Enum { return "'enum'" }
+        Kind.Import { return "'import'" }
+        Kind.Let { return "'let'" }
+        Kind.Return { return "'return'" }
+        Kind.If { return "'if'" }
+        Kind.Else { return "'else'" }
+        Kind.While { return "'while'" }
+        Kind.Match { return "'match'" }
+        Kind.True { return "'true'" }
+        Kind.False { return "'false'" }
+        Kind.OpenParen { return "'('" }
+        Kind.CloseParen { return "')'" }
+        Kind.OpenBrace { return "'{'" }
+        Kind.CloseBrace { return "'}'" }
+        Kind.OpenBracket { return "'['" }
+        Kind.CloseBracket { return "']'" }
+        Kind.Comma { return "','" }
+        Kind.Colon { return "':'" }
+        Kind.Semicolon { return "';'" }
+        Kind.Dot { return "'.'" }
+        Kind.Arrow { return "'->'" }
+        Kind.FatArrow { return "'=>'" }
+        Kind.Assign { return "'='" }
+        Kind.Equal { return "'=='" }
+        Kind.NotEqual { return "'!='" }
+        Kind.Less { return "'<'" }
+        Kind.LessEqual { return "'<='" }
+        Kind.Greater { return "'>'" }
+        Kind.GreaterEqual { return "'>='" }
+        Kind.Plus { return "'+'" }
+        Kind.Minus { return "'-'" }
+        Kind.Star { return "'*'" }
+        Kind.Slash { return "'/'" }
+        Kind.Percent { return "'%'" }
+        Kind.Not { return "'!'" }
+        Kind.And { return "'&&'" }
+        Kind.Or { return "'||'" }
+        Kind.Bad { return "text that is no token" }
+        Kind.End { return "the end of the file" }
+    }
+}

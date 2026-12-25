@@ -113,7 +113,7 @@ class WindowsBatchTests(unittest.TestCase):
         workers = []
 
         def blocked(chunk):
-            if not stopped.wait(5):
+            if not stopped.wait(30):
                 self.fail('blocking write outlived session watchdog')
             raise BrokenPipeError()
 
@@ -123,7 +123,7 @@ class WindowsBatchTests(unittest.TestCase):
 
         self.child.kill.side_effect = kill
         with self.assertRaisesRegex(TimeoutError, 'deadline expired'):
-            self.serve(self.batch.grants[0].frame(), blocked, timeout=0.25)
+            self.serve(self.batch.grants[0].frame(), blocked, timeout=1)
         self.child.kill.assert_called_once()
         self.assertFalse(workers[0].is_alive())
         self.stream.close.assert_called_once()

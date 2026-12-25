@@ -1,0 +1,810 @@
+=== no mistake: records, enums, generic functions, recursion, modules
+--- main
+import shapes
+
+type Pair[A, B] { first: A, second: B }
+
+fn second[A, B](pair: Pair[A, B]) -> B { return pair.second; }
+
+fn twice(shape: shapes.Shape) -> Int {
+    let total = 0;
+    while total < 10 { total = total + shapes.area(shape); }
+    return second(Pair { first: "x", second: total }) * 2;
+}
+
+fn main() { let size = twice(shapes.Shape.Box(2, 3)); }
+--- shapes
+enum Shape { Circle(Int), Box(Int, Int) }
+
+fn area(shape: Shape) -> Int {
+    match shape {
+        Shape.Circle(r) => { return 3 * r * r; }
+        Shape.Box(w, h) => { return w * h; }
+    }
+}
+=== report
+=== no mistake: a later use gives the type of an earlier value
+enum Option[T] { None, Some(T) }
+
+fn main() {
+    let found = Option.None;
+    found = Option.Some(Option.Some(3));
+    match found {
+        Option.Some(Option.Some(3)) => {}
+        Option.Some(_) => {}
+        Option.None => {}
+    }
+}
+=== report
+=== text that is no token
+fn a() { let x = 1 @# 2; }
+fn b() { let x = "open; }
+fn c() { let x = "a\qb"; }
+fn d() { let x = 9223372036854775808; }
+fn e() { let x = 9223372036854775807; }
+fn é() {}
+=== report
+main.tiny:1:20: error[T001]: this text is no part of the language
+    fn a() { let x = 1 @# 2; }
+                       ^^
+main.tiny:2:18: error[T002]: the text has no closing quote on its line
+    fn b() { let x = "open; }
+                     ^
+main.tiny:3:20: error[T003]: unknown escape in a text; there are \n, \t, \\ and \"
+    fn c() { let x = "a\qb"; }
+                       ^^
+main.tiny:4:18: error[T004]: the number is larger than 9223372036854775807
+    fn d() { let x = 9223372036854775808; }
+                     ^^^^^^^^^^^^^^^^^^^
+main.tiny:6:4: error[T001]: this text is no part of the language
+    fn é() {}
+       ^^
+=== the parser says one thing for each item and goes on with the next one
+fn a() { let = 3; let x = ; }
+fn b( { }
+type C { x Int }
+enum d {}
+5
+fn e() -> { }
+fn f() { return 1 }
+fn g() { let y: Bool = 1; }
+import 3
+=== report
+main.tiny:1:14: error[P001]: expected a name, found '='
+    fn a() { let = 3; let x = ; }
+                 ^
+main.tiny:2:7: error[P001]: expected a name, found '{'
+    fn b( { }
+          ^
+main.tiny:3:12: error[P001]: expected ':', found 'Int'
+    type C { x Int }
+               ^^^
+main.tiny:4:6: error[P001]: expected a type name, found 'd'
+    enum d {}
+         ^
+main.tiny:6:11: error[P001]: expected a type name, found '{'
+    fn e() -> { }
+              ^
+main.tiny:7:19: error[P001]: expected ';', found '}'
+    fn f() { return 1 }
+                      ^
+main.tiny:8:24: error[E001]: expected Bool, found Int
+    fn g() { let y: Bool = 1; }
+                           ^
+main.tiny:8:17: note: this type is expected
+    fn g() { let y: Bool = 1; }
+                    ^^^^
+main.tiny:9:8: error[P001]: expected the name of a module, found '3'
+    import 3
+           ^
+=== items that cannot be read are known by their names
+fn half(x: Int) -> Int { return x +; }
+type Broken { x: }
+fn main() {
+    let a: Bool = half(1);
+    let b = Broken { y: 1 };
+    let c = b.z + half("1");
+}
+=== report
+main.tiny:1:36: error[P001]: expected an expression, found ';'
+    fn half(x: Int) -> Int { return x +; }
+                                       ^
+main.tiny:2:18: error[P001]: expected a type name, found '}'
+    type Broken { x: }
+                     ^
+main.tiny:4:19: error[E001]: expected Bool, found Int
+        let a: Bool = half(1);
+                      ^^^^
+main.tiny:4:12: note: this type is expected
+        let a: Bool = half(1);
+               ^^^^
+main.tiny:6:24: error[E001]: expected Int, found Str
+        let c = b.z + half("1");
+                           ^^^
+main.tiny:1:9: note: the parameter is declared here
+    fn half(x: Int) -> Int { return x +; }
+            ^
+=== modules
+--- main
+import one
+import nowhere
+import main
+fn main() { nowhere.f(); one.g(); one.h(); let x: one.T = 1; let y: nowhere.T = 1; one; }
+--- one
+import two
+fn g() {}
+--- two
+import one
+import nowhere
+=== report
+main.tiny:2:8: error[M001]: module 'nowhere' is not found: there is no file nowhere.tiny
+    import nowhere
+           ^^^^^^^
+main.tiny:3:8: error[M002]: this import of 'main' closes a circle of imports
+    import main
+           ^^^^
+main.tiny:3:8: note: the circle goes on from this import
+    import main
+           ^^^^
+main.tiny:4:4: error[N001]: 'main' is defined twice
+    fn main() { nowhere.f(); one.g(); one.h(); let x: one.T = 1; let y: nowhere.T = 1; one; }
+       ^^^^
+main.tiny:3:8: note: it is first defined here
+    import main
+           ^^^^
+main.tiny:4:39: error[N007]: module 'one' has no 'h'
+    fn main() { nowhere.f(); one.g(); one.h(); let x: one.T = 1; let y: nowhere.T = 1; one; }
+                                          ^
+main.tiny:4:55: error[N007]: module 'one' has no 'T'
+    fn main() { nowhere.f(); one.g(); one.h(); let x: one.T = 1; let y: nowhere.T = 1; one; }
+                                                          ^
+main.tiny:4:84: error[E008]: 'one' is not a value
+    fn main() { nowhere.f(); one.g(); one.h(); let x: one.T = 1; let y: nowhere.T = 1; one; }
+                                                                                       ^^^
+two.tiny:1:8: error[M002]: this import of 'one' closes a circle of imports
+    import one
+           ^^^
+one.tiny:1:8: note: the circle goes on from this import
+    import two
+           ^^^
+two.tiny:2:8: error[M001]: module 'nowhere' is not found: there is no file nowhere.tiny
+    import nowhere
+           ^^^^^^^
+=== names that stand twice
+--- main
+import other
+type A { x: Int, x: Bool }
+enum A { V, V }
+type Int {}
+fn other() {}
+fn f[T, T, Bool](a: Int, a: Bool) { a + 1; }
+enum P { Q(Int, Bool) }
+fn g(p: P) { match p { P.Q(x, x) => { x + 1; } } }
+--- other
+=== report
+main.tiny:2:18: error[N001]: 'x' is defined twice
+    type A { x: Int, x: Bool }
+                     ^
+main.tiny:2:10: note: it is first defined here
+    type A { x: Int, x: Bool }
+             ^
+main.tiny:3:6: error[N001]: 'A' is defined twice
+    enum A { V, V }
+         ^
+main.tiny:2:6: note: it is first defined here
+    type A { x: Int, x: Bool }
+         ^
+main.tiny:3:13: error[N001]: 'V' is defined twice
+    enum A { V, V }
+                ^
+main.tiny:3:10: note: it is first defined here
+    enum A { V, V }
+             ^
+main.tiny:4:6: error[N002]: 'Int' is a built-in type and cannot be defined
+    type Int {}
+         ^^^
+main.tiny:5:4: error[N001]: 'other' is defined twice
+    fn other() {}
+       ^^^^^
+main.tiny:1:8: note: it is first defined here
+    import other
+           ^^^^^
+main.tiny:6:9: error[N001]: 'T' is defined twice
+    fn f[T, T, Bool](a: Int, a: Bool) { a + 1; }
+            ^
+main.tiny:6:6: note: it is first defined here
+    fn f[T, T, Bool](a: Int, a: Bool) { a + 1; }
+         ^
+main.tiny:6:12: error[N002]: 'Bool' is a built-in type and cannot be defined
+    fn f[T, T, Bool](a: Int, a: Bool) { a + 1; }
+               ^^^^
+main.tiny:6:26: error[N001]: 'a' is defined twice
+    fn f[T, T, Bool](a: Int, a: Bool) { a + 1; }
+                             ^
+main.tiny:6:18: note: it is first defined here
+    fn f[T, T, Bool](a: Int, a: Bool) { a + 1; }
+                     ^
+main.tiny:8:31: error[N001]: 'x' is defined twice
+    fn g(p: P) { match p { P.Q(x, x) => { x + 1; } } }
+                                  ^
+main.tiny:8:28: note: it is first defined here
+    fn g(p: P) { match p { P.Q(x, x) => { x + 1; } } }
+                               ^
+=== names that nothing has
+enum E { V }
+type R { x: Int }
+fn f(a: Nowhere, b: missing.T) -> Int {
+    unknown = 1;
+    E.W;
+    R.V;
+    E { x: 1 };
+    let r = R { x: 1, y: 2 };
+    r.z;
+    a.x;
+    1.x;
+    return unknown;
+}
+=== report
+main.tiny:3:9: error[N004]: unknown type 'Nowhere'
+    fn f(a: Nowhere, b: missing.T) -> Int {
+            ^^^^^^^
+main.tiny:3:21: error[N003]: unknown name 'missing'
+    fn f(a: Nowhere, b: missing.T) -> Int {
+                        ^^^^^^^
+main.tiny:4:5: error[N003]: unknown name 'unknown'
+        unknown = 1;
+        ^^^^^^^
+main.tiny:5:7: error[N005]: 'E' has no variant 'W'
+        E.W;
+          ^
+main.tiny:1:6: note: it is declared here
+    enum E { V }
+         ^
+main.tiny:6:7: error[N005]: 'R' has no variant 'V'
+        R.V;
+          ^
+main.tiny:2:6: note: it is declared here
+    type R { x: Int }
+         ^
+main.tiny:7:5: error[N008]: 'E' is not a record
+        E { x: 1 };
+        ^
+main.tiny:1:6: note: it is declared here
+    enum E { V }
+         ^
+main.tiny:8:23: error[N006]: type R has no field 'y'
+        let r = R { x: 1, y: 2 };
+                          ^
+main.tiny:2:6: note: it is declared here
+    type R { x: Int }
+         ^
+main.tiny:9:7: error[N006]: type R has no field 'z'
+        r.z;
+          ^
+main.tiny:2:6: note: it is declared here
+    type R { x: Int }
+         ^
+main.tiny:11:7: error[N006]: type Int has no field 'x'
+        1.x;
+          ^
+main.tiny:12:12: error[N003]: unknown name 'unknown'
+        return unknown;
+               ^^^^^^^
+=== a mistake is said once: what follows from it is silent
+type Box[T] { value: T, other: Nowhere }
+enum Option[T] { None, Some(T) }
+fn f[T](x: Nowhere) -> Option[T] { return Option.None; }
+fn main() {
+    let a = nowhere;
+    let b = a.x + a(1);
+    let c = Option.Some(a);
+    let d = f(b);
+    let e = Box { value: Option.None, other: 1 };
+    let g: Int = Option.None;
+    match a { Option.Some(x) => { x + true; } }
+}
+=== report
+main.tiny:1:32: error[N004]: unknown type 'Nowhere'
+    type Box[T] { value: T, other: Nowhere }
+                                   ^^^^^^^
+main.tiny:3:12: error[N004]: unknown type 'Nowhere'
+    fn f[T](x: Nowhere) -> Option[T] { return Option.None; }
+               ^^^^^^^
+main.tiny:5:13: error[N003]: unknown name 'nowhere'
+        let a = nowhere;
+                ^^^^^^^
+main.tiny:10:18: error[E001]: expected Int, found Option[_]
+        let g: Int = Option.None;
+                     ^^^^^^
+main.tiny:10:12: note: this type is expected
+        let g: Int = Option.None;
+               ^^^
+main.tiny:11:39: error[E001]: expected Int, found Bool
+        match a { Option.Some(x) => { x + true; } }
+                                          ^^^^
+=== values of the wrong type
+enum Option[T] { None, Some(T) }
+type R { x: Int }
+fn take(a: Int, b: Option[Bool]) -> Str { return "a"; }
+fn f() -> Int {
+    let a: Int = "text";
+    a = true;
+    take("1", Option.Some(2));
+    if 1 { } else { while "x" { } }
+    let r = R { x: true };
+    let s = -true + !1;
+    let t = 1 == "1" || 2 < true;
+    match a { "a" => { } _ => { } }
+    return true;
+}
+fn g() { return 1; }
+fn h() -> Int { return; }
+=== report
+main.tiny:5:18: error[E001]: expected Int, found Str
+        let a: Int = "text";
+                     ^^^^^^
+main.tiny:5:12: note: this type is expected
+        let a: Int = "text";
+               ^^^
+main.tiny:6:9: error[E001]: expected Int, found Bool
+        a = true;
+            ^^^^
+main.tiny:5:9: note: it is declared here
+        let a: Int = "text";
+            ^
+main.tiny:7:10: error[E001]: expected Int, found Str
+        take("1", Option.Some(2));
+             ^^^
+main.tiny:3:9: note: the parameter is declared here
+    fn take(a: Int, b: Option[Bool]) -> Str { return "a"; }
+            ^
+main.tiny:7:15: error[E001]: expected Option[Bool], found Option[Int]
+        take("1", Option.Some(2));
+                  ^^^^^^
+main.tiny:3:17: note: the parameter is declared here
+    fn take(a: Int, b: Option[Bool]) -> Str { return "a"; }
+                    ^
+main.tiny:8:8: error[E001]: expected Bool, found Int
+        if 1 { } else { while "x" { } }
+           ^
+main.tiny:8:27: error[E001]: expected Bool, found Str
+        if 1 { } else { while "x" { } }
+                              ^^^
+main.tiny:9:20: error[E001]: expected Int, found Bool
+        let r = R { x: true };
+                       ^^^^
+main.tiny:2:10: note: it is declared here
+    type R { x: Int }
+             ^
+main.tiny:10:14: error[E001]: expected Int, found Bool
+        let s = -true + !1;
+                 ^^^^
+main.tiny:10:21: error[E001]: expected Int, found Bool
+        let s = -true + !1;
+                        ^
+main.tiny:10:22: error[E001]: expected Bool, found Int
+        let s = -true + !1;
+                         ^
+main.tiny:11:18: error[E001]: expected Int, found Str
+        let t = 1 == "1" || 2 < true;
+                     ^^^
+main.tiny:11:29: error[E001]: expected Int, found Bool
+        let t = 1 == "1" || 2 < true;
+                                ^^^^
+main.tiny:12:15: error[E001]: expected Int, found Str
+        match a { "a" => { } _ => { } }
+                  ^^^
+main.tiny:13:12: error[E001]: expected Int, found Bool
+        return true;
+               ^^^^
+main.tiny:4:11: note: the result is declared here
+    fn f() -> Int {
+              ^^^
+main.tiny:15:17: error[E001]: expected Unit, found Int
+    fn g() { return 1; }
+                    ^
+main.tiny:15:4: note: the result is declared here
+    fn g() { return 1; }
+       ^
+main.tiny:16:17: error[E001]: expected Int, found Unit
+    fn h() -> Int { return; }
+                    ^^^^^^
+main.tiny:16:11: note: the result is declared here
+    fn h() -> Int { return; }
+              ^^^
+=== types with arguments
+enum List[T] { Nil, Cons(T, List[T]) }
+type Pair[A, B] { a: A, b: B }
+fn f(a: List, b: Int[Int], c: Pair[Int], d: List[Pair[Int, Str]]) {
+    let x: List[Pair[Str, Str]] = d;
+    let y = List.Cons(1, List.Cons("a", List.Nil));
+}
+fn g[T](a: T, b: T) -> T { return a; }
+fn h[T, U](a: T, b: U) -> T { g(1, "a"); return b; }
+=== report
+main.tiny:3:9: error[E003]: expected 1 type arguments, found 0
+    fn f(a: List, b: Int[Int], c: Pair[Int], d: List[Pair[Int, Str]]) {
+            ^^^^
+main.tiny:1:6: note: it is declared here
+    enum List[T] { Nil, Cons(T, List[T]) }
+         ^^^^
+main.tiny:3:18: error[E003]: expected 0 type arguments, found 1
+    fn f(a: List, b: Int[Int], c: Pair[Int], d: List[Pair[Int, Str]]) {
+                     ^^^
+main.tiny:3:31: error[E003]: expected 2 type arguments, found 1
+    fn f(a: List, b: Int[Int], c: Pair[Int], d: List[Pair[Int, Str]]) {
+                                  ^^^^
+main.tiny:2:6: note: it is declared here
+    type Pair[A, B] { a: A, b: B }
+         ^^^^
+main.tiny:4:35: error[E001]: expected List[Pair[Str, Str]], found List[Pair[Int, Str]]
+        let x: List[Pair[Str, Str]] = d;
+                                      ^
+main.tiny:4:12: note: this type is expected
+        let x: List[Pair[Str, Str]] = d;
+               ^^^^
+main.tiny:5:26: error[E001]: expected List[Int], found List[Str]
+        let y = List.Cons(1, List.Cons("a", List.Nil));
+                             ^^^^
+main.tiny:1:21: note: it is declared here
+    enum List[T] { Nil, Cons(T, List[T]) }
+                        ^^^^
+main.tiny:8:36: error[E001]: expected Int, found Str
+    fn h[T, U](a: T, b: U) -> T { g(1, "a"); return b; }
+                                       ^^^
+main.tiny:7:15: note: the parameter is declared here
+    fn g[T](a: T, b: T) -> T { return a; }
+                  ^
+main.tiny:8:49: error[E001]: expected T, found U
+    fn h[T, U](a: T, b: U) -> T { g(1, "a"); return b; }
+                                                    ^
+main.tiny:8:27: note: the result is declared here
+    fn h[T, U](a: T, b: U) -> T { g(1, "a"); return b; }
+                              ^
+=== numbers of arguments, and what is missing
+type R[T] { x: T, y: Int }
+enum E { V(Int, Int), W }
+fn f(a: Int) -> Int { return f() + f(1, 2); }
+fn g() { E.V(1); E.W(1); R { x: 1 }; R { y: 1, y: 2, x: true }; }
+fn h(e: E) { match e { E.V(a) => { a + true; } E.W(_) => { } } }
+=== report
+main.tiny:3:30: error[E002]: expected 1 arguments, found 0
+    fn f(a: Int) -> Int { return f() + f(1, 2); }
+                                 ^
+main.tiny:3:4: note: it is declared here
+    fn f(a: Int) -> Int { return f() + f(1, 2); }
+       ^
+main.tiny:3:36: error[E002]: expected 1 arguments, found 2
+    fn f(a: Int) -> Int { return f() + f(1, 2); }
+                                       ^
+main.tiny:3:4: note: it is declared here
+    fn f(a: Int) -> Int { return f() + f(1, 2); }
+       ^
+main.tiny:4:12: error[E002]: expected 2 arguments, found 1
+    fn g() { E.V(1); E.W(1); R { x: 1 }; R { y: 1, y: 2, x: true }; }
+               ^
+main.tiny:2:10: note: it is declared here
+    enum E { V(Int, Int), W }
+             ^
+main.tiny:4:20: error[E002]: expected 0 arguments, found 1
+    fn g() { E.V(1); E.W(1); R { x: 1 }; R { y: 1, y: 2, x: true }; }
+                       ^
+main.tiny:2:23: note: it is declared here
+    enum E { V(Int, Int), W }
+                          ^
+main.tiny:4:26: error[E006]: field 'y' is missing
+    fn g() { E.V(1); E.W(1); R { x: 1 }; R { y: 1, y: 2, x: true }; }
+                             ^
+main.tiny:4:48: error[N001]: 'y' is defined twice
+    fn g() { E.V(1); E.W(1); R { x: 1 }; R { y: 1, y: 2, x: true }; }
+                                                   ^
+main.tiny:4:42: note: it is first defined here
+    fn g() { E.V(1); E.W(1); R { x: 1 }; R { y: 1, y: 2, x: true }; }
+                                             ^
+main.tiny:5:26: error[E002]: expected 2 arguments, found 1
+    fn h(e: E) { match e { E.V(a) => { a + true; } E.W(_) => { } } }
+                             ^
+main.tiny:2:10: note: it is declared here
+    enum E { V(Int, Int), W }
+             ^
+main.tiny:5:40: error[E001]: expected Int, found Bool
+    fn h(e: E) { match e { E.V(a) => { a + true; } E.W(_) => { } } }
+                                           ^^^^
+main.tiny:5:50: error[E002]: expected 0 arguments, found 1
+    fn h(e: E) { match e { E.V(a) => { a + true; } E.W(_) => { } } }
+                                                     ^
+main.tiny:2:23: note: it is declared here
+    enum E { V(Int, Int), W }
+                          ^
+=== types that stay open
+enum Option[T] { None, Some(T) }
+fn make[T]() -> Option[T] { return Option.None; }
+fn f() {
+    let a = Option.None;
+    make();
+    match Option.None { Option.Some(x) => { x.y; } Option.None => { } }
+    let b = Option.None;
+    b = Option.Some(b);
+}
+=== report
+main.tiny:4:20: error[E004]: a type cannot be inferred here; give the 'let' that holds the value a type
+        let a = Option.None;
+                       ^^^^
+main.tiny:5:5: error[E004]: a type cannot be inferred here; give the 'let' that holds the value a type
+        make();
+        ^^^^
+main.tiny:6:47: error[E005]: the type of the value must be known before a field of it is read
+        match Option.None { Option.Some(x) => { x.y; } Option.None => { } }
+                                                  ^
+main.tiny:8:9: error[E010]: expected Option[_], found Option[Option[_]]: the type would contain itself
+        b = Option.Some(b);
+            ^^^^^^
+main.tiny:7:9: note: it is declared here
+        let b = Option.None;
+            ^
+=== what is no value and what is no function
+--- main
+import other
+fn f() -> Int { let g = f; other; other.h; f = 1; f.x; f()(); 1(); "a"(2); return other.h(); }
+--- other
+fn h() -> Int { return 1; }
+=== report
+main.tiny:2:25: error[E008]: 'f' is not a value
+    fn f() -> Int { let g = f; other; other.h; f = 1; f.x; f()(); 1(); "a"(2); return other.h(); }
+                            ^
+main.tiny:2:28: error[E008]: 'other' is not a value
+    fn f() -> Int { let g = f; other; other.h; f = 1; f.x; f()(); 1(); "a"(2); return other.h(); }
+                               ^^^^^
+main.tiny:2:41: error[E008]: 'h' is not a value
+    fn f() -> Int { let g = f; other; other.h; f = 1; f.x; f()(); 1(); "a"(2); return other.h(); }
+                                            ^
+main.tiny:2:44: error[E011]: 'f' cannot be assigned to
+    fn f() -> Int { let g = f; other; other.h; f = 1; f.x; f()(); 1(); "a"(2); return other.h(); }
+                                               ^
+main.tiny:2:51: error[E008]: 'f' is not a value
+    fn f() -> Int { let g = f; other; other.h; f = 1; f.x; f()(); 1(); "a"(2); return other.h(); }
+                                                      ^
+main.tiny:2:56: error[E007]: this value cannot be called
+    fn f() -> Int { let g = f; other; other.h; f = 1; f.x; f()(); 1(); "a"(2); return other.h(); }
+                                                           ^
+main.tiny:2:63: error[E007]: this value cannot be called
+    fn f() -> Int { let g = f; other; other.h; f = 1; f.x; f()(); 1(); "a"(2); return other.h(); }
+                                                                  ^
+main.tiny:2:68: error[E007]: this value cannot be called
+    fn f() -> Int { let g = f; other; other.h; f = 1; f.x; f()(); 1(); "a"(2); return other.h(); }
+                                                                       ^^^
+=== every way needs a return
+fn a(x: Int) -> Int { if x > 1 { return 1; } }
+fn b(x: Int) -> Int { while true { return 1; } }
+fn c(x: Bool) -> Int { match x { true => { return 1; } false => { } } }
+fn d(x: Bool) -> Int { if x { return 1; } else if !x { return 2; } else { return 3; } }
+=== report
+main.tiny:1:46: error[E009]: the function can end without a return
+    fn a(x: Int) -> Int { if x > 1 { return 1; } }
+                                                 ^
+main.tiny:1:17: note: the result is declared here
+    fn a(x: Int) -> Int { if x > 1 { return 1; } }
+                    ^^^
+main.tiny:2:48: error[E009]: the function can end without a return
+    fn b(x: Int) -> Int { while true { return 1; } }
+                                                   ^
+main.tiny:2:17: note: the result is declared here
+    fn b(x: Int) -> Int { while true { return 1; } }
+                    ^^^
+main.tiny:3:71: error[E009]: the function can end without a return
+    fn c(x: Bool) -> Int { match x { true => { return 1; } false => { } } }
+                                                                          ^
+main.tiny:3:18: note: the result is declared here
+    fn c(x: Bool) -> Int { match x { true => { return 1; } false => { } } }
+                     ^^^
+=== matches that leave something out
+enum Option[T] { None, Some(T) }
+type P { x: Bool }
+enum Two { Both(Option[Bool], Bool) }
+fn f(a: Two, b: Int, c: Str, d: Bool, e: P) {
+    match a { Two.Both(Option.Some(true), _) => { } Two.Both(Option.None, false) => { } Two.Both(_, true) => { } }
+    match b { 1 => { } 2 => { } }
+    match c { "" => { } }
+    match d { true => { } }
+    match e { }
+    match a { Two.Both(Option.None, _) => { } }
+}
+=== report
+main.tiny:5:5: error[X001]: the match does not cover Two.Both(Option.Some(false), false)
+        match a { Two.Both(Option.Some(true), _) => { } Two.Both(Option.None, false) => { } Two.Both(_, true) => { } }
+        ^^^^^
+main.tiny:6:5: error[X001]: the match does not cover _
+        match b { 1 => { } 2 => { } }
+        ^^^^^
+main.tiny:7:5: error[X001]: the match does not cover _
+        match c { "" => { } }
+        ^^^^^
+main.tiny:8:5: error[X001]: the match does not cover false
+        match d { true => { } }
+        ^^^^^
+main.tiny:9:5: error[X001]: the match does not cover _
+        match e { }
+        ^^^^^
+main.tiny:10:5: error[X001]: the match does not cover Two.Both(Option.Some(_), _)
+        match a { Two.Both(Option.None, _) => { } }
+        ^^^^^
+=== arms that are never reached
+enum Option[T] { None, Some(T) }
+fn f(a: Option[Bool], b: Int, c: Str) {
+    match a { Option.Some(true) => { } Option.Some(_) => { } Option.Some(false) => { } _ => { } Option.None => { } }
+    match b { 1 => { } 01 => { } x => { } y => { } }
+    match c { "a" => { } "a" => { } _ => { } }
+}
+=== report
+main.tiny:3:62: error[X002]: this arm is never reached
+        match a { Option.Some(true) => { } Option.Some(_) => { } Option.Some(false) => { } _ => { } Option.None => { } }
+                                                                 ^^^^^^
+main.tiny:3:97: error[X002]: this arm is never reached
+        match a { Option.Some(true) => { } Option.Some(_) => { } Option.Some(false) => { } _ => { } Option.None => { } }
+                                                                                                    ^^^^^^
+main.tiny:4:24: error[X002]: this arm is never reached
+        match b { 1 => { } 01 => { } x => { } y => { } }
+                           ^^
+main.tiny:4:43: error[X002]: this arm is never reached
+        match b { 1 => { } 01 => { } x => { } y => { } }
+                                              ^
+main.tiny:5:26: error[X002]: this arm is never reached
+        match c { "a" => { } "a" => { } _ => { } }
+                             ^^^
+=== long lines are cut, and control characters are shown as blanks
+fn f() { let aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = 1; let	b = 1	+ true; let cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc = zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz; }
+=== report
+main.tiny:1:160: error[E001]: expected Int, found Bool
+    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = 1; let b = 1 + true; let cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+                                                                                                                            ^^^^
+main.tiny:1:315: error[N003]: unknown name 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz...'
+    ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc = zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
+                                                                                                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+=== limits
+enum Option[T] { None, Some(T) }
+fn a() { let x = ((((((((((((((((((1)))))))))))))))))); }
+fn b() { let x = (((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))); }
+fn c(x: Int) { x.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y; }
+fn d() { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { } } } } } } } } } } } } } } } } } }
+fn e() -> Int { return 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1; }
+fn f() {
+    let v0 = 1;
+    let v1 = Option.Some(v0);
+    let v2 = Option.Some(v1);
+    let v3 = Option.Some(v2);
+    let v4 = Option.Some(v3);
+    let v5 = Option.Some(v4);
+    let v6 = Option.Some(v5);
+    let v7 = Option.Some(v6);
+    let v8 = Option.Some(v7);
+    let v9 = Option.Some(v8);
+    let v10 = Option.Some(v9);
+    let v11 = Option.Some(v10);
+    let v12 = Option.Some(v11);
+    let v13 = Option.Some(v12);
+    let v14 = Option.Some(v13);
+    let v15 = Option.Some(v14);
+    let v16 = Option.Some(v15);
+    let v17 = Option.Some(v16);
+    let v18 = Option.Some(v17);
+    let v19 = Option.Some(v18);
+    let v20 = Option.Some(v19);
+    let v21 = Option.Some(v20);
+    let v22 = Option.Some(v21);
+    let v23 = Option.Some(v22);
+    let v24 = Option.Some(v23);
+    let v25 = Option.Some(v24);
+    let v26 = Option.Some(v25);
+    let v27 = Option.Some(v26);
+    let v28 = Option.Some(v27);
+    let v29 = Option.Some(v28);
+    let v30 = Option.Some(v29);
+    let v31 = Option.Some(v30);
+    let v32 = Option.Some(v31);
+    let v33 = Option.Some(v32);
+    let v34 = Option.Some(v33);
+    let v35 = Option.Some(v34);
+    let v36 = Option.Some(v35);
+    let v37 = Option.Some(v36);
+    let v38 = Option.Some(v37);
+    let v39 = Option.Some(v38);
+    let v40 = Option.Some(v39);
+    let v41 = Option.Some(v40);
+    let w0 = 1;
+    let w1 = Option.Some(w0);
+    let w2 = Option.Some(w1);
+    let w3 = Option.Some(w2);
+    let w4 = Option.Some(w3);
+    let w5 = Option.Some(w4);
+    let w6 = Option.Some(w5);
+    let w7 = Option.Some(w6);
+    let w8 = Option.Some(w7);
+    let w9 = Option.Some(w8);
+    let w10 = Option.Some(w9);
+    let w11 = Option.Some(w10);
+    let w12 = Option.Some(w11);
+    let w13 = Option.Some(w12);
+    let w14 = Option.Some(w13);
+    let w15 = Option.Some(w14);
+    let w16 = Option.Some(w15);
+    let w17 = Option.Some(w16);
+    let w18 = Option.Some(w17);
+    let w19 = Option.Some(w18);
+    let w20 = Option.Some(w19);
+    let w21 = Option.Some(w20);
+    let w22 = Option.Some(w21);
+    let w23 = Option.Some(w22);
+    let w24 = Option.Some(w23);
+    let w25 = Option.Some(w24);
+    let w26 = Option.Some(w25);
+    let w27 = Option.Some(w26);
+    let w28 = Option.Some(w27);
+    let w29 = Option.Some(w28);
+    let w30 = Option.Some(w29);
+    let w31 = Option.Some(w30);
+    let w32 = Option.Some(w31);
+    let w33 = Option.Some(w32);
+    let w34 = Option.Some(w33);
+    let w35 = Option.Some(w34);
+    let w36 = Option.Some(w35);
+    let w37 = Option.Some(w36);
+    let w38 = Option.Some(w37);
+    let w39 = Option.Some(w38);
+    let w40 = Option.Some(w39);
+    let w41 = Option.Some(w40);
+    v40 == w40;
+    v41 == w41;
+}
+=== report
+main.tiny:3:37: error[P002]: the nesting is deeper than 20 levels
+    fn b() { let x = (((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))); }
+                                        ^
+main.tiny:4:53: error[P002]: the nesting is deeper than 20 levels
+    fn c(x: Int) { x.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y.y; }
+                                                        ^
+main.tiny:5:103: error[P002]: the nesting is deeper than 20 levels
+    fn d() { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { if true { } } } } } } } } } } } } } } } } } }
+                                                                                                          ^^^^
+main.tiny:6:98: error[P002]: the nesting is deeper than 20 levels
+    fn e() -> Int { return 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1; }
+                                                                                                     ^
+main.tiny:93:12: error[E012]: the type is deeper than 40 levels or too large
+        v41 == w41;
+               ^^^
+=== the names of an arm end with it, and the first byte of a second file
+--- main
+import other
+fn f() {
+    match 1 {
+        1 => { let inside = 1; }
+        named => { named; inside; }
+    }
+    named;
+}
+--- other
+} fn g() {}
+=== report
+main.tiny:5:27: error[N003]: unknown name 'inside'
+            named => { named; inside; }
+                              ^^^^^^
+main.tiny:7:5: error[N003]: unknown name 'named'
+        named;
+        ^^^^^
+other.tiny:1:1: error[P001]: expected 'fn', 'type', 'enum' or 'import', found '}'
+    } fn g() {}
+    ^
+=== a message shows what the later arguments have settled, too
+--- main
+type Pair[A, B] { a: A, b: B }
+enum Option[T] { None, Some(T) }
+fn take(pair: Pair[Int, Option[Str]]) {}
+fn f() {
+    take(Pair { a: true, b: Option.None });
+}
+=== report
+main.tiny:5:10: error[E001]: expected Pair[Int, Option[Str]], found Pair[Bool, Option[Str]]
+        take(Pair { a: true, b: Option.None });
+             ^^^^
+main.tiny:3:9: note: the parameter is declared here
+    fn take(pair: Pair[Int, Option[Str]]) {}
+            ^^^^

@@ -1,15 +1,22 @@
 # Tooling design: the `crank` command, manifest, lockfile, profiles, tests, formatter and compiler library
 
-Status: design, 2026-12-10. Branch `docs/tooling-design`, from `origin/dev` at 3db5a65.
-Docs only; nothing here is implemented unless a file:line says so.
-Built from T-8: `build.json` for hosted native and Wasm builds (`crank_lang/backends/c/build_facts.py`,
-`tests/test_build_facts.py`). Not built: the lock digest and `locked`, `--reproduce-check`, E817.
+Status: partly built.
 
-It supersedes sections 1 to 3 of `docs/TOOLING-SELFHOST-PLAN.md` (branch
-`docs/design-tooling`) where they conflict with the owner decisions of
-2026-12-10: collections instead of dependency names, no registry, qualified
-imports, one failure rule, one memory bound. Debug information, the
-documentation generator and the self-hosting stages of that plan stand.
+- Built: the `crank` command (T1), `crank.toml` with `[package]`, `[collections]`, `[build]` and
+  `[target]` ([build defaults](../reference/build-defaults.md)), `crank.lock` and `crank sbom` (T4),
+  offline builds (T5), test blocks on four backends (T7), property tests with
+  [`core:property`](../reference/property.md) (T8), `crank fmt` and `crank fix` (T9), `crank lsp`,
+  and `build.json` with `--reproduce-check` and E817.
+- Not built: the `[test]` table, `crank env`, the `vendor:` checks E811 and E812, and the compiler
+  as a library (T10, `core:crank`).
+
+Written 2026-12-10 from `origin/dev` at 3db5a65. It supersedes sections 1 to 3 of the first tooling
+plan of that day, which never reached `dev`, where they conflict with the owner decisions of
+2026-12-10: collections instead of dependency names, no registry, qualified imports, one failure
+rule, one memory bound.
+
+Debug information, the documentation generator and the self-hosting stages of
+that plan stand.
 
 Every claim about current behaviour cites file:line in this tree, or
 `branch:file` for a queued branch. Claims about other languages carry a URL.
@@ -47,7 +54,7 @@ collections. Transitive dependency solving remains proposed.
 | --- | --- |
 | Performance beating C, Rust, Go, Zig | No tooling feature adds an instruction to a program that does not use it. Lock verification, tests and `core:testing` are absent from a normal build artifact. Tooling's own time is measured with `crank profile --compiler` (`crank.py:247`). |
 | Safety | A build reads only pinned bytes from outside the project; `unsafe` in a pinned root is visible at the root manifest (E805). |
-| Zero cost when unused | A project with no `crank.toml` and no named root never looks for one (`feat/collections:docs/COLLECTIONS.md:114-116`). No lock, no hashing. |
+| Zero cost when unused | A project with no `crank.toml` and no named root never looks for one (`docs/reference/collections.md`). No lock, no hashing. |
 | Explicit allocators and capabilities | Tests get no ambient authority. `core:crank` functions take an arena argument. No tool reads the environment for behaviour. |
 | One `try` failure rule | A test fails at the `try` line that failed. Library APIs in `core:crank` and `core:testing` return `E!T` at the call that can fail; nothing is sticky. |
 | Qualified calls | `testing.next_i32(r, 0, 9)`, `parser.parse_file(arena, tokens)`. No `r.next()`. |
@@ -59,7 +66,7 @@ collections. Transitive dependency solving remains proposed.
 | --- | --- | --- |
 | Command | `./crank <command> FILE`; commands `run check test ast tokens ir effects build call verify profile demo play playground` | `crank.py:203-255` |
 | Imports | selective only, `import module.path.{a,b}`; resolved beside the importer, then bundled `core.*` | `SPEC.md:52-53`, `SPEC.md:528`, `crank_lang/frontend/modules.py:117-129`, `crank_lang/frontend/modules.py:241-242` (E203) |
-| Collections | `import "core:text"`, `--collection NAME=DIR`, `[collections]` in `crank.toml`, implicit `project:` | queued: `feat/collections:docs/COLLECTIONS.md:93-116`, `feat/collections:crank.py:200-202` |
+| Collections | `import "core:text"`, `--collection NAME=DIR`, `[collections]` in `crank.toml`, implicit `project:` | queued: `docs/reference/collections.md`, `feat/collections:crank.py:200-202` |
 | Manifest | only the `[collections]` table, on `feat/collections`; nothing on `dev` | as above |
 | Lockfile | none. Native foreign objects are hashed and re-checked after staging | `crank_lang/backends/c/native_build.py:295-322`, `crank_lang/backends/c/native_build.py:477-489` |
 | Source snapshots | a build records SHA-256 of each source text it read | `crank_lang/backends/c/backend.py:1607` |
@@ -136,7 +143,7 @@ https://doc.rust-lang.org/cargo/reference/build-scripts.html).
 ## 2. `crank.toml` and collection roots (T2, T3)
 
 Found by walking up from the entry file, as `feat/collections` already does
-for `[collections]` (`feat/collections:docs/COLLECTIONS.md:100`). TOML 1.0.
+for `[collections]` (`docs/reference/collections.md`). TOML 1.0.
 
 ```toml
 [package]
@@ -179,14 +186,14 @@ Rules:
 3. The manifest is read only when a command needs it: a named root, a target
    name, no FILE argument, or `crank test`/`lock`/`env`. `crank build file.crk`
    on a file with only `base:`/`core:` imports does no manifest I/O, keeping
-   the property at `feat/collections:docs/COLLECTIONS.md:114-116`.
+   the property at `docs/reference/collections.md`.
 4. Every value that changes an artifact joins the session key next to
-   `DependencyManifest.collections` (`feat/collections:docs/COLLECTIONS.md:290-294`).
+   `DependencyManifest.collections` (`docs/reference/collections.md`).
 5. There is no `[dependencies]` table, no version field and no URL the
    tool acts on. A root may carry `origin = "<url>#<revision>"` in the lock as
    a note for humans (section 3); the tool never opens it.
 6. A package is the tree under one root. `pub(package)` keeps its meaning
-   from `feat/collections:docs/COLLECTIONS.md:297-299`.
+   from `docs/reference/collections.md`.
 
 Compared: Cargo.toml and go.mod name versions and let the tool resolve and
 download (https://doc.rust-lang.org/cargo/reference/manifest.html,
@@ -206,7 +213,7 @@ content is pinned.
 | --- | --- | --- |
 | `project:` | nothing; it is the code under edit | version control already tracks it |
 | `base:`, `core:` | the compiler identity (commit and source digest) recorded in the lock header | they ship with the compiler |
-| `vendor:<binding>` | its `vendor.toml` file list (`feat/collections:docs/COLLECTIONS.md:187-223`) **and** the digest of that `vendor.toml` in the lock | the file list pins the bytes; the lock pins the list |
+| `vendor:<binding>` | its `vendor.toml` file list (`docs/reference/collections.md`) **and** the digest of that `vendor.toml` in the lock | the file list pins the bytes; the lock pins the list |
 | every named root | per-file SHA-256 in the lock | it is code from outside the project |
 
 ### Format
@@ -313,12 +320,12 @@ mode to fall back to.
 ## 4. Build profile selection (T6)
 
 Semantics of the three profiles are fixed in
-`docs/memory-design:docs/MEMORY-DESIGN.md:204-253`. This section decides only
+`docs/design/memory-design.md`. This section decides only
 how one is chosen.
 
 1. Selection: `--profile`, else `[target.<name>] profile`, else
    `[build] profile`, else `hosted`. Never the environment, matching
-   MEMORY-DESIGN ("No profile is read from the environment").
+   docs/design/memory-design.md ("No profile is read from the environment").
 2. `bounded` requires a memory limit from the flag or the manifest: E810 when
    absent, and E810 when `--memory-limit` and `--wasm-memory-pages` are both
    given and disagree. The limit is written with units (`64MiB`); a bare
@@ -472,7 +479,7 @@ compare; that is the point of Crank's runner.
 2. It prints from the lossless token stream (`crank_lang/frontend/frontend.py:370`) and the
    AST's nesting. It may change whitespace and line breaks only.
 3. Acceptance contract, checked for every fixture in the tree, from
-   `docs/design-tooling:docs/TOOLING-SELFHOST-PLAN.md` section 2:
+   section 2 of the first tooling plan:
    (a) the non-whitespace token sequence of `fmt(s)` equals that of `s`;
    (b) `fmt(fmt(s)) == fmt(s)`; (c) the lowered IR of `fmt(s)` equals that
    of `s`.
@@ -562,7 +569,7 @@ Go split and rejects configuration.
 
 ### `core:crank/*`
 
-Module list as in `feat/collections:docs/COLLECTIONS.md:225-240`: `token`,
+Module list as in `docs/reference/collections.md`: `token`,
 `lexer`, `ast`, `parser`, later `ir`. Rules added here:
 
 1. Every function that stores results takes the arena that will hold them
@@ -602,7 +609,7 @@ Module list as in `feat/collections:docs/COLLECTIONS.md:225-240`: `token`,
 1. Stage 1 is Python and drives the real checker through one
    `SemanticSession` (`crank_lang/incremental/semantic_session.py:132`) with an overlay of unsaved
    buffers keyed by content hash, as planned in
-   `docs/design-tooling:docs/TOOLING-SELFHOST-PLAN.md` section 1. Requests:
+   section 1 of the first tooling plan. Requests:
    diagnostics, definition, hover, document symbols, formatting.
 2. Definition and hover come from an opt-in index sink in the checker. When
    the sink is absent the checker does no extra work, so `crank build` cost
@@ -664,7 +671,7 @@ certification or safety-standard rules.
 | Manifest, lock, collections | resolved in the loader before any backend; identical for all four | same | same | same |
 | Lock verification cost in the artifact | none | none | none | none |
 | `hosted` | default | default | default | default |
-| `bounded` | live-byte counter in the allocation model (MEMORY-DESIGN, to build) | counter in `uni_allocate`, compiled only under `bounded` (to build) | initial pages = maximum pages (exists) | same (exists) |
+| `bounded` | live-byte counter in the allocation model (docs/design/memory-design.md, to build) | counter in `uni_allocate`, compiled only under `bounded` (to build) | initial pages = maximum pages (exists) | same (exists) |
 | `freestanding` | E809 | E809 today (`crank_lang/backends/shared/resource_profile.py:27`) | supported, artifact verified (`crank_lang/backends/shared/resource_profile.py:325`) | supported |
 | Unit test entry | call the test function in process, fresh interpreter per test | one `tests` executable per module: `tests --run <index> [--seed S --size N]`, one child process per test so a trap ends only that test; replaces one Python `crank call` process per test (`crank.py:346`) | one module, one fresh instance per test under the existing Node host (`runtime/js/wasm-call.mjs`) | same host, module from the direct emitter; exports `__test_<i>` as today (`crank_lang/backends/direct_wasm/direct_wasm.py:352`) |
 | Property test | runner loops over seeds in Python, calling the test with a fresh `Random` | seed and size passed as two `u64` scalars to an exported adapter that builds the `Random` and calls the test; scalar-only exports are kept (`SPEC.md:328`) | same adapter as a Wasm export | same |
@@ -677,7 +684,7 @@ certification or safety-standard rules.
 
 ## Diagnostic codes
 
-`docs/design-order:docs/DESIGN-ORDER.md` reserves E800-E819 for packages
+`docs/design/design-order.md` reserves E800-E819 for packages
 and tooling. This design uses the block as follows, and the registry on
 `docs/design-order` records the same allocation.
 
@@ -727,7 +734,7 @@ reports no increase on the six benchmark programs.
 | T-6 | `[build]`, `[target.*]`, `[test]`, `[package]`; E800, E809, E810; session-key fields | `feat/collections`, `feat/memory-limit` merged | rejection fixtures for each code; a build with no manifest performs zero manifest `stat` calls (counted with `strace -c -e trace=newfstatat,openat` filtered on `crank.toml`) |
 | T-7 | `crank lock`, verification on read, `--unlocked`, E802, E805 | T-6 | one byte changed in a pinned file gives E802 naming it; compiler phase time for a program with a 50-file pinned root rises by less than the SHA-256 time of those files, measured with `profile --compiler` |
 | T-8 | `build.json`, `-ffile-prefix-map`, `--reproduce-check`, E817; CI grep for network modules | T-2 | `--reproduce-check` passes for the six benchmark programs on native, Clang Wasm and Direct Wasm from two checkout paths; instruction-neutral |
-| T-9 | `crank fmt` with contracts (a), (b), (c) | none | all three contracts hold for every `.crk` file under `examples/`, `tests/pass/`, `core/`, `selfhost/`; formatting the tree itself waits for a quiet point (DESIGN-ORDER D6.2) |
+| T-9 | `crank fmt` with contracts (a), (b), (c) | none | all three contracts hold for every `.crk` file under `examples/`, `tests/pass/`, `core/`, `selfhost/`; formatting the tree itself waits for a quiet point (docs/design/design-order.md D6.2) |
 | T-10 | `crank fix` with rules `imports`, `visibility`, `method-calls`, `sort-imports`; E816 | T-9, `feat/collections` | after each rule, lowered IR of every fixture is unchanged and the matching warning count is zero |
 | T-11 | Vendor verification: `vendor.toml` check, E811, E812, SKIP on other backends | T-7, a first real binding | tamper fixture gives E811; the binding's tests pass native and print SKIP elsewhere |
 | T-12 | `crank lsp` stage 1 with index sink | T-9 | diagnostics latency on the 10k-line program recorded; build with sink absent is neutral in `profile --compiler` |

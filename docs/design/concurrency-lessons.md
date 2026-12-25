@@ -1,10 +1,13 @@
 # Concurrency lessons from Erlang/OTP and Go
 
-Status: **research and design review, no code.** This document reviews
-[docs/design/concurrency-design.md](concurrency-design.md) (as of 98f9f25) against
-Erlang/OTP and Go. It does not change that document; section 4 lists the
-edits it proposes, each with the section it touches. Nothing here is
-measured. Numbers quoted from other systems are theirs, with the source.
+Status: built.
+
+- Built: its edits P1 to P16 were accepted into [the concurrency design](concurrency-design.md),
+  whose status says which of them are in the compiler.
+
+Research and design review, 2026-12-10, without code. It reviews the concurrency design as of
+98f9f25 against Erlang/OTP and Go. Nothing here is measured. Numbers quoted from other systems are
+theirs, with the source.
 
 Source marking: a claim followed by a reference such as [E3] was checked
 against that primary source on 2026-12-10 (list in section 6). A claim

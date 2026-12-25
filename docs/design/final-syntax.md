@@ -1,11 +1,16 @@
 # Final syntax: one readable form for Crank 1.0 (decided)
 
-Status: owner decisions of 2026-12-17 applied; the compiler is unchanged. Examples
-are in the final form; *(not built)* marks a feature missing even today. Inputs:
+Status: partly built.
+
+- Built: the names of section 3 (#211, #214), named traps in tests, `Hash` from fields (#260) and
+  runtime views (#256), which are spelled `ref dyn Writer` and not `ref dynamic Writer`.
+- Not built: `keeps` for a callback that C retains.
+
+The owner decided these forms on 2026-12-17. SPEC.md states the syntax of today. Inputs:
 [SPEC.md](../../SPEC.md), the [agent quick reference](../reference/agent-quick-reference.md),
-[syntax ergonomics](syntax-ergonomics.md) (approved 2026-12-12), the core depth
-design on branch `docs/phases-a-f`, a naming audit of `base/` and `core/`, and
-a read test in which fresh haiku and sonnet readers explained unseen snippets.
+[syntax ergonomics](syntax-ergonomics.md) (approved 2026-12-12), the [core depth
+design](core-depth-design.md), a naming audit of `base/` and `core/`, and a read test in which fresh
+haiku and sonnet readers explained unseen snippets.
 
 ## 1. Principles
 
@@ -105,9 +110,9 @@ impl Shape for Square {
 
 type Point { x: i32, y: i32 }
 impl Equal for Point from fields          // field by field
-impl Hash for Point from fields       // (not built)
+impl Hash for Point from fields
 
-fn log_line(out: ref dynamic Writer, line: []u8) -> io.Error!void {   // (not built)
+fn log_line(out: ref dynamic Writer, line: []u8) -> io.Error!void {   // built as `ref dyn Writer`
     try Writer.write(out, line)
 }
 ```
@@ -277,7 +282,7 @@ fn at(values: []i32, index: usize) -> i32 { return values[index] }
 
 test "plain test" { assert_equal(1 + 1, 2) }
 
-test "out of bounds traps" traps index_out_of_bounds {   // (not built) today R004
+test "out of bounds traps" traps index_out_of_bounds {
     let values = [2]i32 { 1, 2 }
     print(at(view(values), 5))
 }
@@ -303,7 +308,7 @@ does not change; only library and builtin names do.
 | `load_le`, `store_le` | `load_little_endian`, `store_little_endian` | cryptic | yes |
 | `buffer_push(...)`, `buffer_reserve(...)` | `buffer.push(...)`, `buffer.reserve(...)` | builtins follow the `module.f` rule | yes |
 | `traps R004` | `traps index_out_of_bounds` | a code says nothing to a reader | yes, tests only |
-| `ref any Writer` / `dyn` (design) | `ref dynamic Writer` | read test: `any` 0/2; `dyn` 2/2 only for Rust readers | not built |
+| `ref any Writer` / `dyn` (design) | `ref dynamic Writer` | read test: `any` 0/2; `dyn` 2/2 only for Rust readers | built as `ref dyn Writer` (#256) |
 | `E!T`, `E!void` | keep | frequent and short; `fails` is too verbose | no |
 | `'0'..='9'`, `0..n`, `s[1..3]` | keep | frequent, short, learned | no |
 | `catch \|why\| { }` | keep | reads "catch, as why"; no clash with `catch Point { x: 0 }` | no |

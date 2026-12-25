@@ -1,7 +1,16 @@
 # Core depth: derive, dyn, unsafe aliasing and Wasm threads (design)
 
-Status: proposal, 2026-12-17, design only. Phase B (depth of the language
-core, which `base:`, `core:` and `vendor:` all build on).
+Status: partly built.
+
+- Built: `impl TRAIT for T from fields` (#219, #260; SPEC.md "Static traits"), `ref dyn` and `mut
+  dyn` (#256, #257; SPEC.md "Borrowed trait parameters"), the author contract of section 3 (SPEC.md
+  "base:c types, pointers and callbacks"), and parallel tasks on [Wasm
+  workers](../reference/wasm-workers.md) with their own command.
+- Not built: an owning `dyn`, a checked shadow map of loans for raw pointers, `keeps` for a callback
+  that C retains, and threads in ordinary Wasm builds.
+
+Written 2026-12-17 for phase B (depth of the language core, which `base:`, `core:` and `vendor:` all
+build on). "State" paragraphs describe that date.
 
 It builds on decisions already written down and does not reopen them:
 static traits with qualified calls (SPEC.md "Static traits"), runtime trait
@@ -109,10 +118,11 @@ Readers are models that know Rust, so this measures agents, not people.
 
 ## 2. `dyn`: runtime trait views (G3)
 
-**State.** generics-design G3 already fixes the cost of a runtime trait
+**State.** Built since: SPEC.md "Borrowed trait parameters". When this was written,
+none of it was. generics-design G3 already fixes the cost of a runtime trait
 view: two words, one lean read-only vtable per (trait, type) pair actually
 coerced, one load plus one indirect call per call, no downcast, owning form
-deferred. None of it is built.
+deferred.
 
 **Spelling (G3's `dyn` kept; read test above).**
 
@@ -219,8 +229,10 @@ retention remain open design questions.
 
 ## 4. Parallel tasks on Wasm
 
-**State.** `--threads` is native only; every Wasm build runs tasks
-sequentially and `thread.pool` fails with an ordinary error there
+**State.** Built since, as a separate runner: [Wasm workers](../reference/wasm-workers.md).
+An ordinary Wasm build still runs tasks in order. On 2026-12-17:
+`--threads` was native only; every Wasm build ran tasks
+sequentially and `thread.pool` failed with an ordinary error there
 (shared-atomics-design status line; concurrency-design 5.2 "Wasm without
 threads"). The Clang Wasm design for threads exists (shared memory,
 per-thread shadow stack, allocator lock, host "start worker" import in the
@@ -246,6 +258,8 @@ each with differential tests against native `--threads` results.
    concurrency-design D4-5 already allows.*
 
 ## Order
+
+Steps 1 to 3 are built. For step 4 see the state in section 4.
 
 1. Full-word trait names, then `from fields` impls (Equal, Hash, Ordered, Describe)
    with the one `==` rule: needed by `core:` maps and sorting.

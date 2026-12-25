@@ -1,11 +1,19 @@
 # Generics design: inference, integer parameters, dyn, closures, code size
 
-Status: design, 2026-12-10. Docs only. It completes the generics story that
-[docs/reference/generic-functions.md](../reference/generic-functions.md) and SPEC.md "Concrete generic
-data" start, and it sits on top of the traits and closures design
-(`docs/TRAITS-DESIGN.md` on `docs/design-traits`, "D1" below). Where D1 already
-decided a rule this document cites it and does not restate it; where this
-document changes D1 it says so in section 9.
+Status: partly built.
+
+- Built: inference of type arguments (#148) with `crank check --explain-generics`, function values,
+  closures ([their own page](closures-design.md)), `ref dyn` and `mut dyn` with upcasts (#256 and
+  later, [borrowed dispatch](../reference/borrowed-dispatch.md)), the refusal of endless copies E183
+  in place of a fixed limit, and C callbacks.
+- Not built: integer parameters on records and enums (G2), size warnings W360 and W361, merging
+  equal bodies in Direct Wasm (S5), and an owning `dyn` (S9).
+
+Written 2026-12-10. It completes the generics story that [generic
+functions](../reference/generic-functions.md) and SPEC.md "Concrete generic data" start, and it sits
+on top of the traits and closures design of the same day ("D1" below), which never reached `dev`;
+SPEC.md "Static traits" is its result. Where D1 already decided a rule this document cites it and
+does not restate it; where this document changes D1 it says so in section 9.
 
 Sections are numbered G1-G6. Owner decisions that bind every section: one
 failure rule (`try` on the line that can fail), calls are qualified (no
@@ -182,7 +190,7 @@ callable through `dyn` (D1 E228).
 
 **Rule G3.6 (owning erasure, deferred slice).** When it lands it is
 `try dyn_in(Trait, mut allocator, move value)`: it allocates, so it is
-`try` at that line and names its allocator (D1 E231; MEMORY-DESIGN D3).
+`try` at that line and names its allocator (D1 E231; docs/design/memory-design.md D3).
 Its vtable is a second table kind with size, alignment and destructor
 ahead of the methods; borrowed views keep the lean table.
 
@@ -299,7 +307,7 @@ or invalidate their emitted C.
 
 ## G6. Callbacks and C
 
-INTEROP-DESIGN section 3 decides the boundary: `extern "C" fn` with a body,
+docs/design/interop-design.md section 3 decides the boundary: `extern "C" fn` with a body,
 `CFn(fn(...) -> R)`, `c_fn(name)`, user data through `MutPtr(Opaque)`,
 E215, native only (E212). This section fixes how G3-G4 meet it.
 
@@ -338,7 +346,7 @@ parameters on the callback itself are E215.
 
 **Rule G6.4 (errors).** A callback cannot return `E!T`; a fallible body
 handles the failure and reports through its user data or a C status value.
-A trap aborts (INTEROP-DESIGN section 3).
+A trap aborts (docs/design/interop-design.md section 3).
 
 **Rule G6.5 (Wasm).** The function table that G4.1 and G3 need on the Wasm
 backends is neither exported nor imported, and a table index never appears
@@ -405,7 +413,7 @@ body-wide inference (non-local).
 | Traits, `feat/traits-2` and D1 | **Amendments this document asks of D1:** (a) its examples call `item.equal(wanted)` and `s.area()`; under the owner's qualified-call decision they are `Equal.equal(item, wanted)` and `Shape.area(s)` (G3.1). (b) `Fn`/`FnMut`/`FnOnce` become one `Fn` with the receiver mode (G4.6). (c) D1-5's `impl Trait` exception is absorbed by G1.1. (d) `ref dyn Fn` has no vtable (G4.4). Bounds (`where T: Equal`) are checked after G1 fixes `T`; inference never searches impls |
 | Memory, `docs/memory-design` | D3 (explicit allocator arguments) is why G3.6 takes `mut allocator` and why a closure cannot own authority (G4.7). D6/D7 (one failure rule) is why owning erasure is `try` at its line and nothing else in G3-G4 can fail. `--memory-limit` bounds data; vtables and the function table are static and outside it |
 | Concurrency, `docs/concurrency-design` | `spawn` keeps taking a direct call to a named function (E301; docs/design/concurrency-design.md:139-142). A generic function is spawnable once G1/G5 resolve it to an instance (its decision 10). Closures, `fn` values and `dyn` views are not spawnable and not channel payloads until a later slice applies E230 and E304 to every capture |
-| Collections, `feat/collections` | Calls stay `namespace.function(...)`; G1 removes the repeated type arguments (`map.get(mut m, key)` for `map.get(K, V, mut m, key)`). G4.2 keeps E295's reserved syntax unambiguous. G2 gives `base:` fixed-capacity containers (`Ring(T, N)`, inline small buffers) with no allocator. New library code puts comptime parameters first, then `allocator` (MEMORY-DESIGN D3 naming), then values |
+| Collections, `feat/collections` | Calls stay `namespace.function(...)`; G1 removes the repeated type arguments (`map.get(mut m, key)` for `map.get(K, V, mut m, key)`). G4.2 keeps E295's reserved syntax unambiguous. G2 gives `base:` fixed-capacity containers (`Ring(T, N)`, inline small buffers) with no allocator. New library code puts comptime parameters first, then `allocator` (docs/design/memory-design.md D3 naming), then values |
 | Handles, D2 | A `ref dyn` view or borrowing closure stored in a record makes it a view-carrying record (E245 rules). Ids and handles are ordinary type arguments |
 | Interop, `docs/design-interop` | G6. No new code; E215 gains the cases in G6.1 and G6.3 |
 | Module layout | `Fn` is a built-in trait of `base:`; nothing here needs the OS. Generic instances keep their template's defining module for visibility and authority (SPEC.md:552-553) |
@@ -421,7 +429,7 @@ body-wide inference (non-local).
 | `ref dyn Fn` | (environment, function) | `struct { const void *env; R (*call)(const void*, A); }` | same C | two `i32`: environment address, table index |
 | Closure, static | record plus function | record plus `static` function with the environment as first parameter | same C | record plus function; direct `call` |
 | G5.5 merging | not applicable | toolchain | toolchain | new pass over finished function bodies |
-| C callbacks | E212 | INTEROP-DESIGN section 3 | E212 | E212 |
+| C callbacks | E212 | docs/design/interop-design.md section 3 | E212 | E212 |
 
 Trap parity: a signature mismatch at `call_indirect` cannot occur because
 the checker fixes one signature per `fn` type and per trait method; the
@@ -444,7 +452,7 @@ every existing benchmark's instruction count unchanged, checked with
 | S6 | `ref dyn Trait`, G3.1-G3.5 (D1 slice 6) | traits slices 1-2, S4 | Per-call cost = static call + one load + one indirect call, shown by `tools/profiling/wasm_instruction_profile.py` on a 1M-call loop; no vtable symbol in programs without `dyn(` |
 | S7 | Closures, G4.3-G4.8, E362 (D1 slice 7) | traits slices 1-2, S1 | `each(items, ref fn [mut sum] ...)` executes the same instruction count as the hand-written loop on native and Direct Wasm; `crank_lang/tooling/alloc_profile.py` reports zero allocations for every closure fixture |
 | S8 | G6 callback rules in E215; `qsort` fixture with user data | interop callbacks slice | Fixture passes on native; the other three backends report E212; the E215 negative fixtures cover each case of G6.1 and G6.3 |
-| S9 | Owning erasure G3.6 | S6, S7, MEMORY-DESIGN D3 | Only if a library slice needs it; allocation count equals the number of `dyn_in` calls |
+| S9 | Owning erasure G3.6 | S6, S7, docs/design/memory-design.md D3 | Only if a library slice needs it; allocation count equals the number of `dyn_in` calls |
 
 S1, S2 and S4 are independent and can start now. No estimate in this table
 has been measured; every exit names the tool that will measure it.

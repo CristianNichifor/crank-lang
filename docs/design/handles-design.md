@@ -1,13 +1,22 @@
 # Handles, boxes and stored views: design
 
-Status: design only. Nothing here is implemented. It answers ROADMAP "Next
-actions" item 5 (binary-trees needs "checked handles or arena pointers") and
-the stored-view restriction E120.
+Status: partly built.
 
-Sources read: ROADMAP.md, docs/PRINCIPLES.md (branch `docs/principles`),
-SPEC.md, core/pool.crk, the POOL, ARENAS, ALLOCATION-DOMAINS-DESIGN and
-BORROWED-RESULTS-DESIGN docs, and binary-trees `main.{uni,c}`.
-docs/BORROWED-KEY-MAP.md does not exist on `dev`.
+- Built: `Slab(T)` and `Id(T)` with the brand rules, the removed bounds check and the niche enum
+  layout (slices 1 to 3 and 7; #81, SPEC.md "Slabs and ids"), [records that hold
+  views](../reference/stored-views.md) (part of slice 6), and [`core:box`](../reference/box.md)
+  (#276, SPEC.md "Owning boxes"), a library type over one buffer slot.
+- Not built: a type that contains itself through a box (E121 today; use `Id`), the typed 8-byte
+  `Handle(T)` of slice 5 (`core:pool` keeps its untyped handle with a pool id), `arena_put` and
+  `arena_box`, and sibling brands (slice 8).
+
+Written 2026-12-10. It answers two needs of that day: binary-trees needed "checked handles or arena
+pointers", and stored views were refused (E120).
+
+Sources read: ROADMAP.md, the [project principles](https://github.com/CristianNichifor/crank-lang/blob/344aa097bcbb68c98ec797359dd0f2f747e9d091/docs/PRINCIPLES.md),
+SPEC.md, core/pool.crk, the pages on [pools](../reference/pool.md), [arenas](../reference/arenas.md),
+[allocation domains](allocation-domains-design.md) and [borrowed results](borrowed-results-design.md),
+and binary-trees `main.{uni,c}`.
 
 **Dependency:** D6, self-hosting the compiler (ROADMAP phase 6), consumes
 this design for its AST and type graph; see section 5.

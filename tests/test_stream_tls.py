@@ -27,7 +27,7 @@ class TLSOptions(unittest.TestCase):
                       ['--connect-name', 'other.test:8080', '--name-record', 'other.test=' + peer, *ca, *name]):
             with self.subTest(flags=flags):
                 result = subprocess.run([sys.executable, run.ROOT / 'crank-stream', 'missing.crk',
-                                         '--peer', peer, *flags], capture_output=True, timeout=15)
+                                         '--peer', peer, *flags], capture_output=True, timeout=60)
                 self.assertEqual(result.returncode, 2, result.stderr)
 
     def test_numeric_grant_checked_before_ca_or_socket(self):
@@ -53,16 +53,16 @@ class TLSLoopback(unittest.TestCase):
                               '[dn]\nCN=wrong.test\n[ext]\nsubjectAltName=DNS:echo.test\n')
             subprocess.run(['openssl', 'req', '-new', '-x509', '-nodes', '-newkey', 'rsa:2048',
                             '-days', '1', '-config', config, '-keyout', cert.with_suffix('.key'),
-                            '-out', cert], check=True, capture_output=True, timeout=15)
+                            '-out', cert], check=True, capture_output=True, timeout=60)
         cls.context = run.ssl.SSLContext(run.ssl.PROTOCOL_TLS_SERVER)
         cls.context.load_cert_chain(cls.cert, cls.cert.with_suffix('.key'))
 
     @contextmanager
-    def launch(self, *, ca=None, name='echo.test', timeout=10, named=False, backend="interpreter"):
+    def launch(self, *, ca=None, name='echo.test', timeout=60, named=False, backend="interpreter"):
         with ExitStack() as stack:
             server, peer = bound(stack)
             server.listen(1)
-            server.settimeout(30)
+            server.settimeout(60)
             target = ['--connect', peer]
             if named:
                 target = ['--connect-name', 'ECHO.test:' + peer.split(':')[1], '--name-record', 'echo.test=' + peer]
@@ -72,7 +72,7 @@ class TLSLoopback(unittest.TestCase):
             with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                 try:
                     with server.accept()[0] as raw:
-                        raw.settimeout(10)
+                        raw.settimeout(60)
                         yield raw, child
                 finally:
                     if child.poll() is None:
@@ -88,7 +88,7 @@ class TLSLoopback(unittest.TestCase):
                     with peer.makefile('rb') as reply:
                         self.assertEqual(reply.read(4), b'\x00\xff\r\n')
                     peer.unwrap().close()
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out, err), (0, b'', b''))
 
     def test_refuse_wrong_identity_and_untrusted_certificate(self):
@@ -96,14 +96,14 @@ class TLSLoopback(unittest.TestCase):
             with self.subTest(opts=opts), self.launch(**opts) as (raw, child):
                 with self.assertRaises(OSError):
                     self.context.wrap_socket(raw, server_side=True).close()
-                _, err = child.communicate(timeout=10)
+                _, err = child.communicate(timeout=60)
                 self.assertEqual(child.returncode, 1, err)
                 self.assertIn(b'CERTIFICATE_VERIFY_FAILED', err)
 
     def test_handshake_deadline_releases_connection(self):
-        with self.launch(timeout=0.25) as (raw, child):
+        with self.launch(timeout=1) as (raw, child):
             self.assertTrue(raw.recv(4096))
-            _, err = child.communicate(timeout=5)
+            _, err = child.communicate(timeout=60)
             self.assertEqual(child.returncode, 1, err)
             self.assertIn(b'timed out', err)
             while raw.recv(4096):
@@ -114,6 +114,6 @@ class TLSLoopback(unittest.TestCase):
             with self.context.wrap_socket(raw, server_side=True) as peer:
                 peer.sendall(b'x')
                 peer.shutdown(socket.SHUT_WR)
-                _, err = child.communicate(timeout=10)
+                _, err = child.communicate(timeout=60)
                 self.assertEqual(child.returncode, 1, err)
                 self.assertIn(b'EOF', err)

@@ -12,7 +12,7 @@ NON_NULL_POINTER_TYPES = frozenset(("Ptr", "MutPtr"))
 NULLABLE_POINTER_TYPES = frozenset(("NullablePtr", "NullableMutPtr"))
 WRITABLE_POINTER_TYPES = frozenset(("MutPtr", "NullableMutPtr"))
 C_FUNCTION_TYPE = "CFn"
-# Native pointers are one 64-bit machine word (INTEROP-DESIGN section 1.4).
+# Native pointers are one 64-bit machine word (docs/design/interop-design.md section 1.4).
 POINTER_LAYOUT = (8, 8)
 # base:c operations; the import binds the c namespace to these symbols.
 C_INTRINSIC_PREFIX = "@c."
@@ -92,7 +92,7 @@ def pointer_converts(want, got):
     """Implicit pointer conversions at a call: non-null to nullable, writable to read-only.
 
     Nothing converts back: nullable to non-null is `try c.non_null(p)` and is
-    E218 otherwise (INTEROP-DESIGN section 1.4).
+    E218 otherwise (docs/design/interop-design.md section 1.4).
     """
     if not (is_c_pointer(want) and is_c_pointer(got)) or want.args != got.args: return False
     if want.name in NON_NULL_POINTER_TYPES and got.name in NULLABLE_POINTER_TYPES: return False
@@ -548,7 +548,7 @@ def callback_wrapper(fn, inner_symbol):
     another thread or after the runtime returned traps. The depth is saved and
     cleared for the callback body, so guest code may make its own foreign calls
     and a nested callback needs a nested foreign call, then restored for the C
-    caller (INTEROP-DESIGN 1.5, A.3).
+    caller (docs/design/interop-design.md 1.5, A.3).
     """
     params = fn.attrs["params"]
     declarators = ", ".join(c_declarator(p.attrs["type"], f"a{i}", None) for i, p in enumerate(params)) or "void"
@@ -976,7 +976,7 @@ def foreign_header_probe(declarations, c_records, headers, *, untagged=()):
 
     The headers define the structs, so only the prototypes and asserts remain: a
     prototype that disagrees is a conflicting declaration, a field or layout that
-    disagrees fails its named assert (INTEROP-DESIGN 1, A.1).
+    disagrees fails its named assert (docs/design/interop-design.md 1, A.1).
     """
     from pathlib import Path
     lines = ["#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>"]
@@ -1111,8 +1111,8 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
 def check_c_slice_from(checker, n, operation, args, pointer):
     """c.slice_from(p, n) / c.mut_slice_from(p, n): a view of n elements at p.
 
-    The view borrows from the enclosing unsafe block (UNSAFE-MODEL-DESIGN 4,
-    INTEROP-DESIGN A.2): the checker rejects returning or storing it (E371).
+    The view borrows from the enclosing unsafe block (docs/design/unsafe-model-design.md 4,
+    docs/design/interop-design.md A.2): the checker rejects returning or storing it (E371).
     Indexing keeps its bounds check against n; validity of p for n elements
     is the unsafe author's contract.
     """
@@ -1201,7 +1201,7 @@ def check_c_operation(checker, n, operation, args):
         if not is_c_pointer(ty):
             checker.fail("E103", f"c.non_null expects a pointer, found {ty}", args[0])
         if not checker.unsafe_depth and not checker.c_boundary:
-            pass  # the null test reads no memory (INTEROP-DESIGN section 1.1)
+            pass  # the null test reads no memory (docs/design/interop-design.md section 1.1)
         from crank_lang.frontend.error_handlers import failure_enum
         result = Ty("error", Ty(non_null_form(ty.name), args=ty.args), failure_enum(checker, "compiler.c", "Error"))
         # A cast node keeps every pass walking the operand; the backend lowers

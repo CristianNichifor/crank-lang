@@ -1,0 +1,204 @@
+module checker.resolve
+
+import "checker:context"
+import "checker:ids"
+import "checker:lookup"
+import "checker:problems"
+import "checker:scopes"
+import "checker:tree"
+import "checker:types"
+
+// What each name in the body of a function stands for: a local, a function, a
+// variant or a record. The answers go to ctx.scopes, by node.
+
+// The function at hand.
+type Body { item: ids.ItemId, file: ids.FileId }
+
+pub fn bodies(ctx: mut context.Context) -> context.Failure!void {
+    try buffer.extend(mut ctx.scopes.exprs, ctx.tree.exprs.len, scopes.Ref.None)
+    try buffer.extend(mut ctx.scopes.stmts, ctx.tree.stmts.len, ids.NO_LOCAL)
+    try buffer.extend(mut ctx.scopes.pats, ctx.tree.pats.len, scopes.Ref.None)
+    for at in 0..ctx.tree.items.len {
+        let item = ctx.tree.items[at]
+        try buffer.push(mut ctx.scopes.parameters, ctx.scopes.locals.len as u32)
+        if item.kind != tree.ItemKind.Function or item.broken != tree.Broken.No { continue }
+        buffer.truncate(mut ctx.scopes.visible, 0)
+        for index in 0..item.members.len {
+            let member = tree.member(ctx.tree, item.members, index)
+            try scopes.add_local(mut ctx.scopes, member.name, member.at, ctx.ref_types[member.of.at as usize])
+            // declare.members has said it when the name is taken.
+            scopes.earlier(mut ctx.scopes, 0)
+        }
+        try block(mut ctx, Body { item: ids.ItemId { at: at as u32 }, file: item.file }, item.body)
+    }
+}
+
+fn block(ctx: mut context.Context, body: Body, list: ids.List) -> context.Failure!void {
+    let mark = ctx.scopes.visible.len
+    for index in 0..list.len { try statement(mut ctx, body, tree.stmt_at(ctx.tree, list, index)) }
+    buffer.truncate(mut ctx.scopes.visible, mark)
+}
+
+fn statement(ctx: mut context.Context, body: Body, id: ids.StmtId) -> context.Failure!void {
+    let at = tree.stmt_token(ctx.tree, id)
+    match tree.stmt(ctx.tree, id) {
+        tree.Stmt.Let { name, annotation, value } {
+            try expression(mut ctx, body, value)
+            mut of = types.ERROR
+            if annotation != ids.NO_TYPE_REF { of = try lookup.type_of(mut ctx, annotation, body.item) }
+            let local = try scopes.add_local(mut ctx.scopes, name, at, of)
+            ctx.scopes.stmts[id.at as usize] = local
+        }
+        tree.Stmt.Assign { name, value } {
+            try expression(mut ctx, body, value)
+            let local = scopes.local(ctx.scopes, name)
+            if local != ids.NO_LOCAL {
+                ctx.scopes.stmts[id.at as usize] = local
+                return
+            }
+            match scopes.global(ctx.scopes, body.file, name) {
+                scopes.Entry.None { try context.problem(mut ctx, problems.What.UnknownName(name), at) }
+                _ { try context.problem(mut ctx, problems.What.NotAssignable(name), at) }
+            }
+        }
+        tree.Stmt.Return { value } { if value != ids.NO_EXPR { try expression(mut ctx, body, value) } }
+        tree.Stmt.If { condition, then, otherwise, has_else: _ } {
+            try expression(mut ctx, body, condition)
+            try block(mut ctx, body, then)
+            try block(mut ctx, body, otherwise)
+        }
+        tree.Stmt.While { condition, body: inner } {
+            try expression(mut ctx, body, condition)
+            try block(mut ctx, body, inner)
+        }
+        tree.Stmt.Match { value, arms } {
+            try expression(mut ctx, body, value)
+            for index in 0..arms.len {
+                let arm = tree.arm_at(ctx.tree, arms, index)
+                let mark = ctx.scopes.visible.len
+                try pattern(mut ctx, body, arm.pattern, mark)
+                try block(mut ctx, body, arm.body)
+                buffer.truncate(mut ctx.scopes.visible, mark)
+            }
+        }
+        tree.Stmt.Evaluate { value } { try expression(mut ctx, body, value) }
+    }
+}
+
+// The variant that a path and a name stand for. A record has no variants.
+fn variant(ctx: mut context.Context, body: Body, path: tree.Path, name: ids.Symbol, at: ids.TokenId) -> context.Failure!scopes.Ref {
+    let of = try lookup.type_item(mut ctx, body.file, path)
+    if of == ids.NO_ITEM { return scopes.Ref.Poison }
+    let item = ctx.tree.items[of.at as usize]
+    if item.broken == tree.Broken.Signature { return scopes.Ref.Poison }
+    if item.kind == tree.ItemKind.Enum {
+        let index = lookup.member_index(ctx, item.members, name)
+        if index != ids.NONE { return scopes.Ref.Variant { of, index } }
+    }
+    try context.noted(mut ctx, problems.What.UnknownVariant { of: item.name, name }, at, problems.Note.Declared, item.at)
+    return scopes.Ref.Poison
+}
+
+// first is where the names of the pattern start in the visible locals: a name may
+// stand once in a pattern.
+fn pattern(ctx: mut context.Context, body: Body, id: ids.PatId, first: usize) -> context.Failure!void {
+    match tree.pat(ctx.tree, id) {
+        tree.Pat.Bind(name) {
+            let at = tree.pat_token(ctx.tree, id)
+            let local = try scopes.add_local(mut ctx.scopes, name, at, types.ERROR)
+            let earlier = scopes.earlier(mut ctx.scopes, first)
+            if earlier != ids.NO_LOCAL {
+                let defined = ctx.scopes.locals[earlier.at as usize].at
+                try context.noted(mut ctx, problems.What.Duplicate(name), at, problems.Note.First, defined)
+            }
+            ctx.scopes.pats[id.at as usize] = scopes.Ref.Local(local)
+        }
+        tree.Pat.Variant { path, name, at, args } {
+            let found = try variant(mut ctx, body, path, name, at)
+            ctx.scopes.pats[id.at as usize] = found
+            for index in 0..args.len { try pattern(mut ctx, body, tree.pat_at(ctx.tree, args, index), first) }
+        }
+        _ {}
+    }
+}
+
+// The function that module.name stands for when module is an import of the file
+// and no local; Ref.None when it is something else.
+fn module_member(ctx: mut context.Context, body: Body, base: ids.ExprId, name: ids.Symbol, at: ids.TokenId) -> context.Failure!scopes.Ref {
+    mut module = ids.NO_SYMBOL
+    match tree.expr(ctx.tree, base) {
+        tree.Expr.Name(found) { module = found }
+        _ { return scopes.Ref.None }
+    }
+    if scopes.local(ctx.scopes, module) != ids.NO_LOCAL { return scopes.Ref.None }
+    match scopes.global(ctx.scopes, body.file, module) {
+        scopes.Entry.Module(target) {
+            if ctx.source.files[target.at as usize].missing { return scopes.Ref.Poison }
+            match scopes.global(ctx.scopes, target, name) {
+                scopes.Entry.Item(found) {
+                    if ctx.tree.items[found.at as usize].kind == tree.ItemKind.Function { return scopes.Ref.Function(found) }
+                }
+                _ {}
+            }
+            try context.problem(mut ctx, problems.What.UnknownMember { module, name }, at)
+            return scopes.Ref.Poison
+        }
+        _ { return scopes.Ref.None }
+    }
+}
+
+fn expression(ctx: mut context.Context, body: Body, id: ids.ExprId) -> context.Failure!void {
+    match tree.expr(ctx.tree, id) {
+        tree.Expr.Name(name) {
+            let local = scopes.local(ctx.scopes, name)
+            mut found = scopes.Ref.Poison
+            if local != ids.NO_LOCAL {
+                found = scopes.Ref.Local(local)
+            } else {
+                let at = tree.expr_token(ctx.tree, id)
+                match scopes.global(ctx.scopes, body.file, name) {
+                    scopes.Entry.Item(item) { found = scopes.Ref.Function(item) }
+                    scopes.Entry.Module(_) { try context.problem(mut ctx, problems.What.NotValue(name), at) }
+                    scopes.Entry.None { try context.problem(mut ctx, problems.What.UnknownName(name), at) }
+                }
+            }
+            ctx.scopes.exprs[id.at as usize] = found
+        }
+        tree.Expr.Field { base, name, at } {
+            let found = try module_member(mut ctx, body, base, name, at)
+            ctx.scopes.exprs[id.at as usize] = found
+            match found {
+                scopes.Ref.None { try expression(mut ctx, body, base) }
+                _ {}
+            }
+        }
+        tree.Expr.Call { callee, args } {
+            try expression(mut ctx, body, callee)
+            for index in 0..args.len { try expression(mut ctx, body, tree.expr_at(ctx.tree, args, index)) }
+        }
+        tree.Expr.Variant { path, name, at, args } {
+            let found = try variant(mut ctx, body, path, name, at)
+            ctx.scopes.exprs[id.at as usize] = found
+            for index in 0..args.len { try expression(mut ctx, body, tree.expr_at(ctx.tree, args, index)) }
+        }
+        tree.Expr.Record { path, inits } {
+            let of = try lookup.type_item(mut ctx, body.file, path)
+            mut found = scopes.Ref.Poison
+            if of != ids.NO_ITEM and ctx.tree.items[of.at as usize].broken != tree.Broken.Signature {
+                let declared = ctx.tree.items[of.at as usize].at
+                if ctx.tree.items[of.at as usize].kind == tree.ItemKind.Record { found = scopes.Ref.Record(of) } else { try context.noted(mut ctx, problems.What.NotRecord(path.name), path.at, problems.Note.Declared, declared) }
+            }
+            ctx.scopes.exprs[id.at as usize] = found
+            for index in 0..inits.len {
+                let init = tree.init_at(ctx.tree, inits, index)
+                try expression(mut ctx, body, init.value)
+            }
+        }
+        tree.Expr.Unary { op: _, operand } { try expression(mut ctx, body, operand) }
+        tree.Expr.Binary { op: _, left, right } {
+            try expression(mut ctx, body, left)
+            try expression(mut ctx, body, right)
+        }
+        _ {}
+    }
+}

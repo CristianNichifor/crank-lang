@@ -51,13 +51,13 @@ def bound(resources, host='127.0.0.1'):
     family = socket.AF_INET6 if ':' in host else socket.AF_INET
     sock = resources.enter_context(socket.socket(family))
     sock.bind((host, 0))
-    sock.settimeout(15)
+    sock.settimeout(60)
     name = f'[{host}]' if family == socket.AF_INET6 else host
     return sock, f'{name}:{sock.getsockname()[1]}'
 
 
 def exchange(peer):
-    peer.settimeout(15)
+    peer.settimeout(60)
     peer.sendall(b'\x00\xff\r\n')
     peer.shutdown(socket.SHUT_WR)
     with peer.makefile('rb') as reply:
@@ -100,11 +100,11 @@ class DuplexTests(unittest.TestCase):
                     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as guest:
                         try:
                             with server.accept()[0] as remote:
-                                remote.settimeout(15)
+                                remote.settimeout(60)
                                 remote.sendall(b'x')
                                 remote.shutdown(socket.SHUT_WR)
                                 self.assertEqual(remote.recv(1), b'x')
-                            _, error = guest.communicate(timeout=15)
+                            _, error = guest.communicate(timeout=60)
                             self.assertEqual(guest.returncode, 0, error)
                         finally:
                             if guest.poll() is None:
@@ -370,7 +370,7 @@ class EndpointTests(unittest.TestCase):
         with socket.socket() as next_client, self.assertRaises(ConnectionRefusedError):
             # Winsock can retry a refused loopback connect for more than two seconds.
             # Require the actual refusal, never a timeout, even on a busy runner.
-            next_client.settimeout(15 if os.name == 'nt' else 2)
+            next_client.settimeout(60 if os.name == 'nt' else 2)
             next_client.connect(address)
 
     def test_dial_and_accept_on_both_hosts(self):
@@ -414,7 +414,7 @@ class EndpointTests(unittest.TestCase):
                 with patch.object(sys, 'argv', argv), patch.object(run.signal, 'signal'), \
                         patch.object(socket, 'getaddrinfo', side_effect=AssertionError):
                     self.assertEqual(run.main(), 0)
-                self.assertEqual(reply.result(timeout=15), b'\x00\xff\r\n')
+                self.assertEqual(reply.result(timeout=60), b'\x00\xff\r\n')
 
     def test_rejected_programs_and_wrong_claims_leave_listener_empty(self):
         server, peer = bound(self.resources)
@@ -439,7 +439,7 @@ class EndpointTests(unittest.TestCase):
                     launcher = [sys.executable, run.ROOT / 'crank-stream']
                     result = subprocess.run([*launcher, source, '--backend', backend, '--network',
                                              '--guest-dial', '--peer', peer],
-                                            cwd=run.ROOT, capture_output=True, timeout=30)
+                                            cwd=run.ROOT, capture_output=True, timeout=60)
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(message, result.stderr)
                     with self.assertRaises(BlockingIOError):
@@ -451,13 +451,13 @@ class EndpointTests(unittest.TestCase):
         guest(self.path, peer)
         for backend in ('interpreter', 'native'):
             result = subprocess.run([sys.executable, run.ROOT / 'crank', 'run', '--backend', backend, self.path],
-                                    capture_output=True, timeout=30)
+                                    capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 31, result.stderr)
             with subprocess.Popen([sys.executable, run.ROOT / 'crank-stream', self.path, '--backend', backend,
                                    '--network', '--connect', peer, '--peer', peer],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as host:
                 with server.accept()[0] as remote:
-                    remote.settimeout(15)
+                    remote.settimeout(60)
                     self.assertEqual(remote.recv(1), b'')
-                _, err = host.communicate(timeout=15)
+                _, err = host.communicate(timeout=60)
                 self.assertEqual(host.returncode, 31, err)

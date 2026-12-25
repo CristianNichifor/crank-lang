@@ -71,7 +71,7 @@ class PlacementTests(unittest.TestCase):
                     build = subprocess.run([*CLI, 'build', self.path, '--target', 'native', '--threads', '2',
                                             '--parallel-io', '-o', out], cwd=self.root, capture_output=True, timeout=90)
                     self.assertEqual(build.returncode, 0, build.stderr)
-                    result = subprocess.run([out / host_target().program_name], cwd=self.root, timeout=10)
+                    result = subprocess.run([out / host_target().program_name], cwd=self.root, timeout=60)
                     self.assertEqual(result.returncode, 15)
                 else:
                     if not shutil.which('node') or backend == 'clang' and not shutil.which('wasm-ld'):

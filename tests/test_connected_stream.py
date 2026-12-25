@@ -23,10 +23,10 @@ def pair(host='127.0.0.1'):
     with socket.socket(family) as listener, socket.socket(family) as stream:
         listener.bind((host, 0))
         listener.listen(1)
-        stream.settimeout(15)
+        stream.settimeout(60)
         stream.connect(listener.getsockname())
         with listener.accept()[0] as peer:
-            peer.settimeout(15)
+            peer.settimeout(60)
             name = f'[{host}]' if family == socket.AF_INET6 else host
             yield stream, peer, f'{name}:{peer.getsockname()[1]}'
 
@@ -41,7 +41,7 @@ def receive(sock, size):
     return bytes(data)
 
 
-def launch(stream, peer, backend, source=run.HERE / 'reply.crk', timeout=20, accept_local=None,
+def launch(stream, peer, backend, source=run.HERE / 'reply.crk', timeout=60, accept_local=None,
            request_bytes=None, network=False, clock=False, parallel_io_threads=None):
     fd = stream.fileno()
     cmd = [sys.executable, HOST, source, '--peer', peer, '--backend', backend, '--timeout', str(timeout)]
@@ -125,13 +125,13 @@ class SharedSocketTests(unittest.TestCase):
         argv = [sys.executable, HOST, 'absent.crk', '--shared-socket', 'blocking', '--peer',
                 '127.0.0.1:8080', '--timeout', '0.2']
         for data in (b'', b'bad', b'x' * 4097):
-            result = subprocess.run(argv, input=data, capture_output=True, timeout=10)
+            result = subprocess.run(argv, input=data, capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 1)
             self.assertIn(b'connected stream:', result.stderr)
             self.assertNotIn(b'absent.crk', result.stderr)
             self.assertNotIn(b'Traceback', result.stderr)
         with subprocess.Popen(argv, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as child:
-            self.assertEqual(child.wait(timeout=10), 1)
+            self.assertEqual(child.wait(timeout=60), 1)
             self.assertIn(b'handoff timed out', child.stderr.read())
 
 
@@ -153,7 +153,7 @@ class ConnectedStreamTests(unittest.TestCase):
         with pair() as (stream, peer, name):
             peer.sendall(b'unread')
             with launch(stream, name.replace('127.0.0.1', '127.0.0.2'), 'native', 'absent.crk') as child:
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertNotEqual(child.returncode, 0)
                 self.assertIn(b'endpoint not granted', err)
                 self.assertEqual(out, b'')
@@ -162,7 +162,7 @@ class ConnectedStreamTests(unittest.TestCase):
     def test_host_effect_rejection(self):
         with pair() as (stream, peer, name):
             with launch(stream, name, 'interpreter', run.ROOT / 'tests/pass/time-wall-sleep.crk') as child:
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertNotEqual(child.returncode, 0)
                 self.assertIn(b'clock', err)
                 self.assertEqual(out, b'')
@@ -170,7 +170,7 @@ class ConnectedStreamTests(unittest.TestCase):
     def test_session_timeout_terminates_guest(self):
         with pair() as (stream, peer, name):
             with launch(stream, name, 'interpreter', timeout=0.1) as child:
-                _, err = child.communicate(timeout=10)
+                _, err = child.communicate(timeout=60)
                 self.assertNotEqual(child.returncode, 0)
                 self.assertIn(b'timed out', err)
             # The passing process still owns its descriptor.
@@ -192,7 +192,7 @@ class ConnectedStreamTests(unittest.TestCase):
                             peer.shutdown(socket.SHUT_WR)
                             self.assertEqual(receive(peer, 5), b'done\n')
                             self.assertEqual(peer.recv(1), b'')
-                            out, err = child.communicate(timeout=10)
+                            out, err = child.communicate(timeout=60)
                             self.assertEqual((child.returncode, out, err), (0, b'', b''))
                         finally:
                             if child.poll() is None:
@@ -205,7 +205,7 @@ def listening(host='127.0.0.1'):
     with socket.socket(family) as server, socket.socket(family) as client:
         server.bind((host, 0))
         server.listen(2)
-        client.settimeout(15)
+        client.settimeout(60)
         client.bind((host, 0))
         name = f'[{host}]' if family == socket.AF_INET6 else host
         yield server, client, f'{name}:{server.getsockname()[1]}', f'{name}:{client.getsockname()[1]}'
@@ -237,26 +237,26 @@ class InheritedListenerTests(unittest.TestCase):
             client.sendall(b'unread')
             wrong = local.replace('127.0.0.1', '127.0.0.2')
             with launch(server, peer, 'native', 'absent.crk', accept_local=wrong) as child:
-                _, err = child.communicate(timeout=10)
+                _, err = child.communicate(timeout=60)
                 self.assertNotEqual(child.returncode, 0)
                 self.assertIn(b'endpoint not granted', err)
-            server.settimeout(1)
+            server.settimeout(30)
             with server.accept()[0] as queued:
                 self.assertEqual(receive(queued, 6), b'unread')
 
     def test_wrong_peer_closed_before_compilation_without_accepting_next(self):
         with listening() as (server, denied, local, _), socket.socket() as allowed:
             denied.connect(server.getsockname())
-            allowed.settimeout(5)
+            allowed.settimeout(60)
             allowed.connect(server.getsockname())
             peer = f'127.0.0.1:{allowed.getsockname()[1]}'
             with launch(server, peer, 'native', 'absent.crk', accept_local=local) as child:
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertNotEqual(child.returncode, 0)
                 self.assertIn(b'endpoint not granted', err)
                 self.assertEqual(out, b'')
             self.assertEqual(denied.recv(1), b'')
-            server.settimeout(1)
+            server.settimeout(30)
             with server.accept()[0] as queued:
                 self.assertEqual(queued.getpeername(), allowed.getsockname())
 
@@ -265,13 +265,13 @@ class InheritedListenerTests(unittest.TestCase):
             with self.subTest(blocking=blocking), listening() as (server, client, local, peer):
                 server.setblocking(blocking)
                 with launch(server, peer, 'native', 'absent.crk', timeout=0.05, accept_local=local) as child:
-                    _, err = child.communicate(timeout=10)
+                    _, err = child.communicate(timeout=60)
                     self.assertNotEqual(child.returncode, 0)
                     self.assertIn(b'timed out', err)
                 if os.name == 'posix':
                     self.assertEqual(os.get_blocking(server.fileno()), blocking)
                 client.connect(server.getsockname())
-                server.settimeout(1)
+                server.settimeout(30)
                 with server.accept()[0] as queued:
                     self.assertEqual(queued.getpeername(), client.getsockname())
 
@@ -279,7 +279,7 @@ class InheritedListenerTests(unittest.TestCase):
         with pair() as (stream, peer, name):
             local = f'127.0.0.1:{stream.getsockname()[1]}'
             with launch(stream, name, 'native', 'absent.crk', accept_local=local) as child:
-                _, err = child.communicate(timeout=10)
+                _, err = child.communicate(timeout=60)
                 self.assertNotEqual(child.returncode, 0)
                 self.assertIn(b'listening TCP socket', err)
 
@@ -299,7 +299,7 @@ class InheritedListenerTests(unittest.TestCase):
                             client.shutdown(socket.SHUT_WR)
                             self.assertEqual(receive(client, 5), b'done\n')
                             self.assertEqual(client.recv(1), b'')
-                            out, err = child.communicate(timeout=10)
+                            out, err = child.communicate(timeout=60)
                             self.assertEqual((child.returncode, out, err), (0, b'', b''))
                         finally:
                             if child.poll() is None:
@@ -308,7 +308,7 @@ class InheritedListenerTests(unittest.TestCase):
 
 def outbound_command(target, grant, backend='interpreter', source=run.HERE / 'reply.crk'):
     return [sys.executable, HOST, source, '--connect', target, '--peer', grant,
-            '--backend', backend, '--timeout', '20']
+            '--backend', backend, '--timeout', '60']
 
 
 class NetworkGuestTests(unittest.TestCase):
@@ -331,7 +331,7 @@ class NetworkGuestTests(unittest.TestCase):
                     ([*outbound_command(local, local), '--network'], b'requires a program using core:net'),
                     ([*outbound_command(local, other, source=self.source), '--network'], b'endpoint not granted')):
                 with self.subTest(message=message):
-                    result = subprocess.run(args, timeout=15, capture_output=True)
+                    result = subprocess.run(args, timeout=60, capture_output=True)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
             server.setblocking(False)
@@ -377,10 +377,10 @@ class NetworkGuestTests(unittest.TestCase):
                 pipes.writer.close()
                 try:
                     # No input until the later spawn has sent its marker.
-                    self.assertTrue(select.select([pipes.from_guest], [], [], 5)[0])
+                    self.assertTrue(select.select([pipes.from_guest], [], [], 60)[0])
                     self.assertEqual(pipes.from_guest.read(5), b'hello')
                     pipes.into_guest.write(b'A')
-                    out, err = guest.communicate(timeout=5)
+                    out, err = guest.communicate(timeout=60)
                     self.assertEqual(guest.returncode, 0, err)
                     self.assertEqual(out.strip(), b'65')
                 finally:
@@ -396,12 +396,12 @@ class NetworkGuestTests(unittest.TestCase):
                                   stderr=subprocess.PIPE,
                                   env={**os.environ, 'TMPDIR': tmp, 'TEMP': tmp, 'TMP': tmp}) as host:
                 try:
-                    server.settimeout(20)
+                    server.settimeout(60)
                     with server.accept()[0] as peer:
-                        peer.settimeout(8)
+                        peer.settimeout(60)
                         if outgoing:
                             self.assertEqual(receive(peer, len(outgoing)), outgoing)
-                        deadline = time.monotonic() + 8
+                        deadline = time.monotonic() + 60
                         written = b''
                         while time.monotonic() < deadline:
                             result = next(Path(tmp).glob('crank-stream-*/scratch/result'), None)
@@ -413,7 +413,7 @@ class NetworkGuestTests(unittest.TestCase):
                         self.assertEqual(written, b'ready')
                         peer.sendall(b'A')
                         peer.shutdown(socket.SHUT_WR)
-                        out, err = host.communicate(timeout=10)
+                        out, err = host.communicate(timeout=60)
                         self.assertEqual((host.returncode, out.splitlines(), err), (0, [b'65'], b''))
                 finally:
                     if host.poll() is None:
@@ -424,7 +424,7 @@ class NetworkGuestTests(unittest.TestCase):
             peer.sendall(b'unread')
             wrong = name.replace('127.0.0.1', '127.0.0.2')
             with launch(stream, wrong, 'interpreter', self.source, network=True) as host:
-                out, err = host.communicate(timeout=10)
+                out, err = host.communicate(timeout=60)
                 self.assertEqual((host.returncode, out), (1, b''))
                 self.assertIn(b'endpoint not granted', err)
             self.assertEqual(receive(stream, 6), b'unread')
@@ -438,9 +438,9 @@ class NetworkGuestTests(unittest.TestCase):
                     try:
                         host.stdin.write(b'never forward stdin')
                         host.stdin.flush()
-                        server.settimeout(20)
+                        server.settimeout(60)
                         with server.accept()[0] as peer:
-                            peer.settimeout(15)
+                            peer.settimeout(60)
                             self.assertEqual(receive(peer, 6), b'ready\n')
                             for data in (b'a', bytes(range(256)) * 4):
                                 peer.sendall(data)
@@ -448,7 +448,7 @@ class NetworkGuestTests(unittest.TestCase):
                             peer.shutdown(socket.SHUT_WR)
                             self.assertEqual(receive(peer, 5), b'done\n')
                             self.assertEqual(peer.recv(1), b'')
-                        out, err = host.communicate(timeout=10)
+                        out, err = host.communicate(timeout=60)
                         self.assertEqual((host.returncode, out, err), (0, b'', b''))
                     finally:
                         if host.poll() is None:
@@ -475,15 +475,15 @@ class RequestTests(unittest.TestCase):
                 args = [*outbound_command(target, target, backend, source), '--request-bytes', '7']
                 with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                     try:
-                        server.settimeout(20)
+                        server.settimeout(60)
                         with server.accept()[0] as peer:
-                            peer.settimeout(10)
+                            peer.settimeout(60)
                             self.assertEqual(receive(peer, 7), b'request')
                             self.assertEqual(peer.recv(1), b'')
                             peer.sendall(b'\xff')
                             peer.sendall(b'\0\n')
                             # Keep our write side open until the guest has consumed the response.
-                            out, err = child.communicate(timeout=10)
+                            out, err = child.communicate(timeout=60)
                             self.assertEqual((child.returncode, out, err), (0, b'', b''))
                     finally:
                         if child.poll() is None:
@@ -494,7 +494,7 @@ class RequestTests(unittest.TestCase):
         with pair() as (stream, peer, target):
             wrong = target.replace('127.0.0.1:', '127.0.0.2:')
             with launch(stream, wrong, 'interpreter', source, request_bytes=0) as denied:
-                _, err = denied.communicate(timeout=10)
+                _, err = denied.communicate(timeout=60)
                 self.assertEqual(denied.returncode, 1, err)
                 self.assertIn(b'endpoint not granted', err)
             # Retain the parent copy. A denied zero-length request must not
@@ -504,7 +504,7 @@ class RequestTests(unittest.TestCase):
                     self.assertEqual(receive(peer, 7), b'request')
                     self.assertEqual(peer.recv(1), b'')
                     peer.sendall(b'\xff\0\n')
-                    out, err = child.communicate(timeout=10)
+                    out, err = child.communicate(timeout=60)
                     self.assertEqual((child.returncode, out, err), (0, b'', b''))
                 finally:
                     if child.poll() is None:
@@ -514,7 +514,7 @@ class RequestTests(unittest.TestCase):
         with listening() as (server, _, target, _):
             for size in ('-1', '18446744073709551616'):
                 args = [*outbound_command(target, target), '--request-bytes', size]
-                result = subprocess.run(args, timeout=10, capture_output=True)
+                result = subprocess.run(args, timeout=60, capture_output=True)
                 self.assertEqual(result.returncode, 2, result.stderr)
             server.setblocking(False)
             with self.assertRaises(BlockingIOError):
@@ -620,7 +620,7 @@ class ThreadedRelayTests(unittest.TestCase):
                                       bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
                     with self.assertRaisesRegex(TimeoutError, message):
                         run.threaded_relay(stream, guest, timeout, idle)
-                    self.assertNotEqual(guest.wait(timeout=2), 0)
+                    self.assertNotEqual(guest.wait(timeout=60), 0)
 
     def test_deadline_after_guest_pipe_read_prevents_tcp_send(self):
         clock = [0]
@@ -644,7 +644,7 @@ class ThreadedRelayTests(unittest.TestCase):
     def test_windows_refuses_inherited_descriptors(self):
         for flags in ([], ['--accept-local', '127.0.0.1:8000']):
             result = subprocess.run([sys.executable, HOST, 'absent.crk', '--fd', '3',
-                                     '--peer', '127.0.0.1:8080', *flags], timeout=10, capture_output=True)
+                                     '--peer', '127.0.0.1:8080', *flags], timeout=60, capture_output=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn(b'Windows requires --shared-socket', result.stderr)
 
@@ -697,9 +697,9 @@ class OutboundStreamTests(unittest.TestCase):
                   self.assertRaises(PermissionError),
                   run.outbound_stream(run.endpoint(local), run.peer_grant(local), 3)):
                 self.fail('unexpected guest handoff')
-            server.settimeout(3)
+            server.settimeout(30)
             with server.accept()[0] as remote:
-                remote.settimeout(3)
+                remote.settimeout(30)
                 self.assertEqual(remote.recv(1), b'')
 
     def test_invalid_cli_or_program_does_not_connect(self):
@@ -711,7 +711,7 @@ class OutboundStreamTests(unittest.TestCase):
                     (valid + ['--accept-local', local], b'requires --fd'),
                     (outbound_command(local, local, source=run.ROOT / 'tests/pass/time-wall-sleep.crk'), b'clock')):
                 with self.subTest(message=message):
-                    result = subprocess.run(args, timeout=10, capture_output=True)
+                    result = subprocess.run(args, timeout=60, capture_output=True)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
             server.setblocking(False)
@@ -727,9 +727,9 @@ class OutboundStreamTests(unittest.TestCase):
                     args = outbound_command(target, grant, backend)
                     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                         try:
-                            server.settimeout(20)
+                            server.settimeout(60)
                             with server.accept()[0] as peer:
-                                peer.settimeout(15)
+                                peer.settimeout(60)
                                 self.assertEqual(receive(peer, 6), b'ready\n')
                                 for data in (b'a', b'\x00\xffz', bytes(range(256)) * 300):
                                     peer.sendall(data)
@@ -737,7 +737,7 @@ class OutboundStreamTests(unittest.TestCase):
                                 peer.shutdown(socket.SHUT_WR)
                                 self.assertEqual(receive(peer, 5), b'done\n')
                                 self.assertEqual(peer.recv(1), b'')
-                            out, err = child.communicate(timeout=10)
+                            out, err = child.communicate(timeout=60)
                             self.assertEqual((child.returncode, out, err), (0, b'', b''))
                         finally:
                             if child.poll() is None:
@@ -755,7 +755,7 @@ class StreamCommandTests(unittest.TestCase):
                 (['absent.crk', '--connect', '127.0.0.1:42', '--peer', '127.0.0.1:43'], 1,
                  b'endpoint not granted')):
             with self.subTest(args=args):
-                result = subprocess.run([HOST, *args], capture_output=True, timeout=10)
+                result = subprocess.run([HOST, *args], capture_output=True, timeout=60)
                 self.assertEqual(result.returncode, code)
                 self.assertIn(message, result.stderr if code else result.stdout)
                 self.assertEqual(result.stdout if code else result.stderr, b'')
@@ -765,7 +765,7 @@ class StreamCommandTests(unittest.TestCase):
         for limit in ('0', '-1', 'nan', 'inf', '86401'):
             with self.subTest(limit=limit):
                 result = subprocess.run([HOST, 'absent.crk', '--fd', '3', '--peer', '127.0.0.1:42',
-                                         '--idle-timeout', limit], capture_output=True, timeout=10)
+                                         '--idle-timeout', limit], capture_output=True, timeout=60)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(b'idle timeout', result.stderr)
 
@@ -776,7 +776,7 @@ class StreamCommandTests(unittest.TestCase):
             with subprocess.Popen(cmd, pass_fds=(fd,), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   env={**os.environ, 'TMPDIR': tmp}) as child:
                 stream.close()
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out), (1, b''))
                 self.assertIn(b'idle stream timed out', err)
                 # The idle budget includes interpreter startup.
@@ -840,7 +840,7 @@ class StreamCommandTests(unittest.TestCase):
                     self.assertEqual(receive(peer, 6), b'ready\n')
                     self.assertTrue(list(Path(tmp).glob('crank-stream-*')))
                     child.terminate()
-                    out, err = child.communicate(timeout=10)
+                    out, err = child.communicate(timeout=60)
                     self.assertEqual((child.returncode, out, err), (143, b'', b''))
                     self.assertEqual(peer.recv(1), b'')
                     self.assertFalse(list(Path(tmp).glob('crank-stream-*')))

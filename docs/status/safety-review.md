@@ -20,7 +20,7 @@ The hashes name the commits that were attacked. Most are branch commits, which
 | C exports | 4c8dd10f, db244898 | reviewed, failing cases added as tests |
 | Facts given to Clang, permissions | 31d6210a, fb9a534e | reviewed once, without random programs in release mode |
 | Removed bounds and overflow checks | f31bb101, 911f9447, 1c5bd9b9 | findings 6 to 8, corrected. Since then a nightly run compares random programs at the limits of these checks on all backends, in debug and release. At 1c5bd9b9, 33,500 generated tests gave the interpreter's result on Clang Wasm. Open: `--no-trap` builds |
-| `unsafe`: `Ptr`, `c.slice_from`, C imports and callbacks | | open: no attack yet. The duties of the author are now in SPEC.md, "base:c types, pointers and callbacks". Known gap: E214 is not checked in an imported module, so its raw pointers can reach safe code ([C handles](../design/c-handles-design.md)) |
+| `unsafe`: `Ptr`, `c.slice_from`, C imports and callbacks | | open: no attack yet. The duties of the author are now in SPEC.md, "base:c types, pointers and callbacks". The gap that E214 was not checked in an imported module is closed (#335, [C handles](../design/c-handles-design.md)) |
 | Cleanup and ownership: partial moves, failure in the middle of construction, `Cleanup` order | 6e4ea52b, 536e3c52, b08afc06 and later | random programs compared with a model, [below](#random-programs-about-ownership): one finding (9), corrected. Open: what that model leaves out |
 | Slabs, pools and ids | f31bb101 | 17 hand programs with a stale or foreign slab id, all refused; pools and random programs are open |
 | Incremental compiler against a full check | | partly: `tests/test_module_store.py` compares random edits of three small modules, some of which change what a result borrows, with a check of the whole program. Open: larger random programs |
@@ -33,7 +33,7 @@ The hashes name the commits that were attacked. Most are branch commits, which
 | 2 | Safe code writes to read-only bytes, also of a string literal | refused since 12bb7ea6 |
 | 3 | A whole array replaced under a redirected slice: the interpreter read the old array, compiled code the new one | refused since 59dbcfc5 |
 | 4 | After 59dbcfc5, two gaps without a memory error: the rule does not hold over a loop that comes back, and a record with a `mut` slice and a read-only view of the same bytes changes that view | refused since 12bb7ea6 |
-| 5 | Clang Wasm stops with R011 after 20 recursive calls that pass `[200]i32` by value; the other backends finish | closed by decision: Clang Wasm has the same 64 KiB stack as Direct Wasm; the program ends with R011 on both (tests/test_trap_reports.py) |
+| 5 | Clang Wasm stops with R011 after 20 recursive calls that pass `[200]i32` by value; the other backends finish | closed by decision: Clang Wasm has the same 64 KiB stack as Direct Wasm; the program ends with R011 on both (tests/test_trap_reports.py). Since #336 a debug Clang module with recursion has a larger stack ([HOST-ABI.md](../../HOST-ABI.md)) |
 
 Finding 1, with `bytes` of the caller behind `out`:
 

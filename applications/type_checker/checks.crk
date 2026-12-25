@@ -1,0 +1,99 @@
+module applications.type_checker.checks
+
+import "checker:bundle"
+import "checker:parser"
+import "project:options"
+
+// Whether the report on a program is wanted.
+fn gives(text: []u8, brief: bool, wanted: []u8) -> parser.Stop!bool {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, 256)
+    try bundle.run(text, brief, mut out)
+    return out == wanted
+}
+
+test "a sound program has no report" {
+    assert(try gives("enum Option[T] { None, Some(T) }\nfn main() { let x = Option.None; x = Option.Some(1); }", false, ""))
+    assert(try gives("", false, ""))
+}
+
+test "a problem has its line and a second place" {
+    assert(try gives("fn f(a: Int) {}\nfn main() { f(true); }", false, "main.tiny:2:15: error[E001]: expected Int, found Bool\n    fn main() { f(true); }\n                  ^^^^\nmain.tiny:1:6: note: the parameter is declared here\n    fn f(a: Int) {}\n         ^\n"))
+}
+
+test "problems are sorted by file and place, whatever pass found them" {
+    let text = "--- main\nimport other\nfn main() { nowhere; other.f(1); }\n--- other\nfn f() -> Int { match 1 { 2 => { } } }\nfn g( {}\n"
+    assert(try gives(view(text), true, "main.tiny:2:13: N003\nmain.tiny:2:22: E002 [other.tiny:1:4]\nother.tiny:1:17: X001\nother.tiny:1:38: E009 [other.tiny:1:11]\nother.tiny:2:7: P001\n"))
+}
+
+test "a problem at the end of a file belongs to that file" {
+    assert(try gives("--- main\nimport none\nimport other\nfn main(\n--- other\nfn f() {}\n", true, "main.tiny:1:8: M001\nmain.tiny:4:1: P001\n"))
+}
+
+test "a match that leaves values out names one of them" {
+    assert(try gives("enum E { A(Bool, Bool), B }\nfn f(e: E) { match e { E.A(true, _) => {} E.B => {} } }", false, "main.tiny:2:14: error[X001]: the match does not cover E.A(false, _)\n    fn f(e: E) { match e { E.A(true, _) => {} E.B => {} } }\n                 ^^^^^\n"))
+}
+
+// Checks a program that nests middle in count times open and close.
+fn nested(before: []u8, open: []u8, middle: []u8, close: []u8, after: []u8, count: usize, wanted: []u8) -> parser.Stop!bool {
+    mut heap = system_allocator()
+    mut text = try buffer.reserve(u8, mut heap, 4096)
+    try buffer.append(mut text, before)
+    for _ in 0..count { try buffer.append(mut text, open) }
+    try buffer.append(mut text, middle)
+    for _ in 0..count { try buffer.append(mut text, close) }
+    try buffer.append(mut text, after)
+    return gives(text, true, wanted)
+}
+
+// The deepest texts that are read must fit the stack of every backend.
+test "nesting up to the limit is read" {
+    assert(try nested("fn f() { let x = ", "(", "1", ")", "; }", 18, ""))
+    assert(try nested("fn f(x: Int) -> Int { return ", "f(", "1", ")", "; }", 9, ""))
+    assert(try nested("type R[T] { a: T } fn f() { let x = ", "R { a: ", "1", " }", "; }", 18, ""))
+}
+
+test "nested statements and types up to the limit are read" {
+    assert(try nested("fn f() { ", "match 1 { _ => { ", "", "} }", " }", 19, ""))
+    assert(try nested("fn f() { ", "if true { ", "", "}", " }", 9, ""))
+    assert(try nested("enum O[T] { N, S(T) } fn f(x: ", "O[", "Int", "]", ") {}", 19, ""))
+}
+
+test "nesting beyond the limit is one problem" {
+    assert(try nested("fn f() { let x = ", "(", "1", ")", "; }", 50, "main.tiny:1:37: P002\n"))
+    assert(try nested("fn f(x: Int) -> Int { return ", "f(", "1", ")", "; }", 50, "main.tiny:1:49: P002\n"))
+    assert(try nested("type R[T] { a: T } fn f() { let x = ", "R { a: ", "1", " }", "; }", 50, "main.tiny:1:170: P002\n"))
+    assert(try nested("fn f() { ", "match 1 { _ => { ", "", "} }", " }", 50, "main.tiny:1:339: P002\n"))
+    assert(try nested("enum O[T] { N, S(T) } fn f(x: ", "O[", "Int", "]", ") {}", 50, "main.tiny:1:71: P002\n"))
+}
+
+test "types up to the limit are compared, and deeper ones are a problem" {
+    let both = "let v = O.S(v); let w = O.S(w); "
+    let enumeration = "enum O[T] { N, S(T) } fn f() { let v = 1; let w = 1; "
+    assert(try nested(view(enumeration), view(both), "", "", "v == w; }", 20, ""))
+    assert(try nested(view(enumeration), view(both), "", "", "v == w; }", 41, "main.tiny:1:1371: E012\n"))
+}
+
+test "nothing stays allocated" {
+    let before = live_allocations()
+    assert(try gives("fn f() { let x: Int = true; } fn g( type", true, "main.tiny:1:23: E001 [main.tiny:1:17]\nmain.tiny:1:37: P001\nmain.tiny:1:41: P001\n"))
+    assert_equal(live_allocations(), before)
+}
+
+test "the arguments" {
+    let both = try options.parse("--brief\0--bundle\0a\0")
+    assert(both.brief and both.bundle)
+    assert_equal(both.file, 17)
+    let after = try options.parse("--\0--brief.tiny\0")
+    assert(!after.brief)
+    for wrong in 0..3 {
+        mut words = "--other\0a.tiny\0"
+        if wrong == 1 { words = "a.txt\0" }
+        if wrong == 2 { words = "a.tiny\0b.tiny\0" }
+        let refused = options.parse(view(words)) catch |why| {
+            assert(why == options.Error.Usage)
+            continue
+        }
+        assert(false)
+    }
+}

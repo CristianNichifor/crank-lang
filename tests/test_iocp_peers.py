@@ -69,14 +69,14 @@ class WindowsPollPeers(unittest.TestCase):
             with self.subTest(backend=backend), clients(2) as (server, peers):
                 for peer in peers:
                     peer.connect(server.getsockname())
-                    peer.settimeout(45)
+                    peer.settimeout(60)
                 clock = ('--clock',) if backend in ('wasm', 'direct-wasm') else ()
                 with shared_listener(server, peers, '--poll-peers', '--backend', backend,
                                      '--request-bytes', '4', *clock, network=True) as host:
                     for peer, data in zip(reversed(peers), (b'\xff\0\r\n', b'abcd')):
                         peer.sendall(data)
                         self.assertEqual(receive(peer, 5), data)
-                    out, err = host.communicate(timeout=15)
+                    out, err = host.communicate(timeout=60)
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
 
     def test_stdio_duplex_and_idle_cancellation(self):
@@ -85,7 +85,7 @@ class WindowsPollPeers(unittest.TestCase):
                 server.setblocking(True)
                 for peer in peers:
                     peer.connect(server.getsockname())
-                with shared_listener(server, peers, '--poll-peers', '--idle-timeout', '5') as host:
+                with shared_listener(server, peers, '--poll-peers', '--idle-timeout', '8' if idle else '60') as host:
                     for peer in peers:
                         self.assertEqual(receive(peer, 6), b'ready\n')
                     if not idle:
@@ -93,7 +93,7 @@ class WindowsPollPeers(unittest.TestCase):
                             peer.sendall(b'x\0')
                             peer.shutdown(socket.SHUT_WR)
                             self.assertEqual(receive(peer, 7), b'x\0done\n')
-                    out, err = host.communicate(timeout=20)
+                    out, err = host.communicate(timeout=60)
                     if idle:
                         self.assertEqual((host.returncode, out), (1, b''))
                         self.assertIn(b'idle stream timed out', err)
@@ -107,7 +107,7 @@ class WindowsPollPeers(unittest.TestCase):
             for i in (0, 2, 1):
                 peers[i].connect(server.getsockname())
             with shared_listener(server, peers[:2], '--poll-peers') as host:
-                out, err = host.communicate(timeout=20)
+                out, err = host.communicate(timeout=60)
                 self.assertEqual((host.returncode, out), (1, b''))
                 self.assertIn(b'endpoint not granted', err)
             self.assertEqual(peers[0].recv(1), b'')

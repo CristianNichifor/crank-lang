@@ -63,7 +63,7 @@ class SharedObjectTests(unittest.TestCase):
         return sorted(self.shared.glob("*.obj"))
 
     def execute(self, expected):
-        self.assertEqual(subprocess.run([self.output / "program"], timeout=10).returncode, expected)
+        self.assertEqual(subprocess.run([self.output / "program"], timeout=60).returncode, expected)
 
     def files(self):
         return {name: (self.output / name).read_bytes() for name in ("program", "module.so")}

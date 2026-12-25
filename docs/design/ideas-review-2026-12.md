@@ -1,6 +1,14 @@
 # Review of three idea texts (December 2026)
 
-Status: **review and proposal**, 2026-12-14, base c2b6b394. No compiler change.
+Status: partly built.
+
+- Built: the next steps 1 and 3 to 5 of section 1: equal binaries from any folder with `build.json`
+  and `--reproduce-check`, `--explain-checks`, `crank bindgen` (SPEC.md "Declarations from a C header"), and `crank.lock` with `crank sbom`.
+- Not built: the ideas marked "add later", and those that section 10 decided against. Clang Wasm
+  keeps scalar code by default (step 2).
+
+Review and proposal, 2026-12-14, base c2b6b394. "Have" and "not built" in the tables describe that
+commit.
 
 The owner pasted three texts of ideas, probably written by a tool that did not read this repository. This page
 checks every idea against the code and gives a verdict.
@@ -47,7 +55,7 @@ These are small or already planned. They do not move in front of the open rows o
 | Windows x64 calling rules matter | No Windows target; the emitted C does not support MSVC (docs/guides/calling-crank.md) |
 | `mut` slices alone stop the vectoriser | Clang adds a run-time overlap test and vectorises anyway (E1) |
 | Builds are deterministic to the byte | Emitted C is. Native and Clang Wasm files are not across directories (E7) |
-| `TOOLING-SELFHOST-PLAN.md`, "D1-D6" as open plans | Old names; see [design-order](design-order.md) |
+| The tooling and self-hosting plan, "D1-D6" as open plans | Old names; see [design-order](design-order.md) |
 
 ## 3. Data layout and memory
 

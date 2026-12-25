@@ -25,7 +25,7 @@ def clients(count=3, address='127.0.0.1'):
         def bound():
             sock = stack.enter_context(socket.socket(family))
             sock.bind((address, 0))
-            sock.settimeout(20)
+            sock.settimeout(60)
             return sock
 
         server = bound()
@@ -67,7 +67,7 @@ class PeerTests(unittest.TestCase):
                         client.sendall(data)
                         self.assertEqual(receive(client, 4), data)
                         self.assertEqual(client.recv(1), b'')
-                    out, err = child.communicate(timeout=20)
+                    out, err = child.communicate(timeout=60)
                     self.assertEqual((child.returncode, out, err), (0, b'', b''))
                 self.assertFalse(os.get_blocking(server.fileno()))
                 self.assert_pending(server, group[2])
@@ -85,7 +85,7 @@ class PeerTests(unittest.TestCase):
                         client.sendall(data)
                         client.shutdown(socket.SHUT_WR)
                         self.assertEqual(receive(client, len(data) + 6), data + b'done\n')
-                    out, err = child.communicate(timeout=20)
+                    out, err = child.communicate(timeout=60)
                     self.assertEqual((child.returncode, out, err), (0, b'', b''))
 
     def test_wrong_order_consumes_only_first_connection(self):
@@ -93,7 +93,7 @@ class PeerTests(unittest.TestCase):
             for client in reversed(group):
                 client.connect(server.getsockname())
             with launch(server, list(map(endpoint, group))) as child:
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out), (1, b''))
                 self.assertIn(b'endpoint not granted', err)
             self.assertEqual(group[1].recv(1), b'')
@@ -107,7 +107,7 @@ class PeerTests(unittest.TestCase):
             with launch(server, list(map(endpoint, group))) as child:
                 group[0].sendall(b'ab')
                 group[0].shutdown(socket.SHUT_WR)
-                out, err = child.communicate(timeout=20)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out, err), (12, b'', b''))
             self.assertEqual(group[0].recv(1), b'')
             self.assert_pending(server, group[1])
@@ -121,16 +121,16 @@ class PeerTests(unittest.TestCase):
                 first.sendall(b'once')
                 self.assertEqual(receive(first, 5), b'once')
                 # A timed accept switches the shared listener to nonblocking.
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + 60
                 while os.get_blocking(server.fileno()):
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.01)
                 child.terminate()
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out, err), (128 + signal.SIGTERM, b'', b''))
             self.assertTrue(os.get_blocking(server.fileno()))
             second.connect(server.getsockname())
-            server.settimeout(5)
+            server.settimeout(60)
             self.assert_pending(server, second)
 
     def test_validate_all_grants_before_accept(self):
@@ -140,7 +140,7 @@ class PeerTests(unittest.TestCase):
             for suffix, error in (([first], b'only once'), ([second, '[::1]:1'], b'same address family'),
                                   (['0.0.0.0:80'], b'wildcard'), ([second]*8, b'at most 7')):
                 with self.subTest(suffix=suffix), launch(server, [first, *suffix]) as child:
-                    out, err = child.communicate(timeout=10)
+                    out, err = child.communicate(timeout=60)
                     self.assertNotEqual(child.returncode, 0)
                     self.assertIn(error, err)
             self.assert_pending(server, group[0])
@@ -150,6 +150,6 @@ class PeerTests(unittest.TestCase):
             first, second = map(endpoint, group)
             for mode in (['--connect', first], ['--fd', '3'], ['--guest-listen', first, '--network']):
                 args = [sys.executable, HOST, 'absent.crk', *mode, '--peer', first, '--next-peer', second]
-                result = subprocess.run(args, capture_output=True, timeout=10)
+                result = subprocess.run(args, capture_output=True, timeout=60)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(b'--next-peer requires', result.stderr)

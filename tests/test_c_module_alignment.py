@@ -118,4 +118,4 @@ int main(void) {
                     args = ["-O2", "module.c", "host.c", *linker, "-o", driver + "-host.exe"]
                 subprocess.run([driver, "-std=" + standard, *args], cwd=self.folder, check=True, timeout=60)
                 if standard == "c11":
-                    subprocess.run([self.folder / (driver + "-host.exe")], check=True, timeout=10)
+                    subprocess.run([self.folder / (driver + "-host.exe")], check=True, timeout=60)

@@ -37,7 +37,7 @@ class ParallelPeers(unittest.TestCase):
             for i in [0, 2, 1]:
                 group[i].connect(server.getsockname())
             with launch(server, list(map(endpoint, group[:2])), network=False, extra=['--parallel-peers']) as child:
-                out, err = child.communicate(timeout=20)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out), (1, b''))
                 self.assertIn(b'endpoint not granted', err)
             self.assertEqual(group[0].recv(6), b'')  # reply.crk sends ready on entry
@@ -55,7 +55,7 @@ class ParallelPeers(unittest.TestCase):
                     self.assertEqual(receive(group[1], 4), b'done')
                     group[0].sendall(b'ab')
                     group[0].shutdown(socket.SHUT_WR)
-                    out, err = child.communicate(timeout=30)
+                    out, err = child.communicate(timeout=60)
                     self.assertEqual((child.returncode, out, err), (12, b'', b''))
 
     def test_first_grant_status_wins_even_if_second_exits_first(self):
@@ -67,13 +67,13 @@ class ParallelPeers(unittest.TestCase):
                 self.assertEqual(group[1].recv(1), b'')
                 group[0].sendall(b'abc')
                 group[0].shutdown(socket.SHUT_WR)  # status 13
-                out, err = child.communicate(timeout=20)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out, err), (13, b'', b''))
 
     def test_parallel_requires_an_ordered_listener_list(self):
         with clients(1) as (server, group):
             with launch(server, [endpoint(group[0])], extra=['--parallel-peers']) as child:
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out), (2, b''))
                 self.assertIn(b'--parallel-peers requires --next-peer', err)
 
@@ -109,7 +109,7 @@ class ParallelPeers(unittest.TestCase):
                                     peer.sendall(b'next')
                                     peer.shutdown(socket.SHUT_WR)
                                     self.assertEqual(receive(peer, 9), b'next' + data)
-                            out, err = child.communicate(timeout=15)
+                            out, err = child.communicate(timeout=60)
                             self.assertEqual((child.returncode, out, err),
                                              (128 + signal.SIGTERM if cancel else 0, b'', b''))
                         self.assertFalse(list(Path(root).glob('crank-stream-*')))

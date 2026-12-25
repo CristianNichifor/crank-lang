@@ -143,7 +143,10 @@ Windows-only directory tests.
 F23 remained open at that snapshot. The [#290 review](qualification-290.md)
 records the later same-tree results and the remaining host limitations.
 
-## Nightly
+## After #267
+
+This section keeps the notes of the batches #263 to #271. For the state since #290 see
+[what works, and its limits](capabilities.md#since-290).
 
 [Merged #269](https://github.com/CristianNichifor/crank-lang/pull/269)
 adds [scoped team reuse](../reference/work.md#reusing-a-scoped-team),

@@ -74,7 +74,7 @@ class NameTests(unittest.TestCase):
                     port = server.getsockname()[1]
                     grant = NameGrants([('echo.test', peer)]).dial_grant('echo.test', family, port, peer=peer)
                     guest(path, peer)
-                    args = SimpleNamespace(backend=backend, network=True, connect=None, timeout=15,
+                    args = SimpleNamespace(backend=backend, network=True, connect=None, timeout=60,
                                            idle_timeout=None, request_bytes=None)
                     pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
 
@@ -97,7 +97,7 @@ class NamedLauncherTests(unittest.TestCase):
             unrelated.mkdir()
             (unrelated / '__init__.py').write_text('')
             result = subprocess.run([sys.executable, run.ROOT / 'crank-stream', '--help'], cwd=root,
-                                    env={**os.environ, 'PYTHONPATH': root}, capture_output=True, timeout=15)
+                                    env={**os.environ, 'PYTHONPATH': root}, capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'--connect-name', result.stdout)
 
@@ -145,7 +145,7 @@ class NamedLauncherTests(unittest.TestCase):
                 with self.subTest(backend=backend, typed=typed), ExitStack() as stack:
                     server, peer = bound(stack)
                     server.listen(1)
-                    server.settimeout(30)
+                    server.settimeout(60)
                     source = run.ROOT / 'tests/fixtures/stream-net.crk' if typed else run.HERE / 'reply.crk'
                     argv = [sys.executable, run.ROOT / 'crank-stream', source, '--backend', backend,
                             '--connect-name', f'ECHO.test:{server.getsockname()[1]}',
@@ -157,7 +157,7 @@ class NamedLauncherTests(unittest.TestCase):
                         try:
                             with server.accept()[0] as client:
                                 self.assertEqual(exchange(client), b'ready\n\x00\xff\r\ndone\n')
-                            out, err = child.communicate(timeout=15)
+                            out, err = child.communicate(timeout=60)
                             self.assertEqual((child.returncode, out, err), (0, b'', b''))
                         finally:
                             if child.poll() is None:

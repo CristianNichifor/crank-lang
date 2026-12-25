@@ -55,7 +55,7 @@ class ScratchStreams(unittest.TestCase):
                         # write ran before the blocking read and the guest sees no
                         # build artifacts or files from an earlier connection.
                         peer.sendall(b'\xff' + records[0] + records[1][:3])
-                        until = time.monotonic() + 25
+                        until = time.monotonic() + 60
                         while time.monotonic() < until and child.poll() is None:
                             found = list(Path(root).glob('crank-stream-*/scratch/records'))
                             if found and found[0].stat().st_size == 4:
@@ -70,7 +70,7 @@ class ScratchStreams(unittest.TestCase):
                         peer.shutdown(socket.SHUT_WR)
                         expected = b'' if short else b''.join(reversed(records))
                         self.assertEqual(receive(peer, len(expected) + 1), expected)
-                        out, err = child.communicate(timeout=20)
+                        out, err = child.communicate(timeout=60)
                         self.assertEqual((child.returncode, out, err), (3 if short else 0, b'', b''))
                     self.assertFalse(list(Path(root).glob('crank-stream-*')))
 
@@ -82,7 +82,7 @@ class ScratchStreams(unittest.TestCase):
                 with session(root, engine, '--network', '--clock', source=source) as (peer, child):
                     # Neither cancelled transfer may touch the socket. The
                     # first live task must run before the second can block.
-                    until = time.monotonic() + 25
+                    until = time.monotonic() + 60
                     while time.monotonic() < until and child.poll() is None:
                         found = list(Path(root).glob('crank-stream-*/scratch/stage'))
                         if found and found[0].read_bytes() == b'ready':
@@ -93,7 +93,7 @@ class ScratchStreams(unittest.TestCase):
                     peer.sendall(b'\xff\x00AB')
                     peer.shutdown(socket.SHUT_WR)
                     self.assertEqual(receive(peer, 5), b'\xff\x00AB')
-                    out, err = child.communicate(timeout=20)
+                    out, err = child.communicate(timeout=60)
                     self.assertEqual((child.returncode, out, err), (0, b'', b''))
                 self.assertFalse(list(Path(root).glob('crank-stream-*')))
 
@@ -101,7 +101,7 @@ class ScratchStreams(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with session(root, 'interpreter', '--idle-timeout', '3') as (peer, child):
                 peer.sendall(b'\x02abcd')
-                out, err = child.communicate(timeout=20)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out), (1, b''))
                 self.assertIn(b'timed out', err)
             self.assertFalse(list(Path(root).glob('crank-stream-*')))

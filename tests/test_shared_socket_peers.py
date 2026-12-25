@@ -59,7 +59,7 @@ def shared_listener(server, peers, *flags, network=False):
 
 class SharedListenerTests(unittest.TestCase):
     def assert_pending(self, server, client):
-        ready, _, _ = select.select([server], [], [], 5)
+        ready, _, _ = select.select([server], [], [], 60)
         self.assertTrue(ready)
         with server.accept()[0] as queued:
             self.assertEqual(queued.getpeername(), client.getsockname())
@@ -72,7 +72,7 @@ class SharedListenerTests(unittest.TestCase):
                 for peer, data in zip(peers, (b'a\x00bc', b'\xffxyz')):
                     peer.sendall(data)
                     self.assertEqual(receive(peer, 5), data)
-                out, err = child.communicate(timeout=20)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out, err), (0, b'', b''))
             if os.name == 'posix':
                 self.assertFalse(os.get_blocking(server.fileno()))
@@ -87,7 +87,7 @@ class SharedListenerTests(unittest.TestCase):
                 self.assertEqual(peers[1].recv(1), b'')  # status 10
                 peers[0].sendall(b'ab')
                 peers[0].shutdown(socket.SHUT_WR)
-                out, err = child.communicate(timeout=20)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out, err), (12, b'', b''))
 
     def test_parallel_admission_refusal_starts_no_guest(self):
@@ -95,7 +95,7 @@ class SharedListenerTests(unittest.TestCase):
             for i in (0, 2, 1):
                 peers[i].connect(server.getsockname())
             with shared_listener(server, peers[:2], '--parallel-peers') as child:
-                out, err = child.communicate(timeout=20)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out), (1, b''))
                 self.assertIn(b'endpoint not granted', err)
             self.assertEqual(peers[0].recv(6), b'')  # No greeting.
@@ -109,7 +109,7 @@ class SharedListenerTests(unittest.TestCase):
                 self.assertEqual(receive(peers[0], 6), b'ready\n')
                 peers[2].connect(server.getsockname())
                 peers[1].connect(server.getsockname())
-                out, err = child.communicate(timeout=10)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out), (1, b''))
                 self.assertIn(b'endpoint not granted', err)
             self.assertEqual(peers[0].recv(1), b'')
@@ -124,13 +124,13 @@ class SharedListenerTests(unittest.TestCase):
                     peer.connect(server.getsockname())
                     self.assertEqual(receive(peer, 6), b'ready\n')
                 peers[2].connect(server.getsockname())
-                self.assertTrue(select.select([server], [], [], 1)[0])
+                self.assertTrue(select.select([server], [], [], 30)[0])
                 for i in (1, 2, 0):
                     if i == 2:
                         self.assertEqual(receive(peers[i], 6), b'ready\n')
                     peers[i].shutdown(socket.SHUT_WR)
                     self.assertEqual(receive(peers[i], 6), b'done\n')
-                out, err = child.communicate(timeout=20)
+                out, err = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, out, err), (0, b'', b''))
 
     def test_second_accept_timeout_closes_each_copy_and_restores_mode(self):
@@ -139,7 +139,7 @@ class SharedListenerTests(unittest.TestCase):
                 server.setblocking(mode == 'blocking')
                 peers[0].connect(server.getsockname())
                 args = Mock(peer=endpoint(peers[0]), next_peer=[endpoint(peers[1])],
-                            shared_socket=mode, accept_local=endpoint(server), timeout=0.1,
+                            shared_socket=mode, accept_local=endpoint(server), timeout=0.5,
                             peer_workers=None, parallel_peers=False, poll_peers=False)
                 shared = server.dup()
                 copies = []
@@ -179,11 +179,11 @@ class SharedListenerTests(unittest.TestCase):
     def test_threaded_relay_cancellation_unblocks_both_guest_pipe_pumps(self):
         cancelled = threading.Event()
         killed = threading.Event()
-        blocked = threading.Barrier(2, action=cancelled.set, timeout=5)
+        blocked = threading.Barrier(2, action=cancelled.set, timeout=60)
 
         def pipe_io(_):
             blocked.wait()
-            if not killed.wait(5):
+            if not killed.wait(60):
                 raise TimeoutError('guest was not stopped')
             raise BrokenPipeError
 

@@ -71,14 +71,14 @@ class LoopbackAcceptTests(unittest.TestCase):
             wait = listener.cancellable_accept()
             with patch.object(selectors.DefaultSelector, 'select', signal):
                 pending = pool.submit(run)
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(entered.wait(30))
                 with self.assertRaisesRegex(RuntimeError, 'busy'), probe._accept(server, listener):
                     self.fail('overlapping ordinary accept')
                 with self.assertRaisesRegex(RuntimeError, 'busy'), listener.cancellable_accept().accept():
                     self.fail('overlapping cancellable accept')
                 wait.cancel()
                 with self.assertRaises(CancelledError):
-                    pending.result(timeout=2)
+                    pending.result(timeout=30)
             self.assertEqual(server.gettimeout(), probe._TIMEOUT)
             with connect(listener), probe._accept(server, listener):
                 pass

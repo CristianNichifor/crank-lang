@@ -174,7 +174,7 @@ fn fill_index(comptime V: Type, map: mut Map(V)) {
     }
 }
 
-// An index of that many slots, filled again. Growth and compaction end here.
+// An index of that many slots, filled again.
 fn rebuild_index(comptime V: Type, map: mut Map(V), size: usize) -> Error!void {
     // Emptied first, so a larger index copies none of the old slots; a refused
     // one gets the old index back from the entries.
@@ -201,19 +201,30 @@ fn bury_key(comptime V: Type, map: mut Map(V), start: usize, bytes: usize) {
     }
 }
 
-// Moves the live keys down over the removed ones, in place. The index serves
-// as the scratch table from a key's start to its entry, then is filled again.
+// Moves the live keys down over the removed ones, in place, in one walk over
+// the entries and one over the keys, whatever the lengths of the keys. A walk
+// must know whose key it meets. So a key of four bytes or more lends its first
+// four to the number of its entry, high byte first: entries stay below 2^31, so
+// that byte is below 128 and never a mark of bury_key. The entry keeps the four
+// bytes in start, which has no use until the key has moved. A shorter key fits in
+// start whole: it leaves its place as removed and returns behind the others.
+// No entry moves, so the index stays as it is.
 fn compact(comptime V: Type, map: mut Map(V)) {
-    let mask = map.slots.len - 1
-    for mut slot in map.slots { slot = 0 }
-    mut next: u64 = 1
-    for entry in map.entries {
-        if entry.len > 0 {
-            mut at = entry.start as usize & mask
-            while map.slots[at] != 0 { at = (at + 1) & mask }
-            map.slots[at] = entry.start as u64 << 32 | next
+    mut number: u32 = 0
+    for mut entry in map.entries {
+        let start = entry.start as usize
+        if entry.len > 3 {
+            entry.start = load_little_endian(map.keys[0..], u32, start)
+            store_little_endian(mut map.keys, u32, start, int.byte_swap(number))
+        } else {
+            mut held: u32 = 0
+            for i in start..start + entry.len as usize {
+                held = held << 8 | map.keys[i] as u32
+                map.keys[i] = 255
+            }
+            entry.start = held
         }
-        next += 1
+        number += 1
     }
     mut read: usize = 0
     mut write: usize = 0
@@ -224,25 +235,37 @@ fn compact(comptime V: Type, map: mut Map(V)) {
         } else if first == 254 {
             read += load_little_endian(map.keys[0..], u32, read + 1) as usize
         } else {
-            mut at = read & mask
-            while map.slots[at] >> 32 != read as u64 or map.slots[at] == 0 { at = (at + 1) & mask }
-            let moved = position(map.slots[at])
+            let moved = int.byte_swap(load_little_endian(map.keys[0..], u32, read)) as usize
             let size = map.entries[moved].len as usize
+            store_little_endian(mut map.keys, u32, read, map.entries[moved].start)
             map.entries[moved].start = write as u32
             bytes_move(mut map.keys, read, read + size, write)
             read += size
             write += size
         }
     }
+    for mut entry in map.entries {
+        // An empty key keeps place 0.
+        if entry.len > 0 and entry.len < 4 {
+            mut held = entry.start
+            entry.start = write as u32
+            write += entry.len as usize
+            mut at = write
+            while at > entry.start as usize {
+                at -= 1
+                map.keys[at] = int.truncate(u8, held)
+                held = held >> 8
+            }
+        }
+    }
     buffer.truncate(mut map.keys, write)
     map.dead = 0
-    rebuild_index(mut map, map.slots.len) catch assert(false)
 }
 
 // Appends a key that the slab has no room for, after removed keys made room or
-// in a larger slab. Compaction walks the keys, the entries and the whole index,
-// so the removed bytes must pay for all three: a large index with few keys
-// grows its slab.
+// in a larger slab. Compaction walks the keys and the entries, so the removed
+// bytes must pay for both: they are at least half of the keys, and as many as
+// the index has slots, which is more than there are entries.
 fn append_key(comptime V: Type, map: mut Map(V), key: []u8) -> Error!void {
     if map.dead * 2 >= map.keys.len and map.dead >= map.slots.len or key.len > 4294967295 - map.keys.len { compact(mut map) }
     buffer.append(mut map.keys, key) catch |_refused| {
@@ -282,6 +305,7 @@ fn append(comptime V: Type, map: mut Map(V), tag: u64, key: []u8, value: V, plac
     mut start: u32 = 0
     if key.len > buffer.capacity(map.keys) - map.keys.len or key.len > 4294967295 - map.keys.len {
         try append_key(mut map, key)
+        // Probing again costs less than keeping at over the call.
         at = tag as usize
         if key.len > 0 { start = (map.keys.len - key.len) as u32 }
     } else {

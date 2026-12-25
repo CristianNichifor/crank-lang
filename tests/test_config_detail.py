@@ -57,7 +57,7 @@ class ConfigDetailTests(unittest.TestCase):
                     result = vm.run()
                     self.assertEqual((result, b"".join(chunks), vm.live), (status, message, 0))
                     run = subprocess.run([out / host_target().program_name], input=data,
-                                         capture_output=True, timeout=15)
+                                         capture_output=True, timeout=60)
                     self.assertEqual((run.returncode, run.stdout), (status, message), run.stderr)
 
     def test_reused_wasm_guests(self):

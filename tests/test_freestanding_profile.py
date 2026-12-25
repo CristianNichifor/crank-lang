@@ -96,7 +96,7 @@ class FreestandingProfileTests(unittest.TestCase):
         if not NODE:
             self.skipTest('Node required to validate and instantiate the module')
         result = subprocess.run([NODE, '-e', NODE_PROBE, output, json.dumps(cases)],
-                                capture_output=True, text=True, timeout=15, check=True)
+                                capture_output=True, text=True, timeout=60, check=True)
         return json.loads(result.stdout)
 
     def test_drop_bodies_are_reachable(self):

@@ -1,7 +1,9 @@
 # Kernel suitability: what Crank needs to be a foundation for a project like Linux
 
-Status: research and gap analysis, 2026-12-10. Docs only; nothing here is
-implemented. Branch `docs/kernel-suitability`.
+Status: research and gap analysis, 2026-12-10, about the compiler of that day. Much that it
+lists as missing exists now: see [the status of the unsafe model](../design/unsafe-model-design.md),
+[freestanding builds](../reference/freestanding.md) and
+[what works, and its limits](capabilities.md). The kernel steps themselves are not started.
 
 Question: what would Crank's language design and architecture need so that
 an operating-system kernel maintained the way Linux is could be written in
@@ -133,7 +135,7 @@ decision.
   (docs/design/memory-design.md:19, :183-198). The Wasm freestanding check is by
   artifact: zero imports, no `memory.grow` (docs/reference/freestanding.md).
 - **Gap.** No native freestanding target; no artifact check for native;
-  the implicit allocator still exists until MEMORY-DESIGN D3 lands.
+  the implicit allocator still exists until docs/design/memory-design.md D3 lands.
 - **Severity.** Blocker.
 - **Decision.** Add target profile `freestanding` for native with the same
   rule as Wasm: reachability from roots, and an artifact check. For native
@@ -750,7 +752,7 @@ decisions for hosted `vendor:` packages; they add a second mode.
 | Q3 | Ship emitted C, or require the Crank compiler at kernel build time? | Support both, default to compiler at build time. Shipped C is the fallback that removes the toolchain objection (3.17); whether a kernel project accepts generated C in tree is theirs to decide |
 | Q4 | No-trap: an attribute per function, or a whole-build option? | Whole-build option implied by the kernel target. A per-function attribute creates two dialects inside one module and makes "can this trap" depend on the reader finding the attribute, which fails the clear-names rule |
 | Q5 | Generic instances across separately compiled modules: weak symbols with hashed names, or `static` per unit? | Hashed names with weak linkage, falling back to `static` where a target lacks it. It keeps code size flat as units multiply, and G5.7 already makes names order-independent |
-| Q6 | 32-bit kernel targets (`usize` is fixed at 64 bits, SPEC.md:599)? | Stay 64-bit only through K4. Record it as a known exclusion (arm ARMv7 in R15). Revisit with LANGUAGE-GAPS Q5 |
+| Q6 | 32-bit kernel targets (`usize` is fixed at 64 bits, SPEC.md:599)? | Stay 64-bit only through K4. Record it as a known exclusion (arm ARMv7 in R15). Revisit with docs/status/language-gaps.md Q5 |
 | Q7 | Context tokens as explicit parameters add an argument to most kernel functions. Accept the verbosity, or allow them through `using`? | Explicit parameters. It matches "allocators and capabilities are explicit arguments", the tokens are erased so the cost is only in source, and a reader sees at each signature whether a function may sleep, which is what reviewers ask about first |
 | Q8 | Should `restrict` be emitted in kernel builds? | Keep it for Crank-to-Crank calls, where the checker proves exclusivity; drop it on functions C can call, where nothing proves it (3.4) |
 | Q9 | Should Crank define its own atomics for hosted programs with C11 semantics while the kernel target uses LKMM primitives? | Yes, two separate modules that cannot be imported together; one model per program. Trying to unify them means either weakening LKMM code or over-constraining hosted code |

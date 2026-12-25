@@ -1,10 +1,15 @@
 # Explicit SIMD, first slice
 
-Proposal dated 2026-12-18, with pricing evidence added after #235.
-Owner decisions remain pending in section 5. This
-refines [numerics design, sections 7–8 and 12](numerics-design.md#7-simd) for
-[roadmap phase A2](../../ROADMAP.md#phases-ahead). SPEC.md remains the
-language authority until the implementation and its specification land.
+Status: built.
+
+- Built: `base:simd` with the ten shapes below on all four backends (#242), and later packed
+  lowering and the prices of [Wasm
+  instructions](../../tools/profiling/simd_pricing_probe/pricing.md): SPEC.md "Explicit SIMD".
+  Packed code is the default on supported hosted targets since #267, with `--scalar` as the switch;
+  section 5 had proposed other switches.
+
+Proposal of 2026-12-18, with pricing evidence added after #235. It refines [numerics design,
+sections 7–8 and 12](numerics-design.md#7-simd).
 
 ## 1. Type and representation
 

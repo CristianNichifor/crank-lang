@@ -2,7 +2,7 @@ name: platforms macOS
 # Builds and tests Crank on macOS, beside the Linux correctness jobs. One
 # workflow per system, so each run ends, and shows its logs, on its own. Not a
 # required check: docs/guides/ci.md lists what cannot run there yet.
-# Share setup across the two suites on scarce macOS runners.
+# Share setup across the two suites on scarce macOS runners, one shard after the other.
 on:
   schedule:
     - cron: '17 2 * * *'
@@ -16,6 +16,9 @@ jobs:
     name: units and corpus ${{ matrix.shard }}/2 (macos-latest)
     strategy:
       fail-fast: false
+      # GitHub had one macOS runner for two jobs asked for at once and cancelled
+      # the other after 15 minutes, so the second shard is asked for after the first.
+      max-parallel: 1
       matrix:
         shard: [0, 1]
     runs-on: macos-latest

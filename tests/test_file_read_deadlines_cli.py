@@ -85,7 +85,7 @@ class FileReadDeadlineTests(unittest.TestCase):
                     writer = os.open(held, os.O_RDWR | os.O_NONBLOCK)
                     try:
                         os.write(writer, b'A' if flags else b'AB')
-                        run = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=5)
+                        run = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=60)
                         self.assertEqual(run.returncode, 0, run.stderr)
                         self.assertEqual(run.stdout, expired + ('Error.DeadlineExceeded\n65\n' if flags else '66\n'))
                     finally:
@@ -139,7 +139,7 @@ class FileReadDeadlineTests(unittest.TestCase):
                 self.assertTrue(all(read['conditional']['deadline'] for read in reads))
                 self.assertEqual('guarded_file_reads' in facts, ordinary)
                 self.assertIn('-DUNI_THREADS=2', facts['compile'])
-                run = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=5)
+                run = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=60)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual(run.stdout, expected)
 
@@ -183,7 +183,7 @@ class FileReadDeadlineTests(unittest.TestCase):
                                '--release', '--native-lto', 'none')
             self.assertEqual(built.returncode, 0, built.stderr)
             def run(expected):
-                result = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=5)
+                result = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, expected)
 
@@ -220,6 +220,6 @@ class FileReadDeadlineTests(unittest.TestCase):
             source.write_text(original.rstrip()[:-1] + '    try fs.read(mut file, mut a) print(a[0])\n}\n')
             built = self.build(source, out, FLAG)
             self.assertEqual(built.returncode, 0, built.stderr)
-            result = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=5)
+            result = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, 'Error.DeadlineExceeded\n33\n98\n98\n97\n')

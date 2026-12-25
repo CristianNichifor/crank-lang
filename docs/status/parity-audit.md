@@ -98,7 +98,7 @@ These come from the owner and are not reopened:
 | L27 | Conditional compilation | `#if` | `cfg` | build tags, `_GOOS` files | `if (builtin.os...)` at comptime | a file per target, `name.native.crk` and `name.wasm.crk` (E297-E299) | by target only, not by system or profile | G20 |
 | L28 | Constants and statics | `const`, globals | `const`, `static` | `const`, package vars | `const`, `var` | **dev**: no mutable globals; constants partial | **br** `feat/static-tables`; **des** GAPS 4.2 | G8 |
 | L29 | Operator overloading | no | via traits | no | no | **no (decided)**: D1-1, operators never call user code | none | none |
-| L30 | Exceptions, GC, inheritance, implicit conversions | no | no | GC yes | no | **no (decided)**: LANGUAGE-GAPS section 1 non-goals | none | none |
+| L30 | Exceptions, GC, inheritance, implicit conversions | no | no | GC yes | no | **no (decided)**: docs/status/language-gaps.md section 1 non-goals | none | none |
 | L31 | Reflection / type info | no | `Any`, `TypeId` | `reflect` | `@typeInfo` | **none** | `= derive` named as not provided (SPEC.md:1058) | G21 |
 | L32 | Variadic functions | `...` | macros only | `...T` | tuples via `anytype` | **no (decided)**: pass a `[]T`; C variadics through `vendor:` wrappers | none | none |
 
@@ -140,7 +140,7 @@ These come from the owner and are not reopened:
 | T6 | Formatter | clang-format | rustfmt | gofmt | `zig fmt` | **none** | **br** `feat/formatter` (`crank fmt`) | none once merged |
 | T7 | Language server | clangd | rust-analyzer | gopls | zls | **none** | **br** `feat/crank-lsp` (`crank lsp`: diagnostics, navigation, hover, rename, completion, formatting), `feat/crank-lsp-2` | none once merged |
 | T8 | Debugger support | DWARF | DWARF + pretty printers | DWARF + Delve | DWARF | **dev**: `#line` in debug builds of native code and Clang Wasm, so gdb names `.crk` lines | **none** | T5 |
-| T9 | Documentation generator | Doxygen | rustdoc | go doc | `zig build-lib -femit-docs` (autodoc) | **none**; `//` comments only | **des** `docs/design-tooling` section 5 (per LANGUAGE-GAPS 3.11) | T6 |
+| T9 | Documentation generator | Doxygen | rustdoc | go doc | `zig build-lib -femit-docs` (autodoc) | **none**; `//` comments only | **des** `docs/design-tooling` section 5 (per docs/status/language-gaps.md 3.11) | T6 |
 | T10 | Profiling | perf, gprof | perf, `cargo flamegraph` | pprof | perf, Tracy | **dev**: compiler profiling (docs/guides/profiling.md, docs/guides/compiler-profile.md) | **br** `feat/uni-profile` | T4 |
 | T11 | Sanitizers | ASan, UBSan, TSan | Miri, sanitizers | race detector | safety checks in Debug/ReleaseSafe | **dev**: checked semantics (traps) | **br** `feat/kernel-k0` (UBSan, reproducible C), `feat/parallel-alloc` (TSan) | none |
 | T12 | Cross-compilation | per toolchain | `--target` + rustup | `GOOS`/`GOARCH` | `-target`, bundled libc | **dev**: native64 and wasm32 only | none; **des** GAPS 4.7 (tier 1 triples) | T7 |
@@ -181,7 +181,7 @@ Zig have function pointers only.
 specialised like a literal when the callee is known), `mut` captures, and
 `own fn` whose environment lives in an arena the caller names, so no hidden
 allocation. Remaining after the branches: closures crossing a `spawn`
-(CLOSURES-DESIGN 3.6) and C callbacks (GENERICS-DESIGN G6), which need G13.
+(docs/design/closures-design.md 3.6) and C callbacks (docs/design/generics-design.md G6), which need G13.
 *Effort:* M to merge `feat/function-values` and the closure branches in
 order; L for tasks and C callbacks.
 
@@ -219,7 +219,7 @@ adapters. Counting loops are `for i in a..b` (SPEC.md, "Range loops"); the
 owner chose this over `range.half_open(0, n)` on 2026-12-12, since `a..b`
 already means it in slices. A range is not a value. Adapters wait for G3 and are plain generic records
 (`iter.Filtered(I, F)`) built by qualified calls; they never allocate.
-Labelled `break`/`continue` belong to the iteration design (LANGUAGE-GAPS
+Labelled `break`/`continue` belong to the iteration design (docs/status/language-gaps.md
 3.5).
 *Effort:* M for adapters after closures.
 
@@ -247,7 +247,7 @@ compile it out and keep only the error value, as GAPS 4.6 does for traps.
 *Effort:* S to merge; M for the trace.
 
 **G10. Cleanup.** Rust `Drop`; Zig `defer` and `errdefer`; Go `defer`.
-*Design:* `feat/cleanup-s1` implements user `Cleanup` (CLEANUP-DESIGN R4).
+*Design:* `feat/cleanup-s1` implements user `Cleanup` (docs/design/cleanup-design.md R4).
 Missing: `defer` that is not a void call and an error-path-only form.
 Minimal: `defer on_error close_file(handle)` runs only when the scope is left
 by a `try` propagation, which is the one place a failure leaves a scope;
@@ -259,7 +259,7 @@ and its result is `try`'d at that line, keeping the one failure rule).
 128-bit integers, wrapping/saturating/checked forms and bit intrinsics.
 *Design:* `feat/numerics-n1` adds `base:int` (checked returning `number.Error!T`,
 saturating, carry, wide multiply, byte swap). Missing: `i8`, `i16`, `u16`
-per NUMERICS-DESIGN section 4 (needed for C layouts, G13), and
+per docs/design/numerics-design.md section 4 (needed for C layouts, G13), and
 `int.count_ones`, `int.leading_zeros`, `int.rotate_left`. No 128-bit type;
 `int.mul_wide` returns a named record `Wide { high: u64, low: u64 }`.
 *Effort:* S to merge; M for narrow integers on four engines.
@@ -280,7 +280,7 @@ bindgen; Go uses cgo.
 header.h --out vendor/name.crk` (driven by clang's JSON AST dump) writes an
 `extern "C"` wrapper file that a human audits and commits; `crank.lock`
 pins its content hash, which is exactly the `vendor:` rule. Struct layouts
-come from `feat/unsafe-extern`/`-2`. Callbacks follow GENERICS-DESIGN G6.
+come from `feat/unsafe-extern`/`-2`. Callbacks follow docs/design/generics-design.md G6.
 *Effort:* L for the binder; S per audited wrapper.
 
 **G14. Atomics.** All four competitors have them.
@@ -300,7 +300,7 @@ correct and pay nothing.
 *Effort:* S to merge native; L for Wasm threads.
 
 **G16. Channels.** Go has built-in channels and `select`; Rust `mpsc`.
-*Design:* CONCURRENCY-DESIGN P7 as decided: `core:sync` SPSC only;
+*Design:* docs/design/concurrency-design.md P7 as decided: `core:sync` SPSC only;
 `sync.channel(T, capacity, arena)` returns a record of two distinct owners
 `{ sender, receiver }`; dropping the sender closes; no `select`, no
 `nil` channel; a send or receive that cannot complete under the current
@@ -308,10 +308,10 @@ executor fails at its `try`. MPSC is a later slice once SPSC has counts.
 *Effort:* L.
 
 **G17. SIMD.** Zig `@Vector`, Rust `std::arch`, C intrinsics.
-*Design:* NUMERICS-DESIGN section 7 S1: `base:simd` `Vector(T, N)` with
+*Design:* docs/design/numerics-design.md section 7 S1: `base:simd` `Vector(T, N)` with
 qualified operations, lowered to Clang vector extensions on native and Clang
 Wasm and to `v128` on Direct Wasm (the code reader must accept SIMD
-opcodes). LANGUAGE-GAPS Q4 asks the owner whether SIMD is in scope before
+opcodes). docs/status/language-gaps.md Q4 asks the owner whether SIMD is in scope before
 phase 5; the design notes nbody's gap is not SIMD.
 *Effort:* L.
 
@@ -342,7 +342,7 @@ keeps every compiled line checked.
 **G21. Reflection and derive.** Rust derive macros, Zig `@typeInfo`, Go
 `reflect`.
 *Design:* no run-time reflection. `= derive` for the built-in traits only
-(`Equal`, `Hash`, `Ordered`, `Debug` from TEXT-FORMAT-DESIGN 4.3): the
+(`Equal`, `Hash`, `Ordered`, `Debug` from docs/design/text-format-design.md 4.3): the
 compiler writes the field-by-field impl as ordinary source that
 `crank ast` can show, so nothing is hidden. No user macros.
 *Effort:* M.
@@ -459,11 +459,11 @@ writer (S1). No reflection: records serialise through a `= derive`d trait
 targets, `vendor:` artifacts); there is no build script, because code that
 runs at build time with ambient authority is hidden intent. Code generation
 is an ordinary Crank program run explicitly and its output committed.
-*Effort:* M on top of TOOLING-DESIGN T2 and T6.
+*Effort:* M on top of docs/design/tooling-design.md T2 and T6.
 
 **T3. Package manager.** Go modules and Zig's `build.zig.zon` pin content
 hashes; Cargo uses a registry.
-*Design:* TOOLING-DESIGN T4-T5: no registry (owner decision); dependencies
+*Design:* docs/design/tooling-design.md T4-T5: no registry (owner decision); dependencies
 are named roots fetched from a URL or path and pinned by content hash in
 `crank.lock`; builds are offline once fetched. *Effort:* L.
 

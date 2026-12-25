@@ -1782,7 +1782,7 @@ class MemoryEmitter(FunctionEmitter):
         return code + result
 
     def raw_pointer(self, n):
-        """Lower base:ptr operations to linear-memory access (UNSAFE-MODEL-DESIGN 10).
+        """Lower base:ptr operations to linear-memory access (docs/design/unsafe-model-design.md 10).
 
         A pointer is a usize word holding a wasm32 address. ptr.of takes the
         frame slot of an address-taken local (address_taken_bindings) or the

@@ -1,6 +1,6 @@
 module base.atomic
 
-// Single-threaded S1 surface of docs/ATOMICS-DESIGN.md section 3. With no
+// Single-threaded S1 surface of docs/design/atomics-design.md section 3. With no
 // threads, every ordering is equivalent to a plain access, so these bodies
 // are the reference semantics for all four backends.
 

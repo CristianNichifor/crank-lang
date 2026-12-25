@@ -1,0 +1,104 @@
+module checker.lookup
+
+import "checker:context"
+import "checker:ids"
+import "checker:problems"
+import "checker:scopes"
+import "checker:tokens"
+import "checker:tree"
+import "checker:types"
+
+// From a type as written to the item and to the type that it names.
+
+// The record or enum that a path names in a file; NO_ITEM when there is none, which
+// is said here unless it follows from a problem that was said before.
+pub fn type_item(ctx: mut context.Context, file: ids.FileId, path: tree.Path) -> context.Failure!ids.ItemId {
+    if path.module == ids.NO_SYMBOL {
+        match scopes.global(ctx.scopes, file, path.name) {
+            scopes.Entry.Item(found) { return found }
+            _ {}
+        }
+        try context.problem(mut ctx, problems.What.UnknownType(path.name), path.at)
+        return ids.NO_ITEM
+    }
+    match scopes.global(ctx.scopes, file, path.module) {
+        scopes.Entry.Module(target) {
+            if ctx.source.files[target.at as usize].missing { return ids.NO_ITEM }
+            match scopes.global(ctx.scopes, target, path.name) {
+                scopes.Entry.Item(found) { return found }
+                _ {}
+            }
+            try context.problem(mut ctx, problems.What.UnknownMember { module: path.module, name: path.name }, path.at)
+        }
+        _ { try context.problem(mut ctx, problems.What.UnknownName(path.module), ids.TokenId { at: path.at.at - 2 }) }
+    }
+    return ids.NO_ITEM
+}
+
+// The place of a name among members, or NONE.
+pub fn member_index(ctx: ref context.Context, members: ids.List, name: ids.Symbol) -> u32 {
+    for index in 0..members.len {
+        if ctx.tree.members[(members.start + index) as usize].name == name { return index }
+    }
+    return ids.NONE
+}
+
+fn builtin(name: ids.Symbol) -> ids.TypeId {
+    if name == tokens.INT { return types.INT }
+    if name == tokens.BOOL { return types.BOOL }
+    if name == tokens.STR { return types.STR }
+    if name == tokens.UNIT { return types.UNIT }
+    return types.ERROR
+}
+
+// The type that a type of the tree names inside the item owner, whose type
+// parameters it may use. The result is also kept in ctx.ref_types.
+pub fn type_of(ctx: mut context.Context, of: ids.TypeRefId, owner: ids.ItemId) -> context.Failure!ids.TypeId {
+    let found = try named_type(mut ctx, of, owner)
+    ctx.ref_types[of.at as usize] = found
+    return found
+}
+
+fn named_type(ctx: mut context.Context, of: ids.TypeRefId, owner: ids.ItemId) -> context.Failure!ids.TypeId {
+    let node = ctx.tree.type_refs[of.at as usize]
+    let start = types.mark(ctx.types)
+    for index in 0..node.args.len {
+        let inner = try type_of(mut ctx, tree.type_ref_at(ctx.tree, node.args, index), owner)
+        try types.push(mut ctx.types, inner)
+    }
+    mut wanted: u32 = 0
+    mut declared = ids.NO_TOKEN
+    mut made = types.ERROR
+    mut item = ids.NO_ITEM
+    let file = ctx.tree.items[owner.at as usize].file
+    if node.path.module == ids.NO_SYMBOL {
+        let index = member_index(ctx, ctx.tree.items[owner.at as usize].type_params, node.path.name)
+        if index != ids.NONE {
+            made = try types.param(mut ctx.types, owner, index)
+        } else {
+            made = builtin(node.path.name)
+            if made == types.ERROR { item = try type_item(mut ctx, file, node.path) }
+        }
+    } else {
+        item = try type_item(mut ctx, file, node.path)
+    }
+    if item != ids.NO_ITEM {
+        wanted = ctx.tree.items[item.at as usize].type_params.len
+        declared = ctx.tree.items[item.at as usize].at
+        if ctx.tree.items[item.at as usize].broken == tree.Broken.Signature {
+            buffer.truncate(mut ctx.types.stack, start)
+            return types.ERROR
+        }
+    } else if made == types.ERROR {
+        buffer.truncate(mut ctx.types.stack, start)
+        return types.ERROR
+    }
+    if node.args.len != wanted {
+        buffer.truncate(mut ctx.types.stack, start)
+        let what = problems.What.TypeArguments { wanted, found: node.args.len }
+        if declared == ids.NO_TOKEN { try context.problem(mut ctx, what, node.path.at) } else { try context.noted(mut ctx, what, node.path.at, problems.Note.Declared, declared) }
+        return types.ERROR
+    }
+    if item == ids.NO_ITEM { return made }
+    return try types.named(mut ctx.types, item, start)
+}

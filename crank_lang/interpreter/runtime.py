@@ -33,7 +33,7 @@ class FunctionValue:
     name: str
 
 
-# Raw pointer traps of the interpreter allocation model (UNSAFE-MODEL-DESIGN section 6).
+# Raw pointer traps of the interpreter allocation model (docs/design/unsafe-model-design.md section 6).
 RAW_ACCESS_TRAPS = {"R030": "Access through a pointer with no allocation",
                     "R031": "Pointer offset is outside its allocation",
                     "R032": "Access after the allocation ended",
@@ -1030,7 +1030,7 @@ class Interpreter:
             if "raw_write" in n.attrs: return self.raw_write(n)
             return self.call(n)
         raise Fault("R099", f"Unsupported runtime expression {k}", n.token)
-    # Raw pointer allocation model (UNSAFE-MODEL-DESIGN sections 5.3 and 7).
+    # Raw pointer allocation model (docs/design/unsafe-model-design.md sections 5.3 and 7).
     # The checker lowers every base:ptr operation to address-word arithmetic
     # that the compiled backends run; the attributes it leaves let the
     # interpreter give each address its allocation and trap R030-R032.

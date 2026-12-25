@@ -1,8 +1,15 @@
 # General-purpose Crank implementation plan
 
-Approved scope, 2026-12-22. This extends the [language release plan](full-language.md).
-The [specification](../../SPEC.md) defines available syntax. Entries here describe
-work and acceptance tests. A passing example alone does not close a phase.
+Status: built.
+
+- Built: G0 to G5, closed by the [#290 qualification](../status/qualification-290.md) on 2026-12-23.
+  The [application matrix](../status/production-readiness.md#general-purpose-candidate) lists each
+  workflow with its limit.
+
+Approved scope, 2026-12-22. This extends the [language release plan](full-language.md). The
+[specification](../../SPEC.md) defines available syntax. Entries here describe work and acceptance
+tests. A passing example alone does not close a phase. Later work is in the
+[roadmap](../../ROADMAP.md#phases-ahead).
 
 ## Design constraints
 

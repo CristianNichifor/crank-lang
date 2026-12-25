@@ -1,8 +1,17 @@
 # Views inside other values (design)
 
-Status: slices A1, A2 and B1 are built; the rest is design, 2026-12-12, written against commit 221dd91d. Continues
-docs/reference/stored-views.md (slices 1 to 6). "Probe" is a small program run on that commit; "prototype" is the same
-program on a throwaway copy of the compiler with the change described. Sizes of work are **estimates**.
+Status: partly built.
+
+- Built: slices A1, A2 and B1, SPEC.md "Read-only views and origins" and [stored
+  views](../reference/stored-views.md): `str` and constant records are plain values, and records and
+  enums may hold records with views.
+- Not built: arrays of such records (B2, E713 today), C0 (E112 today), containers of views (C1, C2)
+  and slice D.
+
+Written 2026-12-12 against commit 221dd91d. Continues the [stored
+views](../reference/stored-views.md) page (slices 1 to 6). "Probe" is a small program run on that
+commit; "prototype" is the same program on a throwaway copy of the compiler with the change
+described. Sizes of work are **estimates**.
 
 **Recommendation.** Three rules, built in this order, no new syntax:
 

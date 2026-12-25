@@ -1,8 +1,15 @@
 # Capability effects: enforced OS authority (design)
 
-Status: design only, 2026-12-11. Nothing here is implemented unless a
-"Today" paragraph says so with a file and line. Line numbers refer to
-branch `docs/status-2026-12-11` at 9b601f41.
+Status: partly built.
+
+- Built: `core:path`, `DirectoryAccess` and `FileAccess` (#156, SPEC.md "Directories" and "Files"),
+  `ProcessAccess` for `core:process` (#215) and granted streams for `core:net` (#257). E410 and E414
+  are built in the other form of [enforced permissions](enforced-effects-design.md) (#178): a table
+  per library, no clause in the source.
+- Not built: `effects(...)` clauses, E411 to E413, E415 and W410 to W412.
+
+Written 2026-12-11. Line numbers refer to branch `docs/status-2026-12-11` at 9b601f41; "Today" is
+that commit.
 
 Evidence labels: **cited** means a file and line in this tree; **proposal**
 is this design's decision; **estimate** is a target, not a measurement;
@@ -99,7 +106,7 @@ effect polymorphism beyond what section 6 needs, async effects.
 
 docs/status/language-gaps.md:226 says only docs/design/tooling-design.md mentions
 `DirectoryAccess` or `openat`; neither word appears there at 9b601f41. The existing
-openat design is docs/STDLIB-DESIGN.md on branch `docs/design-stdlib`
+openat design is the first library design of 2026-12-10, which never reached `dev`
 (section 3, "Path rules", and section 6, native `openat` with `O_NOFOLLOW`
 per component). This design adopts those path rules and makes them a type.
 
@@ -249,8 +256,8 @@ export fn read_only(d: DirectoryAccess) -> DirectoryAccess
 - F3. Symlinks are the host's half of P1. Native opens component by component
   with `openat(..., O_NOFOLLOW | O_CLOEXEC)`, or one `openat2` with
   `RESOLVE_BENEATH` on Linux where available; Clang and Direct Wasm use WASI
-  `path_open` beneath a preopened descriptor (docs/STDLIB-DESIGN.md section
-  6, branch `docs/design-stdlib`). A symlink that leaves the directory fails
+  `path_open` beneath a preopened descriptor (section 6 of the
+  first library design). A symlink that leaves the directory fails
   with `path escapes directory`.
 - F4. The host receives segments. The native runtime walks them with one
   `openat` each; the private Wasm ABI gains `dir_open(handle, ptr, len)`
@@ -378,7 +385,7 @@ E141, E143, E144, E204 and E206 keep their meanings (SPEC.md:757-772).
 
 ## 12. Open questions for the owner
 
-1. **Names: `DirectoryAccess` or `Dir`?** docs/STDLIB-DESIGN.md (branch) uses `Dir` and
+1. **Names: `DirectoryAccess` or `Dir`?** The first library design uses `Dir` and
    `File`; docs/status/language-gaps.md:338 names the process root `host.exec`. *Recommendation:* `DirectoryAccess`, `FileAccess`, `ProcessCap`, `NetCap`: the
    suffix says it is authority, which is the point of the type, and keeps
    `Dir` free for a directory listing value.
@@ -400,6 +407,6 @@ E141, E143, E144, E204 and E206 keep their meanings (SPEC.md:757-772).
    reject them in `parse` on every target, so the accepted set does not
    depend on the host (parity over permissiveness); measure nothing, it is a
    rule.
-7. **Fix docs/status/language-gaps.md:226.** It points to TOOLING-DESIGN for
+7. **Fix docs/status/language-gaps.md:226.** It points to docs/design/tooling-design.md for
    `DirectoryAccess`/`openat`, which has neither. *Recommendation:* point the row at
-   this document and docs/STDLIB-DESIGN.md (branch `docs/design-stdlib`).
+   this document.

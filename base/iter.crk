@@ -1,7 +1,7 @@
 module base.iter
 
 // The for-in protocol. Freestanding: no allocation, no OS, no failure.
-// for x in PLACE lowers to the cursor loop over these four calls (docs/ITERATION.md).
+// for x in PLACE lowers to the cursor loop over these four calls (docs/reference/iteration.md).
 pub trait Iterable {
     type Item
     type Cursor
@@ -12,7 +12,7 @@ pub trait Iterable {
 }
 
 // for mut x in PLACE lowers to the same loop with x a mutable alias of the
-// item (docs/ITERATION.md). item is a mutable-alias return: one return mut PLACE.
+// item (docs/reference/iteration.md). item is a mutable-alias return: one return mut PLACE.
 pub trait MutableIterable {
     type Item
     type Cursor

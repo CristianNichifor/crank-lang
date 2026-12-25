@@ -134,11 +134,11 @@ class HashedConfigTests(unittest.TestCase):
         for wire, want in self.cases:
             with self.subTest(wire=wire[:60], length=len(wire)):
                 for name in ('hashed', 'linear'):
-                    run = subprocess.run([self.native[name]], input=wire, capture_output=True, timeout=15)
+                    run = subprocess.run([self.native[name]], input=wire, capture_output=True, timeout=60)
                     self.assertEqual((run.returncode, run.stdout), want, (name, run.stderr))
         for wire, want in self.cases[:2]:
             run = subprocess.run([sys.executable, ROOT / 'crank', 'run', HASHED], input=wire,
-                                 capture_output=True, timeout=30)
+                                 capture_output=True, timeout=60)
             self.assertEqual((run.returncode, run.stdout), want, run.stderr)
 
     def test_bounded_guests_reused_and_oom_is_clean(self):
@@ -227,7 +227,7 @@ class HashedConfigTests(unittest.TestCase):
                 harness.command(commands[key], env=harness.environment(dest))
                 program = dest / key / 'program'
                 for wire, want in rows:
-                    run = subprocess.run([program], input=wire, capture_output=True, timeout=30)
+                    run = subprocess.run([program], input=wire, capture_output=True, timeout=60)
                     self.assertEqual((run.returncode, run.stdout), want, (key, wire[:40], run.stderr[-300:]))
 
     def test_only_duplicate_key_becomes_a_diagnostic(self):

@@ -1,9 +1,12 @@
 # Windows target: core:dir and a target in the checker
 
-Status: implemented for native Windows. `--target windows-msvc` accepts
-`core:dir`. The implementation is in `runtime/c/c_dir_windows.h` and uses
-CRT file descriptors to carry native handles. The proposal below records the
-original design.
+Status: built.
+
+- Built: `--target windows-msvc` accepts `core:dir`, whose implementation is
+  `runtime/c/c_dir_windows.h` with CRT file descriptors that carry native handles. Threads on
+  Windows use `CreateThread` ([threads and task I/O](threads-and-task-io.md), section 1.1).
+
+The proposal below records the original design.
 
 ## What core:dir promises
 

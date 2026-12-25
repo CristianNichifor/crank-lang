@@ -467,7 +467,7 @@ def play():
     state = {"output": ["Choose an action below."], "diagnostics": [], "ok": True}
     while True:
         if sys.stdout.isatty(): print("\033[2J\033[H", end="")
-        print("UNIFIED LANGUAGE — THROWAWAY PROTOTYPE\n")
+        print("Crank examples\n")
         print(f"Program: {files[selected].name}\nStatus: {'OK' if state['ok'] else 'REJECTED'}\n")
         for line in (state["output"] + state["diagnostics"])[-20:]: print(line)
         print("\n[r] run  [t] tests  [c] check  [s] source  [n] next example  [q] quit")

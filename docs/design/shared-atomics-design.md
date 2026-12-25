@@ -1,8 +1,14 @@
 # Shared atomic cells (design)
 
-Native and [Clang Wasm workers](../reference/wasm-workers.md) support shared
-atomic cells. Ordinary Wasm builds execute tasks on one thread and keep the
-plain body. The worker build uses shared memory and Clang atomic builtins.
+Status: built.
+
+- Built: cells that several tasks share by `ref` (#188), native and on the [Wasm
+  workers](../reference/wasm-workers.md), SPEC.md "What tasks may share". Ordinary Wasm builds run
+  tasks on one thread and keep the plain body.
+
+It extends the [atomics design](atomics-design.md) (the single-threaded S1 surface in
+`base/atomic.crk`) and section 2.4 of the [concurrency design](concurrency-design.md), "What may
+cross a spawn (E300-E307)", whose table gives the `mut` and `ref` loan rows and E172.
 
 It extends docs/design/atomics-design.md (the single-threaded S1 surface in base/atomic.crk) and section 2.4 of
 docs/design/concurrency-design.md, "What may cross a spawn (E300-E307)",

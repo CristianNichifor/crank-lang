@@ -1,9 +1,13 @@
 # Enforced permissions (design)
 
-Status: accepted 2026-12-12 (section 10), for checklist item F9 (docs/status/completeness.md:38).
-Slices 1 to 4 are built (SPEC.md, "Permissions per library"); slice 5 is not.
-Section 1 describes the state before slice 1: line numbers are for commit
-99758001, and "probe" means a small program run on that commit.
+Status: partly built.
+
+- Built: slices 1 to 4 (#178), SPEC.md "Permissions per library", with `crank fix permissions`. They
+  meet item F9 of the [checklist](../status/completeness.md).
+- Not built: slice 5, the narrow tokens for arguments and environment.
+
+Accepted 2026-12-12 (section 10). Section 1 describes the state before slice 1: line numbers are for
+commit 99758001, and "probe" means a small program run on that commit.
 
 **Recommendation.** A function already cannot open a file or read the clock
 unless its caller hands it a token. What is missing is a limit for a whole

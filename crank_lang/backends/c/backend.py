@@ -1649,7 +1649,7 @@ class CBackend(NativeBoundsFacts):
 
         The checker's address-word lowering only traps at null; here a pointer
         from ptr.of is a real C address carried in a uni_u64 word, so reads and
-        writes are byte copies through it (UNSAFE-MODEL-DESIGN section 10).
+        writes are byte copies through it (docs/design/unsafe-model-design.md section 10).
         Returns None for marked nodes that keep their ordinary lowering.
         """
         attrs = n.attrs
