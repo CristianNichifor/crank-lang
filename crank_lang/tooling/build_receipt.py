@@ -278,7 +278,7 @@ def recorder_for(args, folders, mode):
     """The Recorder of one crank build, or None where no receipts are kept and the build is an ordinary one.
 
     mode is on or verify: a build with --cache off does not import this module."""
-    from crank_lang.tooling.compiler_profile import active
+    from crank_lang.support.compiler_profile import active
     if not supported(): return None
     try: os.getcwd()
     except OSError: return None  # it was removed; a receipt names it
