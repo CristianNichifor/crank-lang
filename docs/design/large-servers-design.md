@@ -2,10 +2,10 @@
 
 Status: partly built.
 
-- Built: slice S1, `core:server` on Linux with `--stop-timeout` ([reference](../reference/server.md)). Section 13 says what differs from
-  the text below.
-- Not built: slice S2, the HTTP service on it and `--max-per-address`, approved on 2026-12-25. S3 to S9 are not approved, nor is
-  removing `keep`, `watch` and `wait` from `core:listener`. `--processes`, `sync.change` and waiting channels do not exist.
+- Built: slice S1, `core:server` on Linux with `--stop-timeout` ([reference](../reference/server.md)), and slice S2, the
+  [HTTP service](../../applications/http_service/README.md) on it with `--max-per-address`. Section 13 says what differs from the text below.
+- Not built: S3 to S9, and removing `keep`, `watch` and `wait` from `core:listener`, neither of them approved. `--processes`,
+  `sync.change` and waiting channels do not exist.
 
 **Recommendation.** Add one module, `core:server`: one loop on one thread that holds up to 10,000 connections through the system's
 readiness queue (epoll first), with a deadline for each connection and memory that the program passes in. The launcher still binds and
@@ -373,3 +373,18 @@ clients is not measured. `sync.change` was tried for one fixed store without a r
 - At least 128 clients wait at the door, as with `core:listener`, also with fewer places. The receive buffer has no flag to raise it.
 - `--timeout` asks the program to stop as well, and kills it after `--stop-timeout`.
 - One grant variable of its own, `CRANK_SERVE`. A program may use `core:listener` or `core:server`; the launcher refuses both together.
+
+**S2.** A request to the HTTP service (`GET /health`) costs 4,940 to 4,950 instructions in user space with 0, 1,000 or 5,000 silent clients beside
+it. On `core:listener` it was 3,880 with one client and 4,610 with eight, because each turn looked at every place. The rise for one client is mostly
+memory that is taken and given back for each request, so that a silent client holds none. A place takes about 350 bytes of the program
+(measured, 10,000 places against 8), the table included; the estimate in section 3 was 1,370 for the session alone.
+
+- **The budget** is 32 MiB for requests that are not whole and answers that are not taken, counted by the capacity of their buffers. Its last quarter is
+  kept for clients with at most 16 KiB. Beyond it a request gets 503 and the connection ends. A change that was made keeps its own answer,
+  so each client may go beyond the budget by one answer of less than 1 KiB.
+- **The limit for one address** counts the places when a client comes: 75,000 instructions with 10,000 places (measured), none
+  without a limit. A range beyond loopback requires the flag, as question 4 recommends.
+- A client that sends without a pause was heard before its deadline was looked at, so it could go on until the limits of size. Now its time ends.
+- A client that is refused sees the end of our side at once, through `finish`, instead of after up to a second.
+- When memory runs out, only the client that needed it is closed. Before, the service ended.
+- `keep`, `watch` and `wait` of `core:listener` have no user in this repository now, except its tests. They stay until question 2 is answered.

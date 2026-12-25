@@ -50,6 +50,8 @@ none of the options of the other modes, and leaves them as they are.
   peer outside every range is closed before the program sees it.
 - `--max-connections N` is required: the connections that are open at once, from 1 to 8, or
   up to 10,000 for a program with [core:server](../../docs/reference/server.md), on Linux.
+- `--max-per-address N` is for `core:server`: the connections of one address, or one IPv6 /64, at once.
+  Required when a range goes beyond loopback.
 - Port 0 takes a free port. Once it listens the launcher prints
   `crank-stream: listening on ADDRESS:PORT` on stderr.
 - `--files DIR` makes an existing folder the working directory, `--scratch-files` an empty

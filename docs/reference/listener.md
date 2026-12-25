@@ -9,7 +9,7 @@ slices L1 and L2 of it are built.
 
 ```sh
 ./crank-stream --listen 127.0.0.1:8080 --accept-from 127.0.0.0/8 --max-connections 8 \
-    --clock --files ./data applications/http_service/main.crk -- --clients 100
+    --clock --files ./data service.crk -- --clients 100
 ```
 
 ## The grant
@@ -115,7 +115,7 @@ A `Peer` alone gives no access; every call takes the listener.
 - With nothing watched and `incoming` false, `wait` returns at once.
 
 [echo-many.crk](../../tests/fixtures/listener/echo-many.crk) is the whole loop, and
-[the HTTP service](../../applications/http_service/README.md) uses the same shape.
+For more than eight clients use [core:server](server.md).
 
 ## Limits, and how a program ends
 
