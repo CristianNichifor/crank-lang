@@ -7,7 +7,7 @@ fn known(table: ref map.Map(Buffer(u8)), key: []u8) -> bool {
 }
 
 fn listed(words: ref set.Set, key: []u8) -> bool {
-    return set.has(words, key)
+    return set.contains(words, key)
 }
 
 fn work() -> map.Error!i32 {
@@ -18,7 +18,7 @@ fn work() -> map.Error!i32 {
     mut table = try map.new(Buffer(u8), mut heap, 1)
     try map.add(mut table, a, try buffer.fill(mut heap, 2, 7 as u8))
     try map.add(mut table, view([0]u8 {}), try buffer.fill(mut heap, 1, 9 as u8))
-    mut words = try set.create(mut heap, 1)
+    mut words = try set.new(mut heap, 1)
     assert(try set.insert(mut words, a))
     let live = live_allocations()
 
@@ -36,20 +36,20 @@ fn work() -> map.Error!i32 {
     assert(stored == view(a))
 
     let word = try set.get(words, a)
-    assert(set.has(words, a))
-    assert(!set.has(words, b))
-    assert(!set.has(words, invalid))
+    assert(set.contains(words, a))
+    assert(!set.contains(words, b))
+    assert(!set.contains(words, invalid))
     assert(listed(words, a) and !listed(words, invalid))
     assert(word == view(a))
     assert_equal(live_allocations(), live)
     assert_equal(map.len(table), 2)
-    assert_equal(set.size(words), 1)
+    assert_equal(set.len(words), 1)
 
     // The loans have ended, so exclusive changes are accepted again.
     assert(map.remove(mut table, a))
     assert(!map.contains(table, a))
     assert(set.remove(mut words, a))
-    assert(!set.has(words, a))
+    assert(!set.contains(words, a))
     return 31
 }
 

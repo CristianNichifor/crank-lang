@@ -4803,7 +4803,7 @@ See docs/reference/allocator-authority.md for the closed-provider boundary.
 
 ## String map removal
 
-`map.contains` and `set.has` take a shared reference. An existing shared
+`map.contains` and `set.contains` take a shared reference. An existing shared
 loan may remain live across a membership query. See the
 [collection migration guide](docs/guides/collection-operations.md).
 

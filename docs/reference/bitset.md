@@ -10,7 +10,7 @@ import "core:option"
 
 test "occupied seats" {
     mut heap = system_allocator()
-    mut occupied = try bitset.create(mut heap, 70)
+    mut occupied = try bitset.new(mut heap, 70)
     assert(try bitset.set(mut occupied, 69))
     assert(try bitset.set(mut occupied, 4))
     assert(bitset.contains(ref occupied, 4))
@@ -27,11 +27,11 @@ test "occupied seats" {
     }
     assert_equal(seen, 2)
     assert(try bitset.clear(mut occupied, 4))
-    assert_equal(bitset.count(ref occupied), 1)
+    assert_equal(bitset.len(ref occupied), 1)
 }
 ```
 
-`create(mut allocator, bits)` returns an empty `BitSet` owning a buffer of
+`new(mut allocator, bits)` returns an empty `BitSet` owning a buffer of
 `ceil(bits / 64)` words or fails with `mem.Error.OutOfMemory`. Zero capacity
 is valid. The capacity stays fixed. All later operations use that storage
 without allocating.
@@ -41,7 +41,7 @@ without allocating.
 | `capacity(ref s)` | Number of addressable bits. |
 | `contains(ref s, i)` | True for a present bit. Out-of-range indices return false. |
 | `set(mut s, i)`, `clear(mut s, i)` | True if membership changed. Out-of-range writes fail with `bitset.Error.IndexOutOfRange` and leave the set unchanged. |
-| `count(ref s)` | Number of present bits. |
+| `len(ref s)` | Number of present bits, counted word by word. `capacity` is the number of indices. |
 | `next_present(ref s, start)` | First present index at or above `start`, or `option.Option.None` at exhaustion. Each call observes current membership. |
 | `complement(mut s)` | Flip all addressable bits. Padding stays clear. |
 

@@ -3,7 +3,7 @@ import "core:map"
 import "core:set"
 fn work() -> map.Error!usize {
     mut heap = system_allocator()
-    mut names = try set.create(mut heap, 4)
+    mut names = try set.new(mut heap, 4)
     let first = try set.insert(mut names, "a")
     let key = try set.get(names, "a")
     let second = try set.insert(mut names, "b")

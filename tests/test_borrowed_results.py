@@ -294,7 +294,7 @@ class BorrowedResultTests(unittest.TestCase):
             keypolicy Bytes(Buffer(u8)){hash:hash,equal:equal}
             fn work()->Error!i32 {
                 mut heap = system_allocator()
-                mut set=try key_set.create(Buffer(u8),Bytes,mut heap,8)
+                mut set=try key_set.new(Buffer(u8),Bytes,mut heap,8)
                 let key=try buffer.fill(mut heap,1,7 as u8)
                 assert(try key_set.insert(Buffer(u8),Bytes,mut set,move key))
                 let query=try buffer.fill(mut heap,1,7 as u8)

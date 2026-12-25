@@ -4,7 +4,7 @@ import "core:map"
 
 fn main() -> map.Error!void {
     mut heap = system_allocator()
-    mut s = try set.create(mut heap, 1)
+    mut s = try set.new(mut heap, 1)
     let inner = s.members
     return
 }

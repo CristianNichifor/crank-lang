@@ -3,7 +3,7 @@ import "core:map"
 
 fn work() -> map.Error!i32 {
     mut heap = system_allocator()
-    mut words = try set.create(mut heap, 1)
+    mut words = try set.new(mut heap, 1)
     let a = [1]u8 {97}
     let b = [1]u8 {98}
     let invalid = [1]u8 {255}
@@ -15,14 +15,14 @@ fn work() -> map.Error!i32 {
     assert_equal(live_allocations(), live)
     assert(set.remove(mut words, a))
     assert(!set.remove(mut words, a))
-    assert(!set.has(words, a))
-    assert(set.has(words, b))
+    assert(!set.contains(words, a))
+    assert(set.contains(words, b))
     assert(set.remove(mut words, view([0]u8 {})))
-    assert_equal(set.size(words), 1)
+    assert_equal(set.len(words), 1)
     assert(try set.insert(mut words, a))
     assert(set.remove(mut words, b))
     assert(set.remove(mut words, a))
-    assert_equal(set.size(words), 0)
+    assert_equal(set.len(words), 0)
     return 23
 }
 export extern "C" fn probe() -> i32 {

@@ -185,7 +185,7 @@ fn main(){}""")
 fn work()->Error!i32 {
  mut heap = system_allocator()
  mut arena_owner=try arena(mut heap, 512)
- mut values=try key_set.create(i32,IntKey,mut arena_owner,1)
+ mut values=try key_set.new(i32,IntKey,mut arena_owner,1)
  mut inserted:i32=0
  while inserted<100 {
   let good=key_set.insert(i32,IntKey,mut values,inserted) catch false
@@ -193,9 +193,9 @@ fn work()->Error!i32 {
   inserted+=1
  }
  assert(inserted>0 and inserted<100)
- mut j:i32=0 while j<inserted {assert(key_set.has(i32,IntKey,values,j)) j+=1}
+ mut j:i32=0 while j<inserted {assert(key_set.contains(i32,IntKey,values,j)) j+=1}
  assert(!(try key_set.insert(i32,IntKey,mut values,0)))
- assert(key_set.size(i32,IntKey,values)==inserted as usize)
+ assert(key_set.len(i32,IntKey,values)==inserted as usize)
  assert(key_set.remove(i32,IntKey,mut values,0))
  return 42
 }

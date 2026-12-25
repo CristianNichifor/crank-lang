@@ -51,7 +51,7 @@ fn take_job(allocator: mut Allocator) -> Failure!usize {
 }
 
 fn read_bit(allocator: mut Allocator) -> Failure!usize {
-    mut bits = try bitset.create(mut allocator, 8)
+    mut bits = try bitset.new(mut allocator, 8)
     if try bitset.set(mut bits, 8) { return 1 }
     return 0
 }

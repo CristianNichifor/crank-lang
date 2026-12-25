@@ -68,7 +68,7 @@ class SetTests(unittest.TestCase):
         ir = self.source(SET + ERRORS + ascii_key() + """
 fn run() -> maps.Error!i64 {
     mut heap = system_allocator()
-    mut s = try set.create(mut heap, 2)
+    mut s = try set.new(mut heap, 2)
     mut i: u32 = 0
     while i < 40 {
         if !(try set.insert(mut s, view(key(i)))) { return -1 }
@@ -81,14 +81,14 @@ fn run() -> maps.Error!i64 {
         if live_allocations() != live { return -3 }
         i += 1
     }
-    if set.size(s) != 40 { return -4 }
+    if set.len(s) != 40 { return -4 }
     // Empty key, then its duplicate.
     if !(try set.insert(mut s, view([0]u8 {}))) { return -5 }
     let after = live_allocations()
     if try set.insert(mut s, view([0]u8 {})) { return -6 }
-    if live_allocations() != after or set.size(s) != 41 { return -7 }
-    if !set.has(s, view([0]u8 {})) or set.has(s, view(key(40))) { return -8 }
-    return set.size(s) as i64
+    if live_allocations() != after or set.len(s) != 41 { return -7 }
+    if !set.contains(s, view([0]u8 {})) or set.contains(s, view(key(40))) { return -8 }
+    return set.len(s) as i64
 }
 export extern "C" fn probe() -> i64 { return run() catch -100 }
 fn main() -> maps.Error!void {
@@ -108,7 +108,7 @@ fn main() -> maps.Error!void {
         ir = self.source(SET + ERRORS + """
 fn run() -> maps.Error!i64 {
     mut heap = system_allocator()
-    mut s = try set.create(mut heap, 0)
+    mut s = try set.new(mut heap, 0)
     if !(try set.insert(mut s, view([2]u8 {104, 105}))) { return -1 }
     let live = live_allocations()
     let bad = [6]u8 {195, 40, 192, 128, 104, 255}
@@ -116,18 +116,18 @@ fn run() -> maps.Error!i64 {
     while i < 6 {
         let word = bad[i..i + 2]
         if set.insert(mut s, word) != invalid() { return -2 }
-        if live_allocations() != live or set.size(s) != 1 { return -3 }
-        if set.has(s, word) { return -4 }
+        if live_allocations() != live or set.len(s) != 1 { return -3 }
+        if set.contains(s, word) { return -4 }
         i += 2
     }
     // A lone surrogate and an overlong form are also rejected.
     if set.insert(mut s, view([3]u8 {237, 160, 128})) != invalid() { return -5 }
     if set.insert(mut s, view([4]u8 {244, 144, 128, 128})) != invalid() { return -6 }
-    if live_allocations() != live or set.size(s) != 1 { return -7 }
+    if live_allocations() != live or set.len(s) != 1 { return -7 }
     // Valid multibyte keys work.
     if !(try set.insert(mut s, view([3]u8 {226, 130, 172}))) { return -8 }
     if try set.insert(mut s, view([3]u8 {226, 130, 172})) { return -9 }
-    return set.size(s) as i64
+    return set.len(s) as i64
 }
 export extern "C" fn probe() -> i64 { return run() catch -100 }
 fn main() -> maps.Error!void {
@@ -150,21 +150,21 @@ fn main() -> maps.Error!void {
         ir = self.source(SET + ERRORS + """
 fn run() -> maps.Error!i64 {
     mut heap = system_allocator()
-    mut s = try set.create(mut heap, 4)
+    mut s = try set.new(mut heap, 4)
     mut word = try buffer(u8, mut heap, 3)
     word[0] = 97
     word[1] = 98
     word[2] = 99
     if !(try set.insert(mut s, view(word))) { return -1 }
     word[1] = 120
-    if !set.has(s, view([3]u8 {97, 98, 99})) { return -2 }
-    if set.has(s, view(word)) { return -3 }
+    if !set.contains(s, view([3]u8 {97, 98, 99})) { return -2 }
+    if set.contains(s, view(word)) { return -3 }
     let freed = move word
-    if !set.has(s, view([3]u8 {97, 98, 99})) { return -4 }
+    if !set.contains(s, view([3]u8 {97, 98, 99})) { return -4 }
     // Prefixes and extensions are distinct keys.
-    if set.has(s, view([2]u8 {97, 98})) or set.has(s, view([4]u8 {97, 98, 99, 0})) { return -5 }
+    if set.contains(s, view([2]u8 {97, 98})) or set.contains(s, view([4]u8 {97, 98, 99, 0})) { return -5 }
     if !(try set.insert(mut s, view([4]u8 {97, 98, 99, 0}))) { return -6 }
-    return set.size(s) as i64
+    return set.len(s) as i64
 }
 export extern "C" fn probe() -> i64 { return run() catch -100 }
 fn main() -> maps.Error!void {
@@ -192,7 +192,7 @@ fn words() -> [{len(flat)}]u8 {{
 }}
 fn run() -> maps.Error!i64 {{
     mut heap = system_allocator()
-    mut s = try set.create(mut heap, 1)
+    mut s = try set.new(mut heap, 1)
     let all = words()
     mut i: usize = 0
     while i < {count} {{
@@ -202,13 +202,13 @@ fn run() -> maps.Error!i64 {{
     let live = live_allocations()
     i = 0
     while i < {count} {{
-        if !set.has(s, all[i * 6..i * 6 + 6]) {{ return -2 }}
+        if !set.contains(s, all[i * 6..i * 6 + 6]) {{ return -2 }}
         if try set.insert(mut s, all[i * 6..i * 6 + 6]) {{ return -3 }}
         i += 1
     }}
     if live_allocations() != live {{ return -4 }}
-    if set.has(s, view({array(absent)})) {{ return -5 }}
-    return set.size(s) as i64
+    if set.contains(s, view({array(absent)})) {{ return -5 }}
+    return set.len(s) as i64
 }}
 export extern "C" fn probe() -> i64 {{ return run() catch -100 }}
 fn main() -> maps.Error!void {{
@@ -230,8 +230,8 @@ fn too_large() -> Error!void { fail Error.MapTooLarge }
 fn ok() -> Error!void { return }
 fn made(n: usize) -> Error!void {
     mut heap = system_allocator()
-    mut s = try set.create(mut heap, n)
-    if set.size(s) != 0 { fail Error.Bad }
+    mut s = try set.new(mut heap, n)
+    if set.len(s) != 0 { fail Error.Bad }
     if !(try set.insert(mut s, view([1]u8 {120}))) { fail Error.Bad }
     return
 }
@@ -286,11 +286,11 @@ fn fill(s: mut set.Set, from: u32) -> Error!u32 {
 fn check(s: mut set.Set, count: u32) -> Error!void {
     mut i: u32 = 0
     while i < count {
-        if !set.has(s, view(key(i))) { fail Error.Lost }
+        if !set.contains(s, view(key(i))) { fail Error.Lost }
         i += 1
     }
-    if set.has(s, view(key(count))) { fail Error.Phantom }
-    if set.size(s) != count as usize { fail Error.Size }
+    if set.contains(s, view(key(count))) { fail Error.Phantom }
+    if set.len(s) != count as usize { fail Error.Size }
     // Duplicates still answer false without allocating, even when full.
     let live = live_allocations()
     if count > 0 and (try set.insert(mut s, view(key(0)))) { fail Error.Dup }
@@ -299,7 +299,7 @@ fn check(s: mut set.Set, count: u32) -> Error!void {
 }
 fn run() -> Error!i64 {
     mut heap = system_allocator()
-    mut s = try set.create(mut heap, 1)
+    mut s = try set.new(mut heap, 1)
     let first = try fill(mut s, 0)
     try check(mut s, first)
     // Retrying at the failure point fails the same way and changes nothing.
@@ -320,7 +320,7 @@ export extern "C" fn probe() -> i64 {
             self.assertTrue(all(v >= 50 for v in values), (engine, values))
 
     def test_internals_stay_private(self):
-        base = SET + 'import "core:map"\nfn main() -> map.Error!void {\n    mut heap = system_allocator()\n    mut s = try set.create(mut heap, 1)\n'
+        base = SET + 'import "core:map"\nfn main() -> map.Error!void {\n    mut heap = system_allocator()\n    mut s = try set.new(mut heap, 1)\n'
         for body in ['    let m = s.members\n', '    s.members = s.members\n',
                      '    print(s.members)\n',
                      '    let set.Set {members: m} = move s\n']:
@@ -336,7 +336,7 @@ export extern "C" fn probe() -> i64 {
         # Every other Map.add error (allocation failed, map too large) must
         # propagate; the budget test observes allocation failure as an error.
         source = (ROOT / 'core/set.crk').read_text()
-        body = source[source.index('export fn insert'):source.index('export fn has')]
+        body = source[source.index('export fn insert'):source.index('export fn contains')]
         self.assertIn('fn duplicate() -> map.Error!void { fail map.Error.DuplicateKey }', source)
         self.assertEqual(body.count('add(mut set.members, key, true)'), 1)
         self.assertIn('if added == duplicate() { return false }', body)

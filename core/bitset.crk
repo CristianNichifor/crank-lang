@@ -15,7 +15,7 @@ pub type BitSet {
     private bits: usize
 }
 
-export fn create(allocator: mut Allocator, bits: usize) -> mem.Error!BitSet {
+export fn new(allocator: mut Allocator, bits: usize) -> mem.Error!BitSet {
     // Round up without overflowing even for the largest usize.
     mut length = bits / 64
     if bits % 64 != 0 { length += 1 }
@@ -51,7 +51,8 @@ export fn clear(s: mut BitSet, index: usize) -> Error!bool {
     return (old & bit) != 0
 }
 
-export fn count(s: ref BitSet) -> usize {
+// The number of members, not of addressable bits; it scans the words.
+export fn len(s: ref BitSet) -> usize {
     mut n: usize = 0
     for i in 0..s.words.len { n += int.count_ones(s.words[i]) as usize }
     return n

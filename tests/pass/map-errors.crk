@@ -12,7 +12,7 @@ type Table { slots: map.Map(u64), names: set.Set }
 
 fn table(buckets: usize) -> map.Error!Table {
     mut heap = system_allocator()
-    return Table { slots: try map.new(u64, mut heap, buckets), names: try set.create(mut heap, 1) }
+    return Table { slots: try map.new(u64, mut heap, buckets), names: try set.new(mut heap, 1) }
 }
 
 fn fill(t: mut Table, name: []u8, n: u64) -> Failure!u64 {
