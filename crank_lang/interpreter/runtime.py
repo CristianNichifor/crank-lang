@@ -9,7 +9,7 @@ import struct
 import sys
 import threading
 from crank_lang.frontend.error_handlers import failure_code, shown_name
-from crank_lang.frontend.frontend import HOST_CANCELLABLE_IO, HOST_NETWORK_GRANT_INTRINSICS
+from crank_lang.frontend.frontend import HOST_CANCELLABLE_IO, HOST_NETWORK_GRANT_INTRINSICS, HOST_NETWORK_SERVE
 from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
@@ -1676,6 +1676,9 @@ class Interpreter:
         # No listener outside a native build: core/listener.crk reads this as ListenerUnavailable.
         if name == "host_net_listen":
             self.expr(args[0])
+            return -5
+        # Nor a server: core/server.crk asks for the grant first and reads this as NoBackend.
+        if name in HOST_NETWORK_SERVE:
             return -5
         if name == "host_net_take":
             if self.network_grant is None or self.network_connection is not None: return -1

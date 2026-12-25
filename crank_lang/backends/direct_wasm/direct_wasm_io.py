@@ -1,6 +1,6 @@
 """Private direct-Wasm helpers for synchronous host IO."""
 from crank_lang.frontend.error_handlers import failure_code, shown_name
-from crank_lang.frontend.frontend import HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS, Ty, VOID
+from crank_lang.frontend.frontend import HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS, HOST_NETWORK_SERVE, Ty, VOID
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS
 from crank_lang.backends.shared.backend_layouts import niche_tag
 from crank_lang.backends.direct_wasm.wasm_allocator import CAP
@@ -654,6 +654,9 @@ def emit_io(emitter, node, into=None):
     if name == "host_net_listen":
         # No listener in a Wasm module: core/listener.crk reads this as ListenerUnavailable. Its operand is a plain number.
         return const(-5, "i32")
+    if name in HOST_NETWORK_SERVE:
+        # The same for core/server.crk, whose operands are plain values as well.
+        return const(-5, "i64" if name == "host_net_serve" else "i32")
     if name in HOST_NETWORK_GRANT_INTRINSICS:
         if getattr(backend, "worker_network", False) != "slots" and getattr(backend, "wasi_socket", False) != "grants":
             return const(-1, "i32")
