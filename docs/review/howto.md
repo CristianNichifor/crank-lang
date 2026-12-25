@@ -50,6 +50,7 @@ compares the printed bytes and the outcome on the four backends:
 python3 tools/checks/fuzz_differential.py --seeds 0:200 --jobs 2
 python3 tools/checks/fuzz_differential.py --seeds 0:200 --jobs 2 --release
 python3 tools/checks/fuzz_differential.py --profile elision --seeds 0:100 --jobs 2
+python3 tools/checks/fuzz_differential.py --profile locals --seeds 0:100 --jobs 2
 python3 tools/checks/fuzz_differential.py --seed 17 --minimize
 ```
 
