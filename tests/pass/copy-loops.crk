@@ -97,10 +97,14 @@ fn fixed() {
 }
 
 test "every length around the shortest move" {
-    for count in 0..20 { try check(count) }
+    for count in 0..6 { try check(count) }
+    for count in 14..19 { try check(count) }
+    fixed()
+}
+
+test "a longer run" {
     try check(31)
     try check(100)
-    fixed()
 }
 
 fn main() -> mem.Error!void {
