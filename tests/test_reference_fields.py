@@ -144,11 +144,15 @@ fn main() {
                 self.assertIn(words, found.message)
 
     def test_a_reference_has_no_built_in_identity(self):
-        for trait, module in (('Equal', ''), ('hash.Hash', 'core:hash'), ('sort.Ordered', 'core:sort'), ('format.Describe', 'core:format')):
-            with self.subTest(trait=trait):
-                found = self.refused('E237', f'impl {trait} for Pick from fields\nfn main() {{ }}\n',
-                                     (f'import "{module}"\n' if module else '') + TYPES)
-                self.assertIn('by hand', found.message)
+        own = 'trait Hash { fn hash(self: ref Self) -> u64 }\n'
+        outer = 'type Outer(comptime T: Type) { v: T, pick: Pick }\n'
+        for trait, start in (('Equal', ''), ('Hash', own), ('sort.Ordered', 'import "core:sort"\n'),
+                             ('format.Describe', 'import "core:format"\n')):
+            for impl in (f'impl {trait} for Pick', f'impl(comptime T: Type) {trait} for Outer(T) where T: {trait}'):
+                if impl.startswith('impl(') and trait == 'Equal': continue  # a generic Equal asks its fields first
+                with self.subTest(impl=impl):
+                    found = self.refused('E237', f'{impl} from fields\nfn main() {{ }}\n', start + TYPES + outer)
+                    self.assertIn('by hand', found.message)
         start = 'fn main() { let o = Options { depth: 1 } let a = Pick { item: ref o } let b = Pick { item: ref o } '
         self.assertIn('no built-in equality', self.refused('E172', start + 'assert_equal(a, b) }\n').message)
         self.assertIn(self.fault(start + 'print(a == b) }\n').code, {'E172', 'E223'})
@@ -169,6 +173,13 @@ fn main() {
                      start + 'print(p.item.depth) }\n'):
             with self.subTest(body=body), self.assertRaises(Fault):
                 checked(self.project(body))
+
+    def test_an_impl_from_fields_sees_a_reference_of_another_module(self):
+        with self.assertRaises(Fault) as caught:
+            checked(self.project('type Mine { n: u64, pick: lib.Pick }\nimpl Equal for Mine from fields\nfn main() { }\n'))
+        found = caught.exception.diagnostic
+        self.assertEqual(found.code, 'E237')
+        self.assertIn('which holds a reference', found.message)
 
     def test_the_check_cache_gives_the_answer_of_a_new_check(self):
         main = self.project('fn main() { mut o = lib.Options { depth: 3 } let p = lib.pick(o) print(lib.depth(p)) o.depth = 4 }\n')

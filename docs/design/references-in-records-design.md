@@ -1,8 +1,12 @@
-# References in records: `ref T` as a field (design)
+# References in records: `ref T` as a field
 
-Status: **slices 0 and 1 are built** (2026-12-25, approved by the owner; the rules are in
-[stored views, "Reference fields"](../reference/stored-views.md#reference-fields) and SPEC.md). Slices 2 to 5 are not
-built. The text below is the proposal as it was written against commit c1bf1cbe, before the compiler changed;
+Status: partly built.
+
+- Built: slices 0 and 1 ([stored views, "Reference fields"](../reference/stored-views.md#reference-fields) and SPEC.md),
+  approved by the owner on 2026-12-25.
+- Not built: slices 2 to 5.
+
+The text below is the proposal as it was written against commit c1bf1cbe, before the compiler changed;
 section 10 says what the built slices differ in. Continues [stored views](../reference/stored-views.md) (slices 1 to 7) and
 [views inside other values](views-in-values-design.md). "Probe" is a small program run on that commit. "Prototype" is
 the same program on a throwaway copy of the compiler with 14 changed lines in three files (section 10). Sizes of work

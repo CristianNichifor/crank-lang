@@ -492,19 +492,6 @@ def _rename_locals(method, nodes):
         if node.kind == "arm" and node.attrs.get("payload_name") in taken: node.attrs["payload_name"] = f"m00__{node.attrs['payload_name']}"
 
 
-def _reference_field(decl, decls):
-    """The first field of a record that is a reference or a record which holds one, at any depth, or None."""
-    def reaches(record, seen):
-        for field in record.children:
-            ty = field.attrs["type"]
-            inner = decls.get(ty.name) if ty.elem is None and not ty.args else None
-            if ty.name == "ref" or (inner is not None and inner.kind == "type" and ty.name not in seen
-                                    and reaches(inner, seen | {ty.name}) is not None):
-                return field
-        return None
-    return reaches(decl, {decl.value})
-
-
 def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
     """Give an impl written from fields its generated methods; False after a diagnostic."""
     from crank_lang.frontend.frontend import Parser
@@ -523,14 +510,6 @@ def _from_fields(n, decls, equal_types, report, written=frozenset(), nodes=()):
     if decl.attrs.get("distinct"):
         report("E220", f"impl {n.value} for {head} from fields needs a record or enum; the distinct type {head} has no fields",
                n.token, _distinct_advice(trait, head.name, decl)); return False
-    # A reference has no identity to compare, order, hash or describe (SPEC.md, "Reference fields").
-    held = _reference_field(decl, decls) if decl.kind == "type" else None
-    if held is not None:
-        method = {"Describe": "describe", "Equal": "equal", "Hash": "hash", "Ordered": "less"}[trait]
-        what = "is a reference" if held.attrs["type"].name == "ref" else f"has type {held.attrs['type']}, which holds a reference"
-        report("E237", f"Field {held.value} of {head} {what}, so {trait} cannot be implemented from fields; "
-                       f"write {method}() by hand and read what the reference refers to", held.token)
-        return False
     sites = {}
     if trait == "Describe":
         if "." not in n.value:
@@ -746,6 +725,30 @@ def _check_derived_equal(checker, derived, equal_impls):
     checker.diagnostics.append(Diagnostic("E229", message, derived.token, ""))
 
 
+def refuse_derived_references(checker):
+    """E237 for an impl from fields of a record that reaches a reference, which has no identity to
+    compare, order, hash or describe (SPEC.md, "Reference fields"). The type may be from another module."""
+    methods = {"Describe": "describe", "Equal": "equal", "Hash": "hash", "Ordered": "less"}
+    for fn in checker.functions.values():
+        trait = "Equal" if fn.attrs.get("from_fields") else fn.attrs.get("derived_trait")
+        if trait is None: continue
+        head = impl_self_type(fn)
+        record = checker.data.templates.get(head.name) or checker.records.get(head.name)
+        if record is None or record.kind != "type": continue
+        # A generic record names its references only through a plain record: ref T and Box(T) hold none.
+        field = next((f for f in record.children if f.attrs["type"].name == "ref" or f.attrs["type"].name in checker.records
+                      and not f.attrs["type"].args and checker.holds_reference(f.attrs["type"])), None)
+        if field is None: continue
+        ty = field.attrs["type"]
+        what = "is a reference" if ty.name == "ref" else f"has type {show(checker, ty)}, which holds a reference"
+        checker.diagnostics.append(Diagnostic(
+            "E237", f"Field {field.value} of {show(checker, head)} {what}, so {trait} cannot be implemented from fields; "
+            f"write {methods[trait]}() by hand and read what the reference refers to", field.token, ""))
+        # The generated body and the need for Equal would only repeat this error.
+        fn.attrs["instance_checked"] = True
+        fn.attrs.pop("derived_trait", None)
+
+
 def index(checker):
     """Impl and dispatcher tables, built once module resolution is done."""
     methods, dispatch, heads = {}, {}, {}
@@ -769,6 +772,7 @@ def index(checker):
         if tag: dispatch[tag] = fn
     checker.trait_methods, checker.trait_dispatch = methods, dispatch
     refuse_task_property_impls(checker)
+    refuse_derived_references(checker)
     if "cleanup" in methods:
         # A Cleanup type owns even with no owning field, and every ownership question
         # the body checker asks (copy, replace, capture, element kind) needs to know.
