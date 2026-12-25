@@ -1,8 +1,8 @@
-"""Static traits, slice 1: declarations, impls and direct-call dispatch.
+"""Static traits: declarations, impls and direct-call dispatch.
 
 An impl method becomes an ordinary function named Trait__Type__method before
 module resolution, so every later pass and every backend sees plain functions
-and direct calls. See SPEC.md "Static traits".
+and direct calls. See SPEC.md, "Static traits".
 """
 import copy
 import re

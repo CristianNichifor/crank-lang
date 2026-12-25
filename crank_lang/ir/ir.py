@@ -423,7 +423,7 @@ class Lowerer:
         return key
 
     def _note_request(self, key, grows):
-        """Slice F: which function asks for which copies, in the order of its body (incremental/program_join.py)."""
+        """For incremental/program_join.py: which function asks for which copies, in the order of its body."""
         asking = self._active_source_function
         requests = self.ir.__dict__.setdefault("requests", {})
         requests.setdefault(None if asking is None else asking.value, []).append(key)

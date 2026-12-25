@@ -1179,7 +1179,7 @@ def needs_arena_provenance(ir):
     return False
 
 
-# Slice F (incremental/program_join.py): whether the pass runs is a fact of the whole program, so a module
+# For incremental/program_join.py: whether the pass runs is a fact of the whole program, so a module
 # that is lowered alone and joined later always runs it.
 ALWAYS = [False]
 _MARKS = [True]  # whether annotate() writes owner_provenance
