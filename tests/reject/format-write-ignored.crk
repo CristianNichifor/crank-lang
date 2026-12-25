@@ -1,0 +1,7 @@
+// expect: E151
+import "base:mem"
+import "core:format"
+
+fn show(out: mut Buffer(u8)) { format.write(mut out, "{}", 1) }
+
+fn main() {}

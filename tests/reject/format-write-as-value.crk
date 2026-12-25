@@ -1,0 +1,5 @@
+// expect: E710
+import "base:mem"
+import "core:format"
+
+fn main() { let f = format.write }

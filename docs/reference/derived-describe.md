@@ -47,7 +47,9 @@ test "append a description" {
 }
 ```
 
-It calls `describe` again with more room as long as that fails with `NoRoom`, so a
+[`format.write`](format-write.md) puts text and descriptions into one call.
+
+`format.append` calls `describe` again with more room as long as that fails with `NoRoom`, so a
 handwritten method must pass the error on and do nothing but write. A `NoRoom` of its
 own, from a scratch that is too small, ends as `OutOfMemory` once the buffer can grow no more.
 

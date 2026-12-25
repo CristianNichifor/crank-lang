@@ -1,0 +1,14 @@
+// expect: E160
+import "base:mem"
+import "core:format"
+
+import "core:text" as texts
+
+fn drop(value: texts.Text) {}
+
+fn show(out: mut Buffer(u8), name: texts.Text) -> mem.Error!void {
+    drop(move name)
+    try format.write(mut out, "{}", name)
+}
+
+fn main() {}

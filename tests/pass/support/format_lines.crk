@@ -1,0 +1,15 @@
+module support.format_lines
+
+import "core:format" as text_format
+
+pub type Row { name: str, count: u64 }
+
+impl text_format.Describe for Row from fields
+
+pub fn add(comptime T: Type, out: mut Buffer(u8), item: ref T) -> text_format.AppendError!void where T: text_format.Describe {
+    try text_format.write(mut out, "- {}\n", item)
+}
+
+pub fn heading(out: mut Buffer(u8), row: ref Row) -> text_format.AppendError!void {
+    try text_format.write(mut out, "{}: {}\n", row.name, row.count)
+}
