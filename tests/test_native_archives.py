@@ -227,6 +227,53 @@ class NativeArchiveTests(unittest.TestCase):
         self.execute(expected=11)
 
 
+@unittest.skipUnless(CLANG and sys.platform == 'linux', 'needs Clang on Linux')
+class HiddenMemberTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def compile(self, name, text, *options):
+        subprocess.run([CLANG, '-x', 'c', '-', '-fPIC', '-o', self.root / name, *(options or ('-c',))], input=text, text=True, check=True, timeout=60)
+        return (self.root / name).read_bytes()
+
+    def member(self, name, data):
+        head = f"{name:<16}{0:<12}{0:<6}{0:<6}{644:<8}{len(data):<10}`\n".encode()
+        return head + data + b'\n' * (len(data) % 2)
+
+    def test_an_index_into_the_data_of_a_member_links_nothing(self):
+        """GNU ld would load the shared library behind the index, and the program would need it."""
+        hidden = self.member('hidden.o/', self.compile('hidden.so', 'int one(void) { return 13; }', '-shared', '-Wl,-soname,libhidden.so.9'))
+        (self.root / 'data.bin').write_bytes(hidden)
+        host = self.compile('host.o', '__asm__(".data\\n.balign 16\\n.incbin \\"%s\\"\\n");' % (self.root / 'data.bin'))
+        names = b'one\0'
+        start = 8 + 60 + 8 + len(names) + 60 + host.index(hidden)
+        index = (1).to_bytes(4, 'big') + start.to_bytes(4, 'big') + names
+        archive = self.root / 'one.a'
+        archive.write_bytes(b'!<arch>\n' + self.member('/', index) + self.member('host.o/', host))
+        (self.root / 'main.crk').write_text('extern "C" fn one() -> i32;\nfn main() { unsafe { print(one()) } }\n')
+        done = subprocess.run([sys.executable, ROOT / 'crank', 'build', 'main.crk', '--target', 'native', '--foreign-object', 'one.a', '-o', 'out'],
+                              cwd=self.root, capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn("undefined reference to `one'", done.stderr)
+
+    def test_the_new_archive_holds_the_members_and_their_symbols(self):
+        first = self.compile('first.o', 'int one(void) { return 1; } static int own; int *two(void) { return &own; }')
+        second = self.compile('second.o', 'extern int three; __attribute__((weak)) int four(void) { return three; }')
+        members = [('first.o', first), ('a long name/../with a slash.o', second)]
+        archive = native_build.checked_archive(members)
+        (self.root / 'new.a').write_bytes(archive)
+        checked = native_build._validate_native_archive(archive, native_build.native_elf_kind(), 'new.a', native_build._validate_native_elf)
+        self.assertEqual(checked, [('first.o', first), ('member1.o', second)])
+        self.assertEqual(native_build.elf_defined(first), ['one', 'two'])
+        shown = subprocess.run([AR, 't', self.root / 'new.a'], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(shown, ['first.o', 'member1.o'])
+        (self.root / 'main.c').write_text('int one(void); int four(void); int three = 41; int main(void) { return one() + four() != 42; }')
+        subprocess.run([CLANG, self.root / 'main.c', self.root / 'new.a', '-o', self.root / 'program'], check=True, timeout=60)
+        self.assertEqual(subprocess.run([self.root / 'program'], timeout=20).returncode, 0)
+
+
 @unittest.skipUnless(shutil.which('clang') and sys.platform != 'win32', 'needs Clang on POSIX')
 class ReproduceTests(unittest.TestCase):
     def test_a_build_with_a_foreign_object_reproduces(self):
