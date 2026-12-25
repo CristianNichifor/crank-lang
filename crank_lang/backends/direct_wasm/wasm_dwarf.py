@@ -876,7 +876,7 @@ def _inline_scopes(body, params, events, bindings, inline_sources, files):
                 if isinstance(carrier, tuple):
                     ty = _source_type(source, types[slot])
                     if ty:
-                        values.append((label, ty, (low, pc), b'\x11' + sleb(carrier[0]) + b'\x9f', True))
+                        values.append((label, ty, (low, pc), b'\x11' + sleb(carrier[0], 64) + b'\x9f', True))
                 elif carrier not in written and isinstance(source, CachedScalar):
                     cache = slots[source.slot]
                     initial = [at for at, ready_slot in ready.items() if ready_slot == cache and low <= at < pc]
