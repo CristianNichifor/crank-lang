@@ -68,7 +68,7 @@ fn part(data: []u8, from: usize, size: usize) -> usize { return data[from..from 
 
 
 def cases():
-    """(function text, call, value or trap code) at each edge of each form."""
+    """(function text, call, value or trap code, how far past the limit) at each edge of each form."""
     found = []
     for ty, top in TOP.items():
         for number, offset in enumerate((1, 16, top)):
@@ -80,7 +80,7 @@ def cases():
                         for y in {0, offset - 1, offset, min(top, offset + 1), min(top, x + offset), top}:
                             total = x + offset
                             value = "R002" if total > top else str(relation(*((y, total) if shape == 1 else (total, y)))).lower()
-                            found.append((text, f"{name}({x}, {y})", value))
+                            found.append((text, f"{name}({x}, {y})", value, total - top))
         bits = top.bit_length()
         for label, spelled, most in (("byte", "x as u8", 255), ("mask", f"(x & 4095)", 4095), ("part", f"(x >> {bits - 9})", 511),
                                      ("bit", "1", 1), ("all", "x", top)):
@@ -93,7 +93,7 @@ def cases():
                 room = bits - value.bit_length()
                 for count in {0, 1, bits - most.bit_length(), min(top, bits - most.bit_length() + 1), room, room + 1, bits - 1, bits, top}:
                     result = "R007" if count >= bits else "R002" if value << count > top else str(value << count)
-                    found.append((text, f"{name}({x}, {count})", result))
+                    found.append((text, f"{name}({x}, {count})", result, count - min(room, bits - 1)))
     # data[at..at + size]: with u16 operands Clang knows that the sum fits, with usize ones it does not.
     for ty in ("u16", "usize"):
         text = (f"fn cut_{ty}(at: {ty}, size: {ty}) -> usize {{ let data = [300]u8 {{ repeat 1 }} let from = at as usize "
@@ -101,7 +101,7 @@ def cases():
         for at in (0, 1, 299, 300, 301, 65535) + ((TOP[ty] - 1, TOP[ty]) if ty == "usize" else ()):
             for size in {0, 1, max(0, 300 - at), max(0, 301 - at), 300, 301, 65535, TOP.get(ty, 65535)}:
                 value = "R002" if at + size > TOP["usize"] else "R004" if at + size > 300 else str(size)
-                found.append((text, f"cut_{ty}({at}, {size})", value))
+                found.append((text, f"cut_{ty}({at}, {size})", value, at + size - (TOP["usize"] if value == "R002" else 300)))
     return found
 
 
@@ -110,15 +110,19 @@ class CheckedFormRunTests(unittest.TestCase):
     def test_every_edge_gives_the_same_value_or_the_same_trap(self):
         rows = cases()
         safe = [row for row in rows if not row[2].startswith("R0")]
-        # Every function traps in each of its ways once; the choice of the call is an input byte pair.
-        risky = list({(text, value): (text, call, value) for text, call, value in rows if value.startswith("R0")}.values())
+        # A call that traps needs a run of its own, which two input bytes choose. Each function gets the one just
+        # past its limit, where a wrong bound shows, and the farthest one, for each trap code.
+        ways = {}
+        for row in rows:
+            if row[2].startswith("R0"): ways.setdefault((row[0], row[2]), []).append(row)
+        risky = [row for found in ways.values() for row in dict.fromkeys((min(found, key=lambda row: row[3]), max(found, key=lambda row: row[3])))]
         texts = list(dict.fromkeys(row[0] for row in rows))
-        source = MAIN + "\n".join(texts) + "\nfn all() {\n" + "\n".join(f"    print({call})" for _, call, _ in safe) + "\n}\n"
+        source = MAIN + "\n".join(texts) + "\nfn all() {\n" + "\n".join(f"    print({call})" for _, call, _, _ in safe) + "\n}\n"
         source += ("fn main(host: core_host.Host) -> Error!void {\n    mut heap = system_allocator()\n    mut choice: usize = 0\n"
                    "    with IO = core_host.stdio(host) {\n        let input = try io.read_all(mut heap)\n"
                    "        choice = input[0] as usize * 256 + input[1] as usize\n    }\n    if choice == 0 { all() }\n")
         first = source.count("\n") + 1
-        source += "\n".join(f"    if choice == {n} {{ print({call}) }}" for n, (_, call, _) in enumerate(risky, 1)) + "\n    return\n}\n"
+        source += "\n".join(f"    if choice == {n} {{ print({call}) }}" for n, (_, call, _, _) in enumerate(risky, 1)) + "\n    return\n}\n"
         self.assertGreater(len(risky), 60)
         self.assertGreater(first, len(texts))
         with TemporaryDirectory() as directory:
@@ -128,12 +132,12 @@ class CheckedFormRunTests(unittest.TestCase):
                 out = Path(directory, "release" if release else "debug")
                 backend.build(typed, out, target="native", optimize=release, native_artifact="exe")
                 programs[release] = out / host_target().program_name
-            expected = "".join(value + "\n" for _, _, value in safe).encode()
+            expected = "".join(value + "\n" for _, _, value, _ in safe).encode()
             for release, program in programs.items():
                 run = subprocess.run([program], input=bytes(2), capture_output=True, timeout=60)
                 self.assertEqual((run.returncode, run.stdout.replace(b"\r\n", b"\n")), (0, expected), release)
             lines = source.split("\n")
-            for n, (text, call, code) in enumerate(risky, 1):
+            for n, (text, call, code, _) in enumerate(risky, 1):
                 line = lines.index(text) + 1
                 if call.startswith("cut_"): line = next(n for n, text in enumerate(lines, 1) if text.startswith("fn part("))
                 choice = bytes(divmod(n, 256))

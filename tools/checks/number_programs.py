@@ -6,7 +6,9 @@
 
 A seed gives one program of FUNCTIONS functions. Each takes numbers of any width and sign and
 has guards, constants, loops, casts, shifts, table reads and calls of int.*, so that most
-checks lie one step from what the compiler can prove. The model computes the same tree with
+checks lie one step from what the compiler can prove. Three more functions hold one check each whose
+test a backend may write in another form (a compared sum, a shift, a counted range), and their calls lie
+on both sides of its limit. The model computes the same tree with
 the whole numbers of Python by the rules of SPEC.md ("Integer types", "Integer functions",
 "Range loops"), and stops where a check must trap. It shares nothing with the compiler.
 
@@ -343,6 +345,62 @@ class Generator:
         return lines, tuple(params.values()), call
 
 
+    def compared_sum(self, name):
+        """x + k against y, with every order of the operands. The calls lie where the sum meets y and where it leaves the type."""
+        r, ty, sign = self.rng, self.rng.choice(TYPES), self.rng.choice(list(COMPARE))
+        low, high = RANGE[ty]
+        k, work = self.near(ty) or 1, COMPARE[sign]
+        total, first = r.choice((f'x + {written(k)}', f'{written(k)} + x')), r.random() < .5
+        text = f'{total} {sign} y' if first else f'y {sign} {total}'
+        limit = high - k if k > 0 else low - k
+        calls = []
+        for x in (limit, clamp(ty, limit + (1 if k > 0 else -1)), 0, self.near(ty)):
+            calls += [(x, clamp(ty, y)) for y in (x + k - 1, x + k, x + k + 1, k, low, high)]
+
+        def call(values):
+            x, y = values
+            try: total = fit(ty, x + k)
+            except Trap: return [], None
+            return [], str(work(total, y) if first else work(y, total)).lower()
+        return [f'fn {name}(x: {ty}, y: {ty}) -> bool {{ return {text} }}'], calls, call
+
+    def short_shift(self, name):
+        """A value with few bits shifted by a count from the caller, up to and past the last bit that fits."""
+        r, ty = self.rng, self.rng.choice(TYPES)
+        bits = WIDTH[ty]
+        low, high = RANGE[ty]
+        size = r.randint(1, bits - 1)
+        narrow = [t for t in TYPES if t[0] == 'u' and WIDTH[t] < bits]
+        if narrow and r.random() < .5:
+            given = r.choice(narrow)
+            size, text, value = WIDTH[given], f'(x as {ty})', lambda x: x
+        elif r.random() < .5: given, text, value = ty, f'(x & {(1 << size) - 1})', lambda x: x & (1 << size) - 1
+        else: given, text, value = ty, f'(x >> {bits - size})', lambda x: x >> bits - size
+        most, room = (1 << size) - 1, bits - size
+        values = {0, 1, most, most // 2 + 1, RANGE[given][1], self.near(given)}
+        calls = [(clamp(given, x), min(max(count, 0), high)) for x in sorted(values) for count in (0, room - 1, room, room + 1, bits - 1, bits, high)]
+
+        def call(values):
+            x, count = values
+            try: return [], OPERATORS['<<'](ty, value(x), count)
+            except Trap: return [], None
+        return [f'fn {name}(x: {given}, count: {ty}) -> {ty} {{ return {text} << count }}'], calls, call
+
+    def counted_range(self, name):
+        """data[a..a + k] with a and k of any type, whose sum ends at the length, one past it, or past the largest usize."""
+        ty, size = self.rng.choice(TYPES), len(TABLE)
+        high = RANGE[ty][1]
+        pairs = [(a, end - a) for a in (0, 1, size - 1, size, size + 1) for end in (size - 1, size, size + 1)]
+        pairs += [(high, 0), (high, 1), (1, high), (high, high), (high - 1, 2), (high - 2, size), (size, high - size + 1), (-1, 1), (0, -1)]
+        calls = [(clamp(ty, a), clamp(ty, k)) for a, k in pairs]
+
+        def call(values):
+            a, k = values
+            return [], k if a >= 0 and k >= 0 and a + k <= size else None
+        return [f'fn {name}_part(data: []u8, from: usize, size: usize) -> usize {{ return data[from..from + size].len }}',
+                f'fn {name}(a: {ty}, k: {ty}) -> usize {{ let data = table return {name}_part(data, a as usize, k as usize) }}'], calls, call
+
+
 class Endless(Exception):
     """The program would run on; the seed takes another function."""
 
@@ -365,7 +423,18 @@ def generate(seed):
             if value is None: trapping.append((text, printed))
             else: returning.append((text, [*printed, f'{name} {value}']))
     g.rng.shuffle(trapping)
-    trapping = trapping[:TRAPS]
+    del trapping[TRAPS:]
+    for make in (g.compared_sum, g.short_shift, g.counted_range):
+        name, beside = make.__name__, []
+        lines, calls, call = make(name)
+        functions.append('\n'.join(lines))
+        for values in dict.fromkeys(calls):
+            text = f"{name}({', '.join(map(str, values))})"
+            printed, value = call(values)
+            if value is None: beside.append((text, printed))
+            else: returning.append((text, [f'{name} {value}']))
+        g.rng.shuffle(beside)
+        trapping += beside[:TRAPS]
     main = ['fn main(all: host.Host) {', '    let which = chosen(move all)', '    if which == 0 {',
             *(f'        print("{text.split("(")[0]}", {text})' for text, _ in returning), '    }']
     for number, (text, _) in enumerate(trapping, 1):
