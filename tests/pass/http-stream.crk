@@ -47,7 +47,7 @@ test "one byte at a time with overlapping prefixes and empty chunks" {
 }
 
 fn limited(reader: mut http_stream.Reader, chunk: []u8) -> bool {
-    let step = http_stream.feed(mut reader, chunk) catch |why| { return why == http_stream.Error.HeadLimit }
+    let step = http_stream.feed(mut reader, chunk) catch |why| { return why == http_stream.Error.HeadLimitReached }
     return false
 }
 
@@ -61,7 +61,7 @@ test "missing terminator at the bound is terminal even on empty input" {
     assert(limited(mut reader, "\r\n\r\n"))
     assert_equal(http_stream.length(ref reader), 3)
     assert(limited(mut reader, ""))
-    assert(unfinished(ref reader, http_stream.Error.HeadLimit))
+    assert(unfinished(ref reader, http_stream.Error.HeadLimitReached))
     mut zero = http_stream.new(0)
     assert(limited(mut zero, ""))
 }
@@ -71,7 +71,7 @@ test "truncated input at every partial terminator" {
     mut reader = http_stream.new(4)
     mut i: usize = 0
     while i < wire.len {
-        assert(unfinished(ref reader, http_stream.Error.Truncated))
+        assert(unfinished(ref reader, http_stream.Error.HeadTruncated))
         let step = try http_stream.feed(mut reader, wire[i..i + 1])
         i += 1
     }

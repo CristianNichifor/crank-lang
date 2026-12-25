@@ -3,13 +3,13 @@ module core.http_chunked
 import "core:http_fields" as fields
 
 pub error Error {
-    Invalid = "invalid chunk framing",
+    InvalidChunk = "invalid chunk framing",
     ChunkLimit = "chunk exceeds configured size",
-    BodyLimit = "decoded body exceeds configured size",
-    Truncated = "incomplete chunked body",
-    Inactive = "chunked reader already failed or finished",
+    DecodedBodyLimit = "decoded body exceeds configured size",
+    BodyTruncated = "incomplete chunked body",
+    ChunkedReaderFinished = "chunked reader already failed or finished",
     ExtrasLimit = "chunk extensions and trailers exceed configured size",
-    OutputTooSmall = "insufficient space for complete chunk",
+    NoRoomForChunk = "insufficient space for complete chunk",
 }
 
 enum Phase { Size, SizeSpace, SizeLF, Data, DataCR, DataLF, FinalCR, FinalLF, Extension, TrailerName, TrailerValue, TrailerLF, Done, Failed }
@@ -46,7 +46,7 @@ fn hex(b: u8) -> Error!usize {
     if b >= '0' and b <= '9' { return (b - '0') as usize }
     if b >= 'a' and b <= 'f' { return (b - 'a' + 10) as usize }
     if b >= 'A' and b <= 'F' { return (b - 'A' + 10) as usize }
-    fail Error.Invalid
+    fail Error.InvalidChunk
 }
 
 fn copy(into: mut []u8, part: []u8) { for i in 0..part.len { into[i] = part[i] } }
@@ -54,7 +54,7 @@ fn copy(into: mut []u8, part: []u8) { for i in 0..part.len { into[i] = part[i] }
 /// Consume framing and decode as much payload as fits. Keep the unconsumed suffix.
 export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progress {
     mut phase = reader.phase
-    if phase == Phase.Done or phase == Phase.Failed { fail Error.Inactive }
+    if phase == Phase.Done or phase == Phase.Failed { fail Error.ChunkedReaderFinished }
     reader.phase = Phase.Failed
     mut i: usize = 0
     mut n: usize = 0
@@ -73,7 +73,7 @@ export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progr
             continue
         } else if phase == Phase.Size {
             if b == 13 {
-                if reader.digits == 0 { fail Error.Invalid }
+                if reader.digits == 0 { fail Error.InvalidChunk }
                 phase = Phase.SizeLF
             } else if b == ';' and reader.lenient and reader.digits > 0 {
                 try take_extra(mut reader)
@@ -82,36 +82,36 @@ export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progr
                 try take_extra(mut reader)
                 phase = Phase.SizeSpace
             } else {
-                if reader.digits == 16 { fail Error.Invalid }
+                if reader.digits == 16 { fail Error.InvalidChunk }
                 let digit = try hex(b)
                 // At most sixteen hexadecimal digits fit the 64-bit usize.
                 reader.remaining = reader.remaining * 16 + digit
                 if reader.remaining > reader.limit { fail Error.ChunkLimit }
-                if reader.remaining > reader.budget { fail Error.BodyLimit }
+                if reader.remaining > reader.budget { fail Error.DecodedBodyLimit }
                 reader.digits += 1
             }
         } else if phase == Phase.SizeSpace {
             // Only before a semicolon (RFC 9112, 7.1.1): what else follows may be read as another size.
-            if b != ' ' and b != 9 and b != ';' { fail Error.Invalid }
+            if b != ' ' and b != 9 and b != ';' { fail Error.InvalidChunk }
             try take_extra(mut reader)
             if b == ';' { phase = Phase.Extension }
         } else if phase == Phase.SizeLF {
-            if b != 10 { fail Error.Invalid }
+            if b != 10 { fail Error.InvalidChunk }
             reader.digits = 0
             reader.budget -= reader.remaining
             phase = Phase.Data
             if reader.remaining == 0 { phase = Phase.FinalCR }
         } else if phase == Phase.DataCR {
-            if b != 13 { fail Error.Invalid }
+            if b != 13 { fail Error.InvalidChunk }
             phase = Phase.DataLF
         } else if phase == Phase.DataLF {
-            if b != 10 { fail Error.Invalid }
+            if b != 10 { fail Error.InvalidChunk }
             phase = Phase.Size
         } else if phase == Phase.FinalCR {
             if b == 13 {
                 phase = Phase.FinalLF
             } else {
-                if !reader.lenient or !fields.token_byte(b) { fail Error.Invalid }
+                if !reader.lenient or !fields.token_byte(b) { fail Error.InvalidChunk }
                 try take_extra(mut reader)
                 phase = Phase.TrailerName
             }
@@ -119,25 +119,25 @@ export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progr
             if b == 13 {
                 phase = Phase.SizeLF
             } else {
-                if !fields.value_byte(b) { fail Error.Invalid }
+                if !fields.value_byte(b) { fail Error.InvalidChunk }
                 try take_extra(mut reader)
             }
         } else if phase == Phase.TrailerName {
-            if b != ':' and !fields.token_byte(b) { fail Error.Invalid }
+            if b != ':' and !fields.token_byte(b) { fail Error.InvalidChunk }
             try take_extra(mut reader)
             if b == ':' { phase = Phase.TrailerValue }
         } else if phase == Phase.TrailerValue {
             if b == 13 {
                 phase = Phase.TrailerLF
             } else {
-                if !fields.value_byte(b) { fail Error.Invalid }
+                if !fields.value_byte(b) { fail Error.InvalidChunk }
                 try take_extra(mut reader)
             }
         } else if phase == Phase.TrailerLF {
-            if b != 10 { fail Error.Invalid }
+            if b != 10 { fail Error.InvalidChunk }
             phase = Phase.FinalCR
         } else {
-            if b != 10 { fail Error.Invalid }
+            if b != 10 { fail Error.InvalidChunk }
             phase = Phase.Done
             i += 1
             break
@@ -150,8 +150,8 @@ export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progr
 
 /// Check that the stream ended after the terminal empty line.
 export fn finish(reader: ref Reader) -> Error!void {
-    if reader.phase == Phase.Failed { fail Error.Inactive }
-    if reader.phase != Phase.Done { fail Error.Truncated }
+    if reader.phase == Phase.Failed { fail Error.ChunkedReaderFinished }
+    if reader.phase != Phase.Done { fail Error.BodyTruncated }
 }
 
 /// Write one complete frame. Empty data writes the terminal frame.
@@ -162,7 +162,7 @@ export fn write_chunk(output: mut []u8, data: []u8) -> Error!usize {
         digits += 1
         value /= 16
     }
-    if output.len < data.len or output.len - data.len < digits + 4 { fail Error.OutputTooSmall }
+    if output.len < data.len or output.len - data.len < digits + 4 { fail Error.NoRoomForChunk }
     let alphabet = view("0123456789abcdef")
     value = data.len
     mut i = digits

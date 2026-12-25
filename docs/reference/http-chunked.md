@@ -36,7 +36,7 @@ an empty line terminate the message. Whitespace beside sizes, bare CR and bare L
 are rejected.
 
 RFC 9112 obliges a recipient to ignore chunk extensions it does not know, and
-allows it to drop trailers. `new` refuses both with `Invalid`. A server uses
+allows it to drop trailers. `new` refuses both with `InvalidChunk`. A server uses
 `dropping_extras(chunk_limit, body_limit, extras_limit)`, which reads and drops
 them, also with spaces or tabs before the `;`. White space that anything else
 follows, as in `1 2` or before the line end, is refused: others could read
@@ -52,14 +52,14 @@ completion flag. On short output, drain the written bytes and pass the
 unconsumed input suffix again with fresh space. Even a full buffer can
 allow framing to advance. Once `done` is true, preserve any input suffix
 for the next message. Check `finish` at EOF after draining pending input.
-It reports `Truncated` if framing is incomplete.
+It reports `BodyTruncated` if framing is incomplete.
 
 Treat payload as provisional until completion. A failed feed can leave
 a prefix in the output. Discard the message and reader on error.
-A call after failure or completion returns `Inactive`.
+A call after failure or completion returns `ChunkedReaderFinished`.
 
 For encoding, `write_chunk(mut out, data)` returns the length of one
 complete frame. It needs the payload length plus the number of hex digits
-in that length plus four bytes. A short buffer returns `OutputTooSmall`
+in that length plus four bytes. A short buffer returns `NoRoomForChunk`
 and stays unchanged. Pass an empty payload exactly once at the end to
 write the five-byte terminator.

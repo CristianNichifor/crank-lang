@@ -265,10 +265,10 @@ The programs are [echo-one.crk](../../tests/fixtures/listener/echo-one.crk) and 
 | --- | --- | --- |
 | `--max-connections` 1 to 64 | 1 to 8 | a token waits through the masks of `core:net`, which name eight places. More needs a change in `core/net.crk`, and that changes the generated code of every program that imports `core:net` |
 | `core:net` gets two `pub(package)` lines | `core/net.crk` is untouched | one more function there changed the C of a `core:net` program (measured). `accept` and `release` make their token with `net.claim_grant` on a place that the runtime has just filled; `keep` arms the runtime, so that the close of the token leaves the connection open and names its place |
-| `listener.open -> net.Error!Listener` | `listener.Error!Listener` | `Unavailable`, `Full`, `Gone` and `WouldBlock` are in `listener.Error`, which includes `net.ReadyError`; `net.Error` could not grow for the same reason |
+| `listener.open -> net.Error!Listener` | `listener.Error!Listener` | `ListenerUnavailable`, `Full`, `Gone` and `WouldBlock` are in `listener.Error`, which includes `net.ReadyError`; `net.Error` could not grow for the same reason |
 | backlog `min(N, 128)` | 128 | with N up to 8 a queue of N refuses a burst that the loop serves in milliseconds |
 | programs end on `Stopping` | a program ends when `main` returns by its own rule; the launcher's end or `--timeout` kills it | L3 |
-| other backends in L4 | `open` gives `Unavailable` on the interpreter and both Wasm backends, and the launcher refuses them | a clear answer now, the same everywhere |
+| other backends in L4 | `open` gives `ListenerUnavailable` on the interpreter and both Wasm backends, and the launcher refuses them | a clear answer now, the same everywhere |
 | a range "as `net_address.Prefix` reads it" | also: every range has the family of `LOCAL`; wildcard, scoped and IPv4-in-IPv6 addresses are refused | an IPv6 listener is IPv6 only, so a range of the other family could admit nobody |
 | port 0 "prints it" | one line on stderr: `crank-stream: listening on ADDRESS:PORT` | stdout belongs to the program |
 | the runtime reads the variable once | before `main`, in a call that only a program with `listener.open` has | `os.env` and a child started before `open` must not see it either |
@@ -276,7 +276,7 @@ The programs are [echo-one.crk](../../tests/fixtures/listener/echo-one.crk) and 
 - The variable is `CRANK_LISTEN=1,<socket>,<places>,<port>,<local address>,<range>[,<range>...]`. It is private to the launcher and the runtime until L5.
 - One new host operation, `host_net_listen`, carries the permission `listen`. The transfers on a client stay `network`.
 - `wait` starts behind the peer it reported first the last time, so a short event list starves nobody. `watch` ignores a name that is gone.
-- A native build with connections fixed at the build, or with task I/O under `--parallel-io`, has no listener: `Unavailable`.
+- A native build with connections fixed at the build, or with task I/O under `--parallel-io`, has no listener: `ListenerUnavailable`.
 - Section 3 lets `accept` fail for any error of the system. Built: an error that belongs to one lost client (accept(2) lists them) is skipped, so that no stranger ends a service.
 - A name has 64 bits of turns. With 32, a place that is used 100,000 times a second would come round in half a day, and a name kept that long would be live again.
 - `tests/support/listener-places.c` asks the runtime what the library never does: a second token for a place, a keep without a token, a close that fails, a socket that is not TCP.

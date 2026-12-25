@@ -12,10 +12,6 @@ from crank_lang.frontend.modules import compile_path
 
 ENUMS = [(path.stem, name) for path in sorted((ROOT / 'core').glob('*.crk'))
          for name in re.findall(r'^pub error (\w+)', path.read_text(encoding='utf-8'), re.M)]
-# These clash until the names of core:http and core:listener change as well.
-KNOWN = {('fs', 'listener'), ('io', 'listener'), ('listener', 'watch'), ('http', 'http_chunked'), ('http', 'http_stream'),
-         ('http', 'http_write'), ('http_chunked', 'http_exchange'), ('http_chunked', 'http_stream'), ('http_chunked', 'http_write'),
-         ('http_exchange', 'http_stream'), ('http_exchange', 'http_write')}
 
 
 class CoreErrorNames(unittest.TestCase):
@@ -36,10 +32,8 @@ class CoreErrorNames(unittest.TestCase):
         clashes = {}
         for (first, held), (second, other) in combinations(zip(ENUMS, self.variants(*ENUMS)), 2):
             names = [name for name in held if name in other and held[name] != other[name]]
-            if names: clashes[f'{".".join(first)} and {".".join(second)}'] = (first[0], second[0]), names
-        new = {pair: names for pair, (modules, names) in clashes.items() if modules not in KNOWN}
-        self.assertEqual(new, {}, 'Give the variant a name of its own, or declare it once in a module that both include, as core:room_error is.')
-        self.assertEqual({modules for modules, _ in clashes.values()}, KNOWN)
+            if names: clashes[f'{".".join(first)} and {".".join(second)}'] = names
+        self.assertEqual(clashes, {}, 'Give the variant a name of its own, or declare it once in a module that both include, as core:room_error is.')
 
 
 if __name__ == '__main__':

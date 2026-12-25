@@ -2922,9 +2922,8 @@ The bundled modules that allocate or write into given space fail with few enums:
 a small module that keeps `core:map` from loading `core:key_map`. Neither enum
 includes the other: a function that tries calls of both modules includes both.
 
-No name is declared by two of these enums, nor by two others of `core:` outside
-`core:http`, its companions and `core:listener`, so one error enum may include any of them
-together (`tests/test_core_error_names.py`). A reason that several modules fail with
+No name is declared by two public error enums of `core:`, so one error enum may
+include any of them together (`tests/test_core_error_names.py`). A reason that several modules fail with
 has one declaration in a small module that they include:
 
 | Module | Variant | Included by |

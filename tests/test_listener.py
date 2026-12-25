@@ -523,7 +523,7 @@ class Backends(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("clang"), "requires Clang")
     def test_a_build_with_fixed_connections_has_no_listener(self):
-        """Connections that are compiled in and a listener do not go together: such a build says Unavailable."""
+        """Connections that are compiled in and a listener do not go together: such a build says ListenerUnavailable."""
         from crank_lang.backends.c.backend import CBackend
         plain = CBackend(_listen.lowered(FIXTURES / "echo-one.crk")[0]).generate()[0]
         self.assertIn("uni_listen_start(void)", plain)

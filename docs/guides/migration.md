@@ -8,7 +8,7 @@ results and expected application output before changing anything.
 ## Updating from #290
 
 These error variants of `core:` have new names, so that one error enum can include
-their enums together. The messages are the same.
+any two enums of `core:`. The messages are the same.
 
 | Before | Now |
 | --- | --- |
@@ -39,6 +39,16 @@ their enums together. The messages are the same.
 | `timezone.Error.TooLarge` | `timezone.Error.TooManyIntervals` |
 | `udp.Error.TooLarge` | `udp.Error.DatagramTooLarge` |
 | `watch.Error.Cancelled` | `watch.Error.WatchCancelled` |
+| `listener.Error.Unavailable` | `listener.Error.ListenerUnavailable` |
+| `http.Error.Invalid` | `http.Error.InvalidHead` |
+| `http_chunked.Error.Invalid` | `http_chunked.Error.InvalidChunk` |
+| `http_chunked.Error.BodyLimit` | `http_chunked.Error.DecodedBodyLimit` |
+| `http_chunked.Error.Truncated` | `http_chunked.Error.BodyTruncated` |
+| `http_chunked.Error.Inactive` | `http_chunked.Error.ChunkedReaderFinished` |
+| `http_chunked.Error.OutputTooSmall` | `http_chunked.Error.NoRoomForChunk` |
+| `http_stream.Error.HeadLimit` | `http_stream.Error.HeadLimitReached` |
+| `http_stream.Error.Truncated` | `http_stream.Error.HeadTruncated` |
+| `http_write.Error.Invalid` | `http_write.Error.InvalidField` |
 
 Any enum that includes these errors has the new names as well, such as `process.WaitError`,
 `json_lines.Error`, `timezone.Error`, `net.TransferError`, `net.ReadyError`, `listener.Error`,

@@ -56,7 +56,7 @@ none of the options of the other modes, and leaves them as they are.
   arguments of `os.args`. Nothing else is granted: a program with any other effect, or
   without `core:listener`, is refused before the launcher binds.
 - `--backend native` is the default here and the only one. The other backends have no
-  listener (`listener.open` gives `Unavailable` there) and are refused with that message.
+  listener (`listener.open` gives `ListenerUnavailable` there) and are refused with that message.
 - There is no session timeout unless `--timeout SECONDS` (at most 86400) is given; then
   the program is killed and the status is 1. Stopping the launcher kills the program too.
   A clean stop that lets clients finish is not built yet.

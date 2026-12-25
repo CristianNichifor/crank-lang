@@ -44,7 +44,7 @@ fn refused(wire: []u8, limit: usize, total: usize, expected: chunks.Error) -> bo
     mut out = [32]u8 { repeat 0 }
     let result = chunks.feed(mut reader, wire, mut out[0..]) catch |why| {
         if why != expected { return false }
-        let again = chunks.feed(mut reader, "", mut out[0..]) catch |e| { return e == chunks.Error.Inactive }
+        let again = chunks.feed(mut reader, "", mut out[0..]) catch |e| { return e == chunks.Error.ChunkedReaderFinished }
         return false
     }
     chunks.finish(ref reader) catch |why| { return why == expected }
@@ -53,23 +53,23 @@ fn refused(wire: []u8, limit: usize, total: usize, expected: chunks.Error) -> bo
 
 test "reject short input, invalid framing, unsupported extensions and trailers" {
     let wire = view("1\r\na\r\n0\r\n\r\n")
-    for i in 0..wire.len { assert(refused(wire[0..i], 1, 1, chunks.Error.Truncated)) }
-    assert(refused("\r\n", 1, 1, chunks.Error.Invalid))
-    assert(refused("1;x\r\n", 1, 1, chunks.Error.Invalid))
-    assert(refused("0\r\nX: 1\r\n\r\n", 1, 1, chunks.Error.Invalid))
-    assert(refused("0\n", 1, 1, chunks.Error.Invalid))
-    assert(refused("1\r\na\rX", 1, 1, chunks.Error.Invalid))
-    assert(refused("1\r\naX", 1, 1, chunks.Error.Invalid))
-    assert(refused("0\rX", 1, 1, chunks.Error.Invalid))
-    assert(refused("0\r\n\rX", 1, 1, chunks.Error.Invalid))
+    for i in 0..wire.len { assert(refused(wire[0..i], 1, 1, chunks.Error.BodyTruncated)) }
+    assert(refused("\r\n", 1, 1, chunks.Error.InvalidChunk))
+    assert(refused("1;x\r\n", 1, 1, chunks.Error.InvalidChunk))
+    assert(refused("0\r\nX: 1\r\n\r\n", 1, 1, chunks.Error.InvalidChunk))
+    assert(refused("0\n", 1, 1, chunks.Error.InvalidChunk))
+    assert(refused("1\r\na\rX", 1, 1, chunks.Error.InvalidChunk))
+    assert(refused("1\r\naX", 1, 1, chunks.Error.InvalidChunk))
+    assert(refused("0\rX", 1, 1, chunks.Error.InvalidChunk))
+    assert(refused("0\r\n\rX", 1, 1, chunks.Error.InvalidChunk))
 }
 
 test "limits and size arithmetic" {
     let max: usize = int.max_value(usize)
-    assert(refused("FFFFFFFFffffffff\r\n", max, max, chunks.Error.Truncated))
-    assert(refused("10000000000000000", max, max, chunks.Error.Invalid))
+    assert(refused("FFFFFFFFffffffff\r\n", max, max, chunks.Error.BodyTruncated))
+    assert(refused("10000000000000000", max, max, chunks.Error.InvalidChunk))
     assert(refused("2\r\n", 1, 2, chunks.Error.ChunkLimit))
-    assert(refused("2\r\nab\r\n2", 2, 3, chunks.Error.BodyLimit))
+    assert(refused("2\r\nab\r\n2", 2, 3, chunks.Error.DecodedBodyLimit))
     mut reader = chunks.new(0, 0)
     mut scratch = [1]u8 { 0 }
     let result = try chunks.feed(mut reader, "00\r\n\r\n", mut scratch[0..0])
@@ -94,7 +94,7 @@ test "exact fit, no partial write, terminal chunk and binary round trip" {
 }
 
 fn rejected(head: []u8) -> bool {
-    let reply = http.chunked_response_head(head, head.len) catch |why| { return why == http.Error.Invalid }
+    let reply = http.chunked_response_head(head, head.len) catch |why| { return why == http.Error.InvalidHead }
     return false
 }
 
@@ -120,16 +120,16 @@ test "drop extensions and trailers within one limit at any split" {
     }
     assert(dropped(wire, 11, chunks.Error.ExtrasLimit))
     for size in [7]str { "1 2\r\n", "1 \r\n", "1\t\r\n", "1 \n;a\r\n", " 1\r\n", " ;a\r\n", "1 a;b\r\n" } {
-        assert(dropped(view(size), 99, chunks.Error.Invalid))
+        assert(dropped(view(size), 99, chunks.Error.InvalidChunk))
     }
-    assert(dropped("1;a\nb\r\n", 99, chunks.Error.Invalid))
-    assert(dropped("1;a\rb\r\n", 99, chunks.Error.Invalid))
-    assert(dropped(";a\r\n", 99, chunks.Error.Invalid))
-    assert(dropped("0\r\nX : 1\r\n\r\n", 99, chunks.Error.Invalid))
-    assert(dropped("0\r\n: 1\r\n\r\n", 99, chunks.Error.Invalid))
-    assert(dropped("0\r\nX: 1\r\n y\r\n\r\n", 99, chunks.Error.Invalid))
-    assert(dropped("0\r\nX: 1\n\r\n", 99, chunks.Error.Invalid))
-    assert(dropped("0\r\nX: 1\r\n", 99, chunks.Error.Truncated))
+    assert(dropped("1;a\nb\r\n", 99, chunks.Error.InvalidChunk))
+    assert(dropped("1;a\rb\r\n", 99, chunks.Error.InvalidChunk))
+    assert(dropped(";a\r\n", 99, chunks.Error.InvalidChunk))
+    assert(dropped("0\r\nX : 1\r\n\r\n", 99, chunks.Error.InvalidChunk))
+    assert(dropped("0\r\n: 1\r\n\r\n", 99, chunks.Error.InvalidChunk))
+    assert(dropped("0\r\nX: 1\r\n y\r\n\r\n", 99, chunks.Error.InvalidChunk))
+    assert(dropped("0\r\nX: 1\n\r\n", 99, chunks.Error.InvalidChunk))
+    assert(dropped("0\r\nX: 1\r\n", 99, chunks.Error.BodyTruncated))
 }
 
 fn dropped(wire: []u8, extras: usize, expected: chunks.Error) -> bool {
