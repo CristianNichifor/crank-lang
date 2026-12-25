@@ -3862,19 +3862,22 @@ class MemoryEmitter(FunctionEmitter):
             # A cached slice has fixed data and length. Even empty records
             # and zero-length arrays have positive physical size. At round i
             # the cursor is data + i * stride. The entire slice fits in wasm32
-            # memory, but the one-past address may be 2**32. Keep it and the
-            # cursor in i64 and narrow only for an actual element access.
+            # memory, so its byte length is at most 2**32 - data and the
+            # one-past address may be 2**32, which an i32 holds as 0. The
+            # cursor and the end stay i32 all the same: the loop runs only for
+            # a positive length, and after k of len steps the two differ by
+            # (len - k) * stride, which is below 2**32 and zero only at k = len.
             data, length = fields
             stride = self.layout(ty.elem).size
-            cursor, end = self.local(Ty("usize")), self.local(Ty("usize"))
+            cursor, end = self.local(Ty("u32")), self.local(Ty("u32"))
             code = OP["block"] + BLOCK_VOID + local_get(length) + OP["i64.eqz"] + OP["br_if"] + uleb(0)
-            code += local_get(data) + OP["i64.extend_i32_u"] + local_tee(cursor) + local_get(length)
+            code += local_get(data) + local_tee(cursor) + local_get(length) + OP["i32.wrap_i64"]
             if stride != 1:
-                code += const(stride, "i64") + OP["i64.mul"]
-            code += OP["i64.add"] + local_set(end) + OP["loop"] + BLOCK_VOID
-            address = local_get(cursor) + OP["i32.wrap_i64"]
-            step = (local_get(cursor) + const(stride, "i64") + OP["i64.add"] + local_tee(cursor)
-                    + local_get(end) + OP["i64.ne"] + OP["br_if"] + uleb(0))
+                code += const(stride, "i32") + OP["i32.mul"]
+            code += OP["i32.add"] + local_set(end) + OP["loop"] + BLOCK_VOID
+            address = local_get(cursor)
+            step = (local_get(cursor) + const(stride, "i32") + OP["i32.add"] + local_tee(cursor)
+                    + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0))
 
         label = n.attrs.get("label")
         self.labels.extend([("break", label), None])
