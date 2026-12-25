@@ -438,7 +438,10 @@ Each can merge alone. Sizes are estimates.
   (`ref-field-self-number-argument*`, `ref-field-number-argument-escapes`, `ref-field-number-of-value-parameter`).
 - **A sixth hole was older than reference fields and is closed for both.** `slab_clear` did not count as a write, so
   `let k = ref all[id] slab_clear(mut all)` and a push gave `k` another value (`slab-reference-cleared`,
-  `ref-field-slab-cleared`). No memory was read outside the slab.
+  `ref-field-slab-cleared`). No memory was read outside the slab. `slab_push` changes the length, as `buffer.push`
+  does, and is a write as well (`slab-reference-pushed`, `ref-field-slab-pushed`).
+- **A seventh hole was older too.** Two view fields of one record were apart for tasks, also when both showed one
+  `host.Stream` (`view-field-task-stream-twice`, `ref-field-task-stream-*`).
 - Owners that get another value, lose a field or are taken by a deferred call came after the design. All three are
   refused while the record is live (`ref-field-referent-*`, `ref-field-cleanup-referent-deferred`).
 - A constant is no place for `ref` (E714), and `tests/reject/capability-drop-guard.crk`, which expected E172 for a

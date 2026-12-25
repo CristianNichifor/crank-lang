@@ -82,9 +82,10 @@ fn slab() -> Error!u64 {
     mut all = try slab_reserve(Slot, mut heap, 2)
     let id = try slab_push(mut all, Slot { n: 4 })
     let pick = Pick { slot: ref all[id] }
-    // A slab never moves its elements: a push leaves the reference as it is.
+    let first = pick.slot.n
+    // A push is a write to the slab, so it follows the last use of the reference.
     let next = try slab_push(mut all, Slot { n: 5 })
-    let sum = pick.slot.n * 10 + all[next].n
+    let sum = first * 10 + all[next].n
     slab_clear(mut all)
     return sum
 }

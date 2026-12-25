@@ -24,7 +24,7 @@ UNKNOWN = -6
 # Intrinsics that change their first argument, and those that only inspect what they are given.
 FIRST_ARGUMENT_MUTATORS = frozenset(
     BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"})
-    | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder.with_capacity_in", "slab_clear", "bytes_move", "store_little_endian"})
+    | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder.with_capacity_in", "slab_push", "slab_clear", "bytes_move", "store_little_endian"})
 INSPECTING_INTRINSICS = frozenset({
     "view", "print", "assert_equal", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open",
     "host_process_pipeline", "host_process_run", "host_process_inherit", "host_process_start", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode",

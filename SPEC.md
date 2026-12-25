@@ -4183,6 +4183,8 @@ the `Buffer(T)` layout and an id the `u32` layout on every backend.
 - `slab_reserve(T, mut allocator, capacity) -> mem.Error!Slab(T)` allocates;
   `slab_push(mut slab, value) -> mem.SlabError!Id(T)` appends and fails with `SlabFull` (`slab full`)
   at capacity, leaving the length and every existing id unchanged.
+- `slab_push` is a write to the slab, as `buffer.push` is to a buffer: no reference to the slab or an
+  element may be used after it (E172, E715).
 - `slab[id]` is a place (read, write, field access); `slab.len` is a
   `usize`; `slab_clear(mut slab)` sets the length to zero. It is a write to every element:
   no reference to one may be used after it (E172, E715).
@@ -5113,7 +5115,7 @@ not run, so it ends no loan.
 | `move` of an owner | nothing: the caller no longer has it |
 | a view, `ref`, a `ref` capture, a record or enum that holds a view | read the same storage; changing or moving it is E172 |
 | `mut`, a `mut` capture, a `mut []T`, a record that can write through a view | nothing: any use is E172 |
-| a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` |
+| a `core:host` token with a position, such as `Stream`, or a value that holds one | nothing: any use is E172, also when it is lent by `ref` and through another view or reference field of the same record |
 | `host.DirectoryAccess`, `host.AnywhereAccess` or `host.ProcessAccess`, which only start a path or a program (`impl task.Shareable` in `core/host.crk`) | use it too |
 | `ref atomic.AtomicCell(T)`, or a `ref` to a record that holds one | load, store, swap, compare-exchange and add to the cell too; every other field stays read-only |
 

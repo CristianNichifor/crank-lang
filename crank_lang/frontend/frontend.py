@@ -6546,6 +6546,7 @@ class Checker(ViewTypes):
                 return VOID
             self.expect_data(ty.elem, args[1])
             self.check_as(ty.elem, args[1])
+            self.mark_settled_read(args[1], ty.elem, self.shared_roots(place), n, [(place, ty)])  # as for buffer.push
             return Ty("error", id_type(ty.elem))
         if name == "id_index":
             if len(args) != 1:
