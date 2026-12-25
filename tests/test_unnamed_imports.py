@@ -14,6 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+from crank_lang.frontend.frontend import Fault  # noqa: E402
 from crank_lang.frontend.lockfile import lock_command  # noqa: E402
 from crank_lang.incremental.module_cache import check_cached  # noqa: E402
 from crank_lang.incremental.module_faults import FaultStore, Refused  # noqa: E402
@@ -223,12 +224,18 @@ REFUSED = {
 LEFT = {"two traits of one name for one type"}  # to the ordinary check, which sees all modules
 
 
+def checked(entry):
+    """whole() for any program: a few faults end the check of the types itself."""
+    try: return whole(entry)
+    except Fault as fault: return True, fault.diagnostics, [], []
+
+
 def compared(store, entry, ordinary=None):
     """What the store said, "ok", "fault" or "whole", and how it differs from the ordinary check."""
     _as_a_new_process()
     try: found = store.check_resident()
     except WholeProgram: return "whole", None
-    loaded, diagnostics, warnings, _ = ordinary or whole(entry)
+    loaded, diagnostics, warnings, _ = ordinary or checked(entry)
     said, expected = (found.diagnostics, found.warnings), (diagnostics, warnings if found.warnings is not None else None)
     if isinstance(found, Refused): said, expected = (*said, found.loaded), (*expected, loaded)
     return "fault" if found.diagnostics else "ok", None if said == expected else (said, expected)
@@ -242,7 +249,7 @@ def taken_apart(path, folder, seed, modules=(2, 3), edits=True):
         if files is None: continue
         held = Path(tempfile.mkdtemp(dir=folder)).resolve()
         for file, text in files.items(): (held / file).write_text(text)
-        store, ordinary = FaultStore(held / "main.crk"), whole(held / "main.crk")
+        store, ordinary = FaultStore(held / "main.crk"), checked(held / "main.crk")
         yield *compared(store, held / "main.crk", ordinary), files
         for _ in range(2):  # written, then read
             found = cached(held / "main.crk", held / "cache")
@@ -293,7 +300,7 @@ class UnnamedImportTests(unittest.TestCase):
 
     def answers(self, store, entry, cache):
         """The codes that the ordinary check gives, after a comparison with the session and with the files of --cache on, written and read."""
-        ordinary = whole(entry)
+        ordinary = checked(entry)
         said, differs = compared(store, entry, ordinary)
         self.assertIsNone(differs)
         for _ in range(2):
@@ -361,7 +368,7 @@ class UnnamedImportTests(unittest.TestCase):
                 with self.subTest(name, code=code):
                     self.assertIn(old, files[file])
                     write({file: files[file].replace(old, new)})
-                    ordinary = whole(entry)
+                    ordinary = checked(entry)
                     self.assertIn(code, [diagnostic.code for diagnostic in ordinary[1]])
                     for started in (store, FaultStore(entry)):
                         said, differs = compared(started, entry, ordinary)

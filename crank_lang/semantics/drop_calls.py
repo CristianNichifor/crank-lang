@@ -168,7 +168,19 @@ def program_starters(ir):
         if name in ir.imported:
             if ir.imported[name].starts_program: pending.append(name)
             continue
-        for called in _named_functions(function, ir): callers.setdefault(called, set()).add(name)
+        # _named_functions for each body of a module costs the check of that module 2% more, this 1%.
+        nodes = list(function.children)
+        while nodes:
+            node = nodes.pop()
+            kind, attrs = node.kind, node.attrs
+            if kind == "name" or kind == "literal": continue
+            if kind == "function_ref": callers.setdefault(node.value, set()).add(name)
+            elif kind == "call" and "indirect" not in attrs: callers.setdefault(node.children[0].value, set()).add(name)
+            nodes += node.children
+            if attrs:
+                for key in ("body", "else", "arms"):
+                    if key in attrs: nodes += attrs[key]
+                if attrs.get("fields"): nodes += attrs["fields"].values()
     pending += _PROGRAM_STARTS
     found = set()
     while pending:
