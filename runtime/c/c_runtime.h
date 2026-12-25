@@ -254,6 +254,16 @@ __attribute__((target("bulk-memory")))
 static __attribute__((unused)) void uni_move(uni_u8 *to, const uni_u8 *from, uni_u64 count) {
     if (count) __builtin_memmove(to, from, (__SIZE_TYPE__)count);
 }
+#ifdef __wasm__
+/* Equal bytes. An engine leaves the compiled code for a memory.fill, so a short
+   run is a loop, as on Direct Wasm (BULK_FILL_BYTES). */
+__attribute__((target("bulk-memory")))
+static __attribute__((unused)) void uni_fill(void *to, uni_u8 byte, uni_u64 count) {
+    uni_u8 *at = to;
+    if (count >= 16) __builtin_memset(at, byte, (__SIZE_TYPE__)count);
+    else for (uni_u64 i = 0; i < count; ++i) at[i] = byte;
+}
+#endif
 #if defined(UNI_WATCH_STACK) && defined(__linux__) && !defined(__wasm__)
 #ifdef UNI_STACK_WATCH_UNIT
 /* C for another build system: c_stack_watch.h is at the top of this file. */
@@ -650,9 +660,21 @@ static __attribute__((unused)) void uni_float(double x, int precision) {
 #endif
 static __attribute__((unused)) void uni_integer(uni_i64 x, int is_unsigned) { uni_host_integer(x, is_unsigned); }
 #endif
+/* A short copy moves as two words that may overlap: less than what an engine
+   takes to leave the compiled code for a memory.copy. */
+__attribute__((noinline, target("bulk-memory")))
 void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
     unsigned char *d = dst; const unsigned char *s = src;
-    for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = s[i];
+    if (n > 16) __builtin_memmove(d, s, n);
+    else if (n >= 8) {
+        uni_u64 first, last;
+        __builtin_memcpy(&first, s, 8); __builtin_memcpy(&last, s + n - 8, 8);
+        __builtin_memcpy(d, &first, 8); __builtin_memcpy(d + n - 8, &last, 8);
+    } else if (n >= 4) {
+        uni_u32 first, last;
+        __builtin_memcpy(&first, s, 4); __builtin_memcpy(&last, s + n - 4, 4);
+        __builtin_memcpy(d, &first, 4); __builtin_memcpy(d + n - 4, &last, 4);
+    } else for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = s[i];
     return dst;
 }
 int memcmp(const void *a, const void *b, __SIZE_TYPE__ n) {
@@ -660,9 +682,9 @@ int memcmp(const void *a, const void *b, __SIZE_TYPE__ n) {
     for (__SIZE_TYPE__ i = 0; i < n; ++i) if (p[i] != q[i]) return p[i] < q[i] ? -1 : 1;
     return 0;
 }
+__attribute__((target("bulk-memory")))
 void *memset(void *dst, int value, __SIZE_TYPE__ n) {
-    unsigned char *d = dst;
-    for (__SIZE_TYPE__ i = 0; i < n; ++i) d[i] = (unsigned char)value;
+    uni_fill(dst, (uni_u8)value, n);
     return dst;
 }
 #elif !defined(UNI_FREESTANDING)
@@ -1093,7 +1115,11 @@ static inline void uni_sleep_ns(uni_i64 nanos) {
 static __attribute__((unused)) uni_u8 *uni_grow_input(uni_u8 *data, uni_u64 used, uni_u64 next) {
     uni_u8 *fresh=uni_allocate(next);
     if (!fresh || !data) return fresh;
+#ifdef __wasm__
+    uni_move(fresh,data,used);
+#else
     for (uni_u64 i=0;i<used;++i) fresh[i]=data[i];
+#endif
     uni_release(data);
     return fresh;
 }

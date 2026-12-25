@@ -162,14 +162,7 @@ static __attribute__((unused, noinline, cold)) int uni_enlarge(void *buffer, uni
     if (!fresh) { wider = needed; fresh = ALLOCATE(needed * width); }
     if (!fresh) return 0;
 #ifdef __wasm__
-    /* The Wasm runtime's memcpy goes byte by byte; elements are whole words often enough. */
-    uni_u64 bytes = now.len * width, at = 0;
-    for (; at + 8 <= bytes; at += 8) {
-        uni_u64 word;
-        __builtin_memcpy(&word, (const unsigned char *)now.data + at, 8);
-        __builtin_memcpy((unsigned char *)fresh + at, &word, 8);
-    }
-    for (; at < bytes; ++at) ((unsigned char *)fresh)[at] = ((const unsigned char *)now.data)[at];
+    uni_move(fresh, now.data, now.len * width);
 #else
     if (now.len) __builtin_memcpy(fresh, now.data, now.len * width);
 #endif
@@ -3251,7 +3244,11 @@ class CBackend(NativeBoundsFacts):
             needed = f"({provider} || {length})" if provider else length
             self.line(f"if ({needed} && !{result}.value.data) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line("else {"); self.indent+=1
-            self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
+            loop = f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};"
+            if name == "clone":
+                self.wasm_line(f"uni_move((uni_u8 *){result}.value.data, (const uni_u8 *){source}.data, {length} * sizeof({self.ctype(element)}));", loop)
+            else:
+                self.fill_loop(f"{result}.value.data", length, initial, element, args[-1] if name == "buffer.fill" else None, loop)
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
         if name == "int.convert":
@@ -3584,9 +3581,20 @@ class CBackend(NativeBoundsFacts):
         self.line(f"if ({length} > {buffer}.len) {self.trap('R004', 'Length is outside its buffer')};")
         self.line(f"{buffer}.len = {length};")
         return "0"
+    def wasm_line(self, wasm, other):
+        """One line for Wasm, where Clang links no C library and makes no call of a loop, and one for the rest."""
+        for line in ("#ifdef __wasm__", wasm, "#else", other, "#endif"): self.line(line)
+    def fill_loop(self, data, count, value, element, node, loop):
+        """loop, which stores value count times from data on. On Wasm one uni_fill where every
+        byte is the same: an element of one byte, or zero. Without a node the value is zero."""
+        if element.name in INTEGER_TYPES and INTEGER_TYPES[element.name].bits == 8: byte = f"(uni_u8){value}"
+        elif element.name in INTEGER_TYPES and (node is None or node.kind == "literal" and node.value == 0): byte = "0"
+        else: return self.line(loop)
+        self.wasm_line(f"uni_fill({data}, {byte}, {count} * sizeof({self.ctype(element)}));", loop)
     def extend_buffer(self, ty, destination, count, value):
         buffer_type = self.ty(destination)
         buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
+        value_node = value
         count, value = [self.temporary(self.ty(n), code) for n, code in zip((count, value), self.eager([count, value]))]
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
         self.line(f"if ({count} > {buffer}.capacity - {buffer}.len) {{")
@@ -3606,7 +3614,8 @@ class CBackend(NativeBoundsFacts):
         # Through a local pointer: a store through the buffer could change its own data pointer,
         # as far as the C compiler knows, so it would load that again for every element.
         self.line(f"    {self.ctype(buffer_type.elem)} *{index}_at = {buffer}.data + {buffer}.len;")
-        self.line(f"    for (uni_u64 {index} = 0; {index} < {count}; ++{index}) {index}_at[{index}] = {value};")
+        self.fill_loop(f"{index}_at", count, value, buffer_type.elem, value_node,
+                       f"    for (uni_u64 {index} = 0; {index} < {count}; ++{index}) {index}_at[{index}] = {value};")
         self.line(f"    {buffer}.len += {count};")
         self.line("}")
         return result
