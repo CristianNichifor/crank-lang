@@ -96,7 +96,7 @@ class SearchTests(unittest.TestCase):
             (root / "closed.txt").write_text("text")
             (root / "empty").touch()
             (root / "na:me").write_text("text")
-            (root / "deep/long").write_text("-" * 700 + "étext\n" + "-- text\n" * 200)
+            (root / "deep/long").write_text("-" * 700 + "étext\n" + "-- text\n" * 200, encoding="utf-8")
             for name in ("closed.txt", "shut"): (root / name).chmod(0)
             self.addCleanup(lambda: (root / "shut").exists() and (root / "shut").chmod(0o700))
             closed, odd, shut = "search: closed.txt: permission denied\n", "search: na:me: invalid path\n", "search: shut: permission denied\n"
