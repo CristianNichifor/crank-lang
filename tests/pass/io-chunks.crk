@@ -1,9 +1,10 @@
+// expect: 3
 import "core:io_chunks"
 import "core:option"
 
 error Fault { Cancelled, Truncated, OutputFailed }
 
-test "one-byte reads deliver one EOF to the decoder" {
+fn count_bytes() -> usize {
     let input: []u8 = "ab\n"
     mut seen: usize = 0
     mut read_at: usize = 0
@@ -32,7 +33,12 @@ test "one-byte reads deliver one EOF to the decoder" {
         option.Option.None {}
         option.Option.Some(_) { assert(false) }
     }
+    return seen
 }
+
+fn main() { print(count_bytes()) }
+
+test "one-byte reads deliver one EOF to the decoder" { assert_equal(count_bytes(), 3) }
 
 test "source cancellation does not terminate the decoder with EOF" {
     mut scratch = [1]u8 { repeat 0 }
