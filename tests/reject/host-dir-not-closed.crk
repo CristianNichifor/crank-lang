@@ -5,7 +5,7 @@ import "core:fs"
 fn main(host: core_host.Host) -> fs.Error!void {
     let root = try dir.open_path(host.anywhere, ".")
     mut space = system_allocator()
-    let list = dir.entries(root, mut space)
+    let _ = dir.entries(root, mut space)
     print(1)
     return
 }
