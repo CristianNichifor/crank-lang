@@ -205,7 +205,8 @@ and the ordinary diagnostics for any fault.
 The table gives the order. Slice 2 was second until its prototype gave 21.8% where 40% was asked (section 4).
 
 Slices 1, 1b, 3 and 4 are built (#315, #316, #322 and `crank_lang/incremental/module_c.py`). They are off by
-default and no command uses them yet. From the edit to the C text, with garbage collection after the answer:
+default. [`crank build --watch --watch-compiler incremental`](../guides/compiler-guide.md#build-on-every-save)
+opts into the module store. From the edit to the C text, with garbage collection after the answer:
 
 | Edit | Before slice 4, ms | With slice 4, ms |
 | --- | ---: | ---: |
