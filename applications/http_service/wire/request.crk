@@ -45,7 +45,7 @@ pub type Reader {
 pub fn new(space: mut Allocator, head_limit: usize, body_limit: usize) -> mem.Error!Reader {
     return Reader {
         phase: Phase.Head, head_limit, body_limit, seeker: http_stream.new(head_limit),
-        head: try buffer.reserve(u8, mut space, 512), method: http.Span { start: 0, end: 0 }, path: http.Span { start: 0, end: 0 }, left: 0,
+        head: try buffer.reserve(u8, mut space, 0), method: http.Span { start: 0, end: 0 }, path: http.Span { start: 0, end: 0 }, left: 0,
         chunks: http_chunked.new(body_limit, body_limit), body: try buffer.reserve(u8, mut space, 0), waited_for: false, framed: false, close: false
     }
 }
@@ -56,6 +56,15 @@ pub fn next(reader: mut Reader) {
     reader.seeker = http_stream.new(reader.head_limit)
     buffer.truncate(mut reader.head, 0)
     buffer.truncate(mut reader.body, 0)
+}
+
+// The bytes of memory that it holds.
+pub fn weight(reader: ref Reader) -> usize { return buffer.capacity(reader.head) + buffer.capacity(reader.body) }
+
+// Give the memory back, and with it a request that is not whole.
+pub fn empty(space: mut Allocator, reader: mut Reader) -> mem.Error!void {
+    reader.head = try buffer.reserve(u8, mut space, 0)
+    reader.body = try buffer.reserve(u8, mut space, 0)
 }
 
 // Whether a request has begun.

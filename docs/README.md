@@ -74,7 +74,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 ### Applications
 
 - [Crank HTTP service](../applications/crank_http/README.md) with persistent JSON requests over a granted TCP stream
-- [HTTP service](../applications/http_service/README.md) that keeps JSON items in a file for up to eight clients at once
+- [HTTP service](../applications/http_service/README.md) that keeps JSON items in a file for thousands of clients at once
 - [Linux HTTP reactor](../applications/reactor/README.md) with Crank workers, a C11 host and a Go PostgreSQL adapter
 - [HTTP client and server](../applications/http_pair/README.md) with an explicitly granted loopback connection
 - [JSON service](../applications/json_service/README.md) with session-local resources

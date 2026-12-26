@@ -7,7 +7,6 @@ import "core:fs"
 import "core:host"
 import "core:map"
 import "core:path"
-import "core:sort_by"
 import "log:checksum"
 import "log:record"
 import "project:limits"
@@ -25,6 +24,8 @@ pub error Error {
 
 pub type Items {
     private values: map.Map(Buffer(u8)),
+    // Their names in the order of their bytes. Sorting them for each list would let one client keep all others waiting.
+    private names: Buffer(Buffer(u8)),
     // One; its 8 KiB in each record on the way here were too much for the stack of Wasm.
     private tables: Buffer(checksum.Tables),
     // Records that are not in the file yet.
@@ -36,7 +37,7 @@ pub type Items {
 pub fn new(space: mut Allocator) -> map.Error!Items {
     mut tables = try buffer.reserve(checksum.Tables, mut space, 1)
     try buffer.push(mut tables, checksum.new_tables())
-    return Items { values: try map.new(Buffer(u8), mut space, 0), tables: move tables, waiting: try buffer.reserve(u8, mut space, 0), size: 0 }
+    return Items { values: try map.new(Buffer(u8), mut space, 0), names: try buffer.reserve(Buffer(u8), mut space, 0), tables: move tables, waiting: try buffer.reserve(u8, mut space, 0), size: 0 }
 }
 
 pub fn count(items: ref Items) -> usize { return map.len(items.values) }
@@ -44,28 +45,69 @@ pub fn has(items: ref Items, name: []u8) -> bool { return map.contains(items.val
 pub fn get(items: ref Items, name: []u8) -> map.Error!ref Buffer(u8) { return try map.get(items.values, name) }
 
 pub fn put(space: mut Allocator, items: mut Items, name: []u8, value: []u8) -> map.Error!void {
+    let before = items.waiting.len
+    note(mut space, mut items, name, value) catch |why| {
+        // Without memory the item is as it was, also in the file.
+        buffer.truncate(mut items.waiting, before)
+        fail why
+    }
+}
+
+fn note(space: mut Allocator, items: mut Items, name: []u8, value: []u8) -> map.Error!void {
     try record.write(items.tables[0], mut items.waiting, name, value, false)
     try keep(mut space, mut items, name, value)
 }
 
 fn keep(space: mut Allocator, items: mut Items, name: []u8, value: []u8) -> map.Error!void {
+    if has(items, name) {
+        try map.set(mut items.values, name, try clone(mut space, value))
+        return
+    }
+    let last = items.names.len
+    try buffer.push(mut items.names, try clone(mut space, name))
+    set_new(mut space, mut items, name, value) catch |why| {
+        let undone = buffer.pop(mut items.names) catch fail why
+        fail why
+    }
+    mut at = last
+    while at > 0 and bytes.less(name, view(items.names[at - 1])) {
+        buffer.swap(mut items.names, at, at - 1)
+        at -= 1
+    }
+}
+
+fn set_new(space: mut Allocator, items: mut Items, name: []u8, value: []u8) -> map.Error!void {
     try map.set(mut items.values, name, try clone(mut space, value))
 }
 
-pub fn delete(items: mut Items, name: []u8) -> map.Error!bool {
+fn forget(items: mut Items, name: []u8) -> bool {
     if !map.remove(mut items.values, name) { return false }
-    try record.write(items.tables[0], mut items.waiting, name, "", true)
+    mut low: usize = 0
+    mut high = items.names.len
+    while low < high {
+        let middle = (low + high) / 2
+        if bytes.less(view(items.names[middle]), name) { low = middle + 1 } else { high = middle }
+    }
+    for at in low + 1..items.names.len { buffer.swap(mut items.names, at - 1, at) }
+    let gone = buffer.pop(mut items.names) catch return true
     return true
+}
+
+pub fn delete(items: mut Items, name: []u8) -> map.Error!bool {
+    if !has(items, name) { return false }
+    let before = items.waiting.len
+    record.write(items.tables[0], mut items.waiting, name, "", true) catch |why| {
+        buffer.truncate(mut items.waiting, before)
+        fail why
+    }
+    return forget(mut items, name)
 }
 
 // Append all names as a JSON list, in the order of their bytes. A name has no byte
 // that JSON would escape.
-pub fn list(space: mut Allocator, items: ref Items, out: mut Buffer(u8)) -> mem.Error!void {
-    mut names = try buffer.reserve(Buffer(u8), mut space, map.len(items.values))
-    for entry in items.values { try buffer.push(mut names, try clone(mut space, map.key_of(items.values, entry))) }
-    sort_by.unstable_owned(mut names, fn (a, b) { return bytes.less(view(a), view(b)) })
+pub fn list(items: ref Items, out: mut Buffer(u8)) -> mem.Error!void {
     try buffer.append(mut out, "[")
-    for name in names {
+    for name in items.names {
         if out[out.len - 1] != '[' { try buffer.append(mut out, ",") }
         try buffer.append(mut out, "\"")
         try buffer.append(mut out, name)
@@ -93,7 +135,7 @@ pub fn load(space: mut Allocator, items: mut Items, folder: ref host.DirectoryAc
                 let start = at + record.HEADER
                 let middle = start + found.key
                 at = middle + found.value
-                if found.deleted { map.remove(mut items.values, data[start..middle]) }
+                if found.deleted { let _ = forget(mut items, data[start..middle]) }
                 else { try keep(mut space, mut items, data[start..middle], data[middle..at]) }
             }
             record.Found.Short(_) { break }

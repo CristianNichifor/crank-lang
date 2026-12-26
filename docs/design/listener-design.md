@@ -4,7 +4,7 @@ Status: partly built.
 
 - Built: slices L1 and L2, native only: `core:listener` and `crank-stream --listen`, with the permission `listen` off by
   default ([reference](../reference/listener.md)). Section 11 says what differs from the text below. The
-  [HTTP service](../../applications/http_service/README.md) uses them. Not run on macOS or Windows yet.
+  [HTTP service](../../applications/http_service/README.md) used them until it moved to [core:server](../reference/server.md). Not run on macOS or Windows yet.
 - Not built: L3 to L8, which are not approved: `finish`, `finish_peer`, `Stopping`, `accept_until`, `--client-idle` and
   `--stop-timeout` in the programs and tables below do not exist.
 

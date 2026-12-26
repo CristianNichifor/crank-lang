@@ -1,4 +1,4 @@
-"""core:server: one loop for thousands of connections behind crank-stream --listen (slice S1 of large-servers-design.md).
+"""core:server: one loop for thousands of connections behind crank-stream --listen (slices S1 and S2 of large-servers-design.md).
 
 The cases are those of section 8 of the design. A case that needs a waiting client or a full table
 never sleeps for it: it asks the service, or waits for what the kernel reports."""
@@ -73,14 +73,14 @@ def tearDownModule():
 
 
 @contextmanager
-def served(name, *arguments, places=8, ranges=("127.0.0.0/8",), local=LOCAL, text=None, before=None, environment=None):
+def served(name, *arguments, places=8, ranges=("127.0.0.0/8",), local=LOCAL, text=None, before=None, environment=None, each=None):
     """The built program behind a listener on a port of the system. Gives (child, port).
     before gets the port while the listener has no program yet: its clients wait at the door."""
     family, address, _ = _listen.local_endpoint(f"[{local}]:0" if ":" in local else f"{local}:0")
     with tempfile.TemporaryDirectory() as cwd, _listen.bound_listener(family, address, 0, places) as listener:
         port = listener.getsockname()[1]
         if text is None:
-            text = _listen.grant_text(listener.fileno(), places, address, port, _listen.peer_ranges(list(ranges), address))
+            text = _listen.grant_text(listener.fileno(), places, address, port, _listen.peer_ranges(list(ranges), address), each or places)
         if before is not None: before(port)
         child = _listen.start(BUILDS[name], [str(word) for word in arguments], cwd, listener, text.format(fd=listener.fileno(), port=port),
                               _listen.SERVER_VARIABLE, stdout=subprocess.PIPE, **(environment or {}))
@@ -164,6 +164,14 @@ class Launcher(unittest.TestCase):
         # The table of core:listener still has eight places.
         self.assertIn("1 <= N <= 8 ", self.refused("--max-connections", "9", source=ROOT / "tests/fixtures/listener/echo-one.crk"))
         self.assertIn("--stop-timeout is for core:server", self.refused("--max-connections", "2", "--stop-timeout", "3", source=ROOT / "tests/fixtures/listener/echo-one.crk"))
+
+    def test_the_limit_for_one_address(self):
+        for count in ("0", "-1", "11"):
+            with self.subTest(count=count): self.assertIn("--max-per-address N needs", self.refused("--max-connections", "10", "--max-per-address", count))
+        self.assertIn("--max-per-address is for core:server", self.refused("--max-connections", "2", "--max-per-address", "1", source=ROOT / "tests/fixtures/listener/echo-one.crk"))
+        if LINUX:
+            for wide in ("0.0.0.0/0", "10.0.0.0/8", "127.0.0.0/7"):
+                with self.subTest(wide=wide): self.assertIn("requires --max-per-address N", self.refused("--accept-from", wide, "--max-connections", "10"))
 
     def test_other_backends(self):
         for backend in ("interpreter", "wasm", "direct-wasm"):
@@ -321,24 +329,27 @@ class Grant(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stdout.decode().splitlines()), (3, [HIDDEN, NO_GRANT]))
 
     def test_a_forged_variable_grants_nothing(self):
-        good = "1,{fd},8,{port},127.0.0.1,127.0.0.0/8"
+        good = "2,{fd},8,8,{port},127.0.0.1,127.0.0.0/8"
         forged = {
-            "another version": "2,{fd},8,{port},127.0.0.1,127.0.0.0/8",
-            "no place": "1,{fd},0,{port},127.0.0.1,127.0.0.0/8",
-            "too many places": "1,{fd},10001,{port},127.0.0.1,127.0.0.0/8",
-            "another port": "1,{fd},8,1,127.0.0.1,127.0.0.0/8",
-            "another address": "1,{fd},8,{port},127.0.0.2,127.0.0.0/8",
-            "no range": "1,{fd},8,{port},127.0.0.1",
-            "a range of the other family": "1,{fd},8,{port},127.0.0.1,::/0",
-            "a prefix too long": "1,{fd},8,{port},127.0.0.1,127.0.0.0/33",
-            "nine ranges": "1,{fd},8,{port},127.0.0.1" + ",127.0.0.0/8" * 9,
+            "another version": "1,{fd},8,{port},127.0.0.1,127.0.0.0/8",
+            "no place": "2,{fd},0,8,{port},127.0.0.1,127.0.0.0/8",
+            "too many places": "2,{fd},10001,8,{port},127.0.0.1,127.0.0.0/8",
+            "no place for one address": "2,{fd},8,0,{port},127.0.0.1,127.0.0.0/8",
+            "more for one address than all": "2,{fd},8,9,{port},127.0.0.1,127.0.0.0/8",
+            "no limit for one address": "2,{fd},8,{port},127.0.0.1,127.0.0.0/8",
+            "another port": "2,{fd},8,8,1,127.0.0.1,127.0.0.0/8",
+            "another address": "2,{fd},8,8,{port},127.0.0.2,127.0.0.0/8",
+            "no range": "2,{fd},8,8,{port},127.0.0.1",
+            "a range of the other family": "2,{fd},8,8,{port},127.0.0.1,::/0",
+            "a prefix too long": "2,{fd},8,8,{port},127.0.0.1,127.0.0.0/33",
+            "nine ranges": "2,{fd},8,8,{port},127.0.0.1" + ",127.0.0.0/8" * 9,
             "more text": good + ",",
             "a second grant": good + ";" + good,
-            "a sign": "1,+{fd},8,{port},127.0.0.1,127.0.0.0/8",
+            "a sign": "2,+{fd},8,8,{port},127.0.0.1,127.0.0.0/8",
             "a blank": " " + good,
-            "a standard stream": "1,1,8,{port},127.0.0.1,127.0.0.0/8",
-            "no descriptor": "1,999,8,{port},127.0.0.1,127.0.0.0/8",
-            "a number too large": "1,{fd},99999999999999999999,{port},127.0.0.1,127.0.0.0/8",
+            "a standard stream": "2,1,8,8,{port},127.0.0.1,127.0.0.0/8",
+            "no descriptor": "2,999,8,8,{port},127.0.0.1,127.0.0.0/8",
+            "a number too large": "2,{fd},99999999999999999999,8,{port},127.0.0.1,127.0.0.0/8",
             "too long": good + " " * 512,
             "nothing": "",
         }
@@ -349,7 +360,7 @@ class Grant(unittest.TestCase):
 
     def test_a_repeated_variable_grants_nothing(self):
         with socket.create_server((LOCAL, 0)) as made:
-            good = f"1,{made.fileno()},8,{made.getsockname()[1]},127.0.0.1,127.0.0.0/8"
+            good = f"2,{made.fileno()},8,8,{made.getsockname()[1]},127.0.0.1,127.0.0.0/8"
             for first, second in ((good, good), (good, ""), ("", good)):
                 with self.subTest(first=bool(first), second=bool(second)):
                     done = subprocess.run([sys.executable, "-I", "-c", TWICE, BUILDS["probe"], first, second], stdin=subprocess.DEVNULL,
@@ -590,6 +601,26 @@ class Service(unittest.TestCase):
                     self.assertIn(read_all(peer), (b"", None))
             with socket.create_connection((LOCAL, port), timeout=LONG, source_address=("127.0.0.2", 0)) as peer:
                 self.assertEqual(ask(peer, b"who"), b"127.0.0.2")
+            stopped(self, child)
+
+    def test_one_address_cannot_take_every_place(self):
+        """What is beyond its limit is closed before a byte is read; other addresses get in, and it gets in again when one of its own leaves."""
+        with served("lines", places=20, each=5) as (child, port):
+            def come(address): return socket.create_connection((LOCAL, port), timeout=LONG, source_address=(address, 0))
+            with come("127.0.0.2") as other, crowd(self, port, 5) as peers:
+                self.assertEqual(ask(other, b"who"), b"127.0.0.2")
+                for peer in peers: self.assertEqual(ask(peer, b"who"), b"127.0.0.1")
+                for _ in range(40):
+                    with connect(port) as late:
+                        try: late.sendall(b"let me in\n")
+                        except ConnectionError: pass
+                        self.assertIn(read_all(late), (b"", None))
+                for number in range(3, 10):
+                    with come(f"127.0.0.{number}") as one: self.assertEqual(ask(one, b"here"), b"here")
+                self.assertEqual(ask(other, b"here"), b"here")
+                peers[2].close()
+                until(lambda: descriptors(child) == EMPTY + 5)
+                with connect(port) as again: self.assertEqual(ask(again, b"here"), b"here")
             stopped(self, child)
 
     @unittest.skipUnless(has_ipv6(), "requires ::1")

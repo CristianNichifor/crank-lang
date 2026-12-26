@@ -2,7 +2,7 @@
 
 The launcher owns the address: it binds the exact numeric endpoint, starts the program with the
 listening socket and the rule for its peers, and keeps no copy. The program can only accept.
-docs/design/listener-design.md, slices L1 and L2, and docs/design/large-servers-design.md, slice S1.
+docs/design/listener-design.md, slices L1 and L2, and docs/design/large-servers-design.md, slices S1 and S2.
 """
 import argparse
 from contextlib import ExitStack
@@ -73,9 +73,11 @@ def peer_ranges(texts, address):
     return ranges
 
 
-def grant_text(number, places, address, port, ranges):
-    """The one variable that the runtime reads (runtime/c/c_listener_runtime.h, runtime/c/c_server_runtime.h)."""
-    words = ['1', str(number), str(places), str(port), address.compressed]
+def grant_text(number, places, address, port, ranges, per_address=None):
+    """The one variable that the runtime reads (runtime/c/c_listener_runtime.h, runtime/c/c_server_runtime.h).
+    That of core:server says as well how many connections one address may have."""
+    places = [str(places)] if per_address is None else [str(places), str(per_address)]
+    words = ['1' if per_address is None else '2', str(number), *places, str(port), address.compressed]
     words.extend(f'{network.network_address.compressed}/{network.prefixlen}' for network in ranges)
     return ','.join(words)
 
@@ -302,6 +304,8 @@ def parser():
     made.add_argument('--accept-from', action='append', default=[], metavar='RANGE',
                       help=f'accept peers of this ADDRESS/LENGTH range (required, up to {RANGES}); anyone is 0.0.0.0/0')
     made.add_argument('--max-connections', type=int, metavar='N', help=f'connections at once, 1 to {PLACES} with core:listener, 1 to {SERVER_PLACES} with core:server (required)')
+    made.add_argument('--max-per-address', type=int, metavar='N', help='core:server: connections of one address at once, where an IPv6 /64 counts as one '
+                      '(required when a range goes beyond loopback; behind a proxy it is the number of connections)')
     folder = made.add_mutually_exclusive_group()
     folder.add_argument('--files', type=Path, metavar='DIR', help='an existing folder as the working directory of the program')
     folder.add_argument('--scratch-files', action='store_true', help='an empty folder that is removed afterwards')
@@ -331,6 +335,8 @@ def main(argv):
     too_many = f'--listen requires --max-connections N with 1 <= N <= {PLACES} (with core:server up to {SERVER_PLACES})'
     if args.max_connections is None or not 1 <= args.max_connections <= SERVER_PLACES:
         made.error(too_many)
+    if args.max_per_address is not None and not 1 <= args.max_per_address <= args.max_connections:
+        made.error('--max-per-address N needs 1 <= N <= the number of --max-connections')
     if args.stop_timeout is not None and not 0 < args.stop_timeout <= 86400:
         made.error('use a stop timeout in (0, 86400]')
     if args.timeout is not None and not 0 < args.timeout <= 86400:
@@ -355,9 +361,13 @@ def main(argv):
         if server:
             if sys.platform != 'linux':
                 raise ValueError('core:server runs on Linux only so far; elsewhere server.open gives NoBackend')
+            if args.max_per_address is None and not all(network.is_loopback for network in ranges):
+                made.error('--listen requires --max-per-address N for a range beyond loopback: without it one client may take every place')
             allow_descriptors(args.max_connections)
         elif args.max_connections > PLACES:
             made.error(too_many)
+        elif args.max_per_address is not None:
+            made.error('--max-per-address is for core:server')
         elif args.stop_timeout is not None:
             made.error('--stop-timeout is for core:server: a program with core:listener is not asked to stop')
 
@@ -376,8 +386,10 @@ def main(argv):
             port = listener.getsockname()[1]
             shown = f'[{address.compressed}]:{port}' if address.version == 6 else f'{address.compressed}:{port}'
             print(f'crank-stream: listening on {shown}', file=sys.stderr, flush=True)
-            text = grant_text(listener.fileno(), args.max_connections, address, port, ranges)
-            if not server: return launch(program, args.arguments, cwd, listener, text, args.timeout, stops=stops)
+            if not server:
+                text = grant_text(listener.fileno(), args.max_connections, address, port, ranges)
+                return launch(program, args.arguments, cwd, listener, text, args.timeout, stops=stops)
+            text = grant_text(listener.fileno(), args.max_connections, address, port, ranges, args.max_per_address or args.max_connections)
             return launch(program, args.arguments, cwd, listener, text, args.timeout, SERVER_VARIABLE,
                           STOP_TIMEOUT if args.stop_timeout is None else args.stop_timeout, stops)
     except subprocess.TimeoutExpired:

@@ -4,9 +4,11 @@ import http.client
 import os
 from pathlib import Path
 import random
+import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ import unittest
 
 from applications.http_service import oracle
 from tests.test_kv import record
+from tests.test_server import NIGHTLY, crowd, until
 from tools.connected_stream import _listen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +26,8 @@ APPLICATION = ROOT / "applications/http_service"
 MAGIC = b"crank-kv 1\n"
 GET = b"GET %s HTTP/1.1\r\nHost: here\r\n\r\n"
 LONG = 60
+# The budget of the program "tight".
+WAITING = 1 << 20
 
 
 def copied(folder, name, text):
@@ -34,11 +39,15 @@ def copied(folder, name, text):
     return home
 
 
-def compile_service(folder, source=APPLICATION / "main.crk", *, sanitize=False):
+def compile_service(folder, source=APPLICATION / "main.crk", *, sanitize=False, memory_limit=None):
     """The program, built into folder. Nothing of a listener is compiled in, so one build serves every test."""
     typed, _ = _listen.lowered(Path(source))
+    from crank_lang.backends.c.backend import CBackend, build
+    from crank_lang.backends.c.native_build import host_target
+    if memory_limit is not None:
+        build(typed, folder, target="native", native_simd=False, memory_limit=memory_limit)
+        return folder / host_target().program_name
     if not sanitize: return _listen.built(typed, folder)
-    from crank_lang.backends.c.backend import CBackend
     (folder / "program.c").write_text(CBackend(typed).generate()[0])
     subprocess.run(["clang", "-std=c11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                     folder / "program.c", "-lm", "-o", folder / "program"], check=True)
@@ -67,6 +76,19 @@ def read_all(peer):
         except ConnectionResetError: raise AssertionError(f"reset after {out!r}") from None
         if not data: return out
         out += data
+
+
+def reset(peer):
+    """End the connection at once, without an end of the data that the other side could answer."""
+    peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    peer.close()
+
+
+def unsent(peer):
+    """The bytes that the system of the other side has not taken yet."""
+    import fcntl
+    import termios
+    return int.from_bytes(fcntl.ioctl(peer, termios.TIOCOUTQ, bytes(4)), sys.byteorder)
 
 
 def read_answer(peer, head_only=False):
@@ -99,7 +121,14 @@ class ServiceTests(unittest.TestCase):
         assert "FILE: usize = 50331648" in limits
         limits = limits.replace("FILE: usize = 50331648", "FILE: usize = 200000")
         hasty = copied(folder, "limits.crk", limits)
-        for name in ("plain", "hasty", "checked"): (folder / f"build-{name}").mkdir()
+        # Two more have a budget that a few clients use up, and the last has not the memory for one large body.
+        small = (APPLICATION / "limits.crk").read_text()
+        assert "WAITING: usize = 33554432" in small
+        tight = copied(folder / "small", "limits.crk", small.replace("WAITING: usize = 33554432", f"WAITING: usize = {WAITING}"))
+        for name in ("plain", "hasty", "checked", "tight", "tight-checked", "poor"): (folder / f"build-{name}").mkdir()
+        cls.tight = compile_service(folder / "build-tight", tight / "main.crk")
+        cls.tight_checked = compile_service(folder / "build-tight-checked", tight / "main.crk", sanitize=True)
+        cls.poor = compile_service(folder / "build-poor", memory_limit=300_000)
         cls.plain = compile_service(folder / "build-plain")
         cls.hasty = compile_service(folder / "build-hasty", hasty / "main.crk")
         cls.checked = compile_service(folder / "build-checked", sanitize=True)
@@ -114,13 +143,13 @@ class ServiceTests(unittest.TestCase):
     def listening(self, program=None, *arguments, places=8):
         """The program behind a listener on a port of the system, for peers of 127.0.0.0/8. Gives (child, address) and a way to stop waiting."""
         family, address, _ = _listen.local_endpoint("127.0.0.1:0")
-        with _listen.bound_listener(family, address, 0) as listener:
+        with _listen.bound_listener(family, address, 0, places) as listener:
             port = listener.getsockname()[1]
-            text = _listen.grant_text(listener.fileno(), places, address, port, _listen.peer_ranges(["127.0.0.0/8"], address))
+            text = _listen.grant_text(listener.fileno(), places, address, port, _listen.peer_ranges(["127.0.0.0/8"], address), places)
             started = []
 
             def start():
-                started.append(_listen.start(program or self.plain, list(arguments), self.data, listener, text, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+                started.append(_listen.start(program or self.plain, list(arguments), self.data, listener, text, _listen.SERVER_VARIABLE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
                 listener.close()
                 return started[0]
             try: yield start, ("127.0.0.1", port)
@@ -595,6 +624,204 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(read_all(peer), b"")
             child.wait(LONG)
         self.assertEqual(self.stored(), {"a": b"1"})
+
+    @contextmanager
+    def staying(self, program=None, places=8):
+        """The service without a number of clients: it ends when it is asked to, with status 0 and nothing said."""
+        with self.listening(program, places=places) as (start, address):
+            child = start()
+            yield child, address[1]
+            child.send_signal(signal.SIGTERM)
+            out, err = child.communicate(timeout=LONG)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    def test_all_send_the_largest_body_at_once(self):
+        """The budget has room for a few of them; the others get 503, and small requests go on."""
+        body = b'"%s"' % (b"w" * 65534)
+        for program in (self.tight, self.tight_checked):
+            with self.subTest(program=program): self.largest(body, program)
+
+    def largest(self, body, program):
+        shutil.rmtree(self.data / "items", ignore_errors=True)
+        with self.staying(program, 200) as (child, port), crowd(self, port, 2) as (small, other), crowd(self, port, 100) as peers:
+            small.sendall(GET % b"/health")
+            read_answer(small)
+            before = self.peak(child)
+            for peer in peers: peer.sendall(put("w", body)[:-1])
+            most = WAITING * 3 // 4 // 65535
+            until(lambda: len(select.select(peers, [], [], 0)[0]) >= 100 - most)
+            answers = [put("s", b"1"), GET % b"/items/s", GET % b"/health", b"DELETE /items/s HTTP/1.1\r\nHost: here\r\n\r\n"]
+            if program == self.tight: self.assertLess(self.peak(child) - before, 4 * WAITING // 1024)
+            for case in answers:
+                small.sendall(case)
+                self.assertEqual(read_answer(small), self.model.talk(case)[0])
+            # A small request that is not whole has room as well.
+            other.sendall(put("s", b"[1, 2]")[:-1])
+            refused = set(select.select(peers, [], [], 0)[0])
+            for peer in refused: self.assertEqual(read_all(peer), oracle.refusal(503))
+            self.assertLess(len(refused), 100)
+            for peer in peers:
+                if peer in refused: continue
+                peer.sendall(body[-1:])
+                self.assertIn(read_answer(peer)[:12], (b"HTTP/1.1 201", b"HTTP/1.1 204"))
+            other.sendall(b"]")
+            self.assertEqual(read_answer(other)[:12], b"HTTP/1.1 201")
+            # All of the budget is there again.
+            for _ in range(2 * most):
+                small.sendall(put("w", body))
+                self.assertEqual(read_answer(small)[:12], b"HTTP/1.1 204")
+
+    def test_answers_that_nobody_takes_stay_in_the_budget(self):
+        big = b'"%s"' % (b"b" * 65000)
+        with self.staying(self.tight, 200) as (child, port), crowd(self, port, 1) as [small], crowd(self, port, 40) as peers:
+            small.sendall(put("big", big))
+            read_answer(small)
+            before = self.peak(child)
+            # More than the system holds for one client, so that each of them leaves some with the service.
+            for peer in peers: peer.sendall(GET % b"/items/big" * 150)
+            whole, busy, ended = oracle.answer(200, big), oracle.refusal(503), 0
+            for peer in peers:
+                small.sendall(GET % b"/health")
+                self.assertEqual(read_answer(small)[:12], b"HTTP/1.1 200")
+                got = bytearray()
+                while len(got) < 150 * len(whole):
+                    try: data = peer.recv(1 << 20)
+                    except ConnectionResetError: break
+                    if not data: break
+                    got += data
+                count = len(got) // len(whole)
+                self.assertEqual(got[:count * len(whole)], whole * count)
+                rest = bytes(got[count * len(whole):])
+                # Whole answers and then 503, or an end in the middle for those who took nothing for 10 seconds.
+                self.assertTrue(rest == busy or whole.startswith(rest), rest[:200])
+                ended += rest == busy
+            self.assertGreater(ended, 0)
+            self.assertLess(self.peak(child) - before, 4 * WAITING // 1024)
+
+    def test_a_stop_during_requests_and_answers(self):
+        """Whole answers go out, the last one says so, silent clients are let go, and nobody new gets in."""
+        big = b'"%s"' % (b"b" * 65000)
+        with self.listening(None, places=8) as (start, address):
+            child = start()
+            with crowd(self, address[1], 4) as (idle, half, taker, waiting):
+                for peer in (idle, half, waiting):
+                    peer.sendall(GET % b"/health")
+                    read_answer(peer)
+                taker.sendall(put("big", big) + GET % b"/items/big")
+                read_answer(taker)
+                half.sendall(put("a", b"[1, 2]")[:-3])
+                waiting.sendall(GET % b"/health")
+                read_answer(waiting)
+                child.send_signal(signal.SIGTERM)
+                self.assertEqual(read_all(idle), b"")
+                child.send_signal(signal.SIGTERM)
+                child.send_signal(signal.SIGINT)
+                with self.assertRaises(OSError):
+                    with socket.create_connection(address, timeout=LONG) as late:
+                        late.sendall(GET % b"/health")
+                        if not late.recv(1): raise ConnectionError
+                half.sendall(b" 2]")
+                self.assertEqual(read_all(half), oracle.answer(201, b'{"status":"created"}', close=True))
+                self.assertEqual(read_all(taker), oracle.answer(200, big))
+                self.assertEqual(read_all(waiting), b"")
+            out, err = child.communicate(timeout=LONG)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+        self.assertEqual(self.stored(), {"a": b"[1, 2]", "big": big})
+
+    def test_what_was_answered_is_kept_when_the_service_stops_in_the_same_turn(self):
+        """A change comes behind an answer that is sent in one piece, and the signal comes with both, while the service works for others, who then go away."""
+        big = b'"%s"' % (b"b" * (65536 - len(oracle.answer(200, b'""')) - 4))
+        self.assertEqual(len(oracle.answer(200, big)), 65536)
+        for turn in range(16):
+            shutil.rmtree(self.data / "items", ignore_errors=True)
+            with self.listening(places=50) as (start, address):
+                child = start()
+                with crowd(self, address[1], 1) as [peer], crowd(self, address[1], 40) as others:
+                    peer.sendall(put("big", big))
+                    read_answer(peer)
+                    # Until the system takes such an answer in one piece.
+                    for _ in range(20):
+                        peer.sendall(GET % b"/items/big")
+                        read_answer(peer)
+                    for other in others: other.sendall(put("other", big))
+                    time.sleep(turn * 0.0005)
+                    peer.sendall(GET % b"/items/big" + put("new", b"42", "Connection: close"))
+                    for other in others: reset(other)
+                    child.send_signal(signal.SIGTERM)
+                    got = read_all(peer)
+                out, err = child.communicate(timeout=LONG)
+                self.assertEqual((child.returncode, out, err), (0, b"", b""))
+            self.assertEqual(b"HTTP/1.1 201 " in got, "new" in self.stored())
+
+    def test_clients_that_are_gone_leave_no_memory_behind(self):
+        """Their places stay empty; each group alone fits into the budget."""
+        body = b'"%s"' % (b"w" * 65534)
+        with self.staying(self.tight, 200) as (child, port), crowd(self, port, 1) as [small], crowd(self, port, 180) as peers:
+            small.sendall(GET % b"/health")
+            read_answer(small)
+            before, descriptors = self.peak(child), lambda: len(list(Path(f"/proc/{child.pid}/fd").iterdir()))
+            for at in range(0, len(peers), 6):
+                group, there = peers[at:at + 6], descriptors()
+                for peer in group: peer.sendall(put("w", body)[:-1])
+                # The service has read all that they wrote.
+                until(lambda: all(unsent(peer) == 0 for peer in group))
+                small.sendall(GET % b"/health")
+                read_answer(small)
+                self.assertEqual(select.select(group, [], [], 0)[0], [])
+                for peer in group: reset(peer)
+                until(lambda: descriptors() == there - len(group))
+            self.assertLess(self.peak(child) - before, 4 * WAITING // 1024)
+
+    def test_a_client_that_needs_too_much_memory_ends_alone(self):
+        """The program may have 300,000 bytes: too few for a body of 64 KiB beside its own, enough for others."""
+        with self.staying(self.poor) as (child, port), crowd(self, port, 1) as [other]:
+            for turn in range(5):
+                with socket.create_connection(("127.0.0.1", port), timeout=LONG) as peer:
+                    try: peer.sendall(put("large", b'"%s"' % (b"w" * 65534)))
+                    except ConnectionError: pass
+                    try: self.assertEqual(peer.recv(1), b"")
+                    except ConnectionResetError: pass
+                other.sendall(put("a", b"%d" % turn) + GET % b"/items")
+                self.assertIn(read_answer(other)[:12], (b"HTTP/1.1 201", b"HTTP/1.1 204"))
+                self.assertEqual(read_answer(other), oracle.answer(200, b'["a"]'))
+        self.assertEqual(self.stored(), {"a": b"4"})
+
+    def together(self, size):
+        """So many clients, each with requests of its own, silent between them."""
+        with self.staying(self.checked, size) as (child, port), crowd(self, port, size) as peers:
+            for turn in range(3):
+                cases = [put(f"c{at % 400}", b"%d" % at) if turn == 1 and at % 5 == 0 else GET % (b"/health" if at % 2 else b"/items/none") for at in range(size)]
+                for peer, case in zip(peers, cases): peer.sendall(case)
+                for peer, case in zip(peers, cases):
+                    answer = read_answer(peer)
+                    if case.startswith(b"PUT"): self.assertIn(answer[:12], (b"HTTP/1.1 201", b"HTTP/1.1 204"))
+                    else: self.assertEqual(answer, oracle.answer(200, b'{"status":"ok"}') if b"health" in case else oracle.answer(404, b'{"error":"no such item"}'))
+
+    def test_a_thousand_clients_at_once(self): self.together(1000)
+
+    @unittest.skipUnless(NIGHTLY, "the nightly run sets CRANK_NIGHTLY=1")
+    def test_five_thousand_clients_at_once(self): self.together(5000)
+
+    def test_a_client_that_never_stops_writing_ends_at_its_deadline(self):
+        """There is something to read in every turn, and still a request has only so long."""
+        with self.staying(self.hasty) as (child, port), crowd(self, port, 1) as [peer]:
+            start = time.monotonic()
+            peer.sendall(b"PUT /items/a HTTP/1.1\r\nHost: here\r\nTransfer-Encoding: chunked\r\n\r\n1;")
+            stop = threading.Event()
+
+            def write():
+                try:
+                    while not stop.is_set():
+                        peer.sendall(b"x")
+                        time.sleep(0.0002)
+                except OSError: pass
+            writer = threading.Thread(target=write)
+            writer.start()
+            try: self.assertEqual(read_all(peer), oracle.refusal(408))
+            finally:
+                stop.set()
+                writer.join()
+            self.assertGreater(time.monotonic() - start, 0.5)
 
     def connect(self, peer, address, host):
         """Connect as soon as the program listens. After a refused attempt a socket can lose the port that it is bound to."""

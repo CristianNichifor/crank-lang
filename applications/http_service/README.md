@@ -1,10 +1,10 @@
 # HTTP service
 
-A JSON store over HTTP/1.1 on 127.0.0.1, for up to eight clients at once.
+A JSON store over HTTP/1.1, for up to 10,000 clients at once on Linux.
 
 ```sh
 mkdir -p data
-./crank-stream --listen 127.0.0.1:8080 --accept-from 127.0.0.0/8 --max-connections 8 \
+./crank-stream --listen 127.0.0.1:8080 --accept-from 127.0.0.0/8 --max-connections 1000 \
     --clock --files data applications/http_service/main.crk
 curl -X PUT -d '{"x": 1}' http://127.0.0.1:8080/items/first
 ```
@@ -24,15 +24,21 @@ without waiting for the answers.
 ## Who listens
 
 [crank-stream](../../tools/connected_stream/README.md#listen-for-a-service) binds the address and hands the open listener
-to the program, which takes it with [core:listener](../../docs/reference/listener.md) and serves clients until it is
+to the program, which takes it with [core:server](../../docs/reference/server.md) and serves clients until it is
 stopped. `--accept-from` says who may connect; there is no default. `--max-connections` is the number of clients at
-once, at most 8; the next ones wait until a place is free. Each client has a place in the listener's table, and the
-program keeps one session for each place. The items are in `items/items.kv` of the `--files` folder, which no two
+once; the next ones wait until a place is free. `--max-per-address` is the number for one address, needed when
+others than this machine may connect. The items are in `items/items.kv` of the `--files` folder, which no two
 programs may use at once.
 
-With `-- --clients N` the program ends, with status 0, when N clients have come and gone; the tests use it. Without
-it the service runs until the launcher is stopped, which ends it at once: what was answered is in the file, a
-request in the middle gets no answer. Native builds only.
+One loop serves all. It looks only at clients with whom something happened: a request costs about 5,000 instructions
+in user space with 0 and with 5,000 silent clients beside it (measured, `GET /health`). A place takes about 350 bytes, for a
+client between two requests too (measured, 10,000 places against 8).
+
+SIGTERM or SIGINT to the launcher stops the service. Nobody new gets in, clients between two requests are let go, and a request that
+has begun is still answered, with `Connection: close`. After 5 seconds the rest is closed. The status is 0.
+
+With `-- --clients N` the program ends, with status 0, when N clients have come and gone; the tests use it. Later ones
+are closed without an answer. Native builds on Linux only.
 
 `listen.crk` is the service for two clients that are named in advance, under [crank-stream](../../tools/connected_stream/README.md) on all four backends:
 
@@ -52,13 +58,19 @@ memory only, and the times below do not hold: only `--timeout` ends a silent cli
 | body | 64 KiB | 413 |
 | chunk extensions and trailers of a request | 4 KiB | 413 |
 | items | 500 | 507 |
+| what all clients together make the service keep: requests that are not whole, answers not taken | 32 MiB | 503 |
 | a request, from its first byte to its last; for the body once more after 100 Continue | 10 s | 408 |
 | between two requests | 30 s | closed |
 | until the answers are taken | 10 s | closed |
 
-Nothing is read from a client while it has not taken its answers. After any of 400, 408, 411, 413, 417, 421, 431, 501 and 505 the connection
-ends, since where the next request would start is not certain. The service then still reads
+At most 16 requests that one client sent behind one another are answered before the others have their turn.
+Nothing is read from a client while it has not taken its answers. After any of 400, 408, 411, 413, 417, 421, 431, 501, 503 and 505 the connection
+ends, since where the next request would start is not certain. The service then ends its side, and still reads
 and drops for up to a second, so that no reset takes the answer away.
+
+The last quarter of the 32 MiB is only for clients that hold at most 16 KiB, so that large requests cannot shut small ones out.
+A change is never answered with 503 once it is made: its answer, of less than 1 KiB, may go beyond the budget, once for each
+client. When the memory of the program itself is not enough for a client, that client is closed and the others go on.
 
 The parser is [core:http](../../docs/reference/http.md). It takes what ordinary clients and proxies send: HTTP/1.0,
 targets with `http://` and a host, any field name, `Upgrade` (ignored), chunk extensions and trailers (dropped), and

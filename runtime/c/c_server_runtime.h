@@ -1,9 +1,9 @@
-/* The sockets of core:server (docs/design/large-servers-design.md, slice S1).
+/* The sockets of core:server (docs/design/large-servers-design.md, slices S1 and S2).
    It comes after c_listener_runtime.h and uses its checks of the grant and of
    a peer. Like that file it names no call that opens a socket, binds, listens
    or connects. The grant is one variable, read and removed before main runs:
 
-       CRANK_SERVE=1,<socket>,<places>,<port>,<local address>,<range>[,<range>...]
+       CRANK_SERVE=2,<socket>,<places>,<places for one address>,<port>,<local address>,<range>[,<range>...]
 
    The table belongs to the program: core/server.crk allocates it once from the
    allocator that it is given and passes it with every call. Only this file
@@ -35,15 +35,16 @@ enum { uni_serve_name, uni_serve_socket, uni_serve_peer };
 /* 0: no grant. 1: granted, not opened. 2: open. 3: closed. */
 UNI_RUNTIME_STORAGE int uni_serve_stage UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE unsigned uni_serve_places UNI_RUNTIME_INIT(= 0);
+UNI_RUNTIME_STORAGE unsigned uni_serve_each UNI_RUNTIME_INIT(= 0);
 /* Set by SIGTERM and SIGINT, which also ring the bell that ends a wait. */
 UNI_RUNTIME_STORAGE volatile sig_atomic_t uni_serve_asked UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE int uni_serve_bell UNI_RUNTIME_INIT(= -1);
 UNI_RUNTIME_STORAGE struct sigaction uni_serve_before[2];
 
 static void uni_serve_grant(const char *text) {
-    unsigned long version, number, places, port;
+    unsigned long version, number, places, each, port;
     unsigned char local[16];
-    if (!uni_listen_number(&text, 1, &version) || version != 1 || *text++ != ',') return;
+    if (!uni_listen_number(&text, 2, &version) || version != 2 || *text++ != ',') return;
     if (!uni_listen_number(&text, 4294967295UL, &number) || *text++ != ',') return;
     uni_listen_socket socket = uni_listen_inherited(number);
     if (socket == UNI_LISTEN_NONE) return;
@@ -51,6 +52,7 @@ static void uni_serve_grant(const char *text) {
     int usable = uni_listen_private(socket) == 0;
     unsigned ranges = 0, width = 0;
     if (usable) usable = uni_listen_number(&text, uni_serve_most, &places) && places >= 1 && *text++ == ',';
+    if (usable) usable = uni_listen_number(&text, places, &each) && each >= 1 && *text++ == ',';
     if (usable) usable = uni_listen_number(&text, 65535, &port) && *text++ == ',';
     if (usable) usable = (width = uni_listen_parse(&text, ',', local)) != 0;
     while (usable && *text == ',') {
@@ -65,6 +67,7 @@ static void uni_serve_grant(const char *text) {
     uni_listen_width = width;
     uni_listen_ranges = ranges;
     uni_serve_places = (unsigned)places;
+    uni_serve_each = (unsigned)each;
     uni_serve_stage = 1;
 }
 
@@ -196,6 +199,19 @@ static int uni_serve_open(uni_u64 *table, uni_u64 len) {
     return 0;
 }
 
+/* Whether this address has all its places. An IPv6 network of 64 bits is one address: its owner
+   can use any number in it. The table is read only here, when a client comes. */
+static int uni_serve_crowded(const uni_u64 *table, const void *address) {
+    if (uni_serve_each >= uni_serve_places) return 0;
+    uni_u64 wanted = 0;
+    unsigned found = 0;
+    memcpy(&wanted, address, uni_listen_width == 4 ? 4 : 8);
+    const uni_u64 *line = table + uni_serve_head, *end = line + (uni_u64)uni_serve_places * uni_serve_line;
+    for (; line < end; line += uni_serve_line)
+        if (line[uni_serve_peer] == wanted && (uni_serve_flags(line) & uni_serve_live) && ++found == uni_serve_each) return 1;
+    return 0;
+}
+
 /* The name of a new client, -2 nobody waits, -3 no place or no descriptor, -4 the
    service stops, -1 the door failed. */
 static uni_i64 uni_serve_accept(uni_u64 *table) {
@@ -218,7 +234,7 @@ static uni_i64 uni_serve_accept(uni_u64 *table) {
             return cause == EMFILE || cause == ENFILE || cause == ENOBUFS || cause == ENOMEM ? -3 : -1;
         }
         /* Before any byte is read: the peer the kernel reports, not one it claims. */
-        if (!uni_listen_allowed(&peer)) {
+        if (!uni_listen_allowed(&peer) || uni_serve_crowded(table, uni_listen_address(&peer))) {
             uni_listen_shut(socket);
             ++uni_listen_refused;
             continue;

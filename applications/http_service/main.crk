@@ -2,14 +2,17 @@ import "core:bytes"
 import "core:dir"
 import "core:fs"
 import "core:host"
-import "core:listener"
+import "core:map"
 import "core:parse"
 import "core:path"
+import "core:server"
+import "project:budget"
 import "project:items"
+import "project:limits"
 import "project:session"
 
-// The service behind a listener that the launcher bound (crank-stream --listen), for as
-// many clients at once as the listener has places. The items are in the working directory.
+// The service behind a listener that the launcher bound (crank-stream --listen), for as many
+// clients at once as the launch allows. The items are in the working directory.
 
 error Failure {
     include items.Error,
@@ -18,134 +21,148 @@ error Failure {
 }
 
 const BLOCK: usize = 65536
+// Clients that are heard, and new ones that are taken, in one turn.
+const LIST: usize = 256
+const NEW: usize = 64
 
 type World {
     clock: time.Clock,
     all: items.Items,
-    // One for each place of the listener; a place without a client is gone.
+    kept: budget.Budget,
+    // One for each place of the server; that of a place without a client means nothing.
     clients: Buffer(session.Session),
-    peers: Buffer(listener.Peer),
+    peers: Buffer(server.Peer),
+    // Those with whom something happened in this turn. Nobody else is looked at.
+    busy: Buffer(server.Peer),
     block: Buffer(u8),
-    // The clients that are here now, and all that ever came.
-    open: usize,
+    // All that ever came.
     came: u64,
+    // Whether the service was asked to stop, and when the last connection is closed then.
+    stopping: bool,
+    end: time.Instant,
 }
 
-// The milliseconds until the first deadline.
-fn patience(world: ref World, now: time.Instant) -> i32 {
-    mut wait: i64 = 60000
-    for client in world.clients {
-        if session.gone(client) { continue }
-        let left = (time.as_nanos(session.deadline(client) - now) + 999999) / 1000000
-        if left < wait { wait = left }
-    }
-    if wait < 0 { return 0 }
-    return wait as i32
-}
-
-// Wait until a client can go on or a new one is there, and take what the clients wrote.
-fn hear(door: mut listener.Listener, world: mut World, incoming: bool) -> Failure!void {
+// Take what the client wrote, or tell it that its time is over. What goes wrong with one client, memory
+// included, ends that client.
+fn hear(door: mut server.Server, world: mut World, event: server.Event, now: time.Instant) {
     mut heap = system_allocator()
-    for slot in 0..world.clients.len {
-        if session.gone(world.clients[slot]) { continue }
-        listener.watch(mut door, world.peers[slot], session.wants_to_read(world.clients[slot]), session.wants_to_send(world.clients[slot]))
+    let slot = server.place(event.peer)
+    if world.stopping and world.end <= now {
+        session.lose(mut world.clients[slot])
+        return
     }
-    let none = listener.Event { peer: listener.nobody(), readable: false, writable: false }
-    mut events = [8]listener.Event { repeat none }
-    let wait = patience(world, time.now(world.clock))
-    let count = listener.wait(mut door, incoming, mut events, wait) catch { fail Failure.WaitFailed }
-    mut readable = [8]bool { repeat false }
-    mut writable = [8]bool { repeat false }
-    for event in events[0..count] {
-        readable[listener.place(event.peer)] = event.readable
-        writable[listener.place(event.peer)] = event.writable
-    }
-    let now = time.now(world.clock)
-    for slot in 0..world.clients.len {
-        if session.gone(world.clients[slot]) { continue }
-        if readable[slot] {
-            let size = listener.read(mut door, world.peers[slot], mut world.block) catch |why| {
-                if why != listener.Error.WouldBlock { session.lose(mut world.clients[slot]) }
-                continue
-            }
-            try session.arrived(mut heap, mut world.clients[slot], mut world.all, world.block[0..size], now)
-        } else if !writable[slot] and session.deadline(world.clients[slot]) <= now {
-            try session.expired(mut world.clients[slot], now)
+    let before = session.deadline(world.clients[slot])
+    if event.readable and session.wants_to_read(world.clients[slot]) {
+        let size = server.read(mut door, event.peer, mut world.block) catch |why| {
+            if why != server.Error.NotReady { session.lose(mut world.clients[slot]) }
+            return
         }
+        session.arrived(mut heap, mut world.clients[slot], mut world.all, mut world.kept, world.block[0..size], now) catch { session.lose(mut world.clients[slot]) }
+    }
+    // One more byte gives no more time, and an answer that can still be sent is not cut off.
+    if event.expired and !event.writable and session.deadline(world.clients[slot]) == before {
+        session.expired(mut world.clients[slot], now) catch { session.lose(mut world.clients[slot]) }
     }
 }
 
-// Give every client that waits at the door a free place.
-fn welcome(door: mut listener.Listener, world: mut World, limit: u64) -> Failure!void {
+// Give clients that wait at the door a place.
+fn welcome(door: mut server.Server, world: mut World, limit: u64, now: time.Instant) -> Failure!void {
     mut heap = system_allocator()
-    while limit == 0 or world.came < limit {
-        let line = listener.accept(mut door) catch |why| {
-            if why == listener.Error.WouldBlock or why == listener.Error.Full { return }
+    for turn in 0..NEW {
+        let peer = server.accept(mut door) catch |why| {
+            if why == server.Error.NotReady or why == server.Error.Full or why == server.Error.Stopping { return }
             fail Failure.AcceptFailed
         }
-        // From here the listener closes the connection, at the latest when it is closed itself.
-        let peer = listener.keep(mut door, move line)
-        let slot = listener.place(peer)
-        let fresh = try session.new(mut heap, time.now(world.clock))
-        // The session of the client that had this place before ends here.
-        let old = buffer.replace(mut world.clients, slot, move fresh)
-        world.peers[slot] = peer
-        world.open += 1
-        world.came += 1
-    }
-}
-
-// Send each client once what is ready for it.
-fn say(door: mut listener.Listener, world: mut World) -> Failure!void {
-    mut heap = system_allocator()
-    for slot in 0..world.clients.len {
-        if session.gone(world.clients[slot]) or !session.wants_to_send(world.clients[slot]) { continue }
-        let count = listener.write(mut door, world.peers[slot], session.to_send(world.clients[slot])) catch |why| {
-            if why != listener.Error.WouldBlock { session.lose(mut world.clients[slot]) }
+        if limit > 0 and world.came == limit {
+            server.drop(mut door, peer)
             continue
         }
-        // This may answer the next request, which has to wait for the next commit.
-        try session.taken(mut heap, mut world.clients[slot], mut world.all, count, time.now(world.clock))
+        world.came += 1
+        let old = buffer.replace(mut world.clients, server.place(peer), try session.new(mut heap, now))
+        world.peers[server.place(peer)] = peer
+        try buffer.push(mut world.busy, peer)
     }
 }
 
-// Close the clients that are done; their places are free for the next ones.
-fn part(door: mut listener.Listener, world: mut World) {
-    for slot in 0..world.clients.len {
-        if !session.over(world.clients[slot]) { continue }
-        listener.close_peer(mut door, world.peers[slot]) catch {}
-        session.close(mut world.clients[slot])
-        world.open -= 1
-    }
-}
+error Loss { include server.Error, include map.Error }
 
-// Serve until limit clients have come and gone; for ever when limit is 0.
-fn serve(door: mut listener.Listener, world: mut World, folder: ref host.DirectoryAccess, limit: u64) -> Failure!void {
+fn send(door: mut server.Server, world: mut World, peer: server.Peer, now: time.Instant) -> Loss!void {
     mut heap = system_allocator()
-    while limit == 0 or world.came < limit or world.open > 0 {
-        try hear(mut door, mut world, limit == 0 or world.came < limit)
-        try welcome(mut door, mut world, limit)
-        try items.commit(mut heap, mut world.all, folder)
-        try say(mut door, mut world)
-        part(mut door, mut world)
+    let slot = server.place(peer)
+    let count = try server.write(mut door, peer, session.to_send(world.clients[slot]))
+    // This may answer the next request, which has to wait for the next commit.
+    try session.taken(mut heap, mut world.clients[slot], mut world.all, mut world.kept, count, now)
+}
+
+// Send what is ready, once, and say what is waited for next; or close the connection.
+fn say(door: mut server.Server, world: mut World, peer: server.Peer, now: time.Instant) {
+    let slot = server.place(peer)
+    if session.wants_to_send(world.clients[slot]) { send(mut door, mut world, peer, now) catch { session.lose(mut world.clients[slot]) } }
+    // The client learns that nothing follows.
+    if session.lingers(world.clients[slot]) { server.finish(mut door, peer) catch { session.lose(mut world.clients[slot]) } }
+    if session.over(world.clients[slot]) {
+        mut heap = system_allocator()
+        // Memory that could not be given back goes with the next client of this place.
+        session.leave(mut heap, mut world.clients[slot], mut world.kept) catch {}
+        server.drop(mut door, peer)
+        world.peers[slot] = server.nobody().peer
+        return
+    }
+    server.watch(mut door, peer, session.wants_to_read(world.clients[slot]), session.wants_to_send(world.clients[slot]))
+    server.deadline(mut door, peer, session.deadline(world.clients[slot]))
+}
+
+// Those who are in the middle of a request get their answer; the others are let go. This is the one
+// time that every client is looked at. Nothing is sent here: what was changed has to be kept first.
+fn stop(door: mut server.Server, world: mut World, now: time.Instant) -> Failure!void {
+    world.stopping = true
+    world.end = now + time.from_millis(limits.STOP)
+    server.end_all_by(mut door, world.end)
+    buffer.truncate(mut world.busy, 0)
+    for slot in 0..world.peers.len {
+        let peer = world.peers[slot]
+        if server.place(peer) != slot { continue }
+        session.stop(mut world.clients[slot], now)
+        try buffer.push(mut world.busy, peer)
     }
 }
 
-fn run(door: mut listener.Listener, clock: time.Clock, folder: ref host.DirectoryAccess, limit: u64) -> Failure!void {
+// Serve until limit clients have come and gone, or until the service is asked to stop.
+fn serve(door: mut server.Server, world: mut World, folder: ref host.DirectoryAccess, limit: u64) -> Failure!void {
+    mut heap = system_allocator()
+    let nobody = server.nobody()
+    mut events = [LIST]server.Event { repeat nobody }
+    while server.count(door) > 0 or !world.stopping and (limit == 0 or world.came < limit) {
+        let turn = server.wait(mut door, world.clock, mut events, time.from_millis(60000)) catch { fail Failure.WaitFailed }
+        let now = time.now(world.clock)
+        buffer.truncate(mut world.busy, 0)
+        for event in events[0..turn.count] {
+            hear(mut door, mut world, event, now)
+            try buffer.push(mut world.busy, event.peer)
+        }
+        if turn.incoming { try welcome(mut door, mut world, limit, now) }
+        if turn.stopping and !world.stopping { try stop(mut door, mut world, now) }
+        // Whatever is sent in this turn is sent below, after this.
+        try items.commit(mut heap, mut world.all, folder)
+        for at in 0..world.busy.len {
+            let peer = world.busy[at]
+            say(mut door, mut world, peer, now)
+        }
+    }
+}
+
+fn run(door: mut server.Server, clock: time.Clock, folder: ref host.DirectoryAccess, limit: u64) -> Failure!void {
     mut heap = system_allocator()
     mut all = try items.new(mut heap)
     try items.load(mut heap, mut all, folder)
-    let places = listener.capacity(door)
+    let places = server.capacity(door)
+    let now = time.now(clock)
     mut clients = try buffer.reserve(session.Session, mut heap, places)
-    // A session for each place, all without a client.
-    for slot in 0..places {
-        mut nobody = try session.new(mut heap, time.now(clock))
-        session.close(mut nobody)
-        try buffer.push(mut clients, move nobody)
+    for _ in 0..places { try buffer.push(mut clients, try session.new(mut heap, now)) }
+    mut world = World {
+        clock, all: move all, kept: budget.new(), clients: move clients, peers: try buffer.fill(mut heap, places, server.nobody().peer),
+        busy: try buffer.reserve(server.Peer, mut heap, LIST + NEW), block: try buffer.fill(mut heap, BLOCK, 0 as u8), came: 0, stopping: false, end: now
     }
-    let peers = try buffer.fill(mut heap, places, listener.nobody())
-    let block = try buffer.fill(mut heap, BLOCK, 0 as u8)
-    mut world = World { clock, all: move all, clients: move clients, peers: move peers, block: move block, open: 0, came: 0 }
     try serve(mut door, mut world, folder, limit)
 }
 
@@ -179,12 +196,12 @@ fn main(system: Host) -> i32 {
         print("http_service:", error_message(why))
         return 2
     }
-    mut door = listener.open(move system) catch |why| {
+    mut door = server.open(move system, mut heap) catch |why| {
         dir.discard(move folder)
         print("http_service:", error_message(why))
         return 2
     }
-    defer listener.close(move door)
+    defer server.close(move door)
     let outcome = run(mut door, clock, folder, limit)
     dir.discard(move folder)
     outcome catch |why| {
