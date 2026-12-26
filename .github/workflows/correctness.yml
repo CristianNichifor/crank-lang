@@ -282,7 +282,7 @@ jobs:
         run: python scripts/compile_bytecode.py
       # apt checks the packages against Ubuntu's signature. The job 'tools (x64)'
       # records their versions, and a new version runs this job again.
-      - name: Install GDB, Valgrind and the headers of OpenSSL
+      - name: Install GDB, Valgrind, OpenSSL and SQLite development packages
         run: |
           sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y gdb valgrind libssl-dev libsqlite3-dev
           gdb --version

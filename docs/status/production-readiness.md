@@ -36,6 +36,22 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
 
+## Application and compiler checks after #371
+
+These checks can be repeated independently. The [CI guide](../guides/ci.md)
+lists the tools needed for the native tests. Only Linux x86-64 was exercised
+locally for this batch. The older qualification above covers its own revision.
+
+| Area | How to repeat the checks | Scope |
+| --- | --- | --- |
+| Cross-feature language cases | `python3 tools/checks/feature_programs.py --family reassigned-views --seeds 0:3` | Also run `trait-collisions` and `unread-errors`. Each seed has an expected output and an expected diagnostic for one edit. |
+| Incremental compiler | `python3 -m unittest tests.test_module_c tests.test_build_watch` | Compares fresh results with edit sequences and checks failed publication and recovery. [Build on every save](../guides/compiler-guide.md#build-on-every-save) describes the Linux opt-in and report differences. |
+| SQLite | `python3 -m unittest tests.test_sqlite_store tests.test_doc_site_index` | Requires a native Linux build with SQLite development files. The [index](../../applications/doc_site/README.md#persistent-page-index) is optional. |
+| Bounded reads | `./crank test tests/pass/io-chunks.crk --backend all` | Portable callbacks. Use [gzip](../../tests/test_gzip_tool.py) and [HTTPS](../../tests/test_tls.py) for real consumers. |
+| HTTP | `python3 -m unittest tests.test_server tests.test_http_service` | Shared host contract and Linux runtime tests. The scheduled job adds 5,000 idle peers. See [measurements](../design/large-servers-design.md). |
+| Editor | `python3 -m unittest tests.test_lsp_server.ProjectRecoveryTests` | Replays incomplete edits in the formatter, build tool and KV store. |
+| Relocated tools | `python3 -m unittest tests.test_local_install.LocalInstallTests.test_relocated_install` | Installs the current commit outside the checkout, then rebuilds a same-size edit and its reversal. |
+
 ## Feature coverage on 2026-12-21
 
 [#258](https://github.com/CristianNichifor/crank-lang/pull/258) merged as

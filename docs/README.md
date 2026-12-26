@@ -53,6 +53,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 | Reproduce a failed property | [Deterministic replay](reference/property.md) | Keep the seed and trial index to run one case again. |
 | Queue work with fixed storage | [Deque](reference/deque.md) · [Priority queue](reference/priority-queue.md) | The deque stores copyable values. The priority queue accepts owners and pops the smallest item first. |
 | Track membership by index | [Bitset](reference/bitset.md) | Choose an exclusive upper bound at creation. Iterate in ascending order. |
+| Read a stream a chunk at a time | [Read and consume callbacks](../tests/pass/io-chunks.crk) · [Gzip](../applications/gzip_tool/main.crk) | [`core:io_chunks`](../core/io_chunks.crk) borrows nonempty scratch space. A zero-byte read delivers one final empty slice to the consumer. |
 | Decode a byte stream | [CSV counts](../applications/csv_counts/README.md) · [Binary integers](reference/binary.md) | CSV fields can span chunks. Binary reads and writes take byte offsets and check space before access. |
 | Divide a runtime-sized range | [Bounded worker batches](reference/work.md) | Each worker claims chunks until the range ends or the caller cancels. Join the tasks before using their results. |
 | Share data between tasks | [Typed channel](reference/sync.md) · [Task example](../tests/pass/sync-channel-typed.crk) | One to eight senders and one receiver exchange scalars, four-field records or fixed-width blocks. Capacity is fixed. |
@@ -92,6 +93,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 - [Type checker application](../applications/type_checker/README.md) for a small language, built like a compiler
 - [Doc site application](../applications/doc_site/README.md), a folder of Markdown to a static site with a report of dead links
 - [Table store application](../applications/table_store/README.md), ordered tables in one file, with batches that apply wholly or not at all
+- [SQLite store](../applications/sqlite_store/README.md) and [persistent documentation index](../applications/doc_site/README.md#persistent-page-index) using the optional [SQLite library](../libraries/sqlite/README.md) on native Linux
 - [Gzip application](../applications/gzip_tool/README.md), which compresses and expands files with bounded memory
 
 ## Language and library reference

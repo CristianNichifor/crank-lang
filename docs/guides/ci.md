@@ -44,7 +44,7 @@ documentation index tests need `libsqlite3-dev`. `kernel reproducible C (x64)` i
 these tests with `scripts/ci_tool_tests.py`, where a skipped test is a failure.
 That job has the most room: in four runs of 2026-12-25 it ended 3.6 minutes or
 more before the last unit job, and the tests need about two minutes of CPU time.
-A test that asks for GDB, Valgrind or OpenSSL must be in the script's list
+A test that asks for GDB, Valgrind, OpenSSL or SQLite must be in the script's list
 (`tests/test_ci_tool_tests.py`).
 
 A program in a folder of `tests/pass`, `tests/exit` or `tests/trap` is not part of
