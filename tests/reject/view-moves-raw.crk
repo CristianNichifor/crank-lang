@@ -1,0 +1,13 @@
+// expect: E371
+import "base:c"
+
+fn first(p: Ptr(u8)) -> u8 {
+    mut r: []u8 = ""
+    unsafe {
+        let bytes = c.slice_from(p, 2)
+        r = bytes[0..1]
+    }
+    return r[0]
+}
+
+fn main() {}

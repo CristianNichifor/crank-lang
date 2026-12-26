@@ -4,8 +4,9 @@ SPEC.md ("Mutable parameter exclusivity", docs/reference/stored-views.md): lendi
 writes the record and its own storage, never the bytes its views show. A seed gives one program with two
 arrays, a slice parameter, records over them with an array and a buffer of their own, and views and copies
 taken from all of these. The statements lend, change and replace the records, write the arrays and read views.
-Half of the programs that write storage also have a record that writes one array and shows another. It is set
-again with its two fields swapped or not, and written while views from before and after that are live.
+Half of the programs that write storage also have a record that writes one array, and shows and refers to another.
+It is set again with the arrays swapped or not, and written while views, mut views that move on, and refs from
+before and after that are live.
 
 The model below runs the same statements on objects. It shares nothing with the compiler. A view refers to
 its storage and to the state the storage had when the view was made.
@@ -62,7 +63,7 @@ fn renew(r: mut Rec) {
 }
 fn turn(c: mut Cur) { c = Cur { text: "turn", at: c.at + 1 } }
 fn poke(a: mut []u8) { a[0] = (a[0] + 1) % 50 }
-type Out { out: mut []u8, text: []u8 }
+type Out { out: mut []u8, text: []u8, one: ref u8 }
 fn mark(a: mut []u8, v: []u8) { a[0] = (a[0] + 1) % 50 show(v) }
 '''
 CHANGES = ('bump', 'store', 'push', 'clear', 'renew')
@@ -145,14 +146,16 @@ class Run:
     def run(self, body):
         exits = []
         for kind, *a in body:
-            if kind == 'view': self.env[a[0]] = self.view(a[1])
+            if kind in {'view', 'moving', 'again'}: self.env[a[0]] = self.view(a[1])
             elif kind == 'copy': self.env[a[0]] = self.cur(a[1])
             elif kind == 'rec': self.env[a[0]] = Rec(self.view(a[1]), self.cur(a[2]))
             elif kind == 'change': self.change(a[0], self.env[a[1]])
             elif kind == 'turn': self.turn(self.env[a[0]])
             elif kind == 'field': self.env[a[0]].at += 1
             elif kind == 'poke': self.poke(self.env[a[0]])
-            elif kind == 'set': self.env['w'] = self.env[a[0]], View(self.env[a[1]])
+            elif kind == 'set': self.env['w'] = self.env[a[0]], View(self.env[a[1]]), View(self.env[a[1]], 1)
+            elif kind == 'ref': self.env[a[0]] = self.env['w'][2]
+            elif kind == 'showref': self.out.append(str(self.env[a[0]].read(self)[0]))
             elif kind == 'mark': self.poke(self.env['w'][0])
             if kind in {'show', 'mark'} and a[0]: self.show(self.view(a[0]))
             if kind == 'numbers': r = self.env[a[0]]; self.out.append(f'{r.at} {r.cur[1]} {r.own.data[0]} {len(r.buf.data)}')
@@ -173,10 +176,11 @@ class Program:
         # A third of the programs writes only records and looks at no storage inside them: all are right.
         self.quiet = self.random.random() < 0.35
         self.outs = not self.quiet and self.random.random() < 0.5
-        names = {'v': ['d'], 'c': [], 'r': []}
+        names = {'v': ['d'], 'c': [], 'r': [], 'm': [], 'n': []}
         self.body = [('set', 'b0', 'b1')] * self.outs + [self.statement(names, 0, kind) for kind in ('rec', 'view')]
         self.body += [self.statement(names, 0) for _ in range(self.random.randint(5, 11))]
-        for name in names['v'][-2:]: self.body.append(('show', ('var', name)))
+        for name in names['n'][-1:]: self.body.append(('showref', name))
+        for name in dict.fromkeys(names['m'][-1:] + names['v'][-2:]): self.body.append(('show', ('var', name)))
         self.reads_only = self.quiet
         run = Run()
         run.env = {'d': View(Storage([4, 5, 6])), 'a0': Storage([1, 2, 3, 4]), 'a1': Storage([8, 9]), 'b0': Storage([11, 12]), 'b1': Storage([21, 22, 23])}
@@ -196,7 +200,7 @@ class Program:
         kinds = ['var', 'var', 'array']
         if names['r']: kinds += ['text', 'text', 'curtext', 'curtext'] + ([] if self.quiet else ['own', 'buf', 'stored'])
         if names['c']: kinds.append('copied')
-        if self.outs: kinds = ['outtext', 'outtext', 'var'] + ['part'] * (depth < 1)
+        if self.outs: kinds = ['outtext', 'outtext', 'outtext', 'var'] + ['part'] * (depth < 1)
         if depth < 1: kinds += ['part', 'part', 'either']
         kind = pick(kinds)
         if kind == 'var': return kind, pick(names['v'])
@@ -216,7 +220,7 @@ class Program:
         if kind is None:
             kinds = ['view', 'view', 'copy', 'change', 'change', 'change', 'change', 'turn', 'field', 'show', 'show', 'showc', 'numbers']
             kinds += ['rec'] * (depth == 0) + ([] if self.quiet else ['poke'])
-            if self.outs: kinds = ['view', 'view', 'view', 'set', 'set', 'mark', 'mark', 'mark', 'show', 'show', 'copy', 'turn']
+            if self.outs: kinds = ['view', 'moving', 'moving', 'ref', 'ref', 'showref', 'again', 'set', 'set', 'mark', 'mark', 'mark', 'show', 'show', 'copy', 'turn']
             kind = pick(kinds + (['twice', 'each', 'if', 'defer'] if depth < 2 else []))
         if kind == 'showc' and not names['c']: kind = 'show'
         inner = {key: list(held) for key, held in names.items()}
@@ -225,9 +229,16 @@ class Program:
             made = (kind, self.name('r'), ('var', pick(names['v'])), self.cur(names))
             names['r'].append(made[1])
             return made
-        if kind == 'view':
+        if kind == 'again' and not names['m'] or kind == 'showref' and not names['n']: kind = 'view'
+        if kind == 'again': return kind, pick(names['m']), self.view(names)
+        if kind == 'showref': return kind, pick(names['n'])
+        if kind == 'ref':
+            names['n'].append(self.name('n'))
+            return kind, names['n'][-1]
+        if kind in {'view', 'moving'}:
             made = kind, self.name('v'), self.view(names)
             names['v'].append(made[1])
+            if kind == 'moving': names['m'].append(made[1])
             return made
         if kind == 'copy':
             made = kind, self.name('c'), self.cur(names)
@@ -261,7 +272,9 @@ class Program:
     def text(self, body, depth):
         pad, lines = '    ' * depth, []
         for kind, *a in body:
-            if kind == 'view': lines.append(f'{pad}let {a[0]} = {self.words(a[1])}')
+            if kind in {'view', 'moving', 'again'}: lines.append(f'{pad}{dict(view="let ", moving="mut ", again="")[kind]}{a[0]} = {self.words(a[1])}')
+            elif kind == 'ref': lines.append(f'{pad}let {a[0]} = ref w.one')
+            elif kind == 'showref': lines.append(f'{pad}print({a[0]} + 0)')
             elif kind == 'copy': lines.append(f'{pad}mut {a[0]} = {self.cur_words(a[1])}')
             elif kind == 'rec':
                 lines += [f'{pad}let {a[0]}c = {self.cur_words(a[2])}', f'{pad}mut {a[0]} = try new({self.words(a[1])}, {a[0]}c)']
@@ -271,7 +284,7 @@ class Program:
             elif kind == 'field': lines.append(f'{pad}{a[0]}.at += 1')
             elif kind == 'poke': lines.append(f'{pad}poke(mut {a[0]}[0..])')
             elif kind == 'set':
-                lines.append(f'{pad}{"" if self.made else "mut "}w = Out {{ out: {a[0]}[0..], text: {a[1]}[0..] }}')
+                lines.append(f'{pad}{"" if self.made else "mut "}w = Out {{ out: {a[0]}[0..], text: {a[1]}[0..], one: ref {a[1]}[1] }}')
                 self.made = True
             elif kind == 'mark': lines.append(f'{pad}mark(mut w.out, {self.words(a[0])})' if a[0] else f'{pad}poke(mut w.out)')
             elif kind == 'show': lines.append(f'{pad}show({self.words(a[0])})')

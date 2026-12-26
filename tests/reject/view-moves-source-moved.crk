@@ -1,0 +1,13 @@
+// expect: E172
+import "base:mem"
+
+fn take(b: Buffer(u8)) {}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let b = try buffer.fill(mut heap, 4, 7 as u8)
+    mut r: []u8 = ""
+    r = b[0..]
+    take(move b)
+    print(r[0])
+}

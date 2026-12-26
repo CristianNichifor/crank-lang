@@ -1,0 +1,11 @@
+// expect: E172
+import "base:mem"
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut b = try buffer.fill(mut heap, 4, 7 as u8)
+    mut r = b[0..]
+    try buffer.push(mut b, 1)
+    r = r[1..]
+    print(r[0])
+}

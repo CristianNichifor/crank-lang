@@ -1,0 +1,15 @@
+// expect: E172
+// r takes what s shows in a later round.
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    mut c = [2]u8 { 5, 6 }
+    mut s = b[0..]
+    for _ in 0..3 {
+        r = s
+        s = c[0..]
+    }
+    c[0] = 1
+    print(r[0])
+}

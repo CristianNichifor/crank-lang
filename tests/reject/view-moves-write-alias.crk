@@ -1,0 +1,9 @@
+// expect: E110
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    let x = mut r[0]
+    x = 4
+    print(b[0])
+}

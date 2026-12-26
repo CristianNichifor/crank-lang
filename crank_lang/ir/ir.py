@@ -174,6 +174,7 @@ class ProgramIR:
     program: Node | None = None
     binding_info: dict = field(default_factory=dict)
     analysis_stats: dict = field(default_factory=dict)
+    moving_views: set = field(default_factory=set)  # functions with a mut rest: []T local, found by liveness.py
     task_functions: set = field(default_factory=set)  # functions with a pooled spawn, found by origins.py
     tokens_apart: dict = field(default_factory=dict)  # a function -> pairs of parameters that must show different host tokens (task_loans.py)
     arena_parameters: set = field(default_factory=set)  # functions whose callers decide which arenas a task holds

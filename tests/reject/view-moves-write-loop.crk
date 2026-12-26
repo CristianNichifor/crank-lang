@@ -1,0 +1,8 @@
+// expect: E110
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    for mut x in r { x = 3 }
+    print(b[0])
+}

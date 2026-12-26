@@ -1,0 +1,11 @@
+// expect: E172
+// The loop walks the view that it started with.
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    for x in r {
+        r = b[0..]
+        a[1] = x
+    }
+}

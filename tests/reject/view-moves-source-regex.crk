@@ -1,0 +1,12 @@
+// expect: E172
+// found shows the input of the split.
+import "core:regex"
+fn main() {
+    mut a = [4]u8 { 'a', ',', 'b', 'c' }
+    let pattern = regex.compile(",") catch { return }
+    let fields = regex.split(ref pattern, a[0..])
+    mut found: []u8 = ""
+    for field in fields { found = field }
+    a[3] = 'x'
+    print(found[0])
+}

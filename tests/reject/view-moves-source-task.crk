@@ -1,0 +1,21 @@
+// expect: E172
+// The task still reads a, though rest shows b by now.
+import "base:task"
+
+fn sum(data: []u8) -> usize {
+    mut total: usize = 0
+    for byte in data { total += byte as usize }
+    return total
+}
+
+fn main() -> task.Error!void {
+    mut a = [4]u8 { 1, 2, 3, 4 }
+    let b = [1]u8 { 9 }
+    mut rest = a[0..]
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let first = try spawn tasks, sum(rest)
+        rest = b[0..]
+        a[0] = 7
+        print(try task.join(move first))
+    }
+}

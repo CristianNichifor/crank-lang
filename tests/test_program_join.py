@@ -17,6 +17,7 @@ from crank_lang.incremental import program_join  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
 from crank_lang.interpreter.runtime import Interpreter  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
+from crank_lang.ir.pass_verify import verification  # noqa: E402
 from tests.test_module_store import DEEP, MAIN, MIDDLE, PROJECT  # noqa: E402
 
 SOURCES = {"deep.crk": DEEP, "middle.crk": MIDDLE, "main.crk": MAIN}
@@ -84,6 +85,18 @@ class JoinedProgramTests(unittest.TestCase):
             for kind in ("c", "wasm"):
                 with self.subTest(kind=kind, modules=len(sources)):
                     self.assertEqual(emitted(kind, program_join.join(store)), emitted(kind, clean(self.entry)))
+
+    def test_a_joined_program_knows_the_views_that_are_set_again(self):
+        # Without that the replay of the IR does not follow them and refuses the program.
+        self.project({"lib.crk": "pub fn last(comptime T: Type, a: []T, b: []T) -> []T { mut r = a if b.len > 0 { r = b[b.len - 1..] } return r }\n"
+                                 "pub fn rest(a: []u8) -> []u8 { mut r = a while r.len > 1 { r = r[1..] } return r }\n",
+                      "main.crk": "import lib.{last, rest}\nfn main() { let a = [3]u8 { 1, 2, 3 } mut r = last(u8, a[0..1], a[1..]) r = rest(r) print(r[0]) }\n"})
+        program_join.check_program(self.store)
+        program_join.verify(self.store)
+        joined = program_join.join(self.store)
+        self.assertEqual(len(joined.moving_views), 3)
+        for kind, target in (("c", "native"), ("wasm", "direct-wasm")):
+            with self.subTest(kind), verification(target): self.assertEqual(emitted(kind, joined), emitted(kind, clean(self.entry)))
 
     def test_a_body_edit_lowers_one_module_and_a_request_without_a_change_none(self):
         self.project()

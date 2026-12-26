@@ -1,0 +1,11 @@
+// expect: E172
+// rest shows rows, which hold vectors.
+import "base:simd"
+fn main() {
+    mut rows = [2]simd.Vector(i32, 4) { simd.splat(i32, 4, 1), simd.splat(i32, 4, 2) }
+    let other = [1]simd.Vector(i32, 4) { simd.splat(i32, 4, 7) }
+    mut rest = other[0..]
+    rest = rows[1..]
+    rows[1] = simd.splat(i32, 4, 5)
+    print(simd.extract(rest[0], 0))
+}

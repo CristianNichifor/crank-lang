@@ -1,0 +1,13 @@
+// expect: E172
+// Only one path sets v again after s.
+type S { out: mut []u8, text: []u8 }
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    mut v = s.text
+    s = S { out: b[0..], text: a[0..] }
+    if a.len == 3 { v = s.text }
+    s.out[0] = 99
+    print(v[0])
+}

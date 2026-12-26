@@ -61,6 +61,7 @@ class Bindings:
         self.first = first  # the lowest number of a binding: modules that are joined later number apart
         self.info = {}
         self.env = {}
+        self.function = None  # its name
         self._function_identity = None
         self._stable_prefix = None
         self._local_ordinal = 0
@@ -106,6 +107,9 @@ class Bindings:
             "mutable": node.attrs.get("mutable", False),
             "token": node.token,
         }
+        if binding["mutable"] and ty.name == "slice" and kind == "local":
+            binding["moves"] = True
+            self.ir.moving_views.add(self.function)
         if self._function_identity is not None:
             binding["function_instance_id"] = self._function_identity
             binding["local_ordinal"] = ordinal
@@ -186,9 +190,9 @@ class Bindings:
 
     def run(self):
         starts = self.starts = {}  # function -> the number of its first binding; they follow each other
-        for function in self.ir.functions.values():
+        for name, function in self.ir.functions.items():
             if self.first: starts[function.value] = self.first + len(self.info)
-            self.env = {}
+            self.env, self.function = {}, name
             self._local_ordinal = 0
             self._function_identity = None
             self._stable_prefix = None

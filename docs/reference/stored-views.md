@@ -221,8 +221,8 @@ body that nothing calls has no copy: there the checker substitutes the arguments
 into the template, which settles what may hold a view (E713), what is a `ref`
 parameter and what a view field may do (E245). Origins are checked per copy.
 
-- A copy that would put the view in an array (E120), a buffer (E122) or a `mut`
-  local (E170) is rejected.
+- A copy that would put the view in an array (E120) or a buffer (E122) is rejected.
+  A `mut` local of type `T` may hold it and be set again, as `mut rest: []u8` may.
 - `ref T` with `T = []u8` is E172: pass the view itself.
 - `core:option` works over views as it is. The result of `unwrap_or` borrows
   from both the option and the fallback.
@@ -322,9 +322,11 @@ is live. The record is view-carrying, and every rule on this page holds for it.*
   (E172), so the spelling stays free: `out: mut []u8`, `sink: mut dyn Write` and the
   fields of a context keep their meaning.
 
-Not built: fields lent apart when one of them is a reference, as in
-`emit(mut s.out, s.env)` (E112; copy what the call needs to a local first), generic
-records with a reference field, and a bare name as initialiser. Stricter than needed:
+- The fields are lent apart in one call: `emit(mut s.out, s.env)`, `swap(mut s.at, mut s.count)`.
+  A reference field never points into its own record, so a write of `s.out` cannot reach what
+  `s.env` shows. A place whose path starts with the other one overlaps (E112): `emit(mut s.out, s)`.
+
+Not built: generic records with a reference field, and a bare name as initialiser. Stricter than needed:
 a record over a place stays live to its last use even if it is set again in between,
 and `assert_equal` refuses a record that has an `Equal` impl written by hand.
 

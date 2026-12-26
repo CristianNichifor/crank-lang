@@ -1,0 +1,26 @@
+import "base:task"
+
+fn sum(data: []u8) -> usize {
+    mut total: usize = 0
+    for byte in data { total += byte as usize }
+    return total
+}
+
+// Each task keeps the view that it was given.
+fn halves(data: []u8) -> task.Error!usize {
+    mut rest = data
+    mut found: usize = 0
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let first = try spawn tasks, sum(rest[0..2])
+        rest = rest[2..]
+        let second = try spawn tasks, sum(rest)
+        rest = data[0..1]
+        found = try task.join(move first) * 100 + try task.join(move second) * 10 + rest.len
+    }
+    return found
+}
+
+fn main() {
+    let data = [4]u8 { 1, 2, 3, 4 }
+    print(halves(data[0..]) catch 0)
+}

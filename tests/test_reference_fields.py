@@ -89,6 +89,13 @@ fn main() {
                 self.assertEqual((run.returncode, run.stdout.splitlines()), (1, ['at 1', 'number 7', '3', 'at 2']), run.stderr)
                 self.assertIn('error[R004]', run.stderr)
 
+    def test_a_number_behind_a_field_is_read_from_a_lent_record_that_owns_something(self):
+        path = self.root / 'main.crk'
+        types = TYPES + 'type Work { items: Buffer(u64), n: ref u64, item: ref Options }\n'
+        path.write_text(types + 'fn sum(w: ref Work) -> u64 { let item = w.item return w.n + item.depth }\nfn main() {}\n', encoding='utf-8')
+        checked(path)
+        self.refused('E122', 'fn take(w: ref Work) -> u64 { let items = w.items return items[0] }\nfn main() {}\n', types)
+
     def test_a_literal_names_the_place_with_ref_and_the_help_shows_how(self):
         start = 'fn main() { let o = Options { depth: 1 } '
         found = self.refused('E714', start + 'let p = Pick { item: o } print(p.item.depth) }\n')

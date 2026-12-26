@@ -254,8 +254,8 @@ class StringBytesTests(SameCode):
         line = 'let line: []u8 = "abc" '
         routes = {
             line + "line[0] = 'x'": "E110", line + "line[0] += 1": "E110", line + "line[0..2][0] = 'x'": "E110",
-            line + "let part = line[0..2] part[0] = 'x'": "E110", "mut line: []u8 = \"abc\" line[0] = 'x'": "E170",
-            "mut line = greeting() line[0] = 'x'": "E170", "greeting()[0] = 'x'": "E110",
+            line + "let part = line[0..2] part[0] = 'x'": "E110", "mut line: []u8 = \"abc\" line[0] = 'x'": "E110",
+            "mut line = greeting() line[0] = 'x'": "E110", "greeting()[0] = 'x'": "E110",
             "let w: mut []u8 = \"abc\" w[0] = 'x'": "E002",
             'clear("abc")': "E111", 'clear(mut "abc")': "E110", line + "clear(mut line)": "E110",
             line + "clear(mut line[0..2])": "E110", "clear(mut greeting())": "E110", line + "clear(mut same(line))": "E110",

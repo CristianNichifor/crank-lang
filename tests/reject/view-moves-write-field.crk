@@ -1,0 +1,12 @@
+// expect: E714
+// A mut field would write what the view only shows.
+type Writer { out: mut []u8 }
+
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    mut w = Writer { out: r }
+    w.out[0] = 4
+    print(b[0])
+}

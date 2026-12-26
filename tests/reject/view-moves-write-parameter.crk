@@ -1,0 +1,9 @@
+// expect: E172
+// The parameter would write what the caller only lends to read.
+fn set(to: mut []u8, from: []u8) {
+    mut r: []u8 = from
+    to = r
+    to[0] = 1
+}
+
+fn main() {}

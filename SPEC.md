@@ -506,7 +506,16 @@ itself too: `put(mut w.out, mut w.at)`, `put(mut w.out, w.text)`. No other field
 reaches what it can write, because a record in which two fields would do so is
 refused when it is made or changed (E172), its view fields are fixed (E245), it is
 never stored in another value (E713) and never has a field that owns what `out`
-borrows. The array or slice behind `w.out` stays pinned (E112, E172). Any field of
+borrows. The array or slice behind `w.out` stays pinned (E112, E172).
+
+A reference field is lent beside the others too: `emit(mut s.out, s.env)`,
+`emit(mut s.out, s.env.names[0..])`, `swap(mut s.at, mut s.count)`. A path ends at the
+reference, so all that `s.env` shows counts as `env`. It is never storage of `s`: the
+field is fixed when the record is made, a record cannot refer to itself (E245), what a
+reference shows holds no view and no reference, and no `mut []T` field reaches it
+(E172). What `s.env` refers to stays pinned: `emit(mut s.out, mut e)` overlaps when `s`
+was made with `ref e`. The whole record beside one of its fields, one field twice and two
+elements of one buffer still overlap (E112). Any field of
 a record with a trait view or, in a generic body, a type parameter is lent with the
 whole record (E112). An index operand
 or slice bound made of names, fields and arithmetic is evaluated before the call
@@ -580,7 +589,7 @@ read-only views writes the record, never the bytes that its views show. Other
 views of those bytes may be live, as `data` is in
 `while b.at < data.len { take(mut b) }` for a `b` made over `data`. The bytes
 stay pinned while `b` or a view of them is live.
-Bare slice views cannot be stored in mutable bindings (E170).
+A `mut` local that holds a bare slice view may be set again, never written through ("Read-only views and origins").
 View fields in records pin their backing storage while the record is live.
 Returned fields follow the origin rules below (E120, E245, E713, E714,
 E715, [stored views](docs/reference/stored-views.md)). There are no mutable
@@ -683,8 +692,8 @@ target loop's block. Programs without labels emit the same code as before.
 
 `view(s)` on a `str` returns a `[]u8` over its UTF-8 bytes. It copies only the
 pointer/length descriptor, never the bytes, so `view(s).len == s.len`. Like every
-view it is read-only: a `let` binding cannot be written, `mut` bindings and
-`mut` arguments reject views (E170, E110), and a `str` is never a `mut []u8`
+view it is read-only: nothing is written through a local view, `mut` or not, and
+`mut` arguments reject views (E110), and a `str` is never a `mut []u8`
 argument (E103). Indexing traps out of bounds as for any slice. The bytes of every
 `str` live for the whole program, so its view borrows nothing: the view may be
 bound, kept in a record and returned, also when the `str` is a local, an element or
@@ -708,7 +717,7 @@ and the views above rely on it. Native and Clang Wasm emit C string literals, Di
 Wasm interns them in its static string pool, and the interpreter keeps an
 immutable string whose views are copies. Every write route through `view(s)` or
 `bytes(s)` is rejected: indexed assignment and `mut` arguments, foreign
-`mut []u8` included (E110), `mut` bindings (E170), `for mut` (E122), and a
+`mut []u8` included (E110), `for mut` (E110, E122), and a
 `str` as a `mut []u8` argument (E103). A read-only foreign `[]u8` parameter is
 declared `const uint8_t *`.
 
@@ -1535,7 +1544,7 @@ exports remain scalar-only.
 without copying its elements. `view(data)` borrows an array,
 buffer, or slice. `data[start..end]` borrows a half-open range; both bounds are
 required and must satisfy `0 <= start <= end <= data.len`, including empty ranges.
-Invalid bounds trap. Local views use immutable `let` bindings.
+Invalid bounds trap. A local view is bound with `let`, or with `mut` when it moves on (below).
 
 Slice elements may be admitted finite owning types. The descriptor never owns
 its elements: read-only traversal aliases the original initialized elements,
@@ -1555,6 +1564,28 @@ calls and branches. Calls substitute the actual backing bindings for those origi
 Every possible backing binding remains live while the view is live, including
 through aliases, loops, and deferred calls. Mutation and ownership transfer of any
 of those roots are rejected during that interval. No lifetime annotations are used.
+
+A local `mut rest: []T` may be set again, as in `rest = rest[1..]`, in every block, loop
+and match arm of its scope. **It borrows everything that the function ever sets it to, from
+its declaration to its last use.** The order of the assignments does not matter: after
+`mut best = a` and an `if` with `best = b`, `a` and `b` both stay lent as long as `best` is
+used, also before the `if`. Writing, growing or moving a source meanwhile is E172, or E715
+for a source that a live record borrows. Of a record only the fields that the view was set
+to are lent, as for `let`.
+
+- A source is declared in the block of the view or outside it. A view of storage from an
+  inner block or of a loop's own local is E245.
+- Through a `ref` field, as in `rest = run.machine.name[0..]`, the source is the machine: `run`
+  may end before `rest`. A call that got `run` by address may show `run` itself.
+- `mut` lets the variable show other bytes. It never lets them be written: `rest[0] = 1`,
+  `fill(mut rest)`, `for mut x in rest` and `mut` captures are E110, also when the storage
+  behind the view is `mut`. A copy, `let word = rest`, borrows what `rest` borrows.
+- A `for` loop over the view and a task that got it keep the view they started with. A
+  deferred call shows what the variable holds at the exit.
+- It is returned when every source could be returned (E171 otherwise).
+- Fields, elements, contexts, references and `E![]T` do not move on (E170, E245, E713). A
+  `mut []T` **parameter** is the other thing: its elements may be written. Setting it
+  again changes nothing for the caller.
 
 A `ref` to an integer indexes as the integer it names.
 A result/local `ref T` is a nonowning read-only reference to stable storable T.
@@ -1648,8 +1679,8 @@ A view value passed to a call, the left operand of any operator, or a view field
 its storage borrowed while the later arguments, the right operand or the later fields run (E172). A `mut []T` parameter may be
 assigned other storage (`out = out[1..]`). It stays writable only when that storage is reached
 through a mutable place: a view field without `mut` is read-only whatever holds it (E172), and a
-record or enum that was ever assigned a literal may hold static bytes (E171). Bare slice views are still rejected in mutable bindings
-(E170), buffer and array elements and error payloads. Analysis
+record or enum that was ever assigned a literal may hold static bytes (E171). Bare slice views are still rejected
+in buffer and array elements and error payloads. Analysis
 is conservative at whole-binding granularity, including disjoint fields/indices;
 it does not prove that a runtime condition selects only one of several origins.
 

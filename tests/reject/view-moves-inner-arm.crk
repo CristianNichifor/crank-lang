@@ -1,0 +1,12 @@
+// expect: E245
+enum Some { Bytes([2]u8), None }
+
+fn main() {
+    let some = Some.Bytes([2]u8 { 1, 2 })
+    mut r: []u8 = ""
+    match some {
+        Some.Bytes(bytes) { r = bytes[0..] }
+        Some.None {}
+    }
+    print(r[0])
+}

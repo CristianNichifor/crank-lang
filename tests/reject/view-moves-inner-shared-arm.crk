@@ -1,0 +1,19 @@
+// expect: E245
+// A shared arm that takes the payload owns it, and it ends with the arm.
+import "base:mem"
+error Error { include mem.Error, No }
+enum Own { A(Buffer(u8)), B { count: usize, data: Buffer(u8) }, C { data: Buffer(u8), wide: u64 }, D }
+fn show(t: []u8) { mut n: usize = 0 for b in t { n = n * 3 + b as usize } print(t.len, n) }
+fn bytes(s: u8) -> Error!Buffer(u8) {
+    mut h = system_allocator()
+    mut b = try buffer.fill(mut h, 4, s)
+    b[1] = s + 1
+    return move b
+}
+fn main() { go() catch print("failed") }
+fn go() -> Error!void {
+    let o = Own.B { count: 1, data: try bytes(1) }
+    mut rest: []u8 = ""
+    match move o { Own.A(data), Own.B { data, count: _ }, Own.C { data, wide: _ } { rest = data[1..] } Own.D {} }
+    show(rest)
+}

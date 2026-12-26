@@ -67,6 +67,12 @@ class UnsafeScopeTests(unittest.TestCase):
                     self.assertIn("error[E212]", result.stderr)
                     self.assertEqual(result.stdout.count("1 9 4"), 0)
 
+    @unittest.skipUnless(shutil.which("clang"), "Clang is required")
+    def test_a_view_of_c_memory_moves_on_inside_its_block(self):
+        fixture = ROOT / "tests" / "native-c-interop" / "view-moves.crk"
+        result = subprocess.run([sys.executable, ROOT / "crank", "run", "--backend", "native", fixture], capture_output=True, text=True, timeout=120)
+        self.assertEqual((result.returncode, result.stdout), (0, "1234 3 2\n"), result.stderr)
+
     def test_plain_pointees(self):
         for ty in (Ty("u8"), Ty("f64"), Ty("bool"), Ty("Opaque"), Ty("array", Ty("u32"), 4),
                    Ty("Ptr", args=(Ty("u8"),))):

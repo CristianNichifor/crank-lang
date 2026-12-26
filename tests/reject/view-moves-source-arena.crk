@@ -1,0 +1,14 @@
+// expect: E172
+import "base:mem"
+
+fn main() -> mem.ArenaError!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 64)
+    let b = try buffer.fill(mut space, 3, 7 as u8)
+    mut r: []u8 = ""
+    for _ in 0..2 {
+        r = b[0..]
+        print(r[0])
+        arena_reset(mut space)
+    }
+}

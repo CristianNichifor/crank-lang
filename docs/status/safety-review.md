@@ -141,8 +141,25 @@ about each helper with what the model saw. On 2026-12-25 it ran
 1,200 programs on the interpreter, native with sanitizers, release, Clang Wasm and Direct
 Wasm (424 accepted, 776 refused) and 6,000 more through the checks only: no finding.
 
+With `--moving` the programs also have `mut` views that are set again in branches, loops,
+helpers, closures and shared match arms, records that hold a `ref` beside a view, and arrays
+and buffers that end with an inner block. `tests/test_moving_views.py` plants five faults in
+the rule: the replay finds three, the model the other two. On 2026-12-25 it ran 900 such
+programs on the five backends: 330 accepted, 570 refused, no finding.
+
 The replay has a budget for each view and stops with an error when helpers are nested too
 deep for it: 1 of those 6,000. Such a program is right and compiles without `--verify-ir`.
+
+## Random fields of one record lent together
+
+`tools/checks/field_arguments.py` writes random helpers that write through their `mut`
+parameters between reads of the others, and calls that pass them fields of one record (also
+behind its references and views), whole records and the locals that the references show. Its
+model knows which storages the arguments of a call share. A refusal of fields that are apart
+is a finding too. `tests/test_field_arguments.py` runs a fixed set of seeds, and shows that three
+wrong rules are found. On 2026-12-25 it
+ran 1,000 programs on the interpreter, native with sanitizers, release, Clang Wasm and Direct
+Wasm: 848 accepted, 152 refused, no finding.
 
 ## Random programs about ownership
 
