@@ -56,6 +56,7 @@ _SUGGESTION = re.compile(r"Did you mean '?([A-Za-z_][A-Za-z0-9_]*)'?\?")
 _IMPORT_LIST = re.compile(r"^import\s+([\w.]+)\.\{([^}]*)\}", re.MULTILINE)
 _QUALIFIED_IMPORT = re.compile(r'^\s*import\s+"([A-Za-z_]\w*):([A-Za-z_]\w*(?:/[A-Za-z_]\w*)*)"(?:\s+as\s+([A-Za-z_]\w*))?',
                                re.MULTILINE)
+_QUALIFIED_NAME = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)$")
 _NUMBERED = re.compile(r"(?<![A-Za-z0-9])m\d+__|@(?:template|constant|data)_\d+|__for_mut_\d+")
 _RENAMED = re.compile(r"(?:m\d+__|@template_\d+_)(.*)")
 _DECLARATION_KINDS = frozenset({"fn", "type", "enum", "context", "foreign_allocator", "trait"})
@@ -173,6 +174,33 @@ def name_span(source, start, name):
 
 def _is_word(source, index):
     return 0 <= index < len(source) and (source[index].isalnum() or source[index] == "_")
+
+
+class _UnchangedText:
+    """Map old name spans before and after the part of a buffer that changed."""
+
+    def __init__(self, old, current):
+        self.old, self.current = old, current
+        self.prefix = len(os.path.commonprefix((old, current)))
+        suffix = len(os.path.commonprefix((old[self.prefix:][::-1], current[self.prefix:][::-1])))
+        self.old_tail, self.current_tail = len(old) - suffix, len(current) - suffix
+
+    def old_offset(self, offset):
+        if offset < self.prefix:
+            return offset
+        if self.current_tail <= offset:
+            return offset - self.current_tail + self.old_tail
+        return None
+
+    def name(self, start, end):
+        if end > self.prefix:
+            if start < self.old_tail:
+                return None
+            delta = self.current_tail - self.old_tail
+            start, end = start + delta, end + delta
+        if _is_word(self.current, start - 1) or _is_word(self.current, end):
+            return None
+        return start, end
 
 
 def spell(ty):
@@ -467,9 +495,6 @@ class SymbolIndex:
     def listed(self, file):
         """The occurrences in a file, in the order of the check."""
         return self.occurrences.get(file, ())
-
-    def first_hover(self, prefix):
-        return next((hover for items in self.occurrences.values() for _, _, hover, _ in items if hover.startswith(prefix)), None)
 
     def closure_at(self, file, offset):
         return next(((start, end, text, None) for (held, start, end), text in self.closures.items() if held == file and start <= offset <= end), None)
@@ -897,30 +922,23 @@ class Server:
         return path, analysis, offset, analysis.index.at(path, offset)
 
     def _before_the_fault(self, path, offset):
-        """(the last analysis of path that had a program, what stood there at offset, a function from places in its text to
-        places in the buffer), or None. Only places before and after everything that was edited since are known."""
+        """Find a previously resolved name that is still at this position."""
         good = self.last_good.get(path)
         if good is None or path not in good.sources: return None
-        old, new = good.sources[path], self.text_of(path)
-        same = len(os.path.commonprefix((old, new)))
-        after = len(os.path.commonprefix((old[same:][::-1], new[same:][::-1])))
-        def moved(place, source, target):
-            if place <= same: return place
-            return place + len(target) - len(source) if place >= len(source) - after else None
-        place = moved(offset, new, old)
+        unchanged = _UnchangedText(good.sources[path], self.text_of(path))
+        place = unchanged.old_offset(offset)
         found = None if place is None else good.index.at(path, place)
-        if found is None: return None
-        # An edit inside the name makes it another one.
-        if moved(found[0], old, new) is None or moved(found[1], old, new) != moved(found[0], old, new) + found[1] - found[0]: return None
-        return good, found, lambda place: moved(place, old, new)
+        if found is None or unchanged.name(*found[:2]) is None: return None
+        return good, found, unchanged
 
     def definition(self, params):
         path, analysis, offset, found = self._occurrence(params)
         if not analysis.loaded:
             if (before := self._before_the_fault(path, offset)) is None or before[1][3] is None: return None
-            good, (*_, (file, start, end)), moved = before
+            good, (*_, (file, start, end)), unchanged = before
             if file != path: return [self._location(good, file, start, end)]
-            return None if moved(start) is None or moved(end) is None else [self._location(analysis, path, moved(start), moved(end))]
+            span = unchanged.name(start, end)
+            return None if span is None else [self._location(analysis, path, *span)]
         if found is not None and found[3] is not None:
             return [self._location(analysis, *found[3])]
         return self._declaration_fallback(path, analysis, offset)
@@ -1165,10 +1183,8 @@ class Server:
         found = analysis.index.at(path, name_end - 1) if name_end > 0 else None
         label = found[2] if found is not None and found[2].startswith("fn ") else None
         effects = analysis.effect_documentation(found[3]) if label is not None else None
-        if label is None:
-            # Mid-edit the buffer rarely parses; use the last analysis that did.
-            name = re.search(r"[A-Za-z_][A-Za-z0-9_]*$", source[:name_end])
-            label = name and self._remembered_signature(path, name.group())
+        if label is None and not analysis.loaded and name_end > 0:
+            label = self._incomplete_signature(path, source, name_end)
         if label is None:
             return None
         open_at = label.index("(")
@@ -1191,6 +1207,24 @@ class Server:
         return {"signatures": [entry],
                 "activeSignature": 0, "activeParameter": min(commas, max(len(parameters) - 1, 0))}
 
+    def _incomplete_signature(self, path, source, name_end):
+        qualified = _QUALIFIED_NAME.search(source, 0, name_end)
+        if qualified is not None:
+            alias, name = qualified.groups()
+            members = self._module_members(path, source, alias)
+            if members is not None:
+                member = members.get(name)
+                return member["detail"] if member and member["kind"] == _COMPLETION_KINDS["fn"] else None
+        before = self._before_the_fault(path, name_end - 1)
+        if before is not None:
+            _, (_, end, text, target), unchanged = before
+            previous = _QUALIFIED_NAME.search(unchanged.old, 0, end)
+            if ((previous and previous[1]) == (qualified and qualified[1])
+                    and text.startswith("fn ") and target is not None
+                    and (target[0] != path or unchanged.name(*target[1:]) is not None)):
+                return text
+        return None
+
     def completion(self, params):
         """Top-level declarations of this file, the bindings in scope at the cursor and, after
         `alias.`, the exported declarations of the module a qualified import binds to alias.
@@ -1209,6 +1243,7 @@ class Server:
         good = analysis if analysis.loaded else self.last_good.get(path)
         if good is None:
             return None
+        unchanged = None if analysis.loaded else _UnchangedText(good.sources[path], source)
         blocks = _brace_pairs(source)
         items, enclosing = {}, 0
         for node in good.declarations():
@@ -1217,8 +1252,15 @@ class Server:
                 continue
             if str(Path(node.token.file).resolve()) != path:
                 continue
-            if node.token.start <= offset:
-                enclosing = max(enclosing, node.token.start)
+            start = node.token.start
+            if unchanged is not None:
+                span = name_span(unchanged.old, start, node.value)
+                span = span and unchanged.name(*span)
+                if span is None:
+                    continue
+                start = span[0]
+            if start <= offset:
+                enclosing = max(enclosing, start)
             name = short_name(node.attrs.get("display_name", node.value))
             items[name] = {"label": name, "kind": _COMPLETION_KINDS[node.kind],
                            "detail": signature(node) if node.kind == "fn" else node.kind}
@@ -1233,7 +1275,14 @@ class Server:
                     items[name] = {"label": name, "kind": _COMPLETION_KINDS[node.kind],
                                    "detail": signature(node) if node.kind == "fn" else _outline(node)}
         for start, end, hover, target in good.index.listed(path):
-            if target != (path, start, end) or not enclosing <= start < offset:
+            if target != (path, start, end):
+                continue
+            if unchanged is not None:
+                span = unchanged.name(start, end)
+                if span is None:
+                    continue
+                start, end = span
+            if not enclosing <= start < offset:
                 continue
             if offset > _binding_scope_end(source, blocks, start, end):
                 continue
@@ -1258,11 +1307,12 @@ class Server:
                 break
         if target is None:
             return None
+        target = target.resolve()
         try:
             text = self.text_of(str(target))
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return {}
-        package = Path(target).resolve().parent
+        package = target.parent
         same_package = package == Path(path).parent or package in Path(path).parents
         items = {}
         for node in self._parse_alone(text):
@@ -1362,20 +1412,13 @@ class Server:
                           "label": ": " + hover.split(": ", 1)[1], "kind": 1, "paddingLeft": False})
         return sorted(hints, key=lambda hint: (hint["position"]["line"], hint["position"]["character"]))
 
-    def _remembered_signature(self, path, name):
-        good = self.last_good.get(path)
-        if good is None:
-            return None
-        prefix = f"fn {name}("
-        return good.index.first_hover(prefix)
-
     def hover(self, params):
         path, analysis, offset, found = self._occurrence(params)
         lines = self.lines_of(analysis, path)
         if not analysis.loaded:
             if (before := self._before_the_fault(path, offset)) is None: return None
-            _, (start, end, text, _), moved = before
-            return {"contents": {"kind": "markdown", "value": f"```crank\n{text}\n```"}, "range": self._range(lines, moved(start), moved(end))}
+            _, (start, end, text, _), unchanged = before
+            return {"contents": {"kind": "markdown", "value": f"```crank\n{text}\n```"}, "range": self._range(lines, *unchanged.name(start, end))}
         if lines.source[offset:offset + 1] == "[":
             line = _bisect(lines.starts, offset)
             check = analysis.retained_check(path, line + 1, offset - lines.starts[line] + 1)

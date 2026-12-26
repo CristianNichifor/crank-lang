@@ -1,5 +1,7 @@
 import io
 import json
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 import crank
 from tools.bench.benchmark_lsp import BROKEN, CLEAN, Client, copy_workload
+from crank_lang.frontend.lockfile import lock_command
 from crank_lang.tooling.lsp_server import LineIndex, Server, path_from_uri, read_message, uri_from_path
 
 
@@ -126,6 +129,148 @@ class CorpusTests(unittest.TestCase):
 
     def test_hover_shows_an_include_that_the_check_refused(self):
         self.assertIn("```crank\nenum E { include E, B }\n```", self.session(ROOT / "tests/reject/error-include-self.crk"))
+
+
+class ProjectRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.output = io.BytesIO()
+        self.server = Server(self.output)
+        self.shown = {}
+        self.server.handle({"method": "initialize", "params": {"capabilities": {
+            "textDocument": {"publishDiagnostics": {"relatedInformation": True}}}}})
+
+    def send(self, method, path, document=(), **more):
+        return self.server.handle({"method": "textDocument/" + method, "params": {
+            "textDocument": {"uri": uri_from_path(path), **dict(document)}, **more}})
+
+    def state(self, path):
+        self.output.seek(0)
+        for message in iter(lambda: read_message(self.output), None):
+            params = message["params"]
+            self.shown[params["uri"]] = params["diagnostics"]
+        self.output.seek(0)
+        self.output.truncate()
+        return self.shown.get(uri_from_path(path), [])
+
+    @staticmethod
+    def position(text, needle, shift=0):
+        return LineIndex(text).position(text.index(needle) + shift, "utf-16")
+
+    def open(self, path):
+        text = path.read_text()
+        self.send("didOpen", path, {"text": text})
+        self.assertEqual(self.state(path), [])
+        return text
+
+    def change(self, path, text):
+        self.send("didChange", path, contentChanges=[{"text": text}])
+        return self.state(path)
+
+    def copy_project(self, name):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        project = Path(directory.name).resolve() / name
+        shutil.copytree(ROOT / "applications" / name, project)
+        return project
+
+    def test_formatter_completion_and_rename_after_an_incomplete_binding(self):
+        path = ROOT / "applications/formatter/syntax/source.crk"
+        original = self.open(path)
+        binding = "let scanned = lexer.scan(source)"
+        use = next(line for line in original.splitlines() if "scanned.tokens" in line)
+        indentation = len(use) - len(use.lstrip())
+        query = self.position(original, use, indentation)
+        prior = self.send("completion", path, position=query)
+        self.assertIn("scanned", [item["label"] for item in prior["items"]])
+
+        # The incomplete initializer leaves the lexer call's closing paren missing.
+        broken = original.replace(binding, "let lexed = lexer.scan(source,")
+        self.assertTrue(self.change(path, broken))
+        query = self.position(broken, use, indentation)
+        offered = self.send("completion", path, position=query)
+        labels = [item["label"] for item in offered["items"]]
+        self.assertIn("source", labels)
+        self.assertNotIn("scanned", labels)
+
+        repaired = original.replace("scanned", "lexed")
+        self.assertEqual(self.change(path, repaired), [])
+        use = self.position(repaired, "lexed.tokens")
+        definition, = self.send("definition", path, position=use)
+        self.assertEqual(definition["range"]["start"], self.position(repaired, "lexed ="))
+        changes = self.send("rename", path, position=use, newName="scanned")["changes"]
+        self.assertEqual(list(changes), [uri_from_path(path)])
+        self.assertEqual(len(changes[uri_from_path(path)]), repaired.count("lexed"))
+        self.assertEqual(self.server.apply_changes(repaired, [
+            {"range": edit["range"], "text": edit["newText"]} for edit in reversed(changes[uri_from_path(path)])]),
+            original)
+        self.assertEqual(path.read_text(), original)
+
+    def test_build_tool_signature_uses_unsaved_import_while_the_call_is_incomplete(self):
+        project = self.copy_project("build_tool")
+        caller = project / "main.crk"
+        dependency = caller.parent / "plan/digest.crk"
+        main, digest = self.open(caller), self.open(dependency)
+        partial = "digest.content(result, "
+        call = partial + "chunk[0..count])"
+        broken = main.replace(call, partial)
+        self.assertTrue(self.change(caller, broken))
+        position = self.position(broken, partial, len(partial))
+        old, = self.send("signatureHelp", caller, position=position)["signatures"]
+        self.assertEqual(old["label"], "fn content(digest: u64, data: []u8) -> u64")
+        unknown = partial.replace("digest.", "missing.")
+        changed_qualifier = broken.replace(partial, unknown)
+        self.assertTrue(self.change(caller, changed_qualifier))
+        unknown_position = self.position(changed_qualifier, unknown, len(unknown))
+        self.assertIsNone(self.send("signatureHelp", caller, position=unknown_position))
+        self.change(caller, broken)
+
+        interface = digest.replace("content(digest: u64, data: []u8)", "content(digest: u64, data: []u8, count: usize)")
+        interface = re.sub(r'(content\(START, "[^"]*")\)', r'\1, 0)', interface)
+        self.assertEqual(self.change(dependency, interface), [])
+        self.assertEqual(dependency.read_text(), digest)
+        new, = self.send("signatureHelp", caller, position=position)["signatures"]
+        self.assertEqual(new["label"], "fn content(digest: u64, data: []u8, count: usize) -> u64")
+        self.assertIn("E802", [item["code"] for item in self.change(caller, main)])
+
+        dependency.write_bytes(interface.encode("utf-8"))
+        self.send("didSave", dependency)
+        self.assertEqual(lock_command(project, out=lambda _: None), 0)
+        self.send("didSave", project / "crank.lock")
+        self.assertIn("E108", [item["code"] for item in self.state(caller)])
+        fixed = main.replace(call, partial + "chunk[0..count], count)")
+        self.assertEqual(self.change(caller, fixed), [])
+        self.send("didClose", dependency)
+        self.assertEqual(self.state(caller), [])
+
+    def test_kv_redirected_loan_locations_and_recovery(self):
+        path = self.copy_project("kv") / "log/record.crk"
+        original = self.open(path)
+        conflict = "scratch[0] = 4"
+        broken = original.replace("    let body = checksum.of(tables, made", (
+            "    mut scratch = [16]u8 { repeat 0 }\n"
+            "    made = scratch[0..]\n"
+            f"    {conflict}\n"
+            "    let body = checksum.of(tables, made"))
+        self.change(path, broken)
+        path.write_text(broken)
+        self.send("didSave", path)
+        issue, = self.state(path)
+        self.assertEqual(issue["code"], "E172")
+        self.assertEqual(issue["range"]["start"]["line"], self.position(broken, conflict)["line"])
+        storage, borrower, last_use = issue["relatedInformation"]
+        lines = LineIndex(broken)
+        for note, word in ((storage, "scratch"), (borrower, "made"), (last_use, "made")):
+            location = note["location"]
+            self.assertEqual(location["uri"], uri_from_path(path))
+            start = lines.offset(location["range"]["start"], "utf-16")
+            end = lines.offset(location["range"]["end"], "utf-16")
+            self.assertEqual(broken[start:end], word)
+        self.assertIn("Storage scratch declared here", storage["message"])
+        self.assertIn("Last explicit use of made", last_use["message"])
+        self.assertEqual(self.change(path, original), [])
+        path.write_text(original)
+        self.send("didSave", path)
+        self.assertEqual(self.state(path), [])
 
 
 class LanguageServerTests(unittest.TestCase):

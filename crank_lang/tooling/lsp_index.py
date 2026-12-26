@@ -356,11 +356,6 @@ class ModuleIndex(SymbolIndex):
         if mixed: raise NeedsWhole(self.later)
         return items
 
-    def first_hover(self, prefix):
-        found = {hover for _, items in self.uses() for _, _, hover, _ in items if hover.startswith(prefix)}
-        if len(found) > 1: raise NeedsWhole(self.later)
-        return next(iter(found), None)
-
     def closure_at(self, file, offset):
         found = dict.fromkeys((*where[1:], text) for part in self._parts for where, text in part.closures.items()
                               if where[0] == file and where[1] <= offset <= where[2])
