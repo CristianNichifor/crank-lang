@@ -791,6 +791,8 @@ class ModuleLoader:
                 name = method.attrs.pop("trait_pending")
                 if name not in required: self.error("E222", f"Trait {trait} has no method {name}", method.token)
                 method.attrs["trait_impl"] = (resolved, name)
+                # == means this Equal. The mark stays when lowering has removed the trait itself.
+                if trait_module(required) == "base.equal": method.attrs["base_equal"] = True
                 checks.append((method, required[name], trait))
             provided = {method.attrs["trait_impl"][1] for method in methods}
             missing = [name for name in required if name and name not in provided and not required[name].attrs.get("trait_default")]
@@ -1203,12 +1205,6 @@ class ModuleLoader:
             self.item_docs["aliases"].update(alias_imports)
         # In the order of their spellings here: the names of traits hold the numbers of modules.
         trait_ids = tuple(dict.fromkeys(trait_scope[name] for name in sorted(trait_scope)))
-        # for-in over a user type resolves the Iterable trait this module can see.
-        iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iterable", "MutableIterable"})
-        # Importing MutableIterable alone must not hide Iterable from read-only for loops,
-        # which resolved it with no import before MutableIterable existed.
-        siblings = [trait[:-len("MutableIterable")] + "Iterable" for trait in iter_ids if trait.endswith("__MutableIterable")]
-        iter_ids = tuple(dict.fromkeys((*iter_ids, *(trait for trait in siblings if trait in self.trait_table))))
         projections = {}
         builtin_types = TYPES | {"IO"}
         def ty(t, context, parameters, strict=False, argument=False):
@@ -1433,8 +1429,6 @@ class ModuleLoader:
                 if strict and not entry and n.value not in mapping and n.value != "IO":
                     self.error("E102", f"Unknown context {n.value} in this module", n.token)
                 n.value = mapping.get(n.value, n.value)
-            elif kind == "for":
-                if iter_ids: attrs["trait_scope"] = iter_ids
             if attrs and not _RESOLVED_ATTRIBUTES.isdisjoint(attrs):
                 for key in ("type", "resolved", "return", "trait_self", "enum_type", "instance_type", "key_policy_type"):
                     if key in attrs: attrs[key] = ty(attrs[key], n, parameters, strict)

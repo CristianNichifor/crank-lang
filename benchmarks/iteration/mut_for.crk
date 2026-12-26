@@ -1,13 +1,6 @@
-trait MutableIterable {
-    type Item
-    type Cursor
-    fn start(self: ref Self) -> Cursor
-    fn has_item(self: ref Self, cursor: Cursor) -> bool
-    fn item(self: mut Self, cursor: Cursor) -> mut Item
-    fn advance(self: ref Self, cursor: Cursor) -> Cursor
-}
+import "base:iter"
 type Ring { data: [64]i32, len: u64 }
-impl MutableIterable for Ring {
+impl iter.MutableIterable for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
     fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
     fn item(self: mut Ring, cursor: u64) -> mut i32 { return mut self.data[cursor] }

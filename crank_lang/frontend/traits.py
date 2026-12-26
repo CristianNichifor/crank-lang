@@ -705,9 +705,6 @@ def _check_derived_equal(checker, derived, equal_impls):
     message = f"Deriving {trait} for {show(checker, head)} requires an impl of Equal"
     if derived.attrs["trait_generic"]: message += " from base:equal"
     for equal in equal_impls.get(head.name, ()):
-        if derived.attrs["trait_generic"]:
-            dispatcher = checker.trait_dispatch.get(equal.attrs["trait_impl"])
-            if dispatcher is None or dispatcher.attrs.get("trait_module") != "base.equal": continue
         args = match_impl(checker, equal, head)
         if args is None: continue
         # The two impls may rename or permute their parameters. Compare
@@ -771,6 +768,8 @@ def index(checker):
         tag = fn.attrs.get("trait_dispatch")
         if tag: dispatch[tag] = fn
     checker.trait_methods, checker.trait_dispatch = methods, dispatch
+    checker.meant_traits = {name: trait for (trait, method), fn in dispatch.items()
+                            if method == "" and (fn.attrs.get("trait_module"), name := source_name(trait)) in _MEANT}
     refuse_task_property_impls(checker)
     refuse_derived_references(checker)
     if "cleanup" in methods:
@@ -788,7 +787,7 @@ def index(checker):
             checker.diagnostics.append(Diagnostic("E230", f"Trait {source_name(trait)} is its own supertrait", dispatch[trait, ""].token, ""))
     equal_impls = {}
     for fn in methods.get("equal", ()):
-        if source_name(fn.attrs["trait_impl"][0]) == "Equal":
+        if fn.attrs.get("base_equal"):
             equal_impls.setdefault(impl_self_type(fn).name, []).append(fn)
     checked = set()
     for fn in heads.values():
@@ -800,6 +799,9 @@ def index(checker):
                     and (not dispatcher or dispatcher.attrs.get("trait_module") != "core.format")):
                 checker.diagnostics.append(Diagnostic(
                     "E220", "Description from fields requires Describe from core:format", fn.token, ""))
+                continue
+            if fn.attrs.get("from_fields") and not fn.attrs.get("base_equal"):
+                checker.diagnostics.append(Diagnostic("E220", "Equality from fields requires Equal from base:equal", fn.token, ""))
                 continue
             if (fn.attrs.get("derived_trait") == "Ordered" and fn.attrs["trait_generic"]
                     and (not dispatcher or dispatcher.attrs.get("trait_module") != "core.sort")):
@@ -827,7 +829,7 @@ def index(checker):
         # when Hash itself inherits Equal. Avoid a second missing-impl error.
         if fn.attrs.get("derived_trait") in {"Hash", "Ordered"} and not fn.attrs.get("specialization_identity"):
             if (fn.attrs["trait_generic"] and ty.name in equal_impls
-                    or not any(source_name(t) == "Equal" for t in supers.get(trait, ()))):
+                    or meant_trait(checker, "Equal") not in supers.get(trait, ())):
                 _check_derived_equal(checker, fn, equal_impls)
         for required in supers.get(trait, []):
             # A generic impl needs an impl of the supertrait for its constructor;
@@ -1233,14 +1235,27 @@ def resolve_call(checker, n):
 
 
 ITER_METHODS = ("start", "has_item", "item", "advance")
-# A loop and == mean any trait of these names that the program declares, also where nothing names it.
-MEANT_BY_SPELLING = frozenset({"Iterable", "MutableIterable", "Equal"})
+# The traits that a loop and == mean, by the module that declares them and never by spelling alone.
+_MEANT = {("base.iter", "Iterable"), ("base.iter", "MutableIterable"), ("base.equal", "Equal")}
 
 
-def meant_trait(trait):
-    """The spelling of a trait that a loop or == can mean, else None."""
-    name = trait.rpartition("__")[2]
-    return name if name in MEANT_BY_SPELLING else None
+def meant_trait(checker, name):
+    """The trait of base that a loop or == means; None where no module of the program loads it.
+
+    The implementations of Equal carry base_equal as well, for the time after the traits are gone."""
+    return getattr(checker, "meant_traits", {}).get(name)
+
+
+def own_trait_hint(checker, name, module, ty, site, use):
+    """The help where the file of site has the type implement a trait of its own with the name of one that the language uses."""
+    for fns in getattr(checker, "trait_methods", {}).values():
+        for fn in fns:
+            trait = fn.attrs["trait_impl"][0]
+            # Other files stay out: a check of single modules does not see all of them.
+            if (fn.token.file == site.token.file and source_name(trait) == name and trait != meant_trait(checker, name)
+                    and match_impl(checker, fn, ty) is not None):
+                return f"{source_name(ty.name)} implements a trait of the program named {name}. {use} the one of {module}."
+    return ""
 
 
 def lower_for(checker, n, ty):
@@ -1257,38 +1272,29 @@ def lower_for(checker, n, ty):
     backend sees an iterator. Advancing before BODY keeps continue correct.
     """
     source, token = n.children[0], n.token
-    scope = n.attrs.get("trait_scope")
     wanted = "MutableIterable" if n.attrs["mutable"] else "Iterable"
-    found = sorted((trait for trait, name in checker.trait_dispatch
-                    if name == "start" and source_name(trait) == wanted and (scope is None or trait in scope)),
-                   key=StableNames(checker.module_names).text)
-    if len(found) > 1:
-        # Modules that know nothing of each other may each declare one: the one that this type implements is meant.
-        found.sort(key=lambda trait: not (all((trait, name) in checker.trait_dispatch for name in ITER_METHODS) and implements(checker, trait, ty)))
-    if n.attrs["mutable"] and not found:
-        checker.fail("E391", f"for mut requires the MutableIterable trait in scope for {show(checker, ty)}", n)
+    trait = meant_trait(checker, wanted)
     if n.attrs["mutable"] and ty.name in checker.generics:
         # Only a for mut whose root is a parameter of type C marks its function
         # for per-instance checking (mark_instance_checked); any other root
         # reaches here in the once-checked generic body.
         checker.fail("E391", f"for mut over the type parameter {ty.name} walks a parameter of that type", n,
                      f"Take the collection as a parameter c: mut {ty.name} and loop over c.")
-    if not found or any((found[0], name) not in checker.trait_dispatch for name in ITER_METHODS):
-        checker.fail("E103", f"for requires an array, slice, buffer or a type that implements Iterable, not {show(checker, ty)}", n)
-    if not implements(checker, found[0], ty):
-        checker.fail("E223", f"{show(checker, ty)} does not implement Iterable", n)
+    if trait is None or not implements(checker, trait, ty):
+        # The same answer whether or not another module loads base:iter.
+        if ty.name not in checker.records and ty.name not in checker.generics:
+            checker.fail("E103", f"for requires an array, slice, buffer or a type that implements {wanted}, not {show(checker, ty)}", n)
+        checker.fail("E223", f"{show(checker, ty)} does not implement {wanted}", n, own_trait_hint(checker, wanted, "base:iter", ty, n, "A loop uses"))
     root = checker.root(source)
     if root is None or source.kind == "prefix":
         checker.fail("E390", "for over an Iterable type iterates a named place, which is read at every step", n,
                      "Bind the collection with let first.")
-    if n.attrs["mutable"] and not found:
-        checker.fail("E391", f"for mut requires an MutableIterable impl for {show(checker, ty)}", n)
     cursor = f"{n.value}__cursor_{token.line}_{token.col}"
 
     def call(method, *operands):
-        return Node("call", token, children=[Node("member", token, method, [Node("name", token, found[0])]),
+        return Node("call", token, children=[Node("member", token, method, [Node("name", token, trait)]),
                                              copy.deepcopy(source), *operands],
-                    attrs={"trait_scope": (found[0],)})
+                    attrs={"trait_scope": (trait,)})
     def name(): return Node("name", token, cursor)
     start = Node("bind", token, cursor, [call("start")], {"mutable": True, "type": None})
     item = Node("bind", token, n.value, [call("item", name())], {"mutable": False, "type": None})
@@ -1298,8 +1304,8 @@ def lower_for(checker, n, ty):
         # advance first: let next = advance(PLACE, c); let x = mut item(mut PLACE, c); c = next.
         # The alias itself makes any other use of PLACE in the body E172.
         borrowed = Node("prefix", token, "mut", [copy.deepcopy(source)])
-        alias = Node("call", token, children=[Node("member", token, "item", [Node("name", token, found[0])]),
-                                               borrowed, name()], attrs={"trait_scope": (found[0],)})
+        alias = Node("call", token, children=[Node("member", token, "item", [Node("name", token, trait)]),
+                                               borrowed, name()], attrs={"trait_scope": (trait,)})
         item = Node("bind", token, n.value, [Node("prefix", token, "mut", [alias])], {"mutable": False, "type": None})
         # let x = mut item(mut PLACE, c); c = advance(PLACE, c). advance runs
         # before the body writes through x, so origins lets it read PLACE.

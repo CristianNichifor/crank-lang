@@ -1,13 +1,6 @@
-trait Iterable {
-    type Item
-    type Cursor
-    fn start(self: ref Self) -> Cursor
-    fn has_item(self: ref Self, cursor: Cursor) -> bool
-    fn item(self: ref Self, cursor: Cursor) -> Item
-    fn advance(self: ref Self, cursor: Cursor) -> Cursor
-}
+import "base:iter"
 type Ring { data: [8]i32, len: u64 }
-impl Iterable for Ring {
+impl iter.Iterable for Ring {
     fn start(self: ref Ring) -> u64 { return 0 }
     fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
     fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }
@@ -35,7 +28,7 @@ fn sum_hand(r: ref Ring) -> i32 {
     return total
 }
 type Pair(comptime T: Type) { first: T, second: T }
-impl(comptime T: Type) Iterable for Pair(T) {
+impl(comptime T: Type) iter.Iterable for Pair(T) {
     fn start(self: ref Pair(T)) -> u8 { return 0 }
     fn has_item(self: ref Pair(T), cursor: u8) -> bool { return cursor < 2 }
     fn item(self: ref Pair(T), cursor: u8) -> T { if cursor == 0 { return self.first } return self.second }
