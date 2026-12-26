@@ -42,7 +42,7 @@ fn main() {
         last = half(now)
     }
     print(apply(fn [](x: u8) -> u8 {
-        let kept = half(x)
-        return kept catch 7
-    }, 3))
+                let kept = half(x)
+                return kept catch 7
+            }, 3))
 }
