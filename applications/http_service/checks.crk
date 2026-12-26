@@ -80,12 +80,33 @@ test "a client that waits is told once to go on" {
 test "names are in the order of their bytes" {
     mut heap = system_allocator()
     mut all = try items.new(mut heap)
-    for name in [4]str { "b", "a-2", "B", "a" } { try items.put(mut heap, mut all, view(name), "1") }
+    for name in [7]str { "b", "a-2", "B", "a", "c", "a", "0" } { try items.put(mut heap, mut all, view(name), "1") }
     assert(try items.delete(mut all, "b"))
     assert(!try items.delete(mut all, "b"))
+    assert(try items.delete(mut all, "0"))
+    assert(try items.delete(mut all, "c"))
     mut out = try buffer.reserve(u8, mut heap, 0)
-    try items.list(mut heap, all, mut out)
+    try items.list(all, mut out)
     assert_equal(view(out), "[\"B\",\"a\",\"a-2\"]")
+}
+
+test "a client with many requests gets a few answers at a time" {
+    mut heap = system_allocator()
+    mut all = try items.new(mut heap)
+    let now = time.now(time.test_clock())
+    mut kept = budget.new()
+    mut client = try session.new(mut heap, now)
+    mut many = try buffer.reserve(u8, mut heap, 0)
+    for _ in 0..20 { try buffer.append(mut many, "DELETE /items/a HTTP/1.1\r\nHost: h\r\n\r\n") }
+    try session.arrived(mut heap, mut client, mut all, mut kept, many, now)
+    // The same answer each time, 16 of them and then the 4 that are left.
+    let first = session.to_send(client).len
+    assert(!session.wants_to_read(client))
+    try session.taken(mut heap, mut client, mut all, mut kept, first, now)
+    assert_equal(session.to_send(client).len * 4, first)
+    let rest = session.to_send(client).len
+    try session.taken(mut heap, mut client, mut all, mut kept, rest, now)
+    assert(!session.wants_to_send(client) and session.wants_to_read(client))
 }
 
 test "a request that takes too long is refused and one that has not begun is not" {
@@ -140,7 +161,7 @@ test "the budget gets back what a client held" {
     assert_equal(budget.used(kept), 0)
     try session.arrived(mut heap, mut client, mut all, mut kept, "GET", now)
     assert(budget.used(kept) > 0)
-    session.leave(client, mut kept)
+    try session.leave(mut heap, mut client, mut kept)
     assert_equal(budget.used(kept), 0)
 }
 

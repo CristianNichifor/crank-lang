@@ -73,8 +73,14 @@ pub fn to_send(client: ref Session) -> []u8 { return client.out[client.sent..cli
 fn weight(client: ref Session) -> usize { return request.weight(client.reader) + buffer.capacity(client.unread) + buffer.capacity(client.out) }
 fn fits(client: ref Session, kept: ref budget.Budget) -> bool { return budget.fits(kept, client.held, weight(client)) }
 
-// The session is over: what it held is free for others.
-pub fn leave(client: ref Session, kept: mut budget.Budget) { budget.count(mut kept, client.held, 0) }
+// The session is over: what it held is free for others. Its place may stay empty for long.
+pub fn leave(space: mut Allocator, client: mut Session, kept: mut budget.Budget) -> mem.Error!void {
+    budget.count(mut kept, client.held, 0)
+    client.held = 0
+    client.sent = 0
+    client.out = try buffer.reserve(u8, mut space, 0)
+    try tidy(mut space, mut client)
+}
 
 // The client wrote these bytes; none means that it closed its side.
 pub fn arrived(space: mut Allocator, client: mut Session, all: mut items.Items, kept: mut budget.Budget, data: []u8, now: time.Instant) -> map.Error!void {
@@ -91,12 +97,15 @@ pub fn arrived(space: mut Allocator, client: mut Session, all: mut items.Items, 
 
 // Up to so many bytes of answers are made at once.
 const ENOUGH: usize = 65536
+// So many requests of one client are answered at once; those behind them wait until the others had their turn.
+const TURN: usize = 16
 // An answer up to this size is given even when the budget is used up.
 const SMALL: usize = 1024
 
 // Answer what is whole, and keep of the rest what the budget allows.
 fn work(space: mut Allocator, client: mut Session, all: mut items.Items, kept: mut budget.Budget, now: time.Instant) -> map.Error!void {
-    while client.stage == Stage.Open and client.out.len < ENOUGH and (client.out.len == 0 or fits(client, kept)) {
+    mut answered: usize = 0
+    while client.stage == Stage.Open and answered < TURN and client.out.len < ENOUGH and (client.out.len == 0 or fits(client, kept)) {
         mut used: usize = 0
         let found = try request.feed(mut client.reader, client.unread[client.at..client.unread.len], mut used)
         client.at += used
@@ -111,6 +120,7 @@ fn work(space: mut Allocator, client: mut Session, all: mut items.Items, kept: m
                 if request.begun(client.reader) { try service.refuse(mut client.out, 400) }
             }
             request.Found.Whole {
+                answered += 1
                 let before = client.out.len
                 if client.stopping { client.reader.close = true }
                 if try service.answer(mut space, mut all, client.reader, mut client.out) {
