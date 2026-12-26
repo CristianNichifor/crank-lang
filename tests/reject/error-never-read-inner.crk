@@ -1,0 +1,11 @@
+// expect: E151
+// The other ok is another name.
+error E { Bad }
+fn check(x: u8) -> E!void { if x > 1 { fail E.Bad } }
+fn main() {
+    if true {
+        let ok = check(3)
+    }
+    let ok = check(1)
+    ok catch { print("bad") }
+}

@@ -2165,7 +2165,9 @@ after the same cleanup as a `return`. The value
 starts on the line of `fail` (E002), and `return fail(x)` is E002: the
 statement has one spelling. `fail` is a reserved word. `try` propagates; `catch`
 handles with a lazily evaluated fallback. Ignoring an error-valued expression is
-rejected. Error values may be stored explicitly.
+rejected (E151). An error value may be stored under a name, and then something must read that name:
+`let ok = check(tag)` with no later `ok` is E151 as well, also when a `mut` name is only set again.
+`let _ = check(tag)` ignores the error on purpose.
 A function or closure that returns `E!void` succeeds when its body ends,
 as if a bare `return` stood before the closing brace; failure is always written.
 One that returns a value must return it on every path (E105).

@@ -45,8 +45,8 @@ crypto = "../crypto"
 | `hkdf.derive_bytes(ref key, salt, label, mut out)` | the same bytes in your own slice |
 
 Every call can fail, so each needs `try` or `catch`. The checks return `Error!void`, not a `bool`:
-`try` stops at a wrong tag, and a bare call does not compile (E151). **Never store the result of a check:**
-`let ok = hmac.check(..)` compiles without a warning, and the program goes on with a wrong tag.
+`try` stops at a wrong tag. A bare call does not compile (E151), nor does `let ok = hmac.check(..)` when nothing
+reads `ok`. Never write `let _ = hmac.check(..)`: it ignores a wrong tag.
 
 - `mem.Error.OutOfMemory`: the C heap has no room.
 - `WrongVersion`: the libcrypto that was loaded is not version 3. Every call looks before it does

@@ -27,7 +27,7 @@ fn exercise() -> Error!void {
     let check = try checked(mut space, 10)
     print("ok", try check(4))
     let wrapped = try closure_in(mut space, fn [move check](x: i32) -> i32 {
-            let r = check(x)
+            let _ = check(x)
             return 1
     })
 }

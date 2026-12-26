@@ -6,4 +6,4 @@ fn escape() -> mem.ArenaError!Buffer(u8) {
     mut space = try arena(mut heap, 64)
     return try buffer.reserve(u8, mut space, 1)
 }
-fn main() { let unused = escape() }
+fn main() { let _ = escape() }
