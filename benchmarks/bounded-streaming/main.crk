@@ -1,0 +1,26 @@
+import "core:host"
+import "core:io"
+import "core:io_chunks"
+import "core:option"
+
+// Use a small odd buffer so records straddle reads and the last read is short.
+fn main(system: host.Host) -> io.Error!void {
+    mut scratch = [31]u8 { repeat 0 }
+    mut lines: usize = 0
+    mut bytes: usize = 0
+    let result = io_chunks.read(io.Error, mut scratch, fn [ref system](loan) {
+            mut block = move loan
+            let count = io.read(system.stdin, mut block.bytes) catch |why| { return io_chunks.ReadStep(io.Error).Failed(why) }
+            return io_chunks.ReadStep(io.Error).Bytes(count)
+        }, fn [mut lines, mut bytes](data) {
+            bytes += data.len
+            for byte in data {
+                if byte == '\n' { lines += 1 }
+            }
+            return io_chunks.ConsumeStep(io.Error).More
+    })
+    match result {
+        option.Option.None { print(lines, bytes) }
+        option.Option.Some(why) { fail why }
+    }
+}

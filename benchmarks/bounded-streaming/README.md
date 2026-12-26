@@ -30,3 +30,10 @@ Linux x86-64 on AMD EPYC Rome, with Clang 22.1.8 and OpenSSL 3.0.13. The benchma
 | Chunked HTTPS | 80 | 471.3 | 482.6 | 5 | 1,048,656 | 7,424 |
 
 The tenfold increase left allocation counts, peak heap and maximum RSS fixed. Median throughput changed by −2.3% and −1.4% for gzip and +0.3% and +2.4% for HTTPS in this run.
+
+## Portable count gate
+
+[main.crk](main.crk) counts newline bytes and total bytes through the same
+reader with a 31-byte buffer. The Direct Wasm and Clang Wasm suites in
+`tools/bench/bench_changed.py` check complete input consumption and the two
+counts on 1,027 bytes, including an unterminated final line.
