@@ -80,6 +80,8 @@ fn file_digest(host: ref core_host.Host, before: u64, name: []u8) -> Cause!u64 {
 }
 
 type Build {
+    host: ref core_host.Host,
+    plan: ref read.Plan,
     state: path.Path,
     records: map.Map(digest.Record),
     // For each target what those that need it see of it.
@@ -88,11 +90,11 @@ type Build {
 }
 
 // What goes into a target but its inputs: its command and what it needs.
-fn recipe_digest(plan: ref read.Plan, build: ref Build, at: usize) -> map.Error!u64 {
-    let target = ref plan.targets[at]
+fn recipe_digest(build: ref Build, at: usize) -> map.Error!u64 {
+    let target = ref build.plan.targets[at]
     mut result = digest.number(digest.START, target.command.len as u64)
     for word in target.command { result = digest.text(result, word.text) }
-    for need in target.needs { result = digest.number(result, build.results[try map.get(plan.names, need.text)]) }
+    for need in target.needs { result = digest.number(result, build.results[try map.get(build.plan.names, need.text)]) }
     return result
 }
 
@@ -104,16 +106,16 @@ fn files_digest(host: ref core_host.Host, before: u64, files: []model.Word) -> B
     return result
 }
 
-fn is_fresh(host: ref core_host.Host, plan: ref read.Plan, build: ref Build, at: usize, inputs: u64) -> bool {
-    let record = map.get(build.records, plan.targets[at].name.text) catch return false
-    let outputs = files_digest(host, digest.START, plan.targets[at].outputs) catch return false
+fn is_fresh(build: ref Build, at: usize, inputs: u64) -> bool {
+    let record = map.get(build.records, build.plan.targets[at].name.text) catch return false
+    let outputs = files_digest(build.host, digest.START, build.plan.targets[at].outputs) catch return false
     return record.inputs == inputs and record.outputs == outputs
 }
 
-fn save(host: ref core_host.Host, plan: ref read.Plan, build: ref Build) -> Failure!void {
+fn save(build: ref Build) -> Failure!void {
     mut heap = system_allocator()
     mut text = try buffer.reserve(u8, mut heap, 4096)
-    for target in plan.targets {
+    for target in build.plan.targets {
         let record = map.get(build.records, target.name.text) catch continue
         try format.append_u64(mut text, record.inputs)
         try buffer.push(mut text, ' ')
@@ -122,7 +124,7 @@ fn save(host: ref core_host.Host, plan: ref read.Plan, build: ref Build) -> Fail
         try buffer.append(mut text, target.name.text)
         try buffer.push(mut text, '\n')
     }
-    try dir.replace_file(host.files, build.state, text)
+    try dir.replace_file(build.host.files, build.state, text)
 }
 
 fn start(access: ref core_host.ProcessAccess, words: []model.Word) -> process.Error!i32 {
@@ -154,19 +156,19 @@ enum Before { Fresh, Stale, Unreadable }
 impl Equal for Before from fields
 
 // Whether the command of a target has to run. What goes into it is in inputs.
-fn look_at(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: usize, inputs: mut u64) -> Failure!Before {
-    let target = ref plan.targets[at]
-    let recipe = try recipe_digest(plan, build, at)
-    inputs = files_digest(host, recipe, target.inputs) catch |bad| {
+fn look_at(build: mut Build, at: usize, inputs: mut u64) -> Failure!Before {
+    let target = ref build.plan.targets[at]
+    let recipe = try recipe_digest(build, at)
+    inputs = files_digest(build.host, recipe, target.inputs) catch |bad| {
         match bad {
             BadFile.Unreadable { at: file, why } {
-                try complain(host, target.inputs[file as usize].text, view(error_message(why)))
+                try complain(build.host, target.inputs[file as usize].text, view(error_message(why)))
                 return Before.Unreadable
             }
         }
     }
-    if target.command.len == 0 or is_fresh(host, plan, build, at, inputs) {
-        build.results[at] = try seen(plan, build, at, inputs)
+    if target.command.len == 0 or is_fresh(build, at, inputs) {
+        build.results[at] = try seen(build, at, inputs)
         return Before.Fresh
     }
     // A command that fails may leave the outputs as they were.
@@ -176,35 +178,35 @@ fn look_at(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: 
 }
 
 // Takes down what a command made. False when an output is not there.
-fn take_down(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: usize, inputs: u64) -> Failure!bool {
-    let target = ref plan.targets[at]
-    let outputs = files_digest(host, digest.START, target.outputs) catch |bad| {
+fn take_down(build: mut Build, at: usize, inputs: u64) -> Failure!bool {
+    let target = ref build.plan.targets[at]
+    let outputs = files_digest(build.host, digest.START, target.outputs) catch |bad| {
         match bad {
             BadFile.Unreadable { at: file, why } {
-                try complain(host, target.outputs[file as usize].text, view(error_message(why)))
+                try complain(build.host, target.outputs[file as usize].text, view(error_message(why)))
                 return false
             }
         }
     }
     try map.add(mut build.records, target.name.text, digest.Record { inputs, outputs })
-    build.results[at] = try seen(plan, build, at, inputs)
+    build.results[at] = try seen(build, at, inputs)
     return true
 }
 
 // Makes one target if it is out of date. False when that did not work.
-fn make(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, at: usize) -> Failure!bool {
+fn make(build: mut Build, at: usize) -> Failure!bool {
     mut inputs: u64 = 0
-    match try look_at(host, plan, mut build, at, mut inputs) {
+    match try look_at(mut build, at, mut inputs) {
         Before.Fresh { return true }
         Before.Unreadable { return false }
-        Before.Stale { return try run_command(host, plan.targets[at]) and try take_down(host, plan, mut build, at, inputs) }
+        Before.Stale { return try run_command(build.host, build.plan.targets[at]) and try take_down(mut build, at, inputs) }
     }
 }
 
 // What the targets that need this one go by: its outputs. One without any, such as a
 // run of tests, is seen by what goes into it.
-fn seen(plan: ref read.Plan, build: ref Build, at: usize, inputs: u64) -> map.Error!u64 {
-    let target = ref plan.targets[at]
+fn seen(build: ref Build, at: usize, inputs: u64) -> map.Error!u64 {
+    let target = ref build.plan.targets[at]
     if target.outputs.len == 0 { return inputs }
     return (try map.get(build.records, target.name.text)).outputs
 }
@@ -264,13 +266,13 @@ fn read_records(host: ref core_host.Host, state: ref path.Path) -> Failure!map.M
     return try digest.read_state(mut heap, saved)
 }
 
-fn build_all(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, order: []usize) -> Failure!i32 {
+fn build_all(build: mut Build, order: []usize) -> Failure!i32 {
     for at in order {
-        if !try make(host, plan, mut build, at) {
-            try save(host, plan, build)
+        if !try make(mut build, at) {
+            try save(build)
             return FAILED
         }
-        if build.ran[at] { try save(host, plan, build) }
+        if build.ran[at] { try save(build) }
     }
     return DONE
 }
@@ -315,30 +317,30 @@ fn say_ended(host: ref core_host.Host, target: ref model.Target, ended: process.
 
 // Starts what is ready, up to jobs commands at once. After a failure nothing starts
 // any more, and what runs may end.
-fn build_together(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, order: []usize, jobs: usize) -> Failure!i32 {
+fn build_together(build: mut Build, order: []usize, jobs: usize) -> Failure!i32 {
     mut heap = system_allocator()
     mut running = try process.children(mut heap)
-    mut states = try buffer.fill(mut heap, plan.targets.len, State.Waiting)
-    mut inputs = try buffer.fill(mut heap, plan.targets.len, 0 as u64)
+    mut states = try buffer.fill(mut heap, build.plan.targets.len, State.Waiting)
+    mut inputs = try buffer.fill(mut heap, build.plan.targets.len, 0 as u64)
     mut result = DONE
     while true {
         // One pass is enough: each target stands after what it needs.
         for at in order {
             if result != DONE or process.count(running) == jobs { break }
-            if !try can_start(plan, states, at) { continue }
+            if !try can_start(build.plan, states, at) { continue }
             mut going_in: u64 = 0
-            match try look_at(host, plan, mut build, at, mut going_in) {
+            match try look_at(mut build, at, mut going_in) {
                 Before.Fresh { states[at] = State.Made }
                 Before.Unreadable { result = FAILED }
                 Before.Stale {
-                    let target = ref plan.targets[at]
+                    let target = ref build.plan.targets[at]
                     inputs[at] = going_in
                     states[at] = State.Running
-                    begin(host.process, mut running, target.command, at) catch |why| {
+                    begin(build.host.process, mut running, target.command, at) catch |why| {
                         mut line = try buffer.reserve(u8, mut heap, 128)
                         try messages.command(mut line, target)
-                        try io.write_stream(host.stdout, line)
-                        try complain(host, target.command[0].text, view(error_message(why)))
+                        try io.write_stream(build.host.stdout, line)
+                        try complain(build.host, target.command[0].text, view(error_message(why)))
                         result = FAILED
                     }
                 }
@@ -348,7 +350,7 @@ fn build_together(host: ref core_host.Host, plan: ref read.Plan, build: mut Buil
         mut errors = try byte_builder.new(mut heap)
         let next = process.wait_any(mut running, mut output, mut errors) catch |why| {
             // The output of a command is lost, and nobody knows of which.
-            try complain(host, "", view(error_message(why)))
+            try complain(build.host, "", view(error_message(why)))
             result = FAILED
             continue
         }
@@ -356,43 +358,43 @@ fn build_together(host: ref core_host.Host, plan: ref read.Plan, build: mut Buil
             option.Option.None { break }
             option.Option.Some(ended) {
                 let at = ended.tag
-                try say_ended(host, plan.targets[at], ended, byte_builder.into_bytes(move output), byte_builder.into_bytes(move errors))
-                if ended.status == 0 and try take_down(host, plan, mut build, at, inputs[at]) { states[at] = State.Made }
+                try say_ended(build.host, build.plan.targets[at], ended, byte_builder.into_bytes(move output), byte_builder.into_bytes(move errors))
+                if ended.status == 0 and try take_down(mut build, at, inputs[at]) { states[at] = State.Made }
                 else { result = FAILED }
-                try save(host, plan, build)
+                try save(build)
             }
         }
     }
-    if result != DONE { try save(host, plan, build) }
+    if result != DONE { try save(build) }
     return result
 }
 
 // A target is said to run when one that it needs runs, although that one may turn out
 // the same files as before.
-fn dry_run(host: ref core_host.Host, plan: ref read.Plan, build: mut Build, order: []usize) -> Failure!i32 {
+fn dry_run(build: mut Build, order: []usize) -> Failure!i32 {
     mut heap = system_allocator()
     mut text = try buffer.reserve(u8, mut heap, 1024)
     for at in order {
-        let target = ref plan.targets[at]
+        let target = ref build.plan.targets[at]
         mut runs = false
         for need in target.needs {
-            if build.ran[try map.get(plan.names, need.text)] { runs = true }
+            if build.ran[try map.get(build.plan.names, need.text)] { runs = true }
         }
         if !runs {
             // A dry run names no file, only why one cannot be read.
-            let recipe = try recipe_digest(plan, build, at)
-            let inputs = files_digest(host, recipe, target.inputs) catch |bad| {
+            let recipe = try recipe_digest(build, at)
+            let inputs = files_digest(build.host, recipe, target.inputs) catch |bad| {
                 match bad { BadFile.Unreadable { at: _, why } { fail why } }
             }
-            runs = target.command.len > 0 and !is_fresh(host, plan, build, at, inputs)
-            if !runs { build.results[at] = try seen(plan, build, at, inputs) }
+            runs = target.command.len > 0 and !is_fresh(build, at, inputs)
+            if !runs { build.results[at] = try seen(build, at, inputs) }
         }
         build.ran[at] = runs
         if runs and target.command.len > 0 {
             try messages.command(mut text, target)
         }
     }
-    try io.write_stream(host.stdout, text)
+    try io.write_stream(build.host.stdout, text)
     return DONE
 }
 
@@ -433,14 +435,16 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
             try buffer.append(mut name, ".state")
             let state = try path.parse(mut heap, name)
             mut build = Build {
+                host: ref host,
+                plan: ref plan,
                 records: try read_records(host, state),
                 state: move state,
                 results: try buffer.fill(mut heap, plan.targets.len, 0 as u64),
                 ran: try buffer.fill(mut heap, plan.targets.len, false),
             }
-            if chosen.mode == options.Mode.DryRun { return dry_run(host, plan, mut build, order) }
-            if chosen.jobs > 1 { return build_together(host, plan, mut build, order, chosen.jobs) }
-            return build_all(host, plan, mut build, order)
+            if chosen.mode == options.Mode.DryRun { return dry_run(mut build, order) }
+            if chosen.jobs > 1 { return build_together(mut build, order, chosen.jobs) }
+            return build_all(mut build, order)
         }
     }
 }

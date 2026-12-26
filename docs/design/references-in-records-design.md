@@ -451,6 +451,8 @@ Each can merge alone. Sizes are estimates.
   guard that holds `ref DirectoryAccess`, now holds a guard that is still unsafe (E715).
 - `tools/checks/ownership_programs.py` writes such records (`--records` for every program).
 
+**Build tool and formatter use.** See the [application measurements and probes](reference-field-applications.md).
+
 **The smallest useful slice is 1.** It alone allows section 2.1. Slice 2 is what makes the `mut` state record work,
 which `build_tool` needs.
 
