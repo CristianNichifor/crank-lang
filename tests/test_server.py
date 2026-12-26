@@ -727,6 +727,35 @@ class Service(unittest.TestCase):
         self.assertLess(needed, 10000)
 
 
+@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
+class ServerWork(unittest.TestCase):
+    def test_ready_peer_gets_a_turn_beside_a_pipeline_and_idle_peers(self):
+        # A one-event list makes the turn bound independent of elapsed time.
+        with served("lines", 60000, 1, places=9) as (child, port), crowd(self, port, 9) as peers:
+            busy, probe, clock, *idle = peers
+            for peer in idle + [busy, probe]:
+                self.assertEqual(ask(peer, b"here"), b"here")
+            before = turns(clock)
+            busy.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
+            child.send_signal(signal.SIGSTOP)
+            try:
+                status = Path(f"/proc/{child.pid}/status")
+                until(lambda: re.search(r"^State:\s+T", status.read_text(), re.MULTILINE))
+                # Several reads even if every read takes the fixture's full 64 KiB.
+                busy.sendall(b"more\n" * 46000)
+                probe.sendall(b"turns\n")
+            finally:
+                child.send_signal(signal.SIGCONT)
+            needed = int(answer(probe)) - before
+            self.assertGreaterEqual(needed, 1)
+            # Resuming can interrupt epoll_wait. Allow that empty turn and one
+            # turn for the first reader, followed by the probe's own turn.
+            self.assertLessEqual(needed, 3)
+            for peer in peers:
+                peer.close()
+            stopped(self, child)
+
+
 class Backends(unittest.TestCase):
     """Where no server exists the program learns it, the same way everywhere."""
 
