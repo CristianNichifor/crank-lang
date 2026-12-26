@@ -4,9 +4,8 @@ Status: partly built.
 
 - Built: slice S1, `core:server` on Linux with `--stop-timeout` ([reference](../reference/server.md)). Section 13 says what differs from
   the text below.
-- Approved on 2026-12-25 and not built yet: slice S2, the HTTP service on it and `--max-per-address`.
-- Not approved: S3 to S9, and removing `keep`, `watch` and `wait` from `core:listener`. `--processes`, `sync.change` and waiting channels do
-  not exist.
+- Not built: slice S2, the HTTP service on it and `--max-per-address`, approved on 2026-12-25. S3 to S9 are not approved, nor is
+  removing `keep`, `watch` and `wait` from `core:listener`. `--processes`, `sync.change` and waiting channels do not exist.
 
 **Recommendation.** Add one module, `core:server`: one loop on one thread that holds up to 10,000 connections through the system's
 readiness queue (epoll first), with a deadline for each connection and memory that the program passes in. The launcher still binds and
