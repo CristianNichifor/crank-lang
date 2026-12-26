@@ -1362,12 +1362,17 @@ def serve_peers(args, path, transfer):
 
 def main():
     if __package__:
-        from . import _listen
+        from . import _direct, _listen
     else:
+        import _direct
         import _listen
     # A mode of its own: the launcher binds and the program accepts (core:listener).
     if _listen.asked(sys.argv[1:]):
         return _listen.main(sys.argv[1:])
+    # Another one: the program gets the sockets themselves.
+    own, arguments = _listen.own_arguments(sys.argv[1:])
+    if _direct.asked(own):
+        return _direct.main(own, arguments)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
     parser.add_argument('--tls-ca', metavar='FILE', help='trust only this PEM bundle for outbound TLS (POSIX)')

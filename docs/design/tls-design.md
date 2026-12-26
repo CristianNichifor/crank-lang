@@ -4,7 +4,9 @@ Status: partly built.
 
 - Built: slice 0 ([C inputs of a library](../../SPEC.md#c-inputs-of-a-library)) and slice 1, as the library
   [`libraries/crypto`](../reference/crypto.md). It is a library of its own and not a part of `tls`: a program is asked to
-  accept, and links, only `libcrypto` for a hash.
+  accept, and links, only `libcrypto` for a hash. Slice 2 as [`libraries/tls`](../reference/tls.md), without a C file of
+  its own, and its example [`https_get`](../../applications/https_get/README.md), which `crank-stream --direct` runs. That
+  page has the real names of the calls and errors where they differ from section 3.
 - Not built: everything else in sections 2 to 7. No other module, option or package named here exists unless the text
   says "today".
 - Approved by the owner on 2026-12-25: slices 0, 1 and 2, for Linux only, on the system's OpenSSL. Slices 3 to 6, and

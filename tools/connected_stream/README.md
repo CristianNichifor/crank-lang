@@ -23,6 +23,7 @@ Choose one mode and replace the example source with your Crank entry file.
 | [Request one connection](guest-endpoints.md) | `--network --guest-dial --peer PEER` or `--network --guest-listen LOCAL --peer PEER` |
 | [Ordered guest batch](#several-connections-in-one-guest) | `--network --guest-dial --peer FIRST --also-peer SECOND` or `--guest-listen LOCAL` in place of `--guest-dial` |
 | Connect once | `--connect DESTINATION --peer GRANT` |
+| [Hand over the socket itself (Linux and macOS)](#hand-over-the-socket-itself) | `--direct --connect ENDPOINT` |
 | [Connect with TLS (POSIX)](tls.md) | Add `--tls-ca FILE --tls-server-name NAME` to either outbound connect mode |
 | [Connect by pinned name](names.md) | `--connect-name NAME:PORT --name-record NAME=ENDPOINT --peer GRANT` |
 | Use an existing connection (POSIX) | `--fd FD --peer GRANT` |
@@ -31,6 +32,24 @@ Choose one mode and replace the example source with your Crank entry file.
 | Use an existing connection (Windows) | `--shared-socket MODE --peer GRANT` |
 | Accept once (Windows) | `--shared-socket MODE --accept-local LOCAL --peer GRANT` |
 | [Accept in order (Windows)](#accept-in-order) | `--shared-socket MODE --accept-local LOCAL --peer FIRST --next-peer SECOND` |
+
+## Hand over the socket itself
+
+```sh
+./crank-stream --direct --connect 127.0.0.1:8080 --clock --files ./data client.crk -- --verbose
+```
+
+In the other modes the launcher stands between the program and its connection. A program that waits with a deadline, or
+speaks [TLS itself](../../docs/reference/tls.md), needs the socket. With `--direct` the launcher connects, gives the
+socket to the native program and keeps no copy. The program takes it with `net.take_grants` and `net.claim_grant`. This
+mode takes none of the options of the others.
+
+- `--connect ENDPOINT` is required, up to 8 times: an exact numeric address and port. The first is slot 0, the second
+  slot 1. There is no name lookup and no second attempt, and the program cannot connect anywhere itself.
+- `--files DIR` makes an existing folder the working directory, `--clock` grants the clocks, and the words after `--` are
+  the arguments of `os.args`. A program with any other effect is refused before anything is connected.
+- `--allow-c NAME` lets one library of the program use C, which no other grant then limits.
+- `--timeout SECONDS` (30 unless given) limits each connection and then the program. The status is that of the program.
 
 ## Listen for a service
 

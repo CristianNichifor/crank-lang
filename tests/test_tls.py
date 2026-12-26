@@ -232,6 +232,14 @@ class RefusalTests(unittest.TestCase):
                 folder.write('misuse.crk', head % (sending, opening))
                 self.assertIn(f'error[{code}]', folder.crank('check', 'misuse.crk', '--target', 'native', code=1))
 
+    @unittest.skipUnless(LINUX, 'the library is for Linux on x86-64 and ARM64')
+    def test_the_code_of_the_page_compiles(self):
+        page = (ROOT / 'docs/reference/tls.md').read_text(encoding='utf-8')
+        [code] = [block.split('```')[0] for block in page.split('```crk\n')[1:]]
+        folder = Folder(self)
+        folder.write('page.crk', code + '\nfn main() { }\n')
+        folder.crank('check', 'page.crk', '--target', 'native')
+
 
 @NEEDS_OPENSSL
 class ClientTests(unittest.TestCase):
@@ -601,6 +609,56 @@ class ClientTests(unittest.TestCase):
                 (Server(settings), dict(roots=b'words'), 'Error.BadRoots'), (Server(settings), dict(name=''), 'Error.BadName'), (Server(settings), dict(http=True), 'Error.NoCommonProtocol'),
                 (Server(settings, shape=lambda data, sent: data[:max(0, 900 - sent)]), {}, 'Error.Truncated'), (Server(settings), dict(steps=((1, 4), (5, 0), (2, 1))), 'Error.Cancelled')):
             with self.subTest(last=last, options=options): self.assertEqual(self.ask(server, program=checked, **options)[-1], last)
+
+    def test_the_example_fetches_a_page(self):
+        """applications/https_get under crank-stream --direct, from a server on this computer."""
+        page = pattern(20_000).hex().encode()
+        head = b'HTTP/1.1 200 OK\r\n'
+        measured = head + b'Content-Length: %d\r\n\r\n' % len(page) + page
+        cut = b''.join(b'%x;x=y\r\n%s\r\n' % (len(part), part) for part in (page[:1], page[1:30_000], page[30_000:]))
+        chunked = head + b'Transfer-Encoding: chunked\r\n\r\n' + cut + b'0\r\nX: y\r\n\r\n'
+        make, folder = self.authority, self.folder.path / 'ca'
+        cases = (('measured', measured, True, 0, page, ''), ('chunked', chunked, True, 0, page, ''),
+                 ('nothing', b'HTTP/1.1 204 No Content\r\n\r\n', True, 0, b'', ''), ('missing', b'HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno', True, 3, b'no', ''),
+                 ('short', measured[:-1], True, 1, page[:-1], 'body'), ('short-chunks', chunked[:-2], True, 1, page, 'body'),
+                 # A cut connection must not look like the end of a page.
+                 ('cut', measured[:-1], False, 1, page[:-1], 'cut'), ('no-length', head + b'\r\n' + page, True, 1, b'', 'HTTP'), ('no-http', b'hello\r\n\r\n', True, 1, b'', 'HTTP'), ('stranger', measured, True, 1, b'', 'not trusted'))
+        make.make('elsewhere', authority=True)
+        settings = make.server(protocols=['http/1.1'])
+
+        def one(case):
+            name, reply, goodbye, status, body, said = case
+
+            def talk(it):
+                asked = b''
+                while not asked.endswith(b'\r\n\r\n'): asked += it.read(4096)
+                heard.append(asked)
+                it.write(reply)
+                if goodbye: it.goodbye()
+            heard = []
+            with socket.create_server(('127.0.0.1', 0)) as listener:
+                listener.settimeout(SECONDS)
+                child = subprocess.Popen([sys.executable, ROOT / 'crank-stream', '--direct', '--connect', '127.0.0.1:%d' % listener.getsockname()[1], '--clock', '--files', folder,
+                                          '--allow-c', 'tls', ROOT / 'applications/https_get/main.crk', '--', NAME, '/a?b', 'elsewhere.pem' if name == 'stranger' else 'root.pem'],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    server = Server(settings, talk)
+                    server.here.close()
+                    server.there.close()
+                    server.here = listener.accept()[0]
+                    server.here.settimeout(SECONDS)
+                    server.start()
+                    out, err = child.communicate(timeout=SECONDS)
+                finally:
+                    if child.poll() is None: child.kill()
+                    child.communicate()
+                server.join(SECONDS)
+            asked = [] if name == 'stranger' else [b'GET /a?b HTTP/1.1\r\nHost: echo.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n']
+            # main writes the message of its error behind what the page already had, with a newline.
+            tail = out[len(body):].decode()
+            good = (child.returncode, out[:len(body)], heard, err) == (status, body, asked, b'') and (said in tail and tail.count('\n') == 1 if status == 1 else tail == '')
+            return None if good else (name, child.returncode, len(out), out[-80:], err.decode()[-300:], heard)
+        with ThreadPoolExecutor(4) as pool: self.assertEqual([bad for bad in pool.map(one, cases) if bad], [])
 
     def test_the_declarations_match_the_headers(self):
         self.folder.write('all.h', ''.join(f'#include <{name}.h>\n' for name in ('openssl/ssl', 'openssl/err', 'openssl/pem', 'openssl/x509v3', 'string')))

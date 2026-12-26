@@ -77,6 +77,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 - [HTTP service](../applications/http_service/README.md) that keeps JSON items in a file for thousands of clients at once
 - [Linux HTTP reactor](../applications/reactor/README.md) with Crank workers, a C11 host and a Go PostgreSQL adapter
 - [HTTP client and server](../applications/http_pair/README.md) with an explicitly granted loopback connection
+- [HTTPS get](../applications/https_get/README.md), which fetches one page over TLS, native Linux only
 - [JSON service](../applications/json_service/README.md) with session-local resources
 - [File pipeline](../applications/file_pipeline/README.md) with scoped parallel scans
 - [Mini Lang](../applications/mini_lang/README.md), a bounded postfix interpreter
@@ -166,6 +167,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Time zone transitions from explicit intervals](reference/timezone.md)
 - [Random numbers](reference/random.md)
 - [Hashes, HMAC and HKDF over OpenSSL](reference/crypto.md), experimental, native Linux only
+- [A TLS client over OpenSSL](reference/tls.md), experimental, native Linux only
 
 ### I/O and network
 

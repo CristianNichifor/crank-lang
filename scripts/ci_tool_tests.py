@@ -37,6 +37,22 @@ TESTS = (
     'test_crypto.RunTests.test_no_configuration_file_is_read',
     'test_crypto.RunTests.test_the_declarations_match_the_headers',
     'test_crypto.RunTests.test_the_programs_of_the_page',
+    'test_tls.ClientTests.test_bytes_go_both_ways_in_both_versions',
+    'test_tls.ClientTests.test_only_a_right_certificate_is_accepted',
+    'test_tls.ClientTests.test_the_roots_are_those_of_the_program_and_no_others',
+    'test_tls.ClientTests.test_a_name_that_is_no_name_never_connects',
+    'test_tls.ClientTests.test_a_server_that_offers_less_is_refused',
+    'test_tls.ClientTests.test_a_cut_at_every_byte_is_an_error',
+    'test_tls.ClientTests.test_single_bytes_and_changed_bytes',
+    'test_tls.ClientTests.test_what_is_no_tls_is_an_error',
+    'test_tls.ClientTests.test_the_time_limit_holds_against_every_kind_of_waiting',
+    'test_tls.ClientTests.test_much_data_in_every_size',
+    'test_tls.ClientTests.test_after_an_end_and_after_an_error',
+    'test_tls.ClientTests.test_each_allocation_that_fails_gives_an_error',
+    'test_tls.ClientTests.test_a_function_of_openssl_that_fails_gives_an_error',
+    'test_tls.ClientTests.test_address_and_undefined_behaviour_sanitizers',
+    'test_tls.ClientTests.test_the_example_fetches_a_page',
+    'test_tls.ClientTests.test_the_declarations_match_the_headers',
 )
 
 
