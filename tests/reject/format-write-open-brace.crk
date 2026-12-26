@@ -1,0 +1,7 @@
+// expect: E342
+import "base:mem"
+import "core:format"
+
+fn show(out: mut Buffer(u8), a: u32) -> mem.Error!void { try format.write(mut out, "a {}{\n", a) }
+
+fn main() {}

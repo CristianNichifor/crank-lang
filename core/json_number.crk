@@ -11,7 +11,7 @@ fn numeric(comptime T: Type, data: []u8) -> json.Error!T where T: parse.Parse {
     let value = try json.parse(data)
     if value.kind != json.Kind.Number { fail json.Error.InvalidSyntax }
     return parse.value(T, value.raw) catch |why| {
-        if why == parse.Error.OutOfRange { fail json.Error.OutOfRange }
+        if why == parse.Error.NumberOutOfRange { fail json.Error.JsonNumberOutOfRange }
         fail json.Error.InvalidSyntax
     }
 }
@@ -38,7 +38,7 @@ export fn write_u64(value: u64, out: mut []u8) -> json.Error!usize {
 // (-0.000 plus 17 digits), scientific at most 24 (-d.ddd...e-324).
 fn write_decimal(decimal: format_float.Decimal, negative: bool, out: mut []u8) -> json.Error!usize {
     mut digits = [17]u8 { repeat 0 }
-    let count = format_digits.decimal_u64(mut digits, 0, decimal.value) catch |why| { fail json.Error.OutOfRange }
+    let count = format_digits.decimal_u64(mut digits, 0, decimal.value) catch |why| { fail json.Error.JsonNumberOutOfRange }
     mut text = [24]u8 { repeat 0 }
     mut at: usize = 0
     if negative { text[at] = '-'; at += 1 }
@@ -61,7 +61,7 @@ fn write_decimal(decimal: format_float.Decimal, negative: bool, out: mut []u8) -
         if scientific {
             text[at] = 'e'
             at += 1
-            let size = format_digits.decimal_i64(mut text, at, (point - 1) as i64) catch |why| { fail json.Error.OutOfRange }
+            let size = format_digits.decimal_i64(mut text, at, (point - 1) as i64) catch |why| { fail json.Error.JsonNumberOutOfRange }
             at += size
         } else {
             mut written = count as i32
@@ -75,12 +75,12 @@ fn write_decimal(decimal: format_float.Decimal, negative: bool, out: mut []u8) -
 
 export fn write_f32(value: f32, out: mut []u8) -> json.Error!usize {
     let bits = f32_to_bits(value)
-    let decimal = format_float.decimal_f32_bits(bits) catch |why| { fail json.Error.OutOfRange }
+    let decimal = format_float.decimal_f32_bits(bits) catch |why| { fail json.Error.JsonNumberOutOfRange }
     return write_decimal(decimal, bits >> 31 != 0, mut out)
 }
 
 export fn write_f64(value: f64, out: mut []u8) -> json.Error!usize {
     let bits = f64_to_bits(value)
-    let decimal = format_float.decimal_f64_bits(bits) catch |why| { fail json.Error.OutOfRange }
+    let decimal = format_float.decimal_f64_bits(bits) catch |why| { fail json.Error.JsonNumberOutOfRange }
     return write_decimal(decimal, bits >> 63 != 0, mut out)
 }

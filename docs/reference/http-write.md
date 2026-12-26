@@ -54,13 +54,13 @@ above 127, but no other control byte, so it cannot end its line, and no space
 or tab at its ends. `Host`, `Connection`, `Content-Length` and
 `Transfer-Encoding` belong to the head writers and are refused in any case.
 Other names can come twice, as `Set-Cookie` has to. Each refusal is
-`Error.Invalid`, and so is a `used` that is not behind a
+`Error.InvalidField`, and so is a `used` that is not behind a
 blank line. Add all fields before a body follows in the same storage. It works for
 requests as well.
 
 ## Closing and errors
 
 The head writers write `Connection: close` only when the close argument is
-true. All functions report `Error.Invalid` for unsupported field values and
+true. All functions report `Error.InvalidField` for unsupported field values and
 `Error.NoRoom` for insufficient capacity. Either error leaves all bytes
 untouched. A successful call preserves bytes beyond the returned prefix.

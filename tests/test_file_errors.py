@@ -143,7 +143,7 @@ class FileErrorTests(unittest.TestCase):
     def test_every_backend_names_the_same_cause(self):
         # Root passes every permission check, so those lines prove nothing there.
         shown = lambda lines: [line for line in lines if os.geteuid() or 'denied' not in line]
-        stdin = {b'42': 'number: 42', b'': 'number: Failure.Empty', b'4x': 'number: not a number', b'1' * 100: 'number: too long'}
+        stdin = {b'42': 'number: 42', b'': 'number: Failure.EmptyInput', b'4x': 'number: not a number', b'1' * 100: 'number: too long'}
         outputs = []
         for backend, (text, last) in zip(BACKENDS, stdin.items(), strict=True):
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:

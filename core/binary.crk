@@ -7,7 +7,7 @@ impl Equal for Endian from fields
 
 pub error Error {
     include room_error.Error,
-    Truncated = "incomplete binary integer",
+    IntegerTruncated = "incomplete binary integer",
 }
 
 // Validate the whole field before computing any index or writing a byte.
@@ -22,7 +22,7 @@ fn position(width: usize, i: usize, order: Endian) -> usize {
 }
 
 fn read(data: []u8, offset: usize, width: usize, order: Endian) -> Error!u64 {
-    if !fits(data.len, offset, width) { fail Error.Truncated }
+    if !fits(data.len, offset, width) { fail Error.IntegerTruncated }
     mut value: u64 = 0
     mut count = width
     while count > 0 {

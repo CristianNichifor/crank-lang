@@ -12,7 +12,7 @@ pub type Request {
 }
 
 pub error Error {
-    Invalid = "malformed or ambiguous HTTP/1.1 head",
+    InvalidHead = "malformed or ambiguous HTTP/1.1 head",
     HeadLimit = "HTTP head exceeds limit",
     BodyLimit = "declared body exceeds limit",
     TargetLimit = "request target exceeds limit",
@@ -25,7 +25,7 @@ pub error Error {
 /// The status that answers a refused request. Close the connection after it.
 export fn refusal_status(why: Error) -> u16 {
     match why {
-        Error.Invalid { return 400 }
+        Error.InvalidHead { return 400 }
         Error.HeadLimit { return 431 }
         Error.BodyLimit { return 413 }
         Error.TargetLimit { return 414 }
@@ -70,13 +70,13 @@ export fn any_request_head(head: []u8, limits: Limits) -> Error!AnyRequest {
     mut start: usize = 0
     if head.len > 1 and head[0] == 13 and head[1] == 10 { start = 2 }
     let method_end = fields.token_end(head, start)
-    if method_end == start or method_end == head.len or head[method_end] != 32 { fail Error.Invalid }
+    if method_end == start or method_end == head.len or head[method_end] != 32 { fail Error.InvalidHead }
     let method = Span { start, end: method_end }
     let path_end = visible_end(head, method_end + 1)
     mut target_end = path_end
     while target_end < head.len and head[target_end] == '?' { target_end = visible_end(head, target_end + 1) }
     let target = Span { start: method_end + 1, end: target_end }
-    if target.start == target.end { fail Error.Invalid }
+    if target.start == target.end { fail Error.InvalidHead }
     let old = try old_version(head[target_end..head.len])
     if head[start..method_end] == view("CONNECT") { fail Error.UnsupportedMethod }
     if target.end - target.start > limits.target { fail Error.TargetLimit }
@@ -86,7 +86,7 @@ export fn any_request_head(head: []u8, limits: Limits) -> Error!AnyRequest {
     mut path = Span { start: target.start, end: path_end }
     mut host = Span { start: 0, end: 0 }
     if head[target.start] == '*' {
-        if target.end - target.start != 1 or head[start..method_end] != view("OPTIONS") { fail Error.Invalid }
+        if target.end - target.start != 1 or head[start..method_end] != view("OPTIONS") { fail Error.InvalidHead }
     } else if head[target.start] != '/' {
         host = try target_host(head, path)
         path.start = host.end
@@ -121,11 +121,11 @@ fn visible_end(data: []u8, start: usize) -> usize {
 
 // Whether rest starts with the end of a request line of HTTP/1.0. Later minor versions count as 1.1.
 fn old_version(rest: []u8) -> Error!bool {
-    if rest.len < 11 or rest[0..6] != view(" HTTP/") or rest[7] != '.' or rest[9] != 13 or rest[10] != 10 { fail Error.Invalid }
-    if !digit(rest[8]) { fail Error.Invalid }
+    if rest.len < 11 or rest[0..6] != view(" HTTP/") or rest[7] != '.' or rest[9] != 13 or rest[10] != 10 { fail Error.InvalidHead }
+    if !digit(rest[8]) { fail Error.InvalidHead }
     if rest[6] != '1' {
         if digit(rest[6]) { fail Error.UnsupportedVersion }
-        fail Error.Invalid
+        fail Error.InvalidHead
     }
     return rest[8] == '0'
 }
@@ -134,14 +134,14 @@ fn old_version(rest: []u8) -> Error!bool {
 fn target_host(head: []u8, target: Span) -> Error!Span {
     let text = head[target.start..target.end]
     mut skip: usize = 7
-    if text.len < 8 { fail Error.Invalid }
+    if text.len < 8 { fail Error.InvalidHead }
     if !fields.named(text[0..7], "http://") {
-        if !fields.named(text[0..8], "https://") { fail Error.Invalid }
+        if !fields.named(text[0..8], "https://") { fail Error.InvalidHead }
         skip = 8
     }
     mut end = skip
     while end < text.len and text[end] != '/' { end += 1 }
-    if !authority(text[skip..end]) { fail Error.Invalid }
+    if !authority(text[skip..end]) { fail Error.InvalidHead }
     return Span { start: target.start + skip, end: target.start + end }
 }
 
@@ -185,7 +185,7 @@ fn authority(host: []u8) -> bool {
 fn end_line(data: []u8, start: usize) -> Error!usize {
     mut i = start
     while i < data.len and data[i] >= 32 and data[i] <= 126 { i += 1 }
-    if data.len - i < 2 or data[i] != 13 or data[i + 1] != 10 { fail Error.Invalid }
+    if data.len - i < 2 or data[i] != 13 or data[i + 1] != 10 { fail Error.InvalidHead }
     return i
 }
 
@@ -213,7 +213,7 @@ export fn chunked_request_head(head: []u8, head_limit: usize) -> Error!ChunkedRe
     let found = try plain_request(head, head_limit, int.max_value(usize))
     match found.framing {
         Framing.Chunked { return ChunkedRequest { method_end: found.method.end, target_end: found.target.end, close: found.close } }
-        _ { fail Error.Invalid }
+        _ { fail Error.InvalidHead }
     }
 }
 
@@ -221,7 +221,7 @@ export fn chunked_request_head(head: []u8, head_limit: usize) -> Error!ChunkedRe
 // HTTP/1.0 is accepted and shows only as close.
 fn plain_request(head: []u8, head_limit: usize, body_limit: usize) -> Error!AnyRequest {
     let found = try any_request_head(head, Limits { head: head_limit, target: head_limit, fields: head_limit, body: body_limit })
-    if found.method.start != 0 or head[found.target.start] != '/' { fail Error.Invalid }
+    if found.method.start != 0 or head[found.target.start] != '/' { fail Error.InvalidHead }
     if found.expect_continue { fail Error.UnsupportedExpectation }
     return found
 }
@@ -240,16 +240,16 @@ fn parse_fields(head: []u8, offset: usize, count_limit: usize, body_limit: usize
         if count == count_limit { fail Error.HeadLimit }
         count += 1
         let colon = fields.token_end(head, start)
-        if colon == start or colon == head.len or head[colon] != ':' { fail Error.Invalid }
+        if colon == start or colon == head.len or head[colon] != ':' { fail Error.InvalidHead }
         let end = fields.value_end(head, colon + 1)
-        if head.len - end < 2 or head[end] != 13 or head[end + 1] != 10 { fail Error.Invalid }
+        if head.len - end < 2 or head[end] != 13 or head[end + 1] != 10 { fail Error.InvalidHead }
         // Only five names matter, and each has a length of its own.
         match colon - start {
             4 {
                 if request and fields.named(head[start..colon], "host") {
-                    if found.host.end != 0 { fail Error.Invalid }
+                    if found.host.end != 0 { fail Error.InvalidHead }
                     let value = trimmed(head, colon + 1, end)
-                    if !authority(head[value.start..value.end]) { fail Error.Invalid }
+                    if !authority(head[value.start..value.end]) { fail Error.InvalidHead }
                     found.host = value
                 }
             }
@@ -268,13 +268,13 @@ fn parse_fields(head: []u8, offset: usize, count_limit: usize, body_limit: usize
             }
             14 {
                 if fields.named(head[start..colon], "content-length") {
-                    if found.has_length { fail Error.Invalid }
+                    if found.has_length { fail Error.InvalidHead }
                     found.has_length = true
                     let value = try framing_value(head, colon + 1, end)
                     let most = body_limit / 10
                     let last = body_limit % 10
                     for b in head[value.start..value.end] {
-                        if !digit(b) { fail Error.Invalid }
+                        if !digit(b) { fail Error.InvalidHead }
                         let units = (b - '0') as usize
                         if found.length > most or (found.length == most and units > last) { too_long = true }
                         if !too_long { found.length = found.length * 10 + units }
@@ -283,7 +283,7 @@ fn parse_fields(head: []u8, offset: usize, count_limit: usize, body_limit: usize
             }
             17 {
                 if fields.named(head[start..colon], "transfer-encoding") {
-                    if coding_seen or old { fail Error.Invalid }
+                    if coding_seen or old { fail Error.InvalidHead }
                     coding_seen = true
                     let value = try framing_value(head, colon + 1, end)
                     found.chunked = try only_chunked(head[value.start..value.end])
@@ -293,9 +293,9 @@ fn parse_fields(head: []u8, offset: usize, count_limit: usize, body_limit: usize
         }
         start = end + 2
     }
-    if head.len - start != 2 or head[start + 1] != 10 { fail Error.Invalid }
-    if request and !old and found.host.end == 0 { fail Error.Invalid }
-    if coding_seen and found.has_length { fail Error.Invalid }
+    if head.len - start != 2 or head[start + 1] != 10 { fail Error.InvalidHead }
+    if request and !old and found.host.end == 0 { fail Error.InvalidHead }
+    if coding_seen and found.has_length { fail Error.InvalidHead }
     if coding_seen and !found.chunked { fail Error.UnsupportedCoding }
     if too_long { fail Error.BodyLimit }
     if refused { fail Error.UnsupportedExpectation }
@@ -312,9 +312,9 @@ fn trimmed(head: []u8, start: usize, end: usize) -> Span {
 
 // A server in front that reads tabs in another way would see another body, so none are allowed here.
 fn framing_value(head: []u8, start: usize, end: usize) -> Error!Span {
-    for b in head[start..end] { if b == 9 { fail Error.Invalid } }
+    for b in head[start..end] { if b == 9 { fail Error.InvalidHead } }
     let value = trimmed(head, start, end)
-    if value.start == value.end { fail Error.Invalid }
+    if value.start == value.end { fail Error.InvalidHead }
     return value
 }
 
@@ -329,7 +329,7 @@ fn closes(value: []u8) -> Error!bool {
         if option.start < option.end {
             let name = value[option.start..option.end]
             if fields.named(name, "close") { close = true }
-            else if !fields.is_token(name) { fail Error.Invalid }
+            else if !fields.is_token(name) { fail Error.InvalidHead }
         }
         start = end + 1
     }
@@ -343,16 +343,16 @@ fn only_chunked(value: []u8) -> Error!bool {
     mut last = false
     mut start: usize = 0
     while start <= value.len {
-        if last { fail Error.Invalid }
+        if last { fail Error.InvalidHead }
         mut end = start
         while end < value.len and value[end] != ',' { end += 1 }
         let coding = trimmed(value, start, end)
         let name = value[coding.start..coding.end]
-        if !fields.is_token(name) { fail Error.Invalid }
+        if !fields.is_token(name) { fail Error.InvalidHead }
         last = fields.named(name, "chunked")
         start = end + 1
     }
-    if !last { fail Error.Invalid }
+    if !last { fail Error.InvalidHead }
     return false
 }
 
@@ -385,26 +385,26 @@ export fn chunked_response_head(head: []u8, head_limit: usize) -> Error!ChunkedR
 fn parse_response(head: []u8, head_limit: usize, body_limit: usize, head_only: bool, chunked: bool) -> Error!Response {
     if head.len > head_limit { fail Error.HeadLimit }
     let line = try end_line(head, 0)
-    if line < 13 or head[0..9] != view("HTTP/1.1 ") or head[12] != 32 { fail Error.Invalid }
+    if line < 13 or head[0..9] != view("HTTP/1.1 ") or head[12] != 32 { fail Error.InvalidHead }
     mut status: u16 = 0
     for b in head[9..12] {
-        if b < '0' or b > '9' { fail Error.Invalid }
+        if b < '0' or b > '9' { fail Error.InvalidHead }
         status = status * 10 + (b - '0') as u16
     }
-    if status < 100 or status > 599 or status == 101 { fail Error.Invalid }
+    if status < 100 or status > 599 or status == 101 { fail Error.InvalidHead }
     let found = try parse_fields(head, line + 2, head_limit, body_limit, false, false)
     mut body_length = found.length
     if found.chunked and !chunked { fail Error.UnsupportedCoding }
     if chunked {
-        if !found.chunked { fail Error.Invalid }
-        if status < 200 or status == 204 or status == 205 or status == 304 { fail Error.Invalid }
+        if !found.chunked { fail Error.InvalidHead }
+        if status < 200 or status == 204 or status == 205 or status == 304 { fail Error.InvalidHead }
     } else if status < 200 or status == 204 {
-        if found.has_length { fail Error.Invalid }
+        if found.has_length { fail Error.InvalidHead }
     } else if head_only or status == 304 {
         body_length = 0
     } else {
         // Refuse close-delimited bodies and nonempty Reset Content replies.
-        if !found.has_length or (status == 205 and found.length != 0) { fail Error.Invalid }
+        if !found.has_length or (status == 205 and found.length != 0) { fail Error.InvalidHead }
     }
     return Response { status, length: found.length, has_length: found.has_length, body_length, close: found.close }
 }

@@ -21,7 +21,7 @@ class JsonF32Tests(unittest.TestCase):
         for bits in (0, 0x007fffff, 0x3f800000, 0x3f800001, 0x7f7fffff):
             for text in midpoint_texts(bits, F32):
                 cases.extend((text, '-' + text))
-        expected = [str(nearest_bits(text, F32)) for text in cases]
+        expected = [str(nearest_bits(text, F32, 'Error.JsonNumberOutOfRange')) for text in cases]
         for backend in BACKENDS:
             with self.subTest(backend=backend):
                 run = subprocess.run(

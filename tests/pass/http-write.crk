@@ -50,7 +50,7 @@ test "capacity checks precede any write" {
 }
 
 test "reject separators and invalid authorities without touching output" {
-    let bad = http_write.Error.Invalid
+    let bad = http_write.Error.InvalidField
     assert(request("G ET", "/", "x", 128, bad))
     assert(request("GET", "/#a", "x", 128, bad))
     assert(request("GET", "/a\rb", "x", 128, bad))
@@ -86,7 +86,7 @@ test "add fields to a complete head" {
 }
 
 test "a field cannot end its line, frame the message or go elsewhere" {
-    let bad = http_write.Error.Invalid
+    let bad = http_write.Error.InvalidField
     assert(adds("X", "a\r\nY: b", 128, bad))
     assert(adds("X", "a\nb", 128, bad))
     assert(adds("X", "a\rb", 128, bad))
@@ -111,7 +111,7 @@ test "a field cannot end its line, frame the message or go elsewhere" {
 }
 
 test "bodyless responses distinguish absent and zero lengths" {
-    let bad = http_write.Error.Invalid
+    let bad = http_write.Error.InvalidField
     assert(response(99, "", 0, 128, bad))
     assert(response(101, "", 0, 128, bad))
     assert(response(204, "", 1, 128, bad))

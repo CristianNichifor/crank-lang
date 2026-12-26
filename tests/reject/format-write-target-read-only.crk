@@ -1,0 +1,7 @@
+// expect: E110
+import "base:mem"
+import "core:format"
+
+fn show(out: Buffer(u8)) -> mem.Error!void { try format.write(mut out, "{}", 1) }
+
+fn main() {}

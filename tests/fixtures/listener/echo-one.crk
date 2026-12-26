@@ -23,7 +23,7 @@ fn main(system: Host) -> i32 {
     let stop = net.cancel_signal()
     let words = os.args(system, mut heap) catch { return 5 }
     mut door = listener.open(move system) catch |why| {
-        if why == listener.Error.Unavailable { return 7 }
+        if why == listener.Error.ListenerUnavailable { return 7 }
         return 3
     }
     defer listener.close(move door)

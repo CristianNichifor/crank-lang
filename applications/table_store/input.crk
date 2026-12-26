@@ -4,6 +4,7 @@ import "base:mem"
 import "core:bytes"
 import "core:host"
 import "core:io"
+import "core:number"
 import "core:option"
 
 // The lines of standard input, one after another, in as much memory as the longest needs.
@@ -39,7 +40,7 @@ pub fn next(l: mut Lines, input: ref host.Stream) -> Error!bool {
             return l.start < l.held.len
         }
         if l.start > 0 {
-            let left = l.held.len - min(l.start, l.held.len)
+            let left = l.held.len - number.min(l.start, l.held.len)
             bytes.copy_within(mut l.held, l.held.len - left, l.held.len, 0)
             buffer.truncate(mut l.held, left)
             l.start = 0
@@ -51,11 +52,6 @@ pub fn next(l: mut Lines, input: ref host.Stream) -> Error!bool {
         buffer.truncate(mut l.held, looked + count)
         if count == 0 { l.finished = true }
     }
-}
-
-fn min(a: usize, b: usize) -> usize {
-    if a < b { return a }
-    return b
 }
 
 pub fn line(l: ref Lines) -> []u8 { return l.held[l.start..l.end] }

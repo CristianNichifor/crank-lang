@@ -4,7 +4,7 @@ import "core:http_fields" as fields
 import "core:room_error"
 
 pub error Error {
-    Invalid = "invalid or unsupported HTTP/1.1 field",
+    InvalidField = "invalid or unsupported HTTP/1.1 field",
     include room_error.Error,
 }
 
@@ -79,9 +79,9 @@ fn field() -> str { return "\r\nContent-Length: " }
 
 /// Write a complete request head into caller storage. Errors leave the output unchanged.
 export fn request_head(method: []u8, target: []u8, host: []u8, length: usize, close: bool, out: mut []u8) -> Error!usize {
-    if method.len == 0 or target.len == 0 or target[0] != '/' or !authority(host) { fail Error.Invalid }
-    for b in method { if b < 'A' or b > 'Z' { fail Error.Invalid } }
-    for b in target { if b < 33 or b > 126 or b == '#' { fail Error.Invalid } }
+    if method.len == 0 or target.len == 0 or target[0] != '/' or !authority(host) { fail Error.InvalidField }
+    for b in method { if b < 'A' or b > 'Z' { fail Error.InvalidField } }
+    for b in target { if b < 33 or b > 126 or b == '#' { fail Error.InvalidField } }
     let middle = " HTTP/1.1\r\nHost: "
     let end = suffix(close)
     let fixed = 1 + middle.len + field().len + width(length) + end.len
@@ -100,10 +100,10 @@ export fn request_head(method: []u8, target: []u8, host: []u8, length: usize, cl
 
 /// Write a response head. Informational and 204 responses omit Content-Length.
 export fn response_head(status: u16, reason: []u8, length: usize, close: bool, out: mut []u8) -> Error!usize {
-    if status < 100 or status > 599 or status == 101 { fail Error.Invalid }
+    if status < 100 or status > 599 or status == 101 { fail Error.InvalidField }
     let omit = status < 200 or status == 204
-    if (omit or status == 205) and length != 0 { fail Error.Invalid }
-    for b in reason { if b < 32 or b > 126 { fail Error.Invalid } }
+    if (omit or status == 205) and length != 0 { fail Error.InvalidField }
+    for b in reason { if b < 32 or b > 126 { fail Error.InvalidField } }
     let start = "HTTP/1.1 "
     let end = suffix(close)
     mut fixed = start.len + 4 + end.len
@@ -136,13 +136,13 @@ fn reserved(name: []u8) -> bool {
 /// and values with a control byte other than a tab or with a space or tab at an end.
 /// Errors leave the output unchanged.
 export fn add_field(out: mut []u8, used: usize, name: []u8, value: []u8) -> Error!usize {
-    if used < 4 or used > out.len or out[used - 4..used] != view("\r\n\r\n") { fail Error.Invalid }
-    if !fields.is_token(name) or reserved(name) { fail Error.Invalid }
-    if fields.value_end(value, 0) != value.len { fail Error.Invalid }
+    if used < 4 or used > out.len or out[used - 4..used] != view("\r\n\r\n") { fail Error.InvalidField }
+    if !fields.is_token(name) or reserved(name) { fail Error.InvalidField }
+    if fields.value_end(value, 0) != value.len { fail Error.InvalidField }
     if value.len > 0 {
         let first = value[0]
         let last = value[value.len - 1]
-        if first == 32 or first == 9 or last == 32 or last == 9 { fail Error.Invalid }
+        if first == 32 or first == 9 or last == 32 or last == 9 { fail Error.InvalidField }
     }
     let left = out.len - used
     if left < 4 or name.len > left - 4 or value.len > left - 4 - name.len { fail Error.NoRoom }

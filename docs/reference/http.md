@@ -58,12 +58,12 @@ does (RFC 9112, 3.2.4), but its `path` is `/`. Both show in `target`.
 
 After any error the start of the next request is unknown: answer and close.
 `refusal_status(why)` gives the status. The request line is judged before the
-fields. Among the fields, what is malformed or ambiguous gives `Invalid` even
+fields. Among the fields, what is malformed or ambiguous gives `InvalidHead` even
 if something else is too large or unsupported.
 
 | Error | Status | Cause |
 | --- | --- | --- |
-| `Invalid` | 400 | Malformed or ambiguous head, bytes behind it, or an incomplete one |
+| `InvalidHead` | 400 | Malformed or ambiguous head, bytes behind it, or an incomplete one |
 | `HeadLimit` | 431 | More bytes than `head`, or more field lines than `fields` |
 | `TargetLimit` | 414 | A longer target than `target`. Keep it well below the head limit, or the scanner stops first. |
 | `BodyLimit` | 413 | A declared length above `body` |
@@ -107,7 +107,7 @@ declared lengths, such as one behind a known client. Its `Request` has
 `method_end` and `target_end`, `length`, `has_length` and `close`. The grammar
 is the same, but what the record cannot express is refused: a chunked body
 (`UnsupportedCoding`), `100-continue` (`UnsupportedExpectation`), and a target
-with a host, `*` or a leading empty line (`Invalid`). An explicit zero sets
+with a host, `*` or a leading empty line (`InvalidHead`). An explicit zero sets
 `has_length`. HTTP/1.0 only shows as `close`, so a program that sends chunked
 answers needs `any_request_head`. `chunked_request_head` is its counterpart for chunked bodies.
 

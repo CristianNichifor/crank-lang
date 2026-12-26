@@ -1,0 +1,9 @@
+// expect: E340
+import "base:mem"
+import "core:format"
+
+const LINE: str = "{}\n"
+
+fn show(out: mut Buffer(u8), a: u32) -> mem.Error!void { try format.write(mut out, LINE, a) }
+
+fn main() {}

@@ -4,10 +4,11 @@ import "base:cleanup"
 import "core:host"
 import "core:net"
 import "core:net_address"
+import "core:number"
 
 pub error Error {
     include net.Error,
-    TooLarge = "datagram exceeds packet or destination limit",
+    DatagramTooLarge = "datagram exceeds packet or destination limit",
 }
 
 pub type Socket { private control: net.Connection }
@@ -41,7 +42,7 @@ fn status(control: mut net.Connection, failure: Error) -> Error!void {
     try net.read_exact(mut control, mut reply, mut count)
     if reply[0] == 1 { fail Error.ConnectionNotGranted }
     if reply[0] == 2 { fail Error.TimedOut }
-    if reply[0] == 3 { fail Error.TooLarge }
+    if reply[0] == 3 { fail Error.DatagramTooLarge }
     if reply[0] != 0 { fail failure }
 }
 
@@ -53,17 +54,16 @@ fn command(socket: mut Socket, operation: u8, size: usize) -> Error!void {
 
 /// Submit one whole packet, even for an empty slice.
 export fn send(socket: mut Socket, data: []u8) -> Error!void {
-    if data.len > max_payload() { fail Error.TooLarge }
+    if data.len > max_payload() { fail Error.DatagramTooLarge }
     try command(mut socket, 1, data.len)
     mut count: usize = 0
     try net.write_all(mut socket.control, data, mut count)
     try status(mut socket.control, Error.ConnectionWriteFailed)
 }
 
-/// Consume one packet. TooLarge discards it and leaves the destination unchanged.
+/// Consume one packet. DatagramTooLarge discards it and leaves the destination unchanged.
 export fn receive(socket: mut Socket, into: mut []u8) -> Error!usize {
-    mut capacity = into.len
-    if capacity > max_payload() { capacity = max_payload() }
+    let capacity = number.min(into.len, max_payload())
     try command(mut socket, 2, capacity)
     try status(mut socket.control, Error.ConnectionReadFailed)
     mut length = [2]u8 { 0, 0 }

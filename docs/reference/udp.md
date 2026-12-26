@@ -44,14 +44,14 @@ sender. UDP provides no authentication or delivery guarantee.
 
 Each `send` submits exactly one payload, including an empty one.
 `udp.max_payload()` is 65,507 bytes for both families. A larger send fails
-locally with `TooLarge`. A smaller packet can still fail due to OS or
+locally with `DatagramTooLarge`. A smaller packet can still fail due to OS or
 path limits. Each successful `receive` fills the returned prefix of the
 destination. Zero means an empty packet. Even a zero-capacity destination
 consumes one packet. A packet larger than the capacity or adapter limit is
-discarded whole with `TooLarge`, leaving the destination unchanged.
+discarded whole with `DatagramTooLarge`, leaving the destination unchanged.
 
 `--wait` bounds each socket operation in seconds (default 5). After
-`TimedOut` on a transfer or `TooLarge`, the guest can issue another command.
+`TimedOut` on a transfer or `DatagramTooLarge`, the guest can issue another command.
 No automatic retransmission occurs. End the session after other errors.
 Call `udp.close(move socket)` to check channel closure or defer
 `udp.discard(move socket)`. The launcher closes its socket at channel EOF

@@ -7,8 +7,8 @@ results and expected application output before changing anything.
 
 ## Updating from #290
 
-These variants of the errors of `core:process` and `core:net` have new names, so that one error enum can
-include them beside `fs.Error`, `net.Error` or `random.Error`. The messages are the same.
+These error variants of `core:` have new names, so that one error enum can include
+any two enums of `core:`. The messages are the same.
 
 | Before | Now |
 | --- | --- |
@@ -21,10 +21,38 @@ include them beside `fs.Error`, `net.Error` or `random.Error`. The messages are 
 | `net.Error.WriteFailed` | `net.Error.ConnectionWriteFailed` |
 | `net.Error.CloseFailed` | `net.Error.ConnectionCloseFailed` |
 | `net.Error.OpenFailed` | `net.Error.ConnectionOpenFailed` |
+| `binary.Error.Truncated` | `binary.Error.IntegerTruncated` |
+| `calendar.Error.OutOfRange` | `calendar.Error.YearOutOfRange` |
+| `csv.Error.OutputTooSmall` | `csv.Error.NoRoomForField` |
+| `csv.Error.Inactive` | `csv.Error.CsvReaderFinished` |
+| `framing.Error.Truncated` | `framing.Error.FrameTruncated` |
+| `framing.Error.EmptyScratch` | `framing.Error.FrameNeedsScratch` |
+| `framing.Error.TooLarge` | `framing.Error.FrameTooLarge` |
+| `io.ExactReadError.UnexpectedEof` | `io.ExactReadError.StreamEnded` |
+| `io.CopyError.EmptyScratch` | `io.CopyError.CopyNeedsScratch` |
+| `json.Error.OutOfRange` | `json.Error.JsonNumberOutOfRange` |
+| `parse.Error.OutOfRange` | `parse.Error.NumberOutOfRange` |
+| `parse.Error.Empty` | `parse.Error.EmptyInput` |
+| `random.Error.PermissionDenied` | `random.Error.RandomNotAllowed` |
+| `random.Error.Unavailable` | `random.Error.RandomUnavailable` |
+| `regex.Error.TooLarge` | `regex.Error.RegexTooLarge` |
+| `timezone.Error.TooLarge` | `timezone.Error.TooManyIntervals` |
+| `udp.Error.TooLarge` | `udp.Error.DatagramTooLarge` |
+| `watch.Error.Cancelled` | `watch.Error.WatchCancelled` |
+| `listener.Error.Unavailable` | `listener.Error.ListenerUnavailable` |
+| `http.Error.Invalid` | `http.Error.InvalidHead` |
+| `http_chunked.Error.Invalid` | `http_chunked.Error.InvalidChunk` |
+| `http_chunked.Error.BodyLimit` | `http_chunked.Error.DecodedBodyLimit` |
+| `http_chunked.Error.Truncated` | `http_chunked.Error.BodyTruncated` |
+| `http_chunked.Error.Inactive` | `http_chunked.Error.ChunkedReaderFinished` |
+| `http_chunked.Error.OutputTooSmall` | `http_chunked.Error.NoRoomForChunk` |
+| `http_stream.Error.HeadLimit` | `http_stream.Error.HeadLimitReached` |
+| `http_stream.Error.Truncated` | `http_stream.Error.HeadTruncated` |
+| `http_write.Error.Invalid` | `http_write.Error.InvalidField` |
 
-`process.WaitError` and any enum that includes these errors has the new names as well.
-So do `net.TransferError`, `net.ReadyError`, `listener.Error`, `udp.Error`, `dns.Error` and
-`http_exchange.Error`. `fs.Error` keeps its names, so one enum can include it and `net.Error`.
+Any enum that includes these errors has the new names as well, such as `process.WaitError`,
+`json_lines.Error`, `timezone.Error`, `net.TransferError`, `net.ReadyError`, `listener.Error`,
+`udp.Error`, `dns.Error` and `http_exchange.Error`. `fs.Error` keeps its names, so one enum can include it and `net.Error`.
 
 Write `float.sqrt(x)` for `sqrt(x)` (E384). It takes `f32` as well, and a number
 below zero gives NaN where `sqrt` trapped with R008: test `x < 0.0` first where

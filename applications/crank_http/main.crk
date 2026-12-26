@@ -55,7 +55,7 @@ fn request(head: []u8) -> http.Error!Request {
     mut route = 0
     if method == view("GET") and target == view("/health") { route = 1 }
     else if method == view("POST") and target == view("/sum") {
-        if !parsed.has_length { fail http.Error.Invalid }
+        if !parsed.has_length { fail http.Error.InvalidHead }
         route = 2
     }
     return Request { route, length: parsed.length, close: parsed.close, head_only: method == view("HEAD") }

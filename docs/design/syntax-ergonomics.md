@@ -1,10 +1,11 @@
 # Syntax ergonomics: less to write, nothing hidden
 
-Status: partly built.
+Status: built.
 
 - Built: proposals 1 to 9 (SPEC.md "Grammar outline", "Range loops", "String bytes" and "Tests";
   `tests/test_short_forms.py`). `crank fix` rewrites old spellings.
-- Not built: proposal 10, formatted output in one call.
+- Built: proposal 10, formatted output in one call, `format.write` with plain `{}`
+  ([reference](../reference/format-write.md)).
 
 Written 2026-12-12 on base d5c81620, approved by the owner the same day. "Today" in the text is that
 commit.
@@ -44,7 +45,7 @@ backends. Except for range loops that contain `continue`
 | 7 | A `!void` function may simply end | 269 | 269 / 247 | S | **do now** |
 | 8 | `Entry { level, millis }` | 100 | 200 / 0 | S | **do now** |
 | 9 | `[256]usize { repeat 0 }` | 22 | 1,808 / 17 | S-M | **do now** |
-| 10 | `format.write(mut out, "line {}: {}\n", a, b)` (already designed) | 24 calls in the log summariser | not counted | M | **next** |
+| 10 | `format.write(mut out, "line {}: {}\n", a, b)` (already designed) | 24 calls in the log summariser | not counted | M | built |
 
 Effort is an estimate. Counts are measured as described in section 1.
 
@@ -293,7 +294,7 @@ Those zeros are 512 of the sort program's 1,121 tokens. `core/format.crk` writes
   backend, so ship literal and constant lengths first.
 - **Fix tool:** yes, for equal literals.
 
-### 10. Formatted output in one call (bring forward)
+### 10. Formatted output in one call (built)
 
 ```text
 // today, applications/log_summary/main.crk

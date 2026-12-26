@@ -7,6 +7,7 @@ import "core:format"
 import "core:fs"
 import "core:host" as core_host
 import "core:io"
+import "core:number"
 import "core:path"
 import "codec:bits"
 import "codec:damage" as damages
@@ -266,8 +267,7 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
     while start < arguments.len {
         let from = bytes.until(arguments, 0, start)
         mut target = Nothing {}
-        let code = try to_target(host, from, mut target, wanted)
-        if code > worst { worst = code }
+        worst = number.max(worst, try to_target(host, from, mut target, wanted))
         start += from.len + 1
     }
     return worst

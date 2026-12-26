@@ -50,7 +50,7 @@ test "usize uses eight bytes on every engine" {
 
 fn short_read(data: []u8, offset: usize) {
     let unused = binary.read_i64(data, offset, binary.Endian.Big) catch |why| {
-        assert(why == binary.Error.Truncated)
+        assert(why == binary.Error.IntegerTruncated)
         return
     }
     assert(false)

@@ -70,19 +70,19 @@ export fn read(input: ref host.Stream, into: mut []u8) -> Error!usize {
 
 pub error ExactReadError {
     include Error,
-    UnexpectedEof = "stream ended before the requested bytes arrived",
+    StreamEnded = "stream ended before the requested bytes arrived",
 }
 
 /// Fill exactly the caller's slice without allocating or reading ahead.
 /// Reset received on entry and advance it after each successful read.
-/// On UnexpectedEof or InputFailed, into[0..received] holds the bytes
+/// On StreamEnded or InputFailed, into[0..received] holds the bytes
 /// consumed by this call. Even an empty slice requires read authority.
 export fn read_exact(input: ref host.Stream, into: mut []u8, received: mut usize) -> ExactReadError!void {
     received = 0
     if !host.can_read(input) or host.stream_handle(input) != 0 { fail ExactReadError.NoInputRight }
     while received < into.len {
         let n = try read(input, mut into[received..])
-        if n == 0 { fail ExactReadError.UnexpectedEof }
+        if n == 0 { fail ExactReadError.StreamEnded }
         received += n
     }
 }
@@ -95,7 +95,7 @@ export fn write_stream(output: ref host.Stream, data: []u8) -> Error!void {
 pub error CopyError {
     include file_read.Error,
     include Error,
-    EmptyScratch = "file copy needs scratch space",
+    CopyNeedsScratch = "file copy needs scratch space",
 }
 
 /// Copy up to limit bytes from the current file position to stdout or stderr.
@@ -122,7 +122,7 @@ export fn copy_file_to_stream(file: mut host.FileAccess, output: ref host.Stream
     if !host.file_can_read(file) { fail CopyError.NoReadRight }
     let handle = host.stream_handle(output)
     if !host.can_write(output) or (handle != 1 and handle != 2) { fail CopyError.NoOutputRight }
-    if limit > 0 and scratch.len == 0 { fail CopyError.EmptyScratch }
+    if limit > 0 and scratch.len == 0 { fail CopyError.CopyNeedsScratch }
     mut copied: u64 = 0
     while copied < limit {
         let remaining = limit - copied

@@ -11,7 +11,7 @@ pub error Error {
     include room_error.Error,
     InvalidSyntax = "invalid JSON syntax",
     NestingLimit = "JSON nesting limit exceeded",
-    OutOfRange = "JSON number out of range",
+    JsonNumberOutOfRange = "JSON number out of range",
 }
 
 pub enum Kind { Null, Boolean, Number, String, Array, Object }

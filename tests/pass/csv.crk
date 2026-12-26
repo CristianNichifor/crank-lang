@@ -54,7 +54,7 @@ test "no phantom rows for an empty stream or after a newline" {
     let done = try csv.finish(mut next)
     assert(!done.ready)
     let again = csv.finish(mut next) catch |why| {
-        assert(why == csv.Error.Inactive)
+        assert(why == csv.Error.CsvReaderFinished)
         return
     }
     assert(false)

@@ -131,6 +131,27 @@ class ErrorHelp(unittest.TestCase):
                 self.assertEqual((found.code, found.hint), ('E103', 'Write error_message(e) for the text of an error value e.'))
                 self.accepted(OWN + right + '\n' + MAIN)
 
+    def test_an_error_value_where_another_enum_is_expected(self):
+        """No help for a value of an error enum sends the reader to 'as', which converts numbers only."""
+        enums = 'error Narrow { A }\nerror Wide { include Narrow, C }\nerror Other { B }\nfn take(e: Wide) { print(error_name(e)) }\n'
+        on = ('fail, try and return try pass Narrow on as Wide. Elsewhere its type stays: '
+              'take Narrow here, or call a function that fails with Wide.')
+        match = 'One error enum does not convert to another: match on the value and name the variant of {} to use.'
+        for body, hint in (('fn f(why: Narrow) { take(why) }', on),
+                           ('fn f(why: Narrow) { let x: Wide = why print(error_name(x)) }', on),
+                           ('fn f(why: Narrow) -> Wide { return why }', on),
+                           ('fn f(why: Other) { take(why) }', match.format('Wide')),
+                           ('fn f(why: Wide) -> Narrow { return why }', match.format('Narrow')),
+                           ('fn f(why: Narrow) -> i32 { return why }', ''),
+                           ('fn f() { take(3) }', '')):
+            with self.subTest(body=body):
+                found = self.check(enums + body + '\n' + MAIN)
+                self.assertEqual((found.code, found.hint or ''), ('E103', hint))
+        # What the help names compiles.
+        self.accepted(enums + 'fn n() -> Narrow!void { fail Narrow.A }\nfn a() -> Wide!void { return try n() }\n'
+                      'fn b() -> Wide!void { n() catch |why| { fail why } }\n'
+                      'fn c() { a() catch |why| { take(why) } b() catch |why| { take(why) } }\n' + MAIN)
+
     def test_an_error_that_is_returned(self):
         source = OWN + 'fn f() -> Error!i32 { return Error.Own }\n' + MAIN
         hint = self.rejected(source, 'E103', 'Expected i32, found Error')

@@ -3206,6 +3206,7 @@ class Checker(ViewTypes):
         # and lowering left as they were: their recheck would find and write the same again.
         # In a rewritten body a call became another expression, which a second check reads as what it is now.
         self.checked_bodies, self.settled_bodies, self.rewritten = set(), frozenset(), False
+        self.format_chain = None  # the last call of format.write, until its statement is checked (format_calls.splice)
         self.bound_allocator = None  # the allocator_of call that the binding being checked holds
         self.instances = set()
         # Names catch |e| bound in the current function, for E314 after the
@@ -4120,9 +4121,9 @@ class Checker(ViewTypes):
                 distinct_hint = conversion_hint(self, want, got)
                 if distinct_hint is not None:
                     self.fail("E400", f"Expected {self.type_name(want)}, found {self.type_name(got)}", node, distinct_hint)
-            from crank_lang.frontend.error_handlers import text_hint
+            from crank_lang.frontend.error_handlers import error_value_hint
             hint = ("Use try or catch to handle this error union." if got.name == "error"
-                    else text if (text := text_hint(self, want, got)) is not None
+                    else text if (text := error_value_hint(self, want, got, node)) is not None
                     else "Pass a token from task.cancel_token or task.never_cancelled." if want == TASK_CANCEL
                     else "Pass task.sequential() or task.parallel(host)." if want == TASK_EXECUTOR
                     else f"Write view({node.value if node.kind == 'name' else '...'}) to read the bytes of a str." if got == STRING and want.name in _VIEWED_NAMES and want.elem == _BYTE_VIEW.elem
@@ -4639,7 +4640,11 @@ class Checker(ViewTypes):
                     index += 1; continue
                 if n.kind in _FIELD_TAKERS and n.children and (taken := self.field_taken(n)) is not None:
                     body.insert(index, taken); n = taken
-                try: self.stmt(n)
+                try:
+                    self.stmt(n)
+                    if self.format_chain is not None:
+                        from crank_lang.frontend.format_calls import splice
+                        index = splice(self, body, index)
                 except Fault as e:
                     if "catch_follow" in n.attrs and n.value is not None and str(n.value).startswith("@"):
                         self.failed_catches.update((n.attrs["catch_follow"], n.value))
@@ -6337,6 +6342,10 @@ class Checker(ViewTypes):
             from crank_lang.frontend.distinct_types import operation, check_operation
             found = operation(self, n)
             if found is not None: return check_operation(self, n, *found)
+        if "format_pieces" in n.attrs:
+            from crank_lang.frontend.format_calls import expand
+            known = expand(self, n)
+            if known is not None: return known
         callee = n.children[0]
         if "join_of" in n.attrs: self.refuse_join(n)
         if "open_data" in n.attrs: self.refuse_open(n)

@@ -256,6 +256,13 @@ of the operands, which must agree (E103), and N its width in bits.
 | `int.add_carry(a, b, carry)` | `{ value: T, carry: bool }`; `u32` and `u64` only | never |
 | `int.mul_wide(a, b)` | `{ low: T, high: T }`; `u32` and `u64` only | never |
 
+`core:number` has the smaller and the larger of two whole numbers for every integer
+type: `number.min(a, b)` and `number.max(a, b)`. Both take two values of one type, a
+literal takes the type of the other argument (`number.min(text.len, 128)`), and with two
+literals the type comes first (`number.min(i32, -3, 5)`). Each argument is evaluated
+once, and neither function traps. A float is E223. Fixture:
+`tests/pass/number-min-max.crk`.
+
 Counts are at the width of the type: `int.leading_zeros` of a `u16` 1 is 15. A
 literal count or divisor that always traps is E382. `int.truncate` is the only
 conversion that drops bits: `int.truncate(u8, word)` of 0x1234 is 0x34, and an
@@ -2134,7 +2141,7 @@ or a forwarded Allocator); there is no implicit allocator. The `write_stderr` in
 fills exactly the given slice without allocating or reading ahead. Each call
 sets `received` to zero before checking the input right and handle, then adds
 the count from each successful read. An empty slice requires the same authority
-but makes no host read. Early EOF gives `UnexpectedEof`, a host failure gives
+but makes no host read. Early EOF gives `StreamEnded`, a host failure gives
 `InputFailed`, and a denied stream gives `NoInputRight`. On failure the
 stream remains advanced by `received` bytes, available in `into[0..received]`.
 Success means `received == into.len`.
@@ -2915,9 +2922,9 @@ The bundled modules that allocate or write into given space fail with few enums:
 a small module that keeps `core:map` from loading `core:key_map`. Neither enum
 includes the other: a function that tries calls of both modules includes both.
 
-No name is declared by two of these enums, so one error enum may include all of
-them together with `fs.Error`, `io.Error` and `json.Error`. A reason that several
-modules fail with has one declaration in a small module that they include:
+No name is declared by two public error enums of `core:`, so one error enum may
+include any of them together (`tests/test_core_error_names.py`). A reason that several modules fail with
+has one declaration in a small module that they include:
 
 | Module | Variant | Included by |
 | --- | --- | --- |
@@ -2928,7 +2935,7 @@ modules fail with has one declaration in a small module that they include:
 | `core:missing_key_error` | `KeyNotFound` `key not found` | `key_error`, `ordered_map` |
 
 `json.Error.NoRoom` and `format.Error.NoRoom` are thus two spellings of one
-variant, and an enum may include both. `parse.Error.Empty` (`empty input`) is
+variant, and an enum may include both. `parse.Error.EmptyInput` (`empty input`) is
 another failure and stays apart. Fixtures: `tests/pass/*-errors.crk`.
 
 Other built-in functions fail with one of these enums: `closure_in` and `native_allocator` with
@@ -4387,6 +4394,29 @@ once `out` can grow no more, and `out` keeps that capacity.
 A `str` is described in quotes; its bare bytes are `buffer.append(mut out, text)`.
 A program that does not import the module emits no code from it.
 
+`write(mut out, "line {}: {}\n", a, b)` makes such a chain of writes with one call. `out` is
+a `Writer` or a `Buffer(u8)`; another target is E103.
+
+- The format is a string literal (E340), read when compiling. `{}` stands for the next
+  argument, `{{` and `}}` write one brace, and nothing else may stand in braces (E342).
+  There is one argument for each `{}` (E341). Columns are written with the `padded_*` calls.
+- `{}` writes an integer of any type in decimal (a `u8` too, so `'a'` is `97`), `f32` and
+  `f64` in their shortest form as `print` does, a `bool`, the bytes of a `str`, `[]u8`,
+  `[N]u8`, `Buffer(u8)` or `text.Text` as they are, and any other type by its
+  `format.Describe`. A type without one is E343. In a generic function a `T: format.Describe`
+  is always written by `describe`, so there a `str` has quotes.
+- It is a call: the arguments are evaluated once, from left to right, before anything is
+  written, and are borrowed as those of any call. A view of the target is refused (E112, E172).
+- It fails with what the writes fail with: `format.Error` for a `Writer`, `mem.Error` for a
+  `Buffer(u8)`, and `format.AppendError` for a `Buffer(u8)` when an argument uses `Describe`.
+  After a failure the target holds the pieces before the one that failed, where each text
+  between placeholders and each argument is a piece. Of the failed piece it holds nothing,
+  except that a `describe` that fails halfway leaves in a `Writer` what it had written.
+- It allocates nothing but the growth of the `Buffer(u8)`, in the allocator of that buffer.
+  `try format.write(...)` compiles to the calls a person would write.
+
+`format.write` is no function value (E710). See [format.write](docs/reference/format-write.md).
+
 ## Text parsing library
 
 `core:parse` turns text into a value without allocation:
@@ -4396,20 +4426,20 @@ implements the trait `Parse { fn from_text(text: []u8) -> Error!Self }` for it.
 
 - The whole text is the value. White space, `_`, and the prefixes `0x` and `0b`
   are bad characters; numbers are decimal.
-- `Error` is `Empty` (no bytes), `BadCharacter` (not a value of that kind, which
-  includes a text that stops early, such as `-` or `1e`) or `OutOfRange` (a
+- `Error` is `EmptyInput` (no bytes), `BadCharacter` (not a value of that kind, which
+  includes a text that stops early, such as `-` or `1e`) or `NumberOutOfRange` (a
   well-formed number the type cannot hold). `BadCharacter` wins: `999x` as a
-  `u8` is not `OutOfRange`.
+  `u8` is not `NumberOutOfRange`.
 - Integers are an optional `+` or `-` and digits. Leading zeros are allowed. A
   sign is accepted for unsigned types too, where `-0` is 0 and `-1` is
-  `OutOfRange`.
+  `NumberOutOfRange`.
 - `bool` is exactly `true` or `false`.
 - Floats are an optional sign, digits, optionally `.` and digits, optionally
   `e` or `E`, a sign and digits; `inf` with an optional sign; or `nan`. The
   result is the nearest value of the type, ties to even, for a text of any
   length, with the same bits on every backend (a NaN's are unspecified). `f32`
   is rounded once, not through `f64`. A finite text that rounds past the largest
-  finite value is `OutOfRange`; one that rounds to zero is zero with its sign.
+  finite value is `NumberOutOfRange`; one that rounds to zero is zero with its sign.
 
 What `print` writes for a supported value parses back to that value. Importing
 the module costs the code of the parsed types only: programs that parse no
@@ -4422,7 +4452,7 @@ record unchanged. Failure writes `offset: usize` (zero-based bytes from the
 start of text), `at_end: bool` (offset equals text.len) and `found: u8` (the
 byte at offset, or zero at end). Empty input points to the end. BadCharacter
 points to the first non-digit after the optional sign, or the end for a lone
-sign. OutOfRange points to the minus sign for negative values or the first
+sign. NumberOutOfRange points to the minus sign for negative values or the first
 digit that puts the prefix above limit. No input borrow survives in the
 record. See [error context](docs/reference/error-context.md).
 
@@ -4431,8 +4461,8 @@ parse.DecimalDetail) -> parse.Error!i64` accepts signed decimal integers
 in the inclusive interval from `lower` through `upper`. Success leaves the
 record unchanged. Failure copies the same fields as `unsigned_decimal`.
 Syntax errors take precedence, with the same Empty and BadCharacter
-locations. For well-formed input, an empty interval gives OutOfRange at
-the end. Otherwise OutOfRange points to byte zero if the sign (including
+locations. For well-formed input, an empty interval gives NumberOutOfRange at
+the end. Otherwise NumberOutOfRange points to byte zero if the sign (including
 an implicit plus) excludes the interval, to the first digit that puts the
 magnitude above the allowed maximum for that sign, or to the end if the
 magnitude falls short.
@@ -4546,7 +4576,7 @@ does not load the numeric parser or its floating-point tables.
   `InvalidSyntax`. Negative zero converts to zero for both integer types.
   Floating-point reads round once to the target precision, ties to even.
   `read_f32` does not pass through `f64`. Underflow preserves the sign of
-  zero. Overflow of any target type fails with `OutOfRange`. Syntax
+  zero. Overflow of any target type fails with `JsonNumberOutOfRange`. Syntax
   validation alone imposes no numeric range limit.
 - `write_i64(value, mut out)` and `write_u64(value, mut out)` write decimal
   digits with a leading minus for negative values and return the byte count.
@@ -4555,7 +4585,7 @@ does not load the numeric parser or its floating-point tables.
   finite JSON number that reads back with identical bits at the original
   precision. Negative zero is written as `-0`. A 24-byte slice is sufficient
   for either width. Success returns the number of bytes written and leaves
-  the remaining bytes unchanged. NaN and infinities fail with `OutOfRange`
+  the remaining bytes unchanged. NaN and infinities fail with `JsonNumberOutOfRange`
   and insufficient capacity fails with `NoRoom`. Errors leave the entire
   output unchanged.
 
@@ -4614,12 +4644,12 @@ rights. Derivation does not change `Host` layout or minting.
 borrows the destination exclusively and fills it entirely from the host
 random source, without Crank allocation or any change to the slice length.
 An authorized empty request succeeds without contacting the host. Missing
-rights fail with `PermissionDenied` before touching memory, even for an empty
+rights fail with `RandomNotAllowed` before touching memory, even for an empty
 request. The wrapper issues requests of at most 65,536 bytes, stopping at the
 first failure. No successful short fill or replacement source is allowed.
 On provider failure the requested bytes are unspecified; bytes outside the
-slice remain unchanged. `PermissionDenied` also covers explicit provider
-refusal, `Unavailable` an absent or unsupported provider, and `Failed` other
+slice remain unchanged. `RandomNotAllowed` also covers explicit provider
+refusal, `RandomUnavailable` an absent or unsupported provider, and `Failed` other
 provider failures.
 
 Reachable calls to `fill` use the `random` permission and are host I/O effects
@@ -4648,7 +4678,7 @@ alternative order. No UTF-8 validation or decoding is performed.
 literal pattern for the input bytes. It prefixes each byte in `\.*+?[]^$()|{}-`
 with a backslash and copies every other byte unchanged. The result is the
 written prefix length. Bytes beyond that prefix remain unchanged. Each byte
-costs one atom, so inputs over 64 bytes fail with `TooLarge` before the
+costs one atom, so inputs over 64 bytes fail with `RegexTooLarge` before the
 output size check. Insufficient capacity fails with `NoRoom`. Both failures
 leave the entire output unchanged. Escaping takes linear time and fixed
 storage with no allocation or host effects.
@@ -4706,7 +4736,7 @@ The optional anchors `^` and `$` require strict input boundaries for their
 own alternative. If there is a separator, each alternative must contain at
 least one consuming atom. The 64-atom limit applies across all alternatives.
 `regex.Error` is `Malformed` for invalid syntax, `Unsupported` for unsupported
-constructs, and `TooLarge` above 1024 pattern bytes or 64 consuming atoms.
+constructs, and `RegexTooLarge` above 1024 pattern bytes or 64 consuming atoms.
 Grouping, counted repetition, shorthand classes and captures are
 outside this slice.
 

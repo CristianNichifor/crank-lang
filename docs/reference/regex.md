@@ -81,7 +81,7 @@ test "literal alternatives" {
 ```
 
 Each input byte contributes one atom. The function checks the 64-byte
-input limit (`TooLarge`) before output capacity (`NoRoom`). Either error
+input limit (`RegexTooLarge`) before output capacity (`NoRoom`). Either error
 leaves the entire output unchanged. A 128-byte buffer suffices for every
 accepted input. Empty input writes zero bytes and yields the empty pattern.
 
@@ -239,7 +239,7 @@ non-UTF-8 data.
 
 ## Limits and errors
 
-- `TooLarge` rejects patterns above 1024 raw bytes or 64 consuming atoms.
+- `RegexTooLarge` rejects patterns above 1024 raw bytes or 64 consuming atoms.
 - `Malformed` rejects an unescaped quantifier without an atom, a second
   quantifier, a misplaced anchor, an unmatched or empty class, a descending
   range, an unescaped hyphen outside a range within a class, and a trailing

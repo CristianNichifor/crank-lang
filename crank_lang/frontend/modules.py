@@ -1042,6 +1042,14 @@ class ModuleLoader:
                 module, symbols, package_only, scope = namespaces.get("task", ("task", {}, frozenset(), ""))
                 namespaces["task"] = module, {**symbols, **self.compiler_enum("task")}, package_only, scope
         else: task_enum, task_traits = False, frozenset()
+        # A file that calls format.write needs what the calls are made of (format_calls.py); no name is bound.
+        writers = {}
+        for namespace, (module, symbols, *_) in namespaces.items():
+            if module != "core:format" or not re.search(rf"\b{namespace}\s*\.\s*write\b", source): continue
+            helpers = self.real(BUNDLED_CORE / f"format_write{SOURCE_SUFFIX}")
+            if path == helpers: continue
+            self.unnamed_imports.add(helpers)
+            writers[namespace] = symbols, self.visit(helpers), self.visit(BUNDLED_CORE / f"text{SOURCE_SUFFIX}")
         self.scopes[str(path)] = namespaces, imported
         mapping = {**imported, **renamed}
         def qualified(namespace, member, token):
@@ -1127,6 +1135,10 @@ class ModuleLoader:
                 check_local(n)
             # Only these four kinds can spell a namespace; every other node is just walked.
             if kind in _NAMESPACE_KINDS:
+                if (writers and kind == "call" and n.children[0].kind == "member" and n.children[0].value == "write"
+                        and n.children[0].children[0].kind == "name" and n.children[0].children[0].value in writers):
+                    from crank_lang.frontend.format_calls import attach
+                    attach(n, *writers[n.children[0].children[0].value])
                 if kind == "call" and n.children[0].kind == "member" and n.children[0].value == "location":
                     member = n.children[0]
                     owner = member.children[0]

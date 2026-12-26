@@ -5,7 +5,7 @@ type Percent { raw: u8 }
 impl parse.Parse for Percent {
     fn from_text(text: []u8) -> parse.Error!Percent {
         let raw = try parse.value(u8, text)
-        if raw > 100 { fail parse.Error.OutOfRange }
+        if raw > 100 { fail parse.Error.NumberOutOfRange }
         return Percent { raw }
     }
 }
@@ -14,9 +14,9 @@ impl parse.Parse for Percent {
 fn code(comptime T: Type, text: str) -> i32 where T: parse.Parse {
     parse.value(T, view(text)) catch |e| {
         match e {
-            parse.Error.Empty { return 1 }
+            parse.Error.EmptyInput { return 1 }
             parse.Error.BadCharacter { return 2 }
-            parse.Error.OutOfRange { return 3 }
+            parse.Error.NumberOutOfRange { return 3 }
         }
     }
     return 0

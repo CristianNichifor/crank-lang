@@ -114,8 +114,8 @@ let fixed = try siphash.secret([16]u8 { repeat 7 })             // in a test
 - **Zero key**: `fresh` fills and builds in one call, so a program cannot forget
   the fill. `siphash.secret(bytes)` fails for all zeros (`ZeroKey`) and for any
   length but 16. It cannot see that another constant is public: review must.
-- **No randomness**: `fresh` returns the errors of `random.fill` (`Unavailable`,
-  `PermissionDenied`, `Failed`). There is no fallback; a server stops. The import
+- **No randomness**: `fresh` returns the errors of `random.fill` (`RandomUnavailable`,
+  `RandomNotAllowed`, `Failed`). There is no fallback; a server stops. The import
   `env.random_fill` appears only in a program that calls `fresh` (checked on both
   Wasm backends), and `siphash.hash` builds in a freestanding module.
 - **Order**: insertion order until the first removal, as in `core:map`. It never

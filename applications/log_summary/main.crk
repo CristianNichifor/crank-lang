@@ -187,7 +187,7 @@ fn malformed_row(row: mut []u8, bad: Malformed) -> format.Error!usize {
     match bad.why {
         // core:parse cannot say which field it was given.
         entry.Error.BadCharacter { try format.text(mut out, "duration: ") }
-        entry.Error.OutOfRange { try format.text(mut out, "duration: ") }
+        entry.Error.NumberOutOfRange { try format.text(mut out, "duration: ") }
         _ {}
     }
     try format.text(mut out, error_message(bad.why))

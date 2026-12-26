@@ -50,7 +50,7 @@ timeout separately.
 Incoming heads and declared lengths exceeding caller storage give
 `HeadLimit` and `BodyLimit`. An outgoing head that cannot fit gives
 `NoRoom`. The [head writer](http-write.md) and [parser](http.md) document
-which bytes they take. Malformed framing and informational replies give `Invalid`.
+which bytes they take. Malformed framing and informational replies give `InvalidHead`.
 Chunked messages, CONNECT and expectations have
 [errors of their own](http.md#refusals). Unexpected EOF and other
 network errors propagate from `core:net`. On failure discard the

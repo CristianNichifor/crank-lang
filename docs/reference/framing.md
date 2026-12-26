@@ -23,8 +23,8 @@ fn main(system: host.Host) -> framing.Error!void {
 ```
 
 Clean EOF before a header gives `None`. An empty message gives `Some(0)`.
-EOF inside a header or payload gives `Truncated` and the buffer can hold a
-partial payload. If the declared length exceeds the buffer, `TooLarge`
+EOF inside a header or payload gives `FrameTruncated` and the buffer can hold a
+partial payload. If the declared length exceeds the buffer, `FrameTooLarge`
 leaves the payload unread. End the exchange on these errors. After a
 failed write the peer may have received a prefix, so retrying can corrupt
 the stream. Keep one writer for each stream for the whole message.
@@ -40,6 +40,6 @@ storing the whole payload. For example, a seven-byte scratch buffer can
 skip a 1,024-byte payload with a limit of 1,024. The call returns the
 number of payload bytes skipped in `Some`, or `None` at clean EOF. It leaves
 the next header untouched. The limit applies to the declared payload size.
-An oversized message gives `TooLarge`. A nonempty message within the limit
-needs at least one byte of scratch space or the call gives `EmptyScratch`.
+An oversized message gives `FrameTooLarge`. A nonempty message within the limit
+needs at least one byte of scratch space or the call gives `FrameNeedsScratch`.
 Both errors consume just the header. End the exchange on either error.

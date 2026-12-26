@@ -63,6 +63,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 | Submit native jobs from C | [Scoped team example](../tools/checks/native_team/README.md) | C11 hosts on POSIX and Windows can submit, cancel and join bounded batches of scalar calls to a pure Crank export. |
 | Limit a wait for input | [File read deadlines](design/threads-and-task-io.md#file-read-deadlines) | Use `--file-read-deadlines` alone for eligible single reads or combine it with `--parallel-file-reads --threads 2` for a checked group. A syscall can outlast the deadline. |
 | Compare and hash records | [Generic bounds](reference/generic-data-contract.md) · [Derived hashing](reference/derived-hash.md) | Field-derived ordering and hashing require equality and matching field implementations. |
+| Write a line of text | [One call](reference/format-write.md) | The format is a literal, checked when compiling. The target is a buffer or caller storage. |
 | Print a record or enum | [Derived descriptions](reference/derived-describe.md) | Each field needs a compatible description. The caller supplies writer scratch space. |
 | Locate a configuration error | [Error context](reference/error-context.md) · [Validator](../examples/config-location.crk) | Lines and byte columns start at one. The absolute byte offset starts at zero. |
 | Validate UTF-8 across chunks | [Streaming validator](reference/utf8.md#validate-a-stream-and-count-scalar-values) · [Count example](../examples/utf8-count.crk) | A split sequence can continue in the next chunk. Finish the stream to detect incomplete input. |
@@ -107,6 +108,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Borrowed dispatch](reference/borrowed-dispatch.md)
 - [Deriving a hash from fields](reference/derived-hash.md)
 - [Describing records and enums](reference/derived-describe.md)
+- [Writing text with `format.write`](reference/format-write.md)
 - [Translating typed errors](reference/error-translation.md)
 - [Function effect summaries](reference/function-effects.md)
 - [Wrapping and saturating arithmetic on integer vectors](reference/simd-int.md)
@@ -285,6 +287,7 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [Generics: inference, integer parameters, dyn, closures, code size](design/generics-design.md)
 - [Handles, boxes and stored views](design/handles-design.md)
 - [Review of three idea texts (December 2026)](design/ideas-review-2026-12.md)
+- [`if` as a value](design/if-value-design.md)
 - [Interop, phase 5: full C interop and library packages at zero overhead](design/interop-design.md)
 - [Keyed table hash: the seed of core maps](design/keyed-hash.md)
 - [Language direction: what to take, what to refuse, how to replace code step by step](design/language-direction.md)
@@ -292,6 +295,8 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [A listener: services that stay up](design/listener-design.md)
 - [Memory: allocators, bounds, profiles and failure](design/memory-design.md)
 - [Module interfaces: check a module against its imports, not their source](design/module-interfaces-design.md)
+- [`match` on text](design/text-match-design.md)
+- [Passing on a narrower error](design/narrow-errors-design.md)
 - [Network capabilities, first slices](design/network-capabilities.md)
 - [Numerics: integers, floats, conversions and SIMD](design/numerics-design.md)
 - [Kind of an open file](design/open-file-kind.md)

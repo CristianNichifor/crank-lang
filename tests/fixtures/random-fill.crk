@@ -4,8 +4,8 @@ import "base:mem"
 
 fn status(access: ref core_host.RandomAccess, into: mut []u8) -> i32 {
     random.fill(access, mut into) catch |why| {
-        if why == random.Error.PermissionDenied { return -5 }
-        if why == random.Error.Unavailable { return -2 }
+        if why == random.Error.RandomNotAllowed { return -5 }
+        if why == random.Error.RandomUnavailable { return -2 }
         if why == random.Error.Failed { return -1 }
         return -99
     }

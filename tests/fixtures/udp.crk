@@ -6,7 +6,7 @@ fn exchange(socket: mut udp.Socket) -> udp.Error!i32 {
     mut heap = system_allocator()
     let large = buffer.fill(mut heap, 65508, 0 as u8) catch return 9
     udp.send(mut socket, view(large)) catch |why| {
-        if why != udp.Error.TooLarge { fail why }
+        if why != udp.Error.DatagramTooLarge { fail why }
         return try packets(mut socket)
     }
     return 10
@@ -18,7 +18,7 @@ fn packets(socket: mut udp.Socket) -> udp.Error!i32 {
     if try udp.receive(mut socket, mut bytes[0..0]) != 0 { return 11 }
     try udp.send(mut socket, "next")
     let n = udp.receive(mut socket, mut bytes) catch |why| {
-        if why != udp.Error.TooLarge { fail why }
+        if why != udp.Error.DatagramTooLarge { fail why }
         if bytes[0] != 7 { return 12 }
         let count = try udp.receive(mut socket, mut bytes)
         if count != 4 { return 13 }

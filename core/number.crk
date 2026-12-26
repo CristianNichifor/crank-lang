@@ -1,5 +1,37 @@
 module core.number
 
 // int.checked_add, int.checked_sub and int.checked_mul: the exact result is
-// outside the type. int.convert: the value is outside the target type. parse.Error.OutOfRange is the same for a number in a text.
+// outside the type. int.convert: the value is outside the target type.
+// parse.Error.NumberOutOfRange is the same for a number in a text.
 pub error Error { Overflow = "integer overflow" }
+
+// The whole numbers, of every width; another type is E223 at the call. A bound
+// gives T no operators, so the comparisons are in functions without one.
+pub trait Integer {}
+impl Integer for i8 {}
+impl Integer for i16 {}
+impl Integer for i32 {}
+impl Integer for i64 {}
+impl Integer for u8 {}
+impl Integer for u16 {}
+impl Integer for u32 {}
+impl Integer for u64 {}
+impl Integer for usize {}
+
+fn lower(comptime T: Type, a: T, b: T) -> T {
+    mut found = a
+    if b < found { found = b }
+    return found
+}
+
+fn higher(comptime T: Type, a: T, b: T) -> T {
+    mut found = a
+    if b > found { found = b }
+    return found
+}
+
+/// The smaller of two whole numbers of one type.
+pub fn min(comptime T: Type, a: T, b: T) -> T where T: Integer { return lower(a, b) }
+
+/// The larger of two whole numbers of one type.
+pub fn max(comptime T: Type, a: T, b: T) -> T where T: Integer { return higher(a, b) }

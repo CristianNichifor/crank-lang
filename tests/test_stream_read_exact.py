@@ -40,7 +40,7 @@ class ExactReadTests(unittest.TestCase):
                         self.assertEqual(reader.submit(child.stdout.read, 7).result(timeout=10), b"\0ab1234")
                         child.stdin.close()
                         self.assertEqual(reader.submit(child.stdout.read).result(timeout=10),
-                                         b"ExactReadError.UnexpectedEof 2\nxy")
+                                         b"ExactReadError.StreamEnded 2\nxy")
                         self.assertEqual(child.wait(timeout=10), 0, child.stderr.read())
                     finally:
                         # Release the backend process even if the CLI has already exited.
@@ -54,7 +54,7 @@ class ExactReadTests(unittest.TestCase):
             with self.subTest(backend=backend):
                 run = subprocess.run(command(backend), capture_output=True, input=b"", timeout=30)
                 self.assertEqual(run.returncode, 0, run.stderr)
-                self.assertEqual(run.stdout, b"ready\nExactReadError.UnexpectedEof 0\n")
+                self.assertEqual(run.stdout, b"ready\nExactReadError.StreamEnded 0\n")
 
     def test_host_failure_preserves_prefix_and_stops_reading(self):
         # The host controls the short-read boundaries and checks every requested length.

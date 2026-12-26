@@ -1,0 +1,41 @@
+import "core:number"
+
+// Every width, at both ends of its range, in either order and for equal values.
+fn ordered(comptime T: Type, low: T, high: T) where T: number.Integer {
+    assert_equal(number.min(low, high), low)
+    assert_equal(number.min(high, low), low)
+    assert_equal(number.max(low, high), high)
+    assert_equal(number.max(high, low), high)
+    assert_equal(number.min(low, low), low)
+    assert_equal(number.max(high, high), high)
+}
+
+fn next(count: mut i32) -> i32 {
+    count += 1
+    return count
+}
+
+fn main() {
+    ordered(int.min_value(i8), int.max_value(i8))
+    ordered(int.min_value(i16), int.max_value(i16))
+    ordered(int.min_value(i32), int.max_value(i32))
+    ordered(int.min_value(i64), int.max_value(i64))
+    ordered(int.min_value(u8), int.max_value(u8))
+    ordered(int.min_value(u16), int.max_value(u16))
+    ordered(int.min_value(u32), int.max_value(u32))
+    ordered(int.min_value(u64), int.max_value(u64))
+    ordered(int.min_value(usize), int.max_value(usize))
+    ordered(-1 as i8, 0)
+    ordered(-2 as i64, -1)
+    // The sign decides for a signed type, and the highest bit is no sign for an unsigned one.
+    ordered(127 as u8, 128)
+    ordered(9223372036854775807 as u64, 9223372036854775808)
+
+    // A literal takes the type of the other argument, on either side.
+    let data = [5]u8 { 1, 2, 3, 4, 5 }
+    print(number.min(data.len, 128), number.max(8, data.len), number.min(i32, -3, 5))
+    // Each argument is evaluated once, from left to right.
+    mut count: i32 = 0
+    print(number.max(next(mut count) * 10, next(mut count)), count)
+    print(number.min(count, number.min(7, -7)), number.max(count, number.max(7, -7)))
+}
