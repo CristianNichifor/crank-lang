@@ -74,20 +74,22 @@ fn write_comment(out: mut Buffer(u8), page: mut Page, source: []u8, comment: lex
     try buffer.append(mut out, source[comment.start..comment.end])
 }
 
-pub fn print_all(code: lexer.Code, marks: []roles.Role, crlf: bool) -> mem.Error!Buffer(u8) {
+pub fn print_all(code: ref lexer.Code, marks: []roles.Role, crlf: bool) -> mem.Error!Buffer(u8) {
     mut heap = system_allocator()
     mut out = try buffer.reserve(u8, mut heap, code.source.len + code.source.len / 8 + 16)
     mut page = Page { crlf, open: 0, line: 0, started: false }
     mut comment: usize = 0
-    for at in 0..code.tokens.len {
-        let token = code.tokens[at]
-        while comment < code.comments.len and code.comments[comment].start < token.start {
-            try write_comment(mut out, mut page, code.source, code.comments[comment])
+    let tokens = view(code.tokens)
+    let comments = view(code.comments)
+    for at in 0..tokens.len {
+        let token = tokens[at]
+        while comment < comments.len and comments[comment].start < token.start {
+            try write_comment(mut out, mut page, code.source, comments[comment])
             comment += 1
         }
         if token.kind == lexer.Kind.End { break }
-        if !page.started or page.line != token.line { try begin(mut out, mut page, token.line, closers_at(code.tokens, at)) }
-        else if gap(code.tokens[at - 1], token, marks[at - 1], marks[at]) == 1 { try buffer.push(mut out, ' ') }
+        if !page.started or page.line != token.line { try begin(mut out, mut page, token.line, closers_at(tokens, at)) }
+        else if gap(tokens[at - 1], token, marks[at - 1], marks[at]) == 1 { try buffer.push(mut out, ' ') }
         try buffer.append(mut out, code.source[token.start..token.end])
         if words.opens(token.word) { page.open += 1 }
         if words.closes(token.word) and page.open > 0 { page.open -= 1 }

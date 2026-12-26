@@ -5,23 +5,23 @@ compiler = "crank sha256:f25b4f654dade49faa574520cb869ee077d9e803246d7eb63d82a8d
 [[root]]
 name = "syntax"
 path = "syntax"
-tree = "sha256:5367b89aa8de3ad7a5da78628bc2b0c09befae5350d2d88c84e3f9ad995da974"
+tree = "sha256:40e1e71c7afc96ee1c8366a577c0e429d67adbe0e41fa1d580f1c5d58eef9a4d"
 files = [
   ["catches.crk", "sha256:f81f261bc5fc2d8112e425ae3cb650f026f2d9caf28e2fd943016fc26ef9a039"],
   ["constants.crk", "sha256:0333b1e37976fe366507e0bae37999472d458150ad81edbb92489f33517ca12e"],
   ["declarations.crk", "sha256:f304cd1bae03366eac77fb8ca60f03e64e176957451ddfb112dd30b04d2524ed"],
-  ["layout.crk", "sha256:4dadd469cfa775959247582122bf812f5e9d682d68036899ee45338c95ae51c1"],
-  ["lexer.crk", "sha256:a575779ad5225ebd9d8ed7bd6e3ac4795c56f01519e7dc0390058da368b45289"],
+  ["layout.crk", "sha256:6c108d55668ba0b416542deb77f0318213eac24c0a5d6f1bfc6a1ad4c5c6adde"],
+  ["lexer.crk", "sha256:e4181a97de77ebaff46bb106a853d78b99df7542a75b34a3e68a6c3445afacef"],
   ["linear.crk", "sha256:013be7670ba8c36f1130d97efe4f031bbef0140adcd8bbce3a9bc2e5c01fb040"],
   ["messages.crk", "sha256:cd6931e8f0785ea8c0741c1110865e94cd110052f802049d095ca446589297e7"],
   ["numbers.crk", "sha256:4ba09cd7cb10ae3eaac5f6720f70752ce5b7a41576b041b753f3205d3f3c533e"],
-  ["parser.crk", "sha256:78c63c33099e9bc3f370fb14cf9c3b550533caaf834c8bbf586aab71db0883c1"],
+  ["parser.crk", "sha256:eb77376ece861bb00e1ba7a79a1d182c95233ac6fc1a11e298b7b032c513454b"],
   ["refusal.crk", "sha256:3471b7bfacd34cd013f0e967b1ee24211aeb3f293d059f80012aeec11a63a0e8"],
   ["roles.crk", "sha256:c2a323af519cd3330008ed93aee3040912b211b71c803d78019ea32ede7b957e"],
-  ["source.crk", "sha256:af95f75809586dbd59cea6243dedfb30e8ae3d1a0c3c3ef0e111e8b65da777f5"],
+  ["source.crk", "sha256:34a38435b310631565b56adbdaee0470d5c43d76c9e8c832102b4efae055c897"],
   ["strings.crk", "sha256:bf33d0b3f3cfad04870abf1b28e89ba916660147b6db0a0d2af6ad67ae0fc3d9"],
   ["traits.crk", "sha256:67b47a1017a0065be2fdd658b53155c318e3401b6cb4c0712017825d7b6ad692"],
-  ["tree.crk", "sha256:b7550467f82f28b973d4bd7a40a78992769c0d5cc52b283bf4477c21aa406721"],
+  ["tree.crk", "sha256:3c9e89340ea017888bb200ba5637c549a583d6a17c9dd6f9d132bc10de842eb0"],
   ["types.crk", "sha256:2cbd577b2d4673fa6f1e9f34132fd3635a66e6821cf99b72644ecca3bdb17d17"],
   ["words.crk", "sha256:f04a8073578c1d90a87524aa688a5c15af03de32154f3d3b3c9f6d9538610a2f"],
 ]

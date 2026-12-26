@@ -70,9 +70,8 @@ fn format_plain(source: []u8, crlf: bool) -> mem.Error!Outcome {
             lexer.Error.OutOfMemory { fail mem.Error.OutOfMemory }
         }
     }
-    let tokens = view(scanned.tokens)
-    let comments = view(scanned.comments)
-    mut p = try parser.new(lexer.Code { source, tokens, comments })
+    let code = lexer.Code { source, tokens: ref scanned.tokens, comments: ref scanned.comments }
+    mut p = try parser.new(code)
     // A name in a table is always valid, so memory is all that can run out here.
     mut names = constants.none() catch fail mem.Error.OutOfMemory
     let root = read(mut p, mut names) catch |stopped| {
