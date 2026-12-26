@@ -226,6 +226,7 @@ def keep(store):
     """Make store keep the lowered program of each module from its next check on."""
     store.keep_lowered = Keeping()
     store.modules.clear()
+    store.modules_checked = False
     return store
 
 
@@ -285,6 +286,7 @@ def lowered_program(store, verified=False):
 
 def join(store):
     """The ProgramIR of the program of store, from its kept modules."""
+    if not store.modules_checked: raise Unsupported("no successful module check")
     _settle(store)
     modules = _modules(store)
     entry = modules[-1]

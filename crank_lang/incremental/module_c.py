@@ -357,7 +357,7 @@ def keep(store):
 
 
 def emit(store, profile="hosted", verified=False):
-    """The C bundle of the checked program of store, as a clean build writes it; None if its modules cannot be joined.
+    """The C bundle of the current checked program, or None when a fresh build must answer.
 
     The caller has checked the store (program_join.check_program). Nothing is kept of a request that fails."""
     ir = program_join.lowered_program(store)
