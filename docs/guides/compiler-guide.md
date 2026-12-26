@@ -172,9 +172,9 @@ store.crk:267:29: error[E101]: Unknown name 'missing'
 - `--watch-compiler incremental` opts into keeping checked and lowered
   modules between saves on hosted Linux builds. Scalar builds can also reuse
   emitted C function bodies. The compiler falls back to a fresh build for
-  source errors and for unsupported modules or options, such as foreign inputs,
-  `--verify-ir` and memory limits. The IR and layout reports use the session's
-  internal numbering and can differ from the reports of a fresh build.
+  source errors and for unsupported modules or options, such as task deadlines,
+  foreign inputs, `--verify-ir` and memory limits. The IR and layout reports use
+  the session's internal numbering and can differ from the reports of a fresh build.
 - `--cache`, `--reproduce-check`, `--emit c`, the freestanding profile and all
   options for Wasm are refused.
 - Windows does not replace a program that runs. The round then fails and names

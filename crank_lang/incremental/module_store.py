@@ -176,6 +176,10 @@ class ModuleStore:
         else:
             if _WHOLE.search(source) and (found := _WHOLE.search(_COMMENT.sub("", source))): raise WholeProgram(found[1])
             program = self.parsed[path] = self._parse(path)
+            if self.keep_lowered is not None and "cancel_after" in source:
+                # A deadline in one module changes the lowering of task helpers in every module.
+                from crank_lang.frontend.task_forms import _sets_deadline
+                if _sets_deadline(program): raise WholeProgram("task deadline")
             if any(_FOREIGN & node.attrs.keys() for node in program.children): raise WholeProgram("C interface")
             spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
         return self._follow(path, spellings, loader)
