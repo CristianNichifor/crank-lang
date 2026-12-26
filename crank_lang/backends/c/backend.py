@@ -138,9 +138,9 @@ def clang_wasm_stack(emitter, *, optimize, memory_limit=None, memory_pages=None)
     recursive = {name for name, fn in emitter.ir.functions.items()
                  if emitter.linkage_facts(fn)[1] > RECURSION_STACK_NODES and emitter.cycle_member(name) and not shallow(fn)}
     if not recursive: return STACK_TOP
-    from crank_lang.semantics.host_uses import HostUses, library_roots
+    from crank_lang.semantics.host_uses import library_roots
     # An imported module can hold recursion that this program never calls.
-    called = HostUses(emitter.ir).reachable(library_roots(emitter.ir)[1])
+    called = emitter.host_uses().reachable(library_roots(emitter.ir)[1])
     return STACK_TOP if recursive.isdisjoint(called) else DEBUG_RECURSION_STACK
 
 def wasm_stack_report():
@@ -447,9 +447,9 @@ class _Survey:
         self.add(ir.functions)
         return any(self.functions[name][1] for name in ir.functions)
 
-    def without_unused_arena(self, ir):
+    def without_unused_arena(self, ir, graph=None):
         """backend_arena.without_unused_arena(ir), judged from the survey."""
-        reached = reached_program(ir)
+        reached = reached_program(ir, graph=graph)
         self.add(reached.functions)
         rows = [self.functions[name] for name in reached.functions]
         # A function with an arena type that neither makes nor borrows the heap has an arena of its own.
@@ -475,23 +475,30 @@ class _Survey:
             if row is None or row[0] is not function or row[5]: yield function
 
 
-def without_unused_library(ir):
+def without_unused_library(ir, graph=None, *, preserve_frontend_roots=False):
     """The program without the functions of core: that neither an entry nor another function of the program reaches.
 
     What is left of them after the check are impls, which are found by their type. An unused function
     of the program itself stays, with all that it calls. Returns ir itself without an entry.
     """
     if "main" not in ir.functions and not ir.tests and not ir.exports: return ir
-    library = [name for name, fn in ir.functions.items() if fn.attrs.get("core_module")]
+    library = {name for name, fn in ir.functions.items() if fn.attrs.get("core_module")}
+    if preserve_frontend_roots:
+        # Checker.bodies retains trait methods, constant functions and key policies before lowering.
+        library -= {name for name in library if ir.functions[name].attrs.get("module_id") == 0
+                    or not ir.functions[name].attrs.keys().isdisjoint(("trait_impl", "trait_dispatch", "constant"))}
+        for record in ir.records.values():
+            library -= {record.attrs.get("key_policy_hash"), record.attrs.get("key_policy_equal")}
     if not library: return ir
     from crank_lang.semantics.host_uses import HostUses
     callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get("callback")]
-    graph = HostUses(ir)
-    reached = graph.reachable([*(ir.functions.keys() - set(library)), *callbacks])
-    unused = set(library) - reached
+    graph = graph or HostUses(ir)
+    reached = graph.reachable([*(ir.functions.keys() - library), *callbacks])
+    unused = library - reached
     if not unused: return ir
     return replace(ir, functions={name: fn for name, fn in ir.functions.items() if name not in unused},
-                   task_functions=ir.task_functions - unused, made_records=graph.made_in(reached))
+                   task_functions=ir.task_functions - unused,
+                   made_records=ir.made_records if preserve_frontend_roots else graph.made_in(reached))
 
 
 def without_unused_random(ir):
@@ -610,7 +617,7 @@ class CBackend(NativeBoundsFacts):
         self.task_file_pair_experiment = TASK_FILE_PAIR_EXPERIMENT and profile == "hosted"
         self.file_read_deadlines = False
         self.task_file_cancel_experiment = self.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
-        self.reachability = None
+        self.reachability = self._host_uses = None
         check_base_modules(self.ir)
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
@@ -622,14 +629,17 @@ class CBackend(NativeBoundsFacts):
         self._survey = _Survey(self._contents)
         self.arena_enabled = self._survey.uses_arena(self.ir) or self.provider_enabled
         if self.arena_enabled and not self.provider_enabled and not whole:
-            used = self._survey.without_unused_arena(self.ir)
+            used = self._survey.without_unused_arena(self.ir, graph=self.host_uses())
             if used is not self.ir: self.ir, self.arena_enabled = used, False
         if not whole:
-            if self.ir is self.program: self.ir = without_unused_library(self.ir)
+            if self.ir is self.program:
+                self.ir = without_unused_library(self.ir, graph=self._host_uses)
             self.ir = self._survey.without_unused_random(self.ir)
         if audit:
             pass_verify.pruned_functions(ir, self.ir, "C backend pruning")
         self.ir, self.destruction = with_destruction_functions(self.ir)
+        if self._host_uses is not None and self._host_uses.ir is not self.ir:
+            self._host_uses = None
         if _producer_owned and not self.arena_enabled:
             # On compiler-owned IR, uses_arena covers every authority type and
             # authority/fixed-region call the narrower walks would recognize.
@@ -686,6 +696,14 @@ class CBackend(NativeBoundsFacts):
         self.scopes = CleanupScheduler()
         self.failing = False  # in the cleanup of an exit that propagates an error
         self.loops = []
+
+    def host_uses(self):
+        # Both arena and library pruning can inspect the same program. Keep
+        # their graph for directory detection if pruning left the IR intact.
+        if self._host_uses is None or self._host_uses.ir is not self.ir:
+            from crank_lang.semantics.host_uses import HostUses
+            self._host_uses = HostUses(self.ir)
+        return self._host_uses
 
     def fail(self, n, detail):
         raise Fault("B001", detail, n.token)
@@ -4915,8 +4933,8 @@ class CBackend(NativeBoundsFacts):
                     if any(f"uni_dir_{call}(" in body for call in ("create", "change", "rename"))} if getattr(self, "uses_dirs", False) else ()
         if changing:
             # Under --wasi a directory asks for the right to change it only when the program can.
-            from crank_lang.semantics.host_uses import HostUses, library_roots
-            self.changes_dirs = not changing.isdisjoint(HostUses(self.ir).reachable(library_roots(self.ir)[1]))
+            from crank_lang.semantics.host_uses import library_roots
+            self.changes_dirs = not changing.isdisjoint(self.host_uses().reachable(library_roots(self.ir)[1]))
         function_body_count = len(bodies)
         from crank_lang.frontend.c_interop import callback_wrapper
         for name, fn in self.foreign_functions.items():
@@ -5486,11 +5504,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _network_grants=None, _windows_network_grants=None, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
-          compiler_jobs=1, _publish=None):
+          compiler_jobs=1, _module_store=None, _publish=None, _reproduce_output=None):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     _publish(staged, output) is for a native build that must leave the last one in place until all of the new
     one is there (crank build --watch): it moves the staged files into output and returns their places.
+    _module_store is the producer of a joined program passed in by that watcher. In scalar builds it can
+    also keep the text of emitted functions.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
     a debug build does not, since its evidence is for the program that is shipped.
@@ -5676,7 +5696,18 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         from crank_lang.backends.c.parallel_emit import MAX_WORKERS, ParallelCBackend
         from crank_lang.support.parallel_budget import budget
         emitter_type = ParallelCBackend
-    emitter=emitter_type(checker, profile=profile, _owned_lowering=_owned_lowering,
+    emission, emitter_input = None, checker
+    if _module_store is not None:
+        # A fresh native build has already left unchecked core bodies out of its IR. If
+        # joined IR brings those bodies into the arena survey, it can also prune unrelated code.
+        emitter_input = without_unused_library(checker, preserve_frontend_roots=True)
+        if emitter_input is not checker:
+            emitter_input.lock_sha256 = checker.lock_sha256
+        if not (native_simd or experimental or parallel):
+            from crank_lang.incremental.module_c import Emission
+            emission = Emission(_module_store, emitter_input)
+    emitter=emitter_type(emitter_input, profile=profile, _owned_lowering=_owned_lowering,
+                     _function_emission_reuse=None if emission is None else emission.transaction,
                      borrowed_dispatch=borrowed_dispatch,
                      experimental_narrow_add=native_simd or experimental_simd,
                      experimental_narrow_compare=native_simd or experimental_narrow_compare,
@@ -5781,7 +5812,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter.watch_stack = watches_stack(emitter, profile=profile, target=target, native_artifact=native_artifact,
                                         no_trap=no_trap, emit=emit)
     with phase("emission"):
-        source,manifest=emitter.generate()
+        if emission is None:
+            source, manifest = emitter.generate()
+        else:
+            emitted = emission.generate(emitter)
+            source, manifest = emitted.source, emitted.manifest
     if emit and emitter.watch_stack:
         emitter.note_runtime("c_stack_watch.h")
         source = stack_watch_source() + source
@@ -5812,6 +5847,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         dependencies = dependency_file(output, ["module.c", "module.h"] if emit else [STATIC_LIBRARY],
                                        source_inputs or token_paths)
     output = Path(output).resolve()
+    # A repeat keeps a separate cache and writes only to output. Mach-O still
+    # needs the original destination's install name and debugger object paths.
+    emitter.reproduce_output = _reproduce_output
     if build_facts is None: build_facts = optimize
     def with_build_facts(artifacts):
         if target in {"wasm", "both"}:
@@ -6053,7 +6091,8 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     return _with_build_facts(emitter, output, artifacts, source_inputs), native_objects_reused
 
 
-def _record_native_facts(emitter, output, command, links, hardening, native_artifact, optimize, native_lto):
+def _record_native_facts(emitter, output, command, links, hardening, native_artifact, optimize, native_lto,
+                         macho_output=None, debug_options=()):
     """Keep the tool, flags and hardening of this native build for build.json."""
     from crank_lang.backends.c.build_facts import native_facts
     from crank_lang.backends.c.native_build import FORMAT
@@ -6063,9 +6102,22 @@ def _record_native_facts(emitter, output, command, links, hardening, native_arti
         if cached.get("format") == FORMAT: command = cached["command"]
     except (OSError, ValueError, KeyError):
         pass
+    if macho_output is not None:
+        # Keep the effective install name and object arguments in build.json.
+        # The mirror and its prefix flag are transport details of this link.
+        mirror = str(output / ".debug-map")
+        recorded_links = []
+        for link in links:
+            link = link.copy()
+            if debug_options:
+                start = link.index("-oso_prefix") - 1
+                del link[start:start + len(debug_options)]
+            recorded_links.append([word[len(mirror):] if word.startswith(mirror + os.sep) else word
+                                   for word in link])
+        links = recorded_links
     emitter.build_facts = native_facts(output, tool=getattr(emitter, "native_tool", {}), compile_command=command,
                                        links=links, hardening=hardening, native_artifact=native_artifact,
-                                       optimize=optimize, native_lto=native_lto)
+                                       optimize=optimize, native_lto=native_lto, published=macho_output)
 
 
 def _shared_link_options(native, emitter, manifest, *, require_defined, published_dir):
@@ -6099,20 +6151,20 @@ def _shared_link_options(native, emitter, manifest, *, require_defined, publishe
     return ["-Wl,/noimplib", *(f"-Wl,/export:{name}" for name in names)]
 
 
-def _macho_staged_objects(objects, staging, published):
-    """Give ld64 the final object paths in its debug map before cache publication.
+def _macho_staged_objects(objects, staging, published, *, foreign=()):
+    """Give ld64 the published object paths in its debug map.
 
     ld64 records the link inputs in N_OSO for LLDB and dsymutil. Mirror the
     final paths under a disposable root and strip just that root at link
-    time. Reused objects already have their published names.
+    time. Reused objects already at their published paths need no alias.
     """
     root = staging / ".debug-map"
-    mirror = root / published.relative_to("/") / ".native-cache"
     inputs = []
-    for path in objects:
-        if path.parent == staging / ".native-cache":
-            mirror.mkdir(parents=True, exist_ok=True)
-            alias = mirror / path.name
+    for path in (*objects, *foreign):
+        destination = published / path.parent.name / path.name
+        if path != destination:
+            alias = root / destination.relative_to("/")
+            alias.parent.mkdir(parents=True, exist_ok=True)
             try:
                 os.link(path, alias)
             except OSError:
@@ -6235,11 +6287,13 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         _record_native_facts(emitter, output, native_common, [], hardening, native_artifact, optimize, native_lto)
         return [archive]
     links = []
-    if native == MACHO and debug_dir is not None:
-        objects, debug_options = _macho_staged_objects(objects, output, debug_dir)
-        link_options += debug_options
+    macho_output = (getattr(emitter, "reproduce_output", None) or debug_dir or output) if native == MACHO else None
+    debug_options = []
     link_cwd = output if native == COFF and foreign_objects and not libraries else None
-    if link_cwd is not None:
+    if macho_output is not None and macho_output != output:
+        link_inputs, debug_options = _macho_staged_objects(objects, output, macho_output, foreign=foreign_objects)
+        link_options += debug_options
+    elif link_cwd is not None:
         link_inputs = _coff_foreign_link_inputs(objects, foreign_objects, output)
     else:
         link_inputs = [*objects, *foreign_objects]
@@ -6268,7 +6322,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
         resident = ["-Wl,-z,nodelete"] if threads and native == ELF else []
-        shared = _shared_link_options(native, emitter, manifest, published_dir=debug_dir or output,
+        shared = _shared_link_options(native, emitter, manifest, published_dir=macho_output or debug_dir or output,
                                       require_defined=bool(foreign_inputs or foreign_bitcode or libraries))
         links.append([*native_common,*driver_options,*link_options,*map(str,link_inputs),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
@@ -6305,7 +6359,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # Both -g and -gline-tables-only produce a PDB beside each image.
         # Publish it with the image before the staging folder is removed.
         artifacts.extend([image.with_suffix(".pdb") for image in artifacts])
-    _record_native_facts(emitter, output, native_common, links, hardening, native_artifact, optimize, native_lto)
+    _record_native_facts(emitter, output, native_common, links, hardening, native_artifact, optimize, native_lto,
+                         macho_output, debug_options)
     if cache_options:
         added = len(thinlto_cache_entries(output) - cached_before)
         if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)

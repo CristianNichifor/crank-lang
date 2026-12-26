@@ -2885,8 +2885,9 @@ anywhere: AnywhereAccess, process: ProcessAccess }`.
 - **Rights only shrink.** `read_only` and `write_only` consume a `Stream` and
   return one with `rights & mask`; `can_read` and `can_write` inspect it.
   `take_stdin`, `take_stdout` and `take_stderr` consume the `Host` and yield
-  one leaf. No operation widens rights and no function returns a token from
-  nothing.
+  one leaf. `core.net.take_grants_and_output(move host)` retains standard
+  output, standard error and the independent network grant table when it consumes the
+  host. No operation widens rights and no function returns a token from nothing.
 - **`IO` migration.** `IO` has two private fields, `input: Stream` and
   `output: Stream` (the design's `in` and `out`; `in` is a keyword). Only
   `core.host` can fill or read them (E141, E206). `stdio(host)` fills them from the
@@ -3219,10 +3220,12 @@ stale lock or 2 for malformed input.
 check and build in a fresh temporary directory. The two copies of
 `build.json` must match byte for byte, including the compiler and source
 digests, lock identity, recorded tool versions, flags and output digests.
-Each build's output digests must match its actual artifacts. The check
-excludes the machine-specific make rule `module.d` and link receipt
-`module.native.json`, and never runs commands from `build.json`. A mismatch fails the command with E817. Only the first
-build's output remains.
+Each build's output digests must match its actual artifacts. On macOS the
+repeat links with the original destination's library install name and
+debug object paths. The check excludes the machine-specific make rule
+`module.d` and link receipt `module.native.json`, and never runs commands from
+`build.json`. A mismatch fails the command with E817. Only the first build's
+output remains.
 
 Source files end in `.crk`, and an import of `name` resolves `name.crk`, or the file
 of the module for the target.

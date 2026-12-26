@@ -48,6 +48,32 @@ written or the program stopped. Faults go to the standard error:
 Lines and columns count from 1, and columns count characters. A link that leaves `SOURCE` by one folder
 is not looked up; one that goes further is a fault. A link to a folder leads to its `index.md` or `README.md`.
 
+## Persistent page index
+
+The optional `doc_site_index` command runs on native Linux x86-64 and ARM64. Install the SQLite development package
+(`libsqlite3-dev` on Debian and Ubuntu) to build it. The program uses the system `libsqlite3.so.0`.
+
+```sh
+./crank build applications/doc_site/index/main.crk --release --target native -o outputs/doc-site-index
+outputs/doc-site-index/program refresh docs outputs/doc-site.sqlite
+outputs/doc-site-index/program list outputs/doc-site.sqlite
+```
+
+`refresh` maintains one source tree per database. Give it a database file path outside the source tree. Pages use the same
+Markdown parser, titles, anchors and directory walk as the site generator. Each refresh reads all visible Markdown
+files and compares their exact bytes with the indexed copies. It parses new and changed pages, removes vanished
+paths, and commits the updates together. A failed refresh preserves the previous index. A successful refresh writes
+nothing to standard output.
+
+`list` opens the database read-only and writes one JSON object per line, ordered by source-relative path. Each object
+contains `path`, `title` and `headings`. Each heading has a `level`, `id` and `text`, in document order. The database
+stores these JSON objects in `pages.metadata` and the original source bytes in `pages.source`. Other programs can read
+the snapshot between refreshes through SQLite.
+
+The index project pins the [SQLite wrapper](../../libraries/sqlite/README.md) and its C input manifest in
+`index/crank.lock`. Crank reports E824 when the development link name is missing or the library has an unexpected
+SONAME. The site generator and its portable tests build independently of SQLite.
+
 ## Markdown
 
 The program follows the description of [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/). Of its 652

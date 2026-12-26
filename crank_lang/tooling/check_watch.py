@@ -33,6 +33,7 @@ SETTLE = 0.02    # seconds in which a changed file must stay as it is before it 
 GONE = 10        # so many times SETTLE for a file that is gone or empty: a save may be between two steps
 SETTLES = 150    # looks after which files that keep changing are checked as they are
 RETRIES = 3      # checks of one round whose files changed meanwhile, before an answer is given all the same
+UNKNOWN_STAMP = object()  # None already names a path that does not exist
 
 
 class Closed(Exception):
@@ -90,7 +91,7 @@ class Files:
         """Take each file for changed that was written since it was noted, also when it holds again what it held:
         the check may have read it in between."""
         for path, (seen, held) in self.held.items():
-            if held is not None and held[0] == "file" and stamp(path) != seen: self.held[path] = None, ("unknown",)
+            if held is not None and held[0] == "file" and stamp(path) != seen: self.held[path] = UNKNOWN_STAMP, ("unknown",)
 
     def changed(self, read=False):
         """{path: (stamp, content)} of what is no longer as it was. With read, equal stamps are not believed."""
@@ -150,14 +151,17 @@ class Watch:
             read = read or any(seen is not None and S_ISDIR(seen[0]) for seen, _ in moved.values())
             if found := self.settle(read): return found
 
+    def changed_during_round(self, *, read=False):
+        self.files.doubt()
+        return self.files.changed(read)
+
     def round(self, number, changed):
         with session_request():
             for _ in range(RETRIES):
                 _as_a_new_process()
                 self.files.forget(changed)
                 with self.files: answer = self.check(self.stored)
-                self.files.doubt()
-                moved = self.files.changed()
+                moved = self.changed_during_round()
                 if not moved: break
                 # Files changed under the check, so it may have seen half of an edit.
                 changed = changed | moved.keys()

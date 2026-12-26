@@ -1,0 +1,47 @@
+module applications.sqlite_store.portable_checks
+
+import "store_cli:options"
+
+test "the SQLite CLI parses the shared range format" {
+    let command = try options.parse_sqlite(view("store.db\0scan\0fruit\0--limit\02\0--to\0pear\0--from\0apple\0"))
+    assert(command.file == "store.db")
+    match borrow command.command {
+        options.Command.Scan { table, range } {
+            assert(table == "fruit")
+            assert(range.from == "apple")
+            assert(range.to == "pear")
+            assert_equal(range.limit, 2)
+        }
+        _ { assert(false) }
+    }
+}
+
+test "the SQLite CLI omits table_store-specific options" {
+    let bad = options.parse_sqlite(view("store.db\0check\0")) catch |why| {
+        assert(why == options.Error.SqliteUsage)
+        return
+    }
+    assert(false)
+}
+
+test "the batch parser preserves binary and empty values" {
+    mut heap = system_allocator()
+    mut record = try buffer.reserve(u8, mut heap, 32)
+    try buffer.append(mut record, "put\tfruit\tpear\t")
+    let bytes = [3]u8 { 0, 255, '\t' }
+    try buffer.append(mut record, bytes)
+    let binary = try options.from_line(record)
+    match borrow binary {
+        options.Change.Put { table, key, value } {
+            assert(table == "fruit")
+            assert(key == "pear")
+            assert(value == view(bytes))
+        }
+        _ { assert(false) }
+    }
+    let empty = try options.from_line(view("put\tfruit\tpear\t"))
+    match borrow empty {
+        options.Change.Put { table: _, key: _, value } { assert_equal(value.len, 0) }
+        _ { assert(false) }
+    }
+}

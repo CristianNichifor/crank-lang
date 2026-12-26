@@ -410,6 +410,18 @@ class ReplayTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
 class SeedSetDifferentialTests(unittest.TestCase):
+    def test_feature_pairs_match_their_models(self):
+        from tools.checks import feature_programs as cases
+        backends = ['interpreter', 'release', 'clang-wasm', 'direct-wasm']
+        if sys.platform != 'win32':
+            backends.append('native')  # POSIX sanitizer build
+        for family, seeds in cases.CROSS_FEATURE_SEEDS.items():
+            for seed in seeds:
+                with self.subTest(family=family, seed=seed):
+                    case = cases.FAMILIES[family](seed)
+                    self.assertIsNone(cases.compare(case, backends))
+
+
     def test_saved_divergence_now_agrees_on_all_backends(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'finding.json'

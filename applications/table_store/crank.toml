@@ -1,4 +1,5 @@
 [collections]
+store_cli = "../store_cli"
 pages = "pages"
 store = "store"
 crc = "../kv/log"
@@ -12,3 +13,4 @@ project = ["files", "input", "output", "args"]
 pages = []
 store = ["files"]
 crc = []
+store_cli = ["input", "output"]

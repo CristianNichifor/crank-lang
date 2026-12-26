@@ -114,7 +114,8 @@ class CheckedModule(PlainData):
                 fault.diagnostic, fault.more = diagnostics[0], tuple(diagnostics[1:])
                 raise fault
             unit.stage = "lower"
-            checker.include_tests = not unit.number
+            keeping = unit.store.keep_lowered
+            checker.include_tests = not unit.number and (keeping is None or keeping.include_tests)
             self.analysed = [name for name, form in self.forms.items() if form.kind == "fn" and not compiled_by_importers(form) and not form.attrs.get("trait_dispatch")]
             # The forms kept for importers are copies, so lowering may consume the trees of this unit.
             # Kept modules are joined (program_join.py), so no two of them may number a binding alike.

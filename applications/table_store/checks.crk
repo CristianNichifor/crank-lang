@@ -4,7 +4,7 @@ import "core:bytes"
 import "crc:checksum"
 import "pages:changes"
 import "pages:layout"
-import "project:options"
+import "store_cli:options"
 
 // Tests of the pages, of the changes in memory and of the commands. Those of whole files are
 // in tests/test_table_store.py.

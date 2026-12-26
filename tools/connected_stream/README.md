@@ -44,13 +44,39 @@ speaks [TLS itself](../../docs/reference/tls.md), needs the socket. With `--dire
 socket to the native program and keeps no copy. The program takes it with `net.take_grants` and `net.claim_grant`. This
 mode takes none of the options of the others.
 
-- `--connect ENDPOINT` is required, up to 8 times: an exact numeric address and port. The first is slot 0, the second
-  slot 1. There is no name lookup and no second attempt, and the program cannot connect anywhere itself.
+- Use `--connect ENDPOINT` up to eight times to grant exact numeric addresses and ports. The first is slot 0 and
+  the second is slot 1. Each endpoint gets one attempt and skips name lookup.
 - `--files DIR` makes an existing folder the working directory, `--clock` grants the clocks, and the words after `--` are
   the arguments of `os.args`. A program with any other effect is refused before anything is connected.
+- Standard input, standard output and standard error are inherited. Use `--output FILE` to stage
+  standard output beside `FILE` and replace it atomically only on a zero exit status. The new
+  file has mode `0600`. The launcher accepts a new path or an existing regular file, and resolves
+  it from the launcher's working directory. Standard error remains on the inherited descriptor.
 - `--allow-c NAME` lets one library of the program use C, which no other grant then limits.
-- `--timeout SECONDS` (30 unless given) limits each connection and then the program. The status is that of the program.
+- With `--connect`, `--timeout SECONDS` (30 unless given) limits each connection and then the program.
 - SIGTERM, SIGINT and SIGHUP end the program with the launcher. After SIGKILL the program goes on by itself, without a limit.
+
+### Resolve a direct connection
+
+Use `--resolve NAME:PORT` to grant one lookup before connecting. Supply one or more
+`--allow-address IP_OR_CIDR` entries from trusted configuration and set
+`--resolve-attempts N` between 1 and 8. All entries must use the same address family.
+The name uses the [single-use DNS grant](../../docs/reference/dns.md#authority-and-results)
+rules and the operating system resolver runs in the same isolated worker. The entries
+authorize the destination addresses independently of the lookup. The port is fixed
+by the grant.
+
+The supervisor tries permitted addresses in resolver order within the attempt limit.
+A TCP failure can advance to the next permitted address. No guest starts if the
+lookup returns no addresses, if every address is denied or if every attempt fails.
+The first successful connection is handed to the guest in slot 0. The original
+name, in the spelling supplied to `--resolve`, is the first guest argument.
+Any words after `--` follow it. HTTPS clients use that name to check the certificate.
+
+In this mode, one `--timeout` budget starts after the native build and covers the
+lookup, all TCP attempts and the guest process, including TLS. The resolver worker
+also has its own five-second cap. See the [HTTPS example](../../applications/https_get/README.md)
+for a complete command.
 
 ## Listen for a service
 

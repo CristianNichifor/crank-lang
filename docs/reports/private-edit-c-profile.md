@@ -1,0 +1,92 @@
+# KV private edits through hosted C
+
+The retained module store rechecked one of 31 modules per edit. Sharing a
+call-graph scan between arena and library pruning reduced compiler instructions
+on each edit. The store edit still exceeded 200 ms. Peak retained memory was
+16.03 MB, below the 20 MB limit, and the cold request used 0.4% fewer
+instructions. All 124 benchmark answers matched fresh checking and C emission.
+
+## Measurement
+
+Run on Linux 6.8, AMD EPYC-Rome, CPython 3.14.0, with `ff42617a3` as the base.
+The candidate used the request-local graph change in `566a4dd72`. The two trees
+took turns on the same input directory in two rounds, reversing their order in
+the second round. Each round timed three cold requests, three unchanged
+requests and three edit-and-revert pairs per file. The benchmark includes
+source reads, checking, specialization, lowering, joining and the C bundle in
+memory. Explicit collection ran after each request with automatic collection
+disabled. The wall-clock ranges reflect concurrent work on the host.
+
+```sh
+mkdir -p /tmp/crank-kv-base
+git archive ff42617a3 | tar -xf - -C /tmp/crank-kv-base
+python3 tools/bench/benchmark_private_edits.py --base /tmp/crank-kv-base \
+  --projects kv --samples 3 --rounds 2 --collection off --emit-c \
+  --profile-passes --json /tmp/crank-kv-private-edits.json
+```
+
+| Request | Base ms, median (range) | Candidate ms, median (range) | Base M instructions | Candidate M instructions | Instruction change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cold | 1,056 (978–1,295) | 1,157 (985–1,640) | 4,759.7 | 4,742.2 | −0.4% |
+| Unchanged | 71 (64–82) | 85 (62–99) | 314.4 | 293.0 | −6.8% |
+| `main.crk` | 215 (176–281) | 243 (187–513) | 968.7 | 950.7 | −1.9% |
+| `store.crk` | 279 (246–342) | 329 (242–538) | 1,197.0 | 1,177.5 | −1.6% |
+| `commands.crk` | 102 (91–112) | 98 (75–313) | 409.1 | 387.9 | −5.2% |
+
+Instruction columns give the minimum user-space hardware count across samples.
+The cold wall-clock figures do not establish the 1% wall-clock bound on this
+shared host. A separate fresh-process `crank build --emit c --release --target native`
+comparison on the same KV sources used 4,117.9M instructions at the base and
+4,059.5M at the candidate, medians of three runs (−1.42%). All six ordinary
+builds wrote byte-identical `module.c`.
+
+A separate `tracemalloc` replay retained 15.89 MB at base and 15.90 MB at the
+candidate after the first request. The peak over the edits and reversals was
+16.02 MB at base and 16.03 MB at the candidate. A correctness replay checked
+canonical IR following each edit and each reversal. Every timed bundle's digest
+was checked against the complete fresh hosted bundle, including the split units.
+
+## Passes
+
+The baseline `cProfile` replay found three overlapping C reachability walks on
+the KV edits. They ran for arena pruning, library pruning and directory-effect
+selection. `HostUses._scan` was the largest single repeated function by
+self time across these edits on CI Python. Those operations can start at different
+roots while sharing the same direct-call facts on the same IR. The backend now
+shares those facts within one request and drops the graph if pruning or
+destruction lowering replaces the IR.
+
+The pass medians below come from a separate candidate replay with
+`CompilerProfiler`. Specialization includes the concrete recheck. Other
+lowering includes ownership, origins, arena provenance and verification.
+Explicit collection is from the uninstrumented timing run and falls outside
+the save-to-C total.
+
+| Edit | Discovery and interface work | Source checking | Specialization | Other lowering | Join and C emission | Collection ms, median (range) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `main.crk` | 30 ms | 44 ms | 16 ms | 54 ms | 94 ms | 91 (56–121) |
+| `store.crk` | 38 ms | 81 ms | 28 ms | 65 ms | 88 ms | 87 (53–116) |
+| `commands.crk` | 13 ms | 5 ms | 2 ms | 7 ms | 76 ms | 86 (59–175) |
+
+In a targeted store-edit run, timing top-level checker bodies attributed
+29.6 ms of process CPU time to 48 checks of `map.crk` bodies and 23.6 ms to 24
+checks of `sort_by.crk` bodies. Ten generated closure bodies accounted for
+16.3 ms of the latter. The edited module's own bodies took 10.9 ms. Adapting the
+generic AST tree copier to closure templates saved about 1% of store checking
+instructions on Python 3.14 and was left out.
+
+A follow-up experiment can test reusing concrete imported instance checks. In
+particular, a private change in `store.crk` leaves the generic declaration
+texts in `map.crk` and `sort_by.crk` unchanged. The reuse key would also need
+the concrete arguments, resolved trait implementations, closure target and
+captures, declarations read by the body, and source positions. This needs the
+invalidation and recovery checks before it can shorten the production path.
+
+## Generated program
+
+Both compilers built byte-identical native release executables with Clang
+22.1.8 using `scripts/bench_cachegrind.py build --workloads kv`. On the
+medium batch workload, three runs under `tools/icount.c` gave 60,920,711
+instructions at base and 60,920,700 at the candidate by median. The hardware
+count ranges overlapped (60,920,685–60,920,762 and 60,920,655–60,920,782).
+All outputs and final stores matched byte for byte.

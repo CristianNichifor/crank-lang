@@ -1,0 +1,43 @@
+module applications.doc_site.index.metadata
+
+import "base:mem"
+import "core:format"
+import "core:json"
+import "markdown:blocks"
+import "markdown:headings"
+import "markdown:source" as sources
+
+pub error Error { include headings.Error, include json.Error }
+
+fn append_string(out: mut Buffer(u8), value: []u8) -> Error!void {
+    let start = out.len
+    let size = try json.string_size(value, int.max_value(usize))
+    try buffer.extend(mut out, size, 0)
+    try json.write_string(value, mut out[start..])
+}
+
+// A JSON line in the same heading order and with the same title and anchors as the page.
+pub fn describe(path: []u8, raw: []u8) -> Error!Buffer(u8) {
+    mut heap = system_allocator()
+    let source = try sources.read(raw)
+    let document = try blocks.parse(source.text)
+    let outline = try headings.outline_of(document)
+    mut out = try buffer.reserve(u8, mut heap, 128)
+    try buffer.append(mut out, "{\"path\":")
+    try append_string(mut out, path)
+    try buffer.append(mut out, ",\"title\":")
+    try append_string(mut out, headings.title_of(outline, path))
+    try buffer.append(mut out, ",\"headings\":[")
+    for number in 0..outline.headings.len {
+        if number > 0 { try buffer.push(mut out, ',') }
+        try buffer.append(mut out, "{\"level\":")
+        try format.append_u64(mut out, outline.headings[number].level as u64)
+        try buffer.append(mut out, ",\"id\":")
+        try append_string(mut out, headings.name_of(outline, number))
+        try buffer.append(mut out, ",\"text\":")
+        try append_string(mut out, headings.words_of(outline, number))
+        try buffer.push(mut out, '}')
+    }
+    try buffer.append(mut out, "]}")
+    return move out
+}

@@ -1,0 +1,5 @@
+module applications.store_cli.limits
+
+pub const LONGEST_TABLE: usize = 64
+pub const LONGEST_KEY: usize = 512
+pub const LONGEST_VALUE: usize = 1048576

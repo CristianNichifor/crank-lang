@@ -1,7 +1,6 @@
 """Join the lowered modules of a store into the program that a clean build lowers.
 
-docs/design/private-edit-design.md, section 3 and slice 3. Off by default and connected to no command:
-keep(store) turns it on for one store.
+docs/design/private-edit-design.md, section 3 and slice 3. Off by default: keep(store) turns it on for one store.
 
 A kept module holds the ProgramIR of its unit. join() reads those and never writes into them: it
 takes each function from one module, in the order of a clean build, and joins the facts. It does
@@ -88,7 +87,8 @@ class Kept:
 class Keeping:
     """ModuleStore.keep_lowered: the three places where the store and its units ask."""
 
-    def __init__(self):
+    def __init__(self, *, include_tests=True):
+        self.include_tests = include_tests
         self.provenance = None   # whether the program runs the arena pass, as last found; before the first check a guess from the texts
         self.made_at = None      # the place of what the compiler makes once for the program
         self.under = {}          # file -> the facts of the program that its module was lowered under
@@ -222,10 +222,11 @@ def collect_after_request(store, idle=True):
     return True
 
 
-def keep(store):
+def keep(store, *, include_tests=True):
     """Make store keep the lowered program of each module from its next check on."""
-    store.keep_lowered = Keeping()
+    store.keep_lowered = Keeping(include_tests=include_tests)
     store.modules.clear()
+    store.modules_checked = False
     return store
 
 
@@ -285,6 +286,7 @@ def lowered_program(store, verified=False):
 
 def join(store):
     """The ProgramIR of the program of store, from its kept modules."""
+    if not store.modules_checked: raise Unsupported("no successful module check")
     _settle(store)
     modules = _modules(store)
     entry = modules[-1]

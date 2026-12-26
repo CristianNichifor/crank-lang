@@ -8,23 +8,24 @@ standing rules. What was done and decided before is in the
 
 - The [#290 qualification](docs/status/qualification-290.md) of 2026-12-23 closed the
   [completeness checklist](docs/status/completeness.md) and the
-  [general-purpose plan](docs/design/general-purpose.md): Linux, macOS and Windows,
-  four backends, with recorded exclusions.
+  [general-purpose plan](docs/design/general-purpose.md) for Linux, macOS and Windows
+  across four backends, with recorded exclusions for that tree.
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
-  [backend and feature matrix](docs/status/production-readiness.md) says how each part is tested.
-- Every [design page](docs/README.md#design) starts with its status: proposal, partly
-  built, built, parked or superseded.
+  [readiness checks](docs/status/production-readiness.md) link the qualification matrix
+  and the focused tests for later changes.
+- Every [design page](docs/README.md#design) starts with its status.
 
-Merged since #290, up to #338:
+Selected changes merged since #290, through #371 (`ff42617a3`):
 
 | Area | Change |
 | --- | --- |
-| Language | Borrowing from collections, range loops and inference (#291); errors that carry data (#331); a private C pointer in a type with a cleanup (#335); owners replaced in locals, fields taken out, `defer` on storage owners (#329, #337); host tokens refused in arrays and stored enums (#338) |
-| Library | Text output helpers (#326); several child processes and `run_inherit` (#330, #332); directory entries opened by place (#336) |
-| Programs in Crank | A formatter and a build tool (#328), with `--jobs` (#333) |
+| Language | Borrowing from collections, range loops and inference (#291). Errors that carry data (#331). A private C pointer in a type with a cleanup (#335). Owner replacement, field moves and `defer` on storage owners (#329, #337). Host token storage checks (#338). Shared `match` arms and text patterns (#341, #363). Reference fields (#355). Reassignable local views and disjoint field loans (#366). Checks for unread errors and base trait identity (#367, #368). |
+| Library | Text output helpers (#326). Several child processes and `run_inherit` (#330, #332). Directory entries opened by place (#336). `core:listener` (#345) and Linux [`core:server`](docs/reference/server.md) (#362). Experimental native Linux [TLS client](docs/reference/tls.md) (#371). |
+| Programs in Crank | A formatter and a build tool (#328), with `--jobs` (#333). A type checker (#342). The persistent HTTP service on `core:server` (#370). `https_get` (#371). |
 | Tools | `crank check --watch` (#324); faster editor answers and one error per mistake (#327); `crank check --json` from the cache (#307) |
 | Compiler speed | Cheaper checks and emission (#292 to #321); opt-in parallel parsing and C emission (#304); lowered modules and C text kept between edits, off by default (#322, #323) |
 | Generated code | Size and work budgets for Wasm (#301); leaner Direct Wasm (#337) |
+| Correctness checks | Nightly safety tests (#360). Generated disjoint field loans checked against a model (#369). |
 
 ## Next work
 
@@ -42,13 +43,19 @@ requests are built: ownership rules that accept more safe programs, one error pe
 mistake, [errors that carry data](docs/design/error-data-design.md) and
 [several child processes](docs/design/parallel-processes-design.md).
 
-The third and the fourth are an [HTTP service](applications/http_service/README.md) and a
-[type checker](applications/type_checker/README.md). Two more requests are built: one `match`
-arm shared by several variants, and [`core:listener`](docs/reference/listener.md) for programs
-that serve connections. The listener is native only and off by default; of its
-[design](docs/design/listener-design.md) only the slices L1 and L2 are approved.
+The [HTTP service](applications/http_service/README.md) and the
+[type checker](applications/type_checker/README.md) prompted shared `match` arms and
+[`core:listener`](docs/reference/listener.md). The persistent service now uses
+[`core:server`](docs/reference/server.md) on native Linux (slices S1 and S2 of the
+[large-server design](docs/design/large-servers-design.md)). It can serve up to 10,000
+simultaneous clients on one thread. The listener is still available for native programs
+with up to eight clients.
 
-Approved on 2026-12-25 and not merged yet: fields of type `ref T` in records.
+Nongeneric records can hold [shared reference fields](docs/reference/stored-views.md#reference-fields)
+since #355. A call can lend a field beside a disjoint reference field since #366.
+The [formatter and build tool measurements](docs/design/reference-field-applications.md)
+show where concrete reference fields simplify calls. Neither program needed a generic
+reference field. Revisit that extension when two real call sites require it.
 
 Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-design.md),
 [text for enum variants](docs/design/enum-text-design.md), and a keyed hash for `core:map`
@@ -58,8 +65,10 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 1. Workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
    ([baseline](#application-performance)).
-2. The check of an edited module, which keeps two edits of kv over the 200 ms goal
-   ([private edits](docs/design/private-edit-design.md), section 8).
+2. Rechecking imported map and sort functions in an edited module. Two of the
+   three [KV edits](docs/reports/private-edit-c-profile.md) still missed the 200 ms
+   goal through C emission. [Incremental builds on save](docs/guides/compiler-guide.md#build-on-every-save)
+   are opt-in on hosted Linux.
 3. `restrict` on `mut` slices, only when a benchmark loses to C and the cause is that
    Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
    on eight programs, each built as one C unit
