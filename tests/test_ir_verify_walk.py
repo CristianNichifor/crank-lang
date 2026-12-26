@@ -95,7 +95,9 @@ class AllocationTests(unittest.TestCase):
     def garbage(self, ir):
         verify_ir(ir)  # imports and caches of the first call are not garbage of the second
         enabled = gc.isenabled()
-        gc.collect()
+        # Garbage of an earlier test can need two collections: an object whose dict holds itself and another
+        # dict that holds the object, as in test_ast_copy, leaves both dicts to the second one.
+        while gc.collect(): pass
         gc.disable()
         try:
             verify_ir(ir)

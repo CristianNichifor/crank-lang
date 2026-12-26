@@ -1,0 +1,114 @@
+// Loops that only copy elements. A Wasm backend moves all rounds at once where no check can
+// fail and the runs do not overlap in the wrong direction; the result is that of the rounds.
+import "base:mem"
+
+fn whole(to: mut []u8, from: []u8) {
+    for at in 0..to.len { to[at] = from[at] }
+}
+
+fn part(to: mut []u32, from: []u32, start: usize, end: usize, skip: usize) {
+    for at in start..end { to[at + skip] = from[at - start] }
+}
+
+fn counted(to: mut []f64, from: []f64, end: usize) -> usize {
+    mut at: usize = 0
+    while at < end {
+        to[at] = from[1 + at]
+        at += 1
+    }
+    return at
+}
+
+// One buffer: a round may read what an earlier one wrote.
+fn shift(b: mut Buffer(u16), start: usize, end: usize, back: usize, ahead: usize) {
+    for at in start..end { b[at - back] = b[at + ahead] }
+}
+fn spread(b: mut Buffer(u16), start: usize, end: usize, by: usize) {
+    for at in start..end { b[at + by] = b[at] }
+}
+
+fn slow_spread(b: mut Buffer(u16), start: usize, end: usize, by: usize) {
+    for at in start..end {
+        let held = b[at]
+        if held < 65535 { b[at + by] = held }
+    }
+}
+
+fn counting(count: usize) -> mem.Error!Buffer(u16) {
+    mut heap = system_allocator()
+    mut b = try buffer.fill(mut heap, count, 0 as u16)
+    for at in 0..count { b[at] = at as u16 }
+    return move b
+}
+
+fn check(count: usize) -> mem.Error!void {
+    mut heap = system_allocator()
+    mut bytes = try buffer.fill(mut heap, count, 0 as u8)
+    for at in 0..count { bytes[at] = (at % 250) as u8 + 1 }
+    mut copied = try buffer.fill(mut heap, count, 0 as u8)
+    whole(mut copied, bytes)
+    assert(copied == bytes)
+
+    mut words = try buffer.fill(mut heap, count, 0 as u32)
+    for at in 0..count { words[at] = at as u32 * 65537 }
+    mut wide = try buffer.fill(mut heap, count + 9, 7 as u32)
+    part(mut wide, words, 4, count + 4, 3)
+    for at in 0..7 { assert_equal(wide[at], 7 as u32) }
+    for at in 0..count { assert_equal(wide[at + 7], words[at]) }
+    assert_equal(wide[count + 7], 7 as u32)
+    part(mut wide, words, 9, 2, 3)
+    assert_equal(wide[count + 8], 7 as u32)
+
+    mut reals = try buffer.fill(mut heap, count + 1, 0.0)
+    for at in 0..count + 1 { reals[at] = at as f64 + 0.5 }
+    mut lower = try buffer.fill(mut heap, count, 0.0)
+    assert_equal(counted(mut lower, reals, count), count)
+    for at in 0..count { assert_equal(lower[at], at as f64 + 1.5) }
+
+    for by in 0..5 {
+        if 2 * by > count { continue }
+        mut down = try counting(count)
+        shift(mut down, by, count - by, by, by)
+        for at in 0..count - 2 * by { assert_equal(down[at], (at + 2 * by) as u16) }
+        for at in count - 2 * by..count { assert_equal(down[at], at as u16) }
+    }
+    for by in [6]usize { 0, 1, 2, 3, 17, 40 } {
+        if by > count { continue }
+        mut up = try counting(count)
+        mut same = try counting(count)
+        spread(mut up, 0, count - by, by)
+        slow_spread(mut same, 0, count - by, by)
+        assert(up == same)
+    }
+}
+
+fn fixed() {
+    mut from = [40]i32 { repeat 0 }
+    for at in 0..40 { from[at] = at as i32 - 20 }
+    mut to = [44]i32 { repeat 1 }
+    for at in 0..from.len { to[at + 2] = from[at] }
+    assert_equal(to[1], 1)
+    assert_equal(to[2], -20)
+    assert_equal(to[41], 19)
+    assert_equal(to[42], 1)
+    // Every element goes to where the next round reads.
+    for at in 0..43 { to[at + 1] = to[at] }
+    assert_equal(to[43], 1)
+}
+
+test "every length around the shortest move" {
+    for count in 0..6 { try check(count) }
+    for count in 14..19 { try check(count) }
+    fixed()
+}
+
+test "a longer run" {
+    try check(31)
+    try check(100)
+}
+
+fn main() -> mem.Error!void {
+    for count in 14..19 { try check(count) }
+    fixed()
+    print("copied")
+}

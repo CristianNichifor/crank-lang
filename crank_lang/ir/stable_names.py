@@ -13,7 +13,7 @@ import re
 _NUMBERED = re.compile(r"@(?:template|constant)_(\d+)_|(?:(?<![A-Za-z0-9_@])|(?<=__))m(\d+)__|@data_\d+")
 _WORD = re.compile(r"[\w@]+")
 # Words the compiler puts before the name of an error enum or a function, which can itself be a numbered one.
-_PREFIXES = ("__error_name_", "__error_message_", "__test_failed_", "__borrow_thunk_", "__borrow_temp_",
+_PREFIXES = ("__error_name_", "__error_message_", "__test_failed_", "__borrow_thunk_", "__borrow_temp_", "__destroy_",
              "__task_spawn_deadline_", "__task_spawn_plain_", "__task_spawn_checked_", "__task_spawn_signalled_checked_",
              "__task_spawn_tracked_checked_", "__task_spawn_signalled_", "__task_spawn_tracked_")
 READABLE = 48

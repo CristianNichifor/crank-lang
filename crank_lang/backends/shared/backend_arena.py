@@ -130,11 +130,12 @@ def reached_program(ir, keep=(), graph=None):
     if not roots:
         return ir
     callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get('callback')]
-    reached = (graph or HostUses(ir)).reachable([*roots, *callbacks, *keep])
+    graph = graph or HostUses(ir)
+    reached = graph.reachable([*roots, *callbacks, *keep])
     if len(reached) == len(functions):
         return ir
     return replace(ir, functions={name: fn for name, fn in functions.items() if name in reached},
-                   task_functions=ir.task_functions & reached)
+                   task_functions=ir.task_functions & reached, made_records=graph.made_in(reached))
 
 
 def without_unused_arena(ir):

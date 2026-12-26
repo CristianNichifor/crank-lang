@@ -408,6 +408,7 @@ def refusal(source, folder):
 def run(cases, folder, sanitizers):
     """What goes wrong when accepted cases run together."""
     from tools.checks.fuzz_differential import execute
+    from tools.checks.number_programs import first_difference
     from tools.checks.task_exits import threaded
     folder, wanted, found = Path(folder), expected(cases), []
     for name, result in execute(program(cases), folder, steps=20_000_000).items():
@@ -416,12 +417,6 @@ def run(cases, folder, sanitizers):
         if code is None: found.append(f'{name}: not available: {report[:200]}')
         elif code or output.decode() != wanted: found.append(f'{name}: exit {code}: {first_difference(output.decode(), wanted)} {report[:1500].decode(errors="replace")}')
     return found
-
-
-def first_difference(got, wanted):
-    for at, (a, b) in enumerate(zip(got.splitlines() + ['(end)'], wanted.splitlines() + ['(end)'])):
-        if a != b: return f'line {at}: {a!r}, the model says {b!r}'
-    return 'same output'
 
 
 def main(argv=None):

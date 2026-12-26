@@ -8,7 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
 from tools.checks import (arm_programs, branch_programs, channel_programs, closure_programs, dyn_programs, error_programs,  # noqa: E402
-                          module_programs, number_programs, order_programs, simd_programs, task_sharing)
+                          module_programs, number_programs, order_programs, record_programs, simd_programs, task_sharing)
 
 RACE = '''
 fn case_0(ex: task.Executor) -> E!void {
@@ -52,6 +52,7 @@ class WholeProgramTests(unittest.TestCase):
     def test_programs_repeat_and_the_interpreter_agrees_with_the_model(self):
         for module, seed, parts in ((error_programs, 0, ('catch |', 'defer ', 'try ', 'fail ')), (dyn_programs, 0, ('dyn(', 'mut dyn', 'ref dyn')),
                                     (arm_programs, 0, ('match borrow', 'match move')), (module_programs, 0, ('import one.', '//// two.crk')),
+                                    (record_programs, 0, ('v = try make', ': ref ', 'match move held', 'fail Low.Spent')),
                                     (channel_programs, 3, ('spawn', 'cancel_token'))):
             with self.subTest(module.__name__), tempfile.TemporaryDirectory() as folder:
                 source, output = module.generate(seed)

@@ -6,7 +6,9 @@
 
 A seed gives one program of FUNCTIONS functions. Each takes numbers of any width and sign and
 has guards, constants, loops, casts, shifts, table reads and calls of int.*, so that most
-checks lie one step from what the compiler can prove. The model computes the same tree with
+checks lie one step from what the compiler can prove. Three more functions hold one check each whose
+test a backend may write in another form (a compared sum, a shift, a counted range), and their calls lie
+on both sides of its limit. The model computes the same tree with
 the whole numbers of Python by the rules of SPEC.md ("Integer types", "Integer functions",
 "Range loops"), and stops where a check must trap. It shares nothing with the compiler.
 
@@ -23,6 +25,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path: sys.path.insert(0, str(ROOT))
@@ -343,6 +346,62 @@ class Generator:
         return lines, tuple(params.values()), call
 
 
+    def compared_sum(self, name):
+        """x + k against y, with every order of the operands. The calls lie where the sum meets y and where it leaves the type."""
+        r, ty, sign = self.rng, self.rng.choice(TYPES), self.rng.choice(list(COMPARE))
+        low, high = RANGE[ty]
+        k, work = self.near(ty) or 1, COMPARE[sign]
+        total, first = r.choice((f'x + {written(k)}', f'{written(k)} + x')), r.random() < .5
+        text = f'{total} {sign} y' if first else f'y {sign} {total}'
+        limit = high - k if k > 0 else low - k
+        calls = []
+        for x in (limit, clamp(ty, limit + (1 if k > 0 else -1)), 0, self.near(ty)):
+            calls += [(x, clamp(ty, y)) for y in (x + k - 1, x + k, x + k + 1, k, low, high)]
+
+        def call(values):
+            x, y = values
+            try: total = fit(ty, x + k)
+            except Trap: return [], None
+            return [], str(work(total, y) if first else work(y, total)).lower()
+        return [f'fn {name}(x: {ty}, y: {ty}) -> bool {{ while {text} {{ return true }} return false }}'], calls, call
+
+    def short_shift(self, name):
+        """A value with few bits shifted by a count from the caller, up to and past the last bit that fits."""
+        r, ty = self.rng, self.rng.choice(TYPES)
+        bits = WIDTH[ty]
+        low, high = RANGE[ty]
+        size = r.randint(1, bits - 1)
+        narrow = [t for t in TYPES if t[0] == 'u' and WIDTH[t] < bits]
+        if narrow and r.random() < .5:
+            given = r.choice(narrow)
+            size, text, value = WIDTH[given], f'(x as {ty})', lambda x: x
+        elif r.random() < .5: given, text, value = ty, f'(x & {(1 << size) - 1})', lambda x: x & (1 << size) - 1
+        else: given, text, value = ty, f'(x >> {bits - size})', lambda x: x >> bits - size
+        most, room = (1 << size) - 1, bits - size
+        values = {0, 1, most, most // 2 + 1, RANGE[given][1], self.near(given)}
+        calls = [(clamp(given, x), min(max(count, 0), high)) for x in sorted(values) for count in (0, room - 1, room, room + 1, bits - 1, bits, high)]
+
+        def call(values):
+            x, count = values
+            try: return [], OPERATORS['<<'](ty, value(x), count)
+            except Trap: return [], None
+        return [f'fn {name}(x: {given}, count: {ty}) -> {ty} {{ return {text} << count }}'], calls, call
+
+    def counted_range(self, name):
+        """data[a..a + k] with a and k of any type, whose sum ends at the length, one past it, or past the largest usize."""
+        ty, size = self.rng.choice(TYPES), len(TABLE)
+        high = RANGE[ty][1]
+        pairs = [(a, end - a) for a in (0, 1, size - 1, size, size + 1) for end in (size - 1, size, size + 1)]
+        pairs += [(high, 0), (high, 1), (1, high), (high, high), (high - 1, 2), (high - 2, size), (size, high - size + 1), (-1, 1), (0, -1)]
+        calls = [(clamp(ty, a), clamp(ty, k)) for a, k in pairs]
+
+        def call(values):
+            a, k = values
+            return [], k if a >= 0 and k >= 0 and a + k <= size else None
+        return [f'fn {name}_part(data: []u8, from: usize, size: usize) -> usize {{ return data[from..from + size].len }}',
+                f'fn {name}(a: {ty}, k: {ty}) -> usize {{ let data = table return {name}_part(data, a as usize, k as usize) }}'], calls, call
+
+
 class Endless(Exception):
     """The program would run on; the seed takes another function."""
 
@@ -365,7 +424,18 @@ def generate(seed):
             if value is None: trapping.append((text, printed))
             else: returning.append((text, [*printed, f'{name} {value}']))
     g.rng.shuffle(trapping)
-    trapping = trapping[:TRAPS]
+    del trapping[TRAPS:]
+    for make in (g.compared_sum, g.short_shift, g.counted_range):
+        name, beside = make.__name__, []
+        lines, calls, call = make(name)
+        functions.append('\n'.join(lines))
+        for values in dict.fromkeys(calls):
+            text = f"{name}({', '.join(map(str, values))})"
+            printed, value = call(values)
+            if value is None: beside.append((text, printed))
+            else: returning.append((text, [f'{name} {value}']))
+        g.rng.shuffle(beside)
+        trapping += beside[:TRAPS]
     main = ['fn main(all: host.Host) {', '    let which = chosen(move all)', '    if which == 0 {',
             *(f'        print("{text.split("(")[0]}", {text})' for text, _ in returning), '    }']
     for number, (text, _) in enumerate(trapping, 1):
@@ -455,7 +525,7 @@ def modules_of(source):
     return [('main.crk', entry), *((name, text) for name, _, text in (other.partition('\n') for other in others))]
 
 
-def run_all(source, count, folder, backends=('native', 'release', 'clang-wasm', 'direct-wasm')):
+def run_all(source, count, folder, backends=('native', 'release', 'clang-wasm', 'direct-wasm'), steps=5_000_000):
     """{backend: [(status, output) for each choice]}."""
     from tools.checks.conformance import checked
     from tools.checks.fuzz_differential import interpret
@@ -466,7 +536,7 @@ def run_all(source, count, folder, backends=('native', 'release', 'clang-wasm', 
     path = folder / 'main.crk'
     for name, text in modules_of(source): (folder / name).write_text(text, encoding='utf-8')
     typed, results = checked(path), {}
-    found = [interpret(typed, bytes([which]), steps=5_000_000) for which in range(count)]
+    found = [interpret(typed, bytes([which]), steps=steps) for which in range(count)]
     results['interpreter'] = [('trap' if r['status'] == 'trap' else 'done', r['output'].decode()) for r in found]
     target = host_target()
     vectors = {f'experimental_{name}': True for name in ('narrow_add', 'narrow_compare', 'wide_compare', 'add32', 'add64', 'simd_int')}
@@ -495,6 +565,13 @@ def run_all(source, count, folder, backends=('native', 'release', 'clang-wasm', 
     return results
 
 
+def first_difference(got, wanted):
+    """Where a printed text leaves the wanted one."""
+    for at, (a, b) in enumerate(zip(got.splitlines() + ['(end)'], wanted.splitlines() + ['(end)'])):
+        if a != b: return f'line {at}: {a!r}, the model says {b!r}'
+    return 'same output'
+
+
 def differences(source, output, before, folder, **options):
     """What each backend does otherwise than the model, one line for each case."""
     found = []
@@ -502,14 +579,52 @@ def differences(source, output, before, folder, **options):
         for which, ((status, printed), wanted) in enumerate(zip(runs, [output, *before])):
             expected = 'trap' if which else 'done'
             if (status, printed) == (expected, wanted): continue
-            lines = zip(printed.splitlines() + ['(end)'], wanted.splitlines() + ['(end)'])
-            at, (got, want) = next(((i, pair) for i, pair in enumerate(lines) if pair[0] != pair[1]), (-1, ('', '')))
-            found.append(f'{backend}, choice {which}: {status}, the model says {expected}; line {at}: {got!r}, the model says {want!r}')
+            found.append(f'{backend}, choice {which}: {status}, the model says {expected}; {first_difference(printed, wanted)}')
     return found
 
 
-def whole_programs(generate, description, argv=None, backends=('native', 'release', 'clang-wasm', 'direct-wasm')):
-    """The command line of a generator whose generate(seed) returns (source, output)."""
+def reduced(source, backend, seconds):
+    """The program without the lines and blocks that the difference between a backend and the interpreter does not need."""
+    from crank_lang.frontend.frontend import Fault
+    end = time.monotonic() + seconds
+
+    def differs(lines):
+        """How the backend differs: the start of its status."""
+        with tempfile.TemporaryDirectory() as folder:
+            try: runs = run_all('\n'.join(lines) + '\n', 1, folder, backends=(backend,), steps=2_000_000)
+            except (Fault, OSError, ValueError, RecursionError, subprocess.SubprocessError): return None
+        wanted = runs['interpreter'][0]
+        return runs[backend][0][0][:40] if wanted[0] == 'done' and runs[backend][0] != wanted else None
+
+    def without(lines):
+        size = max(1, len(lines) // 2)
+        while size:
+            for start in range(0, len(lines), size): yield lines[:start] + lines[start + size:]
+            size //= 2
+        for start, line in enumerate(lines):
+            if not line.endswith('{'): continue
+            depth = 0
+            for stop in range(start, len(lines)):
+                depth += lines[stop].count('{') - lines[stop].count('}')
+                if depth <= 0: break
+            yield lines[:start] + lines[stop + 1:]
+            yield lines[:start] + lines[start + 1:stop] + lines[stop + 1:]
+
+    lines = [line for line in source.splitlines() if line.strip()]
+    how, going = differs(lines), True
+    while how and going:
+        going = False
+        for smaller in without(lines):
+            if time.monotonic() > end: break
+            if differs(smaller) == how:
+                lines, going = smaller, True
+                break
+    return '\n'.join(lines) + '\n' if how else None
+
+
+def whole_programs(generate, description, argv=None, backends=('native', 'release', 'clang-wasm', 'direct-wasm'), problems=None):
+    """The command line of a generator whose generate(seed) returns (source, output), or whose
+    generate(seed) returns the source and problems(seed, folder, backends) what is wrong with it."""
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--seeds', default='0:20')
     parser.add_argument('--seed', type=int)
@@ -519,18 +634,16 @@ def whole_programs(generate, description, argv=None, backends=('native', 'releas
     args = parser.parse_args(argv)
     low, high = (args.seed, args.seed + 1) if args.seed is not None else map(int, args.seeds.split(':'))
     if args.show:
-        print(generate(low)[0], end='')
+        print(generate(low) if problems else generate(low)[0], end='')
         return 0
-    failed = printed = 0
+    failed, chosen = 0, tuple(filter(None, args.backends.split(',')))
     for seed in range(low, high):
-        source, output = generate(seed)
-        printed += output.count('\n')
         with tempfile.TemporaryDirectory(dir=args.folder) as folder:
-            try: found = differences(source, output, [], folder, backends=tuple(filter(None, args.backends.split(','))))
+            try: found = problems(seed, folder, chosen) if problems else differences(*generate(seed), [], folder, backends=chosen)
             except Exception as error: found = [f'{type(error).__name__}: {getattr(error, "stderr", None) or error}'[:1500]]
         failed += bool(found)
         for line in found: print(f'seed {seed}: {line}', flush=True)
-    print(f'{high - low} programs, {printed} lines, {failed} programs with a problem')
+    print(f'{high - low} programs, {failed} programs with a problem')
     return 1 if failed else 0
 
 

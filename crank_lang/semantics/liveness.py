@@ -337,6 +337,41 @@ def effective_live(ir, identities):
     return result
 
 
+def _arms_that_ignore(scope, records):
+    """(body, tags, known) of each arm of a consuming match that ignores the owners in its variants.
+
+    tags are the variants of the arm that own; known says that it is one variant and has no other. The matched
+    value is a hidden binding, which a pattern can only read first in its arm. A match of one arm tests nothing, so its value ends with its last use as any other.
+    An enum with a Cleanup impl of its own ends whole, so no arm takes from it and each one ends it."""
+    scrutinee = scope[0]
+    if not (scrutinee.kind == "bind" and scrutinee.attrs.get("match_scrutinee")) or scrutinee.attrs.get("borrow_alias"): return
+    record = records.get(scrutinee.attrs["resolved"].name)
+    if record is None or record.kind != "enum": return
+    whole = bool(record.attrs.get("drop"))
+    owning = {tag for tag, variant in enumerate(record.children, 1) if whole or owns(variant.attrs["type"], records)}
+    if not owning: return
+    variants = set(range(1, len(record.children) + 1))
+
+    def reads(node, kinds):
+        return node.kind in kinds and node.children[0].value == scrutinee.value
+
+    chain, tested = scope[1:], False
+    while chain is not None:
+        test = chain[0].children[0] if len(chain) == 1 and chain[0].kind == "if" else None
+        tags, pending = set(), [test] if test is not None else []
+        while pending:
+            node = pending.pop()
+            if reads(node, {"enum_is"}): tags.add(node.attrs["tag"])
+            elif node.kind == "binary" and node.value == "or": pending.extend(node.children)
+        if not tags and not tested: return
+        arm, chain = (chain[0].attrs["body"], chain[0].attrs["else"]) if tags else (chain, None)
+        held = tags or variants
+        left, variants, tested = owning & held, variants - tags, True
+        empty = not arm or arm[0].kind == "if" and not arm[0].attrs["body"] and not arm[0].attrs["else"]
+        if whole or left and not empty and not (arm[0].children and reads(arm[0].children[0], {"enum_take", "enum_borrow"})):
+            yield arm, tuple(sorted(left)), len(held) == 1 and not whole, whole or diverges(arm)
+
+
 def insert_last_use_drops(ir, *, record=None):
     count = 0
     info = ir.binding_info
@@ -371,6 +406,16 @@ def insert_last_use_drops(ir, *, record=None):
         candidates = set(parameter_owners)
         output = []
         for node in body:
+            if node.attrs.get("match_scope") and node.attrs["body"]:
+                scrutinee = node.attrs["body"][0]
+                for arm, tags, known, forgotten in list(_arms_that_ignore(node.attrs["body"], ir.records)):
+                    identity = scrutinee.attrs["binding"]
+                    if arm and identity in retained_by({*uses(arm[0]), *arm[0].attrs.get("live_after", ()), *arm[0].attrs.get("deferred_live", ())}):
+                        raise ValueError("compiler error: an arm needs the matched value that it ignores")
+                    arm.insert(0, Node("drop", arm[0].token if arm else node.token, scrutinee.value, attrs={
+                        "binding": identity, "type": info[identity]["type"], "automatic": True,
+                        "arm_tags": tags, "tag_known": known, "forgotten": forgotten}))
+                    count += 1
             for key in ("body", "else"):
                 if key in node.attrs:
                     node.attrs[key] = block(node.attrs[key])

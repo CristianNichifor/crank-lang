@@ -108,7 +108,7 @@ class LifetimeTests(unittest.TestCase):
             with self.subTest(refused=refused):
                 template = compile_source(GENERIC)[2].functions["swapped"]
                 if refused: template.attrs["odd"] = mock.sentinel.unknown
-                gc.collect()
+                while gc.collect(): pass  # garbage of an earlier test can need two (test_ir_verify_walk.py)
                 self.assertEqual(_copy_template(template) is None, refused)
                 self.assertEqual(gc.collect(), 0)
 

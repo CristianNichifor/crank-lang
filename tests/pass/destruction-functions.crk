@@ -1,0 +1,92 @@
+import "base:cleanup"
+import "base:mem"
+
+// A record or an enum that owns much ends in a function of its own; each exit of `run` calls it.
+error Stop { Early = "early", include mem.Error, include mem.PopError }
+type Part { name: i64, bytes: Buffer(u8) }
+impl cleanup.Cleanup for Part {
+    fn cleanup(ended: mut Part) { print("part", ended.name) }
+}
+type Pair { left: Part, right: Part }
+enum Work {
+    One(Part)
+    Two(Pair)
+    Many(Buffer(Part))
+    Fixed([2]Part)
+    Both { first: Pair, second: Part }
+    Raw(Buffer(u8))
+    Nothing
+}
+type Desk { work: Work, spare: Pair, extra: Work, label: Buffer(u8) }
+
+fn part(name: i64) -> Stop!Part {
+    mut heap = system_allocator()
+    return Part { name: name, bytes: try buffer.reserve(u8, mut heap, 4) }
+}
+fn pair(name: i64) -> Stop!Pair { return Pair { left: try part(name), right: try part(name + 1) } }
+fn work(kind: i64, name: i64) -> Stop!Work {
+    mut heap = system_allocator()
+    if kind == 0 { return Work.One(try part(name)) }
+    if kind == 1 { return Work.Two(try pair(name)) }
+    if kind == 2 {
+        mut many = try buffer.reserve(Part, mut heap, 2)
+        try buffer.push(mut many, try part(name))
+        try buffer.push(mut many, try part(name + 1))
+        return Work.Many(move many)
+    }
+    if kind == 3 { return Work.Fixed([2]Part { try part(name), try part(name + 1) }) }
+    if kind == 4 { return Work.Both { first: try pair(name), second: try part(name + 2) } }
+    if kind == 5 { return Work.Raw(try buffer.reserve(u8, mut heap, 9)) }
+    return Work.Nothing
+}
+fn desk(kind: i64) -> Stop!Desk {
+    mut heap = system_allocator()
+    return Desk {
+        work: try work(kind, 10), spare: try pair(20), extra: try work((kind + 3) % 7, 30),
+        label: try buffer.reserve(u8, mut heap, 2)
+    }
+}
+fn finish(last: Work) { print("finish", idle(ref last)) }
+fn idle(held: ref Work) -> bool {
+    match borrow held {
+        Work.Nothing { return true }
+        _ { return false }
+    }
+}
+fn check(stop: bool) -> Stop!void { if stop { fail Stop.Early } }
+fn run(kind: i64, exit: i64) -> Stop!i64 {
+    defer print("run ends", kind, exit)
+    mut held = try work(kind, 1)
+    let table = try desk(kind)
+    for turn in 0..3 {
+        let inner = try work((kind + 1) % 7, 40)
+        if exit == 1 and turn == 1 { break }
+        if exit == 2 and turn == 0 { continue }
+        try check(exit == 3)
+        print("turn", turn, idle(ref inner))
+    }
+    if exit == 4 { return 4 }
+    held = try work((kind + 2) % 7, 50)
+    print("replaced", exit)
+    if exit == 5 {
+        finish(move held)
+        print("moved")
+        return 5
+    }
+    return table.spare.left.name
+}
+fn main() -> Stop!void {
+    for kind in 0 as i64..7 {
+        for exit in 0 as i64..6 { print(run(kind, exit) catch -1) }
+    }
+    print(live_allocations())
+}
+test "every exit ends each owner once" {
+    for kind in 0 as i64..7 {
+        for exit in 0 as i64..6 {
+            let result = run(kind, exit) catch -1
+            assert_equal(result == -1, exit == 3)
+            assert_equal(live_allocations(), 0)
+        }
+    }
+}

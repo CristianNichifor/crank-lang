@@ -5,21 +5,20 @@ on:
   workflow_dispatch:
     inputs:
       seeds:
-        description: Debug seed range START:STOP
+        description: Debug seed ranges START:STOP (empty for those of the night)
         required: false
-        default: '0:400'
       release-seeds:
-        description: Release seed range START:STOP
+        description: Release seed ranges START:STOP (empty for those of the night)
         required: false
-        default: '0:100'
       elision-seeds:
-        description: Elision-profile seed range START:STOP
+        description: Elision-profile seed ranges START:STOP (empty for those of the night)
         required: false
-        default: '0:2000'
 permissions: { contents: read }
 concurrency:
   group: fuzz-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
+# Run number N takes seeds from N000000 on, so each night tests new programs, beside a small fixed range from 0.
+# A re-run of a run takes the same seeds again.
 jobs:
   fuzz:
     name: fuzz (${{ matrix.mode }})
@@ -33,7 +32,9 @@ jobs:
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
       # Scheduled runs have no inputs; these defaults apply there.
-      SEEDS: ${{ matrix.mode == 'release' && (inputs['release-seeds'] || '0:100') || (inputs.seeds || '0:400') }}
+      SEEDS: >-
+        ${{ matrix.mode == 'release' && (inputs['release-seeds'] || format('0:20 {0}000000:{0}000080', github.run_number))
+        || (inputs.seeds || format('0:50 {0}000000:{0}000350', github.run_number)) }}
       MODE_FLAG: ${{ matrix.mode == 'release' && '--release' || '' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -54,9 +55,14 @@ jobs:
       - name: Install LLVM and pinned reference compilers
         run: bash scripts/ci_bootstrap.sh
       - name: Run differential fuzzer
-        run: >-
-          python tools/checks/fuzz_differential.py --seeds "$SEEDS" --jobs 4 $MODE_FLAG
-          --report outputs/fuzz/${{ matrix.mode }}.json
+        run: |
+          failed=0
+          for seeds in $SEEDS; do
+            echo "seeds $seeds; one of them again: python3 tools/checks/fuzz_differential.py $MODE_FLAG --seed N"
+            python tools/checks/fuzz_differential.py --seeds "$seeds" --jobs 4 $MODE_FLAG \
+              --report "outputs/fuzz/${{ matrix.mode }}-${seeds%:*}.json" || failed=1
+          done
+          exit "$failed"
       - name: Preserve fuzz report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -78,7 +84,7 @@ jobs:
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
       # Scheduled runs have no inputs; these defaults apply there.
-      SEEDS: ${{ inputs['elision-seeds'] || '0:2000' }}
+      SEEDS: ${{ inputs['elision-seeds'] || format('0:200 {0}000000:{0}001800', github.run_number) }}
       MODE_FLAG: ${{ matrix.mode == 'release' && '--release' || '' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -99,14 +105,59 @@ jobs:
       - name: Install LLVM and pinned reference compilers
         run: bash scripts/ci_bootstrap.sh
       - name: Run elision fuzz campaign
-        run: >-
-          python tools/checks/fuzz_differential.py --profile elision --seeds "$SEEDS" --jobs 4 $MODE_FLAG
-          --report outputs/fuzz/elision-${{ matrix.mode }}.json
+        run: |
+          failed=0
+          for seeds in $SEEDS; do
+            echo "seeds $seeds; one of them again: python3 tools/checks/fuzz_differential.py --profile elision $MODE_FLAG --seed N"
+            python tools/checks/fuzz_differential.py --profile elision --seeds "$seeds" --jobs 4 $MODE_FLAG \
+              --report "outputs/fuzz/elision-${{ matrix.mode }}-${seeds%:*}.json" || failed=1
+          done
+          exit "$failed"
       - name: Preserve elision fuzz report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: fuzz-elision-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: outputs/fuzz/
+          if-no-files-found: error
+          retention-days: 14
+  safety:
+    # Programs about memory safety with a model of their own: tools/checks/nightly_safety.py lists the groups.
+    name: memory safety (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [views, records, ownership, destruction, tasks, values]
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24.11.1'
+          package-manager-cache: false
+      - name: Restore pinned reference compiler archive cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/unified-reference-archives
+          key: compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
+      - name: Install LLVM and pinned reference compilers
+        run: bash scripts/ci_bootstrap.sh
+      - name: Run random programs about memory safety
+        run: python tools/checks/nightly_safety.py ${{ matrix.group }} --night "$GITHUB_RUN_NUMBER" --minutes 40
+      - name: Preserve the findings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: memory-safety-${{ matrix.group }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: outputs/nightly-safety/
           if-no-files-found: error
           retention-days: 14

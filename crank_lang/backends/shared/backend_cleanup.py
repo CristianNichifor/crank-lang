@@ -75,6 +75,16 @@ class ClearTag:
     """Set the enum tag to zero after destroying its active owning payload."""
 
 
+DESTROY = "__destroy_"  # before the name of a record: the function that destroys it (destruction_functions.py)
+LONG = 24        # steps from which a destruction is a function; measured over the applications, examples and tests/pass
+VERY_LONG = 100  # steps from which every end of a value calls it, not only a failing exit
+
+
+def nested_plan(action):
+    """The plan of the part that an action destroys, or None for one that ends the value itself."""
+    return getattr(action, 'plan', None) or getattr(action, 'element', None) or getattr(action, 'payload', None)
+
+
 DestructionAction: TypeAlias = ReleaseNativeProvider | ReleaseArena | ReleaseBuffer | OnSuccess | ForEach | ForEachBuffer | DestroyField | OnVariant | ClearTag | CallDrop
 
 
@@ -83,12 +93,23 @@ class DestructionPlan:
     ty: Ty
     owns: bool
     actions: tuple[DestructionAction, ...] = ()
+    # The function that runs the actions on the address of a value (destruction_functions.py), and whether
+    # every end of a value calls it or only an exit that propagates an error.
+    function: str | None = None
+    always: bool = False
+
+    def called(self, failing: bool) -> bool:
+        return self.function is not None and (failing or self.always)
 
 
 class DestructionPlans:
     """Cached plans for an immutable set of concrete IR records."""
-    def __init__(self, records=None):
+    def __init__(self, records=None, named=frozenset()):
+        """named: the records and enums whose destruction becomes a function where it is long."""
         self.records = records if records is not None else {}
+        self.named = named
+        self.functions = {}  # the name of such a function -> its type
+        self._steps = {}
         self._plans = {}
         self._drops = {}
         self._active = set()
@@ -154,6 +175,12 @@ class DestructionPlans:
             drop = record.attrs.get('drop')
             if isinstance(drop, str):
                 actions, owns = (CallDrop(drop), *actions), True
+            if owns and ty.name in self.named:
+                steps = self._steps[ty] = sum(self._count(action) for action in actions)
+                if steps >= LONG:
+                    function = DESTROY + ty.name
+                    self.functions[function] = ty
+                    return DestructionPlan(ty, owns, actions, function, steps >= VERY_LONG)
             return DestructionPlan(ty, owns, actions)
         if ty.name in _WITHOUT_DESTRUCTION:
             return DestructionPlan(ty, False)
@@ -165,6 +192,22 @@ class DestructionPlans:
             # The environment buffer, not its address, owns the captures.
             return DestructionPlan(ty, False)
         raise ValueError(f'Unknown destruction type: {ty}')
+
+    def _count(self, action):
+        """The steps of an action: a test or an address, and the end of the value or all steps of its part."""
+        nested = nested_plan(action)
+        if nested is None: return 2
+        if nested.ty not in self._steps: self._steps[nested.ty] = sum(self._count(part) for part in nested.actions)
+        return 2 + self._steps[nested.ty]
+
+    def ignored(self, drop) -> tuple:
+        """What the drop at the start of an arm that ignores its owners ends: (tag, plan of its payload) if the arm
+        has one variant, else (None, plan of the matched enum)."""
+        plan, tags = self.plan(drop.attrs['type']), drop.attrs['arm_tags']
+        payloads = {action.tag: action.payload for action in plan.actions if isinstance(action, OnVariant)}
+        if drop.attrs['tag_known']: return tags[0], payloads[tags[0]]
+        if plan.always: return None, plan
+        return None, replace(plan, function=None, actions=tuple(action for action in plan.actions if not isinstance(action, OnVariant) or action.tag in tags))
 
     def calls_drop(self, ty) -> bool:
         """True when destroying ty runs a Cleanup body, so a second destruction is observable."""
@@ -179,7 +222,7 @@ class DestructionPlans:
         while pending:
             action = pending.pop()
             if isinstance(action, CallDrop): found[action.function] = None
-            nested = getattr(action, 'plan', None) or getattr(action, 'element', None) or getattr(action, 'payload', None)
+            nested = nested_plan(action)
             if nested is not None: pending.extend(reversed(nested.actions))
         known = self._drops[ty] = tuple(found)
         return known

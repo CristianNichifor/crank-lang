@@ -21,7 +21,9 @@ from crank_lang.ir.bounds_facts import (bound_facts, guard_alias, retained_guard
 from crank_lang.backends.c.native_freestanding import proven_no_trap_index
 from crank_lang.backends.shared.backend_sequence import plan_call, Parameter, StepKind
 from crank_lang.integer_types import INTEGER_TYPES, UNSIGNED_INTEGERS
+from crank_lang.ir.pass_verify import nodes
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS, is_aggregate, value_type, signature, align, STACK_BOTTOM, ALIGNMENT
+from crank_lang.backends.shared.copy_loops import BULK_ROUNDS, copy_loop, within
 from crank_lang.backends.shared.resource_profile import STACK_TOP
 from crank_lang.backends.shared.wasm_binary import (OP, BLOCK_VOID, VALTYPE, uleb, const, call, local_get,
                          local_set, local_tee, global_get, global_set, memory_op,
@@ -435,7 +437,8 @@ def masked_limit(node):
 def call_cycle_functions(ir, graph=None):
     """Functions that can re-enter themselves, and their callers (a superset).
 
-    graph is a HostUses that knows the functions of ir; only its calls count.
+    graph is a HostUses that knows the functions of ir; only its calls count. A function that the
+    backend added to destroy a value has an empty body, so no calls, and graph may not know it.
     Kahn elimination removes functions whose callees all terminate the graph;
     what remains reaches a call cycle.
     """
@@ -443,7 +446,7 @@ def call_cycle_functions(ir, graph=None):
     graph = graph or HostUses(ir)
     calls = {name: {edge.target for edge in graph.direct(name)[1]
                     if edge.node.kind == "call" and edge.node.children[0].value == edge.target and edge.target in ir.functions}
-             for name in ir.functions}
+             if name in graph.ir.functions else set() for name in ir.functions}
     callers = {name: set() for name in calls}
     for caller, targets in calls.items():
         for target in targets:
@@ -579,6 +582,7 @@ class MemoryEmitter(FunctionEmitter):
         self.frame = self.local(Ty("u32"))
         self.setup = b""
         self.cleanup = CleanupScheduler()
+        self.failing = "destroys" in fn.attrs  # or in the cleanup of an exit that propagates an error
         self.cleanup.push()
         self.loop_depths = []
         self.bindings = {}
@@ -1204,6 +1208,9 @@ class MemoryEmitter(FunctionEmitter):
             body = packed_simd_body(self)
         if body is None:
             body = super().block(self.fn.children)
+            if "destroys" in self.fn.attrs:
+                value = self.fn.attrs["params"][0]
+                body += self.destroy(self.env[value.value], value.attrs["type"], disarm=True, contents=True)
         else:
             body += self.epilogue() + OP["return"]
         body += self.emit_unwind(0)
@@ -1475,17 +1482,26 @@ class MemoryEmitter(FunctionEmitter):
                 self.env, self.capabilities = previous
             else:
                 # Unwinding leaves the owner's scope, so its storage is dead.
+                self.failing = edge == "typed-error propagation"
                 code += self.destroy(item.value, item.ty, dead=True)
+                self.failing = False
         return code
 
-    def destroy(self, address, ty, dead=False, disarm=False):
-        """Release what `address` owns, then zero it unless `dead`.
+    def destroy(self, address, ty, dead=False, disarm=False, contents=False, plan=None):
+        """Release what `address` owns, and leave there what the caller asks for.
 
-        Zeroing lets a later destroy of the same place find nothing to free;
-        storage that is never read again (a scope's owners when it exits, a
-        released temporary) skips it, since its next use rewrites it whole."""
-        code = b""
-        for action in self.backend.destruction.plan(ty).actions:
+        disarm: a later destroy of the same place finds nothing to free (the
+        drop after a last use, whose scope destroys the owner again). dead:
+        the storage is not read again (a scope's owners when it exits, a
+        released temporary). Neither: the owned words are zero, but the
+        elements of a fixed array are as they were, so the caller rewrites,
+        clears or forgets the place. A call of the type's function always
+        disarms (destruction_functions.py), which satisfies all three."""
+        plan, code = plan or self.backend.destruction.plan(ty), b""
+        if plan.called(self.failing) and not contents:
+            self.backend.destruction_calls.setdefault(self.fn.value, set()).add(plan.function)
+            return address + call(self.backend.functions[plan.function])
+        for action in plan.actions:
             if isinstance(action, ReleaseArena):
                 code += address + load(Ty("u64")) + call(self.backend.allocator.arena_destroy)
                 if disarm:
@@ -3680,6 +3696,15 @@ class MemoryEmitter(FunctionEmitter):
 
     def emit_statement(self, n):
         k = n.kind
+        if k == "drop" and "arm_tags" in n.attrs:
+            # As in the C backend: no owner and no tag is left for the end of the match.
+            address, (tag, plan) = self.bindings[n.attrs["binding"]], self.backend.destruction.ignored(n)
+            if tag is None: code = self.destroy(address, plan.ty, plan=plan)
+            else:
+                offset = self.layout(n.attrs["type"]).offset("payload", "v_" + str(tag))
+                code = self.destroy(add_offset(address, offset), plan.ty, dead=True) + address + const(0, "i32") + store(Ty("u32"))
+            if n.attrs["forgotten"]: self.cleanup.forget(address)
+            return code
         if k == "drop":
             if n.attrs["binding"] in self.taken_held: return b""
             if not self.backend.destruction.calls_drop(n.attrs["type"]):
@@ -3695,7 +3720,7 @@ class MemoryEmitter(FunctionEmitter):
             return self.emit_unwind(depth, site=n, edge=k) + super().statement(n)
         if k in {"while", "for"}:
             self.loop_depths.append((len(self.cleanup), n.attrs.get("label")))
-            code = self.for_loop(n) if k == "for" else super().statement(n)
+            code = self.for_loop(n) if k == "for" else self.copy_rounds(n) + super().statement(n)
             self.loop_depths.pop()
             return code
         if k == "with":
@@ -3913,6 +3938,69 @@ class MemoryEmitter(FunctionEmitter):
         if k == "if" and n.attrs.get("match_scope") and not n.attrs.get("range_scope"):
             return self.block(n.attrs["body"])
         return super().statement(n)
+
+    def copy_rounds(self, n):
+        """Code in front of a loop that only copies elements: all rounds at once where that is the same (copy_loops)."""
+        loop = copy_loop(n)
+        if loop is None or self.backend.line_table: return b""
+        slot = self.name_storage(loop.index.value)
+        if not isinstance(slot, int): return b""
+        index = local_get(slot)
+        opening, end = self.reuse(self.expr(loop.end), Ty("usize"))
+        end = local_get(end)
+        rounds = end + index + OP["i64.sub"]
+        # Signed: one test, false too where the index is behind the end.
+        opening += rounds + const(BULK_ROUNDS, "i64") + OP["i64.ge_s"] + OP["if"] + BLOCK_VOID
+        code, tests, addresses = b"", [], []
+        for side in (loop.to, loop.source):
+            ty = side.run.attrs["resolved"]
+            fields = self.cached_slice(side.run)
+            if fields is not None: data, length = map(local_get, fields)
+            else:
+                part, base = self.reuse(self.base_place(side.run), ty)
+                code += part
+                data, length = self.data(local_get(base), ty), self.length(local_get(base), ty)
+            first, last = index, end
+            if side.offset is not None:
+                part, offset = self.capture(self.expr(side.offset), Ty("usize"))
+                code += part
+                offset = local_get(offset)
+                step = OP["i64.add" if side.sign == "+" else "i64.sub"]
+                part, last = self.capture(end + offset + step, Ty("usize"))
+                code += part
+                first, last = index + offset + step, local_get(last)
+                # No round's index wraps: neither the last sum nor the first difference does.
+                tests.append((last if side.sign == "+" else index) + offset + OP["i64.ge_u"])
+            if not within(side, loop): tests.append(last + length + OP["i64.le_u"])
+            stride = self.layout(ty.elem).size
+            part, address = self.capture(data + indexed_offset(first, stride) + OP["i32.add"], Ty("u32"))
+            code += part
+            addresses.append(local_get(address))
+        to, source = addresses
+        size = rounds + OP["i32.wrap_i64"] + (const(stride, "i32") + OP["i32.mul"] if stride != 1 else b"")
+        # to - source wraps when to is lower: then no store reaches what a later round reads.
+        tests.append(to + source + OP["i32.sub"] + size + OP["i32.ge_u"])
+        code += tests[0] + b"".join(test + OP["i32.and"] for test in tests[1:]) + OP["if"] + BLOCK_VOID
+        copied = self.copy_words(to, source, size) if self.calls_nothing() else to + source + size + memory_copy()
+        code += copied + end + local_set(slot) + OP["end"]
+        return opening + code + OP["end"]
+
+    def calls_nothing(self):
+        """Whether the function is only its own code. An engine saves registers at the start of a function
+        that a memory.copy may leave, which a short run of a small copying function then pays for too."""
+        if "calls_none" not in self.__dict__:
+            self.calls_none = not any(node.kind == "call" for node in nodes(self.fn.children))
+        return self.calls_none
+
+    def copy_words(self, to, source, size):
+        """At least 16 bytes in words of 8, to lower addresses or without an overlap. The last word is
+        read first, as the others may write over it."""
+        code, last = self.capture(source + size + OP["i32.add"] + const(8, "i32") + OP["i32.sub"] + memory_op("i64.load", 0), Ty("u64"))
+        part, stop = self.capture(to + size + OP["i32.add"] + const(8, "i32") + OP["i32.sub"], Ty("u32"))
+        stop, step = local_get(stop), const(8, "i32") + OP["i32.add"]
+        code += part + OP["loop"] + BLOCK_VOID + to + source + memory_op("i64.load", 0) + memory_op("i64.store", 0)
+        code += source + step + local_set(_leb(source, 1)[0]) + to + step + local_tee(_leb(to, 1)[0])
+        return code + stop + OP["i32.lt_u"] + OP["br_if"] + uleb(0) + OP["end"] + stop + local_get(last) + memory_op("i64.store", 0)
 
     def for_loop(self, n):
         source = n.children[0]

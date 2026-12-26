@@ -1335,7 +1335,9 @@ payload rules below: in a consuming match every owning field transfers once and
 an ignored one is destroyed at once, and in `match borrow` each is an immutable
 alias. Taking a borrowed value apart, with `match move` or a destructuring
 `let`, is E754. `Shape.Rect(r)` still binds the whole payload, whose fields
-are read as `r.w`, and `Shape.Rect(_)` ignores it.
+are read as `r.w`, and `Shape.Rect(_)` ignores it. A consuming arm destroys what
+it ignores before its body runs: a payload under `(_)`, a field under `_`, and
+under the wildcard `_ { ... }` whatever the variant holds.
 
 `match` is a statement and evaluates its scrutinee exactly once. Every variant of
 that enum must appear exactly once, qualified by its enum name. Missing, duplicate,
@@ -1672,7 +1674,8 @@ iteration would take it again.
 This is the one statement of the order; `tests/test_backend_cleanup.py` checks
 each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds,
 `tests/pass/try-pending-before-defer.crk` rule 7 and
-`tests/pass/temporary-exit-order.crk` rule 8 on the four backends.
+`tests/pass/temporary-exit-order.crk` rule 8 and
+`tests/pass/match-ignored-owners.crk` the arms of rule 5 on the four backends.
 
 1. Within a statement: temporaries, in reverse creation order, at the end of the
    full statement. Those of an operand that may not run (the right side of
@@ -1683,7 +1686,8 @@ each row, `tests/pass/cleanup-exit-order.crk` checks the exit kinds,
    remaining owners in reverse registration order. An owner that a deferred
    call took is not among them.
 4. Record: owning fields in reverse declaration order.
-5. Enum: the active variant's payload, then the tag is cleared.
+5. Enum: the active variant's payload, then the tag is cleared. In a consuming
+   match, the owners that an arm ignores end before the body of the arm.
 6. Fixed array and buffer: elements by ascending index; a buffer then releases
    its backing to its original domain.
 7. Error union: the payload, only on success. A `try` that propagates destroys

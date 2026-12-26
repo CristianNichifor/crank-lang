@@ -1,4 +1,4 @@
-// A payload that a match arm leaves unbound ends once, after that arm, also when another arm takes its own.
+// A payload that a match arm leaves unbound ends once, before the body of that arm, also when another arm takes its own.
 import "base:cleanup"
 import "base:mem"
 import "core:option"

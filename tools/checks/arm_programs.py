@@ -173,10 +173,8 @@ class Arm:
         at = {s: k for (_, _, s), k in zip(fields, numbers) if s}
         bound = {n for n, _ in self.names}
         dropped = [(field, k) for field, k in zip(fields, numbers) if field[2] not in bound]
-        # A payload of which the arm binds nothing stays in the matched value, which ends with the match. A single arm tests nothing,
-        # so the value ends before its body.
-        first = bool(self.names) or len(self.way.arms) == 1
-        if self.owning and first and dropped: drop(*zip(*dropped), out)
+        # What the arm ignores ends before its body, whether the arm binds anything or not.
+        if self.owning and dropped: drop(*zip(*dropped), out)
         for n, k in self.read: out.append(f'{n} {KINDS[k][3](at[n])}')
         for n, k in self.moved:
             out.append(f'end {at[n]}' if k == 'Loud' else f'done 2 {at[n] % 200}')
@@ -186,7 +184,6 @@ class Arm:
         for n, k in reversed(left): out.append(f'peek {at[n]}' if k == 'Loud' else f'look {at[n]} {at[n] % 200}')
         if self.owning:
             for n, k in reversed(left): ended(k, at[n], out)
-            if not first: drop(fields, numbers, out)
         return self.leave
 
 

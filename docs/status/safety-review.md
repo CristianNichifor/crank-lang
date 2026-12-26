@@ -157,10 +157,11 @@ Five other generators in `tools/checks` compare each backend with a Python model
 `closure_programs.py` (closures that are passed, forwarded and stored),
 `order_programs.py` (indexes and ranges whose operands change their base) and
 `task_sharing.py` (what tasks may share, also under the thread and address
-sanitizers). Six more do the same for one part of the language each:
+sanitizers). Seven more do the same for one part of the language each:
 `simd_programs.py` (every element type, lane count and operation of the vectors),
 `error_programs.py` (errors with data, `try`, `catch`, `defer` and cleanup),
 `arm_programs.py` (arms that several variants with fields share),
+`record_programs.py` (the end of large records, and allocations after it),
 `dyn_programs.py` (borrowed trait views), `channel_programs.py` (`core:sync` and
 cancellation, also under the thread sanitizer) and `module_programs.py` (function
 values of other modules). `tests/test_program_generators.py` runs a few seeds of each.
@@ -178,6 +179,26 @@ Limits of these runs:
 - They did not cover tasks, arenas, views, closures and generic types.
 - The model was adjusted to the compiler in four places about when a value ends. An
   error of the compiler in one of those places would not show.
+
+## New random programs every night
+
+`.github/workflows/fuzz-nightly.yml` runs `tools/checks/nightly_safety.py` in six jobs beside the
+differential fuzzer. Run N takes the seeds from N000000 on, so no two nights test the same programs,
+after a small fixed range from 0. `nightly_safety.py --list` names the generators of each job. A finding
+fails the job; the summary of the job has the counts, the command that repeats it, and the artifact the
+program, shrunk where the generator can. No issue is opened.
+
+Three generators exist only for it, and came from the reviews of borrowing and of destruction:
+
+- `stale_views.py`: views, references and records with references that a later write makes stale. Half of
+  the programs are directed: a value is made, what it shows is written, and it is read.
+- `temporary_views.py`: 40 ways to a view through a temporary value, such as `str_of(cur(view(d.text)))`,
+  while another operand writes. At badf463c the first program found the use after free that was corrected later.
+- `destruction_programs.py`: nested owners in records, enums, arrays, buffers and closures. Each program runs
+  again with a failure at each of its first points. Every value ends once, no storage stays, and a pattern
+  `_` does what a name that is given away at once does. At 200841cc it found that Direct Wasm frees twice.
+
+`tests/test_memory_safety_programs.py` plants one fault for each of them and shows that it is found.
 
 ## Method
 

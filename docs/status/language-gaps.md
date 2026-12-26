@@ -258,7 +258,8 @@ Already covered:
 
 - `tests/reject` (418 entries by `ls tests/reject | wc -l`) serves as
   compile_fail, each with its exact code.
-- `tools/checks/fuzz_differential.py` plus `.github/workflows/fuzz-nightly.yml`.
+- `tools/checks/fuzz_differential.py` and `tools/checks/nightly_safety.py`, with new seeds each night in
+  `.github/workflows/fuzz-nightly.yml`.
 - The UBSan K0 gate (`tools/checks/kernel_k0_checks.py ubsan`, correctness.yml).
 - The cachegrind gate (`benchmark-cachegrind.yml`).
 - Lean scope as decided in `docs/design/lean-oracle.md` (conditional go, small scope).

@@ -462,9 +462,12 @@ class Ownership:
                 borrowed = n.attrs.get("borrow_alias", False)
                 if self.has_drop is not None and not borrowed and self.has_drop(n.attrs["resolved"]) \
                         and not any(n.value in names_used(later) for later in body[index+1:]):
-                    self.warnings.append(Diagnostic("W330",f"{n.value!r} has a Cleanup impl and is never used after its initialiser, "
-                        "so it is destroyed at once", n.token,
-                        "to keep it until the end of the block, end it with a defer that uses it"))
+                    if n.value.startswith("@"):  # the compiler named it: the value of a match of which every arm is _
+                        said, advice = "This value has a Cleanup impl and is never used, ", "give it a name with let and use that name"
+                    else:
+                        said = f"{n.value!r} has a Cleanup impl and is never used after its initialiser, "
+                        advice = "to keep it until the end of the block, end it with a defer that uses it"
+                    self.warnings.append(Diagnostic("W330", said + "so it is destroyed at once", n.token, advice))
                 if n.attrs.get("field_pattern"): self.borrowed_take(n.children[0])
                 self.expr(n.children[0], not borrowed and self.affine(n.attrs["resolved"]))
                 if n.value in self.env and self.affine(self.env[n.value][0]): self.fail(n,"Shadowing an owning binding is not supported")

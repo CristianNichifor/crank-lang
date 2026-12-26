@@ -33,12 +33,14 @@ from crank_lang.backends.shared.backend_arena import (_ARENA_CALLS, _DICT, _LEAV
                                                       _other_storage)
 from crank_lang.ir.allocator_lowering import BORROWED, MAKING, system_heap_only
 from crank_lang.backends.shared.backend_layouts import BackendLayouts, Scalar, Pointer, Reference, Array, Struct, Union, SCALARS, niche_tag, NICHE_EMPTY
-from crank_lang.backends.shared.backend_cleanup import (DestructionPlans, ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
+from crank_lang.backends.shared.backend_cleanup import (ReleaseArena, ReleaseNativeProvider, ReleaseBuffer, OnSuccess, ForEach, ForEachBuffer,
                              DestroyField, OnVariant, ClearTag, CallDrop, CleanupScheduler, Deferred, owners_after)
+from crank_lang.backends.shared.destruction_functions import with_destruction_functions
 from crank_lang.backends.shared.backend_sequence import (StepKind, Gate, Parameter, plan_eager, plan_constructor,
                               plan_call, plan_assignment, plan_return, plan_short_circuit,
                               plan_condition, plan_move)
 from crank_lang.backends.shared.backend_access import plan_index, plan_range
+from crank_lang.backends.shared.copy_loops import BULK_ROUNDS, copy_loop, within
 from crank_lang.backends.shared.function_index import FunctionIndex
 from crank_lang.backends.c.native_bounds import NativeBoundsFacts
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
@@ -47,7 +49,7 @@ from crank_lang.backends.c.native_freestanding import (build_freestanding_native
                                  proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.shared.build_files import TOOLS, release_source_name, umask
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
-from crank_lang.backends.c import c_concurrent, c_error_data, compiler_process
+from crank_lang.backends.c import c_concurrent, c_error_data, checked_forms, compiler_process
 from crank_lang.backends.c.range_sums import range_sums
 from crank_lang.backends.c.os_host import OS_HOST_C, uses_os_host
 from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFILE_ARTIFACT, STACK_TOP, WASM_PAGE_BYTES,
@@ -78,6 +80,13 @@ __int128 __multi3(__int128 a, __int128 b) {
     unsigned long long lo = (p00 & 0xffffffffu) | (mid << 32);
     unsigned long long hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
         + (unsigned long long)(a >> 64) * bl + al * (unsigned long long)(b >> 64);
+    return (__int128)(((unsigned __int128)hi << 64) | lo);
+}
+/* A product with 1 << n becomes a 128-bit shift. Clang folds the shifts by 64 below. */
+__int128 __ashlti3(__int128 a, int n) {
+    unsigned long long lo = (unsigned long long)a, hi = (unsigned long long)(a >> 64);
+    if (n & 64) { hi = lo << (n & 63); lo = 0; }
+    else if (n) { hi = hi << n | lo >> (64 - n); lo <<= n; }
     return (__int128)(((unsigned __int128)hi << 64) | lo);
 }
 #endif"""
@@ -161,14 +170,7 @@ static __attribute__((unused, noinline, cold)) int uni_enlarge(void *buffer, uni
     if (!fresh) { wider = needed; fresh = ALLOCATE(needed * width); }
     if (!fresh) return 0;
 #ifdef __wasm__
-    /* The Wasm runtime's memcpy goes byte by byte; elements are whole words often enough. */
-    uni_u64 bytes = now.len * width, at = 0;
-    for (; at + 8 <= bytes; at += 8) {
-        uni_u64 word;
-        __builtin_memcpy(&word, (const unsigned char *)now.data + at, 8);
-        __builtin_memcpy((unsigned char *)fresh + at, &word, 8);
-    }
-    for (; at < bytes; ++at) ((unsigned char *)fresh)[at] = ((const unsigned char *)now.data)[at];
+    uni_copy(fresh, now.data, now.len * width);
 #else
     if (now.len) __builtin_memcpy(fresh, now.data, now.len * width);
 #endif
@@ -483,10 +485,12 @@ def without_unused_library(ir):
     if not library: return ir
     from crank_lang.semantics.host_uses import HostUses
     callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get("callback")]
-    unused = set(library) - HostUses(ir).reachable([*(ir.functions.keys() - set(library)), *callbacks])
+    graph = HostUses(ir)
+    reached = graph.reachable([*(ir.functions.keys() - set(library)), *callbacks])
+    unused = set(library) - reached
     if not unused: return ir
     return replace(ir, functions={name: fn for name, fn in ir.functions.items() if name not in unused},
-                   task_functions=ir.task_functions - unused)
+                   task_functions=ir.task_functions - unused, made_records=graph.made_in(reached))
 
 
 def without_unused_random(ir):
@@ -624,6 +628,7 @@ class CBackend(NativeBoundsFacts):
             self.ir = self._survey.without_unused_random(self.ir)
         if audit:
             pass_verify.pruned_functions(ir, self.ir, "C backend pruning")
+        self.ir, self.destruction = with_destruction_functions(self.ir)
         if _producer_owned and not self.arena_enabled:
             # On compiler-owned IR, uses_arena covers every authority type and
             # authority/fixed-region call the narrower walks would recognize.
@@ -663,8 +668,7 @@ class CBackend(NativeBoundsFacts):
             if name not in external and not fn.attrs.get("c_symbol") and not fn.attrs.get("indirect_target")
             and fn.attrs["return"].name == "error"
             and fn.attrs["return"].elem.name in _HALF_WORD_RESULTS}
-        self.layouts = BackendLayouts(self.ir.records)
-        self.destruction = DestructionPlans(self.ir.records)
+        self.layouts = BackendLayouts(self.ir.records, self.destruction)
         self.types = {}
         # Spellings this emitter has already resolved, and the assertion lines
         # of a type's layout per target. Both hold only what the uncached path
@@ -679,6 +683,7 @@ class CBackend(NativeBoundsFacts):
         self.env = {}
         self.caps = []
         self.scopes = CleanupScheduler()
+        self.failing = False  # in the cleanup of an exit that propagates an error
         self.loops = []
 
     def fail(self, n, detail):
@@ -1056,7 +1061,8 @@ class CBackend(NativeBoundsFacts):
             # Inlined, the caller's try tests the callee's own failure
             # condition, and no status word or error slot is written.
             linkage = ALWAYS_INLINE + "__attribute__((unused)) "
-        elif linkage and (self.borrowed_lookup(fn) or self.small_predicate(fn)): linkage += "UNI_LOOKUP "
+        elif linkage and (self.borrowed_lookup(fn) or self.small_predicate(fn) or self.small_enum_reader(fn)): linkage += "UNI_LOOKUP "
+        elif linkage and "destroys" in fn.attrs: linkage += "__attribute__((noinline, cold)) "
         elif linkage and self.loop_after_fast_path(fn): linkage += "__attribute__((noinline)) "
         if fn.value in self.preserved_recursive_functions:
             linkage += "UNI_PRESERVE_RECURSIVE "
@@ -1205,6 +1211,21 @@ class CBackend(NativeBoundsFacts):
         if count > self.PREDICATE_NODES or loops: return False
         functions = self.ir.functions
         return all(self.loop_free_leaf(name) for name in called if name in functions)
+    def small_enum_reader(self, fn):
+        # A small function without a loop whose result is an enum larger than
+        # two registers is always inlined. As a call it writes the enum to
+        # memory, and its caller reads the tag back to match it; inlined, the
+        # arms follow from the tests that chose the variant.
+        ty = fn.attrs["return"]
+        record = self.ir.records.get(ty.name)
+        if record is None or record.kind != "enum" or self.layouts.layout(ty, "native64").size <= 16: return False
+        functions, left, pending = self.ir.functions, self.LOOKUP_NODES, [fn.value]
+        while pending:  # what it calls is counted at each call, so a cycle runs out of nodes
+            _, count, _, callees, _, _, loops = self.linkage_facts(functions[pending.pop()])
+            left -= count
+            if loops or left < 0: return False
+            pending.extend(callees)
+        return True
     def has_loop(self, statements):
         pending = list(statements)
         while pending:
@@ -2293,7 +2314,10 @@ class CBackend(NativeBoundsFacts):
                 # since a + k <= len exactly when k <= len and a <= len - k.
                 start = self.expr(n.children[1])
                 length = self.expr(count)
-                self.line(f"if ({length} > {source}.len || {start} > {source}.len - {length}) {self.trap('R004', 'Range is outside its backing storage')};")
+                # Where Clang knows that both are below 2**62, the sum cannot wrap and one comparison says the same.
+                small = f"(({start} | {length}) >> 62) == 0"
+                self.line(f"if ((__builtin_constant_p({small}) && {small}) ? {start} + {length} > {source}.len"
+                          f" : ({length} > {source}.len || {start} > {source}.len - {length})) {self.trap('R004', 'Range is outside its backing storage')};")
                 return self.temporary(ty, f"({self.ctype(ty)}){{{start} ? {source}.data + {start} : {source}.data, {length}}}")
             proven = self.proven_range(n.children[0], n.children[1], n.children[2])
             if proven and self.bounds_audit_function is not None:
@@ -2369,6 +2393,10 @@ class CBackend(NativeBoundsFacts):
                     from crank_lang.ir import sequence_verify
                     sequence_verify.conditional(self.bounds_audit_function, n, steps)
                 return self.sequence(steps, n.children)[0]
+            compared = None if self.no_trap or self.wrapping_add else checked_forms.compared_sum(n)
+            if (compared is not None and self.tested_loop is not None and id(compared.total) not in self.call_count_sums
+                    and id(compared.total) not in self.accumulator_operations and not self.only_limit_moves(compared)):
+                return self.temporary(ty, self.compare_sum(n, compared))
             a, b = self.eager(n.children)
             if n.value in {"==", "!="}:
                 result = self.equal_values(a, self.ty(n.children[0]), b, self.ty(n.children[1]))
@@ -2394,6 +2422,29 @@ class CBackend(NativeBoundsFacts):
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
         self.fail(n, f"Unsupported typed IR expression {k}")
+    # The while whose condition is being emitted. Elsewhere a compared sum stays plain: it is tested
+    # once, there is nothing to hoist, and the sum itself is often needed next.
+    tested_loop = None
+    def only_limit_moves(self, compared):
+        """Whether the tested loop writes y but not x of `x + K < y`: Clang then hoists the checked sum itself."""
+        moving, still = checked_forms.storage_key(compared.limit), checked_forms.storage_key(compared.base)
+        return (None not in (moving, still) and self.may_write_index(self.tested_loop, moving)
+                and not self.may_write_index(self.tested_loop, still))
+    def compare_sum(self, n, compared):
+        """A comparison of `x + K` with y as one helper: the overflow test only runs when `x + K < y` fails."""
+        if self.bounds_audit_function is not None:
+            from crank_lang.ir import arithmetic_audit
+            arithmetic_audit.compared_sum(self.bounds_audit_function, n, compared.total, compared.strict, compared.negated)
+        if compared.sum_first: low, high = self.eager([compared.base, compared.limit])
+        else: high, low = self.eager([compared.limit, compared.base])
+        ty = self.ty(compared.total)
+        self.helpers.add((ty.name, checked_forms.SUM_BELOW if compared.strict else checked_forms.SUM_AT_MOST))
+        helper = "uni_sum_below" if compared.strict else "uni_sum_at_most"
+        outer, self.trap_site = self.trap_site, compared.total  # an overflow is a fault of the sum, not of the comparison
+        try: site = self.site_argument()
+        finally: self.trap_site = outer
+        return (f"{'!' if compared.negated else ''}{helper}_{ty.name}"
+                f"({low}, {self.numeric_literal(compared.offset.value, ty)}, {high}{site})")
     def counted_end(self, start, end):
         """k when end is the checked usize sum start + k of a repeated pure start, else None.
 
@@ -2648,6 +2699,11 @@ class CBackend(NativeBoundsFacts):
         plan = plan_arithmetic(op, ty.name)
         if plan.checks or plan.min_neg_one_result is not None:
             self.helpers.add((ty.name, op))
+            room = checked_forms.shift_room(node) if op == "<<" and node.kind == "binary" and not self.no_trap else None
+            if room is not None:
+                self.helpers.add((ty.name, checked_forms.SHORT_SHIFT))
+                most, count = (self.numeric_literal(value, ty) for value in room)
+                return f"uni_short_shl_{ty.name}({a}, {b}, {most}, {count}{self.site_argument()})"
             return f"uni_checked_{ty.name}_{plan.kind.value}({a}, {b}{self.site_argument()})"
         if (self.bounds_audit_function is not None and ty.name in INTEGER_TYPES
                 and op in {"+", "-", "*", "/", "%", "<<", ">>"}):
@@ -3200,7 +3256,12 @@ class CBackend(NativeBoundsFacts):
             needed = f"({provider} || {length})" if provider else length
             self.line(f"if ({needed} && !{result}.value.data) {{ {self.failure(result, ty, 'allocation failed')} }}")
             self.line("else {"); self.indent+=1
-            self.line(f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};")
+            loop = f"for (uni_u64 {i}=0; {i}<{length}; ++{i}) {result}.value.data[{i}]={initial};"
+            if name == "clone":
+                # A loop on Wasm too: a call here made log_summary 7% slower under Wasmtime.
+                self.line(loop)
+            else:
+                self.fill_loop(f"{result}.value.data", length, initial, element, args[-1] if name == "buffer.fill" else None, loop)
             self.indent-=1; self.line("}"); self.indent-=1; self.line("}")
             return result
         if name == "int.convert":
@@ -3533,9 +3594,20 @@ class CBackend(NativeBoundsFacts):
         self.line(f"if ({length} > {buffer}.len) {self.trap('R004', 'Length is outside its buffer')};")
         self.line(f"{buffer}.len = {length};")
         return "0"
+    def wasm_line(self, wasm, other):
+        """One line for Wasm, where Clang links no C library and makes no call of a loop, and one for the rest."""
+        for line in ("#ifdef __wasm__", wasm, "#else", other, "#endif"): self.line(line)
+    def fill_loop(self, data, count, value, element, node, loop):
+        """loop, which stores value count times from data on. On Wasm one uni_fill where every
+        byte is the same: an element of one byte, or zero. Without a node the value is zero."""
+        if element.name in INTEGER_TYPES and INTEGER_TYPES[element.name].bits == 8: byte = f"(uni_u8){value}"
+        elif element.name in INTEGER_TYPES and (node is None or node.kind == "literal" and node.value == 0): byte = "0"
+        else: return self.line(loop)
+        self.wasm_line(f"uni_fill({data}, {byte}, {count} * sizeof({self.ctype(element)}));", loop)
     def extend_buffer(self, ty, destination, count, value):
         buffer_type = self.ty(destination)
         buffer = self.capture_place(self.place(destination), buffer_type, "buffer")
+        value_node = value
         count, value = [self.temporary(self.ty(n), code) for n, code in zip((count, value), self.eager([count, value]))]
         result = self.temporary(ty, f"({self.ctype(ty)}){{0}}")
         self.line(f"if ({count} > {buffer}.capacity - {buffer}.len) {{")
@@ -3555,7 +3627,8 @@ class CBackend(NativeBoundsFacts):
         # Through a local pointer: a store through the buffer could change its own data pointer,
         # as far as the C compiler knows, so it would load that again for every element.
         self.line(f"    {self.ctype(buffer_type.elem)} *{index}_at = {buffer}.data + {buffer}.len;")
-        self.line(f"    for (uni_u64 {index} = 0; {index} < {count}; ++{index}) {index}_at[{index}] = {value};")
+        self.fill_loop(f"{index}_at", count, value, buffer_type.elem, value_node,
+                       f"    for (uni_u64 {index} = 0; {index} < {count}; ++{index}) {index}_at[{index}] = {value};")
         self.line(f"    {buffer}.len += {count};")
         self.line("}")
         return result
@@ -3585,7 +3658,7 @@ class CBackend(NativeBoundsFacts):
         """Copy count bytes; a short run moves as two overlapping words inline.
 
         Appended keys are mostly a few bytes, where a memcpy call costs more
-        than the copy. Wasm keeps memcpy; the inline form was not measured there.
+        than the copy. The memcpy of the Wasm runtime moves short runs as words itself.
         """
         self.line("#ifdef __wasm__")
         self.line(f"memcpy({destination}, {source}, {count});")
@@ -3721,6 +3794,11 @@ class CBackend(NativeBoundsFacts):
     def destroy(self, value, ty):
         self.emit_destruction(value, self.destruction.plan(ty))
     def emit_destruction(self, value, plan):
+        if not plan.called(self.failing): return self.emit_destruction_actions(value, plan)
+        # An enum that moved away has no tag. Tested here, a call that has nothing to do costs no more than the test.
+        test = f"if (({value}).tag) " if isinstance(plan.actions[-1], ClearTag) else ""
+        self.line(f"{test}{self.function_symbols[plan.function]}(&({value}));")
+    def emit_destruction_actions(self, value, plan):
         for action in plan.actions:
             if isinstance(action, ReleaseNativeProvider):
                 closing = self.fresh("closing_provider")
@@ -3776,7 +3854,9 @@ class CBackend(NativeBoundsFacts):
                 finally:
                     self.env, self.caps, self.proven = old_env, old_caps, old_proven
             else:
+                self.failing = edge == "typed-error propagation"
                 self.destroy(action.value, action.ty)
+                self.failing = False
     def block(self, body, initial=None, file_group=None):
         old_env = self.env
         self.env = dict(old_env)
@@ -3787,6 +3867,10 @@ class CBackend(NativeBoundsFacts):
             for name,ty in getattr(self,"owned_params",[]): self.scopes.current.add_owner(name, ty)
             self.env["__entered"]="1"
         self.line("{"); self.indent += 1
+        if entering and self.destroys is not None:
+            self.failing = True
+            self.emit_destruction_actions(self.env[self.destroys.value], self.destruction.plan(self.destroys.attrs["type"]))
+            self.failing = False
         if entering and getattr(self, "public_entry", False):
             if self.provider_enabled:
                 self.line("uni_provider_entry_guard(&uni_native_provider_runtime);")
@@ -4214,6 +4298,13 @@ class CBackend(NativeBoundsFacts):
                 self.env[b.value] = name
                 if owns(fty, self.ir.records):
                     self.scopes.current.add_owner(name, fty)
+        elif k == "drop" and "arm_tags" in n.attrs:
+            # The tag goes to zero with the owners, so the end of the match finds nothing left. Where no path joins, it need not ask.
+            value, (tag, plan) = self.env[n.value], self.destruction.ignored(n)
+            if tag is None: self.emit_destruction(value, plan)
+            else:
+                self.emit_destruction(f"({value}).payload.v_{tag}", plan); self.line(f"({value}).tag = 0;")
+            if n.attrs["forgotten"]: self.scopes.forget(value)
         elif k == "drop":
             if not self.destruction.calls_drop(n.attrs["type"]):
                 self.destroy(self.env[n.value], n.attrs["type"])
@@ -4301,11 +4392,14 @@ class CBackend(NativeBoundsFacts):
             self.proven = outer
             self.scopes.restore(owners_after(n, after_body, self.scopes.snapshot()))
         elif k == "while":
+            self.copy_rounds(n)
             if len(n.attrs["body"]) == 1: self.only_step = n.attrs["body"][0]
             def rounds():
                 condition = self.range_end(n)
                 self.line("while (1) {"); self.indent += 1
+                self.tested_loop = n
                 condition = condition or self.sequence(plan_condition(self.ty(n.children[0])), n.children)[0]
+                self.tested_loop = None
                 self.line(f"if (!{condition}) break;")
                 # The body starts right after the condition held; each body
                 # statement drops the facts it may invalidate.
@@ -4450,6 +4544,36 @@ class CBackend(NativeBoundsFacts):
         held = self.fresh("end")
         self.line(f"{self.ctype(self.ty(end))} {held} = {self.expr(end)}; UNI_LOOP_END({held});")
         return f"({self.place(index)} < {held})"
+    def copy_rounds(self, n):
+        """On Wasm, in front of a loop that only copies elements: all rounds at once where that is the same (copy_loops)."""
+        loop = copy_loop(n)
+        if loop is None or self.byte_storage(loop.to.run) is not None or self.byte_storage(loop.source.run) is not None: return
+        self.lines.append("#ifdef __wasm__")
+        self.line("{"); self.indent += 1
+        index, end = self.place(loop.index), self.temporary(Ty("usize"), self.expr(loop.end))
+        # Signed: one test, false too where the index is behind the end.
+        self.line(f"if ((uni_i64)({end} - {index}) >= {BULK_ROUNDS}) {{"); self.indent += 1
+        test, addresses = [], []
+        for side in (loop.to, loop.source):
+            ty, run = self.ty(side.run), self.place(side.run)
+            first, last = index, end
+            if side.offset is not None:
+                offset = self.temporary(Ty("usize"), self.expr(side.offset))
+                last = self.temporary(Ty("usize"), f"{end} {side.sign} {offset}")
+                first = f"{index} {side.sign} {offset}"
+                # No round's index wraps: neither the last sum nor the first difference does.
+                test.append(f"{last if side.sign == '+' else index} >= {offset}")
+            if not within(side, loop): test.append(f"{last} <= {self.length(run, ty)}")
+            # An address, not a pointer: it may lie outside until the test has passed.
+            addresses.append(self.temporary(Ty("u32"), f"(uni_u32)({run}).data + (uni_u32)({first}) * (uni_u32)sizeof({self.ctype(ty.elem)})"))
+        to, source = addresses
+        size = f"(uni_u32)({end} - {index}) * (uni_u32)sizeof({self.ctype(ty.elem)})"
+        # to - source wraps when to is lower: then no store reaches what a later round reads.
+        test.append(f"{to} - {source} >= {size}")
+        self.line(f"if ({' && '.join(test)}) {{ uni_copy_long((uni_u8 *){to}, (const uni_u8 *){source}, {size}); {index} = {end}; }}")
+        self.indent -= 1; self.line("}")
+        self.indent -= 1; self.line("}")
+        self.lines.append("#endif")
     def loop_body(self, n, body, bindings=None):
         """Emit a loop body and close the loop opened by the caller.
 
@@ -4490,7 +4614,8 @@ class CBackend(NativeBoundsFacts):
         return "\n".join(lines)
     def helper_source(self):
         texts = self.helper_texts = {}  # by C name
-        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY and helper not in CLANG_BUILTINS)
+        forms = {checked_forms.SUM_BELOW, checked_forms.SUM_AT_MOST, checked_forms.SHORT_SHIFT}
+        arithmetic = sorted(helper for helper in self.helpers if helper != WIDE_MULTIPLY and helper not in CLANG_BUILTINS and helper[1] not in forms)
         texts.update((f"uni_{kind}_{name}", text) for (kind, name), text in CLANG_BUILTINS.items() if (kind, name) in self.helpers)
         if WIDE_MULTIPLY in self.helpers or any(operator == "*" and plan_arithmetic(operator, ty).result.bits == 64 for ty, operator in arithmetic):
             texts["__multi3"] = WASM_MULTI3
@@ -4557,6 +4682,11 @@ class CBackend(NativeBoundsFacts):
                 raise ValueError(f"Unsupported checked operation: {plan.kind}")
             name = f"uni_checked_{ty}_{op}"
             texts[name] = f"static {c} {name}({c} a, {c} b{site_parameter}) {{ {body} }}"
+        for ty, form in sorted(helper for helper in self.helpers if helper[1] in forms):
+            overflow = f'uni_trap_at("R002", "Integer overflow for {ty}", uni_site)' if self.trap_reports else "uni_trap()"
+            name, text = checked_forms.helper_text(ty, form, CTYPES[ty], overflow, " UNI_SITE_PARAMETER" if self.trap_reports else "",
+                                                   " UNI_AT(uni_site)" if self.trap_reports else "")
+            texts[name] = text
         return "\n".join(texts.values())
     def foreign_header(self):
         """Exact C prototypes for compiling trusted foreign definitions."""
@@ -4716,6 +4846,7 @@ class CBackend(NativeBoundsFacts):
                                            f"incoming_{p.value};")
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
+                self.destroys = fn.attrs["params"][0] if "destroys" in fn.attrs else None
                 if self.debug_lines:
                     self.trap_site = fn
                     self.debug_bindings = []
