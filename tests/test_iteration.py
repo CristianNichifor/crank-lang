@@ -19,8 +19,8 @@ BASE_EXPECTED = ["46", "11", "12", "21", "22", "4"]
 REJECTS = {
     "iteration-mutates-collection.crk": "E112", "iteration-moves-collection.crk": "E112",
     "iteration-mutates-through-call.crk": "E112", "iteration-mutates-outer-collection.crk": "E112",
-    "iteration-mutable-item.crk": "E391", "iteration-temporary-collection.crk": "E390",
-    "iteration-not-implemented.crk": "E223", "iteration-without-trait.crk": "E103",
+    "iteration-mutable-item.crk": "E223", "iteration-temporary-collection.crk": "E390",
+    "iteration-not-implemented.crk": "E223", "iteration-without-trait.crk": "E223",
     "iteration-cursor-type-differs.crk": "E221", "iteration-unknown-associated-type.crk": "E392",
     "iteration-pushes-collection.crk": "E112", "iteration-mutable-inner-loop.crk": "E112",
     "iteration-generic-unbounded.crk": "E392", "iteration-generic-not-implemented.crk": "E223",
@@ -28,24 +28,17 @@ REJECTS = {
     "ref-mut-view-record.crk": "E172",
 }
 LIBRARY = """module walk
-pub trait Iterable {
-    type Item
-    type Cursor
-    fn start(self: ref Self) -> Cursor
-    fn has_item(self: ref Self, cursor: Cursor) -> bool
-    fn item(self: ref Self, cursor: Cursor) -> Item
-    fn advance(self: ref Self, cursor: Cursor) -> Cursor
-}
-"""
-MAIN = """module main
-import walk.{Iterable}
-type Countdown { from: u32 }
-impl Iterable for Countdown {
+import "base:iter"
+pub type Countdown { from: u32 }
+impl iter.Iterable for Countdown {
     fn start(self: ref Countdown) -> u32 { return self.from }
     fn has_item(self: ref Countdown, cursor: u32) -> bool { return cursor > 0 }
     fn item(self: ref Countdown, cursor: u32) -> u32 { return cursor }
     fn advance(self: ref Countdown, cursor: u32) -> u32 { return cursor - 1 }
 }
+"""
+MAIN = """module main
+import walk.{Countdown}
 fn main() {
     let c = Countdown { from: 3 }
     for n in c { print(n) }
@@ -73,8 +66,8 @@ class IterationTests(unittest.TestCase):
     def test_for_in_reaches_the_backends_as_a_while_loop_of_direct_calls(self):
         ir = compile_file(ROOT / "pass" / "iteration-for-in.crk")
         self.assertNotIn("for", kinds(ir.functions["sum_for"], set()))
-        self.assertIn("Iterable__Ring__has_item", ir.functions)
-        self.assertNotIn("Iterable__has_item", ir.functions)
+        self.assertIn("iter__Iterable__Ring__has_item", ir.functions)
+        self.assertFalse([name for name in ir.functions if name.endswith("Iterable__has_item")])
         lines = []
         Interpreter(ir, lines.append).run()
         self.assertEqual(lines, EXPECTED)
@@ -86,7 +79,7 @@ class IterationTests(unittest.TestCase):
                 with self.assertRaises(Fault) as raised: compile_file(ROOT / "reject" / name)
                 self.assertEqual(raised.exception.diagnostic.code, code)
 
-    def test_imported_trait_drives_for_in(self):
+    def test_a_loop_over_an_imported_type_needs_no_import_of_the_trait(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "walk.crk").write_text(LIBRARY)
             (Path(folder) / "main.crk").write_text(MAIN)

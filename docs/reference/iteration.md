@@ -71,10 +71,9 @@ Home in the module layout: `base:iter`, the file `base/iter.crk` (module
 `base.iter`; freestanding, no OS, no allocator). `base.*` imports resolve to
 the bundled `base` directory the way `core.*` does. `core:` collections
 implement the trait in their own modules, which the orphan rule already
-requires: `core.map` does. The loop uses the trait named `Iterable` that is in
-scope, so a program may still declare its own. A module that names no such trait
-may loop over an imported type too: the loop then uses the `Iterable` that the
-type implements.
+requires: `core.map` does. A loop means exactly this trait, and a module needs
+no import to loop over a type that implements it. A program may declare a trait
+of its own with the name `Iterable`. No loop uses it.
 
 ## Lowering
 
@@ -113,8 +112,8 @@ name or a field path, read at every step, never copied; a temporary
   (see Mutable results). The loop lowers to
   `let x = mut MutableIterable.item(mut PLACE, c)`, `c = MutableIterable.advance(PLACE, c)`,
   then BODY. While `x` is live the body may read PLACE; writing it or lending
-  it `mut` is E715. Without an `MutableIterable`
-  impl in scope, `for mut` over a non-built-in type is E391. Built-in arrays,
+  it `mut` is E715. `for mut` over a record or enum without an impl of
+  `MutableIterable` is E223. Built-in arrays,
   slices and buffers keep their existing mutable iteration.
 
 ## Mutable results

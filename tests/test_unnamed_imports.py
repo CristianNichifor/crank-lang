@@ -33,55 +33,55 @@ METHODS = """
     fn item(self: %s Self, cursor: Cursor) -> %s
 }
 """
-ITERABLE = "pub trait Iterable {" + METHODS % ("ref", "Item")
-MUTABLE = "pub trait MutableIterable {" + METHODS % ("mut", "mut Item")
+ITER = 'import "base:iter"\n'
+OWN = "pub trait Iterable {" + METHODS % ("ref", "Item")  # a trait of the program, which no loop means
 RING = "pub type Ring { data: [4]i32, len: u64 }\npub fn ring() -> Ring { return Ring { data: [4]i32 {1, 2, 3, 4}, len: 3 } }\n"
 BODIES = """
     fn start(self: ref Ring) -> u64 { return 0 }
     fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < self.len }
     fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
 """
-ITERATES = "impl Iterable for Ring {" + BODIES + "    fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }\n}\n"
-MUTATES = "impl MutableIterable for Ring {" + BODIES + "    fn item(self: mut Ring, cursor: u64) -> mut i32 { return mut self.data[cursor] }\n}\n"
+ITERATES = "impl iter.Iterable for Ring {" + BODIES + "    fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }\n}\n"
+MUTATES = "impl iter.MutableIterable for Ring {" + BODIES + "    fn item(self: mut Ring, cursor: u64) -> mut i32 { return mut self.data[cursor] }\n}\n"
 LOOP = "import low.{ring}\nfn main() {\n    let r = ring()\n    for x in r { print(x) }\n}\n"
 
 # name -> (the sound program, {code: (file, what is replaced, by what)})
 CASES = {
-    "a loop": ({"low": ITERABLE + RING + ITERATES, "main": LOOP}, {
+    "a loop": ({"low": ITER + RING + ITERATES, "main": LOOP}, {
         "E390": ("main", "for x in r ", "for x in ring() "), "E103": ("main", "print(x)", "let y: bool = x"),
         "E112": ("main", "let r = ring()\n    for x in r { print(x) }", "mut r = ring()\n    for x in r { r = ring() }")}),
-    "a loop over a trait that is private": ({"low": ITERABLE.replace("pub ", "") + RING + ITERATES, "main": LOOP}, {
+    "a loop beside a trait of the program": ({"low": ITER + OWN + RING + ITERATES, "main": LOOP}, {
         "E390": ("main", "for x in r ", "for x in ring() ")}),
-    "a loop over a type without the impl": ({"low": ITERABLE + RING + ITERATES + "pub type Bare { a: i32 }\npub fn bare() -> Bare { return Bare { a: 1 } }\n",
+    "a loop over a type without the impl": ({"low": ITER + RING + ITERATES + "pub type Bare { a: i32 }\npub fn bare() -> Bare { return Bare { a: 1 } }\n",
                                               "main": LOOP.replace("{ring}", "{ring, bare}").replace("    for", "    let b = bare()\n    print(b.a)\n    for")}, {
         "E223": ("main", "in r ", "in b ")}),
-    "a loop two modules away": ({"deep": ITERABLE, "low": "import deep.{Iterable}\n" + RING + ITERATES, "main": LOOP}, {
+    "a loop two modules away": ({"deep": ITER + RING.replace("fn ring", "fn made") + ITERATES, "low": "import deep.{Ring, made}\npub fn ring() -> Ring { return made() }\n", "main": LOOP}, {
         "E390": ("main", "for x in r ", "for x in ring() "), "E103": ("main", "print(x)", "let y: bool = x")}),
-    "a loop over a type of a type": ({"deep": ITERABLE + RING + ITERATES, "low": "import deep.{Ring, ring}\npub type Held { r: Ring }\npub fn held() -> Held { return Held { r: ring() } }\n",
+    "a loop over a type of a type": ({"deep": ITER + RING + ITERATES, "low": "import deep.{Ring, ring}\npub type Held { r: Ring }\npub fn held() -> Held { return Held { r: ring() } }\n",
                                       "main": "import low.{held}\nfn main() {\n    let h = held()\n    for x in h.r { print(x) }\n}\n"}, {
         "E103": ("main", "print(x)", "let y: bool = x")}),
-    "a loop of a generic function": ({"deep": ITERABLE + RING + ITERATES,
-                                      "low": "import deep.{Iterable}\npub fn count(comptime C: Type, c: ref C) -> i32 where C: Iterable {\n    mut n: i32 = 0\n    for x in c { n += 1 }\n    return n\n}\n",
+    "a loop of a generic function": ({"deep": ITER + RING + ITERATES,
+                                      "low": ITER + "pub fn count(comptime C: Type, c: ref C) -> i32 where C: iter.Iterable {\n    mut n: i32 = 0\n    for x in c { n += 1 }\n    return n\n}\n",
                                       "main": "import deep.{ring}\nimport low.{count}\nfn main() {\n    let r = ring()\n    print(count(r))\n}\n"}, {
         "E223": ("main", "count(r)", "count(true)"), "E101": ("low", "return n", "return m")}),
-    "a loop that writes": ({"low": MUTABLE + RING + MUTATES, "main": "import low.{MutableIterable, ring}\nfn main() {\n    mut r = ring()\n    for mut x in r { x = 2 }\n}\n"}, {
+    "a loop that writes": ({"low": ITER + RING + MUTATES, "main": ITER + "import low.{ring}\nfn main() {\n    mut r = ring()\n    for mut x in r { x = 2 }\n}\n"}, {
         "E223": ("low", MUTATES, ""), "E103": ("main", "x = 2", "x = true")}),
-    "a loop that writes without the import": ({"low": MUTABLE + RING + MUTATES, "main": "import low.{ring}\nfn main() {\n    mut r = ring()\n    for mut x in r { x = 2 }\n}\n"}, {
+    "a loop that writes without the import": ({"low": ITER + RING + MUTATES, "main": "import low.{ring}\nfn main() {\n    mut r = ring()\n    for mut x in r { x = 2 }\n}\n"}, {
         "E103": ("main", "x = 2", "x = true")}),
     "another trait of the same name in a module beside": (
-        {"low": ITERABLE + RING + ITERATES, "beside": ITERABLE + "pub fn beside() -> i32 { return 1 }\n",
+        {"low": ITER + RING + ITERATES, "beside": OWN + "pub fn beside() -> i32 { return 1 }\n",
          "main": LOOP.replace("fn main() {", "import beside.{beside}\nfn main() {\n    print(beside())")}, {
         "E390": ("main", "for x in r ", "for x in ring() ")}),
     "a loop beside another trait of the same name": (
-        {"low": ITERABLE + RING + ITERATES, "beside": ITERABLE + "pub fn beside() -> i32 { return 1 }\n",
+        {"low": ITER + RING + ITERATES, "beside": OWN + "pub fn beside() -> i32 { return 1 }\n",
          "loop": LOOP.replace("fn main", "pub fn walk"), "main": "import beside.{beside}\nimport loop.{walk}\nfn main() {\n    print(beside())\n    walk()\n}\n"}, {
         "E390": ("loop", "for x in r ", "for x in ring() ")}),
     "two traits of one name for one type": (
-        {"low": ITERABLE + RING + ITERATES, "another": "import low.{Ring}\n" + ITERABLE + ITERATES.replace("-> i32", "-> bool").replace("self.data[cursor]", "true") + "pub fn another() -> i32 { return 1 }\n",
+        {"low": ITER + RING + ITERATES, "another": "import low.{Ring}\n" + OWN + ITERATES.replace("iter.", "").replace("-> i32", "-> bool").replace("self.data[cursor]", "true") + "pub fn another() -> i32 { return 1 }\n",
          "loop": LOOP.replace("fn main", "pub fn walk"), "main": "import loop.{walk}\nimport another.{another}\nfn main() {\n    print(another())\n    walk()\n}\n"}, {
-        "E390": ("loop", "for x in r ", "for x in ring() "), "E103": ("loop", "print(x)", "let y: i32 = x")}),
+        "E390": ("loop", "for x in r ", "for x in ring() "), "E103": ("loop", "print(x)", "let y: bool = x")}),
     "a loop without a trait beside one": (
-        {"beside": ITERABLE + "pub fn beside() -> i32 { return 1 }\n", "loop": "type Bare { a: i32 }\npub fn walk() {\n    let b = Bare { a: 1 }\n    print(b.a)\n}\n",
+        {"beside": OWN + "pub fn beside() -> i32 { return 1 }\n", "loop": "type Bare { a: i32 }\npub fn walk() {\n    let b = Bare { a: 1 }\n    print(b.a)\n}\n",
          "main": "import beside.{beside}\nimport loop.{walk}\nfn main() {\n    print(beside())\n    walk()\n}\n"}, {
         "E223": ("loop", "print(b.a)", "for x in b { }")}),
     "==": ({"low": "pub type Pair { a: i32, b: i32 }\npub fn pair(a: i32) -> Pair { return Pair { a: a, b: 1 } }\nimpl Equal for Pair from fields\n",
@@ -91,11 +91,11 @@ CASES = {
                                       "impl Equal for Pair { fn equal(self: ref Pair, other: ref Pair) -> bool { return self.a == other.a } }\n",
                               "main": "import low.{pair}\nfn main() {\n    let a = pair(1)\n    let b = pair(2)\n    print(a == b)\n}\n"}, {
         "E103": ("main", "a == b", "a == 2")}),
-    "== of a trait of the program": ({"low": "pub trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }\npub type Pair { a: i32 }\npub fn pair(a: i32) -> Pair { return Pair { a: a } }\n"
-                                              "impl Equal for Pair { fn equal(self: ref Pair, other: ref Pair) -> bool { return self.a == other.a } }\n",
+    "== of a trait of the program": ({"low": "import \"base:equal\" as eq\npub trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }\npub type Pair { a: i32 }\npub fn pair(a: i32) -> Pair { return Pair { a: a } }\n"
+                                              "impl Equal for Pair { fn equal(self: ref Pair, other: ref Pair) -> bool { return self.a != other.a } }\nimpl eq.Equal for Pair { fn equal(self: ref Pair, other: ref Pair) -> bool { return self.a == other.a } }\n",
                                       "main": "import low.{pair}\nfn main() {\n    let a = pair(1)\n    let b = pair(2)\n    print(a == b)\n}\n"}, {
-        "E103": ("main", "a == b", "a == 2")}),
-    "== of a part of a record": ({"deep": "pub trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }\npub type Part { a: i32 }\n"
+        "E223": ("low", "impl eq.Equal for Pair { fn equal(self: ref Pair, other: ref Pair) -> bool { return self.a == other.a } }\n", ""), "E103": ("main", "a == b", "a == 2")}),
+    "== of a part of a record": ({"deep": "pub type Part { a: i32 }\n"
                                           "impl Equal for Part { fn equal(self: ref Part, other: ref Part) -> bool { return true } }\n",
                                   "low": "import deep.{Part}\npub type Pair { p: Part }\npub fn pair(a: i32) -> Pair { return Pair { p: Part { a: a } } }\nimpl Equal for Pair from fields\n",
                                   "main": "import low.{pair}\nfn main() {\n    let a = pair(1)\n    let b = pair(2)\n    print(a == b)\n    print(a.p == b.p)\n}\n"}, {
@@ -126,8 +126,8 @@ CASES = {
          "main": "import low.{item}\nimport deep.{Leaf, got}\nfn run(v: ref dyn Leaf) -> i32 { return got(v) }\nfn main() {\n    let i = item()\n    print(run(dyn(Leaf, ref i)))\n}\n"}, {
         "E228": ("main", "    print(run(dyn(Leaf, ref i)))", "    let n = 1\n    print(run(dyn(Leaf, ref n)))")}),
     "an associated type": (
-        {"deep": ITERABLE + "pub fn first(comptime C: Type, c: ref C) -> C.Item where C: Iterable { return Iterable.item(c, Iterable.start(c)) }\n",
-         "low": "import deep.{Iterable}\n" + RING + ITERATES, "main": "import low.{ring}\nimport deep.{first}\nfn main() {\n    let r = ring()\n    print(first(r) + 1)\n}\n"}, {
+        {"deep": ITER + "pub fn first(comptime C: Type, c: ref C) -> C.Item where C: iter.Iterable { return iter.Iterable.item(c, iter.Iterable.start(c)) }\n",
+         "low": ITER + RING + ITERATES, "main": "import low.{ring}\nimport deep.{first}\nfn main() {\n    let r = ring()\n    print(first(r) + 1)\n}\n"}, {
         "E103": ("main", "first(r) + 1", "first(r) == true"), "E360": ("main", "first(r) + 1", "first(1)")}),
     "an error that includes others": (
         {"deep": "pub error Deep { Lost }\npub fn lost(n: i32) -> Deep!i32 { if n == 1 { fail Deep.Lost }\n    return n }\n",
@@ -221,9 +221,6 @@ REFUSED = {
 }
 
 
-LEFT = {"two traits of one name for one type"}  # to the ordinary check, which sees all modules
-
-
 def checked(entry):
     """whole() for any program: a few faults end the check of the types itself."""
     try: return whole(entry)
@@ -292,7 +289,7 @@ class UnnamedImportTests(unittest.TestCase):
         """A sample. All of them: python3 tests/test_unnamed_imports.py --corpus [seed]"""
         chosen, groups, said = random.Random(1), {}, Counter()
         for path in corpus(): groups.setdefault(("impl " in path.read_text(encoding="utf-8"), "reject" in path.parts), []).append(path)
-        for path in [path for _, group in sorted(groups.items()) for path in chosen.sample(group, 9)]:
+        for path in [path for _, group in sorted(groups.items()) for path in chosen.sample(group, 11)]:
             for answer, differs, files in taken_apart(path, self.folder, 1, modules=(chosen.choice((2, 3)),)):
                 said[answer] += 1
                 with self.subTest(path.name, files=files): self.assertIsNone(differs)
@@ -355,7 +352,7 @@ class UnnamedImportTests(unittest.TestCase):
 
     def test_the_session_answers_as_the_ordinary_check(self):
         for name, folder, files, wrong, write in self.programs():
-            sound = ("whole" if name in LEFT else "ok"), None
+            sound = "ok", None
             entry = folder / "main.crk"
             store = FaultStore(entry)
             with self.subTest(name): self.assertEqual(compared(store, entry), sound)
