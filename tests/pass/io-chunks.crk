@@ -1,0 +1,78 @@
+import "core:io_chunks"
+import "core:option"
+
+error Fault { Cancelled, Truncated, OutputFailed }
+
+test "one-byte reads deliver one EOF to the decoder" {
+    let input: []u8 = "ab\n"
+    mut seen: usize = 0
+    mut read_at: usize = 0
+    mut eof = false
+    mut scratch = [4]u8 { repeat 0 }
+    let outcome = io_chunks.read(Fault, mut scratch, fn [copy input, mut read_at](loan) {
+            if read_at == input.len { return io_chunks.ReadStep(Fault).Bytes(0) }
+            mut block = move loan
+            block.bytes[0] = input[read_at]
+            read_at += 1
+            return io_chunks.ReadStep(Fault).Bytes(1)
+        }, fn [mut seen, mut eof](data) {
+            assert(!eof)
+            if data.len == 0 {
+                eof = true
+                if seen != 3 { return io_chunks.ConsumeStep(Fault).Failed(Fault.Truncated) }
+            } else {
+                assert_equal(data.len, 1)
+                assert_equal(data[0], view("ab\n")[seen])
+                seen += 1
+            }
+            return io_chunks.ConsumeStep(Fault).More
+    })
+    assert(eof)
+    match outcome {
+        option.Option.None {}
+        option.Option.Some(_) { assert(false) }
+    }
+}
+
+test "source cancellation does not terminate the decoder with EOF" {
+    mut scratch = [1]u8 { repeat 0 }
+    let outcome = io_chunks.read(Fault, mut scratch, fn (_) {
+            return io_chunks.ReadStep(Fault).Failed(Fault.Cancelled)
+        }, fn (_) {
+            assert(false)
+            return io_chunks.ConsumeStep(Fault).Done
+    })
+    match outcome {
+        option.Option.None { assert(false) }
+        option.Option.Some(why) { assert_equal(why, Fault.Cancelled) }
+    }
+}
+
+test "a stopping or failed consumer prevents another read" {
+    for stop in 0..2 {
+        mut scratch = [2]u8 { repeat 0 }
+        mut reads: usize = 0
+        mut written: usize = 0
+        let outcome = io_chunks.read(Fault, mut scratch, fn [mut reads](loan) {
+                reads += 1
+                mut block = move loan
+                block.bytes[0] = 'a'
+                block.bytes[1] = 'b'
+                return io_chunks.ReadStep(Fault).Bytes(2)
+            }, fn [copy stop, mut written](data) {
+                assert_equal(data, view("ab"))
+                written += 1
+                if stop == 0 { return io_chunks.ConsumeStep(Fault).Done }
+                return io_chunks.ConsumeStep(Fault).Failed(Fault.OutputFailed)
+        })
+        assert_equal(reads, 1)
+        assert_equal(written, 1)
+        match outcome {
+            option.Option.None { assert_equal(stop, 0) }
+            option.Option.Some(why) {
+                assert_equal(stop, 1)
+                assert_equal(why, Fault.OutputFailed)
+            }
+        }
+    }
+}

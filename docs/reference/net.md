@@ -231,8 +231,9 @@ the original mode when the guest exits. Windows readiness notifications
 wake the suspended wait through an I/O completion port.
 
 `net.take_grants(move host)` consumes the host capability.
-`net.take_grants_and_stderr(move host)` consumes it and returns a record with
-`grants` and `stderr`, so the guest can report errors through `io.write_stream`.
+`net.take_grants_and_output(move host)` consumes it and returns `grants`,
+`stdout` and `stderr` so the guest can write body bytes and diagnostics through
+`io.write_stream`.
 `net.claim_grant(mut grants, slot)` yields one affine
 `net.GrantedConnection` or `net.Error.ConnectionNotGranted`. Each slot can be claimed
 once, even after `net.close_grant(move conn)` retires it. Use
