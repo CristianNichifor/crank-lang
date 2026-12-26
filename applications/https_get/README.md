@@ -13,11 +13,26 @@ The launcher connects, and to nothing but the address you type: Crank has no nam
 certificates to trust, inside the folder of `--files`. The address is not trusted: a server without a certificate for
 the name is refused.
 
-The status is 0 for a page, 3 for an answer other than 2xx or for
-a part of a page (206), whose body is written too, and 1 for an error.
-**Look at the status before you use the page.** The message of an error goes to standard output as well, behind what
-was already written, because a program that has taken the network no longer has its error stream.
+The response body streams to standard output as bytes arrive. Diagnostics go to
+standard error. Check the exit status before using the bytes, since a transfer
+error may leave an incomplete body on standard output.
 
-It speaks HTTP/1.1, reads bodies with a `Content-Length` or in chunks, and refuses an answer with neither, as
-[core:http](../../docs/reference/http.md) does. It follows no redirects, keeps no cookies, unpacks nothing and gives up
-after 20 seconds.
+| Status | Meaning |
+| --- | --- |
+| 0 | Complete 2xx response other than 206 |
+| 1 | Argument, TLS, HTTP framing, timeout, or local I/O error |
+| 3 | Complete response outside 2xx |
+| 4 | Complete HTTP 206 Partial Content response |
+
+Responses with status 3 or 4 also stream their bodies to standard output. For a
+complete download to a file, add `--output FILE` before `--`. The launcher writes
+the body to a temporary file beside the requested path and publishes it only on
+status 0. Existing files are replaced atomically. If the path was absent, it
+remains absent on a failed transfer. Relative output paths start from the shell's
+working directory, independently of `--files`.
+
+It speaks HTTP/1.1 and reads bodies framed by a `Content-Length` or chunked
+transfer coding, as [core:http](../../docs/reference/http.md) does. It follows
+no redirects, keeps no cookies, unpacks nothing and has a 20-second deadline for
+TLS and HTTP I/O. The launcher also applies `--timeout` to its connect and guest
+run phases.

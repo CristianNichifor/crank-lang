@@ -135,7 +135,8 @@ fn fetch(stream: mut client.Stream, task: ref Task, stop: ref net.CancelSignal, 
     return reply.status
 }
 
-fn run(socket: net.GrantedConnection, task: ref Task, clock: time.Clock) -> Error!u16 using IO {
+fn run(grants: mut net.Grants, task: ref Task, clock: time.Clock) -> Error!u16 using IO {
+    let socket = try net.claim_grant(mut grants, 0)
     let tls = client.client(task.roots, client.Protocols.Http1) catch |why| {
         net.discard_grant(move socket)
         fail why
@@ -147,16 +148,21 @@ fn run(socket: net.GrantedConnection, task: ref Task, clock: time.Clock) -> Erro
     return try fetch(mut stream, task, ref stop, clock, limit)
 }
 
-// 0 for a page, 1 for an error, 3 for any other answer, whose body is written too. 206 is a part of a page.
-fn main(system: host.Host) -> Error!i32 {
+fn report(stderr: ref host.Stream, why: Error) -> i32 {
+    io.write_stream(stderr, view(error_message(why))) catch { return 1 }
+    io.write_stream(stderr, "\n") catch { return 1 }
+    return 1
+}
+
+fn main(system: host.Host) -> i32 {
     mut heap = system_allocator()
     let clock = time.monotonic(system)
-    let task = try asked(ref system, mut heap)
+    let task = asked(ref system, mut heap) catch |why| { return report(system.stderr, why) }
     with IO = host.stdio(system) {
-        mut grants = net.take_grants(move system)
-        let socket = try net.claim_grant(mut grants, 0)
-        let status = try run(move socket, ref task, clock)
-        if status < 200 or status > 299 or status == 206 { return 3 }
+        mut taken = net.take_grants_and_stderr(move system)
+        let status = run(mut taken.grants, ref task, clock) catch |why| { return report(taken.stderr, why) }
+        if status == 206 { return 4 }
+        if status < 200 or status > 299 { return 3 }
     }
     return 0
 }

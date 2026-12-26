@@ -178,6 +178,12 @@ pub(package) type NetworkAccess { private handle: i32 }
 pub(package) fn take_network(system: Host) -> NetworkAccess {
     return NetworkAccess { handle: 1 }
 }
+pub(package) type NetworkAndStderr { network: NetworkAccess, stderr: Stream }
+
+pub(package) fn take_network_and_stderr(system: Host) -> NetworkAndStderr {
+    return NetworkAndStderr { network: network_grant(1), stderr: take_stderr(move system) }
+}
+
 pub(package) fn network_grant(handle: i32) -> NetworkAccess {
     return NetworkAccess { handle }
 }

@@ -48,6 +48,10 @@ mode takes none of the options of the others.
   slot 1. There is no name lookup and no second attempt, and the program cannot connect anywhere itself.
 - `--files DIR` makes an existing folder the working directory, `--clock` grants the clocks, and the words after `--` are
   the arguments of `os.args`. A program with any other effect is refused before anything is connected.
+- Standard input, standard output and standard error are inherited. Use `--output FILE` to stage
+  standard output beside `FILE` and replace it atomically only on a zero exit status. The new
+  file has mode `0600`. The launcher accepts a new path or an existing regular file, and resolves
+  it from the launcher's working directory. Standard error remains on the inherited descriptor.
 - `--allow-c NAME` lets one library of the program use C, which no other grant then limits.
 - `--timeout SECONDS` (30 unless given) limits each connection and then the program. The status is that of the program.
 - SIGTERM, SIGINT and SIGHUP end the program with the launcher. After SIGKILL the program goes on by itself, without a limit.

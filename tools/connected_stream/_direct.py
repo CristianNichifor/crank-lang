@@ -3,12 +3,15 @@
 The other modes put a relay between the program and its connection. A program that waits with a deadline or speaks TLS
 itself (libraries/tls) needs the socket: net.take_grants gives it. The launcher alone chooses where to connect."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+import os
 from pathlib import Path
 import signal
 import socket
+import stat
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 import time
 
 # As many as the table of net.take_grants has (core/net.crk, GrantReady).
@@ -30,6 +33,8 @@ def parser():
     made.add_argument('--connect', action='append', required=True, metavar='ENDPOINT',
                       help=f'connect to this numeric IPv4:port or [IPv6]:port (up to {SLOTS}, for slot 0, 1 ..)')
     made.add_argument('--files', type=Path, metavar='DIR', help='an existing folder as the working directory of the program')
+    made.add_argument('--output', type=Path, metavar='FILE',
+                      help='publish the program stdout to FILE only if the program exits zero')
     made.add_argument('--clock', action='store_true', help='grant the clocks')
     made.add_argument('--allow-c', action='append', default=[], metavar='NAME',
                       help='let this library of the program use C and unsafe code, which no other grant then limits (repeatable)')
@@ -52,6 +57,25 @@ def checked_program(path, clock, files, allow_c):
     if denied or not allow_c and typed.source_native_only_token is not None:
         raise PermissionError('stream program has forbidden effects: ' + ', '.join(sorted(denied) or ['native-only feature']))
     return typed
+
+
+def check_output(destination):
+    try:
+        mode = destination.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        raise OSError(f'--output {destination}: not a regular file')
+
+
+@contextmanager
+def stage_output(destination):
+    check_output(destination)
+    with NamedTemporaryFile(dir=destination.parent, prefix='.crank-output-', delete=False) as file:
+        try:
+            yield file
+        finally:
+            Path(file.name).unlink(missing_ok=True)
 
 
 def main(own, arguments):
@@ -77,6 +101,7 @@ def main(own, arguments):
         policies = [(peer_grant(text), endpoint(text)) for text in args.connect]
         typed = checked_program(args.source.resolve(), args.clock, args.files is not None, args.allow_c)
         with ExitStack() as session:
+            output = session.enter_context(stage_output(args.output)) if args.output is not None else None
             folder = Path(session.enter_context(guest_directory()))
             streams = [session.enter_context(outbound_stream(policy.connect(place), policy, args.timeout)) for policy, place in policies]
             # Data goes out as the program writes it; a TLS handshake waits for small messages.
@@ -89,7 +114,8 @@ def main(own, arguments):
             stops.hold()
             if stops.first is not None: raise SystemExit(128 + stops.first)
             # Never the build folder with --files: the program would reach its own binary.
-            with subprocess.Popen([folder / host_target().program_name, *arguments], cwd=args.files or folder, pass_fds=descriptors) as child:
+            with subprocess.Popen([folder / host_target().program_name, *arguments], cwd=args.files or folder,
+                                  pass_fds=descriptors, stdout=output) as child:
                 try:
                     for stream in streams: stream.close()
                     end, status = time.monotonic() + args.timeout, None
@@ -100,6 +126,13 @@ def main(own, arguments):
                         except subprocess.TimeoutExpired: pass
                 finally:
                     if child.poll() is None: child.kill()
+            if stops.first is not None: raise SystemExit(128 + stops.first)
+            if status == 0 and output is not None:
+                os.fsync(output.fileno())
+                output.close()
+                check_output(args.output)
+                if stops.first is not None: raise SystemExit(128 + stops.first)
+                Path(output.name).replace(args.output)
             return status if status >= 0 else 128 - status
     except subprocess.TimeoutExpired:
         made.exit(1, 'connected stream: the program was stopped after --timeout\n')
