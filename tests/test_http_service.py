@@ -92,6 +92,24 @@ def unsent(peer):
     return int.from_bytes(fcntl.ioctl(peer, termios.TIOCOUTQ, bytes(4)), sys.byteorder)
 
 
+def upload_read(peer):
+    """Whether all the uploaded bytes have left both TCP queues."""
+    if unsent(peer):
+        return False
+    def endpoint(address):
+        host, port = address
+        ipv4 = int.from_bytes(socket.inet_aton(host), sys.byteorder)
+        return f"{ipv4:08X}:{port:04X}"
+
+    server = endpoint(peer.getpeername())
+    client = endpoint(peer.getsockname())
+    for entry in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+        _, local, remote, _, queues, *_ = entry.split()
+        if (local, remote) == (server, client):
+            return int(queues.split(":")[1], 16) == 0
+    return False
+
+
 def read_answer(peer, head_only=False):
     """Exactly one answer."""
     out = b""
@@ -766,9 +784,9 @@ class ServiceTests(unittest.TestCase):
 
         with self.listening(self.tight_checked, places=holders + 8) as (start, address):
             child = start()
-            with (socket.socket() as slow, crowd(self, address[1], 6) as peers,
+            with (socket.socket() as slow, crowd(self, address[1], 5) as peers,
                   crowd(self, address[1], holders) as waiting):
-                idle, other_idle, busy, writer, probe, refused = peers
+                idle, other_idle, busy, writer, probe = peers
                 slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
                 slow.settimeout(LONG)
                 slow.connect(address)
@@ -788,6 +806,8 @@ class ServiceTests(unittest.TestCase):
                     peer.sendall(pending)
                 large_limit = (WAITING - WAITING // 4) // len(body)
                 until(lambda: len(select.select(waiting, [], [], 0)[0]) >= holders - large_limit)
+                for peer in select.select(waiting, [], [], 0)[0]:
+                    self.assertEqual(read_all(peer), oracle.refusal(503))
 
                 batch = [put("busy", str(value).encode()) for value in range(64)]
                 batch += [b"DELETE /items/old HTTP/1.1\r\nHost: here\r\n\r\n"]
@@ -796,26 +816,31 @@ class ServiceTests(unittest.TestCase):
                 for request in batch:
                     self.assertEqual(read_answer(busy), self.model.talk(request)[0])
 
-                refused.sendall(pending)
-                self.assertEqual(read_all(refused), oracle.refusal(503))
                 for peer in waiting:
                     reset(peer)
                 until(lambda: descriptors(child) <= opened - holders)
 
                 self.assertEqual(self.stored(), self.model.items)
-                # The released buffers make room for one more large, incomplete
-                # upload, which must keep its place when the service stops.
-                request = put("recovered", body, "Expect: 100-continue")
-                writer.sendall(request[:-len(body)])
-                self.assertEqual(read_answer(writer), b"HTTP/1.1 100 Continue\r\n\r\n")
-                writer.sendall(body[:-1])
+                # The released buffers make room for two large, incomplete
+                # uploads, which must keep their places when the service stops.
+                recovering = ((writer, "recovered"), (probe, "also-recovered"))
+                for peer, name in recovering:
+                    request = put(name, body, "Expect: 100-continue")
+                    peer.sendall(request[:-len(body)])
+                    self.assertEqual(read_answer(peer), b"HTTP/1.1 100 Continue\r\n\r\n")
+                    peer.sendall(body[:-1])
+                for peer, _ in recovering:
+                    until(lambda: bool(select.select([peer], [], [], 0)[0]) or upload_read(peer))
+                    if select.select([peer], [], [], 0)[0]:
+                        self.fail(f"upload answered before completion: {read_answer(peer)!r}")
                 child.send_signal(signal.SIGTERM)
                 for peer in (idle, other_idle):
                     self.assertEqual(read_all(peer), b"")
-                writer.sendall(body[-1:])
-                writer.shutdown(socket.SHUT_WR)
-                expected, _ = self.model.ask("PUT", "/items/recovered", body, close=True)
-                self.assertEqual(read_all(writer), expected)
+                for peer, name in recovering:
+                    peer.sendall(body[-1:])
+                    peer.shutdown(socket.SHUT_WR)
+                    expected, _ = self.model.ask("PUT", f"/items/{name}", body, close=True)
+                    self.assertEqual(read_all(peer), expected)
                 reset(slow)
 
             out, err = child.communicate(timeout=LONG)
