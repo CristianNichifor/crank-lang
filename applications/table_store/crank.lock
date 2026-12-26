@@ -14,10 +14,10 @@ files = [
 [[root]]
 name = "pages"
 path = "pages"
-tree = "sha256:a217836522f9ecc0e58fb0c8d54103324d86f274d3bb8c6de5133b479eaf1762"
+tree = "sha256:288005f037949bebb099af43c3e177a6893e5336e3a171866962255621851c6f"
 files = [
   ["changes.crk", "sha256:0605ab8c124fe7ad4c37a05a9b1a774db8c72e3c9aa05285621c29ba544c291a"],
-  ["layout.crk", "sha256:0015af6f0c127de8a3c5aa874d8b5fb228a810e53c95067c4433e2fbd68a280b"],
+  ["layout.crk", "sha256:f0ef12bccd65373efe14d199ffe82bff2974bec153514dfa429b6870e8e33af0"],
 ]
 
 [[root]]
@@ -34,4 +34,15 @@ files = [
   ["pager.crk", "sha256:a8594b791a2c76f3382593ee2bd16114ca66d0c09c734149357777c364d2bfc0"],
   ["sink.crk", "sha256:5cd917da0112363372dceafb8a0c56462623ffc7244efecbfef5d4557403e307"],
   ["tables.crk", "sha256:39b136633a882ecb482409b338e105f0f8af3380fd13a6f12f2221457a057964"],
+]
+
+[[root]]
+name = "store_cli"
+path = "../store_cli"
+tree = "sha256:af9f7ac771efe85f8efb834371cdeb53c2c9e9ebbb840e2440756e6c78bc3d00"
+files = [
+  ["input.crk", "sha256:27bcbad6a1d6e4ac11c29a7b2a1194acf8b9d7c611377e99dfb1c3025aec7a52"],
+  ["limits.crk", "sha256:a6f147bcace6bb8bbee75d8f6d6d9527d86a7abdbd968922247dbff4f49d01dd"],
+  ["options.crk", "sha256:d379d0cfa38d3dfcc43fe4722938ec4cd1704df4a5a814e13d07cb87a456c2d2"],
+  ["output.crk", "sha256:4dc10772f249013c4240e4d30a0db024665cc02a2c70df78b5149a5c312b7615"],
 ]

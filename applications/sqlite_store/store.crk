@@ -1,0 +1,267 @@
+module applications.sqlite_store.store
+
+import "core:format"
+import "core:host"
+import "core:io" as streams
+import "core:path"
+import "sqlite:api"
+import "store_cli:input"
+import "store_cli:options"
+import "store_cli:output"
+
+pub error Error {
+    include host.Error,
+    include path.Error,
+    include api.Error,
+    include input.Error,
+    include options.Error,
+    include output.Error,
+    NoSuchKey = "no such key",
+    NoSuchTable = "no such table",
+    BatchStopped = "nothing of the batch was kept",
+}
+
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS entries (name BLOB NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY (name, key)) STRICT, WITHOUT ROWID"
+const PUT: str = "INSERT INTO entries VALUES (?1, ?2, ?3) ON CONFLICT(name, key) DO UPDATE SET value = excluded.value"
+const DELETE: str = "DELETE FROM entries WHERE name = ?1 AND key = ?2"
+const DROP: str = "DELETE FROM entries WHERE name = ?1"
+const FIND: str = "SELECT value FROM entries WHERE name = ?1 AND key = ?2"
+const SCAN: str = "SELECT key, value FROM entries WHERE name = ?1 AND key >= ?2 ORDER BY key"
+const SCAN_TO: str = "SELECT key, value FROM entries WHERE name = ?1 AND key >= ?2 AND key < ?3 ORDER BY key"
+const COUNT: str = "SELECT count(*) FROM entries WHERE name = ?1 AND key >= ?2"
+const COUNT_TO: str = "SELECT count(*) FROM entries WHERE name = ?1 AND key >= ?2 AND key < ?3"
+
+pub fn initialize(db: ref api.Database) -> Error!void { try api.execute(db, view(SCHEMA)) }
+
+fn done(stmt: mut api.Statement) -> Error!void {
+    if try api.step(mut stmt) { fail Error.UnexpectedRow }
+}
+
+fn put(stmt: mut api.Statement, table: []u8, key: []u8, value: []u8) -> Error!void {
+    try api.bind_blob(mut stmt, 1, table)
+    try api.bind_blob(mut stmt, 2, key)
+    try api.bind_blob(mut stmt, 3, value)
+    try done(mut stmt)
+}
+
+fn delete(stmt: mut api.Statement, table: []u8, key: []u8) -> Error!void {
+    try api.bind_blob(mut stmt, 1, table)
+    try api.bind_blob(mut stmt, 2, key)
+    try done(mut stmt)
+}
+
+fn drop(stmt: mut api.Statement, table: []u8) -> Error!void {
+    try api.bind_blob(mut stmt, 1, table)
+    try done(mut stmt)
+}
+
+fn change_count(db: ref api.Database) -> Error!i64 {
+    mut stmt = try api.prepare(db, "SELECT changes()")
+    if !try api.step(mut stmt) { fail Error.InvalidColumn }
+    return try api.column_int(stmt, 0)
+}
+
+pub fn change(db: ref api.Database, wanted: ref options.Change) -> Error!void {
+    match borrow wanted {
+        options.Change.Put { table, key, value } {
+            mut stmt = try api.prepare(db, view(PUT))
+            try put(mut stmt, table, key, value)
+        }
+        options.Change.Delete { table, key } {
+            mut stmt = try api.prepare(db, view(DELETE))
+            try delete(mut stmt, table, key)
+            if try change_count(db) == 0 { fail Error.NoSuchKey }
+        }
+        options.Change.Drop { table } {
+            mut stmt = try api.prepare(db, view(DROP))
+            try drop(mut stmt, table)
+            if try change_count(db) == 0 { fail Error.NoSuchTable }
+        }
+    }
+}
+
+type Changes { setting: api.Statement, removing: api.Statement, dropping: api.Statement }
+
+fn apply(statements: mut Changes, wanted: ref options.Change) -> Error!void {
+    match borrow wanted {
+        options.Change.Put { table, key, value } {
+            try put(mut statements.setting, table, key, value)
+            try api.reset(mut statements.setting)
+        }
+        options.Change.Delete { table, key } {
+            try delete(mut statements.removing, table, key)
+            try api.reset(mut statements.removing)
+        }
+        options.Change.Drop { table } {
+            try drop(mut statements.dropping, table)
+            try api.reset(mut statements.dropping)
+        }
+    }
+}
+
+fn parse_change(line: []u8) -> Error!options.Change { return try options.from_line(line) }
+
+fn apply_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) -> Error!void {
+    mut statements = Changes {
+        setting: try api.prepare(db, view(PUT)),
+        removing: try api.prepare(db, view(DELETE)),
+        dropping: try api.prepare(db, view(DROP)),
+    }
+    mut lines = try input.new(mut space)
+    while try input.next(mut lines, io.stdin) {
+        let wanted = parse_change(input.line(lines)) catch |why| {
+            try complain(io.stderr, lines.count, why)
+            fail Error.BatchStopped
+        }
+        apply(mut statements, wanted) catch |why| {
+            try complain(io.stderr, lines.count, why)
+            fail Error.BatchStopped
+        }
+    }
+}
+
+pub fn batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) -> Error!void {
+    try api.execute(db, "BEGIN IMMEDIATE")
+    commit_batch(db, io, mut space) catch |why| {
+        if api.in_transaction(db) { try api.execute(db, "ROLLBACK") }
+        fail why
+    }
+}
+
+fn commit_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) -> Error!void {
+    try apply_batch(db, io, mut space)
+    try api.execute(db, "COMMIT")
+}
+
+fn find(stmt: mut api.Statement, table: []u8, key: []u8) -> Error!bool {
+    try api.bind_blob(mut stmt, 1, table)
+    try api.bind_blob(mut stmt, 2, key)
+    return try api.step(mut stmt)
+}
+
+fn get(db: ref api.Database, table: []u8, key: []u8, out: mut output.Output, stream: ref host.Stream) -> Error!void {
+    mut stmt = try api.prepare(db, view(FIND))
+    if !try find(mut stmt, table, key) { fail Error.NoSuchKey }
+    try api.column_blob(stmt, 0, mut out.held)
+    try output.end_line(stream, mut out)
+}
+
+fn find_many(stmt: mut api.Statement, table: []u8, out: mut output.Output, io: ref host.Host, space: mut Allocator) -> Error!i32 {
+    mut lines = try input.new(mut space)
+    mut status: i32 = 0
+    while try input.next(mut lines, io.stdin) {
+        let key = input.line(lines)
+        if try find(mut stmt, table, key) {
+            try buffer.append(mut out.held, key)
+            try buffer.push(mut out.held, '\t')
+            try api.column_blob(stmt, 0, mut out.held)
+            try output.end_line(io.stdout, mut out)
+        } else {
+            status = 1
+        }
+        try api.reset(mut stmt)
+    }
+    return status
+}
+
+fn lookup(db: ref api.Database, table: []u8, out: mut output.Output, io: ref host.Host, space: mut Allocator) -> Error!i32 {
+    // All keys see the same snapshot even while writers make other changes.
+    try api.execute(db, "BEGIN")
+    mut stmt = try api.prepare(db, view(FIND))
+    let status = try find_many(mut stmt, table, mut out, io, mut space)
+    try api.execute(db, "COMMIT")
+    return status
+}
+
+fn bind_range(stmt: mut api.Statement, table: []u8, range: ref options.Range) -> Error!void {
+    try api.bind_blob(mut stmt, 1, table)
+    try api.bind_blob(mut stmt, 2, range.from)
+    if range.to.len > 0 { try api.bind_blob(mut stmt, 3, range.to) }
+}
+
+fn scan(db: ref api.Database, table: []u8, range: ref options.Range, stream: ref host.Stream, out: mut output.Output) -> Error!void {
+    mut query = view(SCAN)
+    if range.to.len > 0 { query = view(SCAN_TO) }
+    mut stmt = try api.prepare(db, query)
+    try bind_range(mut stmt, table, range)
+    mut left = range.limit
+    while left > 0 and try api.step(mut stmt) {
+        try api.column_blob(stmt, 0, mut out.held)
+        try buffer.push(mut out.held, '\t')
+        try api.column_blob(stmt, 1, mut out.held)
+        try output.end_line(stream, mut out)
+        left -= 1
+    }
+}
+
+fn count(db: ref api.Database, table: []u8, range: ref options.Range, stream: ref host.Stream, out: mut output.Output) -> Error!void {
+    mut query = view(COUNT)
+    if range.to.len > 0 { query = view(COUNT_TO) }
+    mut stmt = try api.prepare(db, query)
+    try bind_range(mut stmt, table, range)
+    if !try api.step(mut stmt) { fail Error.InvalidColumn }
+    mut total = (try api.column_int(stmt, 0)) as u64
+    if total > range.limit { total = range.limit }
+    try output.end_count(stream, mut out, total)
+}
+
+fn tables(db: ref api.Database, stream: ref host.Stream, out: mut output.Output) -> Error!void {
+    mut stmt = try api.prepare(db, "SELECT name, count(*) FROM entries GROUP BY name ORDER BY name")
+    while try api.step(mut stmt) {
+        try api.column_blob(stmt, 0, mut out.held)
+        try buffer.push(mut out.held, '\t')
+        let total = try api.column_int(stmt, 1)
+        try output.end_count(stream, mut out, total as u64)
+    }
+}
+
+fn dump(db: ref api.Database, stream: ref host.Stream, out: mut output.Output) -> Error!void {
+    mut stmt = try api.prepare(db, "SELECT name, key, value FROM entries ORDER BY name, key")
+    while try api.step(mut stmt) {
+        try buffer.append(mut out.held, "put\t")
+        try api.column_blob(stmt, 0, mut out.held)
+        try buffer.push(mut out.held, '\t')
+        try api.column_blob(stmt, 1, mut out.held)
+        try buffer.push(mut out.held, '\t')
+        try api.column_blob(stmt, 2, mut out.held)
+        try output.end_line(stream, mut out)
+    }
+}
+
+pub fn read(db: ref api.Database, command: ref options.Command, io: ref host.Host, space: mut Allocator) -> Error!i32 {
+    mut out = try output.new(mut space)
+    mut status: i32 = 0
+    match borrow command {
+        options.Command.Get { table, key } { try get(db, table, key, mut out, io.stdout) }
+        options.Command.Scan { table, range } { try scan(db, table, range, io.stdout, mut out) }
+        options.Command.Count { table, range } { try count(db, table, range, io.stdout, mut out) }
+        options.Command.Lookup { table } { status = try lookup(db, table, mut out, io, mut space) }
+        options.Command.Tables { try tables(db, io.stdout, mut out) }
+        options.Command.Dump { try dump(db, io.stdout, mut out) }
+        _ { fail Error.SqliteUsage }
+    }
+    try output.write_out(io.stdout, mut out)
+    return status
+}
+
+pub fn complain(stream: ref host.Stream, line: u64, why: Error) -> Error!void {
+    mut heap = system_allocator()
+    mut message = try buffer.reserve(u8, mut heap, 128)
+    try buffer.append(mut message, "sqlite_store: ")
+    if line > 0 {
+        try buffer.append(mut message, "line ")
+        try format.append_u64(mut message, line)
+        try buffer.append(mut message, ": ")
+    }
+    try buffer.append(mut message, view(error_message(why)))
+    match why {
+        Error.Failed { code } {
+            try buffer.append(mut message, " (code ")
+            try format.append_u64(mut message, code as u64)
+            try buffer.push(mut message, ')')
+        }
+        _ {}
+    }
+    try buffer.push(mut message, '\n')
+    try streams.write_stream(stream, message)
+}

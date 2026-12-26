@@ -1,0 +1,32 @@
+module applications.store_cli.output
+
+import "base:mem"
+import "core:format"
+import "core:host"
+import "core:io"
+
+pub error Error { include mem.Error, include io.Error }
+
+const BLOCK: usize = 65536
+
+// A line may exceed BLOCK. Flush completed lines together for short rows.
+pub type Output { held: Buffer(u8) }
+
+pub fn new(space: mut Allocator) -> Error!Output {
+    return Output { held: try buffer.reserve(u8, mut space, BLOCK) }
+}
+
+pub fn write_out(stream: ref host.Stream, out: mut Output) -> Error!void {
+    try io.write_stream(stream, out.held)
+    buffer.truncate(mut out.held, 0)
+}
+
+pub fn end_line(stream: ref host.Stream, out: mut Output) -> Error!void {
+    try buffer.push(mut out.held, '\n')
+    if out.held.len >= BLOCK { try write_out(stream, mut out) }
+}
+
+pub fn end_count(stream: ref host.Stream, out: mut Output, count: u64) -> Error!void {
+    try format.append_u64(mut out.held, count)
+    try end_line(stream, mut out)
+}
