@@ -673,36 +673,66 @@ class ClientTests(unittest.TestCase):
 
     def test_the_example_fetches_a_page(self):
         """applications/https_get under crank-stream --direct, from a server on this computer."""
-        page = pattern(20_000).hex().encode()
+        page = pattern(40_000)
         head = b'HTTP/1.1 200 OK\r\n'
         measured = head + b'Content-Length: %d\r\n\r\n' % len(page) + page
         cut = b''.join(b'%x;x=y\r\n%s\r\n' % (len(part), part) for part in (page[:1], page[1:30_000], page[30_000:]))
         chunked = head + b'Transfer-Encoding: chunked\r\n\r\n' + cut + b'0\r\nX: y\r\n\r\n'
+        partial = b'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1/9\r\nContent-Length: 2\r\n\r\nno'
+        missing = b'HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno'
+        stalled = measured[:len(measured) - len(page)] + page[:64]
         make, folder = self.authority, self.folder.path / 'ca'
-        cases = (('measured', measured, True, 0, page, ''), ('chunked', chunked, True, 0, page, ''),
-                 ('nothing', b'HTTP/1.1 204 No Content\r\n\r\n', True, 0, b'', ''), ('early', b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n' + measured, True, 0, page, ''),
-                 ('part', b'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1/9\r\nContent-Length: 2\r\n\r\nno', True, 3, b'no', ''), ('missing', b'HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno', True, 3, b'no', ''),
-                 ('short', measured[:-1], True, 1, page[:-1], 'body'), ('short-chunks', chunked[:-2], True, 1, page, 'body'),
-                 # A cut connection must not look like the end of a page.
-                 ('cut', measured[:-1], False, 1, page[:-1], 'cut'), ('no-length', head + b'\r\n' + page, True, 1, b'', 'HTTP'), ('no-http', b'hello\r\n\r\n', True, 1, b'', 'HTTP'), ('stranger', measured, True, 1, b'', 'not trusted'))
+        cases = {
+            'measured': (measured, 'goodbye', 0, page, ''),
+            'chunked': (chunked, 'goodbye', 0, page, ''),
+            'nothing': (b'HTTP/1.1 204 No Content\r\n\r\n', 'goodbye', 0, b'', ''),
+            'early': (b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n' + measured, 'goodbye', 0, page, ''),
+            'part': (partial, 'goodbye', 4, b'no', ''),
+            'missing': (missing, 'goodbye', 3, b'no', ''),
+            'short': (measured[:-1], 'goodbye', 1, page[:-1], 'body'),
+            'short-chunks': (chunked[:-2], 'goodbye', 1, page, 'body'),
+            'cut': (measured[:-1], 'cut', 1, page[:-1], 'cut'),
+            'no-length': (head + b'\r\n' + page, 'goodbye', 1, b'', 'HTTP'),
+            'no-http': (b'hello\r\n\r\n', 'goodbye', 1, b'', 'HTTP'),
+            'stranger': (measured, 'goodbye', 1, b'', 'not trusted'),
+            'usage': (measured, 'goodbye', 1, b'', 'HOST TARGET ROOTS'),
+            'deadline': (stalled, 'stall', 1, page[:64], 'deadline exceeded'),
+            'stopped': (stalled, 'stall', 1, page[:64], 'stopped after --timeout'),
+        }
         make.make('elsewhere', authority=True)
         settings = make.server(protocols=['http/1.1'])
+        original = b'previous download'
+        request = b'GET /a?b HTTP/1.1\r\nHost: echo.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
 
-        def one(case):
-            name, reply, goodbye, status, body, said = case
+        def one(job):
+            name, mode = job
+            reply, ending, status, body, said = cases[name]
+            working = self.folder.path / f'https-{name}-{mode}'
+            working.mkdir()
+            output = working / 'response'
+            if mode == 'existing': output.write_bytes(original)
 
             def talk(it):
                 asked = b''
-                while not asked.endswith(b'\r\n\r\n'): asked += it.read(4096)
+                while not asked.endswith(b'\r\n\r\n'):
+                    chunk = it.read(4096)
+                    if not chunk: return
+                    asked += chunk
                 heard.append(asked)
                 it.write(reply)
-                if goodbye: it.goodbye()
+                if ending == 'goodbye': it.goodbye()
+                if ending == 'stall':
+                    while it.here.recv(65536): pass
+
             heard = []
             with socket.create_server(('127.0.0.1', 0)) as listener:
                 listener.settimeout(SECONDS)
+                options = ['--output', output.name] if mode != 'stream' else []
+                if name == 'stopped': options += ['--timeout', '2']
+                args = [NAME, '/a?b', 'elsewhere.pem' if name == 'stranger' else 'root.pem'] if name != 'usage' else []
                 child = subprocess.Popen([sys.executable, ROOT / 'crank-stream', '--direct', '--connect', '127.0.0.1:%d' % listener.getsockname()[1], '--clock', '--files', folder,
-                                          '--allow-c', 'tls', ROOT / 'applications/https_get/main.crk', '--', NAME, '/a?b', 'elsewhere.pem' if name == 'stranger' else 'root.pem'],
-                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                          '--allow-c', 'tls', *options, ROOT / 'applications/https_get/main.crk', '--', *args],
+                                         cwd=working, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 try:
                     server = Server(settings, talk)
                     server.here.close()
@@ -715,12 +745,29 @@ class ClientTests(unittest.TestCase):
                     if child.poll() is None: child.kill()
                     child.communicate()
                 server.join(SECONDS)
-            asked = [] if name == 'stranger' else [b'GET /a?b HTTP/1.1\r\nHost: echo.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n']
-            # main writes the message of its error behind what the page already had, with a newline.
-            tail = out[len(body):].decode()
-            good = (child.returncode, out[:len(body)], heard, err) == (status, body, asked, b'') and (said in tail and tail.count('\n') == 1 if status == 1 else tail == '')
-            return None if good else (name, child.returncode, len(out), out[-80:], err.decode()[-300:], heard)
-        with ThreadPoolExecutor(4) as pool: self.assertEqual([bad for bad in pool.map(one, cases) if bad], [])
+            self.assertFalse(server.is_alive(), job)
+            self.assertEqual(heard, [] if name in ('stranger', 'usage') else [request], job)
+            self.assertEqual(child.returncode, status, (job, err))
+            self.assertEqual(out, body if mode == 'stream' else b'', job)
+            if said:
+                self.assertIn(said, err.decode(), job)
+                self.assertEqual(err.count(b'\n'), 1, job)
+            else:
+                self.assertEqual(err, b'', job)
+            published = mode != 'stream' and status == 0
+            kept = [output] if published or mode == 'existing' else []
+            self.assertEqual(list(working.iterdir()), kept, job)
+            if published:
+                self.assertEqual(output.read_bytes(), body, job)
+                self.assertEqual(output.stat().st_mode & 0o777, 0o600, job)
+            elif mode == 'existing':
+                self.assertEqual(output.read_bytes(), original, job)
+
+        jobs = [(name, 'stream') for name in cases if name != 'stopped']
+        jobs += [(name, 'existing') for name in ('measured', 'part', 'missing', 'short', 'stopped')]
+        jobs += [(name, 'new') for name in ('chunked', 'short-chunks')]
+        with ThreadPoolExecutor(4) as pool:
+            for _ in pool.map(one, jobs): pass
 
     def test_the_declarations_match_the_headers(self):
         self.folder.write('all.h', ''.join(f'#include <{name}.h>\n' for name in ('openssl/ssl', 'openssl/err', 'openssl/pem', 'openssl/x509v3', 'string')))
