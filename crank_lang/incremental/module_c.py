@@ -1,7 +1,8 @@
 """The C text of a store's program: the changed functions are emitted, the kept text of the rest is used again.
 
-docs/design/private-edit-design.md, slice 4. Off by default and connected to no command: keep(store) turns it
-on for one store that keeps its lowered modules (program_join.keep), and emit(store) is one request.
+docs/design/private-edit-design.md, slice 4. Off by default: keep(store) turns it on for one store that keeps
+its lowered modules (program_join.keep), and emit(store) is one request. Native watch configures its emitter
+with the same options as a fresh build before asking an Emission to generate C.
 
 Nothing here writes C. The program is program_join.join(store), the emitter is CBackend, and the kept text
 is that of emitted_c: a _Fragment holds the text of one function with its helpers, the types it spelled and
@@ -356,50 +357,69 @@ def keep(store):
     return store
 
 
-def emit(store, profile="hosted", verified=False):
-    """The C bundle of the current checked program, or None when a fresh build must answer.
+class Emission:
+    """One C request for a joined program, with emitter setup chosen by the caller."""
 
-    The caller has checked the store (program_join.check_program). Nothing is kept of a request that fails."""
+    def __init__(self, store, ir):
+        self.store, self.ir = store, ir
+        self.held = getattr(store.keep_lowered, "c", None)
+        if self.held is None: self.held = KeptC()  # a clean emission of the joined program
+        self.transaction = _EmissionTransaction({}, {}, None, None, None)
+        self.transaction.contents = _Contents(self.held.facts, self.held, ir.functions)
+
+    def generate(self, backend, *, verified=False):
+        store, ir, held, transaction = self.store, self.ir, self.held, self.transaction
+        contents = transaction.contents
+        digests = contents.digests
+        recorder = transaction.fragments = _Recorder(backend, held, contents)
+
+        def references(named, scan):
+            # The first call after the bodies sees the names each used text referred to last time.
+            recorder.restore()
+            names = held.names
+            transaction.previous_references = held.named, {text: names[key] for key, text in recorder.texts.items() if key in names}
+            return _EmissionTransaction.references(transaction, named, scan)
+
+        transaction.references = references
+        try:
+            source, manifest = backend.generate()
+            result = CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry,
+                               recorder.hits, recorder.emitted)
+            if verified: verify(store, result, backend.profile, ir, digests)
+            if getattr(store.keep_lowered, "c", None) is held:
+                kept = KeptC()
+                texts, (kept.named, found) = recorder.texts, transaction.staged_references
+                for key, fragment in recorder.staged.items():
+                    body = fragment.body
+                    # Pack at first reuse, so a request that emits a new body does not pay for packing it.
+                    if type(body.text) is str and PACK and key in recorder.reused:
+                        body = type(body)(packed(body.text), body.helpers, body.uses_process, body.uses_network)
+                        fragment = type(fragment)(body, fragment.dependencies, fragment.types, fragment.selections)
+                    kept.fragments[key] = fragment
+                    names = found.get(texts[key])
+                    if names is not None: kept.names[key] = names
+                kept.environment, kept.facts = recorder.environment, contents.staged
+                # Only functions of this program stay after an edit.
+                kept.digests = {id(function): entry for function in ir.functions.values() if (entry := digests.get(id(function))) is not None}
+                kept.emitted = tuple(recorder.emitted_functions)
+                store.keep_lowered.c = kept
+            return result
+        finally:
+            # Release the references the recorder, emitter and callback have to one another.
+            recorder.restore()
+            del transaction.references
+            transaction.fragments = recorder.backend = None
+            vars(backend).pop("declare_shared_for", None)
+
+
+def emit(store, profile="hosted", verified=False):
+    """The C bundle of the checked store, or None if its modules cannot be joined."""
     ir = program_join.lowered_program(store)
     if ir is None: return None
-    held = getattr(store.keep_lowered, "c", None)
-    if held is None: held = KeptC()  # keeps nothing: a clean emission of the joined program
-    transaction = _EmissionTransaction({}, {}, None, None, None)
-    contents = transaction.contents = _Contents(held.facts, held, ir.functions)
-    digests = contents.digests
+    emission = Emission(store, ir)
     backend = object.__new__(CBackend)
-    backend._initialize(ir, profile=profile, _function_emission_reuse=transaction)
-    recorder = transaction.fragments = _Recorder(backend, held, contents)
-    def references(named, scan):
-        # The first call after the bodies: the names of each kept text that this request used, under its text of now.
-        recorder.restore()
-        names = held.names
-        transaction.previous_references = held.named, {text: names[key] for key, text in recorder.texts.items() if key in names}
-        return _EmissionTransaction.references(transaction, named, scan)
-    transaction.references = references
-    try: source, manifest = backend.generate()
-    finally: del transaction.references
-    result = CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry,
-                       recorder.hits, recorder.emitted)
-    if verified: verify(store, result, profile, ir, digests)
-    if getattr(store.keep_lowered, "c", None) is held:
-        kept = store.keep_lowered.c = KeptC()
-        texts, (kept.named, found) = recorder.texts, transaction.staged_references
-        for key, fragment in recorder.staged.items():
-            body = fragment.body
-            # A text is packed when it is used a second time: the request that emits it does not pay for that.
-            if type(body.text) is str and PACK and key in recorder.reused: fragment = type(fragment)(type(body)(packed(body.text), body.helpers, body.uses_process, body.uses_network), *[fragment.dependencies, fragment.types, fragment.selections])
-            kept.fragments[key] = fragment
-            names = found.get(texts[key])
-            if names is not None: kept.names[key] = names
-        kept.environment, kept.facts = recorder.environment, contents.staged
-        # Only functions of this program: what an edit replaced is let go.
-        kept.digests = {id(function): entry for function in ir.functions.values() if (entry := digests.get(id(function))) is not None}
-        kept.emitted = tuple(recorder.emitted_functions)
-    # The recorder and the emitter refer to each other, and so do the emitter and its callback (CEmissionSession._commit_emission).
-    transaction.fragments = recorder.backend = None
-    vars(backend).pop("declare_shared_for", None)
-    return result
+    backend._initialize(ir, profile=profile, _function_emission_reuse=emission.transaction)
+    return emission.generate(backend, verified=verified)
 
 
 def _parts(result):

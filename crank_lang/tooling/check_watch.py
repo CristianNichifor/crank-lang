@@ -150,14 +150,17 @@ class Watch:
             read = read or any(seen is not None and S_ISDIR(seen[0]) for seen, _ in moved.values())
             if found := self.settle(read): return found
 
+    def changed_during_round(self, *, read=False):
+        self.files.doubt()
+        return self.files.changed(read)
+
     def round(self, number, changed):
         with session_request():
             for _ in range(RETRIES):
                 _as_a_new_process()
                 self.files.forget(changed)
                 with self.files: answer = self.check(self.stored)
-                self.files.doubt()
-                moved = self.files.changed()
+                moved = self.changed_during_round()
                 if not moved: break
                 # Files changed under the check, so it may have seen half of an edit.
                 changed = changed | moved.keys()

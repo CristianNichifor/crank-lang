@@ -5497,11 +5497,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _network_grants=None, _windows_network_grants=None, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
-          compiler_jobs=1, _publish=None):
+          compiler_jobs=1, _module_store=None, _publish=None):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     _publish(staged, output) is for a native build that must leave the last one in place until all of the new
     one is there (crank build --watch): it moves the staged files into output and returns their places.
+    _module_store is the producer of a joined program passed in by that watcher. In scalar builds it can
+    also keep the text of emitted functions.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
     a debug build does not, since its evidence is for the program that is shipped.
@@ -5687,7 +5689,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         from crank_lang.backends.c.parallel_emit import MAX_WORKERS, ParallelCBackend
         from crank_lang.support.parallel_budget import budget
         emitter_type = ParallelCBackend
+    emission = None
+    if _module_store is not None and not (native_simd or experimental or parallel):
+        from crank_lang.incremental.module_c import Emission
+        emission = Emission(_module_store, checker)
     emitter=emitter_type(checker, profile=profile, _owned_lowering=_owned_lowering,
+                     _function_emission_reuse=None if emission is None else emission.transaction,
                      borrowed_dispatch=borrowed_dispatch,
                      experimental_narrow_add=native_simd or experimental_simd,
                      experimental_narrow_compare=native_simd or experimental_narrow_compare,
@@ -5792,7 +5799,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter.watch_stack = watches_stack(emitter, profile=profile, target=target, native_artifact=native_artifact,
                                         no_trap=no_trap, emit=emit)
     with phase("emission"):
-        source,manifest=emitter.generate()
+        if emission is None:
+            source, manifest = emitter.generate()
+        else:
+            emitted = emission.generate(emitter)
+            source, manifest = emitted.source, emitted.manifest
     if emit and emitter.watch_stack:
         emitter.note_runtime("c_stack_watch.h")
         source = stack_watch_source() + source
