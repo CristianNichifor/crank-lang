@@ -4,8 +4,9 @@
 
 [Batch 4](../design/general-purpose.md#delivery-order) checks the following
 workflows together. The [#290 qualification record](qualification-290.md)
-covers the merged tree, the reviewed exclusions and the limitations of
-each runner. Changes after that tree require their own checks.
+covers the #290 merge tree, the reviewed exclusions and the limitations of
+each runner. The table records the workflows from that qualification. See
+[post-qualification coverage](#post-qualification-coverage-through-371) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -22,6 +23,18 @@ Use the [installation guide](../guides/local-install.md) and
 [migration walkthrough](../guides/migration.md) to compare two checkouts.
 The [exclusion inventory](../design/full-language.md#ci-tree-check) covers
 files omitted before test discovery as well as recorded skips.
+
+## Post-qualification coverage through #371
+
+The following checks cover specific features on the #371 tree (`ff42617a3`).
+The #290 host and backend qualification applies to its recorded tree.
+
+| Capability | Checks | Scope |
+| --- | --- | --- |
+| [Reference fields and disjoint loans](../reference/stored-views.md#reference-fields) | [Reference fields](../../tests/test_reference_fields.py), [reassigned views](../../tests/test_moving_views.py) and [generated field loans](../../tests/test_field_arguments.py) check accepted and rejected cases. | Valid fixtures cover all four backends. Reference fields require nongeneric records, and referents stay pinned during a loan. |
+| [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The 10,000-connection limit is the table capacity. |
+| [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
+| [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
 
 ## Feature coverage on 2026-12-21
 
