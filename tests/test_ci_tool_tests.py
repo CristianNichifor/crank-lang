@@ -36,19 +36,25 @@ class ToolTests(unittest.TestCase):
                 self.assertTrue(asking)
                 self.assertLessEqual(asking, set(ci_tool_tests.TESTS))
 
-    def test_every_test_that_runs_openssl_is_listed(self):
+    def test_native_library_cases_are_required_in_the_tool_job(self):
         from test_crypto import RunTests
-        names = {f'test_crypto.RunTests.{name}' for name in unittest.defaultTestLoader.getTestCaseNames(RunTests)}
-        self.assertTrue(names)
-        self.assertLessEqual(names, set(ci_tool_tests.TESTS))
+        from test_tls import ClientTests
+        from test_sqlite_store import SqliteStoreTests
+        from test_doc_site_index import DocSiteIndexTests
+        for group in (RunTests, ClientTests, SqliteStoreTests, DocSiteIndexTests):
+            with self.subTest(group=group.__name__):
+                names = {f'{group.__module__}.{group.__name__}.{name}'
+                         for name in unittest.defaultTestLoader.getTestCaseNames(group)}
+                self.assertTrue(names)
+                self.assertLessEqual(names, set(ci_tool_tests.TESTS))
 
     def test_one_job_installs_the_tools_and_then_runs_the_tests(self):
         job = re.search(r'(?ms)^  kernel-reproducible:\n(.*?)(?=^  \S)', WORKFLOW).group(1)
-        steps = [job.index(step) for step in ('run: bash scripts/ci_bootstrap.sh\n', ' -y gdb valgrind libssl-dev\n',
+        steps = [job.index(step) for step in ('run: bash scripts/ci_bootstrap.sh\n', ' -y gdb valgrind libssl-dev libsqlite3-dev\n',
                                               'run: python scripts/ci_tool_tests.py\n')]
         self.assertEqual(steps, sorted(steps))
         # Their versions belong to the key that lets the job reuse an earlier run.
-        self.assertIn('      arch: x64\n      extra-packages: llvm-22 gdb valgrind libssl-dev\n', WORKFLOW)
+        self.assertIn('      arch: x64\n      extra-packages: llvm-22 gdb valgrind libssl-dev libsqlite3-dev\n', WORKFLOW)
 
     def test_a_skipped_or_failing_test_fails_the_job(self):
         class Sample(unittest.TestCase):

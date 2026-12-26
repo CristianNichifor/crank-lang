@@ -38,9 +38,9 @@ behind them.
 - **Wasmtime:** the complete standalone-runtime schedule, including bounded-memory
   allocation failure and same-instance recovery checks, runs once per architecture.
 
-Seven unit tests need GDB, Valgrind or the ports of the config parser, which the
-unit jobs do not have, and those of `libraries/crypto` that run a program need `libssl-dev`,
-which those jobs do not install. `kernel reproducible C (x64)` installs the tools and runs
+Some unit tests need GDB, Valgrind or the ports of the config parser.
+The native crypto and TLS tests need `libssl-dev`, and the SQLite store and
+documentation index tests need `libsqlite3-dev`. `kernel reproducible C (x64)` installs the tools and runs
 these tests with `scripts/ci_tool_tests.py`, where a skipped test is a failure.
 That job has the most room: in four runs of 2026-12-25 it ended 3.6 minutes or
 more before the last unit job, and the tests need about two minutes of CPU time.
@@ -119,7 +119,7 @@ A key hashes the group name, a version and:
   installing anything: `ImageOS`, `ImageVersion`, the architecture, the
   Python and Node versions, the pinned Wasmtime, every package apt would
   install for `ci_bootstrap.sh` (Clang, LLD, compiler-rt, build-essential,
-  plus Valgrind for cachegrind, and GDB, Valgrind and `libssl-dev` for the x64 kernel job)
+  plus Valgrind for cachegrind, and GDB, Valgrind, `libssl-dev` and `libsqlite3-dev` for the x64 kernel job)
   and the installed version of each, gcc, make, libc and binutils;
 - for `cachegrind`, the same files at the base it compares with.
 

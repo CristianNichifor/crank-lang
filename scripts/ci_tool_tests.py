@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the unit tests that every other CI job skips because it lacks their tool.
 
-The unit jobs have no GDB and no Valgrind, need not have libssl-dev, and do not
+The unit jobs have no GDB and no Valgrind, need not have libssl-dev or libsqlite3-dev, and do not
 build the ports of the config parser. The job `kernel reproducible C (x64)` of correctness.yml installs
 the tools and runs this script. A skipped test is a failure here: a missing
 tool must not turn the job green.
@@ -55,6 +55,17 @@ TESTS = (
     'test_tls.ClientTests.test_address_and_undefined_behaviour_sanitizers',
     'test_tls.ClientTests.test_the_example_fetches_a_page',
     'test_tls.ClientTests.test_the_declarations_match_the_headers',
+    'test_tls.ClientTests.test_the_example_resolves_a_granted_name',
+    'test_sqlite_store.SqliteStoreTests.test_commands_match_table_store_and_a_byte_dict',
+    'test_sqlite_store.SqliteStoreTests.test_malformed_batch_leaves_no_changes',
+    'test_sqlite_store.SqliteStoreTests.test_failed_sqlite_write_rolls_back_preceding_changes',
+    'test_sqlite_store.SqliteStoreTests.test_busy_writer_and_busy_commit_leave_no_changes',
+    'test_sqlite_store.SqliteStoreTests.test_failed_native_calls_release_allocations',
+    'test_sqlite_store.SqliteStoreTests.test_native_sanitizers_on_binary_batch_and_rollback',
+    'test_doc_site_index.DocSiteIndexTests.test_refresh_matches_rebuild_after_edits_moves_and_deletions',
+    'test_doc_site_index.DocSiteIndexTests.test_failed_refresh_leaves_the_previous_index_readable',
+    'test_doc_site_index.DocSiteIndexTests.test_database_argument_is_a_filesystem_path',
+    'test_doc_site_index.DocSiteIndexTests.test_refuses_a_foreign_database_and_leaves_it_intact',
 )
 
 
