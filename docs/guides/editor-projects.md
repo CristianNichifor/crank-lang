@@ -36,10 +36,11 @@ After an edit the server checks the modules that the edit can reach and
 publishes the result. Edits that arrive faster than that are checked together,
 as the newest text. The names, types and references of a new text take longer:
 the server collects them while you pause, and a request such as hover waits for
-them. It never answers from an older text. The first hover over a function after an
-edit takes longest, because its effects follow from the whole program, and so
-does a rename. A request that the editor cancels
-gets the error `-32800`.
+them. While a call is incomplete, signature help for a qualified import can
+read its declaration from the current buffer of the imported module. Completion
+can still offer unchanged names from the last analysis that parsed.
+The first hover over a function after an edit and a rename both need information
+from the whole program. A request that the editor cancels gets the error `-32800`.
 
 The editor reads `crank.toml` and `crank.lock` from disk. Save a manifest
 before expecting its policy to change. Configure the client to send
