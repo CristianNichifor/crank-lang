@@ -56,7 +56,7 @@ _SUGGESTION = re.compile(r"Did you mean '?([A-Za-z_][A-Za-z0-9_]*)'?\?")
 _IMPORT_LIST = re.compile(r"^import\s+([\w.]+)\.\{([^}]*)\}", re.MULTILINE)
 _QUALIFIED_IMPORT = re.compile(r'^\s*import\s+"([A-Za-z_]\w*):([A-Za-z_]\w*(?:/[A-Za-z_]\w*)*)"(?:\s+as\s+([A-Za-z_]\w*))?',
                                re.MULTILINE)
-_QUALIFIED_NAME = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)$")
+_CALLEE = re.compile(r"(?:\b([A-Za-z_]\w*)\s*\.\s*)?\b([A-Za-z_]\w*)$")
 _NUMBERED = re.compile(r"(?<![A-Za-z0-9])m\d+__|@(?:template|constant|data)_\d+|__for_mut_\d+")
 _RENAMED = re.compile(r"(?:m\d+__|@template_\d+_)(.*)")
 _DECLARATION_KINDS = frozenset({"fn", "type", "enum", "context", "foreign_allocator", "trait"})
@@ -1208,9 +1208,11 @@ class Server:
                 "activeSignature": 0, "activeParameter": min(commas, max(len(parameters) - 1, 0))}
 
     def _incomplete_signature(self, path, source, name_end):
-        qualified = _QUALIFIED_NAME.search(source, 0, name_end)
-        if qualified is not None:
-            alias, name = qualified.groups()
+        callee = _CALLEE.search(source, 0, name_end)
+        if callee is None:
+            return None
+        alias, name = callee.groups()
+        if alias is not None:
             members = self._module_members(path, source, alias)
             if members is not None:
                 member = members.get(name)
@@ -1218,11 +1220,14 @@ class Server:
         before = self._before_the_fault(path, name_end - 1)
         if before is not None:
             _, (_, end, text, target), unchanged = before
-            previous = _QUALIFIED_NAME.search(unchanged.old, 0, end)
-            if ((previous and previous[1]) == (qualified and qualified[1])
+            previous = _CALLEE.search(unchanged.old, 0, end)
+            if (previous is not None and previous.groups() == callee.groups()
                     and text.startswith("fn ") and target is not None
                     and (target[0] != path or unchanged.name(*target[1:]) is not None)):
                 return text
+        if alias is None:
+            return next((signature(node) for node in self._parse_alone(source)
+                         if node.kind == "fn" and node.value == name), None)
         return None
 
     def completion(self, params):
