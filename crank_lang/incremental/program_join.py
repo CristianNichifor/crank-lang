@@ -330,7 +330,7 @@ def join(store):
     if keeping.provenance != any(held.needs_provenance for held in kept): raise Unsupported("arena pass answer")
     ir.functions = functions
     records, contexts, environments = ir.records, ir.contexts, ir.closure_environments
-    consume, close, tasks, arenas = set(), set(), set(), set()
+    consume, close, tasks, arenas, moving = set(), set(), set(), set(), set()
     # A declared type comes from its own module, which is the first to hold it; then the copies of generic types.
     for copies in (False, True):
         for held in kept:
@@ -354,10 +354,10 @@ def join(store):
         unit = held.ir
         environments.update(unit.closure_environments)
         consume |= unit.must_consume; close |= unit.must_close
-        tasks |= unit.task_functions; arenas |= unit.arena_parameters
+        tasks |= unit.task_functions; arenas |= unit.arena_parameters; moving |= unit.moving_views
         for file, name in unit.module_files.items(): ir.module_files.setdefault(file, name)
     ir.must_consume, ir.must_close = frozenset(consume), frozenset(close)
-    ir.task_functions, ir.arena_parameters = tasks & functions.keys(), arenas & functions.keys()
+    ir.task_functions, ir.arena_parameters, ir.moving_views = (names & functions.keys() for names in (tasks, arenas, moving))
     ir.tests = list(entry.lowered.tests)
     info = ir.binding_info
     for name, held in source.items():
@@ -503,7 +503,7 @@ def difference(joined, clean, limit=20):
     def same(part, left, right):
         if left != right: note(part, f"{str(left)[:150]} / {str(right)[:150]}")
     same("tests", [ours.text(test.value) for test in joined.tests], [theirs.text(test.value) for test in clean.tests])
-    for part in ("task_functions", "arena_parameters", "must_consume", "must_close"):
+    for part in ("task_functions", "arena_parameters", "moving_views", "must_consume", "must_close"):
         same(part, sorted(map(ours.text, getattr(joined, part))), sorted(map(theirs.text, getattr(clean, part))))
     same("closure_environments", ours.of(joined.closure_environments), theirs.of(clean.closure_environments))
     same("made_names", sorted({ours.text(name) for name in joined.made_names} ^ {theirs.text(name) for name in clean.made_names}), [])

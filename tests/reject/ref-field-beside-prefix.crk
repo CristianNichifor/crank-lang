@@ -1,0 +1,11 @@
+// expect: E112
+// A field and a part of it overlap.
+type Options { depth: u64 }
+type Out { total: u64, more: u64 }
+type State { out: Out, env: ref Options, at: u64 }
+fn emit(out: mut Out, total: ref u64) { out.total = total + 1 }
+fn main() {
+    let o = Options { depth: 1 }
+    mut s = State { out: Out { total: 0, more: 0 }, env: ref o, at: 0 }
+    emit(mut s.out, s.out.total)
+}

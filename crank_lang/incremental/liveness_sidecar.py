@@ -414,7 +414,7 @@ def _analyze_liveness_with_sidecars(ir, *, stable=False):
             functions[name] = _binding_function(functions[name], projected, slots)
         # A single binder sees all declarations in their normal order. Keep
         # existing namespace collision checks, even across a legacy boundary.
-        ir.binding_info = Bindings(SimpleNamespace(functions=functions), stable=stable).run()
+        ir.binding_info = Bindings(SimpleNamespace(functions=functions, moving_views=ir.moving_views), stable=stable).run()
     else:
         Bindings(ir, stable=stable).run()
 

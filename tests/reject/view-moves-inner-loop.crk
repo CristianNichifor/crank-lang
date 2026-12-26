@@ -1,0 +1,11 @@
+// expect: E245
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    for x in b {
+        let c = [2]u8 { x, 6 }
+        r = c[0..]
+    }
+    print(r[0])
+}

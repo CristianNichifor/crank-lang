@@ -1,0 +1,14 @@
+// expect: E172
+// v is set to a view from before.
+type S { out: mut []u8, text: []u8 }
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    let old = s.text
+    s = S { out: b[0..], text: a[0..] }
+    mut v = s.text
+    v = old
+    s.out[0] = 99
+    print(v[0])
+}

@@ -1,0 +1,15 @@
+// expect: E172
+// The assignment to s comes before the write of the next round.
+type S { out: mut []u8, text: []u8 }
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    mut v = s.text
+    for i in 0..3 {
+        s.out[0] = 90
+        print(v[0])
+        v = v[0..1]
+        s = S { out: b[0..], text: a[0..] }
+    }
+}

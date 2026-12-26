@@ -1,0 +1,11 @@
+// expect: E112
+// Two elements of one buffer are not told apart.
+import "base:mem"
+type State { items: Buffer(u64), env: ref u64 }
+fn swap(a: mut u64, b: mut u64) { a = b + 0 }
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let n: u64 = 1
+    mut s = State { items: try buffer.fill(mut heap, 2, 7 as u64), env: ref n }
+    swap(mut s.items[0], mut s.items[1])
+}

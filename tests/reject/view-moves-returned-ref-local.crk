@@ -1,0 +1,26 @@
+// expect: E171
+// The record refers to an owner of this function.
+import "base:mem"
+error Error { include mem.Error, No }
+type Machine { name: Buffer(u8), spare: Buffer(u8), id: u64 }
+type Run { machine: ref Machine, skip: usize }
+fn machine(s: u8) -> Error!Machine {
+    mut h = system_allocator()
+    mut name = try buffer.fill(mut h, 4, s)
+    name[1] = s + 1
+    name[2] = s + 2
+    return Machine { name: move name, spare: try buffer.fill(mut h, 2, s + 9), id: s as u64 }
+}
+fn show(t: []u8) { mut n: usize = 0 for b in t { n = n * 3 + b as usize } print(t.len, n) }
+fn main() { go() catch print("failed") }
+fn tail(o: ref Machine) -> Error![]u8 {
+    let m = try machine(1)
+    let run = Run { machine: ref m, skip: 1 }
+    mut rest = o.name[0..]
+    if run.skip == 1 { rest = run.machine.name[0..] }
+    return rest
+}
+fn go() -> Error!void {
+    let o = try machine(20)
+    show(try tail(o))
+}

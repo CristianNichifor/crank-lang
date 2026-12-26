@@ -422,6 +422,9 @@ Each can merge alone. Sizes are estimates.
 | 4 | Use it: `text_diff/main.crk` as in section 2.1, `build_tool` with `host` and `plan` in `Build`, `lexer.Code` in the formatter | same output as before for each program; parameter counts of section 2 | 1 day |
 | 5 | Only if R2 is answered with yes: a bare name as initialiser | `Run { host, options }` from `ref` parameters and from owners; a temporary stays refused | 30 lines, half a day |
 
+**Built, slice 2.** `tests/pass/reference-fields-beside-mut.crk`, `tests/reject/ref-field-beside-*.crk`,
+`tools/checks/field_arguments.py`. S1 to S6 have their reject fixtures.
+
 **Built, slices 0 and 1.** `tests/pass/reference-fields.crk`, `tests/reject/ref-field-*.crk` and `mut-field-*.crk`,
 `tests/test_reference_fields.py`. What differs from the table and from the sections above:
 

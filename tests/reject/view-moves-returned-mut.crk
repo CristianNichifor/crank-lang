@@ -1,0 +1,8 @@
+// expect: E171
+fn first(text: []u8, out: mut []u8) -> []u8 {
+    mut r = text
+    if text.len == 0 { r = out[0..] }
+    return r
+}
+
+fn main() {}

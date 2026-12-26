@@ -1,7 +1,8 @@
-// expect: E170
+// expect: E110
 fn same(xs: []i32) -> []i32 { return xs }
 fn main() {
     let data = [2]i32 {1, 2}
     mut seen = same(view(data))
+    seen[0] = 3
     print(seen)
 }

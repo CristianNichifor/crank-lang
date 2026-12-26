@@ -764,7 +764,9 @@ Returning a view into a local array, temporary, or consumed buffer is rejected.
 Read-only slice and `ref` parameters can supply returned views, including the
 success view of a fallible `E![]T` result. Stored or returned ref-backed
 views require an exact-type stable argument place. `core.text.as_bytes(text)`
-borrows Text bytes without allocation, including Arena-backed Text. Local views use `let`;
+borrows Text bytes without allocation, including Arena-backed Text. Local views use `let`,
+or `mut` when they move on: `mut rest = text[0..]`, then `rest = rest[1..]`. Such a view borrows
+all that it is ever set to, and what it shows stays read-only;
 stored views and mutable returned views remain unsupported. Admitted owning
 elements can also be borrowed as read-only `[]T`, including nested records, enums
 and buffers. `core.owned_list.as_slice(T,list)` exposes the initialized prefix

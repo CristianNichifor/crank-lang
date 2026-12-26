@@ -1,0 +1,32 @@
+// expect: E172
+// The record that led to the owner has ended, but the view still shows the owner.
+import "base:mem"
+error Error { include mem.Error, No }
+type Machine { name: Buffer(u8), spare: Buffer(u8), id: u64 }
+type Run { machine: ref Machine, skip: usize }
+type Deep { run: Run, extra: ref Machine }
+fn machine(s: u8) -> Error!Machine {
+    mut h = system_allocator()
+    mut name = try buffer.fill(mut h, 4, s)
+    name[1] = s + 1
+    name[2] = s + 2
+    return Machine { name: move name, spare: try buffer.fill(mut h, 2, s + 9), id: s as u64 }
+}
+fn make(m: ref Machine) -> Run { return Run { machine: ref m, skip: 1 } }
+fn show(t: []u8) { mut n: usize = 0 for b in t { n = n * 3 + b as usize } print(t.len, n) }
+fn grow(m: mut Machine) -> Error!void {
+    mut h = system_allocator()
+    m.name = try buffer.fill(mut h, 9, 2 as u8)
+}
+fn main() { go() catch print("failed") }
+fn go() -> Error!void {
+    let m = try machine(1)
+    mut o = try machine(20)
+    mut rest: []u8 = ""
+    if m.id == 1 {
+        let deep = Deep { run: make(ref m), extra: ref o }
+        rest = deep.extra.name[1..]
+    }
+    try grow(mut o)
+    show(rest)
+}

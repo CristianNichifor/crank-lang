@@ -251,7 +251,7 @@ registered code that no source raises is missing from the table above or a code 
 | E150 | invalid `defer`: not a call, or the deferred call propagates an error |
 | E151 | unhandled error union, or `try` on a value that is not an error union |
 | E160 | use that would copy an owner, such as an owning closure or the value of an array `repeat` |
-| E170 | local view is read-only: bound with `let` required |
+| E170 | local reference or result that holds a view: bound with `let` required |
 | E171 | slice or view does not refer to live, stable backing storage |
 | E172 | borrowed result, arena or allocation authority used where its provenance rules forbid; also a value a task holds used before its join, naming the field that makes it not `task.Shareable` |
 | E180 | array length uses a non-integer or non-comptime parameter, or `repeat` fills a length that is not a constant |

@@ -3019,6 +3019,9 @@ class Binding:
     slice_symbol: str | None = field(default=None, compare=False, repr=False)
     exclusive_slot: bool = False
     view_declaration: Token | None = field(default=None, compare=False, repr=False)
+    # mut rest: []T. The variable may be set to another view, but nothing is written through it, so
+    # `mutable` stays false: whatever asks for a writable slice finds a read-only one.
+    moves: bool = False
 
 class FailedBinding:
     """A local whose statement was refused, so that nothing is known of its type.
@@ -3027,7 +3030,7 @@ class FailedBinding:
     error that made the binding is in the diagnostics already."""
     mutable, borrowed_alias, alias_mutable, view_sources, site = True, False, False, None, None
     loop_index, literal_start, writable_result, raw_span = False, None, False, None
-    slice_symbol, exclusive_slot, view_declaration = None, False, None
+    slice_symbol, exclusive_slot, view_declaration, moves = None, False, None, False
     def __init__(self, name, token): self.name, self.token = name, token
     @property
     def ty(self):
@@ -4765,9 +4768,9 @@ class Checker(ViewTypes):
     def lent_apart(self, n):
         """Whether a field path of n's root reaches no more than its own part of it.
 
-        A view field never points into the record that holds it (docs/reference/
-        stored-views.md, slice 7), so no write of a sibling field changes, moves or
-        frees what it shows. What a mut []T field can write is reached by no other
+        A view or reference field never points into the record that holds it, and what a
+        reference shows holds no view (docs/reference/stored-views.md), so no write of a
+        sibling field changes, moves or frees what it shows. What a mut []T field can write is reached by no other
         field either: origins.py refuses such a record (check_fields) and a new view
         in it, and its fields are fixed when it is made (E245)."""
         ty = self.root_type(n)
@@ -4777,14 +4780,14 @@ class Checker(ViewTypes):
         declaration = self.value_declaration(ty)
         return declaration is not None and declaration.kind == "type" and self.known_views(ty)
     def known_views(self, root):
-        """Whether a record is made of owners, plain values, str and slices only: no
-        reference, no trait view and no type parameter, at any depth."""
+        """Whether a record is made of owners, plain values, str, slices and references
+        only: no trait view and no type parameter, at any depth."""
         seen, pending = set(), [root]
         while pending:
             ty = pending.pop()
             if ty is None or ty in seen: continue
             seen.add(ty)
-            if not isinstance(ty, Ty) or ty.name == "ref" or ty.name in self.generics: return False
+            if not isinstance(ty, Ty) or ty.name in self.generics: return False
             pending += [ty.elem, *(part for part in ty.args or () if isinstance(part, Ty))]
             if self.value_declaration(ty) is None: continue
             for field, held in self.value_fields(ty):
@@ -4843,7 +4846,7 @@ class Checker(ViewTypes):
         return isinstance(ty, Ty) and (ty.name == "slice" or bool(borrowed_type(ty)) or ty.name == "error" and isinstance(ty.elem, Ty) and (ty.elem.name == "slice" or bool(borrowed_type(ty.elem))))
     def plain_operand(self, n):
         """An index operand made of names, literals, fields and arithmetic only."""
-        return n.kind in {"name", "literal", "member", "binary", "cast"} and not any(
+        return n.kind in {"name", "literal", "member", "deref", "binary", "cast"} and not any(
             key.startswith(("raw_", "c_", "volatile_", "capture")) for key in n.attrs) and all(map(self.plain_operand, n.children))
     def mentions(self, n, name):
         return (n.kind == "name" and n.value == name) or any(self.mentions(c, name) for c in n.children)
@@ -4863,7 +4866,7 @@ class Checker(ViewTypes):
         root = self.root(n)
         if root is None or root == "context" or (n.kind == "prefix" and n.value == "mut"):
             self.fail("E122", "A borrow requires a stable local, parameter, or alias place", n)
-    def mutable(self, n, owning_ok=False):
+    def mutable(self, n, owning_ok=False, assigned=False):
         if self.writes_through_result(n): return
         if n.kind == "cast" and n.attrs.get("raw_mutable"):
             return  # c.mut_slice_from: writable C memory, the unsafe author's contract
@@ -4901,6 +4904,10 @@ class Checker(ViewTypes):
         b = self.lookup(root, n)
         if b.loop_index and "loop_step" not in n.attrs:
             self.fail("E110", f"The index {root} of a range loop cannot be changed", n, "Use a while loop when the body moves its index.")
+        if b.moves and not self.atomic_cell_value(n):
+            if assigned and n.kind == "name": return
+            self.fail("E110", f"{root} can be set to another view, but what it shows is read-only", n,
+                      "Change the storage it borrows, or a copy of it.")
         if not b.mutable and not self.atomic_cell_value(n):
             self.fail("E110", f"Cannot mutate immutable binding {root!r}", n,
                       "It is a read-only view; change the storage it borrows, or a copy of it." if b.ty.name == "slice"
@@ -5104,7 +5111,8 @@ class Checker(ViewTypes):
             if ty.name != "error" and n.attrs.get("catch_held"): self.refuse_try_catch(init)
             want = declared or ty
             self.valid_type(want, n, allow_slice=True, allow_fallible_view=True)
-            if (want.name == "slice" or borrowed_type(want) or self.view_result(want)) and n.attrs["mutable"]:
+            moves = want.name == "slice" and n.attrs["mutable"]
+            if n.attrs["mutable"] and (borrowed_type(want) or self.view_result(want)):
                 self.fail("E170", "Local views are read-only; bind them with let", n)
             if want.name in {"void", "Type"}: self.fail("E103", "A binding must have a runtime value type", n)
             self.expect_type(want, ty, n.children[0])
@@ -5115,13 +5123,13 @@ class Checker(ViewTypes):
             # Resolve the source before introducing a potentially shadowing name.
             source = (self.slice_binding(init.value) if init.kind == "name" and not n.attrs["mutable"]
                       and want.name in LANGUAGE_INTEGERS else None)
-            bound = Binding(want, n.attrs["mutable"], view_sources=sources,
+            bound = Binding(want, n.attrs["mutable"] and not moves, moves=moves, view_sources=sources,
                             view_declaration=n.token if sources is not None else None,
                             exclusive_slot=bool(init.attrs.get("exclusive_slot")))
             if not bound.mutable and want.name in RAW_POINTER_TYPES:
                 from crank_lang.frontend.unsafe_advice import address
                 bound.raw_span = address(self, init)
-            elif self.unsafe_depth and not bound.mutable and want.name == "slice" and self.raw_derived_slice(init):
+            elif self.unsafe_depth and not bound.mutable and not moves and want.name == "slice" and self.raw_derived_slice(init):
                 from crank_lang.frontend.unsafe_advice import view_span
                 bound.raw_span = view_span(self, init)
             self.scopes[-1][n.value] = bound
@@ -5163,12 +5171,14 @@ class Checker(ViewTypes):
             if left.kind == "member" and ty.name == "ref":
                 self.fail("E245", f"Reference field {left.value} is fixed at construction", left,
                           "Build a new record where the other place is in scope.")
-            self.mutable(left, owning_ok=field)
+            self.mutable(left, owning_ok=field, assigned=True)
             # Ownership admits only field places; every engine destroys the old owner first.
             if owns(ty, self.records): n.attrs["replaces_owner"] = True
             self.expect_data(ty, right)
             timed = time_assignment(n.value, ty)
             self.check_as(timed or ty, right)
+            if (left.kind == "name" and ty.name == "slice" and right.kind in {"slice", "member", "index"}
+                    and self.lookup(left.value, left).moves and self.argument_field_path(right)): right.attrs["field_place"] = True
             if left.kind == "name" and self.view_record(ty):
                 # Checking the value is what records the storage its views borrow.
                 binding = self.lookup(left.value, left)
@@ -5178,7 +5188,8 @@ class Checker(ViewTypes):
                     raise Fault("E245", f"{left.value} cannot be rebound to borrow from other storage", right.token,
                                 f"Bind a new view within the lifetime of {', '.join(sorted(new_sources))}.", notes=notes)
             self.reject_cell_copy(right, ty)
-            if self.raw_derived_slice(right):
+            # origins.py judges a mut view: one that began with such a slice ends with the block too.
+            if self.raw_derived_slice(right) and not (left.kind == "name" and self.lookup(left.value, left).moves):
                 self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,
                           "Copy the elements into owned storage inside the unsafe block.")
             if n.value != "=" and timed is None: self.number_operand(ty, n, n.value)
@@ -5451,7 +5462,8 @@ class Checker(ViewTypes):
             return None if self.plain_value(ty) else "Owning buffer elements expose only read-only scalar projections"
         if not attrs.get("borrowed_projection") or attrs.get("alias_mut") and (owning_ok or not self.owns_value(ty)):
             return None
-        if self.plain_value(ty) or self.derived_equal(): return None
+        # A reference field owns nothing: reading it copies the reference, and read_through asks what it shows.
+        if ty.name == "ref" or self.plain_value(ty) or self.derived_equal(): return None
         return "A borrowed aggregate requires a projection or a read-only view"
     def derived_equal(self):
         # The generated equal() of impl Equal from fields only reads both operands of its one ==.

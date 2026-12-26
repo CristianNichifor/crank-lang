@@ -1,0 +1,11 @@
+// expect: E112
+// One field cannot be lent as mut twice.
+type Options { depth: u64 }
+type Out { total: u64, more: u64 }
+type State { out: Out, env: ref Options, at: u64 }
+fn swap(a: mut u64, b: mut u64) { a = b + 0 }
+fn main() {
+    let o = Options { depth: 1 }
+    mut s = State { out: Out { total: 0, more: 0 }, env: ref o, at: 0 }
+    swap(mut s.at, mut s.at)
+}

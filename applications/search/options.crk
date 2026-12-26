@@ -14,26 +14,24 @@ pub type Options { text: []u8, name: []u8, place: []u8, count: bool }
 
 // Each argument ends with a NUL.
 pub fn parse(arguments: []u8) -> Error!Options {
-    // Where the text and the name are: a local view cannot change.
-    mut text = bytes.ByteRange { start: 0, end: 0 }
-    mut name = bytes.ByteRange { start: 0, end: 0 }
-    mut where = bytes.ByteRange { start: 0, end: 0 }
+    mut text: []u8 = ""
+    mut name: []u8 = ""
+    mut place: []u8 = ""
     mut count = false
     mut found = false
     mut wants_name = false
     mut only_text = false
-    mut start: usize = 0
-    while start < arguments.len {
-        let word = bytes.until(arguments, 0, start)
-        let place = bytes.ByteRange { start, end: start + word.len }
-        start = place.end + 1
+    mut rest = arguments
+    while rest.len > 0 {
+        let word = bytes.until(rest, 0, 0)
+        rest = rest[word.len + 1..]
         if wants_name {
             if word.len == 0 { fail Error.Usage }
-            name = place
+            name = word
             wants_name = false
         } else if only_text or word.len < 2 or word[0] != '-' {
-            if found and (where.end > 0 or word.len == 0) { fail Error.Usage }
-            if found { where = place } else { text = place }
+            if found and (place.len > 0 or word.len == 0) { fail Error.Usage }
+            if found { place = word } else { text = word }
             found = true
         } else {
             match word {
@@ -45,7 +43,7 @@ pub fn parse(arguments: []u8) -> Error!Options {
         }
     }
     if !found or wants_name { fail Error.Usage }
-    if text.start == text.end { fail Error.TextIsEmpty }
-    for byte in arguments[text.start..text.end] { if byte == '\n' { fail Error.TextHasLines } }
-    return Options { text: arguments[text.start..text.end], name: arguments[name.start..name.end], place: arguments[where.start..where.end], count }
+    if text.len == 0 { fail Error.TextIsEmpty }
+    for byte in text { if byte == '\n' { fail Error.TextHasLines } }
+    return Options { text, name, place, count }
 }

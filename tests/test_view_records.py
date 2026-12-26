@@ -20,10 +20,12 @@ PRINTED = '''10 1234|4|whole 4|1|2|3|4|text 3|2|3|4|shown 4|1|2|3|4|0 0 1 7 2|wo
 REPLACED = '''set 1|before 1 109|dead 3|dead 1 99|set 3|set 3|set 21|set 21|set 23|set 23|set 41|set 41|rounds 41 92 43 93
 stop 1 5|go 3 99|else 4 98|reads 1 3 2|set 3|field 3 5|instance 1 99|task 1 99|task 99 98'''.replace('\n', '|').split('|')
 
+MOVED = 'old 3|new 1 99|set 3 2|set 4 1|set 21 2|set 2 1|set 21 2|set 2 1|21 43|add 3|ref 3|add 4|ref 4|add 4|ref 4|4 11'.split('|')
+
 
 class ViewRecordTests(unittest.TestCase):
     def test_the_fixtures_match_on_every_backend(self):
-        for name, printed in (('view-record-beside-source', PRINTED), ('replaced-record-places', REPLACED)):
+        for name, printed in (('view-record-beside-source', PRINTED), ('replaced-record-places', REPLACED), ('replaced-record-moves', MOVED)):
             for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
                 with self.subTest(name=name, backend=backend):
                     run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, ROOT / 'tests' / 'pass' / f'{name}.crk'],
@@ -42,9 +44,21 @@ class ViewRecordTests(unittest.TestCase):
 
     def test_the_random_programs_find_a_rule_that_keeps_the_places_of_a_replaced_record(self):
         with patch.object(Origins, 'replace', lambda self, identity: None):
-            found = [programs.examine(seed, ())[1] for seed in (38, 46, 48)]
+            found = [programs.examine(seed, ())[1] for seed in (58, 75, 119)]
         self.assertEqual(found, ['a view is read after its storage was written: accepted'] * 3)
-        self.assertEqual([programs.examine(seed, ())[1] for seed in (38, 46, 48)], [None] * 3)
+        self.assertEqual([programs.examine(seed, ())[1] for seed in (58, 75, 119)], [None] * 3)
+
+    def test_the_random_programs_find_a_rule_that_forgets_mut_views_or_refs(self):
+        right = Origins.replace
+        for seed, forgotten in ((181, lambda info: 'moves' in info), (286, lambda info: info['type'].name == 'ref')):
+            def careless(self, identity):
+                before = self.rebound_task_loans
+                right(self, identity)
+                self.rebound_task_loans = before | {item for item in self.rebound_task_loans if type(item) is not int or not forgotten(self.info[item])}
+            with self.subTest(seed=seed):
+                with patch.object(Origins, 'replace', careless):
+                    self.assertEqual(programs.examine(seed, ())[1], 'a view is read after its storage was written: accepted')
+                self.assertIsNone(programs.examine(seed, ())[1])
 
     def test_the_replay_refuses_what_that_rule_lets_into_a_call(self):
         source = (ROOT / 'tests' / 'reject' / 'replaced-record-call.crk').read_text(encoding='utf-8')

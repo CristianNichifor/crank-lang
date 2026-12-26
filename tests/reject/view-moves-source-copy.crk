@@ -1,0 +1,11 @@
+// expect: E172
+// A copy borrows all that the view borrows.
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    let copy = r[0..1]
+    r = b[0..]
+    b[0] = 5
+    print(copy[0])
+}

@@ -936,7 +936,10 @@ class ArenaProvenance:
                 left, right = node.children
                 self.expr(left); value = self.expr(right)
                 if node.attrs.get('replaces_owner'): self.replace(left, node)
-                if left.attrs['resolved'].name == 'slice':
+                if left.kind == 'name' and 'moves' in self.info[left.attrs['binding']]:
+                    # mut rest: []T keeps what every assignment showed, as a let binding keeps its own.
+                    self.bind(left.attrs['binding'], Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing | self.address(right)), node)
+                elif left.attrs['resolved'].name == 'slice':
                     roots = value.backing | self.address(right)
                     location = self.place(left)
                     if self.enforce and any(a.kind in {'local', 'arena'} for a in roots): fail(node, 'Rooted slice redirection is not supported')

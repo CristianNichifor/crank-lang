@@ -131,7 +131,7 @@ def stable_type(checker, end, index, body):
     if place.kind != "name" or place.value == index: return None
     binding = next((scope[place.value] for scope in reversed(checker.scopes) if place.value in scope), None)
     if binding is None: return USIZE if not length and place.value in checker.integer_params else None
-    if binding.mutable and may_change(body, place.value): return None
+    if (binding.mutable or binding.moves) and may_change(body, place.value): return None
     if length: return USIZE if binding.ty.name in {"array", "slice", "buffer", "str"} else None
     return binding.ty if binding.ty.name in INTEGER_TYPES else None
 

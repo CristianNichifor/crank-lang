@@ -1,0 +1,34 @@
+// expect: E172
+// The view came back in a record beside a reference; it shows o or m.
+import "base:mem"
+error Error { include mem.Error, No }
+type Machine { name: Buffer(u8), spare: Buffer(u8), id: u64 }
+type Run { machine: ref Machine, skip: usize }
+type Both { machine: ref Machine, text: []u8 }
+fn machine(s: u8) -> Error!Machine {
+    mut h = system_allocator()
+    mut name = try buffer.fill(mut h, 4, s)
+    name[1] = s + 1
+    name[2] = s + 2
+    return Machine { name: move name, spare: try buffer.fill(mut h, 2, s + 9), id: s as u64 }
+}
+fn text(r: ref Run) -> []u8 { return r.machine.name[0..] }
+fn show(t: []u8) { mut n: usize = 0 for b in t { n = n * 3 + b as usize } print(t.len, n) }
+fn grow(m: mut Machine) -> Error!void {
+    mut h = system_allocator()
+    m.name = try buffer.fill(mut h, 9, 2 as u8)
+}
+fn main() { go() catch print("failed") }
+fn both(m: ref Machine, o: ref Machine) -> Both {
+    mut rest = m.name[0..]
+    rest = o.name[1..]
+    return Both { machine: ref m, text: rest }
+}
+fn go() -> Error!void {
+    let m = try machine(1)
+    mut o = try machine(20)
+    mut rest: []u8 = ""
+    rest = both(m, o).text
+    try grow(mut o)
+    show(rest)
+}

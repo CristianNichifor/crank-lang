@@ -1,0 +1,13 @@
+// expect: E172
+// The result may show the field that was lent beside the reference.
+type Options { depth: u64 }
+type Out { total: u64, more: u64 }
+type State { out: Out, env: ref Options, at: u64 }
+fn pick(out: ref Out, env: ref Options, first: bool) -> ref u64 { if first { return ref out.total } return ref env.depth }
+fn main() {
+    let o = Options { depth: 1 }
+    mut s = State { out: Out { total: 0, more: 0 }, env: ref o, at: 0 }
+    let seen = pick(s.out, s.env, true)
+    s.out.total = 9
+    print(seen + 0)
+}

@@ -1,0 +1,20 @@
+// expect: E172
+// The task may run beside the write.
+fn total(part: []i64) -> i64 {
+    mut sum: i64 = 0
+    for value in part { sum += value }
+    return sum
+}
+
+fn main(host: Host) -> task.Error!void {
+    mut data = [4]i64 { 1, 2, 3, 4 }
+    let other = [1]i64 { 9 }
+    mut rest = other[0..]
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        rest = data[1..]
+        let sum = try spawn tasks, total(rest)
+        rest = other[0..]
+        data[1] = 7
+        print(try task.join(move sum))
+    }
+}

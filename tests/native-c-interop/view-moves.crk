@@ -1,0 +1,18 @@
+import "base:c"
+// Inside its unsafe block a view of C memory moves on like any other.
+
+fn main() {
+    mut a = [4]u8 { 1, 2, 3, 4 }
+    unsafe {
+        let p = c.pointer_of(mut a)
+        let s = c.slice_from(p, 4)
+        mut rest = s
+        mut sum: usize = 0
+        while rest.len > 0 {
+            sum = sum * 10 + rest[0] as usize
+            rest = rest[1..]
+        }
+        rest = c.slice_from(c.offset(p, 2), 2)
+        print(sum, rest[0], rest.len)
+    }
+}

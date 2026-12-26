@@ -89,8 +89,9 @@ def _body_evidence(loop, limit, reject, aliases):
             if place.kind == "name" and aliases.get(target, target) == binding:
                 reject(node, "loop body can change the range limit")
         nested = nested or node.kind == "while"
-        for key in ("body", "else"):
-            pending.extend((child, nested) for child in node.attrs.get(key, ()))
+        # What a for loop walks is evaluated before its first round, so a continue there is one of this loop.
+        pending.extend((child, nested or node.kind == "for") for child in node.attrs.get("body", ()))
+        pending.extend((child, nested) for child in node.attrs.get("else", ()))
         pending.extend((child, nested) for child in expression_children(node))
 
 

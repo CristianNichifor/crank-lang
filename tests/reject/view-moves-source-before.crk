@@ -1,0 +1,10 @@
+// expect: E172
+// The order of the assignments does not matter.
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    b[0] = 9
+    r = b[0..]
+    print(r[0])
+}

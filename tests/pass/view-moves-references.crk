@@ -1,0 +1,117 @@
+// Views that move over what the reference fields of records refer to.
+import "base:mem"
+error Error { include mem.Error, No }
+type Machine { name: Buffer(u8), spare: Buffer(u8), id: u64 }
+type Run { machine: ref Machine, skip: usize }
+type Deep { run: Run, extra: ref Machine }
+type Both { machine: ref Machine, text: []u8 }
+fn machine(s: u8) -> Error!Machine {
+    mut h = system_allocator()
+    mut name = try buffer.fill(mut h, 4, s)
+    name[1] = s + 1
+    name[2] = s + 2
+    return Machine { name: move name, spare: try buffer.fill(mut h, 2, s + 9), id: s as u64 }
+}
+fn make(m: ref Machine) -> Run { return Run { machine: ref m, skip: 1 } }
+fn text(r: ref Run) -> []u8 { return r.machine.name[0..] }
+fn show(t: []u8) { mut n: usize = 0 for b in t { n = n * 3 + b as usize } print(t.len, n) }
+fn grow(m: mut Machine) -> Error!void {
+    mut h = system_allocator()
+    m.name = try buffer.fill(mut h, 9, 2 as u8)
+}
+
+fn direct() -> Error!void {
+    mut m = try machine(1)
+    let o = try machine(20)
+    let run = make(ref m)
+    let other = Run { machine: ref o, skip: 2 }
+    mut rest = run.machine.name[0..]
+    while rest.len > 2 { rest = rest[run.skip..] }
+    show(rest)
+    rest = other.machine.name[other.skip..]
+    show(rest)
+    try grow(mut m)
+    show(m.name[0..])
+}
+
+fn record_inner() -> Error!void {
+    let m = try machine(1)
+    mut rest: []u8 = ""
+    for i in 0..2 {
+        let run = Run { machine: ref m, skip: i }
+        rest = run.machine.name[run.skip..]
+    }
+    show(rest)
+}
+
+fn returned_tail(m: ref Machine) -> []u8 {
+    let run = Run { machine: ref m, skip: 1 }
+    mut rest = run.machine.name[0..]
+    while rest.len > 2 { rest = rest[run.skip..] }
+    return rest
+}
+fn returned() -> Error!void {
+    mut m = try machine(1)
+    show(returned_tail(m))
+    try grow(mut m)
+    show(returned_tail(m))
+}
+
+fn from_ref_record_tail(r: ref Run) -> []u8 {
+    mut rest = r.machine.name[0..]
+    rest = rest[r.skip..]
+    return rest
+}
+fn from_ref_record() -> Error!void {
+    let m = try machine(1)
+    mut rest: []u8 = ""
+    let run = make(ref m)
+    rest = from_ref_record_tail(run)
+    show(rest)
+}
+
+fn both_record_both(m: ref Machine) -> Both {
+    mut rest = m.name[0..]
+    rest = rest[1..]
+    return Both { machine: ref m, text: rest }
+}
+fn both_record() -> Error!void {
+    let m = try machine(1)
+    let b = both_record_both(m)
+    mut rest = b.text
+    rest = b.machine.name[2..]
+    show(rest)
+    rest = b.text[1..]
+    show(rest)
+}
+
+fn nested() -> Error!void {
+    let m = try machine(1)
+    let o = try machine(20)
+    let deep = Deep { run: make(ref m), extra: ref o }
+    mut rest = deep.run.machine.name[0..]
+    show(rest)
+    rest = deep.extra.name[1..]
+    show(rest)
+    rest = deep.extra.spare[0..]
+    show(rest)
+}
+
+fn local_ref() -> Error!void {
+    let m = try machine(1)
+    let run = make(ref m)
+    let r = ref run.machine
+    mut rest = r.name[0..]
+    rest = rest[1..]
+    show(rest)
+}
+
+fn main() {
+    direct() catch print("failed")
+    record_inner() catch print("failed")
+    returned() catch print("failed")
+    from_ref_record() catch print("failed")
+    both_record() catch print("failed")
+    nested() catch print("failed")
+    local_ref() catch print("failed")
+}

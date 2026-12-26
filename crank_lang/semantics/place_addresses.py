@@ -63,7 +63,7 @@ def stable_view_bindings(fn, address_taken, index=None):
     """Find immutable slice bindings whose descriptor storage never changes.
 
     A slice descriptor is only rewritten by assignment to its own binding or
-    through its address. Local views are always let-bound and immutable
+    through its address. Only a `mut` view is set again, and immutable
     parameters cannot be reassigned, so without an address-taking use the
     descriptor bytes stay fixed while the binding is in scope. A snapshot of
     such a descriptor is indistinguishable from the original (backing data is

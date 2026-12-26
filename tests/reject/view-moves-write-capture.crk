@@ -1,0 +1,10 @@
+// expect: E110
+fn call(f: ref fn() -> void) { f() }
+
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    call(fn [mut r]() { r = "x" })
+    print(r[0], b[0])
+}

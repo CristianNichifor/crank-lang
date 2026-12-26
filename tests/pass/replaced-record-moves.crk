@@ -1,0 +1,60 @@
+// A mut view and a ref that are made again after their record was set again hold one field of it only.
+type S { out: mut []u8, text: []u8 }
+type T { out: mut []u64, env: ref u64 }
+
+fn set(out: mut []u8, v: []u8) {
+    out[0] = out[0] + 10
+    print("set", v[0], v.len)
+}
+fn add(out: mut []u64, env: ref u64) {
+    out[0] = out[0] + env
+    print("add", env + 0)
+}
+
+fn again() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    mut v = s.text
+    print("old", v[0])
+    s = S { out: b[0..], text: a[0..] }
+    v = s.text
+    s.out[0] = 99
+    print("new", v[0], b[0])
+}
+
+fn each_round() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut s = S { out: a[0..], text: b[0..] }
+    mut v = s.text
+    for i in 0..3 {
+        v = s.text
+        while v.len > 0 {
+            set(mut s.out, v)
+            v = v[1..]
+        }
+        s = S { out: b[0..], text: a[0..] }
+    }
+    print(a[0], b[0])
+}
+
+fn refs() {
+    mut a = [2]u64 { 1, 2 }
+    mut b = [2]u64 { 3, 4 }
+    mut s = T { out: a[0..], env: ref b[0] }
+    for i in 0..3 {
+        let v = ref s.env
+        s.out[1] = 9
+        add(mut s.out, v)
+        print("ref", v + 0)
+        s = T { out: b[0..], env: ref a[0] }
+    }
+    print(a[0], b[0])
+}
+
+fn main() {
+    again()
+    each_round()
+    refs()
+}

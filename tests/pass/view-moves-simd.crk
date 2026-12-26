@@ -1,0 +1,21 @@
+// Views over vectors, and over the lanes of one.
+import "base:simd"
+fn sum(rows: []simd.Vector(i32, 4)) -> i32 {
+    mut rest = rows
+    mut total = simd.splat(i32, 4, 0)
+    while rest.len > 0 {
+        total = simd.wrapping_add(total, rest[0])
+        rest = rest[1..]
+    }
+    let lanes = simd.to_array(total)
+    mut left = lanes[0..]
+    mut found: i32 = 0
+    while left.len > 0 { found += left[0] left = left[1..] }
+    return found
+}
+fn main() {
+    mut rows = [3]simd.Vector(i32, 4) { simd.splat(i32, 4, 1), simd.splat(i32, 4, 2), simd.from_array([4]i32 { 1, 2, 3, 4 }) }
+    print(sum(rows[0..]), sum(rows[1..2]), sum(rows[3..]))
+    rows[0] = simd.splat(i32, 4, 5)
+    print(sum(rows[0..]))
+}
