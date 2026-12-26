@@ -78,7 +78,7 @@ fn leak() -> Error!Box {
     assert_equal(size(ref box), 0)
     return move box
 }
-fn main() { let unused = leak() }'''
+fn main() { let _ = leak() }'''
 CORPUS = ('tests/pass/closure-in-places.crk', 'tests/pass/closure-arena-lifetimes.crk',
           'tests/pass/config-arena-copies.crk', 'tests/pass/dyn-view.crk',
           'tests/pass/closure-generic-captures.crk')

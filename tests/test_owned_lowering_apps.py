@@ -23,7 +23,7 @@ class OwnedLoweringApplicationTests(unittest.TestCase):
             fn owner_local()->i32 {
                 mut heap = system_allocator()
                 let pending = buffer(u8,mut heap,2)
-                let moved = move pending
+                let _ = move pending
                 return 7
             }
         '''
