@@ -188,8 +188,8 @@ class Launcher(unittest.TestCase):
         """While the program starts, while it runs, and again and again while it is being stopped: it is never left behind."""
         for stop_timeout, script, expected in (
                 (None, "signal.pause()", -signal.SIGKILL),
-                # It ends itself, with a status of its own.
-                (LONG, "signal.signal(15, lambda *_: sys.exit(7)); print(flush=True); signal.pause()", 7)):
+                # It ends itself, with a status of its own. No signal.pause(): one that comes just before it is only noted, and it waits on.
+                (LONG, "signal.signal(15, lambda *_: sys.exit(7)); print(flush=True)\nwhile True: time.sleep(0.01)", 7)):
             for early in (False, True):
                 with self.subTest(stop_timeout=stop_timeout, early=early):
                     made, stops = [], _listen.Stops()
@@ -203,7 +203,7 @@ class Launcher(unittest.TestCase):
                             return super().wait(timeout)
 
                     def start(*_):
-                        made.append(Child([sys.executable, "-c", "import signal, sys; " + script], stdout=subprocess.PIPE))
+                        made.append(Child([sys.executable, "-c", "import signal, sys, time; " + script], stdout=subprocess.PIPE))
                         if stop_timeout: made[0].stdout.readline()
                         if early: signal.raise_signal(signal.SIGTERM)
                         return made[0]
