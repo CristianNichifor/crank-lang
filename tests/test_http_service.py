@@ -8,6 +8,7 @@ import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,19 @@ def read_all(peer):
         except ConnectionResetError: raise AssertionError(f"reset after {out!r}") from None
         if not data: return out
         out += data
+
+
+def reset(peer):
+    """End the connection at once, without an end of the data that the other side could answer."""
+    peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    peer.close()
+
+
+def unsent(peer):
+    """The bytes that the system of the other side has not taken yet."""
+    import fcntl
+    import termios
+    return int.from_bytes(fcntl.ioctl(peer, termios.TIOCOUTQ, bytes(4)), sys.byteorder)
 
 
 def read_answer(peer, head_only=False):
@@ -713,6 +727,50 @@ class ServiceTests(unittest.TestCase):
             out, err = child.communicate(timeout=LONG)
             self.assertEqual((child.returncode, out, err), (0, b"", b""))
         self.assertEqual(self.stored(), {"a": b"[1, 2]", "big": big})
+
+    def test_what_was_answered_is_kept_when_the_service_stops_in_the_same_turn(self):
+        """A change comes behind an answer that is sent in one piece, and the signal comes with both, while the service works for others, who then go away."""
+        big = b'"%s"' % (b"b" * (65536 - len(oracle.answer(200, b'""')) - 4))
+        self.assertEqual(len(oracle.answer(200, big)), 65536)
+        for turn in range(16):
+            shutil.rmtree(self.data / "items", ignore_errors=True)
+            with self.listening(places=50) as (start, address):
+                child = start()
+                with crowd(self, address[1], 1) as [peer], crowd(self, address[1], 40) as others:
+                    peer.sendall(put("big", big))
+                    read_answer(peer)
+                    # Until the system takes such an answer in one piece.
+                    for _ in range(20):
+                        peer.sendall(GET % b"/items/big")
+                        read_answer(peer)
+                    for other in others: other.sendall(put("other", big))
+                    time.sleep(turn * 0.0005)
+                    peer.sendall(GET % b"/items/big" + put("new", b"42", "Connection: close"))
+                    for other in others: reset(other)
+                    child.send_signal(signal.SIGTERM)
+                    got = read_all(peer)
+                out, err = child.communicate(timeout=LONG)
+                self.assertEqual((child.returncode, out, err), (0, b"", b""))
+            self.assertEqual(b"HTTP/1.1 201 " in got, "new" in self.stored())
+
+    def test_clients_that_are_gone_leave_no_memory_behind(self):
+        """Their places stay empty; each group alone fits into the budget."""
+        body = b'"%s"' % (b"w" * 65534)
+        with self.staying(self.tight, 200) as (child, port), crowd(self, port, 1) as [small], crowd(self, port, 180) as peers:
+            small.sendall(GET % b"/health")
+            read_answer(small)
+            before, descriptors = self.peak(child), lambda: len(list(Path(f"/proc/{child.pid}/fd").iterdir()))
+            for at in range(0, len(peers), 6):
+                group, there = peers[at:at + 6], descriptors()
+                for peer in group: peer.sendall(put("w", body)[:-1])
+                # The service has read all that they wrote.
+                until(lambda: all(unsent(peer) == 0 for peer in group))
+                small.sendall(GET % b"/health")
+                read_answer(small)
+                self.assertEqual(select.select(group, [], [], 0)[0], [])
+                for peer in group: reset(peer)
+                until(lambda: descriptors() == there - len(group))
+            self.assertLess(self.peak(child) - before, 4 * WAITING // 1024)
 
     def test_a_client_that_needs_too_much_memory_ends_alone(self):
         """The program may have 300,000 bytes: too few for a body of 64 KiB beside its own, enough for others."""

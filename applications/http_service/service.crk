@@ -55,7 +55,7 @@ pub fn answer(space: mut Allocator, all: mut items.Items, asked: ref request.Rea
         Place.List {
             if reads {
                 mut names = try buffer.reserve(u8, mut space, 256)
-                try items.list(mut space, all, mut names)
+                try items.list(all, mut names)
                 try reply.write(mut out, made, names)
                 return made.close
             }

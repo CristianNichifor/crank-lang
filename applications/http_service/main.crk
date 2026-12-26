@@ -101,7 +101,9 @@ fn say(door: mut server.Server, world: mut World, peer: server.Peer, now: time.I
     // The client learns that nothing follows.
     if session.lingers(world.clients[slot]) { server.finish(mut door, peer) catch { session.lose(mut world.clients[slot]) } }
     if session.over(world.clients[slot]) {
-        session.leave(world.clients[slot], mut world.kept)
+        mut heap = system_allocator()
+        // Memory that could not be given back goes with the next client of this place.
+        session.leave(mut heap, mut world.clients[slot], mut world.kept) catch {}
         server.drop(mut door, peer)
         world.peers[slot] = server.nobody().peer
         return
@@ -111,16 +113,17 @@ fn say(door: mut server.Server, world: mut World, peer: server.Peer, now: time.I
 }
 
 // Those who are in the middle of a request get their answer; the others are let go. This is the one
-// time that every client is looked at.
-fn stop(door: mut server.Server, world: mut World, now: time.Instant) {
+// time that every client is looked at. Nothing is sent here: what was changed has to be kept first.
+fn stop(door: mut server.Server, world: mut World, now: time.Instant) -> Failure!void {
     world.stopping = true
     world.end = now + time.from_millis(limits.STOP)
     server.end_all_by(mut door, world.end)
+    buffer.truncate(mut world.busy, 0)
     for slot in 0..world.peers.len {
         let peer = world.peers[slot]
         if server.place(peer) != slot { continue }
         session.stop(mut world.clients[slot], now)
-        say(mut door, mut world, peer, now)
+        try buffer.push(mut world.busy, peer)
     }
 }
 
@@ -138,12 +141,13 @@ fn serve(door: mut server.Server, world: mut World, folder: ref host.DirectoryAc
             try buffer.push(mut world.busy, event.peer)
         }
         if turn.incoming { try welcome(mut door, mut world, limit, now) }
+        if turn.stopping and !world.stopping { try stop(mut door, mut world, now) }
+        // Whatever is sent in this turn is sent below, after this.
         try items.commit(mut heap, mut world.all, folder)
         for at in 0..world.busy.len {
             let peer = world.busy[at]
             say(mut door, mut world, peer, now)
         }
-        if turn.stopping and !world.stopping { stop(mut door, mut world, now) }
     }
 }
 

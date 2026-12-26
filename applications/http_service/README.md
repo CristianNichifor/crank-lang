@@ -63,6 +63,7 @@ memory only, and the times below do not hold: only `--timeout` ends a silent cli
 | between two requests | 30 s | closed |
 | until the answers are taken | 10 s | closed |
 
+At most 16 requests that one client sent behind one another are answered before the others have their turn.
 Nothing is read from a client while it has not taken its answers. After any of 400, 408, 411, 413, 417, 421, 431, 501, 503 and 505 the connection
 ends, since where the next request would start is not certain. The service then ends its side, and still reads
 and drops for up to a second, so that no reset takes the answer away.
