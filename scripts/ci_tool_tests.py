@@ -29,6 +29,8 @@ TESTS = (
     'test_crypto.RunTests.test_lengths_at_and_over_the_limits',
     'test_crypto.RunTests.test_every_changed_bit_and_length_of_a_tag_is_refused',
     'test_crypto.RunTests.test_each_allocation_that_fails_gives_an_error',
+    'test_crypto.RunTests.test_a_function_of_openssl_that_fails_gives_an_error',
+    'test_crypto.RunTests.test_a_failure_is_remembered_and_leaves_no_part_of_a_key',
     'test_crypto.RunTests.test_a_key_is_wiped_however_it_ends',
     'test_crypto.RunTests.test_address_and_undefined_behaviour_sanitizers',
     'test_crypto.RunTests.test_the_comparison_and_the_version_are_those_of_the_library',
