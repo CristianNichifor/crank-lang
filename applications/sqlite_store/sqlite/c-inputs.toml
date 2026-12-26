@@ -1,0 +1,6 @@
+# Linux SQLite 3.45 with the SQLite 3 ABI and public domain upstream code.
+[[system]]
+name = "sqlite3"
+soname = ["libsqlite3.so.0"]
+version = "3.45"
+license = "blessing"

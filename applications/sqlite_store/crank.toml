@@ -1,0 +1,13 @@
+[package]
+name = "sqlite_store"
+allow-c = ["sqlite"]
+allow-unsafe = ["sqlite"]
+
+[collections]
+sqlite = "sqlite"
+store_cli = "../store_cli"
+
+[permissions]
+project = ["args", "input", "output", "extern", "unsafe"]
+sqlite = ["extern", "unsafe"]
+store_cli = ["input", "output"]

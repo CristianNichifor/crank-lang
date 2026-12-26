@@ -9,6 +9,10 @@ outputs/table_store/program shop.db put fruit apple green
 outputs/table_store/program shop.db scan fruit --from a --to b
 ```
 
+The [SQLite store](../sqlite_store/README.md) implements the common commands against an
+optional native SQLite database. A `dump` from either store can be loaded by the other's
+`batch` command.
+
 ## This one or `applications/kv`
 
 | | [kv](../kv/README.md) | table_store |

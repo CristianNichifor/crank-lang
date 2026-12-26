@@ -1,0 +1,210 @@
+module applications.sqlite_store.sqlite.api
+
+import "base:c"
+import "base:cleanup"
+import "base:mem"
+import "core:bytes"
+
+extern "C" type sqlite3;
+extern "C" type sqlite3_stmt;
+extern "C" fn sqlite3_open_v2(path: Ptr(c.Char), db: MutPtr(NullableMutPtr(sqlite3)), flags: i32, vfs: NullablePtr(c.Char)) -> i32;
+extern "C" fn sqlite3_close(db: MutPtr(sqlite3)) -> i32;
+extern "C" fn sqlite3_prepare_v2(db: MutPtr(sqlite3), sql: Ptr(c.Char), size: i32, stmt: MutPtr(NullableMutPtr(sqlite3_stmt)), tail: NullableMutPtr(NullablePtr(c.Char))) -> i32;
+extern "C" fn sqlite3_db_handle(stmt: MutPtr(sqlite3_stmt)) -> MutPtr(sqlite3);
+extern "C" fn sqlite3_finalize(stmt: MutPtr(sqlite3_stmt)) -> i32;
+extern "C" fn sqlite3_reset(stmt: MutPtr(sqlite3_stmt)) -> i32;
+extern "C" fn sqlite3_clear_bindings(stmt: MutPtr(sqlite3_stmt)) -> i32;
+extern "C" fn sqlite3_bind_blob(stmt: MutPtr(sqlite3_stmt), index: i32, data: Ptr(c.Opaque), size: i32, release: CFn(fn(MutPtr(c.Opaque)))) -> i32;
+extern "C" fn sqlite3_step(stmt: MutPtr(sqlite3_stmt)) -> i32;
+extern "C" fn sqlite3_column_count(stmt: MutPtr(sqlite3_stmt)) -> i32;
+extern "C" fn sqlite3_column_type(stmt: MutPtr(sqlite3_stmt), index: i32) -> i32;
+extern "C" fn sqlite3_column_bytes(stmt: MutPtr(sqlite3_stmt), index: i32) -> i32;
+extern "C" fn sqlite3_column_blob(stmt: MutPtr(sqlite3_stmt), index: i32) -> NullablePtr(c.Opaque);
+extern "C" fn sqlite3_column_int64(stmt: MutPtr(sqlite3_stmt), index: i32) -> c.LongLong;
+extern "C" fn sqlite3_errcode(db: MutPtr(sqlite3)) -> i32;
+extern "C" fn sqlite3_get_autocommit(db: MutPtr(sqlite3)) -> i32;
+extern "C" fn sqlite3_malloc(size: i32) -> NullableMutPtr(c.Opaque);
+extern "C" fn sqlite3_free(data: MutPtr(c.Opaque));
+extern "C" fn memcpy(into: MutPtr(c.Opaque), from: Ptr(c.Opaque), size: usize) -> MutPtr(c.Opaque);
+extern "C" fn sqlite3_next_stmt(db: MutPtr(sqlite3), stmt: NullableMutPtr(sqlite3_stmt)) -> NullableMutPtr(sqlite3_stmt);
+
+const OK: i32 = 0
+const BUSY: i32 = 5
+const LOCKED: i32 = 6
+const NOMEM: i32 = 7
+const ROW: i32 = 100
+const DONE: i32 = 101
+const INTEGER: i32 = 1
+const BLOB: i32 = 4
+const OPEN_READONLY: i32 = 1
+const OPEN_READWRITE: i32 = 2
+const OPEN_CREATE: i32 = 4
+const OPEN_NOFOLLOW: i32 = 0x01000000
+
+pub error Error {
+    include mem.Error,
+    InvalidFilename = "invalid SQLite filename",
+    InvalidSql = "expected a nonempty SQL statement",
+    InvalidColumn = "SQLite result column has an unexpected type or is unavailable",
+    TooLarge = "SQLite input exceeds the binding size limit",
+    UnexpectedRow = "SQLite command returned a row",
+    Busy = "SQLite database is busy",
+    Failed { code: i32 } = "SQLite operation failed",
+}
+
+pub type Database { private raw: MutPtr(sqlite3) }
+
+impl cleanup.Cleanup for Database {
+    fn cleanup(self: mut Database) {
+        unsafe {
+            // sqlite3_close succeeds only after every statement has been finalized.
+            let result = sqlite3_close(self.raw)
+            assert(result == OK)
+        }
+    }
+}
+
+pub type Statement {
+    private db: ref Database,
+    private raw: MutPtr(sqlite3_stmt),
+    private row: bool,
+}
+
+impl cleanup.Cleanup for Statement {
+    fn cleanup(self: mut Statement) {
+        unsafe {
+            // Step/reset already report SQLite errors. Finalize always consumes
+            // the statement even if it repeats the last error.
+            assert(sqlite3_db_handle(self.raw) == self.db.raw)
+            let finalized = sqlite3_finalize(self.raw)
+        }
+    }
+}
+
+fn status(result: i32) -> Error!void {
+    let primary = result & 255
+    if primary == OK { return }
+    if primary == BUSY or primary == LOCKED { fail Error.Busy }
+    if primary == NOMEM { fail Error.OutOfMemory }
+    fail Error.Failed { code: result }
+}
+
+pub fn open(space: mut Allocator, path: []u8, writable: bool) -> Error!Database {
+    if path.len == 0 or bytes.until(path, 0, 0).len != path.len { fail Error.InvalidFilename }
+    mut filename = try buffer.reserve(u8, mut space, path.len + 1)
+    try buffer.append(mut filename, path)
+    try buffer.push(mut filename, 0)
+    mut flags = OPEN_READONLY | OPEN_NOFOLLOW
+    if writable { flags = OPEN_READWRITE | OPEN_CREATE | OPEN_NOFOLLOW }
+    unsafe {
+        mut raw = [1]NullableMutPtr(sqlite3) { c.null(sqlite3) }
+        let result = sqlite3_open_v2(c.cast(c.pointer_of(view(filename)), c.Char), c.pointer_of(mut raw), flags, c.null(c.Char))
+        if result != OK {
+            // SQLite may hand back a partial connection even on failure.
+            let partial = c.non_null(raw[0]) catch { try status(result) fail Error.InvalidFilename }
+            let closed = sqlite3_close(partial)
+            assert(closed == OK)
+            try status(result)
+        }
+        let db = c.non_null(raw[0]) catch fail Error.OutOfMemory
+        return Database { raw: db }
+    }
+}
+
+pub fn prepare(db: ref Database, sql: []u8) -> Error!Statement {
+    if sql.len == 0 or bytes.until(sql, 0, 0).len != sql.len { fail Error.InvalidSql }
+    if sql.len > 2147483647 { fail Error.TooLarge }
+    unsafe {
+        mut raw = [1]NullableMutPtr(sqlite3_stmt) { c.null(sqlite3_stmt) }
+        try status(sqlite3_prepare_v2(db.raw, c.cast(c.pointer_of(sql), c.Char), sql.len as i32, c.pointer_of(mut raw), c.null(NullablePtr(c.Char))))
+        let stmt = c.non_null(raw[0]) catch fail Error.InvalidSql
+        return Statement { db: ref db, raw: stmt, row: false }
+    }
+}
+
+// SQLite owns this copy after sqlite3_bind_blob, including on bind failure.
+// SQLite calls this during a synchronous bind, reset or finalize on this thread.
+extern "C" fn sqlite_store_free_blob(blob: MutPtr(c.Opaque)) {
+    unsafe { sqlite3_free(blob) }
+}
+
+pub fn bind_blob(stmt: mut Statement, index: i32, data: []u8) -> Error!void {
+    let length = data.len
+    if length > 2147483647 { fail Error.TooLarge }
+    mut size = length as i32
+    // A non-null pointer for a zero-byte value makes it a BLOB instead of NULL.
+    if size == 0 { size = 1 }
+    unsafe {
+        let copy = c.non_null(sqlite3_malloc(size)) catch fail Error.OutOfMemory
+        // sqlite3_malloc supplied fresh storage of at least length bytes.
+        if length > 0 { let written = memcpy(copy, c.cast(c.pointer_of(data), c.Opaque), length) }
+        try status(sqlite3_bind_blob(stmt.raw, index, copy, length as i32, c.function_of(sqlite_store_free_blob)))
+    }
+}
+
+pub fn step(stmt: mut Statement) -> Error!bool {
+    unsafe {
+        let result = sqlite3_step(stmt.raw)
+        stmt.row = result == ROW
+        if result == ROW or result == DONE { return stmt.row }
+        try status(result)
+        return false
+    }
+}
+
+pub fn reset(stmt: mut Statement) -> Error!void {
+    stmt.row = false
+    unsafe {
+        let result = sqlite3_reset(stmt.raw)
+        try status(sqlite3_clear_bindings(stmt.raw))
+        try status(result)
+    }
+}
+
+fn check_column(stmt: ref Statement, index: i32, kind: i32) -> Error!void {
+    unsafe {
+        if !stmt.row or index < 0 or index >= sqlite3_column_count(stmt.raw) { fail Error.InvalidColumn }
+        if sqlite3_column_type(stmt.raw, index) != kind { fail Error.InvalidColumn }
+    }
+}
+
+pub fn column_blob(stmt: ref Statement, index: i32, out: mut Buffer(u8)) -> Error!void {
+    try check_column(stmt, index, BLOB)
+    unsafe {
+        let raw = sqlite3_column_blob(stmt.raw, index)
+        let size = sqlite3_column_bytes(stmt.raw, index)
+        if size == 0 {
+            if sqlite3_errcode(stmt.db.raw) == NOMEM { fail Error.OutOfMemory }
+            return
+        }
+        let blob = c.non_null(raw) catch fail Error.InvalidColumn
+        let row = c.slice_from(c.cast(blob, u8), size as u64)
+        try buffer.append(mut out, row)
+    }
+}
+
+pub fn column_int(stmt: ref Statement, index: i32) -> Error!i64 {
+    try check_column(stmt, index, INTEGER)
+    unsafe { return sqlite3_column_int64(stmt.raw, index) }
+}
+
+pub fn execute(db: ref Database, sql: []u8) -> Error!void {
+    mut stmt = try prepare(db, sql)
+    if try step(mut stmt) { fail Error.UnexpectedRow }
+}
+
+pub fn in_transaction(db: ref Database) -> bool {
+    unsafe { return sqlite3_get_autocommit(db.raw) == 0 }
+}
+
+pub fn live_statements(db: ref Database) -> usize {
+    mut count: usize = 0
+    unsafe {
+        mut previous = c.null(sqlite3_stmt)
+        while true {
+            let current = c.non_null(sqlite3_next_stmt(db.raw, previous)) catch { return count }
+            count += 1
+            previous = current
+        }
+    }
+}

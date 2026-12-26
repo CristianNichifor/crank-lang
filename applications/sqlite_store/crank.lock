@@ -1,0 +1,25 @@
+# crank.lock: written by "crank lock"; do not edit
+lock = 1
+compiler = "crank sha256:f25b4f654dade49faa574520cb869ee077d9e803246d7eb63d82a8d398988cef"
+
+[[root]]
+name = "sqlite"
+path = "sqlite"
+tree = "sha256:0e47010de9a158a59e14d6c98bd7a94df12a401ddf5b5ddde5e9a4eebf5c462a"
+files = [
+  ["api.crk", "sha256:9ee74080745961281328e651382287dbf987363ddade6367172c0fe36a9bec05"],
+]
+c-inputs = [
+  ["c-inputs.toml", "sha256:5403f538711da4678a4fc03abd0dfef200f7aa3082635eaef2ffd584a70ee8b2"],
+]
+
+[[root]]
+name = "store_cli"
+path = "../store_cli"
+tree = "sha256:af9f7ac771efe85f8efb834371cdeb53c2c9e9ebbb840e2440756e6c78bc3d00"
+files = [
+  ["input.crk", "sha256:27bcbad6a1d6e4ac11c29a7b2a1194acf8b9d7c611377e99dfb1c3025aec7a52"],
+  ["limits.crk", "sha256:a6f147bcace6bb8bbee75d8f6d6d9527d86a7abdbd968922247dbff4f49d01dd"],
+  ["options.crk", "sha256:d379d0cfa38d3dfcc43fe4722938ec4cd1704df4a5a814e13d07cb87a456c2d2"],
+  ["output.crk", "sha256:4dc10772f249013c4240e4d30a0db024665cc02a2c70df78b5149a5c312b7615"],
+]
