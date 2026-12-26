@@ -393,6 +393,15 @@ export fn take_grants(system: host.Host) -> Grants {
     return Grants { access: host.take_network(move system) }
 }
 
+pub type GrantsAndStderr { grants: Grants, stderr: host.Stream }
+
+/// Consume the host, retaining the grant table and the standard error stream.
+export fn take_grants_and_stderr(system: host.Host) -> GrantsAndStderr {
+    let taken = host.take_network_and_stderr(move system)
+    let host.NetworkAndStderr { network, stderr } = move taken
+    return GrantsAndStderr { grants: Grants { access: move network }, stderr: move stderr }
+}
+
 /// Claim one zero-based slot. Closed slots remain unavailable for this guest.
 export fn claim_grant(grants: mut Grants, slot: u8) -> Error!GrantedConnection {
     let handle = host_net_grant_claim(slot as i32)
