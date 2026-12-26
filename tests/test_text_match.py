@@ -132,7 +132,7 @@ class TextMatchTests(unittest.TestCase):
                        program("str", "x", (('"a"', '"bb"', '"ccc"'), ('"ddd"',), ('"eee"',)), ('"bb"', '"x"')),
                        program("str", "x", (('"a"', '"bb"', '"ccc"'), ('"dddd"',), ('"eeeee"',)), ('"bb"', '"x"'))):
             with tempfile.TemporaryDirectory() as folder:
-                path = Path(folder) / "main.crk"
+                path = Path(folder).resolve() / "main.crk"
                 path.write_text(source, encoding="utf-8")
                 done = crank("test", path, "--coverage", "--json")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
