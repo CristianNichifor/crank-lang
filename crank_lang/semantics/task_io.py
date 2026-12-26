@@ -574,7 +574,7 @@ def _worker_deadline_group(scope, ir, *, streams):
 def validate_worker_network(ir, live, mode):
     """Check the guest claim before the launcher contacts a peer."""
     claims = {"take": "preconnected", "dial": "request", "accept_once": "request", "batch": "batch",
-              "take_grants": "slots", "take_grants_and_stderr": "slots"}
+              "take_grants": "slots", "take_grants_and_output": "slots"}
     if mode is True:
         mode = "preconnected"
     for name in live:

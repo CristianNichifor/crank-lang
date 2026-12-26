@@ -2885,8 +2885,8 @@ anywhere: AnywhereAccess, process: ProcessAccess }`.
 - **Rights only shrink.** `read_only` and `write_only` consume a `Stream` and
   return one with `rights & mask`; `can_read` and `can_write` inspect it.
   `take_stdin`, `take_stdout` and `take_stderr` consume the `Host` and yield
-  one leaf. `core.net.take_grants_and_stderr(move host)` retains the standard
-  error stream and the independent network grant table when it consumes the
+  one leaf. `core.net.take_grants_and_output(move host)` retains standard
+  output, standard error and the independent network grant table when it consumes the
   host. No operation widens rights and no function returns a token from nothing.
 - **`IO` migration.** `IO` has two private fields, `input: Stream` and
   `output: Stream` (the design's `in` and `out`; `in` is a keyword). Only
