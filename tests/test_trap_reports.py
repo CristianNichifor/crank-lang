@@ -465,7 +465,7 @@ class TrapReportTests(unittest.TestCase):
         sources = [*(ROOT / "tests" / "trap").glob("*.crk"), *(ROOT / "benchmarks" / "programs").glob("*/main.crk"),
                    # Direct Wasm refuses core:process (E209) and a library with C (E212).
                    *(p for p in (ROOT / "applications").glob("*/main.crk")
-                     if not any(f'import "{name}' in p.read_text() for name in ('core:process"', 'tls:')))]
+                     if not any(f'import "{name}' in p.read_text() for name in ('core:process"', 'tls:', 'sqlite:')))]
         for source in sorted(sources):
             with self.subTest(source=str(source.relative_to(ROOT))):
                 output = self.directory / "marks"

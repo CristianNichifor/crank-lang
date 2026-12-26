@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import crank  # noqa: E402
 from crank_lang.backends.c import backend  # noqa: E402
 from crank_lang.backends.c.native_build import host_target  # noqa: E402
+from crank_lang.incremental import module_c  # noqa: E402
 from crank_lang.tooling import build_watch, check_watch  # noqa: E402
 from crank_lang.tooling.build_watch import Rounds  # noqa: E402
 from crank_lang.tooling.check_watch import GONE, SETTLES, SWEEP, Closed, captured  # noqa: E402
@@ -38,9 +39,9 @@ def printed(folder): return subprocess.run([folder / PROGRAM], capture_output=Tr
 class Script(Rounds):
     """A watch whose time is a list of steps, as in test_check_watch: each look at the files, or pause, does the next one."""
 
-    def __init__(self, entry, output, steps, *options):
+    def __init__(self, entry, output, steps, *options, incremental=False):
         self.words, self.steps, self.rounds, self.spare = ["build", "--watch", *map(str, options), "-o", str(output), str(entry)], iter(steps), [], 0
-        super().__init__(captured(crank.main, self.words), self.answered, sleep=self.step)
+        super().__init__(captured(crank.main, self.words), self.answered, sleep=self.step, incremental=incremental)
 
     def step(self, seconds):
         for act in self.steps:
@@ -50,7 +51,8 @@ class Script(Rounds):
         if self.spare > SETTLES + SWEEP: raise Closed
 
     def answered(self, number, changed, watched, status, output, errors):
-        self.rounds.append(SimpleNamespace(status=status, changed=[Path(path).name for path in changed], output=output, errors=errors))
+        self.rounds.append(SimpleNamespace(status=status, changed=[Path(path).name for path in changed],
+                                           output=output, errors=errors, incremental=self.used_incremental))
 
     def play(self):
         try: self.run()
@@ -136,6 +138,121 @@ class RoundTests(unittest.TestCase):
             rounds = self.play(edit)
         self.assertEqual([found.status for found in rounds], [0, 0])
         self.assertEqual(installed, [["42"], ["46"]])  # never the program of the state between
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_incremental_rounds_reuse_c_and_recover_from_source_and_link_errors(self):
+        self.save("main.crk", MAIN + "fn spare() -> i32 { return 7 }\n")
+        lib = self.folder / "lib.crk"
+        steps = self.spaced(self.write("lib.crk", LIB.replace("+ 1", "+ 2")),
+                            self.write("lib.crk", LIB.replace("x + 1", "missing")),
+                            self.write("lib.crk", LIB.replace("+ 1", "+ 3")),
+                            self.write("lib.crk", LIB.replace("+ 1", "+ 4")))
+        options = ("--release", "--no-native-simd")
+        watch = Script(self.entry, self.out, steps, *options, incremental=True)
+        real = backend._link_reusing
+
+        def link(*arguments, **options):
+            if "+ 3" in lib.read_text():
+                raise subprocess.CalledProcessError(1, "clang", stderr="linker: simulated failure")
+            return real(*arguments, **options)
+
+        with mock.patch.object(backend, "_link_reusing", link), mock.patch.dict(module_c.REASONS, clear=True):
+            rounds = watch.play()
+            self.assertGreater(module_c.REASONS["kept"], 0)
+        self.assertEqual([(found.status, found.incremental) for found in rounds],
+                         [(0, True), (0, True), (1, False), (1, True), (0, True)])
+        self.assertIn("Unknown name 'missing'", rounds[2].errors)
+        self.assertEqual(rounds[3].errors.strip(), "linker: simulated failure")
+        self.assertEqual(self.seen, [["43"], ["43"], ["43"], ["45"]])
+        self.compare(*options)
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_a_cross_module_deadline_rebuilds_with_the_whole_program(self):
+        self.save("observe.crk", "pub fn observe(clock: time.Clock, cancel: task.Cancel) -> task.Error!i64 {\n"
+                  "    let start = time.now(clock)\n"
+                  "    while time.as_nanos(time.now(clock) - start) < 70000000 {}\n"
+                  "    try task.check(cancel)\n"
+                  "    return 7\n"
+                  "}\n")
+        main = ('import observe.{observe}\n'
+                'fn main(host: Host) -> task.Error!void {\n'
+                '    let clock = time.monotonic(host)\n'
+                '    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n'
+                '        let cancel = task.cancel_token(tasks)\n'
+                '        let a = try spawn tasks, observe(clock, cancel)\n'
+                '        print(task.join(move a) catch -3)\n'
+                '    }\n'
+                '}\n')
+        self.save("main.crk", main)
+        deadline = main.replace("        let a =", "        time.cancel_after(tasks, clock, time.from_millis(40))\n        let a =")
+        saves = self.spaced(self.write("main.crk", deadline), self.write("main.crk", main))
+        watch = Script(self.entry, self.out, saves, "--scalar", incremental=True)
+        rounds = watch.play()
+        self.assertEqual([(found.status, found.incremental) for found in rounds], [(0, True), (0, False), (0, True)])
+        self.assertEqual(self.seen, [["-3"], ["7"]])
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_unused_core_arena_code_does_not_change_incremental_native_output(self):
+        self.save("main.crk", 'import "core:dir"\nimport "core:fs"\n'
+                  'fn main(host: Host) -> fs.Error!void {\n    try dir.sync(host.files)\n    print(1)\n}\n')
+        options = ("--scalar", "--build-facts")
+        watch = Script(self.entry, self.out, [], *options, incremental=True)
+        watch.round(1, set())
+        self.assertEqual([(found.status, found.incremental) for found in watch.rounds], [(0, True)])
+        self.compare(*options)
+        self.assertEqual((self.out / PROGRAM).read_bytes(), (self.folder / "fresh" / PROGRAM).read_bytes())
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_incremental_build_discards_a_save_changed_during_linking_with_the_same_stamp(self):
+        watch = Script(self.entry, self.out, [], incremental=True)
+        lib = self.folder / "lib.crk"
+        real, stamp, install = backend._build_artifacts, check_watch.stamp, watch.install
+        installed, saves = [], [LIB.replace("+ 1", "+ 3")]
+
+        def delayed(*arguments, **options):
+            result = real(*arguments, **options)
+            if saves: lib.write_text(saves.pop())
+            return result
+
+        def observed(staged, output):
+            result = install(staged, output)
+            installed.append(printed(self.out))
+            return result
+
+        watch.round(1, set())
+        lib.write_text(LIB.replace("+ 1", "+ 2"))
+        with (mock.patch.object(backend, "_build_artifacts", delayed), mock.patch.object(watch, "install", observed),
+              mock.patch.object(check_watch, "stamp", lambda path: (seen := stamp(path)) and seen[:4])):
+            watch.round(2, {str(lib)})
+        self.assertEqual(installed, [["44"]])
+        self.assertEqual([(found.status, found.incremental) for found in watch.rounds], [(0, True), (0, True)])
+        self.compare()
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_incremental_build_discards_a_program_when_a_source_is_deleted_during_linking(self):
+        watch = Script(self.entry, self.out, [], incremental=True)
+        lib = self.folder / "lib.crk"
+        real = backend._link_reusing
+
+        def delayed(*arguments, **options):
+            result = real(*arguments, **options)
+            lib.unlink()
+            return result
+
+        watch.round(1, set())
+        previous_c = (self.out / "module.c").read_bytes()
+        lib.write_text(LIB.replace("+ 1", "+ 2"))
+        with mock.patch.object(backend, "_link_reusing", delayed): watch.round(2, {str(lib)})
+        self.assertEqual([found.status for found in watch.rounds], [0, 1])
+        status, _, errors = ordinary("build", "--target", "native", "--native-artifact", "exe", self.entry)
+        self.assertEqual((status, watch.rounds[-1].errors), (1, errors))
+        self.assertEqual((self.out / "module.c").read_bytes(), previous_c)
+        self.assertEqual(printed(self.out), ["42"])
+
+        lib.write_text(LIB.replace("+ 1", "+ 3"))
+        watch.round(3, {str(lib)})
+        self.assertEqual(watch.rounds[-1].status, 0)
+        self.assertEqual(printed(self.out), ["44"])
 
     def test_a_source_that_is_another_one_only_while_it_is_read(self):
         note, turns = check_watch.Files.note, []
@@ -230,8 +347,8 @@ class CommandTests(unittest.TestCase):
         self.entry = self.folder / "main.crk"
         self.entry.write_text("fn main() { print(1) }\n")
 
-    def start(self):
-        process = subprocess.Popen([sys.executable, ROOT / "crank", "build", "--watch", "-o", self.folder / "out", self.entry], text=True,
+    def start(self, *options):
+        process = subprocess.Popen([sys.executable, ROOT / "crank", "build", "--watch", *options, "-o", self.folder / "out", self.entry], text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         for clean in (process.wait, process.stderr.close, process.stdout.close, process.kill): self.addCleanup(clean)
         return process, self.round(process, 1)
@@ -244,7 +361,8 @@ class CommandTests(unittest.TestCase):
         return lines
 
     def test_an_edit_and_ctrl_c(self):
-        process, lines = self.start()
+        options = ("--watch-compiler", "incremental") if sys.platform == "linux" else ()
+        process, lines = self.start(*options)
         self.assertEqual((lines[0], str(self.folder / "out" / PROGRAM) + "\n" in lines), ("== round 1\n", True))
         self.assertRegex(lines[-1], r"^== round 1: ok, watching \d+ paths\n$")
         self.entry.write_text("fn main() { print(missing) }\n")
@@ -257,7 +375,7 @@ class CommandTests(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(select, "poll"), "the system does not report a closed pipe")
     def test_a_closed_pipe_ends_it_without_an_edit(self):
-        process, _ = self.start()
+        process, _ = self.start("--watch-compiler", "fresh")
         process.stdout.close()
         self.assertEqual((process.wait(timeout=60), process.stderr.read()), (0, ""))
 
@@ -269,6 +387,10 @@ class CommandTests(unittest.TestCase):
                 crank.main(["build", "--watch", *options, str(self.entry)])
             self.assertEqual(ended.exception.code, 2)
             self.assertRegex(errors.getvalue(), "error: --watch .*(leave out|without it)")
+        with redirect_stderr(errors), self.assertRaises(SystemExit) as ended:
+            crank.main(["build", "--watch-compiler", "incremental", str(self.entry)])
+        self.assertEqual(ended.exception.code, 2)
+        self.assertIn("--watch-compiler requires --watch", errors.getvalue())
 
 
 if __name__ == "__main__":

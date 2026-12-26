@@ -1,4 +1,5 @@
 import "base:mem"
+import "core:bytes"
 import "core:dir"
 import "core:fs"
 import "core:host"
@@ -7,7 +8,9 @@ import "core:http_chunked"
 import "core:http_stream"
 import "core:http_write"
 import "core:io"
+import "core:io_chunks"
 import "core:net"
+import "core:option"
 import "core:path"
 import "tls:client"
 
@@ -70,34 +73,49 @@ fn read_head(stream: mut client.Stream, head: mut []u8, kept: usize, stop: ref n
     }
 }
 
-fn show(data: []u8) -> Error!void using IO { if data.len > 0 { try io.write_all(data) } }
+fn show(output: ref host.Stream, data: []u8) -> Error!void {
+    if data.len > 0 { try io.write_stream(output, data) }
+}
 
 // Decode what came, and tell whether the body is over.
-fn show_chunks(chunks: mut http_chunked.Reader, data: []u8) -> Error!bool using IO {
+fn show_chunks(chunks: mut http_chunked.Reader, output: ref host.Stream, data: []u8, block: mut []u8) -> Error!bool {
     mut at: usize = 0
-    mut block = [BLOCK]u8 { repeat 0 }
     while at < data.len {
         let step = try http_chunked.feed(mut chunks, data[at..data.len], mut block)
-        try show(block[0..step.written])
+        try show(output, block[0..step.written])
         at += step.consumed
         if step.done { return true }
     }
     return false
 }
 
-fn show_all_chunks(stream: mut client.Stream, first: []u8, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!void using IO {
+fn read_body(stream: mut client.Stream, block: mut []u8, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!usize {
+    return try client.read(mut stream, mut block, ref stop, clock, limit)
+}
+
+fn show_all_chunks(stream: mut client.Stream, output: ref host.Stream, first: []u8, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!void {
     let most = int.max_value(usize)
     mut chunks = http_chunked.dropping_extras(most, most, EXTRAS)
-    mut done = try show_chunks(mut chunks, first)
-    mut block = [BLOCK]u8 { repeat 0 }
-    while !done {
-        let count = try client.read(mut stream, mut block, ref stop, clock, limit)
-        if count == 0 { fail Error.BodyTruncated }
-        done = try show_chunks(mut chunks, block[0..count])
+    mut decoded = [BLOCK]u8 { repeat 0 }
+    if try show_chunks(mut chunks, output, first, mut decoded) { return }
+    mut incoming = [BLOCK]u8 { repeat 0 }
+    let result = io_chunks.read(Error, mut incoming, fn [mut stream, ref stop, copy clock, copy limit](loan) {
+            mut block = move loan
+            let count = read_body(mut stream, mut block.bytes, stop, clock, limit) catch |why| { return io_chunks.ReadStep(Error).Failed(why) }
+            return io_chunks.ReadStep(Error).Bytes(count)
+        }, fn [mut chunks, ref output, mut decoded](data) {
+            if data.len == 0 { return io_chunks.ConsumeStep(Error).Failed(Error.BodyTruncated) }
+            let done = show_chunks(mut chunks, output, data, mut decoded) catch |why| { return io_chunks.ConsumeStep(Error).Failed(why) }
+            if done { return io_chunks.ConsumeStep(Error).Done }
+            return io_chunks.ConsumeStep(Error).More
+    })
+    match result {
+        option.Option.None {}
+        option.Option.Some(why) { fail why }
     }
 }
 
-fn fetch(stream: mut client.Stream, task: ref Task, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!u16 using IO {
+fn fetch(stream: mut client.Stream, output: ref host.Stream, task: ref Task, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!u16 {
     mut head = [HEAD]u8 { repeat 0 }
     let size = try http_write.request_head("GET", task.target, task.host, 0, true, mut head)
     try client.write_all(mut stream, head[0..size], ref stop, clock, limit)
@@ -108,20 +126,20 @@ fn fetch(stream: mut client.Stream, task: ref Task, stop: ref net.CancelSignal, 
         let early = http.response_head(head[0..ends[0]], HEAD, most) catch { break }
         if early.status > 199 { break }
         let kept = ends[1] - ends[0]
-        for i in 0..kept { head[i] = head[ends[0] + i] }
+        bytes.copy_within(mut head, ends[0], ends[1], 0)
         ends = try read_head(mut stream, mut head, kept, ref stop, clock, limit)
     }
     let first = head[ends[0]..ends[1]]
     let reply = http.response_head(head[0..ends[0]], HEAD, most) catch |why| {
         if why != http.Error.UnsupportedCoding { fail why }
         let other = try http.chunked_response_head(head[0..ends[0]], HEAD)
-        try show_all_chunks(mut stream, first, ref stop, clock, limit)
+        try show_all_chunks(mut stream, output, first, ref stop, clock, limit)
         return other.status
     }
     mut left = reply.body_length
     mut now = first.len
     if now > left { now = left }
-    try show(first[0..now])
+    try show(output, first[0..now])
     left -= now
     mut block = [BLOCK]u8 { repeat 0 }
     while left > 0 {
@@ -129,13 +147,14 @@ fn fetch(stream: mut client.Stream, task: ref Task, stop: ref net.CancelSignal, 
         if left < room { room = left }
         let count = try client.read(mut stream, mut block[0..room], ref stop, clock, limit)
         if count == 0 { fail Error.BodyTruncated }
-        try show(block[0..count])
+        try show(output, block[0..count])
         left -= count
     }
     return reply.status
 }
 
-fn run(socket: net.GrantedConnection, task: ref Task, clock: time.Clock) -> Error!u16 using IO {
+fn run(grants: mut net.Grants, output: ref host.Stream, task: ref Task, clock: time.Clock) -> Error!u16 {
+    let socket = try net.claim_grant(mut grants, 0)
     let tls = client.client(task.roots, client.Protocols.Http1) catch |why| {
         net.discard_grant(move socket)
         fail why
@@ -144,19 +163,22 @@ fn run(socket: net.GrantedConnection, task: ref Task, clock: time.Clock) -> Erro
     let limit = time.now(clock) + time.from_seconds(SECONDS)
     mut stream = try client.connect(ref tls, task.host, move socket, ref stop, clock, limit)
     defer client.discard(move stream)
-    return try fetch(mut stream, task, ref stop, clock, limit)
+    return try fetch(mut stream, output, task, ref stop, clock, limit)
 }
 
-// 0 for a page, 1 for an error, 3 for any other answer, whose body is written too. 206 is a part of a page.
-fn main(system: host.Host) -> Error!i32 {
+fn report(stderr: ref host.Stream, why: Error) -> i32 {
+    io.write_stream(stderr, view(error_message(why))) catch { return 1 }
+    io.write_stream(stderr, "\n") catch { return 1 }
+    return 1
+}
+
+fn main(system: host.Host) -> i32 {
     mut heap = system_allocator()
     let clock = time.monotonic(system)
-    let task = try asked(ref system, mut heap)
-    with IO = host.stdio(system) {
-        mut grants = net.take_grants(move system)
-        let socket = try net.claim_grant(mut grants, 0)
-        let status = try run(move socket, ref task, clock)
-        if status < 200 or status > 299 or status == 206 { return 3 }
-    }
+    let task = asked(ref system, mut heap) catch |why| { return report(system.stderr, why) }
+    mut taken = net.take_grants_and_output(move system)
+    let status = run(mut taken.grants, taken.stdout, ref task, clock) catch |why| { return report(taken.stderr, why) }
+    if status == 206 { return 4 }
+    if status < 200 or status > 299 { return 3 }
     return 0
 }

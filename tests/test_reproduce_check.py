@@ -64,12 +64,17 @@ class ReproduceCheckTests(unittest.TestCase):
         (self.root / "main.crk").write_text('extern "C" fn twice(x: i32) -> i32;\nfn main() { unsafe { print(twice(4)) } }\n')
         (self.root / "twice.c").write_text("int twice(int x) { return 2 * x; }\n")
         library = self.root / "twice.o"
-        subprocess.run(["clang", *PIC, "-c", str(self.root / "twice.c"), "-o", str(library)], check=True, timeout=60)
+        subprocess.run(["clang", *PIC, "-g", "-c", str(self.root / "twice.c"), "-o", str(library)], check=True, timeout=60)
         status, _, error = self.cli("--target", "native", "--foreign-object", str(library), "--reproduce-check")
         self.assertEqual(status, 0, error)
         outputs = json.loads((self.output / BUILD_FACTS).read_text())["outputs"]
         self.assertIn("module.json", outputs)
         self.assertNotIn("module.native.json", outputs)
+        # Check again with generated objects already present at the destination.
+        first = (self.output / BUILD_FACTS).read_bytes()
+        status, _, error = self.cli("--target", "native", "--foreign-object", str(library), "--reproduce-check")
+        self.assertEqual(status, 0, error)
+        self.assertEqual((self.output / BUILD_FACTS).read_bytes(), first)
 
     def test_edited_import_between_builds_fails_with_e817(self):
         original = direct_wasm.build

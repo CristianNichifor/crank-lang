@@ -411,8 +411,24 @@ def measure_workload(workload, folder, settings):
     return entry
 
 
+def default_address_space_base():
+    """Darwin refuses an RLIMIT_AS smaller than the existing virtual mappings."""
+    if sys.platform != "darwin":
+        return 0
+    # Query the driver before launching any samples. Running ps inside the
+    # launcher would include it in the measured child resource usage.
+    try:
+        kib = int(subprocess.check_output(
+            ["/bin/ps", "-o", "vsz=", "-p", str(os.getpid())], text=True, timeout=10))
+        if kib <= 0:
+            raise ValueError("nonpositive virtual size")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise RateError(f"cannot determine macOS virtual size: {error}") from error
+    return kib * 1024
+
+
 def measure(output, *, sizes=(), lines=None, modules=None, projects=(), phases=PHASES, samples=3,
-            allow_large=False, timeout=600.0, run_timeout=60.0, memory_limit_mib=8192, jobs=1, cpu=None,
+            allow_large=False, timeout=600.0, run_timeout=60.0, memory_limit_mib=None, jobs=1, cpu=None,
             warmup=True, keep_artifacts=False, release=False, count_tokens=True):
     """Measure the selected workloads and write report.json under a new output folder."""
     output = Path(output).resolve()
@@ -424,7 +440,7 @@ def measure(output, *, sizes=(), lines=None, modules=None, projects=(), phases=P
     large = [name for name, count, _ in requested if count > LARGE_ABOVE]
     if large and not allow_large:
         raise RateError(f"{', '.join(large)}: more than {LARGE_ABOVE} lines needs --allow-large")
-    if samples < 1 or jobs < 1 or timeout <= 0 or memory_limit_mib < 1:
+    if samples < 1 or jobs < 1 or timeout <= 0 or (memory_limit_mib is not None and memory_limit_mib < 1):
         raise RateError("samples, jobs, timeout and memory limit must be positive")
     if not set(phases) <= set(PHASES) or not phases:
         raise RateError(f"phases are {', '.join(PHASES)}")
@@ -437,11 +453,13 @@ def measure(output, *, sizes=(), lines=None, modules=None, projects=(), phases=P
         raise RateError("timed runs require POSIX resource limits and process groups")
     if cpu is not None and (not hasattr(os, "sched_getaffinity") or cpu not in os.sched_getaffinity(0)):
         raise RateError("select an available CPU on a host with CPU affinity support")
+    base = default_address_space_base() if memory_limit_mib is None else 0
+    limit = base + (8192 if memory_limit_mib is None else memory_limit_mib) * 1024 * 1024
     environment = os.environ.copy()
     environment["UNI_NATIVE_JOBS"] = str(jobs)
     settings = {"phases": [phase for phase in PHASES if phase in phases], "samples": samples,
                 "allow_large": allow_large, "timeout_seconds": timeout, "run_timeout_seconds": run_timeout,
-                "address_space_bytes": memory_limit_mib * 1024 * 1024, "cpu": cpu, "release": release,
+                "address_space_bytes": limit, "address_space_base_bytes": base, "cpu": cpu, "release": release,
                 "keep_artifacts": keep_artifacts, "count_tokens": count_tokens, "env": environment}
     output.mkdir(parents=True, exist_ok=True)
     report = {"format": FORMAT, "complete": False, "checkout": checkout(), "hardware": hardware(),
@@ -516,8 +534,8 @@ def main(argv=None):
                         help=f"Permit inputs above {LARGE_ABOVE} lines; these take long and need much memory")
     parser.add_argument("--timeout", type=float, default=600.0, help="Seconds allowed to one compiler process")
     parser.add_argument("--run-timeout", type=float, default=60.0, help="Seconds allowed to one built program")
-    parser.add_argument("--memory-limit-mib", type=int, default=8192,
-                        help="Address-space limit of each measured process and its children")
+    parser.add_argument("--memory-limit-mib", type=int,
+                        help="Absolute address-space limit in MiB (default 8192 plus initial mappings on macOS)")
     parser.add_argument("--jobs", type=int, default=1, help="UNI_NATIVE_JOBS for the native phase (default 1)")
     parser.add_argument("--cpu", type=int, help="Pin each measured process to this CPU")
     parser.add_argument("--release", action="store_true", help="Pass --release to the build")

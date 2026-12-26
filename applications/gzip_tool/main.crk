@@ -7,7 +7,9 @@ import "core:format"
 import "core:fs"
 import "core:host" as core_host
 import "core:io"
+import "core:io_chunks"
 import "core:number"
+import "core:option"
 import "core:path"
 import "codec:bits"
 import "codec:damage" as damages
@@ -33,19 +35,19 @@ error Transfer { include fs.Error, include io.Error }
 error Packing { include mem.Error, include Transfer }
 error Expanding { include Packing, include damages.Damage }
 
-trait Source { fn read(self: mut Self, host: ref core_host.Host, into: mut []u8) -> Transfer!usize }
+trait Source { fn read(self: mut Self, host: ref core_host.Host, into: mut []u8) -> Expanding!usize }
 trait Target { fn write(self: mut Self, host: ref core_host.Host, data: []u8) -> Transfer!void }
 
 type Standard {}
 impl Source for Standard {
-    fn read(self: mut Standard, host: ref core_host.Host, into: mut []u8) -> Transfer!usize { return try io.read(host.stdin, mut into) }
+    fn read(self: mut Standard, host: ref core_host.Host, into: mut []u8) -> Expanding!usize { return try io.read(host.stdin, mut into) }
 }
 impl Target for Standard {
     fn write(self: mut Standard, host: ref core_host.Host, data: []u8) -> Transfer!void { try io.write_stream(host.stdout, data) }
 }
 
 impl Source for core_host.FileAccess {
-    fn read(self: mut core_host.FileAccess, host: ref core_host.Host, into: mut []u8) -> Transfer!usize { return try fs.read(mut self, mut into) }
+    fn read(self: mut core_host.FileAccess, host: ref core_host.Host, into: mut []u8) -> Expanding!usize { return try fs.read(mut self, mut into) }
 }
 impl Target for core_host.FileAccess {
     fn write(self: mut core_host.FileAccess, host: ref core_host.Host, data: []u8) -> Transfer!void { try fs.write(mut self, data) }
@@ -86,22 +88,36 @@ where S: Source, T: Target {
     mut heap = system_allocator()
     mut r = try reader.new(mut heap, wanted.limit)
     mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
+    let command = wanted.command
+    let result = io_chunks.read(Expanding, mut block, fn [mut source, ref host](loan) {
+            mut scratch = move loan
+            let count = Source.read(mut source, host, mut scratch.bytes) catch |why| { return io_chunks.ReadStep(Expanding).Failed(why) }
+            return io_chunks.ReadStep(Expanding).Bytes(count)
+        }, fn [mut r, mut target, ref host, copy command, copy file](piece) {
+            let done = expand_chunk(mut r, host, mut target, command, file, piece) catch |why| { return io_chunks.ConsumeStep(Expanding).Failed(why) }
+            if done { return io_chunks.ConsumeStep(Expanding).Done }
+            return io_chunks.ConsumeStep(Expanding).More
+    })
+    match result {
+        option.Option.None {}
+        option.Option.Some(why) { fail why }
+    }
+}
+
+fn expand_chunk(comptime T: Type, r: mut reader.Reader, host: ref core_host.Host, target: mut T,
+    command: options.Command, file: []u8, piece: []u8) -> Expanding!bool where T: Target {
+    mut feed = bits.Feed { data: piece, at: 0, ended: piece.len == 0 }
     while true {
-        let count = try Source.read(mut source, host, mut block)
-        let piece = block[0..count]
-        mut feed = bits.Feed { data: piece, at: 0, ended: count == 0 }
-        while true {
-            match try reader.next(mut r, mut feed) {
-                reader.Step.Input { break }
-                reader.Step.Output {
-                    try Target.write(mut target, host, reader.output(r))
-                    reader.release(mut r)
-                }
-                reader.Step.Member { member } {
-                    if wanted.command == options.Command.List { try list(host, file, reader.name(r), member) }
-                }
-                reader.Step.End { return }
+        match try reader.next(mut r, mut feed) {
+            reader.Step.Input { return false }
+            reader.Step.Output {
+                try Target.write(mut target, host, reader.output(r))
+                reader.release(mut r)
             }
+            reader.Step.Member { member } {
+                if command == options.Command.List { try list(host, file, reader.name(r), member) }
+            }
+            reader.Step.End { return true }
         }
     }
 }

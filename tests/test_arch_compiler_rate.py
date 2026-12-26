@@ -47,6 +47,14 @@ class SourceCountTests(unittest.TestCase):
 
 
 class LimitTests(unittest.TestCase):
+    def test_darwin_virtual_mapping_base(self):
+        with patch.object(rate.sys, "platform", "darwin"), patch.object(rate.subprocess, "check_output") as ps:
+            ps.return_value = "   410000000\n"
+            self.assertEqual(rate.default_address_space_base(), 410000000 * 1024)
+            ps.return_value = ""
+            with self.assertRaisesRegex(rate.RateError, "virtual size"):
+                rate.default_address_space_base()
+
     def test_sizes_offered(self):
         self.assertEqual(rate.SIZES, {"10k": 10_000, "50k": 50_000, "100k": 100_000,
                                       "500k": 500_000, "1m": 1_000_000})
@@ -142,7 +150,12 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual([w["name"] for w in report["workloads"]], ["generated-60-lines", "project-0-main"])
         self.assertEqual(report["settings"]["native_jobs"], 1)
         self.assertEqual(report["settings"]["environment"]["UNI_NATIVE_JOBS"], "1")
-        self.assertEqual(report["settings"]["address_space_bytes"], 8192 * 1024 * 1024)
+        base = report["settings"]["address_space_base_bytes"]
+        if sys.platform == "darwin":
+            self.assertGreater(base, 0)
+        else:
+            self.assertEqual(base, 0)
+        self.assertEqual(report["settings"]["address_space_bytes"], base + 8192 * 1024 * 1024)
         self.assertGreater(report["settings"]["timeout_seconds"], 0)
         for key in ("platform", "machine", "cpu_model", "logical_cpus", "memory_total_kib", "load_average_at_start"):
             self.assertIn(key, report["hardware"])
@@ -240,11 +253,22 @@ class MeasurementTests(unittest.TestCase):
             probe = [sys.executable, "-I", "-S", "-c",
                      "import resource; assert resource.getrlimit(resource.RLIMIT_AS) == (256 << 20,)*2; "
                      "bytearray(300 << 20)"]
+            limit = 256
+            expected = "MemoryError"
+            if sys.platform == "darwin":
+                # A 256 MiB total would reject the launcher itself. Check an
+                # explicit absolute cap, then request a mapping larger than it.
+                limit = (rate.default_address_space_base() >> 20) + 256
+                probe[-1] = ("import mmap, resource; "
+                             f"assert resource.getrlimit(resource.RLIMIT_AS) == ({limit} << 20,)*2; "
+                             f"mmap.mmap(-1, {limit + 1} << 20)")
+                expected = "OSError"
             with patch.object(rate, "phase_command", return_value=probe):
                 report = rate.measure(Path(temp) / "small", lines=40, modules=2, samples=1, phases=("emit",),
-                                      warmup=False, memory_limit_mib=256)
+                                      warmup=False, memory_limit_mib=limit)
             self.assertFalse(report["complete"])
-            self.assertIn("MemoryError", report["workloads"][0]["error"])
+            self.assertEqual(report["settings"]["address_space_bytes"], limit << 20)
+            self.assertIn(expected, report["workloads"][0]["error"])
             self.assertEqual(json.loads((Path(temp) / "small" / "report.json").read_text()), report)
 
 

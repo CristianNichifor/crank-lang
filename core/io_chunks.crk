@@ -1,0 +1,30 @@
+module core.io_chunks
+
+import "core:option"
+
+pub type ChunkScratch { bytes: mut []u8 }
+pub enum ReadStep(comptime E: Type) { Bytes(usize), Failed(E) }
+pub enum ConsumeStep(comptime E: Type) { More, Done, Failed(E) }
+
+/// Read into nonempty caller-owned scratch and consume each chunk before the
+/// next read. The reader reports 0 only at EOF. The consumer sees that EOF
+/// once as an empty chunk so it can finalize or report truncation. Done leaves
+/// the source at the end of the last read, even if it ended inside that chunk.
+/// Either callback can stop with its own error. A consumed or written prefix
+/// remains in place. The loop allocates no storage.
+export fn read(comptime E: Type, scratch: mut []u8,
+    pull: ref fn(ChunkScratch) -> ReadStep(E), consume: ref fn([]u8) -> ConsumeStep(E)) -> option.Option(E) {
+    assert(scratch.len != 0)
+    while true {
+        match pull(ChunkScratch { bytes: scratch[0..] }) {
+            ReadStep(E).Failed(why) { return option.Option(E).Some(why) }
+            ReadStep(E).Bytes(count) {
+                match consume(scratch[0..count]) {
+                    ConsumeStep(E).More { if count == 0 { return option.Option(E).None } }
+                    ConsumeStep(E).Done { return option.Option(E).None }
+                    ConsumeStep(E).Failed(why) { return option.Option(E).Some(why) }
+                }
+            }
+        }
+    }
+}

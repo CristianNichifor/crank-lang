@@ -145,10 +145,8 @@ def must_consume_predicate(checker, records):
     must_consume.leaks_on_try = leaks_on_try
     return must_consume
 
-def names_used(node, targets=True):
-    """Every name a statement reads, including those in nested blocks and deferred calls.
-
-    With targets, also a name that an assignment sets whole."""
+def names_used(node):
+    """Names a statement reads or writes, including in nested blocks and deferred calls."""
     found=set(); stack=[node]; seen=set()
     while stack:
         n=stack.pop()
@@ -157,10 +155,32 @@ def names_used(node, targets=True):
         if isinstance(n,list): stack.extend(n); continue
         if not isinstance(n,Node): continue
         if n.kind=="name": found.add(n.value)
-        stack.extend(n.children if targets or n.kind!="assign" or n.children[0].kind!="name" else n.children[1:])
+        stack.extend(n.children)
         stack.extend(v for v in n.attrs.values() if isinstance(v,(list,Node)))
         if isinstance(n.attrs.get("fields"),dict): stack.extend(n.attrs["fields"].values())
     return found
+
+def reads_binding(body, name):
+    """Whether a lowered block reads the binding of `name` visible at its start."""
+    for node in body:
+        kind = node.kind
+        operands = expression_children(node)
+        if kind == "assign" and node.value == "=" and operands[0].kind == "name":
+            operands = operands[1:]
+        if any(name in names_used(operand) for operand in operands):
+            return True
+        # Initializers read the old binding. After a declaration, the rest of
+        # this block sees the new one. A for only hides the name in its body.
+        if kind == "bind" and node.value == name:
+            return False
+        if kind == "destructure" and any(binding.value == name for binding in node.attrs["bindings"]):
+            return False
+        if kind == "for" and node.value == name:
+            continue
+        for key in ("body", "else"):
+            if key in node.attrs and reads_binding(node.attrs[key], name):
+                return True
+    return False
 
 class Loop:
     """An open loop: the state at its head, how many bindings had ended there, and what was moved before each break."""
@@ -463,7 +483,7 @@ class Ownership:
             if n.kind=="bind":
                 borrowed = n.attrs.get("borrow_alias", False)
                 if n.attrs["resolved"].name=="error" and n.value!="_" and not n.value.startswith("@") \
-                        and not any(n.value in names_used(later,targets=False) for later in body[index+1:]):
+                        and not reads_binding(body[index+1:],n.value):
                     raise Fault("E151",f"{n.value!r} holds an error that nothing looks at",n.token,
                                 "Use try or catch. To ignore the error on purpose, write let _ = instead.")
                 if self.has_drop is not None and not borrowed and self.has_drop(n.attrs["resolved"]) \

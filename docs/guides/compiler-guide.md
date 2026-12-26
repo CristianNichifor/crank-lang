@@ -166,9 +166,15 @@ store.crk:267:29: error[E101]: Unknown name 'missing'
   edit with an error they stay those of the last good build.
 - Foreign objects, bitcode, headers and the headers that those include are
   watched too. System headers and link libraries are not.
-- Each round checks and lowers the whole program, as a new `crank build` does,
-  and shows the errors before any C is compiled. It saves the start of the
-  compiler. Clang compiles only the parts of the C that changed.
+- `--watch-compiler fresh` is the default. Each round checks and lowers the
+  whole program in the same process. Clang compiles only the parts of the C
+  that changed.
+- `--watch-compiler incremental` opts into keeping checked and lowered
+  modules between saves on hosted Linux builds. Scalar builds can also reuse
+  emitted C function bodies. The compiler falls back to a fresh build for
+  source errors and for unsupported modules or options, such as task deadlines,
+  foreign inputs, `--verify-ir` and memory limits. The IR and layout reports use
+  the session's internal numbering and can differ from the reports of a fresh build.
 - `--cache`, `--reproduce-check`, `--emit c`, the freestanding profile and all
   options for Wasm are refused.
 - Windows does not replace a program that runs. The round then fails and names

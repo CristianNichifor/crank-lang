@@ -29,7 +29,7 @@ pub type Tokens {
 }
 
 // A text with its tokens, for the passes after this one.
-pub type Code { source: []u8, tokens: []Token, comments: []Token }
+pub type Code { source: []u8, tokens: []Token, comments: ref Buffer(Token) }
 
 fn digit(byte: u8) -> bool { return byte >= '0' and byte <= '9' }
 

@@ -2,6 +2,7 @@
 
 Everything stays on this computer: the two sides share a socket pair, and the certificates are made for the test."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import random
@@ -673,36 +674,78 @@ class ClientTests(unittest.TestCase):
 
     def test_the_example_fetches_a_page(self):
         """applications/https_get under crank-stream --direct, from a server on this computer."""
-        page = pattern(20_000).hex().encode()
+        page = pattern(40_000)
         head = b'HTTP/1.1 200 OK\r\n'
         measured = head + b'Content-Length: %d\r\n\r\n' % len(page) + page
         cut = b''.join(b'%x;x=y\r\n%s\r\n' % (len(part), part) for part in (page[:1], page[1:30_000], page[30_000:]))
-        chunked = head + b'Transfer-Encoding: chunked\r\n\r\n' + cut + b'0\r\nX: y\r\n\r\n'
+        chunk_head = head + b'Transfer-Encoding: chunked\r\n\r\n'
+        chunked = chunk_head + cut + b'0\r\nX: y\r\n\r\n'
+        partial = b'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1/9\r\nContent-Length: 2\r\n\r\nno'
+        missing = b'HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno'
+        stalled = measured[:len(measured) - len(page)] + page[:64]
         make, folder = self.authority, self.folder.path / 'ca'
-        cases = (('measured', measured, True, 0, page, ''), ('chunked', chunked, True, 0, page, ''),
-                 ('nothing', b'HTTP/1.1 204 No Content\r\n\r\n', True, 0, b'', ''), ('early', b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n' + measured, True, 0, page, ''),
-                 ('part', b'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1/9\r\nContent-Length: 2\r\n\r\nno', True, 3, b'no', ''), ('missing', b'HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno', True, 3, b'no', ''),
-                 ('short', measured[:-1], True, 1, page[:-1], 'body'), ('short-chunks', chunked[:-2], True, 1, page, 'body'),
-                 # A cut connection must not look like the end of a page.
-                 ('cut', measured[:-1], False, 1, page[:-1], 'cut'), ('no-length', head + b'\r\n' + page, True, 1, b'', 'HTTP'), ('no-http', b'hello\r\n\r\n', True, 1, b'', 'HTTP'), ('stranger', measured, True, 1, b'', 'not trusted'))
+        cases = {
+            'measured': (measured, 'goodbye', 0, page, ''),
+            'chunked': (chunked, 'goodbye', 0, page, ''),
+            'byte-chunks': (chunk_head + b'3;x=y\r\nab\n\r\n0\r\nX: y\r\n\r\n', 'goodbye', 0, b'ab\n', ''),
+            'nothing': (b'HTTP/1.1 204 No Content\r\n\r\n', 'goodbye', 0, b'', ''),
+            'early': (b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n' + measured, 'goodbye', 0, page, ''),
+            'part': (partial, 'goodbye', 4, b'no', ''),
+            'missing': (missing, 'goodbye', 3, b'no', ''),
+            'short': (measured[:-1], 'goodbye', 1, page[:-1], 'body'),
+            'short-chunks': (chunked[:-2], 'goodbye', 1, page, 'body'),
+            'cut': (measured[:-1], 'cut', 1, page[:-1], 'cut'),
+            'no-length': (head + b'\r\n' + page, 'goodbye', 1, b'', 'HTTP'),
+            'no-http': (b'hello\r\n\r\n', 'goodbye', 1, b'', 'HTTP'),
+            'output-failed': (chunked, 'goodbye', 1, b'', 'output write failed'),
+            'stranger': (measured, 'goodbye', 1, b'', 'not trusted'),
+            'usage': (measured, 'goodbye', 1, b'', 'HOST TARGET ROOTS'),
+            'deadline': (stalled, 'stall', 1, page[:64], 'deadline exceeded'),
+            'stopped': (stalled, 'stall', 1, page[:64], 'stopped after --timeout'),
+        }
         make.make('elsewhere', authority=True)
         settings = make.server(protocols=['http/1.1'])
+        original = b'previous download'
+        request = b'GET /a?b HTTP/1.1\r\nHost: echo.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
 
-        def one(case):
-            name, reply, goodbye, status, body, said = case
+        def one(job):
+            name, mode = job
+            reply, ending, status, body, said = cases[name]
+            working = self.folder.path / f'https-{name}-{mode}'
+            working.mkdir()
+            output = working / 'response'
+            if mode == 'existing': output.write_bytes(original)
 
             def talk(it):
                 asked = b''
-                while not asked.endswith(b'\r\n\r\n'): asked += it.read(4096)
+                while not asked.endswith(b'\r\n\r\n'):
+                    chunk = it.read(4096)
+                    if not chunk: return
+                    asked += chunk
                 heard.append(asked)
-                it.write(reply)
-                if goodbye: it.goodbye()
+                if name in ('byte-chunks', 'output-failed'):
+                    it.write(chunk_head)
+                    body = reply[len(chunk_head):]
+                    if name == 'byte-chunks':
+                        for byte in body: it.write(bytes([byte]))
+                    else:
+                        it.write(body)
+                else:
+                    it.write(reply)
+                if ending == 'goodbye': it.goodbye()
+                if ending == 'stall':
+                    while it.here.recv(65536): pass
+
             heard = []
             with socket.create_server(('127.0.0.1', 0)) as listener:
                 listener.settimeout(SECONDS)
-                child = subprocess.Popen([sys.executable, ROOT / 'crank-stream', '--direct', '--connect', '127.0.0.1:%d' % listener.getsockname()[1], '--clock', '--files', folder,
-                                          '--allow-c', 'tls', ROOT / 'applications/https_get/main.crk', '--', NAME, '/a?b', 'elsewhere.pem' if name == 'stranger' else 'root.pem'],
-                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                options = ['--output', output.name] if mode != 'stream' else []
+                if name == 'stopped': options += ['--timeout', '2']
+                args = [NAME, '/a?b', 'elsewhere.pem' if name == 'stranger' else 'root.pem'] if name != 'usage' else []
+                with (open('/dev/full', 'wb') if name == 'output-failed' else nullcontext(subprocess.PIPE)) as stdout:
+                    child = subprocess.Popen([sys.executable, ROOT / 'crank-stream', '--direct', '--connect', '127.0.0.1:%d' % listener.getsockname()[1], '--clock', '--files', folder,
+                                              '--allow-c', 'tls', *options, ROOT / 'applications/https_get/main.crk', '--', *args],
+                                             cwd=working, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE)
                 try:
                     server = Server(settings, talk)
                     server.here.close()
@@ -715,12 +758,94 @@ class ClientTests(unittest.TestCase):
                     if child.poll() is None: child.kill()
                     child.communicate()
                 server.join(SECONDS)
-            asked = [] if name == 'stranger' else [b'GET /a?b HTTP/1.1\r\nHost: echo.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n']
-            # main writes the message of its error behind what the page already had, with a newline.
-            tail = out[len(body):].decode()
-            good = (child.returncode, out[:len(body)], heard, err) == (status, body, asked, b'') and (said in tail and tail.count('\n') == 1 if status == 1 else tail == '')
-            return None if good else (name, child.returncode, len(out), out[-80:], err.decode()[-300:], heard)
-        with ThreadPoolExecutor(4) as pool: self.assertEqual([bad for bad in pool.map(one, cases) if bad], [])
+            self.assertFalse(server.is_alive(), job)
+            self.assertEqual(heard, [] if name in ('stranger', 'usage') else [request], job)
+            self.assertEqual(child.returncode, status, (job, err))
+            self.assertEqual(out or b'', body if mode == 'stream' else b'', job)
+            if said:
+                self.assertIn(said, err.decode(), job)
+                self.assertEqual(err.count(b'\n'), 1, job)
+            else:
+                self.assertEqual(err, b'', job)
+            published = mode != 'stream' and status == 0
+            kept = [output] if published or mode == 'existing' else []
+            self.assertEqual(list(working.iterdir()), kept, job)
+            if published:
+                self.assertEqual(output.read_bytes(), body, job)
+                self.assertEqual(output.stat().st_mode & 0o777, 0o600, job)
+            elif mode == 'existing':
+                self.assertEqual(output.read_bytes(), original, job)
+
+        jobs = [(name, 'stream') for name in cases if name != 'stopped']
+        jobs += [(name, 'existing') for name in ('measured', 'part', 'missing', 'short', 'stopped')]
+        jobs += [(name, 'new') for name in ('chunked', 'short-chunks')]
+        with ThreadPoolExecutor(4) as pool:
+            for _ in pool.map(one, jobs): pass
+
+    def test_the_example_resolves_a_granted_name(self):
+        # Use the supervisor's real answer encoding and a controlled OS resolver.
+        launcher = """
+import socket
+from unittest.mock import patch
+from tools.connected_stream import _resolved, _resolver, run
+
+def records(name, port, family, kind):
+    assert (name, port, family, kind) == ('echo.test.', None, socket.AF_INET, socket.SOCK_STREAM)
+    return [(family, kind, 0, '', (host, 0)) for host in ('192.0.2.1', '127.0.0.1')]
+
+def supervised_lookup(name, family, *, timeout):
+    assert 0 < timeout <= 30
+    return _resolver.lookup(name, family)
+
+with patch.object(socket, 'getaddrinfo', records), patch.object(_resolved, 'system_lookup', supervised_lookup):
+    raise SystemExit(run.main())
+"""
+        names, requests = [], []
+        settings = self.authority.server(protocols=['http/1.1'])
+        settings.set_servername_callback(lambda _, name, __: names.append(name))
+        page = b'granted page'
+        request = b'GET /a?b HTTP/1.1\r\nHost: Echo.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+
+        def talk(it):
+            requests.append(it.exactly(len(request)))
+            it.write(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % len(page) + page)
+            it.goodbye()
+
+        with socket.create_server(('127.0.0.1', 0)) as listener:
+            listener.settimeout(SECONDS)
+            argv = [sys.executable, '-c', launcher, '--direct', '--resolve', f'Echo.test:{listener.getsockname()[1]}',
+                    '--allow-address', '127.0.0.1', '--resolve-attempts', '1', '--clock',
+                    '--files', self.folder.path / 'ca', '--allow-c', 'tls',
+                    ROOT / 'applications/https_get/main.crk', '--', '/a?b', 'root.pem']
+            with subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    server = Server(settings, talk)
+                    server.here.close()
+                    server.there.close()
+                    server.here = listener.accept()[0]
+                    server.here.settimeout(SECONDS)
+                    server.start()
+                    out, err = child.communicate(timeout=SECONDS)
+                finally:
+                    if child.poll() is None: child.kill()
+                    child.communicate()
+                server.join(SECONDS)
+            self.assertEqual((child.returncode, out, err), (0, page, b''))
+            self.assertEqual(names, ['Echo.test'])
+            self.assertEqual(requests, [request])
+
+            argv[3:3] = ['--timeout', '0.5']
+            with subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    with listener.accept()[0]:
+                        out, err = child.communicate(timeout=SECONDS)
+                finally:
+                    if child.poll() is None: child.kill()
+                    child.communicate()
+            self.assertEqual((child.returncode, out), (1, b''))
+            self.assertIn(b'resolved stream exceeded --timeout', err)
 
     def test_the_declarations_match_the_headers(self):
         self.folder.write('all.h', ''.join(f'#include <{name}.h>\n' for name in ('openssl/ssl', 'openssl/err', 'openssl/pem', 'openssl/x509v3', 'string')))

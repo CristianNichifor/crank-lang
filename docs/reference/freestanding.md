@@ -44,7 +44,8 @@ and no `main`. The build checks the artifact and writes
 - the preprocessor's dependency list names no header (E721 otherwise);
 - `nm -u module.o` lists nothing outside `memcpy`, `memset`, `memmove` and
   `memcmp`, the routines a freestanding C compiler may call itself (E721
-  otherwise);
+  otherwise). On macOS, the artifact check uses their Mach-O spellings
+  (`_memcpy`, `_memset`, `_memmove` and `_memcmp`);
 - `trap_instructions` counts `ud2`/`brk`/`udf` in `objdump -d`.
 
 `--no-trap` (every backend) makes every operation whose emitted check could

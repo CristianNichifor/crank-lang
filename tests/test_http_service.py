@@ -8,6 +8,7 @@ import select
 import shutil
 import signal
 import socket
+import statistics
 import struct
 import subprocess
 import sys
@@ -18,7 +19,7 @@ import unittest
 
 from applications.http_service import oracle
 from tests.test_kv import record
-from tests.test_server import NIGHTLY, crowd, until
+from tests.test_server import NIGHTLY, crowd, descriptors, until
 from tools.connected_stream import _listen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +90,24 @@ def unsent(peer):
     import fcntl
     import termios
     return int.from_bytes(fcntl.ioctl(peer, termios.TIOCOUTQ, bytes(4)), sys.byteorder)
+
+
+def upload_read(peer):
+    """Whether all the uploaded bytes have left both TCP queues."""
+    if unsent(peer):
+        return False
+    def endpoint(address):
+        host, port = address
+        ipv4 = int.from_bytes(socket.inet_aton(host), sys.byteorder)
+        return f"{ipv4:08X}:{port:04X}"
+
+    server = endpoint(peer.getpeername())
+    client = endpoint(peer.getsockname())
+    for entry in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+        _, local, remote, _, queues, *_ = entry.split()
+        if (local, remote) == (server, client):
+            return int(queues.split(":")[1], 16) == 0
+    return False
 
 
 def read_answer(peer, head_only=False):
@@ -753,6 +772,86 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual((child.returncode, out, err), (0, b"", b""))
             self.assertEqual(b"HTTP/1.1 201 " in got, "new" in self.stored())
 
+    def test_acknowledged_writes_survive_stop_under_buffer_pressure(self):
+        big = b'"' + b"b" * 65000 + b'"'
+        body = b'"' + b"w" * 65534 + b'"'
+        health = GET % b"/health"
+        holders = 20
+
+        def exchange(peer, request):
+            peer.sendall(request)
+            self.assertEqual(read_answer(peer), self.model.talk(request)[0])
+
+        with self.listening(self.tight_checked, places=holders + 8) as (start, address):
+            child = start()
+            with (socket.socket() as slow, crowd(self, address[1], 5) as peers,
+                  crowd(self, address[1], holders) as waiting):
+                idle, other_idle, busy, writer, probe = peers
+                slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                slow.settimeout(LONG)
+                slow.connect(address)
+                exchange(probe, put("big", big))
+                exchange(probe, put("old", b"false"))
+                for peer in (*waiting, slow, *peers):
+                    exchange(peer, health)
+                opened = descriptors(child)
+                # The unread responses are larger than the socket buffers. The last request
+                # must still be waiting while other clients get responses.
+                slow.sendall(GET % b"/items/big" * 512 + put("slow-tail", b"1"))
+                until(lambda: bool(select.select([slow], [], [], 0)[0]))
+
+                # The incomplete bodies compete for the three quarters reserved for large requests.
+                pending = put("unfinished", body)[:-1]
+                for peer in waiting:
+                    peer.sendall(pending)
+                large_limit = (WAITING - WAITING // 4) // len(body)
+                until(lambda: len(select.select(waiting, [], [], 0)[0]) >= holders - large_limit)
+                for peer in select.select(waiting, [], [], 0)[0]:
+                    self.assertEqual(read_all(peer), oracle.refusal(503))
+
+                batch = [put("busy", str(value).encode()) for value in range(64)]
+                batch += [b"DELETE /items/old HTTP/1.1\r\nHost: here\r\n\r\n"]
+                busy.sendall(b"".join(batch))
+                exchange(probe, GET % b"/items/slow-tail")
+                for request in batch:
+                    self.assertEqual(read_answer(busy), self.model.talk(request)[0])
+
+                for peer in waiting:
+                    reset(peer)
+                until(lambda: descriptors(child) <= opened - holders)
+
+                self.assertEqual(self.stored(), self.model.items)
+                # The released buffers make room for two large, incomplete
+                # uploads, which must keep their places when the service stops.
+                recovering = ((writer, "recovered"), (probe, "also-recovered"))
+                for peer, name in recovering:
+                    request = put(name, body, "Expect: 100-continue")
+                    peer.sendall(request[:-len(body)])
+                    self.assertEqual(read_answer(peer), b"HTTP/1.1 100 Continue\r\n\r\n")
+                    peer.sendall(body[:-1])
+                for peer, _ in recovering:
+                    until(lambda: bool(select.select([peer], [], [], 0)[0]) or upload_read(peer))
+                    if select.select([peer], [], [], 0)[0]:
+                        self.fail(f"upload answered before completion: {read_answer(peer)!r}")
+                child.send_signal(signal.SIGTERM)
+                for peer in (idle, other_idle):
+                    self.assertEqual(read_all(peer), b"")
+                for peer, name in recovering:
+                    peer.sendall(body[-1:])
+                    peer.shutdown(socket.SHUT_WR)
+                    expected, _ = self.model.ask("PUT", f"/items/{name}", body, close=True)
+                    self.assertEqual(read_all(peer), expected)
+                reset(slow)
+
+            out, err = child.communicate(timeout=LONG)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+        self.assertEqual(self.stored(), self.model.items)
+        with self.service(1) as ([peer], _):
+            exchange(peer, GET % b"/items")
+            for name in sorted(self.model.items):
+                exchange(peer, GET % f"/items/{name}".encode())
+
     def test_clients_that_are_gone_leave_no_memory_behind(self):
         """Their places stay empty; each group alone fits into the budget."""
         body = b'"%s"' % (b"w" * 65534)
@@ -801,6 +900,34 @@ class ServiceTests(unittest.TestCase):
 
     @unittest.skipUnless(NIGHTLY, "the nightly run sets CRANK_NIGHTLY=1")
     def test_five_thousand_clients_at_once(self): self.together(5000)
+
+    @unittest.skipUnless(NIGHTLY, "the nightly run sets CRANK_NIGHTLY=1")
+    def test_measure_work_per_request_with_idle_peers(self):
+        """Measure child CPU time after setup, with one active connection and a fixed request count."""
+        request = GET % b"/health"
+        expected = self.model.talk(request)[0]
+        requests = 1000
+        for size in (0, 1000, 5000):
+            with self.subTest(idle_peers=size), self.staying(places=size + 1) as (child, port):
+                with crowd(self, port, 1) as [active]:
+                    active.sendall(request)
+                    self.assertEqual(read_answer(active), expected)
+                    before = descriptors(child)
+                    with crowd(self, port, size):
+                        until(lambda: descriptors(child) == before + size)
+                        stat = Path(f"/proc/{child.pid}/schedstat")
+                        samples = []
+                        for _ in range(3):
+                            start = int(stat.read_text().split()[0])
+                            for _ in range(requests):
+                                active.sendall(request)
+                                self.assertEqual(read_answer(active), expected)
+                            end = int(stat.read_text().split()[0])
+                            self.assertGreater(end, start)
+                            samples.append((end - start) / requests)
+                        print(f"{size} idle peers, child CPU ns per GET /health "
+                              f"{statistics.median(samples):.0f} median "
+                              f"({min(samples):.0f}–{max(samples):.0f}, {requests} requests per sample)", flush=True)
 
     def test_a_client_that_never_stops_writing_ends_at_its_deadline(self):
         """There is something to read in every turn, and still a request has only so long."""

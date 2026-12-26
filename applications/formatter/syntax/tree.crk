@@ -109,7 +109,7 @@ pub type Tree {
     waiting: Buffer(usize),
 }
 
-pub fn new(code: lexer.Code) -> mem.Error!Tree {
+pub fn new(code: ref lexer.Code) -> mem.Error!Tree {
     mut heap = system_allocator()
     mut nodes = try buffer.reserve(Node, mut heap, code.tokens.len + 1)
     try buffer.push(mut nodes, Node { kind: Kind.None, marks: 0, token: 0, first: NONE, last: NONE, next: NONE })

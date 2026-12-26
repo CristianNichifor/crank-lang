@@ -1,11 +1,27 @@
-"""Isolated OS resolver. Only a checked grant from resolve.py reaches this worker."""
+"""Isolated OS resolver shared by the DNS and direct stream supervisors."""
 import ipaddress
+from pathlib import Path
 import socket
+import subprocess
 import sys
 
 
 def failure(status):
     return bytes([status]) + bytes(129)
+
+
+def system_lookup(name, family, *, timeout=5):
+    # getaddrinfo has no portable cancellation API. Kill and reap the
+    # isolated worker on timeout without leaving a blocked thread behind.
+    try:
+        output = subprocess.check_output(
+            [sys.executable, '-I', Path(__file__), name, str(family)],
+            stdin=subprocess.DEVNULL, timeout=min(timeout, 5))
+    except subprocess.TimeoutExpired:
+        return failure(5)
+    except (OSError, subprocess.CalledProcessError):
+        return failure(2)
+    return output if len(output) == 130 else failure(2)
 
 
 def lookup(name, family):

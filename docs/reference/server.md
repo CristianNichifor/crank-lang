@@ -200,3 +200,11 @@ A program uses `core:listener` or `core:server`, not both; the launcher refuses 
 A program that does not import `core:server` has the same generated code as before on every backend.
 
 Run the tests with `python3 -m unittest tests.test_server`; `CRANK_NIGHTLY=1` adds the one with 5,000 clients.
+
+The shared native server contract is available with
+`python3 -m unittest tests.test_server.ServerContract`. It checks deadline expiry, wakeups from
+connections, client data and stop signals, draining pending responses during stop, and slot reuse
+after EOF or reset. It also checks that stale peer names cannot affect a replacement connection
+and that a one-entry event list makes progress. The contract currently runs on Linux with Clang.
+macOS needs the proposed S3 adapter before it can run the contract. Windows support is a separate
+decision. Descriptor and memory measurements that use `/proc` or `prlimit` stay in the Linux tests.

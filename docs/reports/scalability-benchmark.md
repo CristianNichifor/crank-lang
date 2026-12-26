@@ -90,6 +90,13 @@ compiler-only target by reporting startup separately. Each sample has its own
 output directory. Record the Python bytecode cache state and host load from
 `report.json`. A fresh process can still read cached Python bytecode.
 
+The default address-space limit is 8 GiB. On macOS, the benchmark adds
+the driver's initial virtual size because [Darwin rejects limits below existing
+mappings](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_resource.c).
+The report records the added bytes in `address_space_base_bytes` and the
+total in `address_space_bytes`. An explicit `--memory-limit-mib` always
+sets an absolute limit.
+
 Use `--phases emit native --jobs 1` to also measure a clean build through
 native linking. The jobs setting controls external native compilation.
 It leaves the Crank frontend single-threaded. Generated programs run against

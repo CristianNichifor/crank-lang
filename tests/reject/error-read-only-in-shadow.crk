@@ -1,0 +1,11 @@
+// expect: E151
+error E { Bad }
+fn check(x: u8) -> E!void { if x > 1 { fail E.Bad } }
+fn main() {
+    mut result = check(1)
+    if true {
+        let result = check(2)
+        result catch { print("bad") }
+    }
+    result = check(3)
+}

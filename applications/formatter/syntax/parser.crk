@@ -29,7 +29,7 @@ pub type Parser {
     depth: usize,
 }
 
-pub fn new(code: lexer.Code) -> mem.Error!Parser {
+pub fn new(code: ref lexer.Code) -> mem.Error!Parser {
     mut heap = system_allocator()
     return Parser {
         at: 0, tree: try trees.new(code),

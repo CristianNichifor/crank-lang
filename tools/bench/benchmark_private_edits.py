@@ -16,10 +16,12 @@ Each has a process of its own, which does this:
    be those of the ordinary check of the whole program, which must find no fault; its interfaces must be those
    of a new store; and an edited module must have been checked again. Otherwise this ends with status 1.
 
-One request is ModuleStore.check_modules: it reads, checks, lowers and analyses. It emits no C, and process
-start is not in it. Instructions are those of the process in user space, from perf_event_open; without it there
-are only times. The table shows the smallest count, and the median time with its range. Counts are the evidence;
-times depend on the machine and its load.
+--emit-c measures both trees through lowering, joining and emitting the C bundle in memory. All sampled
+bundles must match fresh bytes. The untimed replay checks canonical IR after each edit and its reversal.
+--profile-passes uses a separate replay to attribute check time to compiler passes.
+Without --emit-c, one request ends after ModuleStore.check_modules. Process startup and explicit cyclic
+collection between requests are outside the latency measurements. Instructions are user-space hardware
+counts from perf_event_open. The table shows the smallest count and the median time with its range.
 
 --base measures a second compiler tree on the same sources at the same path. The trees take turns, in the
 other order in every second round. The ratio of times is that of the two medians of one round.
@@ -133,26 +135,56 @@ def measure(config):
 
     # --collection off: a request runs as the `crank` command does, without cyclic collection.
     # --keep-lowered: the candidate keeps the lowered modules (incremental/program_join.py); the join is not in a request.
-    collects, keeping = config.get("collection", "on") == "on", config.get("keep_lowered", False)
-    if keeping: from crank_lang.incremental import program_join
+    collects = config.get("collection", "on") == "on"
+    emitting = config.get("emit_c", False)
+    keeping = emitting or config.get("keep_lowered", False)
+    if keeping:
+        from crank_lang.incremental import program_join
+    if emitting:
+        from crank_lang.incremental import module_c
+        from tools.bench.benchmark_semantic_session import _emitted_bundle_sha256
 
-    def new(): return program_join.keep(ModuleStore(entry)) if keeping else ModuleStore(entry)
-    def request(store): return program_join.check_program(store) if keeping else store.check_modules()
+    def new():
+        store = ModuleStore(entry)
+        if keeping: program_join.keep(store)
+        if emitting: module_c.keep(store)
+        return store
+
+    def request(store):
+        found = program_join.check_program(store) if keeping else store.check_modules()
+        return found, module_c.emit(store) if emitting else None
+
     def write(edit, text): (entry.parent / edit["file"]).write_text(edit[text], encoding="utf-8")
+
+    def bundle(result):
+        if result is None: return None
+        return _emitted_bundle_sha256(result.source, result.manifest, result.native_header,
+                                      result.native_modules, result.native_entry)
+
+    def answer(label, state, found, result):
+        answers.setdefault(state, []).append((label, shown(found.warnings), bundle(result)))
 
     def ask(store, label, state, edited=None):
         gc.collect()
+        was_enabled = gc.isenabled()
         if not collects: gc.disable()
         try:
             before, began = read and read(), time.perf_counter_ns()
-            found = request(store)
+            found, result = request(store)
             ended, after = time.perf_counter_ns(), read and read()
-        finally: gc.enable()
-        row = requests.setdefault(label, {"instructions": [], "ms": [], "rechecked": [], "modules": len(store.modules)})
+            # Reclaim cycles left by this request before re-enabling automatic collection.
+            collection_start = time.perf_counter_ns()
+            gc.collect()
+            collected = time.perf_counter_ns() - collection_start
+        finally:
+            if was_enabled: gc.enable()
+        row = requests.setdefault(label, {"instructions": [], "ms": [], "collection_ms": [],
+                                          "rechecked": [], "modules": len(store.modules)})
         if read: row["instructions"].append(after - before)
         row["ms"].append((ended - began) / 1e6)
+        row["collection_ms"].append(collected / 1e6)
         rechecked(found, label, row, edited)
-        answers.setdefault(state, []).append((label, shown(found.warnings)))
+        answer(label, state, found, result)
 
     def rechecked(found, label, row, edited):
         names = [path.relative_to(entry.parent).as_posix() if path.is_relative_to(entry.parent) else path.name for path in map(Path, found.modules)]
@@ -175,30 +207,81 @@ def measure(config):
     request(held)
     gc.collect()
     memory = {"after_cold_bytes": tracemalloc.get_traced_memory()[0]}
-    for text in ("new", "old"):  # one edit: tracing makes a check several times slower
-        write(edits[0], text)
-        request(held)
-    gc.collect()
-    memory["after_edit_bytes"] = tracemalloc.get_traced_memory()[0]
+    if emitting:
+        # Measure the high-water mark of retained data across every edit and reversal.
+        retained = memory["by_edit"] = {}
+        for edit in edits:
+            retained[edit["name"]] = after = {}
+            for text in ("new", "old"):
+                write(edit, text)
+                request(held)
+                gc.collect()
+                after[text] = tracemalloc.get_traced_memory()[0]
+        memory["after_edit_bytes"] = max(value for states in retained.values() for value in states.values())
+    else:
+        for text in ("new", "old"):  # tracing makes a check several times slower
+            write(edits[0], text)
+            request(held)
+        gc.collect()
+        memory["after_edit_bytes"] = tracemalloc.get_traced_memory()[0]
     tracemalloc.stop()
 
+    references = {}
+
     def verify(state):
-        answers.setdefault(state, []).append(("answers", shown(request(store).warnings)))
-        diagnostics, warnings = ordinary(entry)
-        if diagnostics: failures.append(f"{state}: the ordinary check finds {diagnostics[0][:2]}")
-        for label in sorted({label for label, found in answers[state] if found != warnings}):
-            failures.append(f"{state}: the warnings of request {label} are not those of the ordinary check")
+        found, result = request(store)
+        answer("answers", state, found, result)
+        if state not in references:
+            diagnostics, warnings = ordinary(entry)
+            if diagnostics: failures.append(f"{state}: the ordinary check finds {diagnostics[0][:2]}")
+            reference_c = bundle(module_c.clean(store)) if emitting and not diagnostics else None
+            references[state] = warnings, reference_c
+        warnings, reference_c = references[state]
+        if emitting:
+            if result is None:
+                failures.append(f"{state}: the module store produced no C bundle")
+            else:
+                ir = program_join.lowered_program(store)
+                try: program_join.verify(store, ir)
+                except RuntimeError as error: failures.append(f"{state}: {error}")
         # A new store keeps nothing, and numbers the copies of generic functions in its table of calls otherwise.
         failures.extend(f"{state}: {Path(path).name}, {name}: {part} differs from a new store" for path, name, part in differences(store)
                         if not (keeping and name == "calls"))
+        for label, checked, emitted in answers[state]:
+            if checked != warnings:
+                failures.append(f"{state}: the warnings of request {label} are not those of the ordinary check")
+            if emitting and (emitted is None or emitted != reference_c):
+                failures.append(f"{state}: the C bundle of request {label} differs from a fresh compilation")
 
     verify("original")
     for edit in edits:
         write(edit, "new")
         verify(edit["name"])
         write(edit, "old")
-    verify("original")
-    return {"requests": requests, "memory": memory, "counter_unavailable": unavailable,
+        if emitting: verify("original")
+    if not emitting: verify("original")
+
+    phases = {}
+    if config.get("profile_passes", False):
+        from crank_lang.support.compiler_profile import CompilerProfiler, phase
+
+        for edit in edits:
+            rows = phases[edit["name"]] = []
+            for text in ("new", "old"):
+                write(edit, text)
+                gc.collect()
+                was_enabled = gc.isenabled()
+                if not collects: gc.disable()
+                try:
+                    with CompilerProfiler() as profiler:
+                        with phase("module request"):
+                            program_join.check_program(store) if keeping else store.check_modules()
+                        if emitting:
+                            with phase("C emission"): module_c.emit(store)
+                finally:
+                    if was_enabled: gc.enable()
+                rows.append({"direction": text, "events": profiler.events})
+    return {"requests": requests, "memory": memory, "passes": phases, "counter_unavailable": unavailable,
             "answers_compared": sum(map(len, answers.values())), "failures": list(dict.fromkeys(failures))}
 
 
@@ -228,10 +311,11 @@ def _commit(tree):
     return done.stdout.strip() or None
 
 
-def run(trees, projects, samples, rounds, collection="on", keep_lowered=False):
-    """trees: {arm: folder}. Every arm sees the same files at the same path. keep_lowered holds for the candidate alone."""
+def run(trees, projects, samples, rounds, collection="on", keep_lowered=False, *, emit_c=False, profile_passes=False):
+    """Every arm sees the same files at the same path. --keep-lowered alone applies to the candidate."""
     report = {"format": FORMAT, "trees": {arm: {"path": str(tree), "commit": _commit(tree)} for arm, tree in trees.items()},
-              "samples": samples, "rounds": rounds, "collection": collection, "keep_lowered": keep_lowered, "python": platform.python_version(), "machine": platform.machine(),
+              "samples": samples, "rounds": rounds, "collection": collection, "keep_lowered": keep_lowered or emit_c,
+              "emit_c": emit_c, "profile_passes": profile_passes, "python": platform.python_version(), "machine": platform.machine(),
               "load_at_start": os.getloadavg() if hasattr(os, "getloadavg") else None, "projects": {}, "failures": []}
     with tempfile.TemporaryDirectory(prefix="private-edits-") as folder:
         folder = Path(folder).resolve()
@@ -242,7 +326,8 @@ def run(trees, projects, samples, rounds, collection="on", keep_lowered=False):
             for turn in range(rounds):
                 for arm in list(trees)[::-1 if turn % 2 else 1]:
                     result = _launch(trees[arm], prepared[name], samples, folder,
-                                     {"collection": collection, "keep_lowered": keep_lowered and arm == "candidate"})
+                                     {"collection": collection, "keep_lowered": keep_lowered and arm == "candidate",
+                                      "emit_c": emit_c, "profile_passes": profile_passes})
                     found[arm].append(result)
                     report["failures"] += [f"{name}, {arm}, round {turn + 1}: {failure}" for failure in result["failures"]]
     return report
@@ -275,7 +360,8 @@ def describe(report):
     else:
         lines += ["| Project | Request | Base, M instructions | Candidate | Change | Base, ms | Candidate, ms | Paired change in ms (range) | Modules rechecked |",
                   "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
-    memory = ["", "| Project | Tree | Held after the first check, MB | After an edit and its return, MB |", "| --- | --- | ---: | ---: |"]
+    retained = "Peak after edits and reversals" if report.get("emit_c") else "After an edit and its return"
+    memory = ["", f"| Project | Tree | Held after the first check, MB | {retained}, MB |", "| --- | --- | ---: | ---: |"]
     for name, found in report["projects"].items():
         for label in found[arms[0]][0]["requests"]:
             rows = [summary(found[arm], label) for arm in arms]
@@ -294,8 +380,9 @@ def describe(report):
             memory.append(f"| {name} | {arm} | {cold / 1e6:.2f} | {edited / 1e6:.2f} |")
     results = [result for found in report["projects"].values() for rows in found.values() for result in rows]
     notes = [f"No instruction counts: {reason}" for reason in dict.fromkeys(result["counter_unavailable"] for result in results) if reason]
+    verified = "ordinary check and fresh C emission" if report.get("emit_c") else "ordinary check"
     verdict = [f"FAILED {failure}" for failure in report["failures"]] or [
-        f"Answers: all {sum(result['answers_compared'] for result in results)} are those of the ordinary check."]
+        f"Answers: all {sum(result['answers_compared'] for result in results)} match the {verified}."]
     return "\n".join([*lines, *memory, "", *notes, *verdict])
 
 
@@ -310,6 +397,8 @@ def main(argv=None):
     parser.add_argument("--collection", choices=("on", "off"), default="on",
                         help="off: no cyclic collection inside a request, as the crank command checks and builds (default on)")
     parser.add_argument("--keep-lowered", action="store_true", help="the candidate keeps the lowered modules (program_join.py)")
+    parser.add_argument("--emit-c", action="store_true", help="both trees keep lowered modules and emit hosted C")
+    parser.add_argument("--profile-passes", action="store_true", help="record pass timings from a separate replay in the JSON report")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.worker is not None:
@@ -321,7 +410,10 @@ def main(argv=None):
     trees = {**({"base": args.base.resolve()} if args.base else {}), "candidate": args.candidate.resolve()}
     for tree in trees.values():
         if not (tree / "crank_lang/incremental/module_store.py").is_file(): parser.error(f"{tree} has no module store")
-    try: report = run(trees, list(dict.fromkeys(args.projects)), args.samples, rounds, args.collection, args.keep_lowered)
+    if args.profile_passes and args.json is None: parser.error("--profile-passes requires --json")
+    try:
+        report = run(trees, list(dict.fromkeys(args.projects)), args.samples, rounds, args.collection, args.keep_lowered,
+                     emit_c=args.emit_c, profile_passes=args.profile_passes)
     except (RuntimeError, ValueError) as error:
         print(f"benchmark_private_edits: {error}", file=sys.stderr)
         return 1

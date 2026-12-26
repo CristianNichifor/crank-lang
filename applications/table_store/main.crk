@@ -9,8 +9,9 @@ import "core:io"
 import "core:path"
 import "pages:changes"
 import "pages:layout"
-import "project:input"
-import "project:options"
+import "store_cli:input"
+import "store_cli:options"
+import "store_cli:output"
 import "store:audit"
 import "store:cursor"
 import "store:failure"
@@ -27,6 +28,7 @@ error Failure {
     include failure.Error,
     include input.Error,
     include options.Error,
+    include output.Error,
     include path.Error,
     Locked = "another table_store is writing to this file, or one was stopped; delete the .lock file if none is running",
     NoSuchKey = "no such key",
@@ -34,24 +36,8 @@ error Failure {
     BatchStopped = "nothing of the batch was kept",
 }
 
-const OUTPUT: usize = 65536
 // Memory for the pages of a command that needs a few.
 const FEW_PAGES: usize = 262144
-
-// What is said to standard output, held back to be written at once.
-type Output { held: Buffer(u8) }
-
-fn new_output(space: mut Allocator) -> Failure!Output { return Output { held: try buffer.reserve(u8, mut space, OUTPUT) } }
-
-fn write_out(host: ref core_host.Host, out: mut Output) -> Failure!void {
-    try io.write_stream(host.stdout, out.held)
-    buffer.truncate(mut out.held, 0)
-}
-
-fn end_line(host: ref core_host.Host, out: mut Output) -> Failure!void {
-    try buffer.push(mut out.held, '\n')
-    if out.held.len >= OUTPUT { try write_out(host, mut out) }
-}
 
 fn complain(host: ref core_host.Host, line: u64, why: Failure) -> Failure!void {
     mut heap = system_allocator()
@@ -96,13 +82,13 @@ fn read(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options)
     try pagers.refresh(mut p)
     mut c = try changes.new(mut heap)
     let state = try journal.recover(mut p, mut c)
-    mut out = try new_output(mut heap)
+    mut out = try output.new(mut heap)
     mut status: i32 = 0
     match borrow asked.command {
         options.Command.Get { table, key } {
             let root = try fold.table_root(mut heap, mut p, state.tables, table)
             if !try cursor.get_changed(mut p, root, c, changes.latest(c, table, key), key, mut out.held) { fail Failure.NoSuchKey }
-            try end_line(host, mut out)
+            try output.end_line(host.stdout, mut out)
         }
         options.Command.Scan { table, range } { try scan(host, mut heap, mut p, mut c, state, table, range, mut out) }
         options.Command.Count { table, range } { try count(host, mut heap, mut p, mut c, state, table, range, mut out) }
@@ -112,11 +98,11 @@ fn read(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options)
         options.Command.Check { try check(host, mut heap, mut p, c, state, mut out) }
         _ {}
     }
-    try write_out(host, mut out)
+    try output.write_out(host.stdout, mut out)
     return status
 }
 
-fn scan(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, range: ref options.Range, out: mut Output) -> Failure!void {
+fn scan(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, range: ref options.Range, out: mut output.Output) -> Failure!void {
     try changes.sort(mut c, mut space)
     let root = try fold.table_root(mut space, mut p, state.tables, table)
     mut s = try cursor.scan(mut space, mut p, root, c, changes.group_of(c, table), range.from)
@@ -127,12 +113,12 @@ fn scan(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: 
         try buffer.append(mut out.held, key)
         try buffer.push(mut out.held, '\t')
         try cursor.append_value(s, mut p, c, mut out.held)
-        try end_line(host, mut out)
+        try output.end_line(host.stdout, mut out)
         left -= 1
     }
 }
 
-fn count(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, range: ref options.Range, out: mut Output) -> Failure!void {
+fn count(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, range: ref options.Range, out: mut output.Output) -> Failure!void {
     try changes.sort(mut c, mut space)
     let root = try fold.table_root(mut space, mut p, state.tables, table)
     let group = changes.group_of(c, table)
@@ -145,12 +131,11 @@ fn count(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c:
         }
     }
     if keys > range.limit { keys = range.limit }
-    try format.append_u64(mut out.held, keys)
-    return try end_line(host, mut out)
+    return try output.end_count(host.stdout, mut out, keys)
 }
 
 // The value of each key that is a line of the input. False when one of them has none.
-fn lookup(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, out: mut Output) -> Failure!bool {
+fn lookup(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, out: mut output.Output) -> Failure!bool {
     try changes.sort(mut c, mut space)
     let root = try fold.table_root(mut space, mut p, state.tables, table)
     let group = changes.group_of(c, table)
@@ -161,7 +146,7 @@ fn lookup(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c
         let start = out.held.len
         try buffer.append(mut out.held, key)
         try buffer.push(mut out.held, '\t')
-        if try cursor.get_changed(mut p, root, c, changes.latest_sorted(c, group, key), key, mut out.held) { try end_line(host, mut out) } else {
+        if try cursor.get_changed(mut p, root, c, changes.latest_sorted(c, group, key), key, mut out.held) { try output.end_line(host.stdout, mut out) } else {
             buffer.truncate(mut out.held, start)
             complete = false
         }
@@ -169,7 +154,7 @@ fn lookup(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c
     return complete
 }
 
-fn list(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, out: mut Output) -> Failure!void {
+fn list(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, out: mut output.Output) -> Failure!void {
     try changes.sort(mut c, mut space)
     mut all = try all_tables.open(mut space, mut p, c, state.tables)
     while try all_tables.next(mut all, mut p) {
@@ -179,13 +164,12 @@ fn list(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: 
         if keys == 0 { continue }
         try buffer.append(mut out.held, name)
         try buffer.push(mut out.held, '\t')
-        try format.append_u64(mut out.held, keys)
-        try end_line(host, mut out)
+        try output.end_count(host.stdout, mut out, keys)
     }
 }
 
 // All tables as the lines of a batch that makes them again.
-fn dump(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, out: mut Output) -> Failure!void {
+fn dump(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, out: mut output.Output) -> Failure!void {
     try changes.sort(mut c, mut space)
     mut all = try all_tables.open(mut space, mut p, c, state.tables)
     while try all_tables.next(mut all, mut p) {
@@ -199,12 +183,12 @@ fn dump(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: 
             try buffer.append(mut out.held, cursor.scan_key(s, c))
             try buffer.push(mut out.held, '\t')
             try cursor.append_value(s, mut p, c, mut out.held)
-            try end_line(host, mut out)
+            try output.end_line(host.stdout, mut out)
         }
     }
 }
 
-fn check(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: ref changes.Changes, state: journal.State, out: mut Output) -> Failure!void {
+fn check(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: ref changes.Changes, state: journal.State, out: mut output.Output) -> Failure!void {
     let report = try audit.all(mut space, mut p, state.tables, state.end)
     try say(host, mut out, "tables in trees: ", report.tables)
     try say(host, mut out, "keys in trees: ", report.keys)
@@ -214,10 +198,9 @@ fn check(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c:
     return try say(host, mut out, "pages of an unfinished change: ", (pagers.pages(p) - state.end) as u64)
 }
 
-fn say(host: ref core_host.Host, out: mut Output, what: []u8, number: u64) -> Failure!void {
+fn say(host: ref core_host.Host, out: mut output.Output, what: []u8, number: u64) -> Failure!void {
     try buffer.append(mut out.held, what)
-    try format.append_u64(mut out.held, number)
-    return try end_line(host, mut out)
+    return try output.end_count(host.stdout, mut out, number)
 }
 
 // The lock is a file of its own, which stays when the program is stopped.

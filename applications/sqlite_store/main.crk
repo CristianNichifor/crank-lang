@@ -1,0 +1,39 @@
+module applications.sqlite_store.main
+
+import "core:host"
+import "core:path"
+import "project:store"
+import "sqlite:api"
+import "store_cli:options"
+
+fn run(io: ref host.Host) -> store.Error!i32 {
+    mut heap = system_allocator()
+    let args = try os.args(io, mut heap)
+    let chosen = try options.parse_sqlite(args)
+    let file = try path.parse(mut heap, chosen.file)
+    match borrow chosen.command {
+        options.Command.Change(wanted) {
+            let db = try api.open(mut heap, path.as_bytes(file), true)
+            try store.initialize(db)
+            try store.change(db, wanted)
+        }
+        options.Command.Batch {
+            let db = try api.open(mut heap, path.as_bytes(file), true)
+            try store.initialize(db)
+            try store.batch(db, io, mut heap)
+        }
+        _ {
+            let db = try api.open(mut heap, path.as_bytes(file), false)
+            return try store.read(db, chosen.command, io, mut heap)
+        }
+    }
+    return 0
+}
+
+fn main(io: host.Host) -> store.Error!i32 {
+    return run(io) catch |why| {
+        try store.complain(io.stderr, 0, why)
+        if why == store.Error.NoSuchKey or why == store.Error.NoSuchTable { return 1 }
+        return 2
+    }
+}

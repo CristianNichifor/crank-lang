@@ -130,6 +130,43 @@ class CacheTests(unittest.TestCase):
                     self.assertIn(self.check(), {1, every})
                     self.assertEqual(self.check(), 0)
 
+    def test_interrupted_index_write_leaves_the_previous_index_usable(self):
+        self.check()
+        deep = self.folder / "deep.crk"
+        store = CachedStore(self.entry)
+        index = store.folder / "index.json"
+        published = index.read_bytes()
+        deep.write_text(DEEP.replace("return x }", "return x + 1 }"))
+        self.assertIsNone(store.check().whole)
+
+        replace = os.replace
+
+        def interrupt(staged, destination):
+            if destination == index:
+                self.assertEqual(index.read_bytes(), published)
+                self.assertTrue(Path(staged).read_bytes())
+                raise KeyboardInterrupt
+            replace(staged, destination)
+
+        with patch.object(module_cache.os, "replace", interrupt), self.assertRaises(KeyboardInterrupt):
+            store.save()
+        self.assertEqual(index.read_bytes(), published)
+        self.assertTrue(all(path.suffix == ".json" for path in store.folder.iterdir()))
+
+        deep.write_text(DEEP.replace("return x }", "return true }"))
+        broken = CachedStore(self.entry).check()
+        self.assertEqual(broken.whole, "E103")
+        self.assertEqual(shown(broken.diagnostics), whole(self.entry))
+
+        deep.write_text(DEEP)
+        self.assertEqual(self.check(), 0)
+        # An edited importer needs the interface of the file that the old index named.
+        identity = CachedStore(self.entry).modules[deep].identity
+        (store.folder / f"{identity}.json").unlink()
+        self.entry.write_text(MAIN.replace("note(1)", "note(2)"))
+        self.assertGreater(self.check(), 1)
+        self.assertEqual(self.check(), 0)
+
     def test_a_forged_index_is_a_miss(self):
         """A cache that came with a project says that an edited module was checked: only the key of the user seals an index."""
         good = "pub fn pick(a: []u8, b: []u8) -> []u8 { return a }\n"

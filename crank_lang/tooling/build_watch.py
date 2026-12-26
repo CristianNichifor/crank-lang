@@ -1,8 +1,8 @@
 """crank build --watch: build the native program, wait until a file that it was made from changes, and build again.
 
-The watch is that of crank check --watch (check_watch.py): each round is the command itself, run in this process on
-the same words. It compiles the whole program: nothing that an earlier round found out about the sources is used.
-Only Clang's objects and the link are taken from the last build, by the content keys of every crank build.
+The watch is that of crank check --watch (check_watch.py): each round runs the command on the same words.
+The fresh compiler checks and lowers the whole program. The optional incremental compiler keeps checked
+and lowered modules and can also keep emitted function text. Both use the native object and link cache.
 
 The files of a build appear in the output folder together, when all of them are made from files that are still
 as they were read. Until then, and after a build that fails, those of the last good one stay.
@@ -33,17 +33,62 @@ def refusal(args):
 class Rounds(Watch):
     """What a round of crank build --watch asks of the watch around it: crank.py calls it stored."""
 
-    def __init__(self, check, publish, **options):
+    def __init__(self, check, publish, *, incremental=False, **options):
         super().__init__(check, publish, **options)
+        self.incremental = incremental
+        self.used_incremental = False
         self.headers = {}  # foreign headers -> what they include, as last known
 
     stored = property(lambda self: self)  # Watch.round hands it to the command
 
     def note_inputs(self, args):
         """The files beside the sources that this build reads. Called at the start of each round."""
+        self.used_incremental = False
         self.files.any_save = False
         for path in (*args.foreign_object, *args.foreign_bitcode, *args.foreign_header, *self._included(args.foreign_header)): asked(os.path.abspath(path))
         if args.profile == "freestanding": raise ValueError("--watch builds a hosted program, and crank.toml asks for the profile freestanding")
+
+    def lowered(self, args, compiler_jobs):
+        """Joined IR of this save, or None to have the ordinary build check and lower it."""
+        if not self.incremental: return None
+        if (sys.platform != "linux" or args.profile != "hosted" or args.memory_limit is not None
+                or args.library_name is not None or args.strict_unsafe or args.verify_ir or args.check_items
+                or args.foreign_object or args.foreign_bitcode or args.foreign_header or args.link_library
+                or args.borrowed_dispatch or args.parallel_file_reads or args.parallel_file_writes
+                or args.parallel_io or args.file_read_deadlines or args.no_trap or compiler_jobs != 1):
+            self.store = None
+            return None
+
+        from crank_lang.incremental import module_c, program_join
+        from crank_lang.incremental.module_store import ModuleStore, WholeProgram
+
+        entry = Path(args.file).resolve()
+        store = self.store
+        if store is None or store.entry != entry or store.crowded():
+            store = self.store = module_c.keep(program_join.keep(ModuleStore(entry), include_tests=False))
+        try:
+            checked = program_join.check_program(store)
+            ir = program_join.lowered_program(store)
+        except (WholeProgram, OSError, UnicodeError):
+            ir = None
+        if ir is None or ir.exports:
+            self.store = None
+            return None
+        store.keep_reached()
+        ir.warnings = checked.warnings
+        ir.source_inputs = {str(path): text for path, text in store.sources.items()}
+        ir.source_byte_digests = store.digests
+        ir.lock_sha256 = store.lock_sha256
+        # Compare with what the store consumed as well as asking whether a stamp changed.
+        # The store reads all source bytes even if an editor preserves timestamps and size.
+        for path, digest in store.digests.items():
+            seen, _ = self.files.held[path]
+            self.files.held[path] = seen, ("file", path, bytes.fromhex(digest.removeprefix("sha256:")))
+        self.used_incremental = True
+        return ir
+
+    def changed_during_round(self):
+        return super().changed_during_round(read=self.used_incremental)
 
     def _included(self, headers):
         """What the headers include, system headers left out. While Clang cannot tell, what it said last."""
@@ -62,8 +107,7 @@ class Rounds(Watch):
         """Move the files of a complete build into output; backend.build() calls it."""
         from crank_lang.backends.c.native_build import host_target
         from crank_lang.backends.shared.resource_profile import PROFILE_ARTIFACT
-        self.files.doubt()
-        if self.files.changed():  # then round() starts again
+        if self.changed_during_round():  # then round() starts again
             raise ValueError("A file changed while the program was compiled")
         # The program first: when it cannot be replaced, everything else stays that of the last build too.
         for path in sorted(staged, key=lambda path: path.name != host_target().program_name):
@@ -77,6 +121,6 @@ class Rounds(Watch):
         return [output / path.name for path in staged]
 
 
-def watch(command, words):
+def watch(command, words, *, incremental=False):
     """Run crank build --watch until Ctrl-C or until nobody reads the output."""
-    return stay(Rounds(captured(command, words), publish_text, closed=output_closed()))
+    return stay(Rounds(captured(command, words), publish_text, incremental=incremental, closed=output_closed()))

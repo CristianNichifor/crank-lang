@@ -745,6 +745,8 @@ def command_parser(only=None):
     s.add_argument("--watch", action="store_true",
                    help="Stay and build the native program again whenever a file that it was made from changes, until Ctrl-C. "
                         "The last program stays in place until the next one is complete")
+    s.add_argument("--watch-compiler", choices=["fresh", "incremental"],
+                   help="With --watch, choose the fresh compiler (default) or reuse checked modules experimentally")
     s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"],
                    help="Default: both, and native with --watch; "
                         "windows-msvc is for --emit c alone: the C is checked for the runtime that MSVC compiles")
@@ -1050,14 +1052,17 @@ def run_command(folders, words=None, stored=None):
             return watch(main, words, as_json=args.json)
         args.cache = "on"  # one round: the answer of --cache on, from the store in memory
     if args.command == "build":
+        watch_compiler = vars(args).pop("watch_compiler")
         if args.watch:
             from crank_lang.tooling import build_watch
             if stored is None:
                 if reason := build_watch.refusal(args): p.error(reason)
-                return build_watch.watch(main, words)
+                return build_watch.watch(main, words, incremental=watch_compiler == "incremental")
             args.target = "native"
             args.native_artifact = "exe"
-        elif args.target is None: args.target = "both"
+        else:
+            if watch_compiler is not None: p.error("--watch-compiler requires --watch")
+            if args.target is None: args.target = "both"
         del args.watch  # it names no other result
     native_lines = None
 
@@ -1331,7 +1336,7 @@ def run_command(folders, words=None, stored=None):
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
 
-        def build_once(args, *, quiet=False, compiler_jobs=1):
+        def build_once(args, *, quiet=False, compiler_jobs=1, reproduce_output=None):
             # The build never reads the AST and lowers the checker once.
             from crank_lang.frontend.modules import _compile_path_owned
             if args.library_name is not None:
@@ -1339,8 +1344,13 @@ def run_command(folders, words=None, stored=None):
                 validate_library_name(args.library_name)
             from crank_lang.frontend.target_files import require_target
             target = None if args.target == "both" else args.target
-            checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target, platform=platform,
-                                                                       compiler_jobs=compiler_jobs)
+            checker = None if stored is None else stored.lowered(args, compiler_jobs)
+            incremental = checker is not None
+            if incremental:
+                diagnostics, source_inputs = [], checker.source_inputs
+            else:
+                checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target,
+                                                                           platform=platform, compiler_jobs=compiler_jobs)
             diagnostics = unsafe_policy(args, checker, diagnostics)
             checker.include_tests = False
             said = [] if quiet else render_warnings(checker, source, args.file)
@@ -1442,6 +1452,8 @@ def run_command(folders, words=None, stored=None):
                                      foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
                                      memory_limit=getattr(args, "memory_limit", None), component=args.component,
                                      build_facts=args.release or args.build_facts, compiler_jobs=compiler_jobs,
+                                     _module_store=stored.store if incremental else None,
+                                     _reproduce_output=reproduce_output,
                                      _publish=None if stored is None else stored.install)
             if not quiet:  # W300 and W330 are found when the program is lowered
                 late = [line for line in render_warnings(checker, source, args.file) if line not in said]
@@ -1454,9 +1466,10 @@ def run_command(folders, words=None, stored=None):
                                 facts=(args.release or args.build_facts))
             return artifacts
 
-        def verified_build(args, *, quiet=False, compiler_jobs=1):
+        def verified_build(args, *, quiet=False, compiler_jobs=1, reproduce_output=None):
+            options = dict(quiet=quiet, compiler_jobs=compiler_jobs, reproduce_output=reproduce_output)
             if not args.verify_ir:
-                return build_once(args, quiet=quiet, compiler_jobs=compiler_jobs)
+                return build_once(args, **options)
             from crank_lang.ir.pass_verify import verification
             target = args.target
             if args.wasm_backend == "direct":
@@ -1464,7 +1477,7 @@ def run_command(folders, words=None, stored=None):
             elif args.emit or args.native_artifact == "static":
                 target = "native"
             with verification(target):
-                return build_once(args, quiet=quiet, compiler_jobs=compiler_jobs)
+                return build_once(args, **options)
 
         if args.command == "build":
             # Taken out of the options: it does not name another result, so no reuse key may hold it. The repeat
@@ -1482,7 +1495,7 @@ def run_command(folders, words=None, stored=None):
                 from crank_lang.backends.c.build_facts import check_reproduction
                 with TemporaryDirectory(prefix="crank-reproduce-") as folder:
                     repeat.output = Path(folder)
-                    second = verified_build(repeat, quiet=True)
+                    second = verified_build(repeat, quiet=True, reproduce_output=Path(args.output).resolve())
                     if second is None: return 1
                     check_reproduction(artifacts, second)
             for path in artifacts: print(path)

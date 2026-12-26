@@ -753,11 +753,13 @@ class Origins:
         names = lambda: ', '.join(self.info[r]["name"] for r in sorted(roots) if r >= 0) or 'storage'
         holder = self.redirect_holder(roots, node) if self.redirects else None
         if holder is not None:
-            out, owner = self.info[holder]["name"], self.info[min((r for r in roots & self.redirects[holder][0] if r >= 0), default=holder)]
+            backing = roots & self.redirects[holder][0]
+            out, owner = self.info[holder]["name"], self.info[min((r for r in backing if r >= 0), default=holder)]
             own, lent = owner["name"], "[0..]" if owner["type"].name in {"array", "buffer", "slice"} else ".field[0..]"
             self.fail("E172", f"Cannot mutate or move {names()} while the slice {out} refers to it", node,
                       f"{out} is used again later, and setting it again does not end that use. Make every change of {own} first and set {out} "
-                      f"after the last one; until then lend {own} to one call at a time, as in fill(mut {own}{lent}).")
+                      f"after the last one; until then lend {own} to one call at a time, as in fill(mut {own}{lent}).",
+                      notes=self.loan_notes(backing, holder))
         again = self.rewritten.get(through, frozenset()) if self.rewritten else frozenset()
         if roots & (self.loans(node, alone=alone) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
                     | (exclusive - again - self.excused(roots & exclusive, node))):

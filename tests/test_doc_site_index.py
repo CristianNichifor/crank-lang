@@ -1,0 +1,217 @@
+"""The optional doc-site index persists page metadata across processes."""
+
+import json
+import os
+from pathlib import Path
+import platform
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+
+from applications.doc_site import oracle
+from crank_lang.frontend.lockfile import bytes_digest, read_lock
+
+ROOT = Path(__file__).resolve().parents[1]
+DOC_SITE = ROOT / "applications/doc_site"
+INDEX = DOC_SITE / "index"
+SQLITE = ROOT / "libraries/sqlite"
+CLANG = shutil.which("clang")
+NATIVE = CLANG and sys.platform == "linux" and platform.machine() in ("x86_64", "aarch64")
+
+
+def sqlite_link_file():
+    if NATIVE:
+        result = subprocess.run([CLANG, "-print-file-name=libsqlite3.so"], capture_output=True, text=True, timeout=60, check=True)
+        return Path(result.stdout.strip()).is_absolute()
+    return False
+
+
+def crank(*args, env=None):
+    return subprocess.run([sys.executable, ROOT / "crank", *map(str, args)], cwd=ROOT, capture_output=True,
+                          text=True, env=env, timeout=300)
+
+
+def model(pages):
+    """Derive the index with the independent Markdown parser used by the site tests."""
+    records = []
+    for path, raw in sorted(pages.items()):
+        text, _ = oracle.clean(raw)
+        headings = oracle.headings_in(oracle.blocks(text))
+        words = [oracle.words_of(heading.text) for heading in headings]
+        title = next((word for heading, word in zip(headings, words) if heading.data == 1), path)
+        detail = [dict(level=heading.data, id=anchor, text=word)
+                  for heading, word, anchor in zip(headings, words, oracle.names_of(words))]
+        records.append(dict(path=path, title=title, headings=detail))
+    return records
+
+
+@unittest.skipUnless(sqlite_link_file(), "needs supported native Linux, clang and libsqlite3.so")
+class DocSiteIndexTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        output = Path(scratch.name) / "out"
+        result = crank("build", INDEX / "main.crk", "--target", "native", "--release", "-o", output)
+        if result.returncode:
+            raise AssertionError(result.stderr)
+        cls.program = output / "program"
+        [entry] = json.loads((output / "build.json").read_text())["c_inputs"]
+        if (entry["library"], entry["soname"]) != ("sqlite", "libsqlite3.so.0"):
+            raise AssertionError(entry)
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.folder = Path(scratch.name)
+        self.source = self.folder / "source"
+        self.source.mkdir()
+        self.db = self.folder / "index.sqlite"
+
+    def write(self, name, content):
+        file = self.source / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content)
+
+    def run_index(self, *args, code=0):
+        result = subprocess.run([self.program, *map(str, args)], cwd=self.folder, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, code, result.stderr)
+        return result
+
+    def refresh(self, db=None, code=0):
+        return self.run_index("refresh", self.source, db or self.db, code=code)
+
+    def listed(self, db=None):
+        return self.run_index("list", db or self.db).stdout
+
+    def contents(self, db=None):
+        with closing(sqlite3.connect(db or self.db)) as connection:
+            return connection.execute("SELECT path, source, metadata FROM pages ORDER BY path").fetchall()
+
+    def assert_matches(self, pages):
+        expected = model(pages)
+        self.assertEqual([json.loads(line) for line in self.listed().splitlines()], expected)
+        self.assertEqual([(path, source) for path, source, _ in self.contents()],
+                         [(path.encode(), raw) for path, raw in sorted(pages.items())])
+
+    def test_refresh_matches_rebuild_after_edits_moves_and_deletions(self):
+        pages = {
+            "a.md": b"# A *title*\n## Repeat\n## Repeat\n",
+            "empty.md": b"",
+            "deep/b.md": b"\xef\xbb\xbfSetext\r\n======\r\n## \xff x\0\n",
+            'deep/quote"é.md': b"> ## Quoted\n",
+        }
+        for name, content in pages.items():
+            self.write(name, content)
+        self.write(".hidden.md", b"# Hidden\n")
+        self.write(".secret/hidden.md", b"# Hidden folder\n")
+        self.write("asset.txt", b"# Asset\n")
+        (self.source / "link.md").symlink_to(self.source / "a.md")
+        self.refresh()
+        self.assert_matches(pages)
+        # Fail if the refresh attempts to overwrite any unchanged page.
+        with closing(sqlite3.connect(self.db)) as connection:
+            connection.execute("""
+                CREATE TRIGGER preserve_unchanged BEFORE UPDATE ON pages WHEN OLD.source = NEW.source
+                BEGIN SELECT RAISE(ABORT, 'rewrote an unchanged page'); END
+            """)
+        self.refresh()
+        self.assert_matches(pages)
+
+        original = (self.source / "a.md").stat()
+        pages["a.md"] = pages["a.md"].replace(b"A *title*", b"B *title*")
+        self.write("a.md", pages["a.md"])
+        os.utime(self.source / "a.md", ns=(original.st_atime_ns, original.st_mtime_ns))
+        (self.source / "empty.md").unlink()
+        del pages["empty.md"]
+        (self.source / 'deep/quote"é.md').rename(self.source / "moved.md")
+        pages["moved.md"] = pages.pop('deep/quote"é.md')
+        self.write("new.md", b"# New\n")
+        pages["new.md"] = b"# New\n"
+        self.refresh()
+        self.assert_matches(pages)
+        fresh = self.folder / "fresh.sqlite"
+        self.refresh(fresh)
+        self.assertEqual(self.listed(), self.listed(fresh))
+        self.assertEqual(self.contents(), self.contents(fresh))
+        for name in pages:
+            (self.source / name).unlink()
+        self.refresh()
+        self.assert_matches({})
+
+    def test_failed_refresh_leaves_the_previous_index_readable(self):
+        self.write("a.md", b"# Before\n")
+        self.write("old.md", b"# Kept\n")
+        self.refresh()
+        before = self.contents()
+        (self.source / "old.md").unlink()
+        self.write("a.md", b"# Changed\n")
+        self.write("z:invalid.md", b"# Invalid path segment\n")
+        self.assertIn("invalid path segment", self.refresh(code=2).stderr)
+        self.assertEqual(self.contents(), before)
+        (self.source / "z:invalid.md").unlink()
+        self.refresh()
+        self.assert_matches({"a.md": b"# Changed\n"})
+
+    def test_database_argument_is_a_filesystem_path(self):
+        self.write("a.md", b"# Persistent\n")
+        for name in (":memory:", "file:memory?mode=memory"):
+            with self.subTest(name=name):
+                self.refresh(name)
+                self.assertTrue((self.folder / name).is_file())
+                self.assertEqual([json.loads(line) for line in self.listed(name).splitlines()],
+                                 model({"a.md": b"# Persistent\n"}))
+
+    def test_refuses_a_foreign_database_and_leaves_it_intact(self):
+        with closing(sqlite3.connect(self.db)) as connection:
+            connection.execute("CREATE TABLE unrelated (value TEXT)")
+        before = self.db.read_bytes()
+        self.assertIn("database is not a doc_site index", self.refresh(code=2).stderr)
+        self.assertIn("database is not a doc_site index", self.run_index("list", self.db, code=2).stderr)
+        self.assertEqual(self.db.read_bytes(), before)
+
+
+class DocSiteIndexDependencyTests(unittest.TestCase):
+    def test_index_pins_its_wrapper_and_c_input_manifest(self):
+        locked = read_lock(INDEX / "crank.lock")["sqlite"]
+        self.assertEqual(locked["files"]["api.crk"], bytes_digest((SQLITE / "api.crk").read_bytes()))
+        self.assertEqual(locked["inputs"]["c-inputs.toml"], bytes_digest((SQLITE / "c-inputs.toml").read_bytes()))
+        if not NATIVE:
+            return
+        with tempfile.TemporaryDirectory() as scratch:
+            app = Path(scratch) / "applications/doc_site"
+            lib = Path(scratch) / "libraries/sqlite"
+            shutil.copytree(DOC_SITE, app)
+            shutil.copytree(SQLITE, lib)
+            with (lib / "c-inputs.toml").open("a") as manifest:
+                manifest.write("\n# Changed after locking.\n")
+            result = crank("check", app / "index/main.crk", "--target", "native", "--unlocked")
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("E802", result.stderr)
+            self.assertIn("sqlite:c-inputs.toml", result.stderr)
+
+    @unittest.skipUnless(NATIVE, "needs supported native Linux and clang")
+    def test_missing_sqlite_stops_the_index_build_but_not_the_site(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            area = Path(scratch)
+            clang = area / "clang"
+            clang.write_text('#!/bin/sh\nif [ "$1" = "-print-file-name=libsqlite3.so" ]; then\n'
+                             '    echo libsqlite3.so\n    exit 0\nfi\n'
+                             f'exec {shlex.quote(CLANG)} "$@"\n')
+            clang.chmod(0o755)
+            env = {**os.environ, "PATH": f"{scratch}{os.pathsep}{os.environ['PATH']}"}
+            result = crank("build", INDEX / "main.crk", "--target", "native", "-o", area / "index", env=env)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("E824", result.stderr)
+            self.assertIn("libsqlite3.so", result.stderr)
+            self.assertIn("libsqlite3-dev", result.stderr)
+            output = area / "site"
+            result = crank("build", DOC_SITE / "main.crk", "--target", "native", "--release", "-o", output, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            build = json.loads((output / "build.json").read_text())
+            self.assertFalse(any(entry["name"] == "sqlite3" for entry in build.get("c_inputs", [])))

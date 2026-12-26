@@ -58,6 +58,7 @@ class ModuleStore:
         self.entry = Path(entry).resolve()
         self.numbers, self.files = {self.entry: 0}, [self.entry]
         self.modules, self.named, self.permissions = {}, None, None
+        self.modules_checked = False  # whether the current request finished without a fault
         self.tasks = set()  # files parsed here that use a form of task.* or time.*
         self.keeps_calls = False  # whether the modules were checked under a table of permissions
         self._names, self.checked_names = None, ()  # now, and those that the modules were checked with
@@ -87,6 +88,7 @@ class ModuleStore:
 
     def check_modules(self):
         """The same without the ordinary check: WholeProgram with a reason when only that one can answer."""
+        self.modules_checked = False
         self.sources, self.done, self.active, self.rechecked = {}, set(), [], []
         self.parsed, self.imports, self.texts, self.targets, self.digests = {}, [], {}, {}, {}
         self.real, self.folders = {}, {}  # file, folder as spelled -> without links, for this request alone
@@ -101,7 +103,9 @@ class ModuleStore:
         """The answer once every module was checked."""
         self._whole_program_rules()
         warnings = [found for path in (*self.modules[self.entry].reach, self.entry) for found in self.modules[path].warnings]
-        return Checked([], in_source_order(warnings), self.rechecked, None)
+        checked = Checked([], in_source_order(warnings), self.rechecked, None)
+        self.modules_checked = True
+        return checked
 
     def crowded(self):
         """Whether a session should start another store: this one remembers too many files that are not in the program."""
@@ -156,8 +160,9 @@ class ModuleStore:
         """crank.lock and allow-unsafe hold for a check from the cache too: E802 and E805 send it to the whole check."""
         from crank_lang.frontend.lockfile import check_pinned
         brought = []
-        check_pinned(self.entry, self.imports, self.named, {str(path): source for path, source in self.sources.items()}, self.digests,
-                     c_inputs=brought)
+        self.lock_sha256 = check_pinned(self.entry, self.imports, self.named,
+                                        {str(path): source for path, source in self.sources.items()}, self.digests,
+                                        c_inputs=brought)
         if brought: raise WholeProgram("C interface")
 
     def _read(self, path, loader):
@@ -171,6 +176,10 @@ class ModuleStore:
         else:
             if _WHOLE.search(source) and (found := _WHOLE.search(_COMMENT.sub("", source))): raise WholeProgram(found[1])
             program = self.parsed[path] = self._parse(path)
+            if self.keep_lowered is not None and "cancel_after" in source:
+                # A deadline in one module changes the lowering of task helpers in every module.
+                from crank_lang.frontend.task_forms import _sets_deadline
+                if _sets_deadline(program): raise WholeProgram("task deadline")
             if any(_FOREIGN & node.attrs.keys() for node in program.children): raise WholeProgram("C interface")
             spellings = [(parse_import(node, loader.named_collections)[0], node.token) for node in program.children if node.kind == "import"]
         return self._follow(path, spellings, loader)
@@ -184,7 +193,9 @@ class ModuleStore:
 
     def _text(self, path):
         """(text, its digest) of a file, which is always read."""
-        held = self.held[path] = self.read_file(path)
+        # Discovery here can visit imports in a different order than the whole loader.
+        try: held = self.held[path] = self.read_file(path)
+        except (OSError, UnicodeError) as error: raise WholeProgram("source unreadable") from error
         self.digests[str(path)] = "sha256:" + held[0]
         self.sources[path], self.texts[path] = held[1:3]
         return held[1:3]

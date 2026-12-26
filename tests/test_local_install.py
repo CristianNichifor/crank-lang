@@ -188,10 +188,22 @@ print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in so
         run(*cli, 'fmt', '--check', 'main.crk')
         run(*cli, 'check', 'main.crk')
         self.assertEqual(run(*cli, 'run', 'main.crk'), b'42')
-        run(*cli, 'build', 'main.crk', '--target', 'native', '--native-artifact', 'exe', '-o', 'out')
-        exe = 'program.exe' if os.name == 'nt' else 'program'
-        self.assertEqual(run(self.root / 'out' / exe), b'42')
+        build = [*cli, 'build', 'main.crk', '--target', 'native', '--native-artifact', 'exe', '-o', 'out']
+        exe = self.root / 'out' / ('program.exe' if os.name == 'nt' else 'program')
+        run(*build)
+        self.assertEqual(run(exe), b'42')
         run(*cli, 'test', 'main.crk', '--backend', 'all')
+
+        # Keep the source length and output directory unchanged across the edit
+        # and its reversal. Both the installed compiler and the executable must
+        # see each new value, including the original one when we return to it.
+        for value in (23, 21):
+            edited = PROGRAM.replace('21 as i32', f'{value} as i32').replace('42', str(value * 2))
+            (self.root / 'main.crk').write_text(edited, encoding='utf-8')
+            run(*build)
+            expected = str(value * 2).encode()
+            self.assertEqual(run(exe), expected)
+            self.assertEqual(run(*cli, 'run', 'main.crk'), expected)
 
     @unittest.skipUnless((install.ROOT / '.git').exists(), 'installer uses the current commit')
     def test_installed_migration_walkthrough(self):

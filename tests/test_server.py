@@ -23,6 +23,11 @@ from tools.connected_stream import _listen
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures/server"
 LINUX = sys.platform == "linux"
+# A host enters the contract when its native runtime and launcher support core:server.
+SERVER_HOSTS = {"linux"}
+SERVER_SUPPORTED = sys.platform in SERVER_HOSTS
+# The fixtures wait up to 60 seconds; observable wakeups must arrive sooner.
+WAKE_TIMEOUT = 10
 NIGHTLY = os.environ.get("CRANK_NIGHTLY") == "1"
 NO_GRANT = "open: the launcher granted no listener for a server"
 HIDDEN = "variable: environment variable not set"
@@ -58,14 +63,16 @@ def compiled(name, *flags, memory_limit=None):
 
 
 def setUpModule():
-    """Each program is built once, with the address, undefined-behaviour and leak sanitizers."""
+    """Build the fixtures once, with address and undefined-behaviour sanitizers."""
     global _folder
-    if not LINUX or not shutil.which("clang"): return
+    if not SERVER_SUPPORTED or not shutil.which("clang"): return
     _folder = tempfile.TemporaryDirectory(prefix="crank-server-")
-    for name in ("lines", "echo", "probe", "polls"): BUILDS[name] = compiled(name)
-    BUILDS["plain"] = compiled("lines", "-O2")
-    # Enough for the table and the clients of the tests, too little for one answer of 8 MB.
-    BUILDS["bounded"] = compiled("lines", "-O2", memory_limit=8_000_000)
+    for name in ("lines", "probe"): BUILDS[name] = compiled(name)
+    if LINUX:
+        for name in ("echo", "polls"): BUILDS[name] = compiled(name)
+        BUILDS["plain"] = compiled("lines", "-O2")
+        # Enough for the table and the clients of the tests, too little for one answer of 8 MB.
+        BUILDS["bounded"] = compiled("lines", "-O2", memory_limit=8_000_000)
 
 
 def tearDownModule():
@@ -123,10 +130,10 @@ def until(holds):
         time.sleep(0.01)
 
 
-def stopped(case, child):
-    """Ask the program to stop, and find that it ended well and leaked nothing."""
+def stopped(case, child, timeout=LONG):
+    """Ask the program to stop and check that it exits cleanly."""
     child.send_signal(signal.SIGTERM)
-    out, _ = child.communicate(timeout=LONG)
+    out, _ = child.communicate(timeout=timeout)
     case.assertEqual((child.returncode, out), (0, b""))
 
 
@@ -169,7 +176,7 @@ class Launcher(unittest.TestCase):
         for count in ("0", "-1", "11"):
             with self.subTest(count=count): self.assertIn("--max-per-address N needs", self.refused("--max-connections", "10", "--max-per-address", count))
         self.assertIn("--max-per-address is for core:server", self.refused("--max-connections", "2", "--max-per-address", "1", source=ROOT / "tests/fixtures/listener/echo-one.crk"))
-        if LINUX:
+        if SERVER_SUPPORTED:
             for wide in ("0.0.0.0/0", "10.0.0.0/8", "127.0.0.0/7"):
                 with self.subTest(wide=wide): self.assertIn("requires --max-per-address N", self.refused("--accept-from", wide, "--max-connections", "10"))
 
@@ -180,7 +187,7 @@ class Launcher(unittest.TestCase):
     def test_the_example_of_the_reference_is_the_one_that_runs(self):
         self.assertIn("```crk\n" + (FIXTURES / "echo.crk").read_text(encoding="utf-8").strip() + "\n```\n", (ROOT / "docs/reference/server.md").read_text(encoding="utf-8"))
 
-    @unittest.skipIf(LINUX, "core:server runs here")
+    @unittest.skipIf(SERVER_SUPPORTED, "core:server runs here")
     def test_other_systems(self):
         self.assertIn("core:server runs on Linux only", self.refused("--max-connections", "9"))
 
@@ -240,25 +247,26 @@ class Launcher(unittest.TestCase):
             self.assertIn("core:listener or core:server, not both", self.refused("--max-connections", "2", source=source))
 
 
+@contextmanager
+def launched(case, *options, source=FIXTURES / "lines.crk", arguments=()):
+    launcher = subprocess.Popen([sys.executable, HOST, "--listen", "127.0.0.1:0", "--accept-from", "127.0.0.0/8", "--max-connections", "300", "--clock",
+                                 *options, source, "--", *arguments], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        line = launcher.stderr.readline()
+        found = re.fullmatch(r"crank-stream: listening on 127\.0\.0\.1:(\d+)\n", line)
+        case.assertTrue(found, line)
+        yield launcher, int(found.group(1))
+    finally:
+        if launcher.poll() is None: launcher.terminate()
+        launcher.communicate(timeout=LONG)
+
+
 @unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
 class Launch(unittest.TestCase):
     """crank-stream itself, with a signal to it."""
 
-    @contextmanager
-    def launched(self, *options, source=FIXTURES / "lines.crk", arguments=()):
-        launcher = subprocess.Popen([sys.executable, HOST, "--listen", "127.0.0.1:0", "--accept-from", "127.0.0.0/8", "--max-connections", "300", "--clock",
-                                     *options, source, "--", *arguments], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        try:
-            line = launcher.stderr.readline()
-            found = re.fullmatch(r"crank-stream: listening on 127\.0\.0\.1:(\d+)\n", line)
-            self.assertTrue(found, line)
-            yield launcher, int(found.group(1))
-        finally:
-            if launcher.poll() is None: launcher.terminate()
-            launcher.communicate(timeout=LONG)
-
     def test_the_example_of_the_design(self):
-        with self.launched(source=FIXTURES / "echo.crk") as (launcher, port), crowd(self, port, 250) as peers:
+        with launched(self, source=FIXTURES / "echo.crk") as (launcher, port), crowd(self, port, 250) as peers:
             for at, peer in enumerate(peers): peer.sendall(b"%d\n" % at)
             self.assertEqual([answer(peer) for peer in peers], [b"%d" % at for at in range(250)])
             for peer in peers: peer.close()
@@ -266,34 +274,10 @@ class Launch(unittest.TestCase):
             self.assertEqual((launcher.wait(timeout=LONG), launcher.stderr.read()), (0, ""))
             with self.assertRaises(OSError): socket.create_connection((LOCAL, port), timeout=5).close()
 
-    def test_two_signals_and_an_answer_on_its_way(self):
-        """Nothing of the answer is lost, nobody new gets in, and the exit is clean long before the program is killed."""
-        with self.launched("--stop-timeout", str(LONG)) as (launcher, port), connect(port) as slow, connect(port) as half:
-            slow.sendall(b"big 9000000\n")
-            self.assertEqual(slow.recv(1), b"b")
-            ask(half, b"x")
-            half.sendall(b"a line that beg")
-            launcher.send_signal(signal.SIGTERM)
-
-            def shut():
-                try: socket.create_connection((LOCAL, port), timeout=LONG).close()
-                except ConnectionRefusedError: return True
-                except ConnectionResetError: pass
-                return False
-            until(shut)
-            launcher.send_signal(signal.SIGINT)
-            launcher.send_signal(signal.SIGTERM)
-            half.sendall(b"an\n")
-            self.assertEqual(answer(half), b"a line that began")
-            self.assertEqual(len(answer(slow)), 8999999)
-            slow.close()
-            half.close()
-            self.assertEqual((launcher.wait(timeout=LONG), launcher.stderr.read()), (0, ""))
-
     def test_two_signals_at_the_same_moment(self):
         """The launcher finds both at once, as when it was not running for a while. The answer still goes out whole."""
         for pair in ((signal.SIGTERM, signal.SIGINT), (signal.SIGINT, signal.SIGTERM)):
-            with self.subTest(pair=pair), self.launched("--stop-timeout", str(LONG)) as (launcher, port), connect(port) as slow:
+            with self.subTest(pair=pair), launched(self, "--stop-timeout", str(LONG)) as (launcher, port), connect(port) as slow:
                 slow.sendall(b"big 9000000\n")
                 self.assertEqual(slow.recv(1), b"b")
                 launcher.send_signal(signal.SIGSTOP)
@@ -304,7 +288,7 @@ class Launch(unittest.TestCase):
                 self.assertEqual((launcher.wait(timeout=LONG), launcher.stderr.read()), (0, ""))
 
     def test_a_program_that_does_not_stop_is_killed(self):
-        with self.launched("--stop-timeout", "0.5") as (launcher, port), connect(port) as peer:
+        with launched(self, "--stop-timeout", "0.5") as (launcher, port), connect(port) as peer:
             ask(peer, b"x")
             launcher.terminate()
             self.assertEqual(launcher.wait(timeout=LONG), 128 + signal.SIGKILL)
@@ -383,31 +367,28 @@ class Grant(unittest.TestCase):
         self.assertEqual(wanted & {"socket", "socketpair", "bind", "listen", "connect", "sendto", "sendmsg", "getaddrinfo"}, set())
 
 
-@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
-class Names(unittest.TestCase):
-    """What the name of a client is worth, and which deadline is the first."""
+@unittest.skipUnless(SERVER_SUPPORTED and shutil.which("clang"), "needs a native core:server host and Clang")
+class ServerContract(unittest.TestCase):
+    """Public wait, stop, disconnect and peer-name behavior shared by native server hosts."""
 
     def probed(self, question, clients, places):
         """What the probe says to this question, and what each client got."""
         peers = []
+
+        def queued(port):
+            for _ in range(clients):
+                peer = connect(port)
+                peers.append(peer)
+                peer.sendall(b"here")
+
         try:
-            with served("probe", question, places=places, before=lambda port: peers.extend(connect(port) for _ in range(clients))) as (child, port):
-                for peer in peers: peer.sendall(b"here")
+            with served("probe", question, places=places, before=queued) as (child, _):
                 lines = said(child)
                 self.assertEqual(child.returncode, 0, lines)
                 self.assertEqual(lines[:2], [HIDDEN, f"open: {places}"])
                 return lines[2:], [read_all(peer) for peer in peers]
         finally:
             for peer in peers: peer.close()
-
-    def test_the_runtime_checks_names_and_tables_itself(self):
-        """What core:server never does: another turn, another table, a system that fails."""
-        with tempfile.TemporaryDirectory() as folder:
-            probe = Path(folder) / "table"
-            subprocess.run(["clang", "-std=c11", "-Wall", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", ROOT / "runtime/c",
-                            ROOT / "tests/support/server-table.c", "-o", probe], check=True)
-            done = subprocess.run([probe], capture_output=True, text=True, timeout=LONG)
-            self.assertEqual((done.returncode, done.stdout.splitlines()[-1]), (0, "all held"), done.stdout + done.stderr)
 
     def test_an_old_event_of_the_same_list_does_nothing(self):
         gone = "the name is not that of an open connection"
@@ -423,20 +404,101 @@ class Names(unittest.TestCase):
     def test_a_list_of_one_and_an_empty_list(self):
         self.assertEqual(self.probed("short", 3, 8)[0], ["empty list: the system cannot wait for the connections", "all three reported"])
 
-
-@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
-class Service(unittest.TestCase):
-    """The attack cases of the design against a service of lines."""
-
     def test_silent_clients_on_every_place_end_at_their_deadline(self):
         with served("lines", 2000, places=100) as (child, port):
             start = time.monotonic()
             with crowd(self, port, 100) as silent, crowd(self, port, 100) as later:
+                for peer in silent + later: peer.settimeout(WAKE_TIMEOUT)
                 for at, peer in enumerate(later): peer.sendall(b"%d\n" % at)
                 self.assertEqual([read_all(peer) for peer in silent], [b""] * 100)
                 self.assertGreater(time.monotonic() - start, 2)
                 self.assertEqual([answer(peer) for peer in later], [b"%d" % at for at in range(100)])
             stopped(self, child)
+
+    def test_a_full_table_does_not_make_the_loop_spin(self):
+        with served("lines", places=2) as (child, port), connect(port) as first, connect(port) as second:
+            ask(first, b"x")
+            ask(second, b"x")
+            with connect(port) as third:
+                third.sendall(b"third\n")
+                before = turns(first)
+                for _ in range(300): ask(second, b"x")
+                self.assertLessEqual(turns(first) - before, 700)
+                second.close()
+                self.assertEqual(answer(third), b"third")
+            first.close()
+            stopped(self, child)
+
+    def test_two_signals_and_an_answer_on_its_way(self):
+        """Nothing of the answer is lost, nobody new gets in, and the exit is clean long before the program is killed."""
+        with launched(self, "--stop-timeout", str(LONG)) as (launcher, port), connect(port) as slow, connect(port) as half:
+            slow.sendall(b"big 9000000\n")
+            self.assertEqual(slow.recv(1), b"b")
+            ask(half, b"x")
+            half.sendall(b"a line that beg")
+            launcher.send_signal(signal.SIGTERM)
+
+            def shut():
+                try: socket.create_connection((LOCAL, port), timeout=LONG).close()
+                except ConnectionRefusedError: return True
+                except ConnectionResetError: pass
+                return False
+            until(shut)
+            launcher.send_signal(signal.SIGINT)
+            launcher.send_signal(signal.SIGTERM)
+            half.sendall(b"an\n")
+            self.assertEqual(answer(half), b"a line that began")
+            self.assertEqual(len(answer(slow)), 8999999)
+            slow.close()
+            half.close()
+            self.assertEqual((launcher.wait(timeout=LONG), launcher.stderr.read()), (0, ""))
+
+    def test_wait_wakes_for_connections_data_and_stop(self):
+        with served("lines", 60000, 64, 0, places=2) as (child, port), connect(port) as first:
+            first.settimeout(WAKE_TIMEOUT)
+            self.assertEqual(ask(first, b"first"), b"first")
+            with connect(port) as later:
+                later.settimeout(WAKE_TIMEOUT)
+                self.assertEqual(ask(later, b"later"), b"later")
+                self.assertEqual(ask(first, b"again"), b"again")
+                stopped(self, child, timeout=WAKE_TIMEOUT)
+                self.assertEqual(read_all(first), b"")
+                self.assertEqual(read_all(later), b"")
+
+    def test_disconnect_releases_the_only_place(self):
+        for disconnect in ("eof", "reset"):
+            with self.subTest(disconnect=disconnect), served("lines", places=1) as (child, port), connect(port) as first:
+                first.settimeout(WAKE_TIMEOUT)
+                self.assertEqual(ask(first, b"first"), b"first")
+                with connect(port) as later:
+                    later.settimeout(WAKE_TIMEOUT)
+                    later.sendall(b"later\n")
+                    if disconnect == "eof":
+                        first.shutdown(socket.SHUT_WR)
+                        self.assertEqual(read_all(first), b"")
+                    else:
+                        reset(first)
+                    self.assertEqual(answer(later), b"later")
+                stopped(self, child, timeout=WAKE_TIMEOUT)
+
+
+@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
+class Names(unittest.TestCase):
+    """Checks for the Linux C runtime below the public server API."""
+
+    def test_the_runtime_checks_names_and_tables_itself(self):
+        """What core:server never does: another turn, another table, a system that fails."""
+        with tempfile.TemporaryDirectory() as folder:
+            probe = Path(folder) / "table"
+            subprocess.run(["clang", "-std=c11", "-Wall", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", ROOT / "runtime/c",
+                            ROOT / "tests/support/server-table.c", "-o", probe], check=True)
+            done = subprocess.run([probe], capture_output=True, text=True, timeout=LONG)
+            self.assertEqual((done.returncode, done.stdout.splitlines()[-1]), (0, "all held"), done.stdout + done.stderr)
+
+
+@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
+class Service(unittest.TestCase):
+    """The attack cases of the design against a service of lines."""
 
     def test_a_byte_now_and_then_gives_no_more_time(self):
         with served("lines", 1000) as (child, port), connect(port) as peer, connect(port) as other:
@@ -524,20 +586,6 @@ class Service(unittest.TestCase):
         self.assertGreaterEqual(needed, 1000 // 64)
         self.assertLess(needed, 2000)
 
-    def test_a_full_table_does_not_make_the_loop_spin(self):
-        with served("lines", places=2) as (child, port), connect(port) as first, connect(port) as second:
-            ask(first, b"x")
-            ask(second, b"x")
-            with connect(port) as third:
-                third.sendall(b"third\n")
-                before = turns(first)
-                for _ in range(300): ask(second, b"x")
-                self.assertLessEqual(turns(first) - before, 700)
-                second.close()
-                self.assertEqual(answer(third), b"third")
-            first.close()
-            stopped(self, child)
-
     def test_no_descriptor_left(self):
         """The door rests, the loop does not spin, and the clients at the door get in when others leave."""
         import resource
@@ -561,13 +609,15 @@ class Service(unittest.TestCase):
         import resource
         with served("lines", places=1000) as (child, port), connect(port) as first:
             ask(first, b"x")
-            free = descriptors(child)
-            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (free, 1064))
+            # Zero prevents new descriptors even if an inherited descriptor left a gap.
+            # Existing sockets still work. Restore the original limit for the retry.
+            limits = resource.prlimit(child.pid, resource.RLIMIT_NOFILE)
+            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (0, limits[1]))
             with connect(port) as second:
                 second.sendall(b"second\n")
                 before = turns(first)
                 until(lambda: turns(first) > before + 5)
-                resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (1064, 1064))
+                resource.prlimit(child.pid, resource.RLIMIT_NOFILE, limits)
                 self.assertEqual(answer(second), b"second")
 
     def test_a_program_that_always_asks_at_the_door_hears_it_again(self):
@@ -576,7 +626,9 @@ class Service(unittest.TestCase):
         with served("polls", places=100) as (child, port), connect(port) as first:
             first.sendall(b"x")
             self.assertEqual(first.recv(1), b"x")
-            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (descriptors(child), 1064))
+            # The open count can include transient files and is not the next free fd.
+            limits = resource.prlimit(child.pid, resource.RLIMIT_NOFILE)
+            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (0, limits[1]))
             with connect(port) as second:
                 second.sendall(b"y")
                 second.setblocking(False)
@@ -587,7 +639,7 @@ class Service(unittest.TestCase):
                     try: return second.recv(1) == b"y"
                     except BlockingIOError: return False
                 for _ in range(50): self.assertFalse(answered())
-                resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (1064, 1064))
+                resource.prlimit(child.pid, resource.RLIMIT_NOFILE, limits)
                 until(answered)
             first.close()
             stopped(self, child)
@@ -679,6 +731,35 @@ class Service(unittest.TestCase):
         self.assertLess(needed, 10000)
 
 
+@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")
+class ServerWork(unittest.TestCase):
+    def test_ready_peer_gets_a_turn_beside_a_pipeline_and_idle_peers(self):
+        # A one-event list makes the turn bound independent of elapsed time.
+        with served("lines", 60000, 1, places=9) as (child, port), crowd(self, port, 9) as peers:
+            busy, probe, clock, *idle = peers
+            for peer in idle + [busy, probe]:
+                self.assertEqual(ask(peer, b"here"), b"here")
+            before = turns(clock)
+            busy.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 256 * 1024)
+            child.send_signal(signal.SIGSTOP)
+            try:
+                status = Path(f"/proc/{child.pid}/status")
+                until(lambda: re.search(r"^State:\s+T", status.read_text(), re.MULTILINE))
+                # Several reads even if every read takes the fixture's full 64 KiB.
+                busy.sendall(b"more\n" * 46000)
+                probe.sendall(b"turns\n")
+            finally:
+                child.send_signal(signal.SIGCONT)
+            needed = int(answer(probe)) - before
+            self.assertGreaterEqual(needed, 1)
+            # Resuming can interrupt epoll_wait. Allow that empty turn and one
+            # turn for the first reader, followed by the probe's own turn.
+            self.assertLessEqual(needed, 3)
+            for peer in peers:
+                peer.close()
+            stopped(self, child)
+
+
 class Backends(unittest.TestCase):
     """Where no server exists the program learns it, the same way everywhere."""
 
@@ -703,7 +784,7 @@ class Backends(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("clang"), "requires Clang")
     def test_native_without_the_launcher(self):
-        self.assertEqual(self.said_on("native"), (3, [NO_GRANT.removeprefix("open: ")]) if LINUX else self.ABSENT)
+        self.assertEqual(self.said_on("native"), (3, [NO_GRANT.removeprefix("open: ")]) if SERVER_SUPPORTED else self.ABSENT)
 
     def test_a_build_with_fixed_connections_has_no_server(self):
         from crank_lang.backends.c.backend import CBackend

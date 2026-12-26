@@ -1,6 +1,7 @@
 # crank.lock hashes the exact bytes of collection and bundled sources.
 *.crk text eol=lf
 crank.lock text eol=lf
+c-inputs.toml text eol=lf
 
 # The config oracle checks exact input bytes and diagnostic offsets.
 /examples/config/*.cfg text eol=lf

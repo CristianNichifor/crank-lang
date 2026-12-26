@@ -2,6 +2,7 @@ module pages.layout
 
 import "core:bytes"
 import "crc:checksum"
+import "store_cli:limits"
 
 // A file is a row of pages of 4096 bytes. A page is written once, at the end of the file,
 // and never changed. All numbers are little-endian. Each page starts with a header:
@@ -23,9 +24,9 @@ import "crc:checksum"
 pub const PAGE: usize = 4096
 pub const HEADER: usize = 32
 pub const ROOM: usize = 4064
-pub const LONGEST_TABLE: usize = 64
-pub const LONGEST_KEY: usize = 512
-pub const LONGEST_VALUE: usize = 1048576
+pub const LONGEST_TABLE: usize = limits.LONGEST_TABLE
+pub const LONGEST_KEY: usize = limits.LONGEST_KEY
+pub const LONGEST_VALUE: usize = limits.LONGEST_VALUE
 pub const LEAF_CELL: usize = 6
 pub const INNER_CELL: usize = 6
 // A leaf cell with a value in it is at most this long, so four fit in a page.

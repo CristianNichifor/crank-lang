@@ -50,14 +50,15 @@ def host_triple():
     return f"{platform.machine().lower()}-{platform.system().lower()}"
 
 
-def portable_command(command, output):
+def portable_command(command, output, *, published=None):
     """A command without this machine in it: the tool by its name, files from the output folder."""
-    folder = str(output)
+    folders = (str(output),) if published is None or published == output else (str(output), str(published))
     words = [Path(command[0]).name]
     for word in command[1:]:
         # The number of backend jobs depends on the machine, not the output.
         if word.startswith(("-Wl,--thinlto-jobs=", "-Wl,/opt:lldltojobs=")): continue
-        word = word.replace(folder + os.sep, "").replace(folder, ".")
+        for folder in folders:
+            word = word.replace(folder + os.sep, "").replace(folder, ".")
         # A staged build names the objects it reused by the folder they came from.
         if os.sep + ".native-cache" + os.sep in word: word = word[word.index(".native-cache" + os.sep):]
         if word.startswith("-fuse-ld=") and os.sep in word:
@@ -66,7 +67,8 @@ def portable_command(command, output):
     return words
 
 
-def native_facts(output, *, tool, compile_command, links, hardening, native_artifact, optimize, native_lto):
+def native_facts(output, *, tool, compile_command, links, hardening, native_artifact, optimize, native_lto,
+                 published=None):
     """The part of the facts that only the native build knows; build() adds inputs and outputs."""
     program_only = native_artifact == "exe"
     return {
@@ -77,7 +79,7 @@ def native_facts(output, *, tool, compile_command, links, hardening, native_arti
         "native_artifact": native_artifact,
         "native_lto": native_lto,
         "compile": portable_command(compile_command, output),
-        "link": {Path(command[-1]).name: portable_command(command, output) for command in links},
+        "link": {Path(command[-1]).name: portable_command(command, output, published=published) for command in links},
         "hardening": {**asdict(hardening),
                       "compile_options": hardening.compile_options(program_only=program_only),
                       "link_options": {"library": hardening.link_options(program=False),

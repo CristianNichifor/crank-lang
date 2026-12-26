@@ -1,12 +1,11 @@
 # What works, and its limits
 
-This list goes by area and names the limit beside each capability. It was moved
-here from the roadmap on 2026-12-25 and describes the state of the
-[#290 qualification](qualification-290.md); the section on later work names what
-came after it. The [readiness checks](production-readiness.md) say how each
-claim is tested.
+The first section records capabilities from the [#290 qualification](qualification-290.md).
+The [later changes](#since-290) are a summary through #371 (`ff42617a3`). The
+[readiness checks](production-readiness.md) link the qualification matrix and the tests
+for later work.
 
-## By area
+## At the #290 qualification
 
 - [Native SIMD](../reference/simd-int.md) is enabled for hosted x86-64
   and AArch64 builds. Hosted core Direct Wasm uses SIMD128 for supported
@@ -92,7 +91,6 @@ claim is tested.
   child. On Linux, it also bounds temporary file contents for limits
   below the maximum `usize`. Linux `run_group_timeout` can terminate the
   original process group. Cleanup can take longer and helpers can leave the group.
-  `process.Children` runs several programs at once.
 - [JSON Lines](../reference/json-children.md#reading-json-lines-in-bounded-space)
   handles chunked input within a caller-supplied line buffer.
   [Decimal parsing](../reference/error-context.md) can report the byte
@@ -129,3 +127,23 @@ claim is tested.
 - Owners can be replaced in locals and taken out of fields, and `defer` works on
   storage owners (#329, #337).
 - `applications/formatter` and `applications/build_tool` are written in Crank (#328).
+- [Reference fields](../reference/stored-views.md#reference-fields) hold a
+  read-only `ref T` in a nongeneric record and require an explicit `ref place`
+  initializer (#355). Calls can lend distinct fields beside reference fields
+  while keeping the referents pinned (#366). A local read-only slice view can
+  be reassigned, with every possible source still borrowed through its last use (#366).
+- A named error result must be read (E151). `let _ =` explicitly discards it
+  where the type permits that. `for` and `==` use the traits declared in
+  `base:iter` and `base:equal`, even in projects that declare traits with those
+  same names (#367, #368). See the [migration guide](../guides/migration.md).
+- [`core:listener`](../reference/listener.md) serves up to eight clients in a
+  native program started with `crank-stream --listen` (#345). [`core:server`](../reference/server.md) serves up
+  to 10,000 connections from an explicit launcher grant on one native Linux
+  thread (#362). The [HTTP service](../../applications/http_service/README.md)
+  uses it to serve pipelined requests backed by a persistent store (#370). Its
+  store holds up to 500 items and its shared request and response buffer budget
+  is 32 MiB, with room for one small acknowledgement per client after a change.
+- The experimental [TLS client](../reference/tls.md) needs native Linux and
+  system OpenSSL 3. [`https_get`](../../applications/https_get/README.md) uses
+  a granted connection to a numeric address, a server name and explicit trust
+  roots to fetch one HTTP/1.1 response (#371).

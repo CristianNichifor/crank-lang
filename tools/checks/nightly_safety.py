@@ -65,6 +65,8 @@ GROUPS = {
                 Generator('plain_arguments', 40, 80, show=WITH_MODEL)],
     'ownership': [Generator('ownership_programs', 96, 192, ('--everywhere',), show=('--shrink',)),
                   Generator('ownership_programs', 96, 192, ('--everywhere', '--records'), show=('--shrink',), name='ownership_programs --records')],
+    'features': [Generator('feature_programs', 12, 3, ('--family', family), show=WITH_MODEL, name=family)
+                 for family in ('reassigned-views', 'trait-collisions', 'unread-errors')],
     'destruction': [Generator('destruction_programs', 8, 24, weight=3), Generator('record_programs', 2, 4)],
     'tasks': [Generator('task_sharing', 48, 48, weight=2, tasks=True), Generator('task_exits', 6, 6, tasks=True)],
     'values': [Generator('order_programs', 48, 48), Generator('closure_programs', 64, 64), Generator('arm_programs', 8, 8),

@@ -388,3 +388,25 @@ memory that is taken and given back for each request, so that a silent client ho
 - A client that is refused sees the end of our side at once, through `finish`, instead of after up to a second.
 - When memory runs out, only the client that needed it is closed. Before, the service ended.
 - `keep`, `watch` and `wait` of `core:listener` have no user in this repository now, except its tests. They stay until question 2 is answered.
+
+### HTTP work beside idle peers
+
+Three loopback samples at each size sent 1,000 sequential `GET /health` requests over one
+active connection. Sampling began after the server had accepted all idle peers. The nightly
+job measures the server's CPU time with the default native build. A local run also counted
+user-space instructions with `perf stat -e instructions:u` on a release build, enabling the
+counter only around the requests. Both runs used Linux 6.8 on x86-64 with Clang 22.1.8.
+
+| Idle peers | Child CPU µs per request, median (range) | Release instructions per request, median (range) |
+| ---: | ---: | ---: |
+| 0 | 38.9 (37.3–41.1) | 5,003.01 (5,003.00–5,003.06) |
+| 1,000 | 43.7 (37.1–48.4) | 5,014.06 (5,014.01–5,014.43) |
+| 5,000 | 43.1 (37.2–45.5) | 5,014.06 (5,014.01–5,014.58) |
+
+The release instruction count increased by 0.22% with 1,000 idle peers and stayed flat at
+5,000. Run the scheduled CPU measurement locally with the same test and environment switch.
+
+```sh
+CRANK_NIGHTLY=1 python3 -m unittest \
+  tests.test_http_service.ServiceTests.test_measure_work_per_request_with_idle_peers
+```

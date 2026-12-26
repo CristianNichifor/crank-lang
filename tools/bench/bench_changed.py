@@ -383,6 +383,7 @@ print(json.dumps(result))
 # for it. Each fixture is compared to itself across revisions, never to a
 # different payload or dispatch mode in the same revision.
 MAIN_WORKLOADS = (
+    ('bounded-streaming', 'benchmarks/bounded-streaming/main.crk', b'one\ntwo\n' * 128 + b'end', b'256 1027\n'),
     ('host-startup', 'examples/utf8-echo.crk', b'', b''),
     ('print-numbers', 'examples/numeric.crk', b'',
      b'square(12) = 144.0\nsum_to(100) = 5050\nclamp(20, 0, 10) = 10.0\n'),

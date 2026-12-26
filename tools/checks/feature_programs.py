@@ -1,0 +1,280 @@
+"""Check both sides of one source edit against independent language expectations.
+
+    python3 tools/checks/feature_programs.py --family reassigned-views --seed 0
+    python3 tools/checks/feature_programs.py --family trait-collisions --seed 1 --variant invalid
+    python3 tools/checks/feature_programs.py --family unread-errors --seeds 0:3
+
+Single-seed replay writes the program to stdout and any mismatch to stderr.
+"""
+import argparse
+from dataclasses import dataclass
+from pathlib import Path
+import random
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tools.checks import ownership_programs as programs  # noqa: E402
+
+
+@dataclass(frozen=True)
+class CrossFeatureCase:
+    source: str
+    output: str
+    invalid: str
+    diagnostic: str
+
+
+def reassigned_views(seed):
+    rng = random.Random(seed)
+    first, fill, selected, total, amount, count, tail, guard = rng.sample(range(1, 100), 8)
+    offset = rng.randrange(3)
+    paths = rng.sample(range(3), 3)
+    loan = '        lend(mut state.total, state.input, mut state.count, fn [copy rest]() { return rest[0] })'
+    program = f'''import "base:cleanup"
+import "base:mem"
+
+error Error {{ include mem.Error, Stop }}
+
+type Guard {{ id: i32 }}
+impl cleanup.Cleanup for Guard {{
+    fn cleanup(self: mut Self) {{ print("drop", self.id) }}
+}}
+
+type Input {{ amount: i32 }}
+type State {{ total: i32, input: ref Input, count: i32 }}
+
+fn note(guard: ref Guard) {{ print("defer", guard.id) }}
+
+fn lend(total: mut i32, input: ref Input, count: mut i32, read: ref fn() -> i32) {{
+    count += input.amount
+    total += read() + count
+    print("lend", total, count)
+}}
+
+fn step(path: i32) -> Error!i32 {{
+    if path == 1 {{ fail Error.Stop }}
+    return {tail}
+}}
+
+fn run(path: i32) -> Error!i32 {{
+    let outer = Guard {{ id: {guard} }}
+    defer note(ref outer)
+    mut heap = system_allocator()
+    mut before = try buffer.fill(mut heap, 3, {first})
+    mut after = try buffer.fill(mut heap, 3, {fill})
+    after[{offset}] = {selected}
+    let input = Input {{ amount: {amount} }}
+    mut state = State {{ total: {total}, input: ref input, count: {count} }}
+    mut rest = before[0..]
+    print("first", rest[0])
+    if path >= 0 {{
+        let first = Guard {{ id: {guard + 1} }}
+        let second = Guard {{ id: {guard + 2} }}
+        defer note(ref first)
+        defer note(ref second)
+        rest = after[{offset}..]
+{loan}
+        before[{offset}] = {tail}
+        if path == 0 {{ return state.total }}
+        let end = try step(path)
+        print("tail", end)
+    }}
+    return state.count
+}}
+
+fn main() {{
+    let paths = [3]i32 {{{', '.join(map(str, paths))}}}
+    for path in paths {{
+        print("run", path)
+        print("result", run(path) catch -1)
+        print("live", live_allocations())
+    }}
+}}
+'''
+    # Each invocation establishes the same loans, then takes a different exit.
+    # The returned value (or handled error) is observed after both scope exits.
+    count += amount
+    total += selected + count
+    events = []
+    for path in paths:
+        events.extend((f'run {path}', f'first {first}', f'lend {total} {count}'))
+        if path == 2:
+            events.append(f'tail {tail}')
+        events.extend((f'defer {guard + 2}', f'defer {guard + 1}', f'drop {guard + 2}', f'drop {guard + 1}',
+                       f'defer {guard}', f'drop {guard}', f'result {(total, -1, count)[path]}', 'live 0'))
+    if seed % 2:
+        invalid = program.replace(loan, f'        after[{offset}] = {tail}\n{loan}', 1)
+        diagnostic = 'E172'
+    else:
+        invalid = program.replace('mut state.count, fn', 'mut state.total, fn', 1)
+        diagnostic = 'E112'
+    return CrossFeatureCase(program, '\n'.join(events) + '\n', invalid, diagnostic)
+
+
+def trait_collisions(seed):
+    left, right, tail, offset, marker = random.Random(seed).sample(range(1, 50), 5)
+    program = f'''import "base:equal" as eq
+import "base:iter"
+
+trait Equal {{ fn equal(self: ref Self, other: ref Self) -> bool }}
+trait Iterable {{ fn start(self: ref Self) -> i32 }}
+trait MutableIterable {{ fn start(self: ref Self) -> i32 }}
+
+type Ring {{ data: [3]i32 }}
+type Spare {{ data: [3]i32 }}
+
+impl Equal for Ring {{
+    fn equal(self: ref Ring, other: ref Ring) -> bool {{ return self.data[0] == other.data[0] }}
+}}
+impl Iterable for Ring {{
+    fn start(self: ref Ring) -> i32 {{ return {marker} }}
+}}
+impl MutableIterable for Ring {{
+    fn start(self: ref Ring) -> i32 {{ return {marker + 50} }}
+}}
+
+impl eq.Equal for Ring {{
+    fn equal(self: ref Self, other: ref Self) -> bool {{ return self.data[1] == other.data[1] }}
+}}
+impl iter.Iterable for Ring {{
+    fn start(self: ref Self) -> u64 {{ return 0 }}
+    fn has_item(self: ref Self, cursor: u64) -> bool {{ return cursor < 3 }}
+    fn item(self: ref Self, cursor: u64) -> i32 {{ return self.data[cursor] }}
+    fn advance(self: ref Self, cursor: u64) -> u64 {{ return cursor + 1 }}
+}}
+impl iter.MutableIterable for Ring {{
+    fn start(self: ref Self) -> u64 {{ return 0 }}
+    fn has_item(self: ref Self, cursor: u64) -> bool {{ return cursor < 3 }}
+    fn item(self: mut Self, cursor: u64) -> mut i32 {{ return mut self.data[cursor] }}
+    fn advance(self: ref Self, cursor: u64) -> u64 {{ return cursor + 1 }}
+}}
+
+fn main() {{
+    mut a = Ring {{ data: [3]i32 {{{left}, {right}, {tail}}} }}
+    let b = Ring {{ data: [3]i32 {{{left}, {right + 1}, {tail}}} }}
+    let c = Ring {{ data: [3]i32 {{{left + 1}, {right}, {tail}}} }}
+    print("equal", a == b, Equal.equal(a, b), a == c, Equal.equal(a, c))
+    mut sum = 0
+    for x in a {{ sum += x }}
+    print("read", sum, Iterable.start(a))
+    for mut x in a {{ x += {offset} }}
+    print("write", a.data[0], a.data[1], a.data[2], MutableIterable.start(a))
+}}
+'''
+    # Equality compares the middle field, while the explicit trait compares the first.
+    output = ('equal false true true false\n'
+              f'read {left + right + tail} {marker}\n'
+              f'write {left + offset} {right + offset} {tail + offset} {marker + 50}\n')
+    trait = ('eq.Equal', 'iter.Iterable', 'iter.MutableIterable')[seed % 3]
+    invalid = program.replace(f'impl {trait} for Ring', f'impl {trait} for Spare', 1)
+    return CrossFeatureCase(program, output, invalid, 'E223')
+
+
+def unread_errors(seed):
+    threshold, gain, sentinel = random.Random(seed).sample(range(10, 100), 3)
+    ignored = threshold - 4
+    arguments = (threshold - 3, threshold - 1, threshold + 1)
+    program = f'''error Decision {{ No }}
+
+fn vote(n: i32) -> Decision!i32 {{
+    print("vote", n)
+    if n < {threshold} {{ fail Decision.No }}
+    return n + {gain}
+}}
+
+fn invoke(read: ref fn() -> i32) -> i32 {{ return read() }}
+
+fn evaluate(n: i32) -> i32 {{
+    mut kept = vote(n)
+    if n < {threshold} {{
+        let kept = vote(n + 1)
+        print("shadow", kept catch -{sentinel})
+    }}
+    kept = vote(n + 2)
+    print("stored", kept catch -{sentinel})
+    return invoke(fn [copy n]() {{
+        let closed = vote(n)
+        return closed catch -{sentinel}
+    }})
+}}
+
+fn main() {{
+    let _ = vote({ignored})
+    let inputs = [3]i32 {{{', '.join(map(str, arguments))}}}
+    for n in inputs {{ print("result", evaluate(n)) }}
+}}
+'''
+
+    def result(n):
+        return n + gain if n >= threshold else -sentinel
+
+    events = [f'vote {ignored}']
+    for n in arguments:
+        events.append(f'vote {n}')
+        if n < threshold:
+            events.extend((f'vote {n + 1}', f'shadow {result(n + 1)}'))
+        events.extend((f'vote {n + 2}', f'stored {result(n + 2)}', f'vote {n}', f'result {result(n)}'))
+    # An assignment and a read of the other binding are insufficient uses.
+    read = ('"stored", kept', '"shadow", kept', 'return closed')[seed % 3]
+    invalid = program.replace(f'{read} catch -{sentinel}', f'{read.rsplit(" ", 1)[0]} -{sentinel}', 1)
+    return CrossFeatureCase(program, '\n'.join(events) + '\n', invalid, 'E151')
+
+
+FAMILIES = {'reassigned-views': reassigned_views, 'trait-collisions': trait_collisions, 'unread-errors': unread_errors}
+CROSS_FEATURE_SEEDS = {'reassigned-views': range(2), 'trait-collisions': range(3), 'unread-errors': range(3)}
+
+
+def compare(case, backends):
+    with tempfile.TemporaryDirectory(prefix='feature-') as work:
+        code, message, typed = programs.check(case.source, work)
+        if code != 'ok':
+            return f'valid program refused with {code}: {message}'
+        for backend in backends:
+            output = programs.attempt(backend, typed, work)
+            if output != case.output:
+                return f'{backend}: {programs.difference(output, case.output)}'
+        code, message, _ = programs.check(case.invalid, work)
+        if code != case.diagnostic:
+            return f'invalid program expected {case.diagnostic}, got {code}: {message}'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--family', choices=FAMILIES, required=True)
+    seeds = parser.add_mutually_exclusive_group(required=True)
+    seeds.add_argument('--seed', type=int)
+    seeds.add_argument('--seeds', help='START:STOP')
+    parser.add_argument('--variant', choices=('valid', 'invalid'), help='source to print with --seed')
+    args = parser.parse_args()
+    generate = FAMILIES[args.family]
+    if args.seed is not None:
+        case = generate(args.seed)
+        problem = compare(case, programs.BACKENDS)
+        invalid = args.variant == 'invalid' or (not args.variant and problem and problem.startswith('invalid program'))
+        print(case.invalid if invalid else case.source, end='')
+        if problem:
+            print(problem, file=sys.stderr)
+        return int(bool(problem))
+    if args.variant:
+        parser.error('--variant requires --seed')
+    try:
+        start, stop = map(int, args.seeds.split(':'))
+    except ValueError:
+        parser.error('expected START:STOP')
+    if stop <= start:
+        parser.error('empty seed range')
+    findings = 0
+    for seed in range(start, stop):
+        problem = compare(generate(seed), programs.BACKENDS)
+        if problem:
+            print(f'FINDING seed {seed}: {problem}', flush=True)
+            findings += 1
+    print(f"{dict(accepted=stop-start, refused=stop-start)} findings {findings}")
+    return int(bool(findings))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

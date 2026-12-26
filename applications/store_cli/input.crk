@@ -1,4 +1,4 @@
-module applications.table_store.input
+module applications.store_cli.input
 
 import "base:mem"
 import "core:bytes"

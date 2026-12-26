@@ -1,0 +1,139 @@
+module applications.sqlite_store.checks
+
+import "base:c"
+import "sqlite:api"
+import "sqlite:audit"
+
+extern "C" fn sqlite3_status(operation: i32, current: MutPtr(i32), high: MutPtr(i32), reset: i32) -> i32;
+
+const MALLOC_COUNT: i32 = 9
+
+fn allocations() -> i32 {
+    mut current = [1]i32 { 0 }
+    mut high = [1]i32 { 0 }
+    unsafe {
+        let status = sqlite3_status(MALLOC_COUNT, c.pointer_of(mut current), c.pointer_of(mut high), 0)
+        assert_equal(status, 0)
+    }
+    return current[0]
+}
+
+fn bind_missing(db: ref api.Database) -> api.Error!void {
+    mut stmt = try api.prepare(db, "SELECT ?1")
+    try api.bind_blob(mut stmt, 1, "released on finalize")
+    try api.bind_blob(mut stmt, 2, "released on bind failure")
+}
+
+fn violate_unique(db: ref api.Database) -> api.Error!void {
+    mut stmt = try api.prepare(db, "INSERT INTO entries VALUES (?1)")
+    try api.bind_blob(mut stmt, 1, "exists")
+    let row = try api.step(mut stmt)
+}
+
+fn bind_code(db: ref api.Database) -> i32 {
+    bind_missing(db) catch |why| {
+        match why {
+            api.Error.Failed { code } { return code }
+            _ { return -1 }
+        }
+    }
+    return 0
+}
+
+fn step_code(db: ref api.Database) -> i32 {
+    violate_unique(db) catch |why| {
+        match why {
+            api.Error.Failed { code } { return code }
+            _ { return -1 }
+        }
+    }
+    return 0
+}
+
+fn check_failure(db: ref api.Database, sql: []u8, expected: i32) {
+    api.execute(db, sql) catch |why| {
+        match why {
+            api.Error.Failed { code } { assert_equal(code, expected) }
+            _ { assert(false) }
+        }
+        return
+    }
+    assert(false)
+}
+
+fn one_connection() -> api.Error!void {
+    mut heap = system_allocator()
+    let db = try api.open(mut heap, ":memory:", true)
+    try api.execute(db, "CREATE TABLE entries (value BLOB PRIMARY KEY)")
+    try api.execute(db, "INSERT INTO entries VALUES (x'657869737473')")
+    assert_equal(audit.live_statements(db), 0)
+
+    check_failure(db, "SELECT invalid FROM missing", 1)
+    assert_equal(audit.live_statements(db), 0)
+
+    let bind_status = bind_code(db)
+    assert_equal(bind_status, 25)
+    assert_equal(audit.live_statements(db), 0)
+
+    try api.execute(db, "BEGIN IMMEDIATE")
+    try api.execute(db, "INSERT INTO entries VALUES (x'756e636f6d6d6974746564')")
+    let step_status = step_code(db)
+    assert_equal(step_status, 19)
+    assert(api.in_transaction(db))
+    assert_equal(audit.live_statements(db), 0)
+    try api.execute(db, "ROLLBACK")
+    assert(!api.in_transaction(db))
+    assert_equal(audit.live_statements(db), 0)
+
+    mut read = try api.prepare(db, "SELECT count(*) FROM entries")
+    assert_equal(audit.live_statements(db), 1)
+    assert(try api.step(mut read))
+    assert_equal(try api.column_int(read, 0), 1)
+}
+
+fn failed_open() -> bool {
+    mut heap = system_allocator()
+    let db = api.open(mut heap, "/", true) catch |why| {
+        match why {
+            api.Error.Failed { code } { return code == 14 }
+            _ { return false }
+        }
+    }
+    return false
+}
+
+test "failed SQLite operations release statements and connections" {
+    // Let SQLite initialize any process-wide state before recording its
+    // baseline. Each connection owns actual SQLite allocations.
+    try one_connection()
+    let held = allocations()
+    for _ in 0..24 {
+        assert(failed_open())
+        assert_equal(allocations(), held)
+        try one_connection()
+        assert_equal(allocations(), held)
+    }
+}
+
+test "bound and returned blobs own their bytes independently" {
+    mut heap = system_allocator()
+    let db = try api.open(mut heap, ":memory:", true)
+    mut stmt = try api.prepare(db, "SELECT ?1, ?2")
+    mut given = try buffer.reserve(u8, mut heap, 5)
+    let bytes = [3]u8 { 'a', 0, 255 }
+    try buffer.append(mut given, bytes)
+    try api.bind_blob(mut stmt, 1, given)
+    try api.bind_blob(mut stmt, 2, "")
+    given[0] = 'b'
+    assert(try api.step(mut stmt))
+    mut read = try buffer.reserve(u8, mut heap, 3)
+    try api.column_blob(stmt, 0, mut read)
+    try api.column_blob(stmt, 1, mut read)
+    try api.reset(mut stmt)
+    assert(view(read) == view(bytes))
+    api.column_blob(stmt, 0, mut read) catch |why| {
+        assert(why == api.Error.InvalidColumn)
+        return
+    }
+    assert(false)
+}

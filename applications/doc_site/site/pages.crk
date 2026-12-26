@@ -83,14 +83,6 @@ fn address_of(site: ref Site, page: ref Page, report: mut Report, walker: mut so
     return move address
 }
 
-// The words of the first main heading, or else the name of the file.
-fn title_of(page: ref Page) -> []u8 {
-    for at in 0..page.outline.headings.len {
-        if page.outline.headings[at].level == 1 { return headings.words_of(page.outline, at) }
-    }
-    return view(page.name)
-}
-
 // The headings below the title, as a list for the reader.
 fn add_contents(out: mut Buffer(u8), page: ref Page) -> mem.Error!void {
     for at in 0..page.outline.headings.len {
@@ -116,7 +108,7 @@ pub fn write_page(site: ref Site, number: usize, report: mut Report) -> mem.Erro
     })
     mut contents = try buffer.reserve(u8, mut heap, 256)
     try add_contents(mut contents, page)
-    return fill(site, page.name, title_of(page), contents, content)
+    return fill(site, page.name, headings.title_of(page.outline, page.name), contents, content)
 }
 
 fn fill(site: ref Site, name: []u8, title: []u8, contents: []u8, content: []u8) -> mem.Error!Buffer(u8) {
@@ -161,7 +153,7 @@ pub fn write_list(site: ref Site) -> mem.Error!Buffer(u8) {
         try buffer.append(mut content, "<li><a href=\"")
         try html.url(mut content, address)
         try buffer.append(mut content, "\">")
-        try html.text(mut content, title_of(page))
+        try html.text(mut content, headings.title_of(page.outline, page.name))
         try buffer.append(mut content, "</a></li>\n")
     }
     if site.pages.len > 0 { try buffer.append(mut content, "</ul>\n") }

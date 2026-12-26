@@ -211,7 +211,7 @@ def no_trap_wasm_evidence(output, binary):
 
 def build_freestanding_native(emitter, source, manifest, compiler, output, optimize, *, no_trap=False):
     """Compile the freestanding C to one object and verify it by artifact."""
-    from crank_lang.backends.c.native_build import rule_prerequisites
+    from crank_lang.backends.c.native_build import COFF, MACHO, host_target, rule_prerequisites
     if source.count(HOSTED_MAIN) > 1:
         raise ValueError("unexpected native entry shape")
     source = source.replace(HOSTED_MAIN, "")
@@ -233,7 +233,8 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
     command = [compiler, "-std=gnu11", "-O2" if optimize else "-O1", "-ffreestanding", "-fno-builtin",
                "-nostdlib", "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
                "-Wno-unused-function", "-c", str(cfile), "-o", str(obj)]
-    if platform.system() == "Windows":
+    target = host_target()
+    if target == COFF:
         # Clang otherwise embeds the current time in the COFF header.
         command.insert(-3, "-mno-incremental-linker-compatible")
     if platform.machine().lower() in {"aarch64", "arm64"}:
@@ -241,10 +242,13 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
         command.insert(-3, "-mno-outline-atomics")
     subprocess.run(command, check=True, capture_output=True, text=True, timeout=120)
     # The Windows LLVM distribution ships the COFF tools under their LLVM names.
-    nm, objdump = ("llvm-nm", "llvm-objdump") if platform.system() == "Windows" else ("nm", "objdump")
+    nm, objdump = ("llvm-nm", "llvm-objdump") if target == COFF else ("nm", "objdump")
     undefined = subprocess.run([nm, "-u", str(obj)], check=True, capture_output=True, text=True).stdout.split()
     undefined = sorted(set(word for word in undefined if word != "U"))
-    hosted_symbols = [name for name in undefined if name not in COMPILER_ENVIRONMENT_SYMBOLS]
+    # Mach-O's C ABI prefixes external names with an underscore.
+    prefix = "_" if target == MACHO else ""
+    allowed = sorted(prefix + name for name in COMPILER_ENVIRONMENT_SYMBOLS)
+    hosted_symbols = [name for name in undefined if name not in allowed]
     if hosted_symbols:
         raise ValueError("E721: hosted symbol reachable in a native freestanding build: "
                          + ", ".join(hosted_symbols))
@@ -259,7 +263,7 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
         "command": [Path(arg).name if arg == str(cfile) or arg == str(obj) or arg == compiler else arg
                     for arg in command],
         "undefined_symbols": undefined,
-        "allowed_environment_symbols": sorted(COMPILER_ENVIRONMENT_SYMBOLS),
+        "allowed_environment_symbols": allowed,
         "trap_instructions": trap_instructions,
         "reachable_functions": (emitter.reachability or {}).get("reachable_functions"),
     }

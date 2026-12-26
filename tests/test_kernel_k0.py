@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from crank_lang.backends.c.native_build import COFF, host_target
+from crank_lang.backends.c.native_build import COFF, MACHO, host_target
 from native_fixture import temporary_library
 from tools.checks import kernel_k0_checks
 
@@ -307,6 +307,11 @@ install-name: '/usr/lib/libSystem.B.dylib'
             (output / "same.crk").write_text('export extern "C" fn same(xs: []u8, ys: []u8) -> bool { return xs == ys }\n')
             result = build(output / "same.crk", output)
             self.assertEqual(result.returncode, 0, result.stderr)
+            evidence = json.loads((output / "module.freestanding.json").read_text())
+            prefix = "_" if host_target() == MACHO else ""
+            self.assertEqual(evidence["allowed_environment_symbols"],
+                             [prefix + name for name in ("memcmp", "memcpy", "memmove", "memset")])
+            self.assertLessEqual(set(evidence["undefined_symbols"]), {prefix + "memcmp"})
             with freestanding_library(output, MEMCMP) as lib:
                 lib.same.argtypes = [ctypes.c_char_p, ctypes.c_size_t] * 2
                 lib.same.restype = ctypes.c_bool

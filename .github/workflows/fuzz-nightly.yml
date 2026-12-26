@@ -129,7 +129,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [views, records, ownership, destruction, tasks, values]
+        group: [views, records, ownership, features, destruction, tasks, values]
     env:
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'

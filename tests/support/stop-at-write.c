@@ -4,6 +4,7 @@
  *   half           a write leaves its first half, and the program is killed
  *   error          it fails with EIO, and the ones after it work again
  *   broken         it and all later ones fail with EIO
+ *   short          a write accepts half of the data and returns
  *   full           this write and all later ones find the disk full, after half of the data
  *   count          nothing happens; each one says so on standard error */
 #define _GNU_SOURCE
@@ -47,6 +48,7 @@ ssize_t write(int file, const void *data, size_t size) {
     if (file <= 2 || !reached() || is("count")) return real_write(file, data, size);
     if (is("before")) stop();
     if (is("error") || is("broken")) { errno = EIO; return -1; }
+    if (is("short")) return real_write(file, data, size > 1 ? size / 2 : size);
     if (is("full") && size < 4096) { errno = ENOSPC; return -1; }
     ssize_t written = real_write(file, data, is("after") ? size : size / 2);
     if (!is("full")) stop();

@@ -279,6 +279,21 @@ class GzipToolTests(unittest.TestCase):
             status, out, errors = self.tool(*arguments)
             self.assertTrue(status == 2 and out == b"" and errors.startswith(b"gzip_tool: usage: "), (arguments, errors))
 
+    @unittest.skipUnless(sys.platform == "linux", "needs LD_PRELOAD")
+    def test_expand_retries_a_short_write_and_cleans_up_on_failure(self):
+        stopper = build_stopper(self.folder)
+        content = random.Random(0).randbytes(150_000)
+        (self.root / "input.gz").write_bytes(gzip.compress(content, compresslevel=0))
+        output = self.root / "output"
+        command = [self.folder / "native" / PROGRAM, "expand", "input.gz", output.name]
+        for mode, status, expected in (("short:1", 0, content), ("full:1", 2, b"old")):
+            with self.subTest(mode=mode):
+                output.write_bytes(b"old")
+                run = subprocess.run(command, cwd=self.root, capture_output=True, env=stopping(stopper, mode), timeout=120)
+                self.assertEqual(run.returncode, status, run.stderr)
+                self.assertTrue(output.read_bytes() == expected)
+                self.assertFalse((self.root / "output.part").exists())
+
     def test_the_same_bytes_on_every_backend(self):
         if not shutil.which("node"): self.skipTest("needs node")
         rng = random.Random(7)

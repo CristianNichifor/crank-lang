@@ -10,25 +10,11 @@ from types import SimpleNamespace
 if __package__:
     from . import run
     from ._names import _name
-    from ._resolver import failure
+    from ._resolver import failure, system_lookup
 else:
     import run
     from _names import _name
-    from _resolver import failure
-
-
-def system_lookup(name, family):
-    # getaddrinfo has no portable cancellation API. Kill and reap the
-    # isolated worker on timeout without leaving a blocked thread behind.
-    try:
-        output = subprocess.check_output(
-            [sys.executable, '-I', Path(__file__).with_name('_resolver.py'), name, str(family)],
-            stdin=subprocess.DEVNULL, timeout=5)
-    except subprocess.TimeoutExpired:
-        return failure(5)
-    except (OSError, subprocess.CalledProcessError):
-        return failure(2)
-    return output if len(output) == 130 else failure(2)
+    from _resolver import failure, system_lookup
 
 
 def answer(frame, name, family, lookup):
