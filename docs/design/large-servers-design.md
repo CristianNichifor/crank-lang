@@ -85,8 +85,8 @@ not only a limit for each.
 open(system: Host, space: mut Allocator) -> Error!Server      // must be closed (E331)
 capacity(ref door), count(ref door) -> usize                  // places; open connections
 wait(mut door, clock, mut []Event, limit) -> Error!Turn       // Turn { count, incoming, stopping }
-accept(mut door) -> Error!Peer                                // never waits: WouldBlock, Full, Stopping
-read(mut door, peer, mut []u8) -> Error!usize                 // 0: the client ended its side; WouldBlock
+accept(mut door) -> Error!Peer                                // never waits: NotReady, Full, Stopping
+read(mut door, peer, mut []u8) -> Error!usize                 // 0: the client ended its side; NotReady
 write(mut door, peer, []u8) -> Error!usize                    // 0: the client takes nothing now
 finish(mut door, peer) -> Error!void                          // end our side, go on reading
 drop(mut door, peer)                                          // close; an old name does nothing
@@ -100,7 +100,7 @@ close(door: Server)                                           // closes everythi
 ```
 
 `Event` is `{ peer, readable, writable, expired }`. `Error` includes `mem.Error` and adds `NoGrant`, `NoBackend`, `WaitFailed`,
-`WouldBlock`, `Full`, `Stopping`, `Gone` and `Lost`.
+`NotReady`, `Full`, `Stopping`, `PeerGone` and `Lost`.
 
 ### A complete server
 
@@ -156,7 +156,7 @@ fn serve(door: mut server.Server, clock: time.Clock) -> Failure!void {
         for event in events[0..turn.count] {
             let at = server.place(event.peer)
             step(mut door, mut clients[at], event, mut block, now) catch |why| {
-                if why == Failure.WouldBlock { continue }
+                if why == Failure.NotReady { continue }
                 server.drop(mut door, event.peer)
                 let old = buffer.replace(mut clients, at, try nothing(mut heap))
             }

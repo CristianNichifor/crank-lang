@@ -17,9 +17,9 @@ pub error Error {
     NoGrant = "the launcher granted no listener for a server",
     NoBackend = "this backend cannot hold a server",
     WaitFailed = "the system cannot wait for the connections",
-    WouldBlock = "nothing is ready",
+    NotReady = "nothing is ready",
     Stopping = "the service is asked to stop",
-    Gone = "the name is not that of an open connection",
+    PeerGone = "the name is not that of an open connection",
     Lost = "the connection failed",
 }
 
@@ -148,12 +148,12 @@ fn found(door: ref Server, peer: Peer) -> usize {
     return door.used
 }
 
-/// Take one waiting client. Never waits: `WouldBlock` when nobody is there, `Full` when no
+/// Take one waiting client. Never waits: `NotReady` when nobody is there, `Full` when no
 /// place or no descriptor of the process is free, `Stopping` once the service has to stop.
 /// Nothing is watched and there is no deadline until the program says so.
 export fn accept(door: mut Server) -> Error!Peer {
     let name = ask(mut door.table, ACCEPT, 0, 0)
-    if name == -2 { fail Error.WouldBlock }
+    if name == -2 { fail Error.NotReady }
     if name == -4 { fail Error.Stopping }
     // Without a free place the next drop opens the door; without a descriptor the runtime tries again.
     if name == -3 { fail Error.Full }
@@ -168,8 +168,8 @@ export fn accept(door: mut Server) -> Error!Peer {
 export fn read(door: mut Server, peer: Peer, into: mut []u8) -> Error!usize {
     if into.len == 0 { return 0 }
     let size = host_net_serve_read(0, door.table, peer.name, mut into)
-    if size == -2 { fail Error.WouldBlock }
-    if size == -3 { fail Error.Gone }
+    if size == -2 { fail Error.NotReady }
+    if size == -3 { fail Error.PeerGone }
     if size < 0 { fail Error.Lost }
     return size as usize
 }
@@ -179,7 +179,7 @@ export fn write(door: mut Server, peer: Peer, data: []u8) -> Error!usize {
     if data.len == 0 { return 0 }
     let size = host_net_serve_write(door.table, peer.name, data)
     if size == -2 { return 0 }
-    if size == -3 { fail Error.Gone }
+    if size == -3 { fail Error.PeerGone }
     if size < 0 { fail Error.Lost }
     return size as usize
 }
@@ -187,7 +187,7 @@ export fn write(door: mut Server, peer: Peer, data: []u8) -> Error!usize {
 /// End our side after all that was written; the client can still send.
 export fn finish(door: mut Server, peer: Peer) -> Error!void {
     let done = ask(mut door.table, FINISH, peer.name, 0)
-    if done == -3 { fail Error.Gone }
+    if done == -3 { fail Error.PeerGone }
     if done != 0 { fail Error.Lost }
 }
 
@@ -233,7 +233,7 @@ export fn address(door: ref Server, peer: Peer) -> Error!net_address.Address {
     let width = host_net_serve_read(1, door.table, peer.name, mut bytes)
     if width == 4 { return net_address.Address.IPv4(net_address.IPv4Address { octets: [4]u8 { bytes[0], bytes[1], bytes[2], bytes[3] } }) }
     if width == 16 { return net_address.Address.IPv6(net_address.IPv6Address { octets: bytes }) }
-    fail Error.Gone
+    fail Error.PeerGone
 }
 
 // Report peers whose deadline has passed, in no order, in at most half of the list. They
