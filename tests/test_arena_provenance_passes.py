@@ -53,7 +53,7 @@ fn leak() -> Error!Buffer(u8) {
     }
     return try buffer(u8, mut heap, 1)
 }
-fn main() { let unused = leak() }'''
+fn main() { let _ = leak() }'''
 
 
 class Confirming(ArenaProvenance):

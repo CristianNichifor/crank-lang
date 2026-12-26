@@ -1,0 +1,48 @@
+// An error under a name is fine as long as something reads the name on some path.
+error E { Bad }
+
+fn check(x: u8) -> E!void { if x > 1 { fail E.Bad } }
+fn half(x: u8) -> E!u8 {
+    if x % 2 != 0 { fail E.Bad }
+    return x / 2
+}
+fn say(what: str) { print("end", what) }
+
+fn first(x: u8, loud: bool) -> E!u8 {
+    let kept = half(x)
+    if loud { print("kept", kept catch 99) }
+    return 1
+}
+fn later(x: u8) -> E!void {
+    let ok = check(x)
+    print("cleaned up")
+    return ok
+}
+fn deferred(x: u8) {
+    let kept = half(x)
+    defer say(if_bad(kept))
+    print("body")
+}
+fn if_bad(kept: E!u8) -> str {
+    let _ = kept catch { return "bad" }
+    return "good"
+}
+
+fn apply(run: ref fn(u8) -> u8, x: u8) -> u8 { return run(x) }
+
+fn main() {
+    let _ = check(3)
+    print(first(4, true) catch 0, first(5, false) catch 0)
+    later(3) catch { print("passed on") }
+    deferred(3)
+    mut last = half(8)
+    for i in 0..3 {
+        let now = last catch 100
+        print(i, now)
+        last = half(now)
+    }
+    print(apply(fn [](x: u8) -> u8 {
+                let kept = half(x)
+                return kept catch 7
+            }, 3))
+}

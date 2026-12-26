@@ -145,8 +145,10 @@ def must_consume_predicate(checker, records):
     must_consume.leaks_on_try = leaks_on_try
     return must_consume
 
-def names_used(node):
-    """Every name a statement reads, including those in nested blocks and deferred calls."""
+def names_used(node, targets=True):
+    """Every name a statement reads, including those in nested blocks and deferred calls.
+
+    With targets, also a name that an assignment sets whole."""
     found=set(); stack=[node]; seen=set()
     while stack:
         n=stack.pop()
@@ -155,7 +157,7 @@ def names_used(node):
         if isinstance(n,list): stack.extend(n); continue
         if not isinstance(n,Node): continue
         if n.kind=="name": found.add(n.value)
-        stack.extend(n.children)
+        stack.extend(n.children if targets or n.kind!="assign" or n.children[0].kind!="name" else n.children[1:])
         stack.extend(v for v in n.attrs.values() if isinstance(v,(list,Node)))
         if isinstance(n.attrs.get("fields"),dict): stack.extend(n.attrs["fields"].values())
     return found
@@ -460,6 +462,10 @@ class Ownership:
         for index,n in enumerate(body):
             if n.kind=="bind":
                 borrowed = n.attrs.get("borrow_alias", False)
+                if n.attrs["resolved"].name=="error" and n.value!="_" and not n.value.startswith("@") \
+                        and not any(n.value in names_used(later,targets=False) for later in body[index+1:]):
+                    raise Fault("E151",f"{n.value!r} holds an error that nothing looks at",n.token,
+                                "Use try or catch. To ignore the error on purpose, write let _ = instead.")
                 if self.has_drop is not None and not borrowed and self.has_drop(n.attrs["resolved"]) \
                         and not any(n.value in names_used(later) for later in body[index+1:]):
                     if n.value.startswith("@"):  # the compiler named it: the value of a match of which every arm is _

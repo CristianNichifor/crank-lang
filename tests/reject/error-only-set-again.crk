@@ -1,0 +1,8 @@
+// expect: E151
+// Setting a name again does not read it.
+error E { Bad }
+fn check(x: u8) -> E!void { if x > 1 { fail E.Bad } }
+fn main() {
+    mut last = check(1)
+    last = check(3)
+}
