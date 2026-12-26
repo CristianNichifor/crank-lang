@@ -442,7 +442,8 @@ class WholeOrder(unittest.TestCase):
                 self.assertLessEqual(set(re.findall(r'uni_(?:type|cfn)_\w+', declaration)) - {name}, set(placed))
                 placed.append(name)
 
-    def test_the_trait_of_a_loop_does_not_follow_the_numbers_of_modules(self):
+    def test_traits_of_one_name_do_not_follow_the_numbers_of_modules(self):
+        """A loop means the trait of base:iter, also beside two others of that name."""
         trait = '''pub trait Iterable {
     fn start(self: ref Self) -> usize
     fn has_item(self: ref Self, cursor: usize) -> bool
@@ -455,8 +456,8 @@ class WholeOrder(unittest.TestCase):
     fn item(self: ref Few, cursor: usize) -> i32 { return 7 }
     fn advance(self: ref Few, cursor: usize) -> usize { return cursor + 1 }
 '''
-        main = ('type Few { n: i32 }\nimpl left.Iterable for Few {\n' + methods % 1 + '}\nimpl right.Iterable for Few {\n' + methods % 2
-                + '}\nfn main() { let few = Few { n: 1 } for x in few { print(x) } }\n')
+        main = ('import "base:iter"\ntype Few { n: i32 }\nimpl iter.Iterable for Few {\n' + methods % 3 + '}\nimpl left.Iterable for Few {\n' + methods % 1 + '}\nimpl right.Iterable for Few {\n' + methods % 2
+                + '}\nfn main() { let few = Few { n: 1 } for x in few { print(x) } print(left.Iterable.has_item(few, 1), right.Iterable.has_item(few, 1)) }\n')
         imports = ['import "left:walk" as left\n', 'import "right:walk" as right\n']
         with tempfile.TemporaryDirectory() as folder:
             made = []

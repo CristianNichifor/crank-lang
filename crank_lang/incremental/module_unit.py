@@ -11,7 +11,7 @@ import re
 from crank_lang.frontend.frontend import Fault, Node, StaticTable, Token, Ty, entry_place, is_host, _ERROR_INCLUDE_PARSED, _ERROR_TEXT_PARSED, _NATIVE_ONLY_SPELLINGS, _TASK_FORMS_PARSED
 from crank_lang.frontend.error_handlers import TEXT_INTRINSICS
 from crank_lang.frontend.modules import ModuleLoader, trait_module, _BUNDLED_FOLDERS
-from crank_lang.frontend.traits import impl_self_type, meant_trait
+from crank_lang.frontend.traits import impl_self_type
 from crank_lang.ir.ir import _lower_owned_fresh
 from crank_lang.ir.stable_names import StableNames
 from crank_lang.semantics.affine import Affine
@@ -94,7 +94,6 @@ class CheckedModule(PlainData):
         self.calls = {}                         # host_uses.module_calls, under a table of permissions
         self.tasks = False                      # whether it uses a form of task.* or time.*
         self.makes_arenas = self.asks_arenas = False  # for the arenas of tasks, module_store._whole_program_rules
-        self.meant = []                         # [trait, type, name of the trait] of the impls that a loop or == can mean, by spelling
         self._digests, self._declarations = {}, {}
 
     def check(self, unit, permissions):
@@ -103,10 +102,6 @@ class CheckedModule(PlainData):
         names = program.attrs["module_names"]
         self.names, self.files = StableNames((*names[:unit.number], "", *names[unit.number + 1:])), [str(file) for file in unit.files]
         self.nodes = {node.value: node for node in program.children if node.kind in DECLARATIONS and node.attrs.get("module_id") == unit.number}
-        full = StableNames(names).text  # compared with those of other modules
-        found = {(name, full(impl_self_type(node).name), full(node.attrs["trait_impl"][0])) for node in self.nodes.values()
-                 if "trait_impl" in node.attrs and (name := meant_trait(node.attrs["trait_impl"][0]))}
-        self.meant = sorted(map(list, found))
         # No module imports the entry. The checker writes into the nodes, so the forms are made before it runs.
         if unit.number: self._declare(unit)
         if unit.store.keep_lowered: program.attrs["first_closure"] = (unit.number + 1) << 32  # program_join.py
@@ -353,8 +348,7 @@ class ModuleUnit(ModuleLoader):
             left = []
             for name, (trait, holder) in waiting:
                 # A trait of base: may be meant by an operator, a loop or the end of a scope, without its name.
-                # So may one of the program that is spelled as those of a loop or ==.
-                wanted = trait in found or self._shipped(trait) or meant_trait(trait) is not None
+                wanted = trait in found or self._shipped(trait)
                 if wanted and holder is not None: wanted = all(held in found for held in holder if held in owner)
                 if wanted: pending.append(name)
                 else: left.append((name, (trait, holder)))

@@ -1,0 +1,19 @@
+// expect: E223
+// A loop means the Iterable of base:iter, never one that the program declares.
+trait Iterable {
+    fn start(self: ref Self) -> u64
+    fn has_item(self: ref Self, cursor: u64) -> bool
+    fn item(self: ref Self, cursor: u64) -> i32
+    fn advance(self: ref Self, cursor: u64) -> u64
+}
+type Ring { data: [4]i32 }
+impl Iterable for Ring {
+    fn start(self: ref Ring) -> u64 { return 0 }
+    fn has_item(self: ref Ring, cursor: u64) -> bool { return cursor < 4 }
+    fn item(self: ref Ring, cursor: u64) -> i32 { return self.data[cursor] }
+    fn advance(self: ref Ring, cursor: u64) -> u64 { return cursor + 1 }
+}
+fn main() {
+    let r = Ring { data: [4]i32 {1, 2, 3, 4} }
+    for x in r { print(x) }
+}

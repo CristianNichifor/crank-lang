@@ -207,7 +207,7 @@ class Step:
     size: int       # bytes written
 
 
-_CARRIED = ("source", "spellings", "targets", "reach", "direct", "warnings", "warned", "tasks", "makes_arenas", "asks_arenas", "meant")
+_CARRIED = ("source", "spellings", "targets", "reach", "direct", "warnings", "warned", "tasks", "makes_arenas", "asks_arenas")
 
 
 class ParallelStore(ScheduledStore):
