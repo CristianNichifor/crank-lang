@@ -139,24 +139,30 @@ fn main() {
         side = "fn helper() -> i32 { return 7 }\npub fn other() -> i32 { return helper() }\n"
         signature = lib.replace("adjust(value: i32)", "adjust(value: i32, offset: i32)").replace(
             "return value + 1", "return value + offset")
+        generic = signature.replace("Read.read(item) + 1", "Read.read(item) + 4")
+        implementation = "impl Read for Item { fn read(self: ref Self) -> i32 { return self.n + 9 } }\n"
+        trait_body = generic.replace("self.n + 1", "self.n + 9")
+        caller = main.replace("ref item))", "ref item), 5)")
         allowed = '[permissions]\nproject = ["output"]\n'
         steps = (
             ("initial", {"main.crk": main, "lib.crk": lib, "side.crk": side}, "in-place", None),
             ("private body", {"side.crk": side.replace("return 7", "return 8")}, "keep-times", None),
             ("public signature", {"lib.crk": signature}, "replace", "E108"),
-            ("repair caller", {"main.crk": main.replace("ref item))", "ref item), 5)")}, "replace", None),
-            ("generic body", {"lib.crk": signature.replace("Read.read(item) + 1", "Read.read(item) + 4")}, "in-place", None),
-            ("trait implementation", {"lib.crk": lib.replace("self.n + 1", "self.n + 9"), "main.crk": main}, "replace", None),
+            ("repair caller", {"main.crk": caller}, "replace", None),
+            ("generic body", {"lib.crk": generic}, "in-place", None),
+            ("trait body", {"lib.crk": trait_body}, "replace", None),
+            ("remove trait implementation", {"lib.crk": trait_body.replace(implementation, "")}, "in-place", "E223"),
+            ("restore trait implementation", {"lib.crk": trait_body}, "replace", None),
             ("delete import", {"side.crk": None}, "in-place", "E202"),
             ("restore import", {"side.crk": side}, "replace", None),
             ("allow output", {"crank.toml": allowed}, "in-place", None),
             ("deny output", {"crank.toml": allowed.replace('"output"', '')}, "replace", "E410"),
             ("restore output", {"crank.toml": allowed}, "replace", None),
-            ("broken sources", {"main.crk": main.replace("main()", "main(")}, "in-place", "E002"),
+            ("broken sources", {"main.crk": caller.replace("main()", "main(")}, "in-place", "E002"),
             ("same broken sources", {}, "in-place", "E002"),
-            ("repaired sources", {"main.crk": main}, "replace", None),
+            ("repaired sources", {"main.crk": caller}, "replace", None),
             ("parse fault precedes unreadable import", {"lib.crk": "fn broken( {", "side.crk": "// \udcff\n"}, "replace", "E002"),
-            ("original sources", {"lib.crk": lib, "side.crk": side, "crank.toml": None}, "in-place", None),
+            ("original sources", {"main.crk": main, "lib.crk": lib, "side.crk": side, "crank.toml": None}, "in-place", None),
         )
         for store_type in (ModuleStore, ScheduledStore):
             folder = self.folder / store_type.__name__
