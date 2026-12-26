@@ -660,6 +660,18 @@ class InProcessTests(unittest.TestCase):
             self.assertNotIn("documentation", help["signatures"][0])
             self.assertEqual(help["activeParameter"], 1)
 
+    def test_signature_help_reads_a_local_declaration_for_a_new_call(self):
+        fixed = "fn sum(value: i32) -> i32 { return value }\nfn main() {}\n"
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, fixed)
+            broken = fixed.replace("value: i32", "value: u32").replace("-> i32", "-> u32").replace("{}", "{ sum(")
+            document = {"textDocument": {"uri": uri}}
+            server.handle({"method": "textDocument/didChange", "params": {
+                **document, "contentChanges": [{"text": broken}]}})
+            result = server.handle({"method": "textDocument/signatureHelp", "params": {
+                **document, "position": {"line": 1, "character": len("fn main() { sum(")}}})
+            self.assertEqual(result["signatures"][0]["label"], "fn sum(value: u32) -> u32")
+
     def test_inferred_effects_are_lazy_shared_and_refreshed_with_the_buffer(self):
         from crank_lang.ir.ir import lower
 
