@@ -31,6 +31,9 @@ values in resolver order. There is no port, TCP connection or permission
 to dial. A supervisor that needs a connection must grant a numeric peer
 independently in another launch. For pinned records without OS resolution,
 see [named TCP destinations](../../tools/connected_stream/names.md).
+The [direct stream launcher](../../tools/connected_stream/README.md#resolve-a-direct-connection)
+can use the same resolver worker to select a preconnected socket from a
+separately granted set of numeric destinations.
 
 The supervisor chooses one ASCII name with the same label rules as
 pinned records. Comparison ignores ASCII case. A different family,

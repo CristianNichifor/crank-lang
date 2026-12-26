@@ -769,6 +769,71 @@ class ClientTests(unittest.TestCase):
         with ThreadPoolExecutor(4) as pool:
             for _ in pool.map(one, jobs): pass
 
+    def test_the_example_resolves_a_granted_name(self):
+        # Use the supervisor's real answer encoding and a controlled OS resolver.
+        launcher = """
+import socket
+from unittest.mock import patch
+from tools.connected_stream import _resolved, _resolver, run
+
+def records(name, port, family, kind):
+    assert (name, port, family, kind) == ('echo.test.', None, socket.AF_INET, socket.SOCK_STREAM)
+    return [(family, kind, 0, '', (host, 0)) for host in ('192.0.2.1', '127.0.0.1')]
+
+def supervised_lookup(name, family, *, timeout):
+    assert 0 < timeout <= 30
+    return _resolver.lookup(name, family)
+
+with patch.object(socket, 'getaddrinfo', records), patch.object(_resolved, 'system_lookup', supervised_lookup):
+    raise SystemExit(run.main())
+"""
+        names, requests = [], []
+        settings = self.authority.server(protocols=['http/1.1'])
+        settings.set_servername_callback(lambda _, name, __: names.append(name))
+        page = b'granted page'
+        request = b'GET /a?b HTTP/1.1\r\nHost: Echo.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+
+        def talk(it):
+            requests.append(it.exactly(len(request)))
+            it.write(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % len(page) + page)
+            it.goodbye()
+
+        with socket.create_server(('127.0.0.1', 0)) as listener:
+            listener.settimeout(SECONDS)
+            argv = [sys.executable, '-c', launcher, '--direct', '--resolve', f'Echo.test:{listener.getsockname()[1]}',
+                    '--allow-address', '127.0.0.1', '--resolve-attempts', '1', '--clock',
+                    '--files', self.folder.path / 'ca', '--allow-c', 'tls',
+                    ROOT / 'applications/https_get/main.crk', '--', '/a?b', 'root.pem']
+            with subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    server = Server(settings, talk)
+                    server.here.close()
+                    server.there.close()
+                    server.here = listener.accept()[0]
+                    server.here.settimeout(SECONDS)
+                    server.start()
+                    out, err = child.communicate(timeout=SECONDS)
+                finally:
+                    if child.poll() is None: child.kill()
+                    child.communicate()
+                server.join(SECONDS)
+            self.assertEqual((child.returncode, out, err), (0, page, b''))
+            self.assertEqual(names, ['Echo.test'])
+            self.assertEqual(requests, [request])
+
+            argv[3:3] = ['--timeout', '0.5']
+            with subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    with listener.accept()[0]:
+                        out, err = child.communicate(timeout=SECONDS)
+                finally:
+                    if child.poll() is None: child.kill()
+                    child.communicate()
+            self.assertEqual((child.returncode, out), (1, b''))
+            self.assertIn(b'resolved stream exceeded --timeout', err)
+
     def test_the_declarations_match_the_headers(self):
         self.folder.write('all.h', ''.join(f'#include <{name}.h>\n' for name in ('openssl/ssl', 'openssl/err', 'openssl/pem', 'openssl/x509v3', 'string')))
         if subprocess.run([CLANG, '-fsyntax-only', '-w', self.folder.path / 'all.h'], capture_output=True, timeout=60).returncode:
