@@ -21,13 +21,13 @@ fn next(door: mut server.Server, clock: time.Clock) -> server.Error!server.Peer 
     let end = time.now(clock) + time.from_seconds(10)
     while true {
         let peer = server.accept(mut door) catch |why| {
-            if why != server.Error.WouldBlock or time.now(clock) > end { fail why }
+            if why != server.Error.NotReady or time.now(clock) > end { fail why }
             let turn = try server.wait(mut door, clock, mut events, time.from_seconds(1))
             continue
         }
         return peer
     }
-    fail server.Error.WouldBlock
+    fail server.Error.NotReady
 }
 
 // Two clients are ready in one list. The first event closes both and takes a third into the

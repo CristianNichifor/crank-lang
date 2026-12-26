@@ -47,7 +47,7 @@ fn serve(door: mut server.Server, clock: time.Clock) -> Failure!void {
         for event in events[0..turn.count] {
             let at = server.place(event.peer)
             step(mut door, mut clients[at], event, mut block, now) catch |why| {
-                if why == Failure.WouldBlock { continue }
+                if why == Failure.NotReady { continue }
                 server.drop(mut door, event.peer)
                 let old = buffer.replace(mut clients, at, try nothing(mut heap))
             }

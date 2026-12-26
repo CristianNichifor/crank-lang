@@ -2251,7 +2251,7 @@ sees it, and at most N connections, 1 to 8, are open at once.
   serve and which must be consumed. `keep` moves it into the table of the listener and
   gives a copyable `Peer`; `read`, `write`, `close_peer`, `watch`, `wait` and `release`
   take the listener and the name. A name that is closed, released, reused or made by
-  `nobody()` is `Gone`.
+  `nobody()` is `PeerGone`.
 - A `Listener` must be consumed by `listener.close`, which also closes what it keeps.
 - The permission is `listen`, beside `network`.
 - Native builds only. The interpreter and both Wasm backends give `Unavailable` from
@@ -2269,7 +2269,7 @@ socket, binds, listens or connects.
   allocator; nothing is allocated later. A `Server` must be consumed by `server.close`,
   which also closes every connection. `NoGrant` without the grant, `OutOfMemory` without room.
 - `accept` gives a copyable `Peer`, which cannot be made outside the module (E206). `read`, `write`,
-  `finish` and `address` take the server and the name; after `drop` the name is `Gone` for good, also
+  `finish` and `address` take the server and the name; after `drop` the name is `PeerGone` for good, also
   while its place has another client. `drop`, `watch` and `deadline` ignore such a name.
 - `wait` reports watched peers that are ready and peers whose deadline has passed, each at most once, whether
   a client is at the door, and whether the service has to stop. SIGTERM and SIGINT ask it to stop between

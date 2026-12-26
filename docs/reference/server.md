@@ -64,7 +64,7 @@ fn serve(door: mut server.Server, clock: time.Clock) -> Failure!void {
         for event in events[0..turn.count] {
             let at = server.place(event.peer)
             step(mut door, mut clients[at], event, mut block, now) catch |why| {
-                if why == Failure.WouldBlock { continue }
+                if why == Failure.NotReady { continue }
                 server.drop(mut door, event.peer)
                 let old = buffer.replace(mut clients, at, try nothing(mut heap))
             }
@@ -102,8 +102,8 @@ before: `time.monotonic(system)`, `os.args(system, ..)`, a folder of `system.fil
 | --- | --- |
 | `server.open(move system, mut allocator) -> Error!Server` | takes the listener and allocates the table. The server must be closed (E331). `NoGrant`, `NoBackend`, `OutOfMemory` |
 | `server.wait(mut door, clock, mut events, limit) -> Error!Turn` | waits for at most `limit`; see below |
-| `server.accept(mut door) -> Error!Peer` | takes one client and never waits. `WouldBlock`: nobody is there. `Full`: no place or no descriptor is free. `Stopping` |
-| `server.read(mut door, peer, mut into) -> Error!usize` | one read of at most 64 KiB; 0 on a nonempty slice means that the client ended its side. `WouldBlock` |
+| `server.accept(mut door) -> Error!Peer` | takes one client and never waits. `NotReady`: nobody is there. `Full`: no place or no descriptor is free. `Stopping` |
+| `server.read(mut door, peer, mut into) -> Error!usize` | one read of at most 64 KiB; 0 on a nonempty slice means that the client ended its side. `NotReady` |
 | `server.write(mut door, peer, data) -> Error!usize` | one write of a prefix; 0 means that the client takes nothing now |
 | `server.finish(mut door, peer) -> Error!void` | ends our side after all that was written; the client can still send |
 | `server.drop(mut door, peer)` | closes the connection and frees its place |
@@ -141,7 +141,7 @@ When the system cannot watch the door at all, `open` gives `WaitFailed`.
 ## Names
 
 A `Peer` is a small value that can be copied. It gives no access without the server, and cannot be made
-outside `core:server` (E206). After `drop` its name is dead: `read`, `write`, `finish` and `address` give `Gone`, and `drop`, `watch` and
+outside `core:server` (E206). After `drop` its name is dead: `read`, `write`, `finish` and `address` give `PeerGone`, and `drop`, `watch` and
 `deadline` do nothing. This also holds for an event later in the same list, and when the place has a new client. A name never
 comes back.
 
@@ -151,7 +151,7 @@ about the client in its own table.
 
 The runtime checks this, not the library: the sockets are in the table, but only `runtime/c/c_server_runtime.h` reads one. Each call hands it the
 table and the whole name. It compares the name with the place, and the table with the address where it was made. A mistake in
-`core/server.crk` therefore gives `Gone` or `Lost`, not the socket of another client.
+`core/server.crk` therefore gives `PeerGone` or `Lost`, not the socket of another client.
 
 ## Memory
 
