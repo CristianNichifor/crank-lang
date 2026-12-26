@@ -5,8 +5,8 @@ An optional native command-line store with the same keys, values, and batch form
 Crank command parsing, line reading, and result formatting with table_store.
 
 Build on Linux x86-64 or ARM64 with the SQLite 3 development library installed
-(`libsqlite3-dev` on Debian or Ubuntu). The app-local C input manifest requests
-`libsqlite3.so.0` and the lock pins its declaration. SQLite 3.45.1 was used for the
+(`libsqlite3-dev` on Debian or Ubuntu). The [SQLite wrapper](../../libraries/sqlite/README.md)
+requests `libsqlite3.so.0` through its C input manifest, which the app's lock pins. SQLite 3.45.1 was used for the
 tests below.
 
 ```sh
@@ -44,20 +44,10 @@ table_store file use different formats. Use `dump` and `batch` to move data betw
 
 ## Native lifetimes
 
-The database owner closes its connection during cleanup. Each prepared statement owns
-its SQLite handle and holds a checked reference to its database until finalization. A
-failed open closes even a partial handle. Batch and lookup reuse prepared statements.
-Reset clears their current bindings, and finalization releases any remaining bindings.
-SQLite owns a copy of each bound
-BLOB, with its destructor supplied by Crank. The destructor can call `sqlite3_free`
-during a synchronous SQLite call on the same thread. This adapter does not register
-asynchronous or cross-thread callbacks.
-
-A SQLite row is valid only until an operation on its statement invalidates it. The
-adapter copies each returned BLOB into Crank-owned output while the row is current.
-No SQLite row view crosses the `unsafe` block. SQLite performs file operations through
-its native library, outside Crank's portable file grants. The application opens only
-the filename chosen by the user and supplies its own SQL with bound values.
+The [shared wrapper](../../libraries/sqlite/README.md#ownership) describes connection and statement
+ownership, bound values, copied row bytes, and the cleanup callback. Batch and lookup reuse prepared
+statements. SQLite performs file operations through its native library. The application opens the filename
+chosen by the user and supplies its own SQL with bound values.
 
 ## Verification
 
