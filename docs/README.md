@@ -377,6 +377,7 @@ What is complete, what is missing and how Crank compares.
 Experiments and their measurements.
 
 - [Borrowed access and explicit copying](reports/borrowing-benchmark.md)
+- [KV private edits through hosted C](reports/private-edit-c-profile.md)
 - [Small compiler-style workload](reports/compiler-workload.md)
 - [Arena configuration parser](reports/config-arena.md)
 - [Configuration format](reports/config-format.md)

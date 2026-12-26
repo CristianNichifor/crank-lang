@@ -2,11 +2,11 @@
 
 Status: partly built.
 
-- Built: slices 1 (#315), 1b (#316), 3 (#322) and 4 (#323). Slices 3 and 4 are off by default and
-  serve no command. Edits of `crank check --watch` (#324) and of the language server (#327, #333)
+- Built: slices 1 (#315), 1b (#316), 3 (#322) and 4 (#323). Hosted Linux builds can opt into
+  [incremental builds on save](../guides/compiler-guide.md#build-on-every-save). Edits of `crank check --watch` (#324) and of the language server (#327, #333)
   are answered from the module store.
 - Not built: slice 5, the removal of the old sessions, and slice 2, whose prototype missed its bar.
-  The 200 ms goal is missed on two of three edits of kv (section 8).
+  Two of three KV edits exceeded 200 ms in the [latest profile](../reports/private-edit-c-profile.md).
 
 Agreed 2026-12-24. This continues slices F and G of [module
 interfaces](module-interfaces-design.md). Measurements are for commit 6ef25560. Those of the

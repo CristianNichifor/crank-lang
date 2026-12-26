@@ -53,8 +53,9 @@ with up to eight clients.
 
 Nongeneric records can hold [shared reference fields](docs/reference/stored-views.md#reference-fields)
 since #355. A call can lend a field beside a disjoint reference field since #366.
-The formatter and build tool provide call sites for evaluating how far those rules can
-simplify parameter lists.
+The [formatter and build tool measurements](docs/design/reference-field-applications.md)
+show where concrete reference fields simplify calls. Neither program needed a generic
+reference field. Revisit that extension when two real call sites require it.
 
 Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-design.md),
 [text for enum variants](docs/design/enum-text-design.md), and a keyed hash for `core:map`
@@ -64,8 +65,10 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 1. Workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
    ([baseline](#application-performance)).
-2. The check of an edited module, which keeps two edits of kv over the 200 ms goal
-   ([private edits](docs/design/private-edit-design.md), section 8).
+2. Rechecking imported map and sort functions in an edited module. Two of the
+   three [KV edits](docs/reports/private-edit-c-profile.md) still missed the 200 ms
+   goal through C emission. [Incremental builds on save](docs/guides/compiler-guide.md#build-on-every-save)
+   are opt-in on hosted Linux.
 3. `restrict` on `mut` slices, only when a benchmark loses to C and the cause is that
    Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
    on eight programs, each built as one C unit
