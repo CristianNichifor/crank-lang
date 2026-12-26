@@ -192,6 +192,32 @@ class RoundTests(unittest.TestCase):
         self.assertEqual([(found.status, found.incremental) for found in watch.rounds], [(0, True), (0, True)])
         self.compare()
 
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_incremental_build_discards_a_program_when_a_source_is_deleted_during_linking(self):
+        watch = Script(self.entry, self.out, [], incremental=True)
+        lib = self.folder / "lib.crk"
+        real = backend._link_reusing
+
+        def delayed(*arguments, **options):
+            result = real(*arguments, **options)
+            lib.unlink()
+            return result
+
+        watch.round(1, set())
+        previous_c = (self.out / "module.c").read_bytes()
+        lib.write_text(LIB.replace("+ 1", "+ 2"))
+        with mock.patch.object(backend, "_link_reusing", delayed): watch.round(2, {str(lib)})
+        self.assertEqual([found.status for found in watch.rounds], [0, 1])
+        status, _, errors = ordinary("build", "--target", "native", "--native-artifact", "exe", self.entry)
+        self.assertEqual((status, watch.rounds[-1].errors), (1, errors))
+        self.assertEqual((self.out / "module.c").read_bytes(), previous_c)
+        self.assertEqual(printed(self.out), ["42"])
+
+        lib.write_text(LIB.replace("+ 1", "+ 3"))
+        watch.round(3, {str(lib)})
+        self.assertEqual(watch.rounds[-1].status, 0)
+        self.assertEqual(printed(self.out), ["44"])
+
     def test_a_source_that_is_another_one_only_while_it_is_read(self):
         note, turns = check_watch.Files.note, []
         def noted(files, path):
