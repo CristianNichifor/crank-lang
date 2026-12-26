@@ -10,14 +10,13 @@ release builds and Valgrind 3.22.0.
 
 ## Changes at call sites
 
-The formatter's `Code` borrows the two buffers returned by the scanner. This
-replaces two named slice conversions at parser construction with one named
-`Code` value and preserves existing token and comment access paths. Layout
-takes its two slices where it uses them. The parser and tree constructors and
-the layout pass take `ref Code`, removing three by-value arguments per formatted
-file. The tree still stores one copy of the metadata. On native64, `Code` goes
-from 48 to 32 bytes and `Parser` from 136 to 120 bytes. Neither version copies
-token or comment contents at those call sites.
+The formatter's `Code` carries a token slice for frequent parser accesses
+and a reference to the scan's comment buffer. Only layout converts comments
+to a slice. The parser and tree constructors take `ref Code`, removing two
+by-value arguments per formatted file. The tree stores one copy of the metadata,
+and layout takes `Code` by value before unpacking its slices once for the loop.
+On native64, `Code` goes from 48 to 40 bytes and `Parser` from 136 to 128
+bytes. Neither version copies token or comment contents at those call sites.
 
 The build tool's `Build` borrows the `Host` and parsed `Plan` and owns the
 state it updates. The execution paths pass a single shared or mutable
@@ -46,7 +45,7 @@ there are no by-value copies of these records at the affected call sites.
 
 | Native workload | Allocations before | Allocations after | Instructions before | Instructions after |
 | --- | ---: | ---: | ---: | ---: |
-| Formatter directory rewrite | 81 | 81 | 6,445,525 | 6,487,572 |
+| Formatter directory rewrite | 81 | 81 | 6,445,525 | 6,445,943 |
 | Build tool dry run | 739 | 739 | 774,678 | 774,800 |
 | Build tool clean sequential build | 1,088 | 1,088 | 5,573,621 | 5,567,985 |
 | Build tool up-to-date sequential build | 870 | 870 | 5,050,071 | 5,049,844 |
@@ -97,11 +96,26 @@ deterministic. The existing build-tool oracle exercises concurrent jobs on
 graphs with independent targets. The formatter's repository and damaged-file
 comparisons check against `crank fmt`, including a Direct Wasm WASI build.
 
-Borrowing the two buffers keeps the parser's access paths and costs about
-0.65% more instructions on the measured formatter workload. A version
-borrowing the whole scanner result with `scanned: ref Tokens` shrank `Code`
-to 24 bytes, used the same 81 allocations and executed 6,489,589 instructions.
-It also lengthened field paths throughout the parser and layout modules.
+The formatter also produced identical files, stdout, stderr and status on
+all 512 `tests/pass/*.crk` files copied into a directory and run with
+`--skip-invalid .`. Keeping the token slice in the parser and unpacking
+layout's by-value `Code` brought both measured workloads within 0.007% of the
+original instruction count.
+
+| Formatter version | Generated fixture instructions | Corpus instructions |
+| --- | ---: | ---: |
+| Original | 6,445,525 | 223,970,145 |
+| References to both buffers, layout by reference | 6,487,572 | 225,190,054 |
+| References to both buffers, layout by value with local slices | 6,453,944 | 223,979,256 |
+| Reference to whole scan, token slice in the tree | 6,466,825 | 224,472,044 |
+| Reference to comments, token slice in `Code`, layout by value with local slices | 6,445,943 | 223,972,650 |
+
+A second version borrowing the whole scanner result also tried keeping that
+reference in the tree. It shrank `Code` to 24 bytes and executed 6,489,589
+instructions on the generated fixture. The formatter and build tool are
+outside the Cachegrind benchmark's workload list. Running the changed-path
+benchmark selector on this change with `--base ff42617a3 --list` also reports
+`suites: none`.
 
 ## Minimal probes
 
