@@ -92,6 +92,14 @@ allow-c = ["fast"]   # was: crank build ... --foreign-object ../fast/fast.a
 `allow-unsafe` does not include this. Run `crank lock` afterwards. An older
 compiler refuses the new lock and the new key.
 
+An error result that is stored and never read is E151. Look at it, or write
+`let _ = check(tag)` to ignore it on purpose.
+
+`for` and `==` use only `Iterable` and `MutableIterable` of `base:iter` and `Equal`
+of `base:equal`. A program that loops over a type with an `Iterable` of its own is
+E223: write `import "base:iter"` and `impl iter.Iterable for Ring`, and remove the
+own trait if nothing else uses it.
+
 Remove the explicit `mut` argument from `map.contains` and `set.contains`. See
 the [migration examples](collection-operations.md#migrating-callers) for
 explicit type arguments and the operations that still need `mut`. Refresh

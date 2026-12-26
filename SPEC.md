@@ -5769,14 +5769,16 @@ A trait body may declare associated types: `type Item`. The name stands for
 one type per impl in that trait's signatures; the impl fixes it by the type it
 writes there, and two uses that differ are E221.
 
-`for item in PLACE` over a type that implements the trait named `Iterable`
+`for item in PLACE` over a type that implements `Iterable` of `base:iter`
 (`start`, `has_item`, `item`, `advance` over an explicit cursor value) is
 rewritten to a `while` loop of qualified trait calls before IR emission.
 `PLACE` is a name or field path (E390 for a temporary, E391 for `for mut`), and
 its root binding can be read but not changed or moved inside the body (E112).
 An item typed `ref T` is a scoped alias into the collection. A type without an
-impl is E223. `for mut item in PLACE` uses the trait named `MutableIterable`, whose `item`
-returns `mut Item`. Both traits live in `base.iter`, which also implements `Iterable`
+impl is E223. `for mut item in PLACE` uses `MutableIterable` of `base:iter`, whose `item`
+returns `mut Item`. A module needs no import to loop over a type that has the impl. A
+trait of the program named `Iterable` or `MutableIterable` is an ordinary trait, and no
+loop uses it. `base:iter` also implements `Iterable`
 for `Buffer(T)` so a buffer satisfies `T: Iterable`; `core.map` implements both
 (`for mut` yields each value, never a key).
 
@@ -5804,7 +5806,8 @@ structurally, also inside a derived impl, and calls no written `equal`.
 
 `Equal` (`base:equal`, `trait Equal { fn equal(self: ref Self, other: ref Self) -> bool }`)
 needs no import: like `Host` and `stdio`, every module outside `core` sees it
-unless it declares or imports its own `Equal`.
+unless it declares or imports its own `Equal`. Such an own trait is an ordinary one:
+`==` and `from fields` never use it (E223, E220).
 
 Impls from fields: `impl Equal for Point from fields` makes the compiler write
 `equal(self: ref Point, other: ref Point) -> bool` for a non-generic record or
