@@ -475,23 +475,30 @@ class _Survey:
             if row is None or row[0] is not function or row[5]: yield function
 
 
-def without_unused_library(ir, graph=None):
+def without_unused_library(ir, graph=None, *, preserve_frontend_roots=False):
     """The program without the functions of core: that neither an entry nor another function of the program reaches.
 
     What is left of them after the check are impls, which are found by their type. An unused function
     of the program itself stays, with all that it calls. Returns ir itself without an entry.
     """
     if "main" not in ir.functions and not ir.tests and not ir.exports: return ir
-    library = [name for name, fn in ir.functions.items() if fn.attrs.get("core_module")]
+    library = {name for name, fn in ir.functions.items() if fn.attrs.get("core_module")}
+    if preserve_frontend_roots:
+        # Checker.bodies retains trait methods, constant functions and key policies before lowering.
+        library -= {name for name in library if ir.functions[name].attrs.get("module_id") == 0
+                    or not ir.functions[name].attrs.keys().isdisjoint(("trait_impl", "trait_dispatch", "constant"))}
+        for record in ir.records.values():
+            library -= {record.attrs.get("key_policy_hash"), record.attrs.get("key_policy_equal")}
     if not library: return ir
     from crank_lang.semantics.host_uses import HostUses
     callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get("callback")]
     graph = graph or HostUses(ir)
-    reached = graph.reachable([*(ir.functions.keys() - set(library)), *callbacks])
-    unused = set(library) - reached
+    reached = graph.reachable([*(ir.functions.keys() - library), *callbacks])
+    unused = library - reached
     if not unused: return ir
     return replace(ir, functions={name: fn for name, fn in ir.functions.items() if name not in unused},
-                   task_functions=ir.task_functions - unused, made_records=graph.made_in(reached))
+                   task_functions=ir.task_functions - unused,
+                   made_records=ir.made_records if preserve_frontend_roots else graph.made_in(reached))
 
 
 def without_unused_random(ir):
@@ -5689,11 +5696,17 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         from crank_lang.backends.c.parallel_emit import MAX_WORKERS, ParallelCBackend
         from crank_lang.support.parallel_budget import budget
         emitter_type = ParallelCBackend
-    emission = None
-    if _module_store is not None and not (native_simd or experimental or parallel):
-        from crank_lang.incremental.module_c import Emission
-        emission = Emission(_module_store, checker)
-    emitter=emitter_type(checker, profile=profile, _owned_lowering=_owned_lowering,
+    emission, emitter_input = None, checker
+    if _module_store is not None:
+        # A fresh native build has already left unchecked core bodies out of its IR. If
+        # joined IR brings those bodies into the arena survey, it can also prune unrelated code.
+        emitter_input = without_unused_library(checker, preserve_frontend_roots=True)
+        if emitter_input is not checker:
+            emitter_input.lock_sha256 = checker.lock_sha256
+        if not (native_simd or experimental or parallel):
+            from crank_lang.incremental.module_c import Emission
+            emission = Emission(_module_store, emitter_input)
+    emitter=emitter_type(emitter_input, profile=profile, _owned_lowering=_owned_lowering,
                      _function_emission_reuse=None if emission is None else emission.transaction,
                      borrowed_dispatch=borrowed_dispatch,
                      experimental_narrow_add=native_simd or experimental_simd,

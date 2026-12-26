@@ -167,6 +167,42 @@ class RoundTests(unittest.TestCase):
         self.compare(*options)
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_a_cross_module_deadline_rebuilds_with_the_whole_program(self):
+        self.save("observe.crk", "pub fn observe(clock: time.Clock, cancel: task.Cancel) -> task.Error!i64 {\n"
+                  "    let start = time.now(clock)\n"
+                  "    while time.as_nanos(time.now(clock) - start) < 70000000 {}\n"
+                  "    try task.check(cancel)\n"
+                  "    return 7\n"
+                  "}\n")
+        main = ('import observe.{observe}\n'
+                'fn main(host: Host) -> task.Error!void {\n'
+                '    let clock = time.monotonic(host)\n'
+                '    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {\n'
+                '        let cancel = task.cancel_token(tasks)\n'
+                '        let a = try spawn tasks, observe(clock, cancel)\n'
+                '        print(task.join(move a) catch -3)\n'
+                '    }\n'
+                '}\n')
+        self.save("main.crk", main)
+        deadline = main.replace("        let a =", "        time.cancel_after(tasks, clock, time.from_millis(40))\n        let a =")
+        saves = self.spaced(self.write("main.crk", deadline), self.write("main.crk", main))
+        watch = Script(self.entry, self.out, saves, "--scalar", incremental=True)
+        rounds = watch.play()
+        self.assertEqual([(found.status, found.incremental) for found in rounds], [(0, True), (0, False), (0, True)])
+        self.assertEqual(self.seen, [["-3"], ["7"]])
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_unused_core_arena_code_does_not_change_incremental_native_output(self):
+        self.save("main.crk", 'import "core:dir"\nimport "core:fs"\n'
+                  'fn main(host: Host) -> fs.Error!void {\n    try dir.sync(host.files)\n    print(1)\n}\n')
+        options = ("--scalar", "--build-facts")
+        watch = Script(self.entry, self.out, [], *options, incremental=True)
+        watch.round(1, set())
+        self.assertEqual([(found.status, found.incremental) for found in watch.rounds], [(0, True)])
+        self.compare(*options)
+        self.assertEqual((self.out / PROGRAM).read_bytes(), (self.folder / "fresh" / PROGRAM).read_bytes())
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_incremental_build_discards_a_save_changed_during_linking_with_the_same_stamp(self):
         watch = Script(self.entry, self.out, [], incremental=True)
         lib = self.folder / "lib.crk"
