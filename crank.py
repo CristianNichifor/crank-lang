@@ -1336,7 +1336,7 @@ def run_command(folders, words=None, stored=None):
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
 
-        def build_once(args, *, quiet=False, compiler_jobs=1):
+        def build_once(args, *, quiet=False, compiler_jobs=1, reproduce_output=None):
             # The build never reads the AST and lowers the checker once.
             from crank_lang.frontend.modules import _compile_path_owned
             if args.library_name is not None:
@@ -1453,6 +1453,7 @@ def run_command(folders, words=None, stored=None):
                                      memory_limit=getattr(args, "memory_limit", None), component=args.component,
                                      build_facts=args.release or args.build_facts, compiler_jobs=compiler_jobs,
                                      _module_store=stored.store if incremental else None,
+                                     _reproduce_output=reproduce_output,
                                      _publish=None if stored is None else stored.install)
             if not quiet:  # W300 and W330 are found when the program is lowered
                 late = [line for line in render_warnings(checker, source, args.file) if line not in said]
@@ -1465,9 +1466,10 @@ def run_command(folders, words=None, stored=None):
                                 facts=(args.release or args.build_facts))
             return artifacts
 
-        def verified_build(args, *, quiet=False, compiler_jobs=1):
+        def verified_build(args, *, quiet=False, compiler_jobs=1, reproduce_output=None):
+            options = dict(quiet=quiet, compiler_jobs=compiler_jobs, reproduce_output=reproduce_output)
             if not args.verify_ir:
-                return build_once(args, quiet=quiet, compiler_jobs=compiler_jobs)
+                return build_once(args, **options)
             from crank_lang.ir.pass_verify import verification
             target = args.target
             if args.wasm_backend == "direct":
@@ -1475,7 +1477,7 @@ def run_command(folders, words=None, stored=None):
             elif args.emit or args.native_artifact == "static":
                 target = "native"
             with verification(target):
-                return build_once(args, quiet=quiet, compiler_jobs=compiler_jobs)
+                return build_once(args, **options)
 
         if args.command == "build":
             # Taken out of the options: it does not name another result, so no reuse key may hold it. The repeat
@@ -1493,7 +1495,7 @@ def run_command(folders, words=None, stored=None):
                 from crank_lang.backends.c.build_facts import check_reproduction
                 with TemporaryDirectory(prefix="crank-reproduce-") as folder:
                     repeat.output = Path(folder)
-                    second = verified_build(repeat, quiet=True)
+                    second = verified_build(repeat, quiet=True, reproduce_output=Path(args.output).resolve())
                     if second is None: return 1
                     check_reproduction(artifacts, second)
             for path in artifacts: print(path)

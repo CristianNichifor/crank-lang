@@ -5504,7 +5504,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _network_grants=None, _windows_network_grants=None, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
-          compiler_jobs=1, _module_store=None, _publish=None):
+          compiler_jobs=1, _module_store=None, _publish=None, _reproduce_output=None):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     _publish(staged, output) is for a native build that must leave the last one in place until all of the new
@@ -5847,6 +5847,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         dependencies = dependency_file(output, ["module.c", "module.h"] if emit else [STATIC_LIBRARY],
                                        source_inputs or token_paths)
     output = Path(output).resolve()
+    # A repeat keeps a separate cache and writes only to output. Mach-O still
+    # needs the original destination's install name and debugger object paths.
+    emitter.reproduce_output = _reproduce_output
     if build_facts is None: build_facts = optimize
     def with_build_facts(artifacts):
         if target in {"wasm", "both"}:
@@ -6088,7 +6091,8 @@ def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
     return _with_build_facts(emitter, output, artifacts, source_inputs), native_objects_reused
 
 
-def _record_native_facts(emitter, output, command, links, hardening, native_artifact, optimize, native_lto):
+def _record_native_facts(emitter, output, command, links, hardening, native_artifact, optimize, native_lto,
+                         macho_output=None, debug_options=()):
     """Keep the tool, flags and hardening of this native build for build.json."""
     from crank_lang.backends.c.build_facts import native_facts
     from crank_lang.backends.c.native_build import FORMAT
@@ -6098,9 +6102,22 @@ def _record_native_facts(emitter, output, command, links, hardening, native_arti
         if cached.get("format") == FORMAT: command = cached["command"]
     except (OSError, ValueError, KeyError):
         pass
+    if macho_output is not None:
+        # Keep the effective install name and object arguments in build.json.
+        # The mirror and its prefix flag are transport details of this link.
+        mirror = str(output / ".debug-map")
+        recorded_links = []
+        for link in links:
+            link = link.copy()
+            if debug_options:
+                start = link.index("-oso_prefix") - 1
+                del link[start:start + len(debug_options)]
+            recorded_links.append([word[len(mirror):] if word.startswith(mirror + os.sep) else word
+                                   for word in link])
+        links = recorded_links
     emitter.build_facts = native_facts(output, tool=getattr(emitter, "native_tool", {}), compile_command=command,
                                        links=links, hardening=hardening, native_artifact=native_artifact,
-                                       optimize=optimize, native_lto=native_lto)
+                                       optimize=optimize, native_lto=native_lto, published=macho_output)
 
 
 def _shared_link_options(native, emitter, manifest, *, require_defined, published_dir):
@@ -6134,20 +6151,20 @@ def _shared_link_options(native, emitter, manifest, *, require_defined, publishe
     return ["-Wl,/noimplib", *(f"-Wl,/export:{name}" for name in names)]
 
 
-def _macho_staged_objects(objects, staging, published):
-    """Give ld64 the final object paths in its debug map before cache publication.
+def _macho_staged_objects(objects, staging, published, *, foreign=()):
+    """Give ld64 the published object paths in its debug map.
 
     ld64 records the link inputs in N_OSO for LLDB and dsymutil. Mirror the
     final paths under a disposable root and strip just that root at link
-    time. Reused objects already have their published names.
+    time. Reused objects already at their published paths need no alias.
     """
     root = staging / ".debug-map"
-    mirror = root / published.relative_to("/") / ".native-cache"
     inputs = []
-    for path in objects:
-        if path.parent == staging / ".native-cache":
-            mirror.mkdir(parents=True, exist_ok=True)
-            alias = mirror / path.name
+    for path in (*objects, *foreign):
+        destination = published / path.parent.name / path.name
+        if path != destination:
+            alias = root / destination.relative_to("/")
+            alias.parent.mkdir(parents=True, exist_ok=True)
             try:
                 os.link(path, alias)
             except OSError:
@@ -6270,11 +6287,13 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         _record_native_facts(emitter, output, native_common, [], hardening, native_artifact, optimize, native_lto)
         return [archive]
     links = []
-    if native == MACHO and debug_dir is not None:
-        objects, debug_options = _macho_staged_objects(objects, output, debug_dir)
-        link_options += debug_options
+    macho_output = (getattr(emitter, "reproduce_output", None) or debug_dir or output) if native == MACHO else None
+    debug_options = []
     link_cwd = output if native == COFF and foreign_objects and not libraries else None
-    if link_cwd is not None:
+    if macho_output is not None and macho_output != output:
+        link_inputs, debug_options = _macho_staged_objects(objects, output, macho_output, foreign=foreign_objects)
+        link_options += debug_options
+    elif link_cwd is not None:
         link_inputs = _coff_foreign_link_inputs(objects, foreign_objects, output)
     else:
         link_inputs = [*objects, *foreign_objects]
@@ -6303,7 +6322,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
         resident = ["-Wl,-z,nodelete"] if threads and native == ELF else []
-        shared = _shared_link_options(native, emitter, manifest, published_dir=debug_dir or output,
+        shared = _shared_link_options(native, emitter, manifest, published_dir=macho_output or debug_dir or output,
                                       require_defined=bool(foreign_inputs or foreign_bitcode or libraries))
         links.append([*native_common,*driver_options,*link_options,*map(str,link_inputs),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
@@ -6340,7 +6359,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # Both -g and -gline-tables-only produce a PDB beside each image.
         # Publish it with the image before the staging folder is removed.
         artifacts.extend([image.with_suffix(".pdb") for image in artifacts])
-    _record_native_facts(emitter, output, native_common, links, hardening, native_artifact, optimize, native_lto)
+    _record_native_facts(emitter, output, native_common, links, hardening, native_artifact, optimize, native_lto,
+                         macho_output, debug_options)
     if cache_options:
         added = len(thinlto_cache_entries(output) - cached_before)
         if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)

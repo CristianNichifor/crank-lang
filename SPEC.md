@@ -3220,10 +3220,12 @@ stale lock or 2 for malformed input.
 check and build in a fresh temporary directory. The two copies of
 `build.json` must match byte for byte, including the compiler and source
 digests, lock identity, recorded tool versions, flags and output digests.
-Each build's output digests must match its actual artifacts. The check
-excludes the machine-specific make rule `module.d` and link receipt
-`module.native.json`, and never runs commands from `build.json`. A mismatch fails the command with E817. Only the first
-build's output remains.
+Each build's output digests must match its actual artifacts. On macOS the
+repeat links with the original destination's library install name and
+debug object paths. The check excludes the machine-specific make rule
+`module.d` and link receipt `module.native.json`, and never runs commands from
+`build.json`. A mismatch fails the command with E817. Only the first build's
+output remains.
 
 Source files end in `.crk`, and an import of `name` resolves `name.crk`, or the file
 of the module for the target.
