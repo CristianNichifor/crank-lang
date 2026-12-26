@@ -138,9 +138,9 @@ def clang_wasm_stack(emitter, *, optimize, memory_limit=None, memory_pages=None)
     recursive = {name for name, fn in emitter.ir.functions.items()
                  if emitter.linkage_facts(fn)[1] > RECURSION_STACK_NODES and emitter.cycle_member(name) and not shallow(fn)}
     if not recursive: return STACK_TOP
-    from crank_lang.semantics.host_uses import HostUses, library_roots
+    from crank_lang.semantics.host_uses import library_roots
     # An imported module can hold recursion that this program never calls.
-    called = HostUses(emitter.ir).reachable(library_roots(emitter.ir)[1])
+    called = emitter.host_uses().reachable(library_roots(emitter.ir)[1])
     return STACK_TOP if recursive.isdisjoint(called) else DEBUG_RECURSION_STACK
 
 def wasm_stack_report():
@@ -447,9 +447,9 @@ class _Survey:
         self.add(ir.functions)
         return any(self.functions[name][1] for name in ir.functions)
 
-    def without_unused_arena(self, ir):
+    def without_unused_arena(self, ir, graph=None):
         """backend_arena.without_unused_arena(ir), judged from the survey."""
-        reached = reached_program(ir)
+        reached = reached_program(ir, graph=graph)
         self.add(reached.functions)
         rows = [self.functions[name] for name in reached.functions]
         # A function with an arena type that neither makes nor borrows the heap has an arena of its own.
@@ -475,7 +475,7 @@ class _Survey:
             if row is None or row[0] is not function or row[5]: yield function
 
 
-def without_unused_library(ir):
+def without_unused_library(ir, graph=None):
     """The program without the functions of core: that neither an entry nor another function of the program reaches.
 
     What is left of them after the check are impls, which are found by their type. An unused function
@@ -486,7 +486,7 @@ def without_unused_library(ir):
     if not library: return ir
     from crank_lang.semantics.host_uses import HostUses
     callbacks = [name for name, fn in ir.foreign_functions.items() if fn.attrs.get("callback")]
-    graph = HostUses(ir)
+    graph = graph or HostUses(ir)
     reached = graph.reachable([*(ir.functions.keys() - set(library)), *callbacks])
     unused = set(library) - reached
     if not unused: return ir
@@ -610,7 +610,7 @@ class CBackend(NativeBoundsFacts):
         self.task_file_pair_experiment = TASK_FILE_PAIR_EXPERIMENT and profile == "hosted"
         self.file_read_deadlines = False
         self.task_file_cancel_experiment = self.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
-        self.reachability = None
+        self.reachability = self._host_uses = None
         check_base_modules(self.ir)
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
@@ -622,14 +622,17 @@ class CBackend(NativeBoundsFacts):
         self._survey = _Survey(self._contents)
         self.arena_enabled = self._survey.uses_arena(self.ir) or self.provider_enabled
         if self.arena_enabled and not self.provider_enabled and not whole:
-            used = self._survey.without_unused_arena(self.ir)
+            used = self._survey.without_unused_arena(self.ir, graph=self.host_uses())
             if used is not self.ir: self.ir, self.arena_enabled = used, False
         if not whole:
-            if self.ir is self.program: self.ir = without_unused_library(self.ir)
+            if self.ir is self.program:
+                self.ir = without_unused_library(self.ir, graph=self._host_uses)
             self.ir = self._survey.without_unused_random(self.ir)
         if audit:
             pass_verify.pruned_functions(ir, self.ir, "C backend pruning")
         self.ir, self.destruction = with_destruction_functions(self.ir)
+        if self._host_uses is not None and self._host_uses.ir is not self.ir:
+            self._host_uses = None
         if _producer_owned and not self.arena_enabled:
             # On compiler-owned IR, uses_arena covers every authority type and
             # authority/fixed-region call the narrower walks would recognize.
@@ -686,6 +689,14 @@ class CBackend(NativeBoundsFacts):
         self.scopes = CleanupScheduler()
         self.failing = False  # in the cleanup of an exit that propagates an error
         self.loops = []
+
+    def host_uses(self):
+        # Both arena and library pruning can inspect the same program. Keep
+        # their graph for directory detection if pruning left the IR intact.
+        if self._host_uses is None or self._host_uses.ir is not self.ir:
+            from crank_lang.semantics.host_uses import HostUses
+            self._host_uses = HostUses(self.ir)
+        return self._host_uses
 
     def fail(self, n, detail):
         raise Fault("B001", detail, n.token)
@@ -4915,8 +4926,8 @@ class CBackend(NativeBoundsFacts):
                     if any(f"uni_dir_{call}(" in body for call in ("create", "change", "rename"))} if getattr(self, "uses_dirs", False) else ()
         if changing:
             # Under --wasi a directory asks for the right to change it only when the program can.
-            from crank_lang.semantics.host_uses import HostUses, library_roots
-            self.changes_dirs = not changing.isdisjoint(HostUses(self.ir).reachable(library_roots(self.ir)[1]))
+            from crank_lang.semantics.host_uses import library_roots
+            self.changes_dirs = not changing.isdisjoint(self.host_uses().reachable(library_roots(self.ir)[1]))
         function_body_count = len(bodies)
         from crank_lang.frontend.c_interop import callback_wrapper
         for name, fn in self.foreign_functions.items():

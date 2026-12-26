@@ -138,9 +138,9 @@ def reached_program(ir, keep=(), graph=None):
                    task_functions=ir.task_functions & reached, made_records=graph.made_in(reached))
 
 
-def without_unused_arena(ir):
+def without_unused_arena(ir, graph=None):
     """The reached program when it needs no arena runtime, else ir itself."""
-    reached, arena = direct_heap_calls(reached_program(ir))
+    reached, arena = direct_heap_calls(reached_program(ir, graph=graph))
     return ir if arena else reached
 
 
