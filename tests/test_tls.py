@@ -413,6 +413,59 @@ class ClientTests(unittest.TestCase):
                 with self.subTest(protocols=protocols, version=version):
                     self.assertEqual(self.ask(Server(make.server(version=version, protocols=protocols)), http=True), ['Error.NoCommonProtocol'])
 
+    def test_a_new_handshake_is_refused(self):
+        """TLS 1.2: openssl s_server asks for another one, and a relay notes the kinds of the records that the client sends."""
+        import ssl
+        make = self.authority
+        make.server()
+        with socket.create_server(('127.0.0.1', 0)) as free: port = free.getsockname()[1]
+        far = subprocess.Popen(['openssl', 's_server', '-tls1_2', '-accept', f'127.0.0.1:{port}', '-cert', 'server.pem', '-key', 'server.key'], cwd=make.folder,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        kinds = []
+
+        class Relay(Server):
+            def run(relay):
+                there = None
+                try:
+                    until = time.monotonic() + SECONDS
+                    while there is None:
+                        try: there = socket.create_connection(('127.0.0.1', port), SECONDS)
+                        except ConnectionRefusedError:
+                            if time.monotonic() > until: raise
+                            time.sleep(0.02)
+
+                    def back():
+                        try:
+                            while data := there.recv(65536): relay.here.sendall(data)
+                        except OSError: pass
+                    behind = threading.Thread(target=back, daemon=True)
+                    behind.start()
+                    waiting = b''
+                    while data := relay.here.recv(65536):
+                        there.sendall(data)
+                        waiting += data
+                        while len(waiting) >= 5 and len(waiting) >= (size := 5 + int.from_bytes(waiting[3:5])):
+                            kinds.append(waiting[0])
+                            waiting = waiting[size:]
+                            if kinds[-1] == 23:
+                                far.stdin.write(b'r\n')
+                                far.stdin.flush()
+                    there.shutdown(socket.SHUT_WR)
+                    behind.join(SECONDS)
+                except OSError as why: relay.problem = why
+                finally:
+                    relay.here.close()
+                    if there: there.close()
+        try: said = self.ask(Relay(make.server(version=ssl.TLSVersion.TLSv1_2)), ((1, 4), (2, 64)))
+        finally:
+            far.kill()
+            far.communicate()
+        # One handshake, the data, and then alerts and nothing else.
+        self.assertEqual(said[:2], ['connected', 'wrote 4'])
+        after = kinds[kinds.index(23) + 1:]
+        self.assertTrue(after)
+        self.assertEqual(set(after), {21}, (kinds, said))
+
     def test_a_cut_at_every_byte_is_an_error(self):
         """The server's bytes end somewhere: in the handshake, in the data, or just before the goodbye."""
         for version in self.versions():
@@ -627,7 +680,8 @@ class ClientTests(unittest.TestCase):
         chunked = head + b'Transfer-Encoding: chunked\r\n\r\n' + cut + b'0\r\nX: y\r\n\r\n'
         make, folder = self.authority, self.folder.path / 'ca'
         cases = (('measured', measured, True, 0, page, ''), ('chunked', chunked, True, 0, page, ''),
-                 ('nothing', b'HTTP/1.1 204 No Content\r\n\r\n', True, 0, b'', ''), ('missing', b'HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno', True, 3, b'no', ''),
+                 ('nothing', b'HTTP/1.1 204 No Content\r\n\r\n', True, 0, b'', ''), ('early', b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n' + measured, True, 0, page, ''),
+                 ('part', b'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1/9\r\nContent-Length: 2\r\n\r\nno', True, 3, b'no', ''), ('missing', b'HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno', True, 3, b'no', ''),
                  ('short', measured[:-1], True, 1, page[:-1], 'body'), ('short-chunks', chunked[:-2], True, 1, page, 'body'),
                  # A cut connection must not look like the end of a page.
                  ('cut', measured[:-1], False, 1, page[:-1], 'cut'), ('no-length', head + b'\r\n' + page, True, 1, b'', 'HTTP'), ('no-http', b'hello\r\n\r\n', True, 1, b'', 'HTTP'), ('stranger', measured, True, 1, b'', 'not trusted'))

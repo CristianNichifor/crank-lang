@@ -13,7 +13,8 @@ The launcher connects, and to nothing but the address you type: Crank has no nam
 certificates to trust, inside the folder of `--files`. The address is not trusted: a server without a certificate for
 the name is refused.
 
-The status is 0 for a page, 3 for an answer other than 2xx, whose body is written too, and 1 for an error.
+The status is 0 for a page, 3 for an answer other than 2xx or for
+a part of a page (206), whose body is written too, and 1 for an error.
 **Look at the status before you use the page.** The message of an error goes to standard output as well, behind what
 was already written, because a program that has taken the network no longer has its error stream.
 

@@ -141,7 +141,8 @@ fn failed(code: u32) -> Error {
 }
 
 /// A client that trusts the certificates in `roots`, which is PEM text, and no others: nothing of the
-/// system or of the environment is asked. Text without a certificate, or with a damaged one, is `BadRoots`.
+/// system or of the environment is asked. Text without a certificate, or with damage inside
+/// one, is `BadRoots`. What does not start like a certificate is skipped.
 pub fn client(roots: []u8, speaks: Protocols) -> Error!Client {
     try library.ready()
     if roots.len == 0 or roots.len > 0x7FFFFFFF { fail Error.BadRoots }
@@ -159,7 +160,7 @@ pub fn client(roots: []u8, speaks: Protocols) -> Error!Client {
         if SSL_CTX_ctrl(made.raw, SET_MAX_VERSION, TLS_1_3, c.null(c.Opaque)) != 1 { fail failed(library.first()) }
         let options = SSL_CTX_set_options(made.raw, NO_COMPRESSION | NO_RENEGOTIATION)
         if options & (NO_COMPRESSION | NO_RENEGOTIATION) != NO_COMPRESSION | NO_RENEGOTIATION { fail failed(0) }
-        // No RSA or Diffie-Hellman key under 2048 bits, no curve under 224, no signature over SHA-1.
+        // About 112 bits of strength: no RSA or Diffie-Hellman key of 1024 bits, no curve under 224, no signature over SHA-1.
         SSL_CTX_set_security_level(made.raw, 2)
         if SSL_CTX_set_cipher_list(made.raw, c.cast(c.pointer_of(view(CIPHERS)), c.Char)) != 1 { fail failed(library.first()) }
         SSL_CTX_set_verify(made.raw, VERIFY_PEER, c.function_of(tls_keep_verdict))

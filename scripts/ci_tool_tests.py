@@ -43,6 +43,7 @@ TESTS = (
     'test_tls.ClientTests.test_the_roots_are_those_of_the_program_and_no_others',
     'test_tls.ClientTests.test_a_name_that_is_no_name_never_connects',
     'test_tls.ClientTests.test_a_server_that_offers_less_is_refused',
+    'test_tls.ClientTests.test_a_new_handshake_is_refused',
     'test_tls.ClientTests.test_a_cut_at_every_byte_is_an_error',
     'test_tls.ClientTests.test_single_bytes_and_changed_bytes',
     'test_tls.ClientTests.test_what_is_no_tls_is_an_error',

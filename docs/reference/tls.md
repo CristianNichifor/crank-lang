@@ -68,7 +68,7 @@ There is no switch to turn any of this off.
 
 - The certificate leads to one of `roots`, is valid now and is meant for servers. Nothing of the system is trusted
   by itself: `SSL_CERT_FILE`, `SSL_CERT_DIR` and OpenSSL's configuration file are not read. On Debian and Ubuntu
-  the usual list is `/etc/ssl/certs/ca-certificates.crt`.
+  the usual list is `/etc/ssl/certs/ca-certificates.crt`. A root signs itself: an intermediate certificate alone is not enough.
 - The certificate names `name` among its alternative names. The common name does not count. `*` stands for one
   whole part of a name. `name` must be a DNS name, not an address.
 - TLS 1.2 or 1.3. TLS 1.2 only with ECDHE and AES-GCM or ChaCha20-Poly1305. No compression, no renegotiation.
@@ -78,7 +78,7 @@ There is no switch to turn any of this off.
 
 | Error | Meaning |
 | --- | --- |
-| `BadRoots` | `roots` has no certificate, or a damaged one |
+| `BadRoots` | `roots` has no certificate, or damage inside one. A block without a proper `-----BEGIN CERTIFICATE-----` line is skipped |
 | `BadName` | `name` is not a DNS name |
 | `Untrusted { reason }` | the certificate failed a check; `explain` tells which |
 | `WrongName` | the certificate belongs to another server |
@@ -94,6 +94,7 @@ There is no switch to turn any of this off.
 ## Limits
 
 - **A certificate that was withdrawn is still accepted.** There is no check with the issuer (OCSP or CRL).
+- A name that an authority is forbidden to certify is refused, but not when a certificate covers it with `*`.
 - `write_all` does not read meanwhile. A server that sends without end and never reads is stopped only by `limit`.
 - No certificates for the client, no resumed sessions, no early data, and no key log for debugging.
 - The library is C. A fault in OpenSSL is a fault in your program, so keep the system updated.

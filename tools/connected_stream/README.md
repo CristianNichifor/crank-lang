@@ -50,6 +50,7 @@ mode takes none of the options of the others.
   the arguments of `os.args`. A program with any other effect is refused before anything is connected.
 - `--allow-c NAME` lets one library of the program use C, which no other grant then limits.
 - `--timeout SECONDS` (30 unless given) limits each connection and then the program. The status is that of the program.
+- SIGTERM, SIGINT and SIGHUP end the program with the launcher. After SIGKILL the program goes on by itself, without a limit.
 
 ## Listen for a service
 

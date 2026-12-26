@@ -1,6 +1,7 @@
 """crank-stream --direct (tools/connected_stream/_direct.py): the program gets the sockets that the launcher connected."""
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -114,13 +115,37 @@ class DirectTests(unittest.TestCase):
                 self.assertIn(said, err)
 
     def test_a_program_that_waits_too_long_is_stopped(self):
-        source = self.write('main.crk', 'import "core:host"\nimport "core:net"\nfn main(system: host.Host) -> i32 {\n    mut grants = net.take_grants(move system)\n'
-                                        '    let one = net.claim_grant(mut grants, 0) catch return 1\n    defer net.discard_grant(move one)\n'
-                                        '    while true { let ready = net.wait_grants(mut grants, net.GrantReady { readable: 1, writable: 0 }, 1000) catch return 2 }\n    return 0\n}\n')
+        source = self.waiting()
         with socket.create_server(('127.0.0.1', 0)) as listener:
             code, out, err = self.launch('--connect', '127.0.0.1:%d' % listener.getsockname()[1], '--timeout', '1', source)
         self.assertEqual((code, out), (1, ''))
         self.assertIn('stopped after --timeout', err)
+
+    def test_a_signal_ends_the_program_too(self):
+        source = self.waiting()
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(number=number), socket.create_server(('127.0.0.1', 0)) as listener:
+                listener.settimeout(SECONDS)
+                child = subprocess.Popen([sys.executable, ROOT / 'crank-stream', '--direct', '--connect', '127.0.0.1:%d' % listener.getsockname()[1], source],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    with listener.accept()[0] as peer:
+                        peer.settimeout(SECONDS)
+                        # The program writes this, so it runs.
+                        self.assertEqual(peer.recv(9), b'here')
+                        child.send_signal(number)
+                        peer.settimeout(30)
+                        # Nobody has the connection any more.
+                        self.assertEqual(peer.recv(9), b'')
+                    self.assertEqual(child.wait(SECONDS), 128 + number)
+                finally:
+                    if child.poll() is None: child.kill()
+                    child.wait()
+
+    def waiting(self):
+        return self.write('main.crk', 'import "core:host"\nimport "core:net"\nfn main(system: host.Host) -> i32 {\n    mut grants = net.take_grants(move system)\n'
+                                        '    mut one = net.claim_grant(mut grants, 0) catch return 1\n    defer net.discard_grant(move one)\n'
+                                        '    if (net.try_write_grant(mut one, "here") catch 0) != 4 { return 3 }\n    while true { let ready = net.wait_grants(mut grants, net.GrantReady { readable: 1, writable: 0 }, 1000) catch return 2 }\n    return 0\n}\n')
 
 
 if __name__ == '__main__':

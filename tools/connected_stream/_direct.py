@@ -9,6 +9,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 
 # As many as the table of net.take_grants has (core/net.crk, GrantReady).
 SLOTS = 8
@@ -54,8 +55,12 @@ def checked_program(path, clock, files, allow_c):
 
 
 def main(own, arguments):
-    if __package__: from .run import Fault, endpoint, guest_directory, outbound_stream, peer_grant, stop
-    else: from run import Fault, endpoint, guest_directory, outbound_stream, peer_grant, stop
+    if __package__:
+        from ._listen import LOOK, Stops
+        from .run import Fault, endpoint, guest_directory, outbound_stream, peer_grant
+    else:
+        from _listen import LOOK, Stops
+        from run import Fault, endpoint, guest_directory, outbound_stream, peer_grant
     made = parser()
     args = made.parse_args(own)
     if args.backend != 'native': made.error('--direct requires --backend native')
@@ -63,8 +68,11 @@ def main(own, arguments):
     if len(args.connect) > SLOTS: made.error(f'at most {SLOTS} --connect are allowed')
     if not 0 < args.timeout <= 86400: made.error('use a timeout in (0, 86400]')
     if args.files is not None and not args.files.is_dir(): made.error(f'--files {args.files}: not an existing folder')
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
+    stops = Stops()
+    signal.signal(signal.SIGTERM, stops)
+    signal.signal(signal.SIGINT, stops)
+    # The terminal was closed. nohup ignores this signal, and it stays ignored.
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN: signal.signal(signal.SIGHUP, stops)
     try:
         policies = [(peer_grant(text), endpoint(text)) for text in args.connect]
         typed = checked_program(args.source.resolve(), args.clock, args.files is not None, args.allow_c)
@@ -77,11 +85,19 @@ def main(own, arguments):
             from crank_lang.backends.c.backend import build
             from crank_lang.backends.c.native_build import host_target
             build(typed, folder, target='native', _network_grants=descriptors)
+            # No signal interrupts the start or the wait, so the program is never left behind.
+            stops.hold()
+            if stops.first is not None: raise SystemExit(128 + stops.first)
             # Never the build folder with --files: the program would reach its own binary.
             with subprocess.Popen([folder / host_target().program_name, *arguments], cwd=args.files or folder, pass_fds=descriptors) as child:
                 try:
                     for stream in streams: stream.close()
-                    status = child.wait(timeout=args.timeout)
+                    end, status = time.monotonic() + args.timeout, None
+                    while status is None:
+                        if stops.first is not None: raise SystemExit(128 + stops.first)
+                        if time.monotonic() >= end: raise subprocess.TimeoutExpired(child.args, args.timeout)
+                        try: status = child.wait(timeout=LOOK)
+                        except subprocess.TimeoutExpired: pass
                 finally:
                     if child.poll() is None: child.kill()
             return status if status >= 0 else 128 - status
