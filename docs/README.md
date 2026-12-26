@@ -312,6 +312,7 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [Several child processes at once](design/parallel-processes-design.md)
 - [A private edit in 200 ms: a compiler session on the module store](design/private-edit-design.md)
 - [Host-provided random bytes](design/random-host-entropy.md)
+- [Reference fields in the formatter and build tool](design/reference-field-applications.md)
 - [References in records: `ref T` as a field](design/references-in-records-design.md)
 - [Shared atomic cells](design/shared-atomics-design.md)
 - [Explicit SIMD, first slice](design/simd-first-slice.md)

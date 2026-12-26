@@ -1,5 +1,9 @@
 # Reference fields in the formatter and build tool
 
+Status: built.
+
+- Built: [formatter](../../applications/formatter/README.md) and [build tool](../../applications/build_tool/README.md) refactors using concrete reference fields.
+
 These applications use the existing [reference-field rules](../reference/stored-views.md#reference-fields).
 The measurements compare against `ff42617a3` on x86-64 Linux, using Clang 22.1.8 native
 release builds and Valgrind 3.22.0.
