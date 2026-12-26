@@ -623,6 +623,8 @@ HOST_CANCELLABLE_IO = {
 HOST_NETWORK_GRANT_INTRINSICS = frozenset({'host_net_grant_claim', 'host_net_grant_read', 'host_net_grant_write', 'host_net_grant_close', 'host_net_grant_wait'})
 # Operations on the listener that the launcher bound (core/listener.crk). Its own permission: listen.
 HOST_NETWORK_LISTEN = 'host_net_listen'
+# Operations on the table of core/server.crk, which holds the sockets: anything but a transfer, a read, a write.
+HOST_NETWORK_SERVE = frozenset({'host_net_serve', 'host_net_serve_read', 'host_net_serve_write'})
 HOST_FILE_INTRINSICS = frozenset({"host_net_read_cancel", "host_net_write_cancel", "host_net_take", "host_net_read", "host_net_write", "host_net_close",
                                   "host_path_open", "host_file_sync", "host_file_modified_ns", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_pipeline", "host_process_run", "host_process_inherit", "host_process_start", "host_process_stop", "host_process_wait_any", "host_process_read", "host_process_close"}) | frozenset(HOST_CANCELLABLE_IO)
@@ -6524,7 +6526,7 @@ class Checker(ViewTypes):
             self.fail("E204", "read_host_file is removed", n, "Use dir.read_file beneath host.files, or fs.read_path with host.anywhere.")
         if name == "write_host_file":
             self.fail("E204", "write_host_file is removed", n, "Use dir.write_file or dir.replace_file beneath host.files.")
-        if name in HOST_FILE_INTRINSICS or name in HOST_NETWORK_GRANT_INTRINSICS or name == HOST_NETWORK_LISTEN:
+        if name in HOST_FILE_INTRINSICS or name in HOST_NETWORK_GRANT_INTRINSICS or name == HOST_NETWORK_LISTEN or name in HOST_NETWORK_SERVE:
             return self.host_file_call(name, args, n)
         if name in {"write_stdout","write_stderr"}:
             in_core = self.current is not None and bool(self.current.attrs.get("core_module"))
@@ -7033,6 +7035,8 @@ class Checker(ViewTypes):
             if len(args) != 1: self.fail("E108", f"{name} expects 1 argument", n)
             self.check_as(Ty("i32"), args[0])
             return Ty("i32")
+        if name in HOST_NETWORK_SERVE:
+            return self.host_serve_call(name, args, n)
         if name in HOST_NETWORK_GRANT_INTRINSICS:
             arity = 2 if name.endswith(("_read", "_write", "_wait")) else 1
             if len(args) != arity:
@@ -7086,6 +7090,28 @@ class Checker(ViewTypes):
         for index, arg in enumerate(args):
             if index in texts: self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
             else: self.check_as(Ty("i32"), arg)
+        return Ty("i32")
+    def host_serve_call(self, name, args, n):
+        """The operations of core/server.crk; the table is the program's own memory (runtime/c/c_server_runtime.h).
+
+        host_net_serve(operation, mut table, name, value) -> i64
+        host_net_serve_read(operation, table, name, mut into) -> i32
+        host_net_serve_write(table, name, data) -> i32"""
+        words, bytes_ = Ty("slice", Ty("u64")), Ty("slice", Ty("u8"))
+        arity = 3 if name == "host_net_serve_write" else 4
+        if len(args) != arity: self.fail("E108", f"{name} expects {arity} arguments", n)
+        if arity == 4: self.check_as(Ty("i32"), args[0])
+        table, peer, last = args[-3:]
+        self.check_as(Ty("u64"), peer)
+        if name == "host_net_serve":
+            if table.kind != "prefix" or table.value != "mut": self.fail("E111", f"{name} requires an explicit mut []u64 argument", table)
+            self.expect_type(words, self.expr(table.children[0]), table)
+            self.mutable(table.children[0])
+            self.check_as(Ty("i64"), last)
+            return Ty("i64")
+        self.expect_type(words, self.expr(table, readonly_slice=True), table)
+        if name == "host_net_serve_read": return self.read_into_view(name, last)
+        self.expect_type(bytes_, self.expr(last, readonly_slice=True), last)
         return Ty("i32")
     def read_into_view(self, name, target):
         if target.kind != "prefix" or target.value != "mut":

@@ -1,0 +1,8 @@
+// expect: E331
+import "core:server"
+
+fn main(system: Host) -> server.Error!void {
+    mut heap = system_allocator()
+    let door = try server.open(move system, mut heap)
+    print(server.capacity(door) as i32)
+}

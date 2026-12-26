@@ -1,0 +1,9 @@
+// expect: E206
+import "core:server"
+
+fn main(system: Host) -> server.Error!void {
+    mut heap = system_allocator()
+    mut door = try server.open(move system, mut heap)
+    defer server.close(move door)
+    door.table[9] = 5
+}

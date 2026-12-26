@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import tempfile
 import textwrap
 import threading
 import unittest
+from unittest import mock
 
 from tools.connected_stream import _listen
 
@@ -142,6 +144,27 @@ class Launcher(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0, done.stderr)
         self.assertNotIn("listening on", done.stderr)
         return done.stderr
+
+    @unittest.skipIf(os.name == "nt", "a signal ends a process at once on Windows")
+    def test_no_signal_leaves_the_program_behind(self):
+        """One comes while the program starts, or several at each step of its end."""
+        for early in (False, True):
+            with self.subTest(early=early):
+                made, stops = [], _listen.Stops()
+                for number in (signal.SIGTERM, signal.SIGINT): self.addCleanup(signal.signal, number, signal.signal(number, stops))
+
+                class Child(subprocess.Popen):
+                    def wait(self, timeout=None):
+                        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGTERM): signal.raise_signal(number)
+                        return super().wait(timeout)
+
+                def start(*_):
+                    made.append(Child([sys.executable, "-c", "import signal; signal.pause()"]))
+                    if early: signal.raise_signal(signal.SIGTERM)
+                    return made[0]
+                with mock.patch.object(_listen, "start", start), socket.socket() as listener, self.assertRaises(SystemExit) as ended:
+                    _listen.launch("program", [], ".", listener, "", None, stops=stops)
+                self.assertEqual((ended.exception.code, made[0].returncode), (128 + (signal.SIGTERM if early else signal.SIGINT), -signal.SIGKILL))
 
     def test_no_default_range_and_no_default_count(self):
         self.assertIn("anyone must be typed as 0.0.0.0/0", self.refused("--listen", "127.0.0.1:0", "--max-connections", "2"))

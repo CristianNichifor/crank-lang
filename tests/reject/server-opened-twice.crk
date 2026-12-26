@@ -1,0 +1,10 @@
+// expect: E160
+import "core:server"
+
+fn main(system: Host) -> server.Error!void {
+    mut heap = system_allocator()
+    let first = try server.open(move system, mut heap)
+    server.close(move first)
+    let second = try server.open(move system, mut heap)
+    server.close(move second)
+}

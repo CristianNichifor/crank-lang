@@ -1,0 +1,145 @@
+import "base:mem"
+import "core:bytes"
+import "core:format"
+import "core:net_address"
+import "core:parse"
+import "core:server"
+
+// A service of lines for tests/test_server.py. It gives every line back; a few it answers:
+// "turns" with the turns of the loop so far, "who" with the address of the client, "big N"
+// with so many bytes, and "bye" ends our side after the answer.
+// Arguments: the milliseconds that a line may take from its first byte, and that a client
+// may rest or take for its answers; the length of the list of events; the milliseconds from
+// a signal to the end.
+
+error Failure {
+    include server.Error,
+    include parse.Error,
+    include net_address.Error,
+    Done = "the client is finished",
+    TooLong = "the line is too long",
+}
+
+const LONGEST: usize = 65536
+
+type Client { line: Buffer(u8), rest: Buffer(u8), sent: usize, last: bool }
+type Limits { patience: time.Duration, list: usize, grace: time.Duration }
+
+fn nobody(heap: mut Allocator) -> mem.Error!Client {
+    return Client { line: try buffer.reserve(u8, mut heap, 0), rest: try buffer.reserve(u8, mut heap, 0), sent: 0, last: false }
+}
+
+fn answer(door: ref server.Server, rest: mut Buffer(u8), peer: server.Peer, line: []u8, turns: u64) -> Failure!void {
+    if line == "turns" { try format.append_u64(mut rest, turns) }
+    else if line == "who" {
+        mut text = [64]u8 { repeat 0 }
+        let size = try net_address.write_address(try server.address(door, peer), mut text)
+        try buffer.append(mut rest, text[0..size])
+    } else if bytes.starts_with(line, "big ") { try buffer.extend(mut rest, try parse.value(usize, line[4..]), 'b') }
+    else { try buffer.append(mut rest, line) }
+    try buffer.append(mut rest, "\n")
+}
+
+// Answer the whole lines that are here, and send what fits. Nothing is read while answers wait.
+fn go_on(door: mut server.Server, client: mut Client, peer: server.Peer, turns: u64) -> Failure!void {
+    mut at: usize = 0
+    while !client.last {
+        let line = bytes.until(client.line, '\n', at)
+        if at + line.len == client.line.len { break }
+        try answer(door, mut client.rest, peer, line, turns)
+        client.last = line == "bye"
+        at += line.len + 1
+    }
+    let end = client.line.len
+    bytes.copy_within(mut client.line, at, end, 0)
+    buffer.truncate(mut client.line, end - at)
+    if client.line.len > LONGEST { fail Failure.TooLong }
+    client.sent += try server.write(mut door, peer, client.rest[client.sent..])
+    let waits = client.sent < client.rest.len
+    if !waits {
+        buffer.truncate(mut client.rest, 0)
+        client.sent = 0
+        if client.last { try server.finish(mut door, peer) }
+    }
+    server.watch(mut door, peer, !waits, waits)
+}
+
+fn step(door: mut server.Server, client: mut Client, event: server.Event, block: mut []u8, now: time.Instant, patience: time.Duration, turns: u64) -> Failure!void {
+    if event.expired { fail Failure.Done }
+    let begun = client.line.len > 0
+    if event.readable {
+        let size = try server.read(mut door, event.peer, mut block)
+        if size == 0 { fail Failure.Done }
+        if client.last { return }
+        try buffer.append(mut client.line, block[0..size])
+    }
+    try go_on(mut door, mut client, event.peer, turns)
+    // The bytes of a line that has begun give it no more time.
+    if !begun or client.line.len == 0 { server.deadline(mut door, event.peer, now + patience) }
+}
+
+fn serve(door: mut server.Server, clock: time.Clock, limits: Limits) -> Failure!void {
+    mut heap = system_allocator()
+    mut clients = try buffer.reserve(Client, mut heap, server.capacity(door))
+    for i in 0..server.capacity(door) { try buffer.push(mut clients, try nobody(mut heap)) }
+    mut block = try buffer.fill(mut heap, 65536, 0 as u8)
+    mut events = try buffer.fill(mut heap, limits.list, server.nobody())
+    mut stopping = false
+    mut turns: u64 = 0
+    while !stopping or server.count(door) > 0 {
+        let turn = try server.wait(mut door, clock, mut events, time.from_seconds(60))
+        turns += 1
+        let now = time.now(clock)
+        for event in events[0..turn.count] {
+            let at = server.place(event.peer)
+            step(mut door, mut clients[at], event, mut block, now, limits.patience, turns) catch |why| {
+                if why == Failure.NotReady { continue }
+                server.drop(mut door, event.peer)
+                let old = buffer.replace(mut clients, at, try nobody(mut heap))
+            }
+        }
+        if turn.incoming {
+            for i in 0..64 {
+                let peer = server.accept(mut door) catch { break }
+                server.watch(mut door, peer, true, false)
+                server.deadline(mut door, peer, now + limits.patience)
+            }
+        }
+        if turn.stopping and !stopping {
+            stopping = true
+            server.end_all_by(mut door, now + limits.grace)
+        }
+    }
+}
+
+fn number(words: []u8, at: mut usize, usual: u64) -> parse.Error!u64 {
+    let word = bytes.until(words, 0, at)
+    if word.len == 0 { return usual }
+    at += word.len + 1
+    return try parse.value(u64, word)
+}
+
+fn asked(words: []u8) -> parse.Error!Limits {
+    mut at: usize = 0
+    let patience = try number(words, mut at, 60000)
+    let list = try number(words, mut at, 64)
+    let grace = try number(words, mut at, 60000)
+    return Limits { patience: time.from_millis(patience as i64), list: list as usize, grace: time.from_millis(grace as i64) }
+}
+
+fn main(system: Host) -> i32 {
+    mut heap = system_allocator()
+    let clock = time.monotonic(system)
+    let words = os.args(system, mut heap) catch { return 6 }
+    let limits = asked(words) catch { return 6 }
+    mut door = server.open(move system, mut heap) catch |why| {
+        print("open:", error_message(why))
+        return 3
+    }
+    defer server.close(move door)
+    serve(mut door, clock, limits) catch |why| {
+        print("serve:", error_message(why))
+        return 4
+    }
+    return 0
+}

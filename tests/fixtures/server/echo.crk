@@ -1,0 +1,76 @@
+import "base:mem"
+import "core:server"
+
+error Failure { include server.Error, Done = "the client is finished" }
+
+// What a client has not taken yet: rest[sent..]. An idle client holds no block of memory.
+type Client { rest: Buffer(u8), sent: usize }
+
+fn nothing(heap: mut Allocator) -> mem.Error!Client {
+    return Client { rest: try buffer.reserve(u8, mut heap, 0), sent: 0 }
+}
+
+// One step for one client. An error ends this client, never the service.
+fn step(door: mut server.Server, client: mut Client, event: server.Event, block: mut []u8, now: time.Instant) -> Failure!void {
+    if event.expired { fail Failure.Done }
+    mut heap = system_allocator()
+    if client.sent < client.rest.len {
+        client.sent += try server.write(mut door, event.peer, client.rest[client.sent..])
+        if client.sent < client.rest.len { return }
+        client.rest = try buffer.reserve(u8, mut heap, 0)
+        client.sent = 0
+        server.watch(mut door, event.peer, true, false)
+    } else {
+        let count = try server.read(mut door, event.peer, mut block)
+        if count == 0 { fail Failure.Done }
+        let sent = try server.write(mut door, event.peer, block[0..count])
+        if sent < count {
+            // Back pressure: read nothing more from this client until it has taken the rest.
+            client.rest = try clone(mut heap, block[sent..count])
+            server.watch(mut door, event.peer, false, true)
+        }
+    }
+    server.deadline(mut door, event.peer, now + time.from_seconds(30))
+}
+
+fn serve(door: mut server.Server, clock: time.Clock) -> Failure!void {
+    mut heap = system_allocator()
+    mut clients = try buffer.reserve(Client, mut heap, server.capacity(door))
+    for i in 0..server.capacity(door) { try buffer.push(mut clients, try nothing(mut heap)) }
+    mut block = try buffer.fill(mut heap, 65536, 0 as u8)
+    let none = server.nobody()
+    mut events = [64]server.Event { repeat none }
+    mut stopping = false
+    while !stopping or server.count(door) > 0 {
+        let turn = try server.wait(mut door, clock, mut events, time.from_seconds(60))
+        let now = time.now(clock)
+        for event in events[0..turn.count] {
+            let at = server.place(event.peer)
+            step(mut door, mut clients[at], event, mut block, now) catch |why| {
+                if why == Failure.NotReady { continue }
+                server.drop(mut door, event.peer)
+                let old = buffer.replace(mut clients, at, try nothing(mut heap))
+            }
+        }
+        if turn.incoming {
+            for i in 0..64 {
+                let peer = server.accept(mut door) catch { break }
+                server.watch(mut door, peer, true, false)
+                server.deadline(mut door, peer, now + time.from_seconds(30))
+            }
+        }
+        if turn.stopping and !stopping {
+            stopping = true
+            server.end_all_by(mut door, now + time.from_seconds(5))
+        }
+    }
+}
+
+fn main(system: Host) -> i32 {
+    mut heap = system_allocator()
+    let clock = time.monotonic(system)
+    mut door = server.open(move system, mut heap) catch { return 3 }
+    defer server.close(move door)
+    serve(mut door, clock) catch { return 4 }
+    return 0
+}

@@ -98,7 +98,7 @@ def other_files(path):
 
 
 # These modules require host adapters that depend on the target and build options.
-TARGET_RESTRICTED_MODULES = {"process": "core:process", "net": "core:net"}  # file stem: import spelling
+TARGET_RESTRICTED_MODULES = {"process": "core:process", "net": "core:net", "server": "core:server"}  # file stem: import spelling
 
 
 WASI_SOCKET_MODES = {True: (0, "--wasi-socket"), "requests": (1, "--wasi-requests"), "batch": (2, "--wasi-batch"),
@@ -130,6 +130,12 @@ def require_target_modules(checker, target, *, wasi=False, wasi_socket=False, pr
                 continue
             raise Fault("E209", f"core:net is not available on {host}: connected streams require a host grant", token,
                         "Use --wasi-socket for a preconnected stream, --wasi-requests for one guest request, --wasi-batch for ordered requests, --wasi-grants for independent streams, a hosted Wasm or native build, or core:net_address for portable numeric addresses.")
+        if module_name == "core:server":
+            # A hosted module runs and learns NoBackend from server.open.
+            if not (wasi or component or profile == "freestanding"): continue
+            host = "WASI" if wasi else "Wasm components" if component else "freestanding Wasm"
+            raise Fault("E209", f"core:server is not available on {host}: only a native Linux program gets a listener from the launcher", token,
+                        "Build this program with --target native and start it with crank-stream --listen.")
         raise Fault("E209", f"{module_name} is not available on Wasm: it starts other programs, which Wasm and WASI cannot", token,
                     "Build this program with --target native, or leave the module out of what the Wasm build imports.")
 

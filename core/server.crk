@@ -1,0 +1,300 @@
+module core.server
+
+import "base:cleanup"
+import "base:mem"
+import "core:full_error"
+import "core:host"
+import "core:net_address"
+
+// One loop for thousands of connections (docs/design/large-servers-design.md). The
+// launcher binds and listens; the program gets the open listener and never an address.
+// Only the runtime reads a socket out of the table or puts one in, and it compares the
+// whole name of a peer with the table on every call (runtime/c/c_server_runtime.h).
+
+pub error Error {
+    include mem.Error,
+    include full_error.Error,
+    NoGrant = "the launcher granted no listener for a server",
+    NoBackend = "this backend cannot hold a server",
+    WaitFailed = "the system cannot wait for the connections",
+    NotReady = "nothing is ready",
+    Stopping = "the service is asked to stop",
+    PeerGone = "the name is not that of an open connection",
+    Lost = "the connection failed",
+}
+
+// Operations of host_net_serve; the runtime file says what they give.
+const PLACES: i32 = 0
+const WORDS: i32 = 1
+const OPEN: i32 = 2
+const REFUSE: i32 = 3
+const WAIT: i32 = 4
+const ACCEPT: i32 = 5
+const CLOSE: i32 = 6
+const FINISH: i32 = 7
+const DROP: i32 = 8
+const WATCH: i32 = 9
+
+// The most ready peers of one wait. They are listed at the end of the table, each with
+// its name and what it is ready for: 1 to read, 2 to write.
+const READY: usize = 256
+const INCOMING: i64 = 4294967296
+const STOPPING: i64 = 8589934592
+
+// The deadline of the connection of this name.
+type Due { at: time.Instant, name: u64 }
+
+/// The door, the table of the connections and their deadlines. It must be closed.
+pub type Server {
+    private access: host.NetworkAccess,
+    private table: Buffer(u64),
+    // A heap: dues[0..used] has the first deadline at 0. spots has the index in it for each place.
+    private dues: Buffer(Due),
+    private spots: Buffer(u32),
+    private used: usize,
+    // No deadline is later than this one, which end_all_by sets.
+    private last: time.Instant,
+}
+impl cleanup.MustConsume for Server {}
+
+/// A copyable name of one connection. It gives no access without the server.
+pub type Peer { private name: u64 }
+
+/// One peer that is ready, or whose deadline has passed.
+pub type Event { peer: Peer, readable: bool, writable: bool, expired: bool }
+
+/// What wait found: so many events, whether a client is at the door, whether the service has to stop.
+pub type Turn { count: usize, incoming: bool, stopping: bool }
+
+fn ask(table: mut []u64, operation: i32, name: u64, value: i64) -> i64 { return host_net_serve(operation, mut table, name, value) }
+
+/// Take the listener that the launcher granted, and all the memory that the server will ever use.
+export fn open(system: host.Host, space: mut Allocator) -> Error!Server {
+    mut none = [1]u64 { 0 }
+    let places = ask(mut none, PLACES, 0, 0)
+    if places == -5 { fail Error.NoBackend }
+    if places < 1 { fail Error.NoGrant }
+    // The launcher's clients wait at the door until it is closed.
+    return opened(move system, mut space, places as usize) catch |why| {
+        let closed = ask(mut none, REFUSE, 0, 0)
+        fail why
+    }
+}
+
+fn opened(system: host.Host, space: mut Allocator, places: usize) -> Error!Server {
+    mut none = [1]u64 { 0 }
+    let start = time.now(time.test_clock())
+    let never = start + time.from_nanos(int.max_value(i64))
+    let dues = try buffer.fill(mut space, places, Due { at: never, name: 0 })
+    let spots = try buffer.fill(mut space, places, 0 as u32)
+    mut table = try buffer.fill(mut space, ask(mut none, WORDS, 0, 0) as usize, 0 as u64)
+    if ask(mut table, OPEN, 0, 0) != 0 { fail Error.WaitFailed }
+    return Server {
+        access: host.take_network(move system), table: move table, dues: move dues, spots: move spots, used: 0, last: never
+    }
+}
+
+/// Close the door and every connection.
+export fn close(door: Server) {
+    let Server { access, table: held, dues, spots, used, last } = move door
+    mut table = move held
+    let closed = ask(mut table, CLOSE, 0, 0)
+}
+
+/// The number of places, as granted with `--max-connections`.
+export fn capacity(door: ref Server) -> usize { return door.dues.len }
+
+/// The number of open connections.
+export fn count(door: ref Server) -> usize { return door.used }
+
+/// The index of the peer among `capacity(door)` places, for the program's own table.
+export fn place(peer: Peer) -> usize { return index(peer.name) }
+
+// The runtime puts the place in the lowest 16 bits of a name and its turn above them.
+fn index(name: u64) -> usize { return (name % 65536) as usize }
+
+/// An event of no connection, to fill a list with. Every call refuses its peer.
+export fn nobody() -> Event { return Event { peer: Peer { name: 65535 }, readable: false, writable: false, expired: false } }
+
+// Put this deadline where it belongs in the heap, starting from a free index.
+fn settle(door: mut Server, from: usize, due: Due) {
+    mut at = from
+    while at > 0 {
+        let above = (at - 1) / 2
+        if door.dues[above].at <= due.at { break }
+        door.dues[at] = door.dues[above]
+        door.spots[index(door.dues[at].name)] = at as u32
+        at = above
+    }
+    while true {
+        mut below = 2 * at + 1
+        if below >= door.used { break }
+        if below + 1 < door.used and door.dues[below + 1].at < door.dues[below].at { below += 1 }
+        if due.at <= door.dues[below].at { break }
+        door.dues[at] = door.dues[below]
+        door.spots[index(door.dues[at].name)] = at as u32
+        at = below
+    }
+    door.dues[at] = due
+    door.spots[index(due.name)] = at as u32
+}
+
+// The index of this peer in the heap, or door.used for a name that is not live.
+fn found(door: ref Server, peer: Peer) -> usize {
+    let slot = place(peer)
+    if slot >= door.spots.len { return door.used }
+    let at = door.spots[slot] as usize
+    if at < door.used and door.dues[at].name == peer.name { return at }
+    return door.used
+}
+
+/// Take one waiting client. Never waits: `NotReady` when nobody is there, `Full` when no
+/// place or no descriptor of the process is free, `Stopping` once the service has to stop.
+/// Nothing is watched and there is no deadline until the program says so.
+export fn accept(door: mut Server) -> Error!Peer {
+    let name = ask(mut door.table, ACCEPT, 0, 0)
+    if name == -2 { fail Error.NotReady }
+    if name == -4 { fail Error.Stopping }
+    // Without a free place the next drop opens the door; without a descriptor the runtime tries again.
+    if name == -3 { fail Error.Full }
+    if name < 0 { fail Error.WaitFailed }
+    let peer = Peer { name: name as u64 }
+    door.used += 1
+    settle(mut door, door.used - 1, Due { at: door.last, name: peer.name })
+    return peer
+}
+
+/// One read of at most 64 KiB. Zero on a nonempty slice means that the client ended its side.
+export fn read(door: mut Server, peer: Peer, into: mut []u8) -> Error!usize {
+    if into.len == 0 { return 0 }
+    let size = host_net_serve_read(0, door.table, peer.name, mut into)
+    if size == -2 { fail Error.NotReady }
+    if size == -3 { fail Error.PeerGone }
+    if size < 0 { fail Error.Lost }
+    return size as usize
+}
+
+/// One write of a prefix of data. Zero means that the client takes nothing now: watch it for writing.
+export fn write(door: mut Server, peer: Peer, data: []u8) -> Error!usize {
+    if data.len == 0 { return 0 }
+    let size = host_net_serve_write(door.table, peer.name, data)
+    if size == -2 { return 0 }
+    if size == -3 { fail Error.PeerGone }
+    if size < 0 { fail Error.Lost }
+    return size as usize
+}
+
+/// End our side after all that was written; the client can still send.
+export fn finish(door: mut Server, peer: Peer) -> Error!void {
+    let done = ask(mut door.table, FINISH, peer.name, 0)
+    if done == -3 { fail Error.PeerGone }
+    if done != 0 { fail Error.Lost }
+}
+
+/// Close the connection and free its place. A name that is not live does nothing.
+export fn drop(door: mut Server, peer: Peer) {
+    let at = found(door, peer)
+    if ask(mut door.table, DROP, peer.name, 0) != 0 { return }
+    door.used -= 1
+    // The last one of the heap takes the index that is free now.
+    if at < door.used { settle(mut door, at, door.dues[door.used]) }
+}
+
+/// Say what wait looks at for this peer, until the next watch. A name that is not live does nothing.
+export fn watch(door: mut Server, peer: Peer, reads: bool, writes: bool) {
+    mut wanted: i64 = 0
+    if reads { wanted += 1 }
+    if writes { wanted += 2 }
+    let done = ask(mut door.table, WATCH, peer.name, wanted)
+}
+
+/// Report this peer as expired from this instant on, in place of its deadline before.
+/// A name that is not live does nothing.
+export fn deadline(door: mut Server, peer: Peer, until: time.Instant) {
+    let from = found(door, peer)
+    if from == door.used { return }
+    mut at = until
+    if door.last < at { at = door.last }
+    settle(mut door, from, Due { at, name: peer.name })
+}
+
+/// No deadline is later than this instant from now on, also of peers that have none and of new ones.
+/// A later instant than that of an earlier call changes nothing.
+export fn end_all_by(door: mut Server, until: time.Instant) {
+    if door.last <= until { return }
+    door.last = until
+    // Cutting all at one instant keeps the order of the heap.
+    for at in 0..door.used { if until < door.dues[at].at { door.dues[at].at = until } }
+}
+
+/// The address of the client, without its port.
+export fn address(door: ref Server, peer: Peer) -> Error!net_address.Address {
+    mut bytes = [16]u8 { repeat 0 }
+    let width = host_net_serve_read(1, door.table, peer.name, mut bytes)
+    if width == 4 { return net_address.Address.IPv4(net_address.IPv4Address { octets: [4]u8 { bytes[0], bytes[1], bytes[2], bytes[3] } }) }
+    if width == 16 { return net_address.Address.IPv6(net_address.IPv6Address { octets: bytes }) }
+    fail Error.PeerGone
+}
+
+// Report peers whose deadline has passed, in no order, in at most half of the list. They
+// are the top of the heap, so the list itself holds the indexes that are still to be followed.
+fn expired(door: ref Server, now: time.Instant, events: mut []Event) -> usize {
+    if door.used == 0 or now < door.dues[0].at { return 0 }
+    mut most = events.len / 2
+    if most == 0 { most = 1 }
+    if most > READY / 2 { most = READY / 2 }
+    events[0] = late(door.dues[0].name)
+    mut size: usize = 1
+    mut next: usize = 0
+    while next < size {
+        let at = door.spots[place(events[next].peer)] as usize
+        for below in 2 * at + 1..2 * at + 3 {
+            if size < most and below < door.used and door.dues[below].at <= now {
+                events[size] = late(door.dues[below].name)
+                size += 1
+            }
+        }
+        next += 1
+    }
+    return size
+}
+
+fn late(name: u64) -> Event { return Event { peer: Peer { name }, readable: false, writable: false, expired: true } }
+
+// The milliseconds of this span, rounded up so that a deadline has passed when they are over.
+fn millis(span: time.Duration) -> i64 {
+    if span <= time.from_nanos(0) { return 0 }
+    if span > time.from_millis(2000000000) { return 2000000000 }
+    return (time.as_nanos(span) + 999999) / 1000000
+}
+
+/// Wait until a watched peer is ready, a deadline has passed, a client is at the door or the
+/// service has to stop, for at most limit. A peer is at most once in events, which must not be empty.
+/// It may come back early with nothing.
+export fn wait(door: mut Server, clock: time.Clock, events: mut []Event, limit: time.Duration) -> Error!Turn {
+    if events.len == 0 { fail Error.WaitFailed }
+    let now = time.now(clock)
+    mut size = expired(door, now, mut events)
+    mut span = limit
+    if size > 0 { span = time.from_nanos(0) }
+    else if door.used > 0 and door.dues[0].at - now < span { span = door.dues[0].at - now }
+    let answer = ask(mut door.table, WAIT, (events.len - size) as u64, millis(span))
+    if answer < 0 { fail Error.WaitFailed }
+    let late_ones = size
+    let list = door.table.len - 2 * READY
+    for i in 0..(answer % INCOMING) as usize {
+        let name = door.table[list + 2 * i]
+        let ready = door.table[list + 2 * i + 1]
+        mut at: usize = 0
+        while at < late_ones and events[at].peer.name != name { at += 1 }
+        if at == late_ones {
+            at = size
+            size += 1
+            events[at] = Event { peer: Peer { name }, readable: false, writable: false, expired: false }
+        }
+        events[at].readable = ready & 1 != 0
+        events[at].writable = ready & 2 != 0
+    }
+    if size == 0 { size = expired(door, time.now(clock), mut events) }
+    return Turn { count: size, incoming: answer & INCOMING != 0, stopping: answer & STOPPING != 0 }
+}

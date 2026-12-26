@@ -33,6 +33,7 @@ HOST_FUNCTIONS = {
     "host_dir_create": "files", "host_dir_change": "files", "host_dir_rename": "files", "host_dir_mode": "files", "host_dir_open": "files", "host_dir_open_file": "files", "host_dir_list": "files", "allocator_read_file": "files",
     "host_net_grant_wait": "network",
     "host_net_listen": "listen",
+    "host_net_serve": "listen", "host_net_serve_read": "network", "host_net_serve_write": "network",
     "host_net_grant_claim": "network", "host_net_grant_read": "network", "host_net_grant_write": "network", "host_net_grant_close": "network",
     "host_net_read_cancel": "network", "host_net_write_cancel": "network",
     "host_net_take": "network", "host_net_read": "network", "host_net_write": "network", "host_net_close": "network",
