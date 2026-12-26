@@ -1,6 +1,8 @@
 # `match` on text (design)
 
-Status: built on 2026-12-25 (slices 1 to 3). [SPEC.md](../../SPEC.md) has the rules, `crank_lang/frontend/text_match.py` the lowering.
+Status: built.
+
+- Built: slices 1 to 3, on 2026-12-25. [SPEC.md](../../SPEC.md) has the rules, `crank_lang/frontend/text_match.py` the lowering.
 
 The owner approved it on 2026-12-25. Let the literal arms of `match` be strings when the value is a `str` or a `[]u8`. It uses the arms, the `_` and the
 lowering that numbers already have. It finds a word that is listed twice, which is silently dead today, and it removes the
