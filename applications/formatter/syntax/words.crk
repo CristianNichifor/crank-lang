@@ -22,88 +22,69 @@ impl Equal for Word from fields
 
 // The word of an identifier.
 pub fn of_name(text: []u8) -> Word {
-    match text.len {
-        2 {
-            if text == "as" { return Word.As }
-            if text == "fn" { return Word.Fn }
-            if text == "if" { return Word.If }
-            if text == "in" { return Word.In }
-            if text == "or" { return Word.Or }
-        }
-        3 {
-            if text == "and" { return Word.And }
-            if text == "for" { return Word.For }
-            if text == "let" { return Word.Let }
-            if text == "mut" { return Word.Mut }
-            if text == "ref" { return Word.Ref }
-            if text == "try" { return Word.Try }
-            if text == "dyn" { return Word.Dyn }
-            if text == "own" { return Word.Own }
-            if text == "pub" { return Word.Pub }
-        }
-        4 {
-            if text == "else" { return Word.Else }
-            if text == "enum" { return Word.Enum }
-            if text == "move" { return Word.Move }
-            if text == "test" { return Word.Test }
-            if text == "true" { return Word.True }
-            if text == "type" { return Word.Type }
-            if text == "with" { return Word.With }
-            if text == "impl" { return Word.Impl }
-            if text == "Self" { return Word.Self }
-            if text == "fail" { return Word.Fail }
-            if text == "from" { return Word.From }
-            if text == "hash" { return Word.Hash }
-        }
-        5 {
-            if text == "break" { return Word.Break }
-            if text == "catch" { return Word.Catch }
-            if text == "false" { return Word.False }
-            if text == "while" { return Word.While }
-            if text == "defer" { return Word.Defer }
-            if text == "match" { return Word.Match }
-            if text == "using" { return Word.Using }
-            if text == "where" { return Word.Where }
-            if text == "trait" { return Word.Trait }
-            if text == "traps" { return Word.Traps }
-            if text == "align" { return Word.Align }
-            if text == "const" { return Word.Const }
-            if text == "equal" { return Word.EqualWord }
-            if text == "error" { return Word.Error }
-            if text == "spawn" { return Word.Spawn }
-        }
-        6 {
-            if text == "borrow" { return Word.Borrow }
-            if text == "export" { return Word.Export }
-            if text == "extern" { return Word.Extern }
-            if text == "import" { return Word.Import }
-            if text == "module" { return Word.Module }
-            if text == "return" { return Word.Return }
-            if text == "unsafe" { return Word.Unsafe }
-            if text == "fields" { return Word.Fields }
-            if text == "repeat" { return Word.Repeat }
-        }
-        7 {
-            if text == "context" { return Word.Context }
-            if text == "private" { return Word.Private }
-            if text == "include" { return Word.Include }
-            if text == "package" { return Word.Package }
-        }
-        8 {
-            if text == "comptime" { return Word.Comptime }
-            if text == "continue" { return Word.Continue }
-            if text == "distinct" { return Word.Distinct }
-        }
-        9 {
-            if text == "keypolicy" { return Word.Keypolicy }
-            if text == "allocator" { return Word.Allocator }
-        }
-        10 {
-            if text == "task_scope" { return Word.TaskScope }
-        }
-        _ {}
+    match text {
+        "as" { return Word.As }
+        "fn" { return Word.Fn }
+        "if" { return Word.If }
+        "in" { return Word.In }
+        "or" { return Word.Or }
+        "and" { return Word.And }
+        "for" { return Word.For }
+        "let" { return Word.Let }
+        "mut" { return Word.Mut }
+        "ref" { return Word.Ref }
+        "try" { return Word.Try }
+        "dyn" { return Word.Dyn }
+        "own" { return Word.Own }
+        "pub" { return Word.Pub }
+        "else" { return Word.Else }
+        "enum" { return Word.Enum }
+        "move" { return Word.Move }
+        "test" { return Word.Test }
+        "true" { return Word.True }
+        "type" { return Word.Type }
+        "with" { return Word.With }
+        "impl" { return Word.Impl }
+        "Self" { return Word.Self }
+        "fail" { return Word.Fail }
+        "from" { return Word.From }
+        "hash" { return Word.Hash }
+        "break" { return Word.Break }
+        "catch" { return Word.Catch }
+        "false" { return Word.False }
+        "while" { return Word.While }
+        "defer" { return Word.Defer }
+        "match" { return Word.Match }
+        "using" { return Word.Using }
+        "where" { return Word.Where }
+        "trait" { return Word.Trait }
+        "traps" { return Word.Traps }
+        "align" { return Word.Align }
+        "const" { return Word.Const }
+        "equal" { return Word.EqualWord }
+        "error" { return Word.Error }
+        "spawn" { return Word.Spawn }
+        "borrow" { return Word.Borrow }
+        "export" { return Word.Export }
+        "extern" { return Word.Extern }
+        "import" { return Word.Import }
+        "module" { return Word.Module }
+        "return" { return Word.Return }
+        "unsafe" { return Word.Unsafe }
+        "fields" { return Word.Fields }
+        "repeat" { return Word.Repeat }
+        "context" { return Word.Context }
+        "private" { return Word.Private }
+        "include" { return Word.Include }
+        "package" { return Word.Package }
+        "comptime" { return Word.Comptime }
+        "continue" { return Word.Continue }
+        "distinct" { return Word.Distinct }
+        "keypolicy" { return Word.Keypolicy }
+        "allocator" { return Word.Allocator }
+        "task_scope" { return Word.TaskScope }
+        _ { return Word.Other }
     }
-    return Word.Other
 }
 
 // The operator at the start of text and its length; the longest one wins.
@@ -117,22 +98,25 @@ pub fn operator_at(text: []u8) -> Operator {
         if text[0..3] == ">>=" { return operator(Word.RightAssign, 3) }
     }
     if text.len >= 2 {
-        if text[0..2] == "->" { return operator(Word.Arrow, 2) }
-        if text[0..2] == "==" { return operator(Word.Equal, 2) }
-        if text[0..2] == "!=" { return operator(Word.NotEqual, 2) }
-        if text[0..2] == "<=" { return operator(Word.LessEqual, 2) }
-        if text[0..2] == ">=" { return operator(Word.GreaterEqual, 2) }
-        if text[0..2] == "+=" { return operator(Word.PlusAssign, 2) }
-        if text[0..2] == "-=" { return operator(Word.MinusAssign, 2) }
-        if text[0..2] == "*=" { return operator(Word.StarAssign, 2) }
-        if text[0..2] == "/=" { return operator(Word.SlashAssign, 2) }
-        if text[0..2] == "%=" { return operator(Word.PercentAssign, 2) }
-        if text[0..2] == "&=" { return operator(Word.AndAssign, 2) }
-        if text[0..2] == "|=" { return operator(Word.OrAssign, 2) }
-        if text[0..2] == "^=" { return operator(Word.CaretAssign, 2) }
-        if text[0..2] == "<<" { return operator(Word.ShiftLeft, 2) }
-        if text[0..2] == ">>" { return operator(Word.ShiftRight, 2) }
-        if text[0..2] == ".." { return operator(Word.Range, 2) }
+        match text[0..2] {
+            "->" { return operator(Word.Arrow, 2) }
+            "==" { return operator(Word.Equal, 2) }
+            "!=" { return operator(Word.NotEqual, 2) }
+            "<=" { return operator(Word.LessEqual, 2) }
+            ">=" { return operator(Word.GreaterEqual, 2) }
+            "+=" { return operator(Word.PlusAssign, 2) }
+            "-=" { return operator(Word.MinusAssign, 2) }
+            "*=" { return operator(Word.StarAssign, 2) }
+            "/=" { return operator(Word.SlashAssign, 2) }
+            "%=" { return operator(Word.PercentAssign, 2) }
+            "&=" { return operator(Word.AndAssign, 2) }
+            "|=" { return operator(Word.OrAssign, 2) }
+            "^=" { return operator(Word.CaretAssign, 2) }
+            "<<" { return operator(Word.ShiftLeft, 2) }
+            ">>" { return operator(Word.ShiftRight, 2) }
+            ".." { return operator(Word.Range, 2) }
+            _ {}
+        }
     }
     return operator(of_byte(text[0]), 1)
 }

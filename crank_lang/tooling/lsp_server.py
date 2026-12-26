@@ -326,6 +326,10 @@ class SymbolIndex:
         variants = [(v.value, v.attrs["type"] != VOID) for v in declaration.children if v.value in missing]
         self.incomplete_matches[self._file(node.token), node.token.start] = anchor, short_name(declaration.value), variants
 
+    def missing_rest(self, node, first):
+        """A match on text without its wildcard arm: E702."""
+        self.incomplete_matches[self._file(node.token), node.token.start] = first.start, None, None
+
     def site(self, token, name):
         if self.stop is not None and self.stop(): raise Superseded
         file = self._file(token)

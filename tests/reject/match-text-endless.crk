@@ -1,0 +1,8 @@
+// expect: E712
+fn f(t: str) -> i32 {
+    match t {
+        "a" { return f("b") }
+        _ { return f("a") }
+    }
+}
+fn main() { print(f("a")) }

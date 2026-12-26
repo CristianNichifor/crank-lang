@@ -35,10 +35,14 @@ pub fn parse(arguments: []u8) -> Error!Options {
             if found and (where.end > 0 or word.len == 0) { fail Error.Usage }
             if found { where = place } else { text = place }
             found = true
-        } else if word == "--" { only_text = true }
-        else if word == "--count" or word == "-c" { count = true }
-        else if word == "--name" or word == "-n" { wants_name = true }
-        else { fail Error.Usage }
+        } else {
+            match word {
+                "--" { only_text = true }
+                "--count", "-c" { count = true }
+                "--name", "-n" { wants_name = true }
+                _ { fail Error.Usage }
+            }
+        }
     }
     if !found or wants_name { fail Error.Usage }
     if text.start == text.end { fail Error.TextIsEmpty }

@@ -1,0 +1,9 @@
+// expect: E701
+fn f(t: []u8) -> i32 {
+    match t {
+        "a" { return 1 }
+        "\x61" { return 2 }
+        _ { return 3 }
+    }
+}
+fn main() { print(f(view("a"))) }

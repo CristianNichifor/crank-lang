@@ -1,10 +1,10 @@
 # `match` on text (design)
 
-Status: proposal.
+Status: built.
 
-- Not built: everything. A throwaway prototype ran on all four backends; it is not in the tree.
+- Built: slices 1 to 3, on 2026-12-25. [SPEC.md](../../SPEC.md) has the rules, `crank_lang/frontend/text_match.py` the lowering.
 
-**Recommendation: build it.** Let the literal arms of `match` be strings when the value is a `str` or a `[]u8`. It uses the arms, the `_` and the
+The owner approved it on 2026-12-25. Let the literal arms of `match` be strings when the value is a `str` or a `[]u8`. It uses the arms, the `_` and the
 lowering that numbers already have. It finds a word that is listed twice, which is silently dead today, and it removes the
 grouping by length that programs do by hand. It ranks as a convenience, but it is cheap: size M in all.
 
@@ -19,7 +19,7 @@ match name { _ { ... } }                // name is a str: E704
 if t == "a" { return 1 }  if t == "b" { return 2 }  if t == "a" { return 3 }   // accepted: the last one is dead
 ```
 
-The gap is unchanged. `match` on bytes with ranges and lists works and is not part of it.
+That was before the form was built. `match` on bytes with ranges and lists works and is not part of it.
 
 ## 2. Evidence
 
@@ -64,7 +64,7 @@ evaluation of the value, and speed without grouping by hand.
 ## 3. The rules
 
 - **Grammar.** Where an arm may start with a number, it may start with a string literal. One arm may list several: `"--name", "-n" { ... }`.
-- **Value.** A `str` or a read-only `[]u8`. For a `Buffer(u8)` write `match view(b)`, for a `text.Text` write `match text.as_bytes(t)`. Both work with
+- **Value.** A `str` or a `[]u8`; a `mut []u8` parameter is read as a `[]u8`, as `==` reads it. For a `Buffer(u8)` write `match view(b)`, for a `text.Text` write `match text.as_bytes(t)`. Both work with
   the prototype. The value is evaluated once.
 - **`_` is required** (E702) and comes last (E700). No list of texts is complete.
 - **A text listed twice** is E701, also when it is spelled with other escapes: `"a"` and `"\x61"`.
@@ -75,40 +75,49 @@ evaluation of the value, and speed without grouping by hand.
 - **Ownership, cleanup, leaving.** Arms are ordinary blocks, as in a `match` on numbers. `defer`, `fail`, `return` and moves keep their rules. A
   match whose arms all leave counts as leaving.
 - **Stays refused:** `match borrow` on text, ranges, prefixes, guards, names bound to a part of the text, a named constant as an arm,
-  `match` as a value, and matching a `Buffer` or `text.Text` without the view (E704, with the call as help).
+  `match` as a value, and matching an array, a `Buffer` or a `text.Text` without the view (E704, with the call as help).
+- **Dead code.** A match accepts and refuses what the same chain of `if` does. The one difference is code after a match that always leaves:
+  as after any other `match`, its loans count as if it could be reached (E172).
 
 No accepted program changes its meaning: each new form is an error today.
 
 ## 4. How it is compiled
 
-The parser already turns a `match` on numbers into one hidden `let` and a chain of tests. Text arms take the same way with `==`. No
-backend, IR node or verifier changes, and nothing allocates.
+The parser turns the arms into one hidden `let` and a chain of `==`, as for numbers. Once the checker knows the type, it gives the chain
+its final form. No backend, IR node or verifier changes, and nothing allocates. The value is read only until an arm is chosen, no bounds check
+is left, and each body is emitted once.
 
-The plain chain is not enough everywhere. The 60 words of the formatter, looked up 80,000 times or more (instructions for each
-word, loop subtracted):
+- **Search.** The length is tested first. Up to two words of that length are compared one after the other; with more, one byte is read
+  first, at the place where the fewest words agree. An arm of one word that always leaves stands where its word is found. The
+  others get a number, and a tree over the numbers runs them and `_`.
+- **Chain.** At most 8 words, at most two of one length, and an arm that needs a number: the chain stays, and each comparison tests the length first.
 
-| | Chain of `==` | Grouped by length, as written by hand |
-| --- | --- | --- |
-| Native, release | **25** | 45 |
-| Clang Wasm | 78 | 79 |
-| Direct Wasm | 2,217 | **492** |
+The 60 words of the formatter, in instructions for each lookup with the loop subtracted. "Others" are 38 names that are no word, which is what
+the formatter sees most:
 
-Clang builds a good search from the plain chain. Direct Wasm compares word after word, and so does the interpreter. So the lowering should test
-the length once, compare only the words of that length, and run the arm that belongs to the word found. Each body is still emitted once.
-Whether one shape is best on all backends is open; slice 2 decides it by measurement.
+| | Chain of `==` | Grouped by length, as written by hand | `match` on text |
+| --- | --- | --- | --- |
+| Native, release | 26 | 39 | **25** |
+| Native, others | 34 | 59 | **23** |
+| Clang Wasm | 71 | 72 | **59** |
+| Clang Wasm, others | 80 | 81 | **51** |
+| Direct Wasm | 1,335 | 372 | **138** |
+| Direct Wasm, others | 2,667 | 658 | **122** |
+| Interpreter, loop included | 4.1 million | 2.0 million | **1.7 million** |
 
-**Prototype (throwaway, in a copy of the compiler):** 17 changed lines in one file gave the plain chain, E701 and E702. Programs
-with several words in one arm, `""`, escapes, a `str`, a `Buffer`, a `text.Text` and an arm that changes the matched buffer gave
-the right results on the interpreter, native, Clang Wasm and Direct Wasm.
+One shape does not suit every backend for small tables. With 3 to 7 words of one length, reading a byte first costs Clang Wasm 3 to 10
+instructions more than comparing them all, saves native up to 16 (4 words cost 2 more) and saves Direct Wasm 39 to 161. With 9 words
+every backend gains. A target of its own for the lowering would need two forms of one program, so all backends take the search. A binary
+search over the lengths was slower on Clang Wasm (44 to 34 for 12 words), which makes a switch of tests in sequence.
 
 ## 5. Tools and compile cost
 
-- **Formatter in Python:** no change was needed in the prototype. Its reference is the parser.
-- **Formatter in Crank:** `choice` and `literals` in `syntax/parser.crk` must accept a string and refuse the same mixtures.
+- **Formatter in Python:** no change was needed. Its reference is the parser.
+- **Formatter in Crank:** `choice` and `literals` in `syntax/parser.crk` accept a string and refuse the same mixtures.
   The duplicate check belongs to the checker and not there.
-- **Editor server:** the action for missing arms should offer `_`. Everything else sees an ordinary `if` chain.
-- **Coverage** counts arms as for numbers.
-- **Compile cost:** one more token test for each `match`. Checking the 60 words as a chain and as grouped code cost the same (2.14 billion
+- **Editor server:** the action for missing arms offers `_` (E702). Everything else sees an ordinary `if` chain.
+- **Coverage** counts arms as for numbers. The hidden conditions of three or more literals in one arm were counted as branches, also for numbers; now none is.
+- **Compile cost**, measured with the prototype: one more token test for each `match`. Checking the 60 words as a chain and as grouped code cost the same (2.14 billion
   instructions each, start-up included).
 
 ## 6. The case against, and the alternatives
@@ -129,10 +138,15 @@ the right results on the interpreter, native, Clang Wasm and Direct Wasm.
 | 2. Search by length for Direct Wasm and the interpreter | M | the table above as a benchmark: no more instructions than the version by hand on any backend; several words of different length in one arm; the body emitted once |
 | 3. Use it in the 24 chains | S | identical output; `words.crk` loses its grouping; no budget raised |
 
-Programs without the form must give identical C and Wasm in each slice. Slice 3 waits for slice 2, or the formatter gets slower on Direct Wasm.
+Result:
 
-## 8. Questions for the owner
+- 772 programs of the repository that build and use no text arm give identical C and Direct Wasm, and 1,783 refused ones the same first error.
+- `tools/checks/text_match_programs.py` compares random programs with the same chain of `if`: 9,041 functions accepted by both, 4,959 refused by both
+  with one code, no difference. 565 of a second set printed the same on all backends, native with the address sanitizer.
+- 22 of the 24 chains use the form. The two left are in `formatter/syntax/parser.crk`, where an arm holds one or two words and a longer body.
+- The formatter takes 1.8% fewer native instructions on 232 files and its Direct Wasm module is 4.4% smaller.
 
-1. Build it? **Recommended: yes**, slices 1 and 2 together.
-2. `[]u8` as well as `str`? **Recommended: yes.** Nearly all chains work on `[]u8`.
-3. Keep texts on enum variants parked? **Recommended: yes**, until a second program needs the way from variant to text.
+## 8. Decisions
+
+The owner approved slices 1 to 3 on 2026-12-25, for `[]u8` as well as `str`. [Texts on enum variants](enum-text-design.md) stay parked
+until a second program needs the way from variant to text.

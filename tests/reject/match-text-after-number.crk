@@ -1,0 +1,8 @@
+// expect: E701
+fn f(t: u8) {
+    match t {
+        1, "a" { print(1) }
+        _ {}
+    }
+}
+fn main() { f(1) }

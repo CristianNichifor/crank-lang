@@ -1,8 +1,12 @@
-"""Generate explicit enum arms from the checker's exhaustiveness result."""
+"""Generate the missing arms of a match from the checker's exhaustiveness result."""
 
 import re
 
 from crank_lang.frontend.frontend import lex
+
+
+# A missing variant, and a match on text without its wildcard arm.
+CODES = {"E192", "E702"}
 
 
 def _insertion(source, start, facts):
@@ -21,6 +25,7 @@ def _insertion(source, start, facts):
         if pair is None:
             return None
         opening, close = pair
+        if variants is None: return _add(source, start, close, lambda indent, newline: f"{indent}    _ {{ assert(false) }}{newline}")
         # Reuse the visible qualifier, even for an aliased namespace. Omit
         # generic arguments only if they can be inferred by the checker.
         tokens, _ = lex(source[opening + 1:anchor])
@@ -37,10 +42,16 @@ def _insertion(source, start, facts):
     while binding in names:
         suffix += 1
         binding = f"payload{suffix}"
+    return _add(source, start, close, lambda indent, newline: "".join(
+        f"{indent}    {owner}.{name}{'(' + binding + ')' if payload else ''} "
+        f"{{ assert(false) }}{newline}" for name, payload in variants))
+
+
+def _add(source, start, close, arms):
+    """Where to insert the arms before the closing brace of the match at start, and their text."""
     indent = re.match(r"[ \t]*", source[source.rfind("\n", 0, start) + 1:start]).group()
     newline = "\r\n" if "\r\n" in source else "\n"
-    body = "".join(f"{indent}    {owner}.{name}{'(' + binding + ')' if payload else ''} "
-                   f"{{ assert(false) }}{newline}" for name, payload in variants)
+    body = arms(indent, newline)
     line = source.rfind("\n", 0, close) + 1
     if not source[line:close].strip():
         return line, body
@@ -51,7 +62,7 @@ def match_actions(server, params):
     from .lsp_server import path_from_uri
 
     requested = [d for d in (params.get("context") or {}).get("diagnostics", ())
-                 if d.get("source") == "crank" and d.get("code") == "E192"]
+                 if d.get("source") == "crank" and d.get("code") in CODES]
     if not requested:
         return []
     uri = params["textDocument"]["uri"]
@@ -62,7 +73,7 @@ def match_actions(server, params):
         return []
     lines = server.lines_of(analysis, path)
     for diagnostic in analysis.grouped.get(path, ()):
-        if diagnostic.code != "E192":
+        if diagnostic.code not in CODES:
             continue
         current = server._diagnostic(lines, diagnostic)
         if not any(d.get("range") == current["range"] and d.get("message") == current["message"]

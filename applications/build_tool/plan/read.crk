@@ -29,12 +29,14 @@ enum Key { Target, Needs, Inputs, Outputs, Run }
 impl Equal for Key from fields
 
 fn key_of(word: []u8) -> option.Option(Key) {
-    if word == "target" { return option.Option(Key).Some(Key.Target) }
-    if word == "needs" { return option.Option(Key).Some(Key.Needs) }
-    if word == "inputs" { return option.Option(Key).Some(Key.Inputs) }
-    if word == "outputs" { return option.Option(Key).Some(Key.Outputs) }
-    if word == "run" { return option.Option(Key).Some(Key.Run) }
-    return option.Option(Key).None
+    match word {
+        "target" { return option.Option(Key).Some(Key.Target) }
+        "needs" { return option.Option(Key).Some(Key.Needs) }
+        "inputs" { return option.Option(Key).Some(Key.Inputs) }
+        "outputs" { return option.Option(Key).Some(Key.Outputs) }
+        "run" { return option.Option(Key).Some(Key.Run) }
+        _ { return option.Option(Key).None }
+    }
 }
 
 fn add_target(space: mut Allocator, plan: mut Plan, problems: mut Buffer(model.Problem), name: model.Word) -> map.Error!void {

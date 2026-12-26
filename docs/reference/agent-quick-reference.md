@@ -29,6 +29,9 @@ one at the start and one after each change to a file of the program. `ok`,
   record field that owns storage is moved in with `field: move value`.
 - Assignment is a statement. `let` binds an immutable value, `mut` a mutable one.
   `if` and `match` are statements, never values.
+- `match` takes enum variants, numbers and ranges, or strings: `match word { "-n", "--name" { ... } _ { ... } }`
+  for a `str` or a `[]u8`. It needs `_` (E702). Write `match view(b)` for a `Buffer(u8)` and
+  `match text.as_bytes(t)` for a `text.Text` (E704).
 
 ## Functions, errors, `fail`, `try` and `catch`
 

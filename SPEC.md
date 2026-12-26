@@ -120,6 +120,7 @@ catch        = expression "catch" ["|" identifier "|"] (leave | expression | blo
 match-arm    = variant-pattern block
              | flat-pattern {"," flat-pattern} block
              | literal-range {"," literal-range} block
+             | string {"," string} block
              | "_" block ;
 literal-range = match-literal [".." "=" match-literal] ;
 match-literal = ["-"] (integer | byte-literal) | "true" | "false" ;
@@ -1386,8 +1387,38 @@ integer ranges (`48..=57`, or `'0'..='9'`), tested in source order; one arm may
 list several of them, as in `'a'..='f', 'A'..='F' { ... }`. Literals and ranges must have the
 scrutinee type, be non-empty, lie inside its range and not overlap, also within
 one arm (E701), and must cover the type unless `_` is present (E702); `_` after
-arms that cover the type is E700. Other scrutinee types,
-including `str`, are rejected (E704).
+arms that cover the type is E700. Other scrutinee types are rejected (E704).
+
+**Text.** A match on a `str` or a `[]u8` takes strings as arms, and one arm may list
+several:
+
+```crk test
+enum Option { Count, Name, Rest, Unknown }
+
+fn option(word: str) -> Option {
+    match word {
+        "--count", "-c" { return Option.Count }
+        "--name", "-n" { return Option.Name }
+        "" { return Option.Rest }
+        _ { return Option.Unknown }
+    }
+}
+
+test "strings as arms" {
+    assert_equal(option("-n"), Option.Name)
+    assert_equal(option("-N"), Option.Unknown)
+}
+```
+
+- Texts compare as `==` does, byte by byte: case counts, and nothing is normalised.
+- `_` is required (E702) and comes last (E700). A text has one arm at most (E701), also when
+  it is written with other escapes, so the order of the arms has no meaning.
+- Strings do not mix with numbers, ranges or variants, and take no range (E701). An arm is a
+  literal, not a named constant.
+- The value is evaluated once, and nothing is allocated. It is read only until an arm is
+  chosen, so an arm may change or move what the text was read from.
+- An array, a `Buffer(u8)` or a `text.Text` is not matched itself (E704): write
+  `match view(b)` or `match text.as_bytes(t)`. A string for a value of any other type is E701.
 
 A payload pattern may itself be a variant pattern, recursively. For example,
 `Page.Entry(Row.Data(Cell.Number(n)))` binds a payload and

@@ -1,0 +1,8 @@
+// expect: E002
+fn f(t: str, on: bool) {
+    match t {
+        "a" if on { print(1) }
+        _ {}
+    }
+}
+fn main() { f("a", true) }

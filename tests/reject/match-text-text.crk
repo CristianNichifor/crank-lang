@@ -1,0 +1,9 @@
+// expect: E704
+import "core:text"
+fn f(t: ref text.Text) {
+    match t {
+        "a" { print(1) }
+        _ {}
+    }
+}
+fn main() {}

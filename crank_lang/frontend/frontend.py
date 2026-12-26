@@ -1937,6 +1937,7 @@ ASSIGNMENTS = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<
 
 
 # Words that are "id" tokens yet do not start a plain name expression.
+_ARM_LITERALS = frozenset({"number", "string"})  # the tokens, beside -, true and false, that start a literal arm
 _EXPRESSION_WORDS = frozenset({"true", "false", "try", "mut", "move", "ref", "fn", "own"})
 # Type names that typ() always reads with an operand list.
 _APPLIED_TYPE_NAMES = frozenset({"Buffer", "Slab", "Id"})
@@ -2538,7 +2539,7 @@ class Parser:
             if borrowed: self.take()
             value = self.expr(record=False); self.expect("{"); arms = []
             wildcard = wildcard_token = None
-            if self.t.kind == "number" or self.t.text in {"-", "true", "false"} or (self.t.text == "_" and self.tokens[self.pos + 1].text == "{"):
+            if self.t.kind in _ARM_LITERALS or self.t.text in {"-", "true", "false"} or (self.t.text == "_" and self.tokens[self.pos + 1].text == "{"):
                 if borrowed: raise Fault("E704", "match borrow requires an enum value", t)
                 return self.literal_match(t, value)
             while self.t.text != "}" and self.t.kind != "eof":
@@ -2547,7 +2548,7 @@ class Parser:
                     self.take(); wildcard = self.block(); self.accept(","); wildcard_token = (owner.file, owner.line)
                     if self.t.text != "}": raise Fault("E700", "The wildcard arm _ must be the single last arm", owner)
                     break
-                if owner.kind == "number" or owner.text in {"-", "true", "false"}:
+                if owner.kind in _ARM_LITERALS or owner.text in {"-", "true", "false"}:
                     raise Fault("E701", "Literal arms cannot be mixed with variant arms", owner)
                 # Enum.Variant, or namespace.Enum.Variant for a qualified enum.
                 enum_type = self.typ(qualified=self.arm_enum_is_qualified())
@@ -2803,7 +2804,7 @@ class Parser:
             return (-literal.value, Node("prefix", token, "-", [literal])) if negative else (literal.value, literal)
         name = f"@match_literal_{t.start}"
         def scrutinee(token): return Node("name", token, name)
-        arms = []; ranges = []; wildcard = rest_arm = None
+        arms = []; ranges = []; wildcard = rest_arm = texts = None
         while self.t.text != "}" and self.t.kind != "eof":
             token = self.t
             if token.text == "_" and self.tokens[self.pos + 1].text == "{":
@@ -2814,7 +2815,13 @@ class Parser:
             while True:
                 # One arm may list several literals and ranges: 1, 3..=5 { ... }.
                 part = self.t
-                if part.text in {"true", "false"}:
+                if part.kind in _ARM_LITERALS or part.text in {"-", "true", "false"}:
+                    if texts is None: texts = part.kind == "string"
+                    elif texts != (part.kind == "string"): raise Fault("E701", "Text arms cannot be mixed with number or bool arms", part)
+                if part.kind == "string":
+                    test = Node("binary", part, "==", [scrutinee(part), self.string(self.take())])
+                    if self.t.text == "..": raise Fault("E701", "A text arm takes no range", self.t)
+                elif part.text in {"true", "false"}:
                     self.take(); low = high = int(part.text == "true"); kind = "bool"
                     test = Node("binary", part, "==", [scrutinee(part), Node("literal", part, part.text == "true")])
                 elif part.kind == "number" or part.text == "-":
@@ -2830,7 +2837,7 @@ class Parser:
                     raise Fault("E700", "The wildcard arm _ stands alone", part)
                 else:
                     raise Fault("E701", "Literal arms cannot be mixed with variant arms", part)
-                ranges.append([low, high, kind])
+                if not texts: ranges.append([low, high, kind])
                 condition = test if condition is None else Node("binary", part, "or", [condition, test])
                 if not self.accept(","): break
             arms.append((token, condition, self.block()))
@@ -2845,7 +2852,14 @@ class Parser:
         binding = Node("bind", t, name, [value], {"mutable": False, "type": None})
         return Node("if", t, children=[Node("literal", t, True)],
                     attrs={"body": [binding, *chain], "else": [], "match_scope": True,
-                           "literal_match": {"arms": ranges, "wildcard": wildcard is not None}})
+                           "literal_match": {"arms": ranges, "wildcard": wildcard is not None, **({"texts": True} if texts else {})}})
+    @staticmethod
+    def string(t):
+        try: value = _string_value(t)
+        except ValueError: raise Fault("E001", "Invalid string escape", t)
+        # ASCII text holds no surrogate, so only other text is searched for one.
+        if not value.isascii() and any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
+        return Node("literal", t, value)
 
     def expr(self, minimum=0, record=True, applied_record=True):
         tokens = self.tokens
@@ -2877,11 +2891,7 @@ class Parser:
             integer = integer_literal(t)
             n = Node("literal", t, float(text) if integer is None else integer)
         elif kind == "string":
-            try: value = _string_value(t)
-            except ValueError: raise Fault("E001", "Invalid string escape", t)
-            # ASCII text holds no surrogate, so only other text is searched for one.
-            if not value.isascii() and any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
-            n = Node("literal", t, value)
+            n = self.string(t)
         elif text == "true" or text == "false": n = Node("literal", t, text == "true")
         elif text in {"-", "!", "~", "try", "mut", "move"} or (text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
             n = Node("prefix", t, text, [self.expr(13, record)])
@@ -4560,13 +4570,17 @@ class Checker(ViewTypes):
                 if type(node.value) is str and node.value in self.unreached: reached.append(self.unreached.pop(node.value))
     def check_literal_match(self, n):
         info = n.attrs["literal_match"]; body = n.attrs["body"]; arms = info["arms"]
+        if info.get("texts"):
+            from crank_lang.frontend.text_match import check_text_match
+            return check_text_match(self, n)
         self.expect_type(BOOL, self.expr(n.children[0]), n.children[0])
         self.scopes.append({})
         try:
             direct = info.get("scrutinee")
-            if direct is None and arms and body[0].children[0].kind == "name":
+            if direct is None and arms and body[0].children[0].kind == "name" and self.index_sink is None:
                 # A plain scalar local is read by each arm test directly: no
-                # arm body runs between the tests, so no copy is needed.
+                # arm body runs between the tests, so no copy is needed. The
+                # editor's index would take each for a read in the source.
                 candidate = body[0].children[0].value; hidden = body[0].value
                 found = next((scope[candidate] for scope in reversed(self.scopes) if candidate in scope), None)
                 if found is not None and (found.ty == BOOL or found.ty.name in LANGUAGE_INTEGERS):
@@ -4580,7 +4594,7 @@ class Checker(ViewTypes):
             if direct is None: self.stmt(body[0]); ty = self.lookup(body[0].value, n).ty
             else: ty = self.lookup(direct, n).ty
             if ty == STRING or (arms and ty != BOOL and ty.name not in LANGUAGE_INTEGERS):
-                self.fail("E704", f"match cannot take a scrutinee of type {ty}", n, "Literal arms match integers, bytes and bool.")
+                self.fail("E704", f"match cannot take a scrutinee of type {ty}", n, "Literal arms match integers, bytes and bool, and strings a str or a []u8.")
             if arms:
                 self.reject_token(ty, n)
                 want = "bool" if ty == BOOL else "int"

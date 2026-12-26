@@ -24,10 +24,10 @@ files = [
 [[root]]
 name = "site"
 path = "site"
-tree = "sha256:5868674e943a817f2023a0bdd89851f8af796ebb53e7ff684a7de0725299c190"
+tree = "sha256:efe33309276be6fc55595d4521f3a780d6487a9f9e3e343a3a4aeedb3ec35489"
 files = [
   ["links.crk", "sha256:d4f3499ceed43470885cd14ba16370d0e4e5f1ef7dee84b63cb981df0974a3b7"],
   ["names.crk", "sha256:fcdf19c2d1664634eaa6088e9d1beb78e586debb55fc0843c7e3acc07ebece99"],
   ["pages.crk", "sha256:bd9eb846af1bf9e12964eba9d3852f7cb874f995721ffc7a8ef4d400ed79c703"],
-  ["template.crk", "sha256:3883265e7f506baefa421b50629254dc151a47afa0edc3e919b97c2ec826a41d"],
+  ["template.crk", "sha256:0d4802a203a50d4a5664f9aab16daa51a7cf6cc64d29456c5d9626fb8e22cddf"],
 ]

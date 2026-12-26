@@ -39,12 +39,18 @@ pub fn parse(space: mut Allocator, arguments: []u8) -> Error!Options {
             options.jobs = numbers.value(usize, word) catch fail Error.Usage
             if options.jobs == 0 or options.jobs > MOST_JOBS { fail Error.Usage }
             wants_jobs = false
-        } else if word == "--list" { options.mode = Mode.List }
-        else if word == "--dry-run" { options.mode = Mode.DryRun }
-        else if word == "--file" { wants_file = true }
-        else if word == "--jobs" { wants_jobs = true }
-        else if bytes.starts_with(word, "-") { fail Error.Usage }
-        else { try buffer.push(mut options.targets, try clone(mut space, word)) }
+        } else {
+            match word {
+                "--list" { options.mode = Mode.List }
+                "--dry-run" { options.mode = Mode.DryRun }
+                "--file" { wants_file = true }
+                "--jobs" { wants_jobs = true }
+                _ {
+                    if bytes.starts_with(word, "-") { fail Error.Usage }
+                    try buffer.push(mut options.targets, try clone(mut space, word))
+                }
+            }
+        }
     }
     if wants_file or wants_jobs { fail Error.Usage }
     return move options
