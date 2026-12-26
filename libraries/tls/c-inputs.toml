@@ -1,0 +1,13 @@
+# OpenSSL 3, as the Linux distribution ships it. A major version is added here only after the
+# tests ran with it.
+[[system]]
+name = "ssl"
+soname = ["libssl.so.3"]
+version = "3"
+license = "Apache-2.0"
+
+[[system]]
+name = "crypto"
+soname = ["libcrypto.so.3"]
+version = "3"
+license = "Apache-2.0"

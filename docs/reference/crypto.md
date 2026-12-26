@@ -27,7 +27,7 @@ crypto = "../crypto"
 ```
 
 4. Run `crank lock`, then `crank build main.crk --target native`. With a `[permissions]` table, `crypto`
-   needs `["extern", "unsafe"]` and your own code needs neither.
+   needs `["extern", "unsafe"]`, and so does your own code, because what it calls counts for it too.
 
 ## Calls
 

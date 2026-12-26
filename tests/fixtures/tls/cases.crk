@@ -1,0 +1,127 @@
+// One connection as tests/test_tls.py asks for it. Slot 0 is the server, slot 1 gives the case.
+import "core:bytes"
+import "core:host"
+import "core:net"
+import "tls:client"
+
+error Error { include client.Error, include net.Error }
+
+type Case { socket: net.GrantedConnection, clock: time.Clock, stop: net.CancelSignal, limit: time.Instant }
+
+fn number(from: mut Case) -> Error!usize {
+    mut four = [4]u8 { repeat 0 }
+    try fill(mut from, mut four)
+    return bytes.read_le(u32, four, 0) as usize
+}
+
+fn fill(from: mut Case, into: mut []u8) -> Error!void {
+    mut have: usize = 0
+    let never = net.cancel_signal()
+    try net.read_exact_grant_suspending(mut from.socket, mut into, mut have, ref never, from.clock, from.limit)
+}
+
+fn text(space: mut Allocator, from: mut Case) -> Error!Buffer(u8) {
+    let size = try number(mut from)
+    mut whole = try buffer.fill(mut space, size, 0 as u8)
+    try fill(mut from, mut whole)
+    return move whole
+}
+
+fn tell(why: Error) {
+    match why {
+        Error.Untrusted(found) {
+            mut words = [100]u8 { repeat 0 }
+            let size = client.explain(found.reason, mut words)
+            print("Untrusted", found.reason, words[0..size])
+        }
+        Error.Refused(found) { print("Refused", found.alert) }
+        _ { print(error_name(why)) }
+    }
+}
+
+// The bytes that both sides know.
+fn pattern(at: usize) -> u8 { return ((at * 7 + at / 251) % 256) as u8 }
+
+fn step(space: mut Allocator, stream: mut client.Stream, case: mut Case, limit: time.Instant) -> Error!bool {
+    let what = try number(mut case)
+    let size = try number(mut case)
+    match what {
+        0 { return false }
+        1 {
+            mut data = try buffer.fill(mut space, size, 0 as u8)
+            for i in 0..size { data[i] = pattern(i) }
+            try client.write_all(mut stream, data, ref case.stop, case.clock, limit)
+            print("wrote", size)
+        }
+        2 {
+            // Up to the end, with a buffer of this size.
+            mut block = try buffer.fill(mut space, size, 0 as u8)
+            mut total: usize = 0
+            mut same = true
+            while true {
+                let count = client.read(mut stream, mut block, ref case.stop, case.clock, limit) catch |why| {
+                    print("read", total, same)
+                    fail why
+                }
+                if count == 0 { break }
+                for i in 0..count { if block[i] != pattern(total + i) { same = false } }
+                total += count
+            }
+            print("end", total, same)
+        }
+        3 {
+            try client.finish(mut stream, ref case.stop, case.clock, limit)
+            print("finished")
+        }
+        4 {
+            // One read.
+            mut block = try buffer.fill(mut space, size, 0 as u8)
+            print("got", try client.read(mut stream, mut block, ref case.stop, case.clock, limit))
+        }
+        _ { net.request_cancel(ref case.stop) }
+    }
+    return true
+}
+
+fn talk(space: mut Allocator, socket: net.GrantedConnection, case: mut Case) -> Error!void {
+    let mode = number(mut case) catch |why| {
+        net.discard_grant(move socket)
+        fail why
+    }
+    let millis = number(mut case) catch 0
+    let name = text(mut space, mut case) catch |why| {
+        net.discard_grant(move socket)
+        fail why
+    }
+    let roots = text(mut space, mut case) catch |why| {
+        net.discard_grant(move socket)
+        fail why
+    }
+    mut speaks = client.Protocols.Any
+    if mode == 1 { speaks = client.Protocols.Http1 }
+    let tls = client.client(roots, speaks) catch |why| {
+        net.discard_grant(move socket)
+        fail why
+    }
+    let limit = time.now(case.clock) + time.from_millis(millis as i64)
+    mut stream = try client.connect(ref tls, name, move socket, ref case.stop, case.clock, limit)
+    defer client.discard(move stream)
+    print("connected")
+    while true { if !try step(mut space, mut stream, mut case, limit) { return } }
+}
+
+fn main(system: host.Host) -> i32 {
+    mut heap = system_allocator()
+    let clock = time.monotonic(system)
+    mut grants = net.take_grants(move system)
+    let socket = net.claim_grant(mut grants, 0) catch return 3
+    let other = net.claim_grant(mut grants, 1) catch {
+        net.discard_grant(move socket)
+        return 3
+    }
+    mut case = Case { socket: move other, clock, stop: net.cancel_signal(), limit: time.now(clock) + time.from_seconds(60) }
+    talk(mut heap, move socket, mut case) catch |why| { tell(why) }
+    let Case { socket: rest, clock: a, stop: b, limit: d } = move case
+    net.discard_grant(move rest)
+    return 0
+}

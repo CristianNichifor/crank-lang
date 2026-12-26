@@ -1,0 +1,12 @@
+[package]
+name = "https_get"
+allow-c = ["tls"]
+allow-unsafe = ["tls"]
+
+[collections]
+tls = "../../libraries/tls"
+
+[permissions]
+# "extern" and "unsafe" because calls into tls count for the caller too. The code here has neither.
+project = ["network", "clock", "files", "args", "output", "extern", "unsafe"]
+tls = ["network", "clock", "extern", "unsafe"]
