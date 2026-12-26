@@ -609,13 +609,15 @@ class Service(unittest.TestCase):
         import resource
         with served("lines", places=1000) as (child, port), connect(port) as first:
             ask(first, b"x")
-            free = descriptors(child)
-            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (free, 1064))
+            # Zero prevents new descriptors even if an inherited descriptor left a gap.
+            # Existing sockets still work. Restore the original limit for the retry.
+            limits = resource.prlimit(child.pid, resource.RLIMIT_NOFILE)
+            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (0, limits[1]))
             with connect(port) as second:
                 second.sendall(b"second\n")
                 before = turns(first)
                 until(lambda: turns(first) > before + 5)
-                resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (1064, 1064))
+                resource.prlimit(child.pid, resource.RLIMIT_NOFILE, limits)
                 self.assertEqual(answer(second), b"second")
 
     def test_a_program_that_always_asks_at_the_door_hears_it_again(self):
@@ -624,7 +626,9 @@ class Service(unittest.TestCase):
         with served("polls", places=100) as (child, port), connect(port) as first:
             first.sendall(b"x")
             self.assertEqual(first.recv(1), b"x")
-            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (descriptors(child), 1064))
+            # The open count can include transient files and is not the next free fd.
+            limits = resource.prlimit(child.pid, resource.RLIMIT_NOFILE)
+            resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (0, limits[1]))
             with connect(port) as second:
                 second.sendall(b"y")
                 second.setblocking(False)
@@ -635,7 +639,7 @@ class Service(unittest.TestCase):
                     try: return second.recv(1) == b"y"
                     except BlockingIOError: return False
                 for _ in range(50): self.assertFalse(answered())
-                resource.prlimit(child.pid, resource.RLIMIT_NOFILE, (1064, 1064))
+                resource.prlimit(child.pid, resource.RLIMIT_NOFILE, limits)
                 until(answered)
             first.close()
             stopped(self, child)
