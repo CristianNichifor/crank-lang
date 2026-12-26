@@ -298,10 +298,15 @@ Use one `--foreign-object PATH` per input, in the intended link order. Imports
 require at least one explicit native input or system library. The Python build API takes the same
 ordered inputs through `foreign_objects=`. Supply regular `.o` files or regular
 GNU or BSD `.a` archives. Every object must match the host, including each
-nonmetadata archive member.
+nonmetadata archive member. On Linux the linker gets a new archive of the checked
+members, with an index made from their symbols: the index of the given file could
+point at an object that nothing checked.
 
 - Linux requires an ELF relocatable (`ET_REL`) with matching class, machine
-  and byte order.
+  and byte order. An object that asks the linker for a further library or
+  option is refused, as `#pragma comment(lib, "z")` makes Clang write: with
+  `--release` or link-time optimisation the program would load a library that
+  nothing names. On Windows such a request in an object is not checked yet.
 - Windows accepts ordinary COFF relocatables for x64 or ARM64 matching
   the host CPU. Compile with `clang -c source.c -o source.o`. The compiler
   checks section, relocation, line, symbol and string table bounds. The

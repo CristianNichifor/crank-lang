@@ -41,3 +41,24 @@ Run one project writer at a time. The command stages both files and replaces
 the lock first. If manifest replacement fails, it restores the prior lock.
 A process interruption between replacements can leave an extra pin.
 Inspect both files and run `crank lock --check` before proceeding.
+
+## A library that brings C
+
+A library with a `c-inputs.toml` links C code into your program. `crank add`
+then stops, lists each C input with its version and license, and prints the
+lines to write. After reviewing the library, add them to `crank.toml` yourself:
+
+```toml
+[package]
+name = "app"
+allow-c = ["fast"]          # link the C that the library "fast" brings
+allow-unsafe = ["fast"]     # and accept its unsafe code
+
+[collections]
+fast = "../fast"
+```
+
+Run `crank lock` and commit both files. If another library imports `fast`, you
+still list it here: only the program can accept C. The error E805 prints the
+same line. Such a program builds for Linux with `--target native` only. The
+rules are in [SPEC.md](../../SPEC.md#c-inputs-of-a-library).

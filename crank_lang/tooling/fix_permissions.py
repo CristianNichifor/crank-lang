@@ -28,7 +28,9 @@ def reached(entry):
     uses = compute_library_uses(lower(checker), source_libraries(checker))
     for library, found in uses.items():
         if UNKNOWN in found: raise Refusal(f"{library} reaches {found[UNKNOWN][0][-1]}, which the permission check does not know")
-    return {library: set(uses.get(library, ())) for library in roots}
+    # Linked code runs as it loads, so a library with C inputs needs extern without a call too.
+    links = {library.name for library in checker.c_inputs}
+    return {library: {*uses.get(library, ()), *(("extern",) if library in links else ())} for library in roots}
 
 
 def table(limits):

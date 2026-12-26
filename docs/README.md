@@ -316,6 +316,7 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [Syntax ergonomics: less to write, nothing hidden](design/syntax-ergonomics.md)
 - [Text formatting and printing without hidden allocation](design/text-format-design.md)
 - [Threads, Wasm threads and I/O inside tasks](design/threads-and-task-io.md)
+- [HTTPS and cryptography over a C library](design/tls-design.md)
 - [Tooling: the `crank` command, manifest, lockfile, profiles, tests, formatter and compiler library](design/tooling-design.md)
 - [Typed errors](design/typed-errors-design.md)
 - [Unsafe memory model](design/unsafe-model-design.md)

@@ -292,6 +292,7 @@ class Lowerer:
             self.ir.source_inputs = dict(checker.source_inputs)
             self.ir.source_byte_digests = dict(getattr(checker, "source_byte_digests", {}))
             self.ir.lock_sha256 = getattr(checker, "lock_sha256", None)
+            if getattr(checker, "c_inputs", ()): self.ir.c_inputs = checker.c_inputs
         # The roots that name a source file without its folder (module.ir.json, build.json).
         # Plain strings: the IR holds no Path (canonical IR fingerprints).
         folder = getattr(checker, "source_folder", None)

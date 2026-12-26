@@ -5571,6 +5571,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if outside:
         what = "--emit c" if emit else "--native-artifact static"
         if target != "native" or profile != "hosted": raise ValueError(f"{what} requires --target native and the hosted profile")
+        for library in getattr(checker, "c_inputs", ()):
+            raise ValueError(f"{what} links nothing, and {library.name} brings C inputs that must be linked")
         if foreign_objects or foreign_bitcode or link_libraries:
             raise ValueError(f"{what} links nothing: give objects and libraries to the build that links the program")
         if native_lto not in {"auto", "none"}: raise ValueError(f"{what} requires --native-lto none")
@@ -5620,9 +5622,16 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     link_libraries = tuple(link_libraries)
     if (foreign or foreign_objects or link_libraries) and target != "native":
         raise ValueError("C imports, foreign objects and link libraries require --target native")
+    c_inputs = getattr(checker, "c_inputs", ())
+    if c_inputs:
+        from crank_lang.backends.c.native_build import c_input_target
+        c_target = c_input_target()
+        if target != "native" or c_target is None:
+            reject_foreign_features(program, f"--target {target}" if target != "native" else f"{sys.platform} on {platform.machine()}")
+        if profile == "freestanding": raise ValueError(f"{c_inputs[0].name} brings C inputs: a freestanding object is not linked")
     if link_libraries and profile == "freestanding":
         raise ValueError("--link-library needs a hosted build: a freestanding object is not linked")
-    if declarations and not foreign_objects and not foreign_bitcode and not link_libraries and not outside:
+    if declarations and not foreign_objects and not foreign_bitcode and not link_libraries and not c_inputs and not outside:
         raise ValueError("C imports require an explicit native opt-in: --foreign-object, or --link-library (c for libc)")
     for option, names in (("--foreign-object", foreign_objects), ("--foreign-bitcode", foreign_bitcode),
                           ("--link-library", link_libraries)):
@@ -5630,6 +5639,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             from crank_lang.frontend.permissions import require_extern
             require_extern(getattr(checker, "permissions", None), option, names[0])
     foreign_inputs = foreign_object_inputs(foreign_objects)
+    if c_inputs:
+        from crank_lang.backends.c.native_build import c_input_files
+        foreign_inputs = [*foreign_inputs, *c_input_files(c_inputs, c_target)]
     snapshots = {}
     if foreign or foreign_inputs:
         byte_digests = getattr(checker, "source_byte_digests", {})
@@ -5647,6 +5659,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if not compiler and not emit: raise ValueError("clang is required for compilation")
     from crank_lang.backends.c.native_build import link_library_inputs
     libraries = link_library_inputs(link_libraries, compiler)
+    if c_inputs:
+        from crank_lang.backends.c.native_build import c_input_systems
+        libraries += c_input_systems(c_inputs, compiler)
     bitcode_inputs, bitcode_pin = (), None
     if foreign_bitcode:
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs
@@ -5736,7 +5751,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
     emitter.component = component
-    if native_artifact == "exe" and not (foreign_objects or foreign_bitcode or link_libraries):
+    if c_inputs:
+        from crank_lang.backends.c.c_input_objects import refuse_two_definitions
+        names = {*emitter.ir.exports, *(fn.attrs["c_symbol"] for fn in emitter.ir.foreign_functions.values() if fn.attrs.get("callback"))}
+        try: refuse_two_definitions(foreign_inputs, libraries, names)
+        except ValueError as error: raise Fault("E823", str(error), c_inputs[0].token) from None
+        emitter.c_input_facts = _c_input_facts(foreign_inputs, libraries)
+    if native_artifact == "exe" and not (foreign_objects or foreign_bitcode or link_libraries or c_inputs):
         # No C code that could start a thread and call an export is in this program.
         emitter.concurrent = False
     # crank test is its own host and shows what a test printed before a trap.
@@ -5922,11 +5943,20 @@ def _guarded_file_facts(emitter, facts):
     return entries
 
 
+def _c_input_facts(objects, libraries):
+    """What build.json says of the C that libraries bring. Paths of this machine stay in module.native.json."""
+    files = [{"kind": "file", "name": item["file"], **{key: item[key] for key in ("library", "version", "license", "sha256", "replaces")}}
+             for item in objects if "library" in item]
+    return files + [{"kind": "system", "name": item["name"], "soname": item["soname"], "sha256": item["sha256"], **owner}
+                    for item in libraries for owner in item.get("libraries", ())]
+
+
 def _with_build_facts(emitter, output, artifacts, sources):
     """artifacts and build.json of a native build: its tool and flags, and the digest of every module read,
     every runtime file held and every file written. sources maps a path to its text, or to None to read it."""
     facts, wasm = getattr(emitter, "build_facts", None), getattr(emitter, "wasm_facts", None)
     if facts is None and wasm is None: return artifacts
+    if facts is not None and getattr(emitter, "c_input_facts", None): facts = {**facts, "c_inputs": emitter.c_input_facts}
     if facts is not None and getattr(emitter, "file_read_deadlines", False):
         facts = {**facts, "file_read_deadlines": True}
         if emitter.task_file_pair_experiment:

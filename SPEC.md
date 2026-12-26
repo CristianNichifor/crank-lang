@@ -3608,6 +3608,100 @@ that passes `T` on.
 - Resources and secrets: a library with `[]` can still loop forever, trap, use
   memory or return a secret. A bug in the compiler or in `core:` stays a bug.
 
+## C inputs of a library
+
+A named root may bring C: objects and archives in its own folder, and libraries of the
+system. It lists them in `c-inputs.toml`, directly in that folder:
+
+```toml
+[[system]]                       # a library of the system
+name = "ssl"
+soname = ["libssl.so.3"]         # the versions the library was written for
+version = "3"
+license = "Apache-2.0"
+
+[[file]]                         # an object or archive in this folder
+path = "lib/x86_64-linux/fast.a"
+target = "x86_64-linux"
+version = "1.4.2"
+license = "MIT"
+```
+
+- All keys are required and there are no others. `path` is relative, with forward
+  slashes, without `..`, a hidden part or a link that leaves the folder, and names a
+  regular `.o` or `.a`. The files of a library have at most 256 MiB together.
+  `license` is an SPDX expression. Compiler flags, linker options, search paths, scripts,
+  bitcode and C sources cannot be given. A bad file is **E823**.
+- **Accepting it.** The program lists the library under `allow-c` in `[package]` of its
+  own `crank.toml`. Without that, the import that reaches the library is **E805**: the
+  message lists every C input with version and license, and the help is the line to
+  write. `allow-unsafe` does not include `allow-c`, nor the reverse. A `crank.toml` of a
+  library accepts nothing. A program without a `crank.toml` cannot use such a library.
+- **Libraries of libraries.** The same holds for a library that only another library
+  imports: the message names the chain of imports, and only the program can accept it. A
+  library that no import reaches links nothing.
+- **Permissions.** With a `[permissions]` table the library needs `extern`, whether C is
+  called or not (E410). Linking asks nothing of `project`; code of `project` that can
+  reach a call into C needs `extern` as for any call. `--foreign-object`,
+  `--foreign-bitcode` and `--link-library` still count for `project`.
+- **Lock.** `crank.lock` pins `c-inputs.toml` and each file it names, for all targets. A
+  missing or different one is E802, also with `--unlocked`. `crank lock` checks the
+  objects of all targets, and prints each C input that is new or changed, the names of the
+  C library that it replaces, and the `allow-c` line where it is missing. For a system
+  library the lock pins the entry, not the file.
+- **System libraries.** The build asks the compiler driver for `libNAME.so` and gives the
+  linker exactly that file. Its SONAME must be in `soname`. Another one, a linker script
+  or no file is **E824**, and a static `libNAME.a` is not taken instead. `c` is libc and
+  needs no `soname`; every program has it and `m`. A system library that two libraries name is linked once and must
+  satisfy both.
+- **What an object may hold.** Only sections on a list: code, constants, data, thread
+  storage, constructors and destructors (`.init_array`, `.fini_array`), unwind and debug
+  information, notes, and sections named as a C identifier. Any other is E823, so an
+  object cannot ask for a further library or option (`.deplibs`, `.linker-options`),
+  another program loader (`.interp`), code before the constructors (`.preinit_array`,
+  `.init`), text in the output of the build (`.gnu.warning`) or link-time bytecode. An
+  executable stack and memory that is writable and executable are E823 as well. The
+  linker gets an archive made from the checked members, not the given one.
+- **One definition.** E823 if a global symbol of an object is `main`, `_start`,
+  `__libc_start_main` or another name of the program's start and stack check, a name of the
+  Crank runtime (`uni_`, `UNI_`, `u_function_`, `crank_`) or of the linker; or if another
+  C input, a library of the system or the program itself defines it too, weak or not. An
+  object may replace functions of the C library, as an allocator does: `crank lock` prints
+  those names, and `build.json` and `crank sbom` list them.
+- **Order.** Inputs given by options come first, then those of each library, a library
+  before the libraries it imports, in the order of its file. System libraries come after
+  all objects.
+- **Targets.** Only native builds for Linux on x86-64 and ARM64. Any other target or
+  system, the interpreter and Wasm give E212 at the import. A library with files, but none
+  for the target, is E824. `--emit c`, `--native-artifact static`, freestanding builds and
+  compiler sessions refuse such a library.
+- **Evidence.** `module.native.json` and `build.json` record each input with its library,
+  version, license and SHA-256; for a system library those of the file at build time and
+  its SONAME. `crank sbom` lists every input as a component of its own, a system library
+  with `soname` and without a digest. `crank report unsafe` lists them too.
+- **Changes.** `c-inputs.toml`, also when it appears or disappears, and the files it names
+  are inputs of every cache of checks and builds. `crank check --watch` and the language
+  server follow them. A build with C inputs of a library is always linked again, so a new
+  file of the system is seen. `crank check` reports E805, E802, E823 and E410. Only a
+  build looks for system libraries and into objects.
+- `crank add` takes such a library from a local folder once `allow-c` lists it. From Git
+  or a registry it is refused, because those copy only `.crk` files.
+- `crank-stream --allow-c NAME` (native only) lets that library of a guest use `extern`
+  and `unsafe`. The guest's own `crank.toml` must accept it too. C and `unsafe` in the
+  guest itself or in another library stay refused.
+
+**What it cannot promise.** Version and license are what the author wrote. C can do
+anything the process can, whatever the permissions say: also before `main`, in a
+constructor or an IFUNC resolver, and to the memory of the program and of other
+libraries. The rules above show what is linked, not what it does. They compare names
+in the files, so code that replaces a function while the program runs is not seen, nor
+is a library of the system that defines a name of another one or of the C library. Of two
+section groups (COMDAT) with one name the linker keeps the first, as C++ needs it, and drops
+the code of the other without a message. A system library loads its own
+dependencies, and the loader of the system chooses the file at run time.
+
+Test: `tests/test_c_inputs.py`.
+
 ## Experimental direct-Wasm stages 1–5
 
 `--backend direct-wasm` and `build --target wasm --wasm-backend direct` opt into
@@ -3791,7 +3885,8 @@ after all objects; `c` is libc. `module.native.json` records its name, path and
 SHA-256 under `link_libraries`. The file is not copied: the loader reads the
 system's own one. With a `[permissions]` table, `--foreign-object`,
 `--foreign-bitcode` and `--link-library` need `extern` for `project` (E410), called
-or not, because native code can run as it loads. Each object, including every
+or not, because native code can run as it loads. A library may bring inputs of its own
+("C inputs of a library"). Each object, including every
 archive object member, must match the native target. Linux accepts ELF
 relocatables. Windows accepts standard x64 or ARM64 COFF relocatables for
 the host CPU. macOS accepts thin arm64 or x86_64 Mach-O relocatables with

@@ -80,6 +80,18 @@ and `fixed_buffers.get`. `text.hash_readonly` is `text.hash_unstable`.
 each core error enum and have one message each. Match the variant: the texts and
 the numeric codes that a C caller sees have changed.
 
+A library may now name the C it needs in its own `c-inputs.toml`. Existing
+projects and locks do not change. A program that passes the objects of a library
+by hand can drop the options and accept the library in its `crank.toml`:
+
+```toml
+[package]
+allow-c = ["fast"]   # was: crank build ... --foreign-object ../fast/fast.a
+```
+
+`allow-unsafe` does not include this. Run `crank lock` afterwards. An older
+compiler refuses the new lock and the new key.
+
 Remove the explicit `mut` argument from `map.contains` and `set.contains`. See
 the [migration examples](collection-operations.md#migrating-callers) for
 explicit type arguments and the operations that still need `mut`. Refresh

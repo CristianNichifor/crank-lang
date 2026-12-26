@@ -402,6 +402,8 @@ def capture_manifest(entry, *, parse_cache=None, verify_executable_hash=False):
 def _manifest_for_loader(loader, entry_path, resolved_entry, compiler, *,
                          _check_compiler=True, _verify_executable_hash=False):
     """Validate loader observations; an outer transaction may own compiler checks."""
+    # A session keeps lowered programs, and its native build links nothing but them.
+    if loader.c_inputs: raise ValueError(f"{loader.c_inputs[0].name} brings C inputs, which a compiler session does not link: use crank build")
     for probe in loader.resolution_probes:
         if Path(probe.path).is_file() != probe.is_file:
             raise DependencyChanged(f"Import search changed during checking: {probe.path}")

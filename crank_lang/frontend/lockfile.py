@@ -15,16 +15,18 @@ import json
 import os
 from pathlib import Path
 import re
+import unicodedata
 
 from crank_lang.frontend.frontend import Fault
 
 LOCK_FILE = "crank.lock"
 LOCK_FORMAT = 1
 PACKAGE = "package"
-PACKAGE_KEYS = ("name", "allow-unsafe")
+PACKAGE_KEYS = ("name", "allow-unsafe", "allow-c")
 HEADER = '# crank.lock: written by "crank lock"; do not edit'
 _NAME = re.compile(r"[A-Za-z_][\w-]*")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_SHOWN_NAMES = 40  # of the C library, in one line of crank lock
 _UNSAFE_WORD = re.compile(r"\b(?:unsafe|extern)\b")
 # --unlocked: skip the lock for this one command. There is no manifest key for it.
 _unlocked = False
@@ -45,6 +47,7 @@ class Package:
     config: str
     name: str | None
     allow_unsafe: tuple[str, ...]
+    allow_c: tuple[str, ...] = ()  # the roots whose C inputs the program accepts (c_inputs.py)
 
 
 class LockError(ValueError):
@@ -129,7 +132,7 @@ def compiler_identity():
 
 def _quote(text):
     # TOML basic strings also require escaping DEL, which JSON leaves literal.
-    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+    return plain(json.dumps(text, ensure_ascii=False))
 
 
 def relative_root(root, project):
@@ -148,6 +151,7 @@ def relative_root(root, project):
 
 def lock_text(project, roots, origins=None):
     """The bytes of crank.lock for these named roots: sorted by name then path, so it is byte-stable."""
+    from crank_lang.frontend.c_inputs import read_inputs
     origins = origins or {}
     lines = [HEADER, f"lock = {LOCK_FORMAT}", f"compiler = {_quote(compiler_identity())}"]
     for name, root in sorted(pinned_roots(roots).items()):
@@ -156,15 +160,24 @@ def lock_text(project, roots, origins=None):
         relative = relative_root(root, project)
         if relative is not None: lines.append(f"path = {_quote(relative)}")
         if origins.get(name): lines.append(f"origin = {_quote(origins[name])}")
-        lines.append(f"tree = {_quote(tree_digest(files))}")
+        brought = read_inputs(root)
+        inputs = {} if brought is None else dict(brought.digests)
+        if inputs:
+            from crank_lang.backends.c.c_input_objects import replaced_in
+            replaced_in(root, brought)  # nobody pins an object that no build would link
+        lines.append(f"tree = {_quote(tree_digest({**files, **inputs}))}")
         lines.append("files = [")
         lines += [f"  [{_quote(path)}, {_quote(digest)}]," for path, digest in sorted(files.items())]
         lines.append("]")
+        if inputs:
+            lines.append("c-inputs = [")
+            lines += [f"  [{_quote(path)}, {_quote(digest)}]," for path, digest in sorted(inputs.items())]
+            lines.append("]")
     return "\n".join(lines) + "\n"
 
 
 def read_lock(path):
-    """{root name: {"path", "tree", "origin", "files": {path: digest}}} of a crank.lock, or LockError."""
+    """{root name: {"path", "tree", "origin", "files": {path: digest}, "inputs": {path: digest}}} of a crank.lock, or LockError."""
     return _lock_snapshot(path)[0]
 
 
@@ -189,7 +202,7 @@ def _validated_roots(path, text):
     roots = _parse_lock(path, text)[1]
     for name, root in roots.items():
         if root["tree"] is None: continue
-        expected = tree_digest(root["files"])
+        expected = tree_digest({**root["files"], **root["inputs"]})
         if root["tree"] != expected:
             raise LockError(f"{path}: root {name} tree differs from its file list: "
                             f"lock has {root['tree']}, file list has {expected}")
@@ -199,6 +212,7 @@ def _validated_roots(path, text):
 def _parse_lock(path, text):
     """Compiler identity and named roots validated from the same lock snapshot."""
     import tomllib
+    from crank_lang.frontend.c_inputs import INPUTS_FILE, _WORDS
     try: document = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error: raise LockError(f"{path}: {error}") from None
     version = document.get("lock")
@@ -218,17 +232,25 @@ def _parse_lock(path, text):
         for field in ("path", "tree", "origin"):
             if field in entry and type(entry[field]) is not str:
                 raise LockError(f"{path}: root {entry['name']} {field} must be a string")
-        digests = {}
-        for relative, digest in files:
-            if relative in digests:
-                raise LockError(f"{path}: root {entry['name']} lists {relative} twice")
-            digests[relative] = digest
-        for relative, digest in digests.items():
-            _check_file_path(relative, f"{path}: root {entry['name']}")
+        inputs = entry.get("c-inputs", [])
+        if (not isinstance(inputs, list) or not all(isinstance(pair, list) and len(pair) == 2 and all(type(part) is str for part in pair)
+                                                    for pair in inputs)):
+            raise LockError(f"{path}: c-inputs of root {entry['name']} must be [[path, digest], ...]")
+        digests, brought = {}, {}
+        for held, pairs in ((digests, files), (brought, inputs)):
+            for relative, digest in pairs:
+                if relative in digests or relative in brought:
+                    raise LockError(f"{path}: root {entry['name']} lists {relative} twice")
+                held[relative] = digest
+        for relative in brought:
+            if relative != INPUTS_FILE and (not relative.endswith((".o", ".a")) or re.fullmatch(_WORDS["path"], relative) is None):
+                raise LockError(f"{path}: root {entry['name']} has a bad C input {ascii(relative)}")
+        for relative in digests: _check_file_path(relative, f"{path}: root {entry['name']}")
+        for relative, digest in (*digests.items(), *brought.items()):
             if not _DIGEST.fullmatch(digest):
                 raise LockError(f"{path}: {entry['name']}:{relative} needs a lowercase SHA-256 digest, got {digest!r}")
         roots[entry["name"]] = {"path": entry.get("path"), "tree": entry.get("tree"), "origin": entry.get("origin"),
-                                "files": digests}
+                                "files": digests, "inputs": brought}
     return document.get("compiler"), roots
 
 
@@ -252,7 +274,7 @@ def lock_differences(old, new, old_compiler=None, new_compiler=None):
         if name not in new: lines.append(f"root {name}: in the lock, not a named root any more")
         elif name not in old: lines.append(f"root {name}: not in the lock")
         else:
-            before, after = old[name]["files"], new[name]["files"]
+            before, after = ({**root["files"], **root["inputs"]} for root in (old[name], new[name]))
             if old[name]["path"] != new[name]["path"]: lines.append(f"root {name}: path {old[name]['path']} is now {new[name]['path']}")
             old_tree, new_tree = old[name]["tree"], new[name]["tree"]
             if old_tree != new_tree:
@@ -265,6 +287,45 @@ def lock_differences(old, new, old_compiler=None, new_compiler=None):
     return lines
 
 
+def plain(text, *, in_json=False):
+    """The text with every control character written as an escape of TOML, or of JSON: a library chooses the names of its files."""
+    if text.isascii() and text.isprintable(): return text
+    # Controls, and the invisible characters that change the direction or the order of what is shown.
+    def shown(letter):
+        if unicodedata.category(letter) not in {"Cc", "Cf", "Zl", "Zp"}: return letter
+        return json.dumps(letter)[1:-1] if in_json or letter < "\U00010000" else f"\\U{ord(letter):08x}"
+    return "".join(map(shown, text))
+
+
+def input_lines(old, new, roots, package, config):
+    """What crank lock says of each C input that is new or changed, and the line that accepts it."""
+    from crank_lang.backends.c.c_input_objects import replaced_in
+    from crank_lang.frontend.c_inputs import INPUTS_FILE, acceptance, read_inputs
+    lines = []
+    for name in sorted(new):
+        before, after = (old.get(name) or {}).get("inputs", {}), new[name]["inputs"]
+        if before == after: continue
+        if not after:
+            lines.append(f"{name} brings no C input any more")
+            continue
+        inputs = read_inputs(roots[name])
+        replaced = replaced_in(roots[name], inputs)
+        entries = before.get(INPUTS_FILE) != after[INPUTS_FILE]
+        for item in inputs.systems:
+            if entries: lines.append(f"C input of {name}: {item.text()}")
+        for item in inputs.files:
+            if entries or before.get(item.path) != after[item.path]:
+                lines.append(f"C input of {name}: {item.text()}, {after[item.path]}")
+                if replaced[item.path]:
+                    shown = replaced[item.path][:_SHOWN_NAMES]
+                    more = len(replaced[item.path]) - len(shown)
+                    lines.append(f"{name}:{item.path} replaces these names of the C library for the whole program: {', '.join(shown)}"
+                                 + (f" and {more:,} more" if more else ""))
+        if package is None or name not in package.allow_c:
+            lines.append(f"{name} links C code into the program. After reviewing it, " + acceptance(package, name, config or "crank.toml"))
+    return lines
+
+
 def lock_command(path, *, check=False, out=print):
     """crank lock [--check]: write crank.lock, or exit 1 when writing would change it. Returns the exit status."""
     from crank_lang.frontend.modules import ConfigError, named_collections
@@ -273,7 +334,7 @@ def lock_command(path, *, check=False, out=print):
     try:
         project, lock, config = lock_place(entry)
         roots = named_collections(entry)
-        if config is not None: read_package(config, roots)
+        package = read_package(config, roots) if config is not None else None
         old_text = lock.read_bytes().decode("utf-8") if lock.is_file() else None
         old_compiler = old = None
         if old_text is not None:
@@ -293,7 +354,7 @@ def lock_command(path, *, check=False, out=print):
         else:
             new_compiler, new = _parse_lock(lock, new_text)
             differences = lock_differences(old, new, old_compiler, new_compiler) or ["the header or the layout differs"]
-            for line in differences: out(line)
+            for line in (*differences, *input_lines(old or {}, new, roots, package, config)): out(plain(line))
             out(f"{lock}: stale; run crank lock")
         return 1
     for name, pin in (old or {}).items():
@@ -310,6 +371,7 @@ def lock_command(path, *, check=False, out=print):
     except OSError as error:
         out(f"crank lock: cannot write {lock}: {error}")
         return 2
+    for line in input_lines(old or {}, _parse_lock(lock, new_text)[1], roots, package, config): out(plain(line))
     out(f"{lock}: written, {len(pinned_roots(roots))} root(s)")
     return 0
 
@@ -333,17 +395,19 @@ def read_package(config, roots=None, loaded=None):
     name = table.get("name")
     if name is not None and (type(name) is not str or not _NAME.fullmatch(name)):
         bad("name in [package] must be an identifier", 'Write name = "my_package".', "name")
-    allowed = table.get("allow-unsafe", [])
-    if not isinstance(allowed, list) or not all(type(item) is str for item in allowed):
-        bad("allow-unsafe must be a list of root names", 'Write allow-unsafe = ["shared"].', "allow-unsafe")
-    for index, item in enumerate(allowed):
-        if item in allowed[:index]: bad(f"allow-unsafe lists {item} twice", "List each root once.", "allow-unsafe")
-        if item == PROJECT_COLLECTION:
-            bad(f"allow-unsafe lists {PROJECT_COLLECTION}", "The project itself needs no entry; allow-unsafe names pinned roots.", "allow-unsafe")
-        if roots is not None and item not in roots:
-            bad(f"allow-unsafe names {item}, which is not a named root",
-                "Named roots: " + (", ".join(sorted(name for name in roots if name != PROJECT_COLLECTION)) or "none") + ".", "allow-unsafe")
-    return Package(str(config), name, tuple(sorted(allowed)))
+    lists = {}
+    for key in ("allow-unsafe", "allow-c"):
+        allowed = lists[key] = table.get(key, [])
+        if not isinstance(allowed, list) or not all(type(item) is str for item in allowed):
+            bad(f"{key} must be a list of root names", f'Write {key} = ["shared"].', key)
+        for index, item in enumerate(allowed):
+            if item in allowed[:index]: bad(f"{key} lists {item} twice", "List each root once.", key)
+            if item == PROJECT_COLLECTION:
+                bad(f"{key} lists {PROJECT_COLLECTION}", f"The project itself needs no entry; {key} names pinned roots.", key)
+            if roots is not None and item not in roots:
+                bad(f"{key} names {item}, which is not a named root",
+                    "Named roots: " + (", ".join(sorted(name for name in roots if name != PROJECT_COLLECTION)) or "none") + ".", key)
+    return Package(str(config), name, *(tuple(sorted(allowed)) for allowed in lists.values()))
 
 
 def config_identity(entry, seen=None):
@@ -356,11 +420,18 @@ def config_identity(entry, seen=None):
     locked = ""
     if lock.is_file():
         # The root names and file digests, not the paths: a root moved with the same content is the same program.
-        try: locked = repr(sorted((name, sorted(root["files"].items())) for name, root in read_lock(lock).items()))
+        try: locked = repr(sorted((name, sorted({**root["files"], **root["inputs"]}.items())) for name, root in read_lock(lock).items()))
         except LockError: locked = repr(lock.read_bytes())
         locked = hashlib.sha256(locked.encode("utf-8")).hexdigest()
-    if package is None and not locked and not _unlocked: return ""
-    return repr((package, locked, _unlocked))
+    # Only a project with named roots can have C inputs, and only a program below a crank.toml may use them.
+    brought = ""
+    if config is not None:
+        from crank_lang.frontend.c_inputs import disk_identity
+        from crank_lang.frontend.modules import named_collections
+        try: brought = disk_identity(named_collections(entry, seen))
+        except ValueError: pass  # E296 at the first import that names a root
+    if package is None and not locked and not _unlocked and not brought: return ""
+    return repr((package, locked, _unlocked)) + brought
 
 
 def _digest_again(path, source):
@@ -377,8 +448,8 @@ def unsafe_word(source):
     return next((token for token in tokens if token.kind == "id" and token.text in ("unsafe", "extern")), None)
 
 
-def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=None):
-    """E802 and E805 for the files this build read from named roots.
+def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=None, c_inputs=None):
+    """E802 and E805 for the files this build read from named roots, and E823 for a bad c-inputs.toml.
 
     Return the SHA-256 of the lock used, or None if no pins were checked.
 
@@ -386,7 +457,8 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
     the text that was parsed and digests the digest of the bytes it was decoded from, so a file costs
     no second read. A file without a digest (an editor buffer, a check from the cache) is read again.
     interfaces maps each sibling read for E299 to (source, import token). These bytes
-    are pinned too, but the other target's bodies are not part of this build."""
+    are pinned too, but the other target's bodies are not part of this build.
+    c_inputs, a list, gets the accepted C inputs of these roots (c_inputs.Library) in link order."""
     from crank_lang.frontend.modules import PROJECT_COLLECTION
     from crank_lang.frontend.target_files import asked
     pinned = pinned_roots(roots)
@@ -407,7 +479,7 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
     project, lock_path, config = lock_place(entry)
     asked(lock_path)
     package = read_package(config, roots) if config is not None else None
-    lock_sha256 = None
+    lock_sha256 = lock = None
     if not _unlocked and (config is not None or lock_path.is_file()):
         first = reached[0][2]
         hint = "Run crank lock and review the change, or pass --unlocked for this one command."
@@ -423,6 +495,8 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
             if wanted is None: raise Fault("E802", f"{path} is not in {lock_path}: root {name} has no entry {relative}; it has {found}", token, hint)
             if wanted != found: raise Fault("E802", f"{name}:{relative} ({path}) differs from {lock_path}: the lock has {wanted}, the file has {found}", token, hint)
         lock_sha256 = hashlib.sha256(raw).hexdigest()
+    found = _check_inputs(entry, imports, pinned, project_root, reached, lock, lock_path, package, config)
+    if c_inputs is not None: c_inputs.extend(found)
     if config is None: return lock_sha256
     allowed = package.allow_unsafe if package is not None else ()
     # Only selected bodies are in sources. E299 reads sibling interfaces only.
@@ -434,3 +508,43 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
                         f'Add "{name}" to allow-unsafe in [package] after reviewing the root, or remove the import. '
                         f"[permissions] then decides what {name} may call.")
     return lock_sha256
+
+
+def _check_inputs(entry, imports, pinned, project_root, reached, lock, lock_path, package, config):
+    """The accepted C inputs of the reached roots, in link order. --unlocked skips nothing here."""
+    from crank_lang.frontend.c_inputs import INPUTS_FILE, InputsError, Library, acceptance, chain, link_order, read_inputs
+    found, tokens = {}, {}
+    for _, (name, _), token in reached: tokens.setdefault(name, token)
+    for name, token in tokens.items():
+        try: inputs = read_inputs(pinned[name])
+        except InputsError as error: raise Fault("E823", str(error), token, f"The rules are in SPEC.md, C inputs of a library. Report it to the author of {name}.") from None
+        if inputs is not None: found[name] = inputs
+        elif lock is not None and lock.get(name, {}).get("inputs"):
+            raise Fault("E802", f"{name}:{INPUTS_FILE} is in {lock_path}, not on disk", token, "Run crank lock and review the change.")
+    if not found: return []
+
+    owners = {}
+    def owner(path):
+        path = str(path)
+        if path not in owners:
+            held = pinned_owner(Path(path), pinned, project_root)
+            owners[path] = held and held[0]
+        return owners[path]
+
+    for name, inputs in found.items():
+        if package is None or name not in package.allow_c:
+            where = config or lock_path.with_name("crank.toml")
+            raise Fault("E805", f"{name} links C code into the program, and allow-c of {where} does not list it. Reached by "
+                        f"{chain(entry, imports, owner, name)}. It brings: {'; '.join(inputs.texts())}", tokens[name],
+                        f"After reviewing it, {acceptance(package, name, where)}")
+        hint = "Run crank lock and review the change. --unlocked does not cover C inputs."
+        if lock is None:
+            if not lock_path.is_file(): raise Fault("E802", f"{lock_path} is missing, and {name} brings C inputs", tokens[name], hint)
+            try: lock = _lock_snapshot(lock_path)[0]
+            except LockError as error: raise Fault("E802", str(error), tokens[name], hint) from None
+        wanted, disk = lock.get(name, {}).get("inputs", {}), dict(inputs.digests)
+        for path in sorted({*wanted, *disk}):
+            if wanted.get(path) != disk.get(path):
+                raise Fault("E802", f"C input {name}:{path} differs from {lock_path}: the lock has {wanted.get(path, 'no entry')}, "
+                            f"the folder has {disk.get(path, 'none')}", tokens[name], hint)
+    return [Library(name, str(pinned[name]), found[name], tokens[name]) for name in link_order(found, imports, owner)]

@@ -221,6 +221,7 @@ def _test_manifest(folder, example, collections, permissions):
             if package.name is not None:
                 lines.append(f"name = {quote(package.name)}")
             lines.append(f"allow-unsafe = {json.dumps(package.allow_unsafe)}")
+            if package.allow_c: lines.append(f"allow-c = {json.dumps(package.allow_c)}")
         if original.is_file():
             shutil.copyfile(original, folder / original.name)
     lines.append("[permissions]")

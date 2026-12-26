@@ -155,7 +155,10 @@ class ModuleStore:
     def check_pins(self):
         """crank.lock and allow-unsafe hold for a check from the cache too: E802 and E805 send it to the whole check."""
         from crank_lang.frontend.lockfile import check_pinned
-        check_pinned(self.entry, self.imports, self.named, {str(path): source for path, source in self.sources.items()}, self.digests)
+        brought = []
+        check_pinned(self.entry, self.imports, self.named, {str(path): source for path, source in self.sources.items()}, self.digests,
+                     c_inputs=brought)
+        if brought: raise WholeProgram("C interface")
 
     def _read(self, path, loader):
         asked(path)

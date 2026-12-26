@@ -107,7 +107,7 @@ class NativeTarget:
 
     def library_options(self, libraries):
         """Pass the recorded SDK stub directly, preserving input order and repeats."""
-        return [item["path"] if self.format == "macho" and item["path"].endswith(".tbd")
+        return [item["path"] if item.get("exact") or self.format == "macho" and item["path"].endswith(".tbd")
                 else f"-l{item['name']}" for item in libraries]
 
     def math_library(self):
@@ -948,9 +948,9 @@ def publish_cache(staging, output):
 def foreign_object_inputs(paths):
     """Validate explicit native relocatables and regular static archives.
 
-    Archives stay opaque link inputs: members are validated in-place and are
-    never flattened or reordered. GNU and BSD symbol/name tables are metadata,
-    not object members.
+    Archives stay link inputs: members are validated in-place and are never
+    flattened or reordered. GNU and BSD symbol/name tables are metadata, not
+    object members; for an ELF link checked_archive makes a new symbol table.
     """
     import platform
     import sys
@@ -963,11 +963,16 @@ def foreign_object_inputs(paths):
         if arch not in machines:
             raise ValueError(f"Unsupported COFF target: {arch}")
         return _object_inputs(paths, machines[arch], validate)
-    machines = {"x86_64": (2, 62), "aarch64": (2, 183), "i386": (1, 3),
-                "i686": (1, 3), "armv7l": (1, 40), "riscv64": (2, 243)}
-    if paths and (not sys.platform.startswith("linux") or platform.machine() not in machines):
+    if paths and (not sys.platform.startswith("linux") or native_elf_kind() is None):
         raise ValueError("Foreign objects require a supported Linux ELF, Windows COFF or macOS Mach-O target")
-    return _object_inputs(paths, machines.get(platform.machine()), _validate_native_elf)
+    return _object_inputs(paths, native_elf_kind(), _validate_native_elf)
+
+
+def native_elf_kind():
+    """(ELF class, machine) of the objects for this host, or None."""
+    import platform
+    return {"x86_64": (2, 62), "aarch64": (2, 183), "i386": (1, 3),
+            "i686": (1, 3), "armv7l": (1, 40), "riscv64": (2, 243)}.get(platform.machine())
 
 
 def _macho_object_inputs(paths, arch):
@@ -1049,6 +1054,97 @@ def link_library_inputs(names, compiler):
     return inputs
 
 
+# SHT_LLVM_LINKER_OPTIONS and SHT_LLVM_DEPENDENT_LIBRARIES
+_ELF_LINKER_REQUESTS = frozenset({0x6fff4c01, 0x6fff4c04})
+
+
+def c_input_target():
+    """The name of this host in c-inputs.toml, or None where no library may bring C."""
+    import platform
+    import sys
+    from crank_lang.frontend.c_inputs import TARGETS
+    machine = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(platform.machine().lower())
+    return target if sys.platform == "linux" and (target := f"{machine}-linux") in TARGETS else None
+
+
+def c_input_files(libraries, target):
+    """The objects of the accepted libraries for this target, in link order, as foreign_object_inputs records them."""
+    from crank_lang.backends.c.c_input_objects import defined_names, replaced_names
+    from crank_lang.frontend.c_inputs import pinned_bytes
+    from crank_lang.frontend.frontend import Fault
+    found = []
+    for library in libraries:
+        files = [item for item in library.inputs.files if item.target == target]
+        if library.inputs.files and not files:
+            raise Fault("E824", f"{library.name} has no C input for {target}: its files are for "
+                        + ", ".join(sorted({item.target for item in library.inputs.files})), library.token)
+        pinned = dict(library.inputs.digests)
+        for item in files:
+            path = Path(library.root) / item.path
+            try: names = defined_names(pinned_bytes(library.root, library.inputs, item.path), item.path, target)
+            except ValueError as error: raise Fault("E823", f"C input {library.name}:{item.path}: {error}", library.token) from None
+            found.append({"path": str(path), "resolved_path": str(path.resolve(strict=True)), "sha256": pinned[item.path].removeprefix("sha256:"),
+                          "library": library.name, "file": item.path, "version": item.version, "license": item.license,
+                          "replaces": replaced_names(names)})
+    return found
+
+
+def c_input_systems(libraries, compiler):
+    """The system libraries of the accepted libraries. The linker gets exactly the file that was looked at."""
+    from crank_lang.frontend.frontend import Fault
+    found = {}
+    for library in libraries:
+        for item in library.inputs.systems:
+            wanted = f"{library.name} wants {' or '.join(item.soname) or 'libc'}"
+            if item.name not in found:
+                file = f"lib{item.name}.so"
+                path = Path(run([compiler, f"-print-file-name={file}"], check=True, capture_output=True, text=True, timeout=60).stdout.strip())
+                if not path.is_absolute():
+                    raise Fault("E824", f"the system has no {file} to link: {wanted}", library.token,
+                                f"Install the development package of {item.name}, for example lib{item.name}-dev on Debian and Ubuntu.")
+                resolved = path.resolve(strict=True)
+                data = resolved.read_bytes()
+                # libc.so may be a linker script, so the driver finds libc itself.
+                soname = None if item.name == "c" else elf_soname(data)
+                found[item.name] = {"name": item.name, "path": str(path), "resolved_path": str(resolved), "sha256": sha256(data).hexdigest(),
+                                    "exact": item.name != "c", "soname": soname, "libraries": []}
+            record = found[item.name]
+            if item.name != "c" and record["soname"] not in item.soname:
+                raise Fault("E824", f"{record['path']} is {record['soname'] or 'no shared library with a SONAME for this machine'}, and {wanted}", library.token,
+                            f"Install a version of {item.name} that {library.name} was written for.")
+            record["libraries"].append({"library": library.name, "version": item.version, "license": item.license})
+    return list(found.values())
+
+
+def elf_soname(data):
+    """DT_SONAME of a shared ELF library for this machine, or None for any other file."""
+    import platform
+    import struct
+    import sys
+    machine = {"x86_64": 62, "aarch64": 183}.get(platform.machine())
+    endian = "<" if sys.byteorder == "little" else ">"
+    try:
+        if data[:7] != b"\x7fELF\x02" + (b"\x01" if endian == "<" else b"\x02") + b"\x01": return None
+        if struct.unpack_from(endian + "HH", data, 16) != (3, machine): return None
+        table, = struct.unpack_from(endian + "Q", data, 32)
+        size, count = struct.unpack_from(endian + "HH", data, 54)
+        parts = [struct.unpack_from(endian + "IIQQQQ", data, table + size * index) for index in range(count)]
+        entries = {}
+        for kind, _, offset, _, _, length in parts:
+            if kind != 2: continue  # PT_DYNAMIC
+            for start in range(offset, offset + length, 16):
+                tag, value = struct.unpack_from(endian + "QQ", data, start)
+                if tag == 0: break
+                entries.setdefault(tag, value)
+        strings, name = entries[5], entries[14]  # DT_STRTAB, DT_SONAME
+        for kind, _, offset, address, _, length in parts:
+            if kind == 1 and address <= strings < address + length:  # PT_LOAD
+                start = offset + strings - address + name
+                return data[start:data.index(b"\0", start)].decode("ascii")
+    except (struct.error, KeyError, ValueError): pass
+    return None
+
+
 def _validate_native_elf(data, expected, invocation):
     """Validate a complete enough ELF header/section table for one ET_REL."""
     import struct
@@ -1087,6 +1183,12 @@ def _validate_native_elf(data, expected, invocation):
         shnum = struct.unpack_from(fmt, data, shoff + sh_size_offset)[0]
     if shnum == 0 or shoff + shentsize * shnum > len(data):
         raise ValueError(f"Truncated ELF section table in foreign input: {invocation}")
+    # LLD obeys both (Clang writes the second for #pragma comment(lib, ...)): the program would load a
+    # library that no option and no receipt names.
+    for start in range(shoff, shoff + shentsize * shnum, shentsize):
+        if struct.unpack_from(endian + "I", data, start + 4)[0] in _ELF_LINKER_REQUESTS:
+            raise ValueError(f"Foreign object asks the linker for a further library or option: {invocation}; "
+                             "remove #pragma comment(lib, ...) and name the library in the build")
 
 
 _GNU_AR_MAGIC = b"!<arch>\n"
@@ -1126,19 +1228,20 @@ def _gnu_long_name(table, starts, offset, invocation):
 
 
 def _validate_native_archive(data, expected, invocation, validate):
-    """Validate GNU/BSD archive framing and every nonmetadata object member."""
+    """Validate GNU/BSD archive framing and every nonmetadata object member; the members as (name, bytes)."""
     if data.startswith(_THIN_AR_MAGIC):
         raise ValueError(f"Thin archives are unsupported: {invocation}")
     if not data.startswith(_GNU_AR_MAGIC):
         raise ValueError(f"Foreign archive must be a regular ar archive: {invocation}")
-    offset, string_table, string_starts, objects = len(_GNU_AR_MAGIC), None, None, 0
+    offset, string_table, string_starts, objects = len(_GNU_AR_MAGIC), None, None, []
     while offset < len(data):
         if offset + _AR_HEADER_SIZE > len(data):
             raise ValueError(f"Truncated archive member header: {invocation}")
         header = data[offset:offset + _AR_HEADER_SIZE]
         if header[58:60] != b"`\n":
             raise ValueError(f"Malformed archive member header: {invocation}")
-        raw_name = header[:16].decode("ascii", errors="strict").strip()
+        if not header[:16].isascii(): raise ValueError(f"Malformed archive member name: {invocation}")
+        raw_name = header[:16].decode("ascii").strip()
         for field, base in ((header[16:28], 10), (header[28:34], 10),
                             (header[34:40], 10), (header[40:48], 8)):
             value = field.strip()
@@ -1177,21 +1280,101 @@ def _validate_native_archive(data, expected, invocation, validate):
                 pass
             else:
                 validate(data[object_start:payload_end], expected, invocation)
-                objects += 1
+                objects.append((name, data[object_start:payload_end]))
         elif raw_name.startswith("/") and raw_name[1:].isdigit():
-            _gnu_long_name(string_table, string_starts, int(raw_name[1:]), invocation)
+            name = _gnu_long_name(string_table, string_starts, int(raw_name[1:]), invocation)
             validate(payload, expected, invocation)
-            objects += 1
+            objects.append((name, payload))
         elif raw_name.startswith("/"):
             raise ValueError(f"Unsupported archive metadata/member name {raw_name!r}: {invocation}")
         elif name not in _AR_SYMBOL_TABLES:
             validate(payload, expected, invocation)
-            objects += 1
+            objects.append((name, payload))
         offset = payload_end + (member_size & 1)
         if offset > len(data) or (member_size & 1 and data[payload_end:offset] not in (b"\n", b"\x00")):
             raise ValueError(f"Malformed archive member padding: {invocation}")
-    if offset != len(data) or objects == 0:
+    if offset != len(data) or not objects:
         raise ValueError(f"Archive contains no supported native object members: {invocation}")
+    return objects
+
+
+def elf_contents(data, *, dynamic=False):
+    """([(name, type, flags)] of the sections, [(name, binding, type, section number)] of the symbols) of a
+    relocatable that _validate_native_elf accepted, or with dynamic of a shared library. ValueError for tables that do not hold together."""
+    import struct
+    wide, endian = data[4] == 2, "<" if data[5] == 1 else ">"
+    at, = struct.unpack_from(endian + ("Q" if wide else "I"), data, 40 if wide else 32)
+    size, count, names = struct.unpack_from(endian + "HHH", data, 58 if wide else 46)
+    row = struct.Struct(endian + ("IIQQQQIIQQ" if wide else "IIIIIIIIII"))
+    entry = struct.Struct(endian + ("IBBHQQ" if wide else "IIIBBH"))
+
+    def part(item):
+        offset, length = item[4], item[5]
+        if offset + length > len(data): raise ValueError("a section ends outside the file")
+        return data[offset:offset + length]
+
+    def reader(table):
+        """Names may overlap in their table: without a limit a small file could ask for any amount of memory."""
+        known, left = {}, 4 * len(table)
+
+        def text(start):
+            nonlocal left
+            if start not in known:
+                end = table.find(b"\0", start)
+                if start >= len(table) or end < 0: raise ValueError("a name ends outside its table")
+                left -= end - start
+                if left < 0: raise ValueError("the names are much longer together than their table")
+                known[start] = table[start:end].decode("latin-1")
+            return known[start]
+        return text
+
+    try:
+        first = row.unpack_from(data, at)
+        count, names = count or first[5], first[6] if names == 0xffff else names
+        rows = [row.unpack_from(data, at + size * index) for index in range(count)]
+        text = reader(part(rows[names]))
+        sections = [(text(item[0]), item[1], item[2]) for item in rows]
+        symbols, tables = [], [item for item in rows if item[1] == (11 if dynamic else 2)]  # SHT_DYNSYM, SHT_SYMTAB
+        if len(tables) > 1: raise ValueError("two symbol tables")
+        for item in tables:
+            text, raw = reader(part(rows[item[6]])), part(item)
+            if len(raw) % entry.size: raise ValueError("a symbol table has a broken row")
+            for fields in entry.iter_unpack(raw):
+                name, info, section = (fields[0], fields[1], fields[3]) if wide else (fields[0], fields[3], fields[5])
+                symbols.append((text(name), info >> 4, info & 15, section))
+    except (struct.error, IndexError) as error: raise ValueError(f"malformed tables: {error}") from None
+    return sections, symbols
+
+
+def elf_defined(data, *, dynamic=False):
+    """The global and weak names that a relocatable, or with dynamic a shared library, defines, in the order of its table."""
+    return list(dict.fromkeys(name for name, binding, _, section in elf_contents(data, dynamic=dynamic)[1] if binding and section and name))
+
+
+def checked_archive(members):
+    """An archive of these ELF members with an index made from their own symbols.
+
+    GNU ld follows the index of an archive wherever it points, also into the data of a member. What was checked
+    must be what is linked, so nothing but the members is taken from the file that was given."""
+    import struct
+
+    def member(name, data, mode=644):
+        return f"{name:<16}{0:<12}{0:<6}{0:<6}{mode:<8}{len(data):<10}`\n".encode("ascii") + data + b"\n" * (len(data) & 1)
+
+    parts, defined = [], []
+    for number, (name, data) in enumerate(members):
+        if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,14}", name) is None: name = f"member{number}.o"
+        parts.append(member(name + "/", data))
+        defined.append(elf_defined(data))
+    names = b"".join(name.encode("latin-1") + b"\0" for found in defined for name in found)
+    count = sum(map(len, defined))
+    length = 4 + 4 * count + len(names)
+    offset, offsets = len(_GNU_AR_MAGIC) + _AR_HEADER_SIZE + length + (length & 1), []
+    for found, part in zip(defined, parts):
+        offsets += [offset] * len(found)
+        offset += len(part)
+    if offset >= 1 << 32: raise ValueError("a foreign archive must be smaller than 4 GiB")
+    return b"".join((_GNU_AR_MAGIC, member("/", struct.pack(f">I{count}I", count, *offsets) + names, 0), *parts))
 
 
 def bitcode_identity(path):
@@ -1277,9 +1460,13 @@ def stage_foreign_objects(inputs, staging):
         # compiler driver from recompiling the module before the LTO link.
         suffix = ".bc.o" if "producer" in item else Path(item["path"]).suffix
         destination = directory / f"{index:04d}-{item['sha256']}{suffix}"
-        shutil.copyfile(item["resolved_path"], destination)
-        if digest_file(destination) != item["sha256"]:
+        data = Path(item["resolved_path"]).read_bytes()
+        if sha256(data).hexdigest() != item["sha256"]:
             raise ValueError(f"Foreign object changed while staging: {item['path']}")
+        if suffix == ".a":  # its members were checked when the digest was taken
+            members = _validate_native_archive(data, None, item["path"], lambda *_: None)
+            if all(member.startswith(b"\x7fELF") for _, member in members): data = checked_archive(members)
+        destination.write_bytes(data)
         destination.chmod(0o444)
         result.append(destination)
     return result

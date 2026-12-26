@@ -54,6 +54,14 @@ def _gather(entry, target, linked):
         if folder is None: raise LockError(f"no configured directory for locked root {root}")
         locations[root] = folder
         locked["path"] = relative_root(folder, project)
+        from crank_lang.frontend.c_inputs import read_inputs
+        locked["c_inputs"] = found = read_inputs(folder)
+        if found is not None:
+            from crank_lang.backends.c.c_input_objects import replaced_in
+            locked["replaced"] = replaced_in(folder, found)
+        if (dict(found.digests) if found is not None else {}) != locked["inputs"]:
+            raise LockError(f"the C inputs of {root} differ from crank.lock; run crank lock and review the change")
+        locked["files"] = {**locked["files"], **locked["inputs"]}
         locked["sha1"] = _sha1_files(folder, locked["files"], f"{root}:")
         tree = tree_digest(locked["files"])
         if locked["tree"] is not None and locked["tree"] != tree:
@@ -122,6 +130,16 @@ def place_text(place):
     return f"{where} in {place['package']}; {allowed}; permission: {place['permission'] or 'none'}"
 
 
+def _c_inputs(root, entry):
+    """(reference, name, version, license, digest or None, description) of each C input of a root. A system
+    library has no digest: the system updates its file, and the document must not depend on this machine."""
+    if entry["c_inputs"] is None: return []
+    return [*((f"system-{item.name}", item.name, item.version, item.license, None, f"C input of {root}: {item.text()}") for item in entry["c_inputs"].systems),
+            *((f"file-{item.path}", item.path, item.version, item.license, entry["inputs"].get(item.path), f"C input of {root}: {item.text()}"
+               + (f"; replaces in the C library: {', '.join(names)}" if (names := entry["replaced"][item.path]) else ""))
+              for item in entry["c_inputs"].files)]
+
+
 def _hex(digest):
     return (digest or "").removeprefix("sha256:").removeprefix("crank sha256:")
 
@@ -184,6 +202,12 @@ def spdx(name, compiler, roots, places, own, bundled):
             file = ref("File", root, path)
             files.append({"SPDXID": file, "fileName": f"./{root}/{path}", "checksums": _checksums(entry["sha1"][path], digest)})
             relationships.append({"spdxElementId": package, "relationshipType": "CONTAINS", "relatedSpdxElement": file})
+        for reference, title, version, license, digest, words in _c_inputs(root, entry):
+            brought = ref("CInput", root, reference)
+            packages.append({"SPDXID": brought, "name": title, "versionInfo": version, "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+                             "licenseDeclared": "NOASSERTION", "licenseComments": f"The library names the license {license}.", "comment": words,
+                             **({"checksums": [{"algorithm": "SHA256", "checksumValue": _hex(digest)}]} if digest else {})})
+            relationships.append({"spdxElementId": package, "relationshipType": "DEPENDS_ON", "relatedSpdxElement": brought})
     return {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT", "name": name,
             "documentNamespace": f"https://spdx.org/spdxdocs/{TOOL}-{name}-{identity}",
             "creationInfo": {"created": date, "creators": [f"Tool: {TOOL}"], "comment": compiler},
@@ -207,6 +231,10 @@ def cyclonedx(name, compiler, roots, places, own, bundled):
                                     for path, digest in sorted(entry["files"].items())]}
         if entry["origin"]: component["externalReferences"] = [{"type": "distribution", "url": entry["origin"]}]
         components.append(component)
+        for reference, title, version, license, digest, words in _c_inputs(root, entry):
+            components.append({"type": "library", "bom-ref": f"c-input:{root}/{reference}", "name": title, "version": version,
+                               "description": words, "licenses": [{"license": {"name": license}}],
+                               **({"hashes": [{"alg": "SHA-256", "content": _hex(digest)}]} if digest else {})})
     return {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
             "serialNumber": "urn:uuid:" + str(uuid.UUID(_identity(name, compiler, roots, places, own, bundled)[:32])),
             "metadata": {"tools": [{"name": TOOL, "hashes": [{"alg": "SHA-256", "content": _hex(compiler)}]}],
@@ -217,14 +245,17 @@ def cyclonedx(name, compiler, roots, places, own, bundled):
                              for path, (sha1, digest) in sorted(own.items())]},
                          "properties": [{"name": "crank:compiler", "value": compiler}]},
             "components": components,
-            "dependencies": [{"ref": main, "dependsOn": [f"root:{root}" for root in sorted(roots)]}],
+            "dependencies": [{"ref": main, "dependsOn": [f"root:{root}" for root in sorted(roots)]},
+                             *({"ref": f"root:{root}", "dependsOn": [f"c-input:{root}/{item[0]}" for item in brought]}
+                               for root, entry in sorted(roots.items()) if (brought := _c_inputs(root, entry)))],
             "properties": [{"name": "crank:unsafe", "value": place_text(place)} for place in places]}
 
 
 def sbom_text(path, format="spdx", target=None, linked=()):
     """The document as text: sorted keys and a final newline, so it is byte-stable."""
     document = {"spdx": spdx, "cyclonedx": cyclonedx}[format](*gather(path, target, linked))
-    return json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    from crank_lang.frontend.lockfile import plain
+    return "\n".join(plain(line, in_json=True) for line in json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False).split("\n")) + "\n"
 
 
 def sbom_command(path, format="spdx", target=None, linked=()):
