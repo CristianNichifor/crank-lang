@@ -1,0 +1,476 @@
+module tls.client
+// A TLS client whose checks cannot be switched off.
+//
+// OpenSSL never sees the socket: it reads and writes two buffers in memory, and `core:net` moves the
+// encrypted bytes, with the caller's signal and deadline. After any error the stream is broken and every
+// later call fails, because nobody can know how much of the interrupted message went out.
+
+import "base:c"
+import "base:cleanup"
+import "base:mem"
+import "core:net"
+import "tls:library"
+
+/// What the client can fail with.
+pub error Error {
+    include library.Error,
+    include net.TransferError,
+    BadRoots = "the trusted certificates cannot be read",
+    BadName = "the server name is not a DNS name",
+    Untrusted { reason: u32 } = "the certificate of the server is not trusted",
+    WrongName = "the certificate belongs to another server",
+    Refused { alert: u8 } = "the server refused the connection",
+    NoCommonProtocol = "the server does not speak the application protocol",
+    BadProtocol = "the server broke the TLS protocol",
+    Truncated = "the connection was cut before the server ended it",
+    Broken = "the stream has failed before",
+    Finished = "the stream has been finished",
+}
+
+/// What is asked for inside TLS (ALPN).
+pub enum Protocols {
+    /// Whatever the server speaks.
+    Any,
+    /// HTTP/1.1, or the connection fails.
+    Http1,
+}
+
+extern "C" type ssl_method_st;
+extern "C" type ssl_ctx_st;
+extern "C" type ssl_st;
+extern "C" type bio_st;
+extern "C" type bio_method_st;
+extern "C" type x509_st;
+extern "C" type x509_store_st;
+extern "C" type x509_store_ctx_st;
+extern "C" fn TLS_client_method() -> Ptr(ssl_method_st);
+extern "C" fn SSL_CTX_new(method: Ptr(ssl_method_st)) -> NullableMutPtr(ssl_ctx_st);
+extern "C" fn SSL_CTX_free(context: MutPtr(ssl_ctx_st));
+extern "C" fn SSL_CTX_ctrl(context: MutPtr(ssl_ctx_st), command: i32, number: i64, data: NullableMutPtr(c.Opaque)) -> i64;
+extern "C" fn SSL_CTX_set_options(context: MutPtr(ssl_ctx_st), options: u64) -> u64;
+extern "C" fn SSL_CTX_set_security_level(context: MutPtr(ssl_ctx_st), level: i32);
+extern "C" fn SSL_CTX_set_cipher_list(context: MutPtr(ssl_ctx_st), names: Ptr(c.Char)) -> i32;
+extern "C" fn SSL_CTX_set_verify(context: MutPtr(ssl_ctx_st), mode: i32, judge: CFn(fn(i32, MutPtr(x509_store_ctx_st)) -> i32));
+extern "C" fn SSL_CTX_set_alpn_protos(context: MutPtr(ssl_ctx_st), names: Ptr(u8), size: u32) -> i32;
+extern "C" fn SSL_CTX_get_cert_store(context: Ptr(ssl_ctx_st)) -> NullableMutPtr(x509_store_st);
+extern "C" fn X509_STORE_add_cert(store: MutPtr(x509_store_st), certificate: MutPtr(x509_st)) -> i32;
+extern "C" fn X509_free(certificate: MutPtr(x509_st));
+extern "C" fn X509_verify_cert_error_string(reason: i64) -> NullablePtr(c.Char);
+extern "C" fn PEM_read_bio_X509(from: MutPtr(bio_st), into: NullableMutPtr(MutPtr(x509_st)), password: CFn(fn(MutPtr(c.Char), i32, i32, MutPtr(c.Opaque)) -> i32), data: NullableMutPtr(c.Opaque)) -> NullableMutPtr(x509_st);
+extern "C" fn BIO_new_mem_buf(bytes: Ptr(c.Opaque), size: i32) -> NullableMutPtr(bio_st);
+extern "C" fn BIO_s_mem() -> Ptr(bio_method_st);
+extern "C" fn BIO_new(method: Ptr(bio_method_st)) -> NullableMutPtr(bio_st);
+extern "C" fn BIO_free(bio: MutPtr(bio_st)) -> i32;
+extern "C" fn BIO_ctrl_pending(bio: MutPtr(bio_st)) -> usize;
+extern "C" fn BIO_read(bio: MutPtr(bio_st), into: MutPtr(c.Opaque), size: i32) -> i32;
+extern "C" fn BIO_write(bio: MutPtr(bio_st), bytes: Ptr(c.Opaque), size: i32) -> i32;
+extern "C" fn SSL_new(context: MutPtr(ssl_ctx_st)) -> NullableMutPtr(ssl_st);
+extern "C" fn SSL_free(session: MutPtr(ssl_st));
+extern "C" fn SSL_set_bio(session: MutPtr(ssl_st), input: MutPtr(bio_st), output: MutPtr(bio_st));
+extern "C" fn SSL_get_rbio(session: Ptr(ssl_st)) -> NullableMutPtr(bio_st);
+extern "C" fn SSL_get_wbio(session: Ptr(ssl_st)) -> NullableMutPtr(bio_st);
+extern "C" fn SSL_ctrl(session: MutPtr(ssl_st), command: i32, number: i64, data: NullableMutPtr(c.Opaque)) -> i64;
+extern "C" fn SSL_set1_host(session: MutPtr(ssl_st), name: Ptr(c.Char)) -> i32;
+extern "C" fn SSL_set_hostflags(session: MutPtr(ssl_st), flags: u32);
+extern "C" fn SSL_set_connect_state(session: MutPtr(ssl_st));
+extern "C" fn SSL_do_handshake(session: MutPtr(ssl_st)) -> i32;
+extern "C" fn SSL_get_error(session: Ptr(ssl_st), result: i32) -> i32;
+extern "C" fn SSL_get_verify_result(session: Ptr(ssl_st)) -> i64;
+extern "C" fn SSL_get0_alpn_selected(session: Ptr(ssl_st), name: MutPtr(NullablePtr(u8)), size: MutPtr(u32));
+extern "C" fn SSL_read_ex(session: MutPtr(ssl_st), into: MutPtr(c.Opaque), room: usize, count: MutPtr(usize)) -> i32;
+extern "C" fn SSL_write_ex(session: MutPtr(ssl_st), bytes: Ptr(c.Opaque), size: usize, count: MutPtr(usize)) -> i32;
+extern "C" fn SSL_shutdown(session: MutPtr(ssl_st)) -> i32;
+extern "C" fn strlen(text: Ptr(c.Char)) -> usize;
+
+const SET_MIN_VERSION: i32 = 123
+const SET_MAX_VERSION: i32 = 124
+const SET_SERVER_NAME: i32 = 55
+const TLS_1_2: i64 = 0x0303
+const TLS_1_3: i64 = 0x0304
+const NO_COMPRESSION: u64 = 1 << 17
+const NO_RENEGOTIATION: u64 = 1 << 30
+const VERIFY_PEER: i32 = 1
+// No "www*.example.test", and never the common name of a certificate.
+const HOST_FLAGS: u32 = 0x4 | 0x20
+const WANT_READ: i32 = 2
+const CLOSED: i32 = 6
+const VERIFY_FAILED: u32 = 134
+const OTHER_NAME: i64 = 62
+const ALERTS: u32 = 1000
+// The most data in one TLS record, and what goes through the socket at once.
+const BLOCK: usize = 16384
+const CHUNK: usize = 8192
+// Only with a fresh key exchange and with authenticated encryption. TLS 1.3 has no other.
+const CIPHERS: str = "ECDHE+AESGCM:ECDHE+CHACHA20\0"
+const HTTP1: str = "\x08http/1.1"
+
+// OpenSSL asks for the verdict on each certificate; this keeps the one it has come to.
+extern "C" fn tls_keep_verdict(good: i32, state: MutPtr(x509_store_ctx_st)) -> i32 { return good }
+// Without it OpenSSL asks at the terminal for the password of an encrypted block.
+extern "C" fn tls_no_password(into: MutPtr(c.Char), size: i32, writing: i32, data: MutPtr(c.Opaque)) -> i32 { return -1 }
+
+/// Whom to trust and what to speak. One serves any number of connections.
+pub type Client { private raw: MutPtr(ssl_ctx_st), private asks_http: bool }
+
+impl cleanup.Cleanup for Client {
+    fn cleanup(self: mut Client) {
+        // SAFETY: raw came from SSL_CTX_new and is freed once. Sessions that still use it have their own count.
+        unsafe { SSL_CTX_free(self.raw) }
+    }
+}
+
+type Certificate { raw: MutPtr(x509_st) }
+impl cleanup.Cleanup for Certificate {
+    fn cleanup(self: mut Certificate) {
+        // SAFETY: raw came from PEM_read_bio_X509 and is freed once; the store has its own count.
+        unsafe { X509_free(self.raw) }
+    }
+}
+
+type Memory { raw: MutPtr(bio_st) }
+impl cleanup.Cleanup for Memory {
+    fn cleanup(self: mut Memory) {
+        // SAFETY: raw came from BIO_new or BIO_new_mem_buf and is freed once.
+        unsafe { let freed = BIO_free(self.raw) }
+    }
+}
+
+fn failed(code: u32) -> Error {
+    if library.no_memory(code) { return Error.OutOfMemory }
+    return Error.LibraryFailed { code }
+}
+
+/// A client that trusts the certificates in `roots`, which is PEM text, and no others: nothing of the
+/// system or of the environment is asked. Text without a certificate, or with a damaged one, is `BadRoots`.
+pub fn client(roots: []u8, speaks: Protocols) -> Error!Client {
+    try library.ready()
+    if roots.len == 0 or roots.len > 0x7FFFFFFF { fail Error.BadRoots }
+    library.forget()
+    mut asks_http = false
+    match speaks {
+        Protocols.Http1 { asks_http = true }
+        Protocols.Any {}
+    }
+    // SAFETY: the context is checked for null and owned by made before anything can fail. CIPHERS ends in a
+    // zero byte, and C copies it and HTTP1. The store belongs to the context, which outlives its use here.
+    unsafe {
+        let made = Client { raw: c.non_null(SSL_CTX_new(TLS_client_method())) catch { fail failed(library.first()) }, asks_http }
+        if SSL_CTX_ctrl(made.raw, SET_MIN_VERSION, TLS_1_2, c.null(c.Opaque)) != 1 { fail failed(library.first()) }
+        if SSL_CTX_ctrl(made.raw, SET_MAX_VERSION, TLS_1_3, c.null(c.Opaque)) != 1 { fail failed(library.first()) }
+        let options = SSL_CTX_set_options(made.raw, NO_COMPRESSION | NO_RENEGOTIATION)
+        if options & (NO_COMPRESSION | NO_RENEGOTIATION) != NO_COMPRESSION | NO_RENEGOTIATION { fail failed(0) }
+        // No RSA or Diffie-Hellman key under 2048 bits, no curve under 224, no signature over SHA-1.
+        SSL_CTX_set_security_level(made.raw, 2)
+        if SSL_CTX_set_cipher_list(made.raw, c.cast(c.pointer_of(view(CIPHERS)), c.Char)) != 1 { fail failed(library.first()) }
+        SSL_CTX_set_verify(made.raw, VERIFY_PEER, c.function_of(tls_keep_verdict))
+        // This one function gives 0 when it succeeds.
+        if asks_http and SSL_CTX_set_alpn_protos(made.raw, c.pointer_of(view(HTTP1)), HTTP1.len as u32) != 0 { fail failed(library.first()) }
+        let store = c.non_null(SSL_CTX_get_cert_store(made.raw)) catch { fail failed(0) }
+        try trust(store, roots)
+        return move made
+    }
+}
+
+const NO_START_LINE: u32 = 108
+const PEM_LIBRARY: u32 = 9
+
+fn trust(store: MutPtr(x509_store_st), roots: []u8) -> Error!void {
+    mut count = 0
+    // SAFETY: C reads roots.len bytes, at most what an i32 holds, while text lives, which is shorter than
+    // roots. Each certificate is checked for null and owned before it is used.
+    unsafe {
+        let text = Memory { raw: c.non_null(BIO_new_mem_buf(c.cast(c.pointer_of(roots), c.Opaque), roots.len as i32)) catch { fail failed(library.first()) } }
+        while true {
+            let next = Certificate {
+                raw: c.non_null(PEM_read_bio_X509(text.raw, c.null(MutPtr(x509_st)), c.function_of(tls_no_password), c.null(c.Opaque))) catch {
+                    let code = library.first()
+                    if library.no_memory(code) { fail mem.Error.OutOfMemory }
+                    // The end of the text, and not of a certificate.
+                    if code >> 23 == PEM_LIBRARY and code & 0x7FFFFF == NO_START_LINE and count > 0 { return }
+                    fail Error.BadRoots
+                }
+            }
+            if X509_STORE_add_cert(store, next.raw) != 1 { fail failed(library.first()) }
+            count += 1
+        }
+    }
+}
+
+// The state of one connection inside OpenSSL. It owns the two buffers and counts as a user of its client.
+type Session { raw: MutPtr(ssl_st), input: MutPtr(bio_st), output: MutPtr(bio_st) }
+impl cleanup.Cleanup for Session {
+    fn cleanup(self: mut Session) {
+        // SAFETY: raw came from SSL_new and is freed once, and the buffers with it. Nothing is sent.
+        unsafe { SSL_free(self.raw) }
+    }
+}
+
+/// One TLS connection. End it with `finish` and `discard`.
+pub type Stream {
+    private session: Session,
+    private socket: net.GrantedConnection,
+    // Failed: every later call fails.
+    private broken: bool,
+    // The server has said that nothing follows.
+    private ended: bool,
+    // The client has said so.
+    private finished: bool,
+}
+impl cleanup.MustConsume for Stream {}
+
+/// Whether `name` is a DNS name: letters, digits, `-` and `_` in parts between single dots, and not an address.
+fn is_name(name: []u8) -> bool {
+    if name.len == 0 or name.len > 253 { return false }
+    mut part: usize = 0
+    mut digits = true
+    for byte in name {
+        if byte == '.' {
+            if part == 0 { return false }
+            part = 0
+            digits = true
+            continue
+        }
+        match byte {
+            '0'..='9' {}
+            'a'..='z', 'A'..='Z', '-', '_' { digits = false }
+            _ { return false }
+        }
+        part += 1
+        if part > 63 { return false }
+    }
+    // A last part of digits only is that of an address.
+    return part > 0 and !digits
+}
+
+fn new_session(tls: ref Client, name: []u8) -> Error!Session {
+    if !is_name(name) { fail Error.BadName }
+    library.forget()
+    mut text = [254]u8 { repeat 0 }
+    for i in 0..name.len { text[i] = name[i] }
+    // SAFETY: every pointer is checked for null. The buffers are owned until SSL_set_bio takes both, and session
+    // owns raw before anything else can fail. text ends in a zero byte, and C copies it.
+    unsafe {
+        let raw = c.non_null(SSL_new(tls.raw)) catch { fail failed(library.first()) }
+        let input = c.non_null(BIO_new(BIO_s_mem())) catch {
+            SSL_free(raw)
+            fail failed(library.first())
+        }
+        let output = c.non_null(BIO_new(BIO_s_mem())) catch {
+            let freed = BIO_free(input)
+            SSL_free(raw)
+            fail failed(library.first())
+        }
+        SSL_set_bio(raw, input, output)
+        let session = Session { raw, input, output }
+        SSL_set_hostflags(session.raw, HOST_FLAGS)
+        // What the certificate must say, and what the server is asked for.
+        if SSL_set1_host(session.raw, c.cast(c.pointer_of(text), c.Char)) != 1 { fail failed(library.first()) }
+        if SSL_ctrl(session.raw, SET_SERVER_NAME, 0, c.cast(c.pointer_of(mut text), c.Opaque)) != 1 { fail failed(library.first()) }
+        SSL_set_connect_state(session.raw)
+        return move session
+    }
+}
+
+// Why the last call into OpenSSL gave no result: WANT_READ, CLOSED, or an error.
+fn why_not(session: ref Session, result: i32) -> Error!i32 {
+    // SAFETY: only reads the state of the session.
+    unsafe {
+        let kind = SSL_get_error(session.raw, result)
+        if kind == WANT_READ or kind == CLOSED { return kind }
+        let code = library.first()
+        if library.no_memory(code) { fail mem.Error.OutOfMemory }
+        let reason = library.ssl_reason(code)
+        if reason == VERIFY_FAILED { fail verdict(ref session) }
+        if reason > ALERTS and reason < ALERTS + 256 { fail Error.Refused { alert: (reason - ALERTS) as u8 } }
+        fail Error.BadProtocol
+    }
+}
+
+fn verdict(session: ref Session) -> Error {
+    // SAFETY: only reads the state of the session.
+    unsafe {
+        let reason = SSL_get_verify_result(session.raw)
+        if reason == OTHER_NAME { return Error.WrongName }
+        return Error.Untrusted { reason: (reason & 0xFFFFFFFF) as u32 }
+    }
+}
+
+// Send what OpenSSL has written.
+fn flush(stream: mut Stream, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!void {
+    mut block = [CHUNK]u8 { repeat 0 }
+    while true {
+        mut size = 0
+        // SAFETY: C writes at most block.len bytes to block.
+        unsafe {
+            if BIO_ctrl_pending(stream.session.output) == 0 { return }
+            size = BIO_read(stream.session.output, c.cast(c.pointer_of(mut block), c.Opaque), block.len as i32)
+        }
+        if size <= 0 { fail Error.BadProtocol }
+        mut sent: usize = 0
+        try net.write_all_grant_suspending(mut stream.socket, block[0..size as usize], mut sent, ref stop, clock, limit)
+    }
+}
+
+// Send what waits, because the server may wait for it, and give OpenSSL the next bytes of the server.
+fn feed(stream: mut Stream, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!void {
+    try flush(mut stream, ref stop, clock, limit)
+    mut block = [CHUNK]u8 { repeat 0 }
+    let size = try net.read_grant_suspending(mut stream.socket, mut block, ref stop, clock, limit)
+    if size == 0 { fail Error.Truncated }
+    // SAFETY: C copies the first size bytes of block, which is not more than an i32 holds.
+    unsafe {
+        if BIO_write(stream.session.input, c.cast(c.pointer_of(block), c.Opaque), size as i32) != size as i32 { fail mem.Error.OutOfMemory }
+    }
+}
+
+fn shake_hands(stream: mut Stream, asks_http: bool, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!void {
+    while true {
+        library.forget()
+        mut result = 0
+        // SAFETY: the session is alive, and works on its own buffers only.
+        unsafe { result = SSL_do_handshake(stream.session.raw) }
+        if result == 1 { break }
+        let kind = why_not(ref stream.session, result) catch |why| {
+            // The alert that tells the server why. The error stays the same if it cannot be sent.
+            flush(mut stream, ref stop, clock, limit) catch { fail why }
+            fail why
+        }
+        if kind != WANT_READ { fail Error.BadProtocol }
+        try feed(mut stream, ref stop, clock, limit)
+    }
+    // SAFETY: C sets name and size, and the name stays in the session, which lives on. It is read
+    // only when it is not null and has size bytes.
+    unsafe {
+        // OpenSSL has refused a bad certificate already.
+        if SSL_get_verify_result(stream.session.raw) != 0 { fail verdict(ref stream.session) }
+        if asks_http {
+            mut name = [1]NullablePtr(u8) { c.null(u8) }
+            mut size = [1]u32 { 0 }
+            SSL_get0_alpn_selected(stream.session.raw, c.pointer_of(mut name), c.pointer_of(mut size))
+            let chosen = c.non_null(name[0]) catch { fail Error.NoCommonProtocol }
+            if c.slice_from(chosen, size[0] as u64) != "http/1.1" { fail Error.NoCommonProtocol }
+        }
+    }
+    try flush(mut stream, ref stop, clock, limit)
+}
+
+/// Take over a connected socket, and speak TLS with the server that owns `name`. The certificate must come
+/// from the roots of `tls`, be valid now and be made for `name`. All of it has to be done before `limit`.
+/// When it fails the socket is closed.
+pub fn connect(tls: ref Client, name: []u8, socket: net.GrantedConnection, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!Stream {
+    let session = new_session(ref tls, name) catch |why| {
+        net.discard_grant(move socket)
+        fail why
+    }
+    mut stream = Stream { session: move session, socket: move socket, broken: false, ended: false, finished: false }
+    shake_hands(mut stream, tls.asks_http, ref stop, clock, limit) catch |why| {
+        discard(move stream)
+        fail why
+    }
+    return move stream
+}
+
+/// Wait for data, and give the number of bytes in `into`. 0 means that the server has ended the stream in
+/// the proper way, or that `into` is empty; a connection that ends without that is `Truncated`.
+pub fn read(stream: mut Stream, into: mut []u8, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!usize {
+    if stream.broken { fail Error.Broken }
+    if stream.ended or into.len == 0 { return 0 }
+    return take(mut stream, mut into, ref stop, clock, limit) catch |why| {
+        stream.broken = true
+        fail why
+    }
+}
+
+fn take(stream: mut Stream, into: mut []u8, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!usize {
+    while true {
+        library.forget()
+        mut count = [1]usize { 0 }
+        mut result = 0
+        // SAFETY: into is not empty, and C writes at most into.len bytes to it.
+        unsafe { result = SSL_read_ex(stream.session.raw, c.cast(c.pointer_of(mut into), c.Opaque), into.len, c.pointer_of(mut count)) }
+        if result == 1 { return count[0] }
+        if try why_not(ref stream.session, result) == CLOSED {
+            stream.ended = true
+            return 0
+        }
+        try feed(mut stream, ref stop, clock, limit)
+    }
+}
+
+/// Send all of `data`. It does not read meanwhile: a server that sends without end and never reads
+/// is met by `limit`.
+pub fn write_all(stream: mut Stream, data: []u8, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!void {
+    if stream.broken { fail Error.Broken }
+    if stream.finished { fail Error.Finished }
+    mut at: usize = 0
+    while at < data.len {
+        mut end = data.len
+        if end - at > BLOCK { end = at + BLOCK }
+        put(mut stream, data[at..end], ref stop, clock, limit) catch |why| {
+            stream.broken = true
+            fail why
+        }
+        at = end
+    }
+}
+
+fn put(stream: mut Stream, piece: []u8, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!void {
+    library.forget()
+    mut count = [1]usize { 0 }
+    mut result = 0
+    // SAFETY: piece is not empty, and C reads piece.len bytes of it.
+    unsafe { result = SSL_write_ex(stream.session.raw, c.cast(c.pointer_of(piece), c.Opaque), piece.len, c.pointer_of(mut count)) }
+    // The buffer takes everything, so there is nothing to wait for.
+    if result != 1 {
+        let kind = try why_not(ref stream.session, result)
+        fail Error.BadProtocol
+    }
+    if count[0] != piece.len { fail Error.BadProtocol }
+    try flush(mut stream, ref stop, clock, limit)
+}
+
+/// Tell the server that nothing follows. The answer of the server can still be read.
+pub fn finish(stream: mut Stream, stop: ref net.CancelSignal, clock: time.Clock, limit: time.Instant) -> Error!void {
+    if stream.broken { fail Error.Broken }
+    if stream.finished { return }
+    stream.finished = true
+    library.forget()
+    mut result = 0
+    // SAFETY: the session is alive, and its handshake is over.
+    unsafe { result = SSL_shutdown(stream.session.raw) }
+    if result < 0 {
+        stream.broken = true
+        fail Error.BadProtocol
+    }
+    flush(mut stream, ref stop, clock, limit) catch |why| {
+        // Many servers close at once after their own goodbye, and wait for none.
+        if stream.ended and why == Error.ConnectionWriteFailed { return }
+        stream.broken = true
+        fail why
+    }
+}
+
+/// Close the socket and free everything, without a word to the server.
+pub fn discard(stream: Stream) {
+    let Stream { session, socket, broken, ended, finished } = move stream
+    net.discard_grant(move socket)
+}
+
+/// Write what the `reason` of `Untrusted` means to `into`, in English, and give its length. What does
+/// not fit is left out.
+pub fn explain(reason: u32, into: mut []u8) -> usize {
+    // SAFETY: C gives a constant text that ends in a zero byte.
+    unsafe {
+        let text = c.non_null(X509_verify_cert_error_string(reason as i64)) catch return 0
+        let words = c.slice_from(c.cast(text, u8), strlen(text) as u64)
+        mut size = words.len
+        if size > into.len { size = into.len }
+        for i in 0..size { into[i] = words[i] }
+        return size
+    }
+}
+
+test "names of servers" {
+    for good in [5]str { "a", "example.test", "x--1.a_b.C9", "1.2.3.4a", "4a" } { assert(is_name(good)) }
+    for bad in [13]str { "", ".", ".example.test", "example.test.", "a..b", "1.2.3.4", "127.0.0.1", "::1", "a b", "a\0b", "*.example.test", "ex\xc3\xa4mple.test", "a/b" } { assert(!is_name(bad)) }
+}

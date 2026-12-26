@@ -1,0 +1,69 @@
+module tls.library
+// Starts OpenSSL and reads its list of errors.
+
+import "base:c"
+import "base:mem"
+
+/// What starting OpenSSL can fail with.
+pub error Error {
+    include mem.Error,
+    WrongVersion = "libssl or libcrypto is not OpenSSL 3",
+    LibraryFailed { code: u32 } = "OpenSSL failed",
+}
+
+extern "C" type ossl_init_settings_st;
+extern "C" type ossl_lib_ctx_st;
+extern "C" fn OPENSSL_version_major() -> u32;
+extern "C" fn OPENSSL_init_ssl(options: u64, settings: NullablePtr(ossl_init_settings_st)) -> i32;
+extern "C" fn OSSL_LIB_CTX_get0_global_default() -> NullableMutPtr(ossl_lib_ctx_st);
+// C's unsigned long, which is a uint64_t on the two targets of this library.
+extern "C" fn ERR_get_error() -> u64;
+extern "C" fn ERR_clear_error();
+
+const NO_LOAD_CONFIG: u64 = 128
+// ERR_R_MALLOC_FAILURE, and the bits of a code that hold the reason and the library.
+const NO_MEMORY: u32 = 0xC0100
+const REASON: u32 = 0x7FFFFF
+const SSL_LIBRARY: u32 = 20
+
+/// Check the version, and start OpenSSL without its configuration file, which could lower what the client
+/// asks for. OpenSSL reads that file once or never, so a later call inside it does not either. The
+/// global context is asked for because OpenSSL 3.0 follows a null pointer if memory ran out there.
+pub(package) fn ready() -> Error!void {
+    // SAFETY: no call takes memory of ours; null means default settings.
+    unsafe {
+        if OPENSSL_version_major() != 3 { fail Error.WrongVersion }
+        if OPENSSL_init_ssl(NO_LOAD_CONFIG, c.null(ossl_init_settings_st)) != 1 { fail failure() }
+        c.non_null(OSSL_LIB_CTX_get0_global_default()) catch { fail mem.Error.OutOfMemory }
+    }
+}
+
+/// Forget older errors of this thread. SSL_get_error needs an empty list before each call.
+pub(package) fn forget() {
+    // SAFETY: touches only the error list of this thread.
+    unsafe { ERR_clear_error() }
+}
+
+/// The first error of the call that just failed, or 0. The list is empty afterwards.
+pub(package) fn first() -> u32 {
+    // SAFETY: both calls touch only the error list of this thread.
+    unsafe {
+        let code = ERR_get_error()
+        ERR_clear_error()
+        return (code & 0xFFFFFFFF) as u32
+    }
+}
+
+pub(package) fn no_memory(code: u32) -> bool { return code & REASON == NO_MEMORY }
+/// The reason, if the error came from libssl, else 0.
+pub(package) fn ssl_reason(code: u32) -> u32 {
+    if code >> 23 != SSL_LIBRARY { return 0 }
+    return code & REASON
+}
+
+/// The error for a call that just failed.
+pub(package) fn failure() -> Error {
+    let code = first()
+    if no_memory(code) { return Error.OutOfMemory }
+    return Error.LibraryFailed { code }
+}
