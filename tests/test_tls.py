@@ -2,6 +2,7 @@
 
 Everything stays on this computer: the two sides share a socket pair, and the certificates are made for the test."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import random
@@ -677,7 +678,8 @@ class ClientTests(unittest.TestCase):
         head = b'HTTP/1.1 200 OK\r\n'
         measured = head + b'Content-Length: %d\r\n\r\n' % len(page) + page
         cut = b''.join(b'%x;x=y\r\n%s\r\n' % (len(part), part) for part in (page[:1], page[1:30_000], page[30_000:]))
-        chunked = head + b'Transfer-Encoding: chunked\r\n\r\n' + cut + b'0\r\nX: y\r\n\r\n'
+        chunk_head = head + b'Transfer-Encoding: chunked\r\n\r\n'
+        chunked = chunk_head + cut + b'0\r\nX: y\r\n\r\n'
         partial = b'HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1/9\r\nContent-Length: 2\r\n\r\nno'
         missing = b'HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno'
         stalled = measured[:len(measured) - len(page)] + page[:64]
@@ -685,6 +687,7 @@ class ClientTests(unittest.TestCase):
         cases = {
             'measured': (measured, 'goodbye', 0, page, ''),
             'chunked': (chunked, 'goodbye', 0, page, ''),
+            'byte-chunks': (chunk_head + b'3;x=y\r\nab\n\r\n0\r\nX: y\r\n\r\n', 'goodbye', 0, b'ab\n', ''),
             'nothing': (b'HTTP/1.1 204 No Content\r\n\r\n', 'goodbye', 0, b'', ''),
             'early': (b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n' + measured, 'goodbye', 0, page, ''),
             'part': (partial, 'goodbye', 4, b'no', ''),
@@ -694,6 +697,7 @@ class ClientTests(unittest.TestCase):
             'cut': (measured[:-1], 'cut', 1, page[:-1], 'cut'),
             'no-length': (head + b'\r\n' + page, 'goodbye', 1, b'', 'HTTP'),
             'no-http': (b'hello\r\n\r\n', 'goodbye', 1, b'', 'HTTP'),
+            'output-failed': (chunked, 'goodbye', 1, b'', 'output write failed'),
             'stranger': (measured, 'goodbye', 1, b'', 'not trusted'),
             'usage': (measured, 'goodbye', 1, b'', 'HOST TARGET ROOTS'),
             'deadline': (stalled, 'stall', 1, page[:64], 'deadline exceeded'),
@@ -719,7 +723,15 @@ class ClientTests(unittest.TestCase):
                     if not chunk: return
                     asked += chunk
                 heard.append(asked)
-                it.write(reply)
+                if name in ('byte-chunks', 'output-failed'):
+                    it.write(chunk_head)
+                    body = reply[len(chunk_head):]
+                    if name == 'byte-chunks':
+                        for byte in body: it.write(bytes([byte]))
+                    else:
+                        it.write(body)
+                else:
+                    it.write(reply)
                 if ending == 'goodbye': it.goodbye()
                 if ending == 'stall':
                     while it.here.recv(65536): pass
@@ -730,9 +742,10 @@ class ClientTests(unittest.TestCase):
                 options = ['--output', output.name] if mode != 'stream' else []
                 if name == 'stopped': options += ['--timeout', '2']
                 args = [NAME, '/a?b', 'elsewhere.pem' if name == 'stranger' else 'root.pem'] if name != 'usage' else []
-                child = subprocess.Popen([sys.executable, ROOT / 'crank-stream', '--direct', '--connect', '127.0.0.1:%d' % listener.getsockname()[1], '--clock', '--files', folder,
-                                          '--allow-c', 'tls', *options, ROOT / 'applications/https_get/main.crk', '--', *args],
-                                         cwd=working, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                with (open('/dev/full', 'wb') if name == 'output-failed' else nullcontext(subprocess.PIPE)) as stdout:
+                    child = subprocess.Popen([sys.executable, ROOT / 'crank-stream', '--direct', '--connect', '127.0.0.1:%d' % listener.getsockname()[1], '--clock', '--files', folder,
+                                              '--allow-c', 'tls', *options, ROOT / 'applications/https_get/main.crk', '--', *args],
+                                             cwd=working, stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE)
                 try:
                     server = Server(settings, talk)
                     server.here.close()
@@ -748,7 +761,7 @@ class ClientTests(unittest.TestCase):
             self.assertFalse(server.is_alive(), job)
             self.assertEqual(heard, [] if name in ('stranger', 'usage') else [request], job)
             self.assertEqual(child.returncode, status, (job, err))
-            self.assertEqual(out, body if mode == 'stream' else b'', job)
+            self.assertEqual(out or b'', body if mode == 'stream' else b'', job)
             if said:
                 self.assertIn(said, err.decode(), job)
                 self.assertEqual(err.count(b'\n'), 1, job)
