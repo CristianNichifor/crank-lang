@@ -1,0 +1,9 @@
+// expect: E171
+fn first(text: []u8) -> []u8 {
+    let a = [2]u8 { 1, 2 }
+    mut r = text
+    if text.len == 0 { r = a[0..] }
+    return r
+}
+
+fn main() { print(first("ab").len) }

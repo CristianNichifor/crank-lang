@@ -1,0 +1,10 @@
+// expect: E112
+// A callee is not given a record and a part of it, so no reference field can point into its own record.
+type Options { depth: u64 }
+type Slot { box: Options, r: ref Options }
+fn tie(s: mut Slot, o: ref Options) { s.box.depth = o.depth }
+fn main() {
+    let o = Options { depth: 1 }
+    mut s = Slot { box: Options { depth: 2 }, r: ref o }
+    tie(mut s, s.box)
+}

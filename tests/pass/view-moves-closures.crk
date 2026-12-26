@@ -1,0 +1,142 @@
+// Views that move inside closures and in match arms that several variants share.
+import "base:mem"
+error Error { include mem.Error, No }
+enum Piece { Word([]u8), Line { text: []u8, count: usize }, Blank }
+enum Own { A(Buffer(u8)), B { count: usize, data: Buffer(u8) }, C { data: Buffer(u8), wide: u64 }, D }
+type Machine { name: Buffer(u8), id: u64 }
+type Run { machine: ref Machine, skip: usize }
+fn show(t: []u8) { mut n: usize = 0 for b in t { n = n * 3 + b as usize } print(t.len, n) }
+fn bytes(s: u8) -> Error!Buffer(u8) {
+    mut h = system_allocator()
+    mut b = try buffer.fill(mut h, 4, s)
+    b[1] = s + 1
+    return move b
+}
+fn call(f: ref fn(usize) -> usize, n: usize) -> usize { return f(n) }
+fn apply(f: ref fn([]u8) -> usize, t: []u8) -> usize { return f(t) }
+
+fn inside() -> Error!void {
+    let d = try bytes(1)
+    print(apply(fn (t: []u8) -> usize {
+                mut rest = t
+                mut n: usize = 0
+                while rest.len > 1 { n = n * 5 + rest[0] as usize rest = rest[1..] }
+                return n
+            }, d[0..]))
+}
+
+fn captured_then_moved() -> Error!void {
+    let d = try bytes(1)
+    let e = try bytes(9)
+    mut rest = d[0..]
+    print(call(fn [copy rest](i: usize) -> usize { return rest[i] as usize }, 1))
+    rest = e[0..]
+    print(call(fn [copy rest](i: usize) -> usize { return rest[i] as usize }, 1))
+}
+
+fn inside_from_capture() -> Error!void {
+    let d = try bytes(1)
+    let whole = d[0..]
+    print(call(fn [copy whole](i: usize) -> usize {
+                mut rest = whole
+                rest = rest[i..]
+                return rest.len * 100 + rest[0] as usize
+            }, 1))
+}
+
+fn inside_owner() -> Error!void {
+    let d = try bytes(1)
+    let e = try bytes(9)
+    print(call(fn [ref d, ref e](i: usize) -> usize {
+                mut rest = d[0..]
+                if i == 1 { rest = e[i..] }
+                return rest.len * 100 + rest[0] as usize
+            }, 1))
+}
+
+fn inside_run() -> Error!void {
+    let m = Machine { name: try bytes(1), id: 3 }
+    let run = Run { machine: ref m, skip: 2 }
+    print(call(fn [ref run](i: usize) -> usize {
+                mut rest = run.machine.name[0..]
+                rest = rest[run.skip + i..]
+                return rest.len * 100 + rest[0] as usize
+            }, 1))
+}
+
+fn inside_write_after() -> Error!void {
+    mut d = try bytes(1)
+    print(call(fn [mut d](i: usize) -> usize {
+                mut rest: []u8 = ""
+                rest = d[i..]
+                let n = rest[0] as usize
+                d[0] = 7
+                return n
+            }, 1))
+    show(d[0..])
+}
+
+fn shared_arm_of(p: Piece) -> usize {
+    mut rest: []u8 = "none"
+    match p { Piece.Word(text), Piece.Line { text, count: _ } { rest = text rest = rest[1..] } Piece.Blank {} }
+    return rest.len * 100 + rest[0] as usize
+}
+fn shared_arm() -> Error!void {
+    let d = try bytes(1)
+    let part = d[1..]
+    let line = Piece.Line { text: part, count: 2 }
+    print(shared_arm_of(Piece.Word(d[0..])), shared_arm_of(line), shared_arm_of(Piece.Blank))
+}
+
+fn own_borrow() -> Error!void {
+    let o = Own.B { count: 1, data: try bytes(1) }
+    let q = Own.A(try bytes(9))
+    mut rest: []u8 = ""
+    match borrow o { Own.A(data), Own.B { data, count: _ }, Own.C { data, wide: _ } { rest = data[1..] } Own.D {} }
+    show(rest)
+    match borrow q { Own.A(data), Own.B { data, count: _ }, Own.C { data, wide: _ } { rest = data[2..] } Own.D {} }
+    show(rest)
+}
+
+fn own_moved_inside() -> Error!void {
+    let o = Own.C { wide: 1, data: try bytes(1) }
+    match move o { Own.A(data), Own.B { data, count: _ }, Own.C { data, wide: _ } { mut rest = data[1..] rest = rest[1..] show(rest) } Own.D {} }
+}
+
+fn own_returned_of(o: ref Own, other: []u8) -> []u8 {
+    mut rest = other
+    match borrow o { Own.A(data), Own.B { data, count: _ }, Own.C { data, wide: _ } { rest = data[1..] } Own.D {} }
+    return rest
+}
+fn own_returned() -> Error!void {
+    let o = Own.C { wide: 1, data: try bytes(1) }
+    show(own_returned_of(o, "a"))
+    let none = Own.D
+    show(own_returned_of(none, "a"))
+}
+
+fn run_arms_of(p: Piece, run: ref Run) -> []u8 {
+    mut rest = run.machine.name[0..]
+    match p { Piece.Word(text), Piece.Line { text, count: _ } { if text.len > 0 { rest = rest[text.len..] } } Piece.Blank { rest = rest[run.skip..] } }
+    return rest
+}
+fn run_arms() -> Error!void {
+    let m = Machine { name: try bytes(1), id: 3 }
+    let run = Run { machine: ref m, skip: 2 }
+    show(run_arms_of(Piece.Word("a"), run))
+    show(run_arms_of(Piece.Blank, run))
+}
+
+fn main() {
+    inside() catch print("failed")
+    captured_then_moved() catch print("failed")
+    inside_from_capture() catch print("failed")
+    inside_owner() catch print("failed")
+    inside_run() catch print("failed")
+    inside_write_after() catch print("failed")
+    shared_arm() catch print("failed")
+    own_borrow() catch print("failed")
+    own_moved_inside() catch print("failed")
+    own_returned() catch print("failed")
+    run_arms() catch print("failed")
+}

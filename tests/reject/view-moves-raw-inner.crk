@@ -1,0 +1,15 @@
+// expect: E371
+// inside may show C memory only within the block; rest is declared before it.
+import "base:c"
+
+fn first(p: Ptr(u8)) -> usize {
+    mut rest: []u8 = ""
+    unsafe {
+        mut inside = c.slice_from(p, 2)
+        inside = inside[1..]
+        rest = inside
+    }
+    return rest.len
+}
+
+fn main() {}

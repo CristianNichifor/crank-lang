@@ -1,0 +1,11 @@
+// expect: E112
+// What a reference field shows stays pinned: the owner cannot be written beside it.
+type Options { depth: u64 }
+type Out { total: u64, more: u64 }
+type State { out: Out, env: ref Options, at: u64 }
+fn both(env: mut Options, seen: ref Options) { env.depth = seen.depth + 1 }
+fn main() {
+    mut o = Options { depth: 1 }
+    let s = State { out: Out { total: 0, more: 0 }, env: ref o, at: 0 }
+    both(mut o, s.env)
+}

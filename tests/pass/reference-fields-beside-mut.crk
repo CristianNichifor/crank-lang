@@ -1,0 +1,78 @@
+// Fields of one record lent together in a call while a field is a reference: the record owns
+// what it writes and refers to what it reads.
+import "base:mem"
+
+type Options { depth: u64, names: Buffer(u64) }
+
+type Out { total: u64, items: Buffer(u64) }
+
+type Part { out: Out, seen: u64 }
+
+type State { out: Out, env: ref Options, mark: ref u64, text: []u8, at: u64, count: u64, part: Part }
+
+trait Sink { fn put(self: mut Self, env: ref Options) }
+
+impl Sink for Out {
+    fn put(self: mut Self, env: ref Options) { self.total += env.depth }
+}
+
+fn new_out() -> mem.Error!Out {
+    mut heap = system_allocator()
+    return Out { total: 0, items: try buffer.fill(mut heap, 2, 7 as u64) }
+}
+
+// Grows items, so the old storage is freed while the options are still read.
+fn emit(out: mut Out, env: ref Options, at: mut u64) -> mem.Error!void {
+    for name in env.names {
+        for i in 0..20 { try buffer.push(mut out.items, name * env.depth) }
+        out.total += name
+        at += 1
+    }
+}
+
+fn fold(total: mut u64, items: []u64) { for item in items { total = total * 10 + item } }
+
+fn add(to: mut u64, by: ref u64) {
+    to += 1
+    to += by
+}
+
+fn swap(a: mut u64, b: mut u64) {
+    let kept = a + 0
+    a = b + 0
+    b = kept
+}
+
+fn measure(env: ref Options, text: []u8, part: mut Part) { part.seen = env.names.len as u64 * 100 + text.len as u64 }
+
+fn step(s: mut State) -> mem.Error!void {
+    try emit(mut s.out, s.env, mut s.at)
+    fold(mut s.count, s.env.names[1..])
+    add(mut s.count, s.mark)
+    swap(mut s.at, mut s.part.seen)
+    measure(s.env, s.text, mut s.part)
+    Sink.put(mut s.part.out, s.env)
+}
+
+fn marked(s: ref State) -> u64 { return s.mark * 2 }
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut names = try buffer.reserve(u64, mut heap, 3)
+    for name in 1..4 { try buffer.push(mut names, name as u64) }
+    let options = Options { depth: 5, names: move names }
+    let mark: u64 = 9
+    let bytes = "text"
+    mut s = State { out: try new_out(), env: ref options, mark: ref mark, text: view(bytes), at: 40, count: 0, part: Part { out: try new_out(), seen: 6 } }
+    try step(mut s)
+    print(s.out.total, s.out.items.len, s.out.items[61])
+    print(s.at, s.count, s.part.seen, s.part.out.total)
+    // An element beside a number that the reference shows, and elements of two buffers.
+    add(mut s.out.items[1], s.env.names[2])
+    swap(mut s.out.items[1], mut s.part.out.items[0])
+    print(s.out.items[1], s.part.out.items[0], marked(s))
+    // A reference that was taken out of the record shows the options, not the record.
+    let env = ref s.env.depth
+    s.at = env + 1
+    print(s.at, options.depth)
+}

@@ -1,0 +1,9 @@
+// expect: E110
+// What the view shows is read-only, though the storage is mut.
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    r[0] = 3
+    print(b[0])
+}

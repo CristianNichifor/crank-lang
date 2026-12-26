@@ -1,0 +1,18 @@
+// Each field that the iterator gives is a view of the input, and outlives the round.
+import "core:regex"
+fn last(input: []u8) -> regex.Error!usize {
+    let pattern = try regex.compile(", *")
+    let fields = regex.split(ref pattern, input)
+    mut found: []u8 = ""
+    mut widest: []u8 = ""
+    for field in fields {
+        if field.len > widest.len { widest = field }
+        found = field
+    }
+    print(widest.len, found.len)
+    return widest[1] as usize
+}
+fn main() {
+    let a = [8]u8 { 'a', ',', ' ', 'b', 'c', 'd', ',', 'e' }
+    print(last(a[0..]) catch 0)
+}

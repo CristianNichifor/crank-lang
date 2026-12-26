@@ -1,0 +1,16 @@
+// expect: R004
+// The length was compared with 3 before the view became shorter.
+fn last(data: []u8) -> u8 {
+    mut rest = data
+    if rest.len > 3 {
+        rest = rest[2..]
+        return rest[3]
+    }
+    return 0
+}
+
+fn main() {
+    let data = [5]u8 { 1, 2, 3, 4, 5 }
+    print(last(data[0..3]))
+    print(last(data[0..]))
+}

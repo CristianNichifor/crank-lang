@@ -17,9 +17,15 @@ knows the version that its storage had when the view was made.
 
     python3 tools/checks/returned_views.py --seeds 0:300 --jobs 2
     python3 tools/checks/returned_views.py --seed 17
+
+With --moving the programs also have mut views that are set again, in branches, loops, a loop over the view itself,
+defers and helpers, and arrays and buffers that end with an inner block (SPEC.md, "Read-only views and origins").
+Such views also show what the ref fields of a record refer to, are set inside closures and in match arms that
+several variants share, and come back through a record that holds a ref beside a view.
 """
 import argparse
 import collections
+import functools
 import random
 import sys
 import tempfile
@@ -32,6 +38,9 @@ sys.path.insert(0, str(ROOT))
 from tools.checks.ownership_programs import BACKENDS, attempt, check  # noqa: E402
 
 REFUSED = {'E112', 'E172', 'E715'}
+# A view that would outlive its storage, or a local record that a call got by address: a call may return a view of
+# the record itself. Only programs with storage or such records in a block have one, and it is not about fields.
+SCOPED = {'E171', 'E245'}
 HEAD = '''import "base:mem"
 error Error { include mem.Error, No }
 type Inner { a: Buffer(u8), b: [4]u8, n: u64 }
@@ -101,13 +110,22 @@ impl Shown for Inner { fn text(self: ref Inner) -> []u8 { return view(self.a) } 
 impl Shown for Item { fn text(self: ref Item) -> []u8 { return self.tag[0..] } }
 impl Shown for Rec { fn text(self: ref Rec) -> []u8 { return Shown.text(self.j) } }
 '''
+# Only with --moving.
+MORE = '''type Link { near: ref Inner, far: ref Inner }
+type Seen { near: ref Inner, t: []u8 }
+enum Piece { Word([]u8), Line { count: usize, text: []u8 }, Blank }
+enum Own { One(Buffer(u8)), Two { count: usize, data: Buffer(u8) }, None }
+fn link(a: ref Inner, b: ref Inner) -> Link { return Link { near: ref a, far: ref b } }
+fn seen(a: ref Inner, v: []u8) -> Seen { return Seen { near: ref a, t: v } }
+'''
 # The kinds of places: bytes is Buffer(u8), array [4]u8, rows Buffer(Item), pair [2]Inner, view []u8.
 FIELDS = {'Rec': {'x': 'bytes', 'y': 'bytes', 'z': 'array', 'i': 'Inner', 'j': 'Inner', 'rows': 'rows', 'pair': 'pair'},
           'Inner': {'a': 'bytes', 'b': 'array'}, 'Item': {'name': 'array', 'tag': 'array'},
-          'Held': {'t': 'view', 'u': 'view', 'own': 'bytes', 'sub': 'Inner'}}
+          'Held': {'t': 'view', 'u': 'view', 'own': 'bytes', 'sub': 'Inner'},
+          'Link': {'near': 'Inner', 'far': 'Inner'}, 'Seen': {'near': 'Inner', 't': 'view'}}
 ELEMENT = {'rows': 'Item', 'pair': 'Inner'}
 PARAMETER = {'view': '[]u8', 'Inner': 'ref Inner', 'Rec': 'ref Rec', 'bytes': 'ref Buffer(u8)', 'rows': 'ref Buffer(Item)',
-             'Item': 'ref Item', 'n': 'usize', 'mut bytes': 'mut Buffer(u8)', 'Held': 'ref Held'}
+             'Item': 'ref Item', 'n': 'usize', 'mut bytes': 'mut Buffer(u8)', 'Held': 'ref Held', 'Link': 'ref Link', 'Seen': 'ref Seen'}
 RESULT = {'view': '[]u8', 'Inner': 'ref Inner', 'Item': 'ref Item', 'tried': 'Error![]u8', 'Two': 'Two'}
 
 
@@ -146,6 +164,7 @@ def reach(value):
     """Every storage and record that a view, a ref or a place gives access to."""
     if isinstance(value, View): return [value.storage]
     if isinstance(value, Ref): value = value.place
+    if isinstance(value, Record) and value.kind in {'Link', 'Seen'}: return [x for part in value.fields.values() for x in reach(part)]
     return [value] + [x for part in value.parts() for x in reach(part)] if isinstance(value, (Storage, Record)) else []
 
 
@@ -172,6 +191,11 @@ def new_item(s): return Record('Item', name=Storage([s, s + 1, s + 2, s + 3]), t
 def new_rec(s):
     return Record('Rec', x=new_bytes(s), y=new_bytes(s + 10), z=Storage([s + 20, s + 21, s + 22, s + 23]), i=new_inner(s + 30),
                   j=new_inner(s + 40), rows=Storage([new_item(s + 50), new_item(s + 58)]), pair=Storage([new_inner(s + 70), new_inner(s + 80)]))
+
+
+class Moving:
+    """A mut view: what it shows now. Its blocks share it."""
+    def __init__(self, value): self.value = value
 
 
 class Failed(Exception): pass          # a call returned an error
@@ -240,7 +264,7 @@ class Model:
     def value(self, e, env):
         self.step()
         kind, *a = e
-        if kind == 'var': return env[a[0]]
+        if kind == 'var': return held.value if isinstance(held := env[a[0]], Moving) else held
         if kind == 'view':
             found = self.place(a[0], env)
             return found if isinstance(found, View) else View(found)
@@ -286,11 +310,16 @@ class Model:
             for statement in body: self.statement(statement, env, deferred)
         finally:
             for statement in reversed(deferred): self.statement(statement, env, None)
+            for statement in body:  # its arrays and buffers end with the block; one that was not reached is not there
+                if statement[0] in {'local', 'own'} and statement[1] in env: env[statement[1]].version += 1
 
     def statement(self, statement, env, deferred):
         self.step()
         kind, *a = statement
         if kind == 'let': env[a[0]] = self.value(a[1], env)
+        elif kind == 'let mut': env[a[0]] = Moving(self.value(a[1], env))
+        elif kind == 'set': env[a[0]].value = self.value(a[1], env)
+        elif kind == 'local': env[a[0]] = new_bytes(a[2]) if a[1] == 'bytes' else Storage([a[2], a[2] + 1, a[2] + 2, a[2] + 3])
         elif kind == 'open': both = self.value(a[2], env); env[a[0]], env[a[1]] = both['t'], both['u']
         elif kind == 'return': raise Returned(self.value(a[0], env))
         elif kind == 'return two': raise Returned({'t': self.value(a[0], env), 'u': self.value(a[1], env)})
@@ -340,8 +369,16 @@ class Model:
         elif kind == 'closure':
             for _ in range(2):
                 self.changed(kind_of(a[1]), self.place(a[1], env))
-                self.show(env[a[0]])
+                self.show(self.value(('var', a[0]), env))
         elif kind == 'defer': deferred.append(a[0])
+        elif kind == 'link': env[a[0]] = Record('Link', near=Ref(self.place(a[1], env)), far=Ref(self.place(a[2], env)))
+        elif kind == 'seen': env[a[0]] = Record('Seen', near=Ref(self.place(a[1], env)), t=self.value(a[2], env))
+        elif kind == 'arm': self.block(a[3], {**env, a[0]: self.value(a[1], env)})
+        elif kind == 'own': env[a[0]] = new_bytes(a[1])
+        elif kind == 'own arm': self.block(a[2], {**env, a[1]: env[a[0]]})
+        elif kind == 'replace': env[a[0]].version += 1
+        elif kind == 'run':
+            for _ in range(2): self.block(a[0], env)
         else: raise ValueError(kind)
 
 
@@ -377,11 +414,12 @@ def top(place):
 class Writer:
     """Draws the helpers and the body of the caller as trees that Model runs and Text writes."""
 
-    def __init__(self, seed, hits):
+    def __init__(self, seed, hits, moving=False):
+        self.moving = moving
         self.random, self.hits = random.Random(seed), hits      # hits: write what a returned view shows
         self.focus = self.random.random() < .7                    # few kinds, many calls: which argument comes back
         self.functions, self.order, self.used = {}, [], set()
-        self.inside, self.count, self.depth, self.fails = (), 0, 0, False
+        self.inside, self.count, self.depth, self.fails, self.lent = (), 0, 0, False, []
 
     def name(self, start): self.count += 1; return f'{start}_{self.count}'
 
@@ -460,7 +498,7 @@ class Writer:
         made = None
         if kind < .2 and names: return 'var', self.random.choice(names)
         if kind < .36:
-            place = self.place(env, ('bytes', 'array', 'view') if any(of == 'Held' for of, _ in env.values()) else ('bytes', 'array'))
+            place = self.place(env, ('bytes', 'array', 'view') if any(of in {'Held', 'Seen'} for of, _ in env.values()) else ('bytes', 'array'))
             made = place and ('view', place)
         elif kind < .46: made = (view := more()) and ('cut', view, ('number', self.random.randrange(3)))
         elif kind < .49: made = (view := more()) and ('same', view)
@@ -507,7 +545,9 @@ class Writer:
         found, parameters = set(), self.functions[name]['parameters']
         fresh = {'view': lambda: View(new_bytes(1)), 'bytes': lambda: new_bytes(1), 'mut bytes': lambda: new_bytes(1), 'Inner': lambda: new_inner(1),
                  'Item': lambda: new_item(1), 'Rec': lambda: new_rec(1), 'rows': lambda: Storage([new_item(1), new_item(9)]),
-                 'Held': lambda: Record('Held', t=View(new_bytes(1)), u=View(new_bytes(1)), own=new_bytes(1), sub=new_inner(1))}
+                 'Held': lambda: Record('Held', t=View(new_bytes(1)), u=View(new_bytes(1)), own=new_bytes(1), sub=new_inner(1)),
+                 'Link': lambda: Record('Link', near=Ref(new_inner(1)), far=Ref(new_inner(9))),
+                 'Seen': lambda: Record('Seen', near=Ref(new_inner(1)), t=View(new_bytes(1)))}
         for n in range(4):
             given = {parameter: n if kind == 'n' else fresh[kind]() for parameter, kind in parameters}
             try: Model(self.functions).block(self.functions[name]['body'], given)
@@ -560,6 +600,7 @@ class Writer:
         else:
             kinds = [pick({'Item': ['Item', 'rows', 'Rec'], 'Inner': ['Inner', 'Rec']}.get(result, ['view'] * 3 + ['Inner', 'bytes', 'Rec', 'Item']))]
             kinds += [pick(['view', 'view', 'n', 'n', 'Inner', 'bytes', 'mut bytes', 'Rec', 'Held' if self.odds(.3) else 'view']) for _ in range(self.random.randrange(4))]
+        if self.moving and self.odds(.3): kinds.append(pick(['Link', 'Seen']))
         self.random.shuffle(kinds := kinds + ['n'] * recursive)
         parameters = self.parameters(kinds)
         names = [self.name('h') for _ in range(2 if recursive and self.odds(.6) else 1)]
@@ -582,8 +623,11 @@ class Writer:
 
     def straight(self, result, env):
         body, lent = [], {name: x for name, x in env.items() if x[0] == 'mut bytes'}
+        if self.moving and self.odds(.7) and (view := self.view({name: x for name, x in env.items() if name not in lent})):
+            body.append(('let mut', name := self.name('m'), view)); env[name] = 'view', True
         env = {name: x for name, x in env.items() if name not in lent}  # no result may show a mut parameter
         for _ in range(self.random.randrange(3)):
+            if self.moving and self.odds(.4) and (more := self.joined(env, lambda env: [x for x in (self.again(env), self.again(env)) if x])): body.append(more)
             kind = self.random.random()
             if kind < .45:
                 if view := self.view(env): body.append(('let', name := self.name('v'), view)); env[name] = 'view', False
@@ -591,8 +635,51 @@ class Writer:
             elif kind < .75 and (call := self.call(env, 'Two')): body.append(self.opened(env, call))
             elif early := self.result(result, env):
                 body.append(('if', 'odd', early, []) if kind < .95 and 'n' in env else ('for', 3, [('if', ('at', self.random.randrange(4)), early, [])]))
+            if (again := self.again(env)) and self.odds(.6):
+                body.append(('if', 'odd', [again], []) if 'n' in env and self.odds(.6) else ('for', 2, [again]) if self.odds(.4) else again)
         end = self.result(result, env)
         return end and body + end
+
+    def joined(self, env, inner):
+        """A record that holds a ref, or a match arm shared by two variants, for the views that move on."""
+        places, kind = self.places(env, ('Inner',)), self.random.random()
+        if kind < .6 and places:
+            of, name = ('Link', self.name('l')) if kind < .35 else ('Seen', self.name('s'))
+            second = self.random.choice(places) if of == 'Link' else self.view(env, 1)
+            if not second: return None
+            env[name], first = (of, False), self.random.choice(places)
+            self.lent += [place for place in (first, second) if root_of(place) in {'p', 'q'} and place[0] != 'view']
+            return of.lower(), name, first, second, of == 'Seen' and second[0] != 'var' or self.odds(.5)
+        names = [name for name, (of, _) in env.items() if of == 'view']
+        if not names: return None
+        shown, name = ('var', self.random.choice(names)), self.name('t')
+        moving = [name for name, (of, moves) in env.items() if of == 'view' and moves]
+        first = [('set', self.random.choice(moving), ('var', name))] if moving and self.odds(.7) else []
+        return 'arm', name, shown, self.odds(.5), first + inner({**env, name: ('view', False)})
+
+    def owned(self, env, inner):
+        """An enum that owns a buffer, borrowed by a shared arm; or another value in its place."""
+        names, moving = [name for name, (of, _) in env.items() if of == 'Own'], [name for name, (of, moves) in env.items() if of == 'view' and moves]
+        if not names:
+            env[name := self.name('o')] = 'Own', True
+            return 'own', name, self.random.randrange(1, 100), self.odds(.5)
+        owner, name = self.random.choice(names), self.name('d')
+        if self.odds(.3): del env[owner]; return 'replace', owner
+        first = [('set', self.random.choice(moving), ('view', ('name', name, 'bytes')))] if moving else []
+        return 'own arm', owner, name, first + inner({**env, name: ('bytes', False)})
+
+    def closure(self, env):
+        """A closure that runs twice and has a mut view of its own."""
+        env = {name: (of, moves and of != 'view') for name, (of, moves) in env.items() if name in 'pq' or name[0] in 'aslmvt' and of != 'Inner'}
+        fails, self.fails = self.fails, False
+        try:
+            if not (view := self.view(env, 1)): return None
+            env[name := self.name('m')] = 'view', True
+            body = [('let mut', name, view)]
+            body += [x for _ in range(self.random.randrange(1, 4)) if (x := self.again(env) if self.odds(.6) else self.written(env))]
+            body = [x for x in body if 'try ' not in Text(self.functions).statement(x)] + [('show', ('var', name))]
+        finally: self.fails = fails
+        return ('run', body) if body[0][0] == 'let mut' else None
 
     def opened(self, env, call):
         names = self.name('t'), self.name('t')
@@ -637,14 +724,27 @@ class Writer:
         if kind > .92: return (call := self.call(env, 'Two')) and self.opened(env, call)
         of = 'view' if kind < .72 else self.random.choice(['Inner', 'Item'])
         made = self.view(env) if of == 'view' else self.ref(env, of)
-        if made: env[name] = of, False
-        return made and ('let', name, made)
+        moves = self.moving and of == 'view' and self.odds(.7)
+        if made: env[name] = of, moves
+        return made and ('let mut' if moves else 'let', name, made)
+
+    def again(self, env):
+        """An assignment of one of the mut views, or None."""
+        names = [name for name, (of, moves) in env.items() if of == 'view' and moves] if self.moving else []
+        if not names: return None
+        name = self.random.choice(names)
+        held = self.places({name: x for name, x in env.items() if x[0] in {'Link', 'Seen'}}, ('bytes', 'array'))
+        view = ('cut', ('var', name), ('number', 1)) if self.odds(.3) else ('view', self.random.choice(held)) if held and self.odds(.5) else self.view(env, 1)
+        return view and ('set', name, view)
 
     def statements(self, env, count, depth):
         found = [self.statement(env := dict(env) if at == 0 else env, depth) for at in range(count)]
         return [statement for statement in found if statement]
 
     def statement(self, env, depth):
+        if self.moving:
+            if self.odds(.3) and (again := self.again(env)): return again
+            if self.odds(.12): return self.owner(env)
         kind = self.random.random()
         if kind < .3: return self.bound(env)
         if kind < .55: return self.written(env)
@@ -702,7 +802,8 @@ class Writer:
                 if self.odds(.3): both.reverse()
                 return [('read', tuple(both), place) if of != 'Inner' and self.odds(.65) else ('read', (*both, ('change', place)), None)]
             if chance < .53: return [('each', made, [self.write_beside(place)])]
-        body, read = [('let', name, made)], ('show', ('var', name)) if kind == 'view' else ('show ref', ('name', name, kind))
+        first = self.view(env, 1) if self.moving and kind == 'view' and self.odds(.8) else None
+        body, read = [('let mut', name, first), ('set', name, made)] if first else [('let', name, made)], ('show', ('var', name)) if kind == 'view' else ('show ref', ('name', name, kind))
         if kind == 'view':
             if chance < .60:
                 other = self.random.choice([('cut', ('var', name), ('number', 1)), ('same', ('var', name)),
@@ -758,6 +859,73 @@ class Writer:
         if kind == 'Inner' and place[0] == 'field' and chance < .3: return 'store', place, 7
         return 'change', place
 
+    def through(self, env):
+        """A view set to what a record with a ref refers to, or in a shared arm; then a write of that or of its neighbour."""
+        place, view, m = self.random.choice(self.places({'p': env['p']}, ('Inner',))), self.view({'q': env['q']}, 1), self.name('m')
+        shown = 'field', place, self.random.choice('ab')
+        # With more names, what the last assignment of a round sets reaches the first one rounds later.
+        names = [m, *(self.name('m') for _ in range(self.random.randrange(1, 3) if self.odds(.3) else 0))]
+        if self.odds(.6):
+            of, name = self.random.choice([('Link', self.name('l')), ('Seen', self.name('s'))])
+            second = self.random.choice(self.places({'q': env['q']}, ('Inner',))) if of == 'Link' else ('view', shown)
+            made = [(of.lower(), name, place, second, True)]
+            field = 'near' if of == 'Link' or self.odds(.5) else 't'
+            sets = [('set', names[-1], ('view', ('field', ('name', name, of), 't') if field == 't' else ('field', ('field', ('name', name, of), field), shown[2])))]
+        else:
+            made, t = [('let', name := self.name('v'), ('view', shown))], self.name('t')
+            sets = [('arm', t, ('var', name), self.odds(.5), [('set', names[-1], ('var', t))])]
+        if names[1:]:
+            made += [('let mut', name, self.view({'q': env['q']}, 1) or ('view', shown)) for name in names[1:]]
+            sets = [('for', len(names) + 1, [('set', name, ('var', after)) for name, after in zip(names, names[1:])] + sets)]
+        write = self.write_beside(shown if self.odds(.6) else self.neighbour(shown)[1], ('var', m) if self.odds(.3) else None)
+        body = made + sets
+        if self.odds(.3): body = [('if', ('is', self.odds(.7)), body, [])]
+        elif self.odds(.3): body = [('for', 2, body)]
+        return [('let mut', m, view or ('view', shown)), *body, write, ('show', ('var', m))]
+
+    def moved(self, env):
+        """Views that move on: a few owners, one or two mut views, steps that set, read and write, and a last read."""
+        if self.odds(.25): return self.through(env)
+        body, step = [], lambda env, depth: self.step(env, depth)
+        for _ in range(self.random.randrange(3)): body.append(self.owner(env))
+        for _ in range(self.random.randrange(1, 3)):
+            if view := self.view(env, 1): body.append(('let mut', name := self.name('m'), view)); env[name] = 'view', True
+        body += [x for x in (step(env, 0) for _ in range(self.random.randrange(2, 6))) if x]
+        return body + [('show', ('var', name)) for name, (of, moves) in env.items() if of == 'view' and moves and self.odds(.8)]
+
+    def inner(self, env, depth):
+        body, name = [], self.name('m')
+        if self.odds(.2):  # storage of this block, for a view of this block or for one that outlives it
+            body.append(self.owner(env))
+            _, owner, of, _ = body[0]
+            if self.odds(.7):
+                body.append(('let mut', name, self.view(env, 1) or ('view', ('name', owner, of))))
+                env[name] = 'view', True
+            else: name = self.random.choice([name for name, (kind, moves) in env.items() if kind == 'view' and moves])
+            body.append(('set', name, ('view', ('name', owner, of))))
+        return body + [x for x in (self.step(env, depth) for _ in range(self.random.randrange(1, 4))) if x]
+
+    def owner(self, env):
+        env[name := self.name('a')] = of, _ = self.random.choice(['array', 'bytes']), True
+        return 'local', name, of, self.random.randrange(1, 100)
+
+    def step(self, env, depth):
+        kind, names = self.random.random(), [name for name, (of, moves) in env.items() if of == 'view' and moves]
+        inner = lambda: self.inner(dict(env), depth + 1)
+        if self.odds(.25):
+            more = self.random.choice([self.joined, self.joined, self.owned, self.owned, lambda env, _: self.closure(env)])
+            return more(env, lambda env: self.inner(env, depth + 1) if depth < 2 else [])
+        if kind < .35 or not names: return self.again(env)
+        if kind < .47: return 'show', ('var', self.random.choice(names))
+        if kind < .55: return self.write_beside(self.random.choice(self.lent), ('var', self.random.choice(names))) if self.lent and self.odds(.6) else self.written(env)
+        if kind < .60: return self.owner(env)
+        if kind < .64: return self.bound(env)
+        if kind < .68: return 'defer', ('show', ('var', self.random.choice(names)))
+        if depth == 2: return self.again(env)
+        if kind < .80: return 'for', self.random.randrange(1, 4), inner()
+        if kind < .92: return 'if', ('is', self.odds(.5)), inner(), inner()
+        return 'each', ('var', self.random.choice(names)), inner()
+
     def body(self):
         for _ in range(self.random.randrange(3 if self.focus else 2, 6)): self.helper()
         self.fails, self.local = True, self.odds(.5)
@@ -767,6 +935,7 @@ class Writer:
             body = [('let', name, self.view({'q': ('Rec', True)}, 1)) for name in names]
             body.append(('held', 'c', *(('var', name) for name in names)))
             env['c'] = 'Held', True
+        if self.moving and self.odds(.7): return body + self.moved(env)
         if self.focus and self.odds(.85): return body + self.returned(env)
         body += self.statements(env, self.random.randrange(2), 1)
         inner = dict(env)
@@ -800,7 +969,7 @@ class Text:
         if kind == 'view':
             of, text = kind_of(a[0]), self.place(a[0])
             simple = root_of(a[0]) is not None and '[' not in text
-            if of == 'view': return text if root_of(a[0]) == 'c' else f'view({text})'  # a ref shows its view through view()
+            if of == 'view': return text if root_of(a[0]) == 'c' or root_of(a[0])[0] == 's' else f'view({text})'  # a ref shows its view through view()
             if of == 'bytes' and (len(text) % 3 or not simple): return f'view({text})'
             return text + ('[0..]' if simple else '[0..4]')
         if kind in {'cut', 'same'}: return f'{kind}({", ".join(map(self.value, a))})'
@@ -828,6 +997,9 @@ class Text:
         number, pad = self.count, '    ' * depth
         inside = lambda body: f'{{\n{self.block(body, depth + 1)}\n{pad}}}'
         if kind == 'let': text = f'let {a[0]} = {self.value(a[1])}'
+        elif kind == 'let mut': text = f'mut {a[0]} = {self.value(a[1])}'
+        elif kind == 'set': text = f'{a[0]} = {self.value(a[1])}'
+        elif kind == 'local': text = f'mut {a[0]} = ' + (f'try bytes({a[2]})' if a[1] == 'bytes' else f'[4]u8 {{ {a[2]}, {a[2] + 1}, {a[2] + 2}, {a[2] + 3} }}')
         elif kind == 'open': text = f'let Two {{ t: {a[0]}, u: {a[1]} }} = {self.value(a[2])}'
         elif kind == 'return': text = f'return {self.value(a[0])}'
         elif kind == 'return two': text = f'return Two {{ t: {self.value(a[0])}, u: {self.value(a[1])} }}'
@@ -855,8 +1027,39 @@ class Text:
         elif kind == 'alias': text = f'let {a[0]} = mut {self.place(a[1])}'
         elif kind == 'held': text = f'mut {a[0]} = Held {{ t: {self.value(a[1])}, u: {self.value(a[2])}, own: try bytes(5), sub: try inner(9) }}'
         elif kind == 'closure': text = f'twice(fn [copy {a[0]}, mut {root_of(a[1])}]() {{ let _z = {self.change(a[1])} show({a[0]}) }})'
+        elif kind in {'link', 'seen'}:
+            of, second = kind.capitalize(), self.place(a[2]) if kind == 'link' else self.value(a[2])
+            parts = ('near: ref ', 'far: ref ') if kind == 'link' else ('near: ref ', 't: ')
+            text = f'let {a[0]} = ' + (f'{kind}({self.place(a[1])}, {second})' if a[3] else f'{of} {{ {parts[0]}{self.place(a[1])}, {parts[1]}{second} }}')
+        elif kind == 'arm':
+            made = f'Piece.Word({self.value(a[1])})' if a[2] else f'Piece.Line {{ count: 1, text: {self.value(a[1])} }}'
+            text = f'let k{number} = {made}\n{pad}match k{number} {{ Piece.Word({a[0]}), Piece.Line {{ text: {a[0]}, count: _ }} {inside(a[3])} Piece.Blank {{ }} }}'
+        elif kind == 'own': text = f'mut {a[0]} = ' + (f'Own.One(try bytes({a[1]}))' if a[2] else f'Own.Two {{ count: 1, data: try bytes({a[1]}) }}')
+        elif kind == 'own arm': text = f'match borrow {a[0]} {{ Own.One({a[1]}), Own.Two {{ count: _, data: {a[1]} }} {inside(a[2])} Own.None {{ }} }}'
+        elif kind == 'replace': text = f'{a[0]} = Own.None'
+        elif kind == 'run':
+            read, written = names_of(a[0], self.functions)
+            taken = [('mut ' if name in written else 'copy ' if name[0] in 'mvt' else 'ref ') + name for name in sorted(read | written)]
+            text = f"twice(fn [{', '.join(taken)}]() {inside(a[0])})"
         else: text = f'defer {self.statement(a[0])}'
         return pad + text
+
+
+def names_of(body, functions):
+    """The names from outside that statements read, and those that they write."""
+    read, written, bound = set(), set(), {statement[1] for statement in body if statement[0] in {'let', 'let mut'}}
+
+    def visit(e):
+        if not isinstance(e, (tuple, list)) or not e: return
+        if e[0] == 'var': read.add(e[1])
+        if e[0] == 'name': read.add(e[1])
+        lent = [e[1]] if e[0] in {'change', 'element', 'count', 'store'} else e[1] if e[0] == 'put' else [e[2]] if e[0] == 'read' and e[2] else []
+        if e[0] == 'call': lent = [x[1] for x, (_, kind) in zip(e[2], functions[e[1]]['parameters']) if kind == 'mut bytes']
+        written.update(map(root_of, lent))
+        for part in e: visit(part)
+
+    visit(body)
+    return read - written - bound, written - bound
 
 
 def fields_apart(body):
@@ -866,7 +1069,8 @@ def fields_apart(body):
     def visit(e, own, outer=False):
         if not isinstance(e, (tuple, list)) or not e: return True
         # These lend whole records, or hold all that an argument names: a record of views does too.
-        if e[0] in {'rows', 'rows read', 'alias', 'closure', 'held', 'open', 'part', 'catch'} or e[0] == 'change' and not outer: return False
+        if e[0] in {'rows', 'rows read', 'alias', 'closure', 'held', 'open', 'part', 'catch', 'local',
+                    'link', 'seen', 'arm', 'own', 'own arm', 'replace', 'run'} or e[0] == 'change' and not outer: return False
         if e[0] in {'view', 'text', 'ref', 'place', 'show ref'}: shown.add(top(e[1]))
         if e[0] in {'change', 'element', 'count', 'store'}: own.append(top(e[1]))
         elif e[0] == 'put': own += map(top, e[1])
@@ -890,10 +1094,10 @@ def fields_apart(body):
 class Program:
     """One seed: its source, what the model prints, and what is true of its views."""
 
-    def __init__(self, seed):
+    def __init__(self, seed, moving=False):
         wanted = ('apart', 'stale', 'right', 'stale')[seed % 4]
         for attempt_number in range(40):
-            writer = Writer(seed * 1000 + attempt_number, wanted == 'stale')
+            writer = Writer(seed * 1000 + attempt_number, wanted == 'stale', moving)
             body, model = writer.body(), Model(writer.functions)
             lends = any(kind == 'mut bytes' for name in writer.used for _, kind in writer.functions.get(name, {'parameters': ()})['parameters'])
             try: model.block(body, {'p': new_rec(1), 'q': new_rec(90)})
@@ -907,18 +1111,19 @@ class Program:
                    f"{text.block(of['body'], 1)}\n}}\n" for name in writer.order if name in writer.used for of in [writer.functions[name]]]
         start = 'fn go() -> Error!void {\n    mut p = try rec(1)\n    mut q = try rec(90)\n'
         if not writer.local: start += '    try work(mut p, mut q)\n}\nfn work(p: mut Rec, q: mut Rec) -> Error!void {\n'
-        self.source = HEAD + ''.join(helpers) + start + text.block(body, 1) + '\n}\nfn main() { go() catch { print("failed") } }\n'
+        self.source = HEAD + MORE * moving + ''.join(helpers) + start + text.block(body, 1) + '\n}\nfn main() { go() catch { print("failed") } }\n'
 
 
-def examine(seed, backends=tuple(BACKENDS)):
+def examine(seed, backends=tuple(BACKENDS), moving=False):
     """(what happened, the finding or None) for one seed."""
-    program = Program(seed)
+    program = Program(seed, moving)
+    refused = REFUSED | SCOPED if any(name in program.source for name in (' a_', ' o_', ' l_', ' s_')) else REFUSED
     with tempfile.TemporaryDirectory() as work:
         code, message, typed = check(program.source, work)
         if typed is None:
             if code == 'crash' and 'budget exhausted' in message: return 'too deep for the replay of the IR', None  # it says so and stops
-            if code not in REFUSED: return 'refused', f'unexpected refusal: {code} {message}'
-            return 'refused ' + code, f'a program that writes no field it shows is refused: {code} {message}' if program.apart else None
+            if code not in refused: return 'refused', f'unexpected refusal: {code} {message}'
+            return 'refused ' + code, f'a program that writes no field it shows is refused: {code} {message}' if program.apart and code not in SCOPED else None
         if program.stale: return 'accepted', 'a view is read after its storage was written: accepted'
         for backend in backends:
             found = attempt(backend, typed, work)
@@ -931,15 +1136,16 @@ def main():
     parser.add_argument('--seeds', default='0:200', help='START:STOP')
     parser.add_argument('--seed', type=int, help='print one program, what the model prints and the finding')
     parser.add_argument('--jobs', type=int, default=1)
+    parser.add_argument('--moving', action='store_true', help='with views that are set again')
     given = parser.parse_args()
     if given.seed is not None:
-        program = Program(given.seed)
-        print(program.source, '\nmodel:', 'stale' if program.stale else repr(program.output), examine(given.seed))
+        program = Program(given.seed, given.moving)
+        print(program.source, '\nmodel:', 'stale' if program.stale else repr(program.output), examine(given.seed, moving=given.moving))
         return 0
     seeds = range(*map(int, given.seeds.split(':')))
     counts, findings = collections.Counter(), 0
     with ProcessPoolExecutor(given.jobs) as pool:
-        for seed, (what, finding) in zip(seeds, pool.map(examine, seeds, chunksize=4)):
+        for seed, (what, finding) in zip(seeds, pool.map(functools.partial(examine, moving=given.moving), seeds, chunksize=4)):
             counts[what] += 1
             if finding:
                 findings += 1

@@ -1,0 +1,10 @@
+// expect: E172
+// r once showed a, and it is still used.
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    r = b[0..]
+    a[0] = 9
+    print(r[0])
+}

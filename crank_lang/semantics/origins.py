@@ -69,6 +69,7 @@ class Origins:
         self.statement = None  # the one being checked
         self.calling = None  # the call or assignment in it that changes a place
         self.rebinding = False  # in the value of an assigned field that holds views
+        self.settling = False  # in settle_moving, which asks for places without the checks
         self.forced_loans = set()
         self.returned = set()
         self.function = None
@@ -462,7 +463,8 @@ class Origins:
         identity = self.place_identity(node)
         if identity in self.redirects:
             return self.redirects[identity][1]
-        return identity is not None and (self.info[identity]["mutable"] or identity in self.parents)
+        if identity is None or "moves" in self.info[identity]: return False
+        return self.info[identity]["mutable"] or identity in self.parents
 
     def require_writable_redirect(self, node):
         """Every place that writes through a mut slice or makes another one of it asks this."""
@@ -479,7 +481,7 @@ class Origins:
             if identity in self.allocator_owners and not self.allocated_before(identity): result |= self.allocator_owners[identity]
             # A view-carrying record pins its sources whether or not its
             # scalar fields are mutable; writes through the record itself pass.
-            if (identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents
+            if (identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"] or "moves" in self.info[identity]) and identity not in self.parents
                     and identity not in self.path_views and not (self.taken and identity in self.view_records and self.beside(identity, node))
                     and not (identity in self.ref_places and self.beside_ref(identity, node))):
                 held, known = self.pinned_by(identity, alone), self.current(self.view_places, identity)
@@ -763,8 +765,12 @@ class Origins:
             self.loans(node, holders, alone)
             holder = min((key for key, sources in holders.items() if roots & sources), default=None)
             notes = self.storage_notes(roots) if holder is None else self.loan_notes(roots & holders[holder], holder)
-            self.fail("E172", f"Cannot mutate or move {names()} while a read-only view or argument is live", node,
-                      "Finish using the view or argument before changing or moving its storage.", notes=notes)
+            hint = "Finish using the view or argument before changing or moving its storage."
+            if holder is not None and "moves" in self.info[holder]:
+                name = self.info[holder]["name"]
+                hint = (f"{name} borrows all that it is ever set to, from its declaration to its last use. "
+                        f"Change {names()} before or after that, or declare a new view with let.")
+            self.fail("E172", f"Cannot mutate or move {names()} while a read-only view or argument is live", node, hint, notes=notes)
 
     def expression(self, node, borrowed=frozenset(), exclusive=frozenset()):
         kind = node.kind
@@ -1017,7 +1023,7 @@ class Origins:
         outer_partial, outer_held_partial = self.partial, self.held_partial
         self.partial, self.held_partial = outer_partial.copy(), {}
         outer_keeps, keeps = self.keeps_view, self.keeps_view is None or self.keeps_view and self.shows(node)
-        shown = {} if self.enforce and (name == "view" or name in self.summaries) else None
+        shown = {} if (self.enforce or self.settling) and (name == "view" or name in self.summaries) else None
         outer_settled, outer_waiting, outer_rewritten = self.settled, self.waiting, self.rewritten
         actual_origins, lenders = [], []
         type_operand = TYPE_OPERAND_POSITIONS.get(name)
@@ -1214,6 +1220,58 @@ class Origins:
         # arguments of any helper forwarding a slice.
         self.iteration_places[identity] = {iterator for iterator, backing in self.iterations.items()
                                           if roots & backing}
+
+    def bind_moving_view(self, node, roots):
+        """mut rest: []T borrows all that the function ever sets it to, from its declaration to its last
+        use (SPEC.md, "Read-only views and origins"). settle_moving found the views that are assigned later."""
+        identity = node.attrs["binding"]
+        # The block of the declaration, which later declarations of the same block join.
+        self.moving_scopes[identity] = self.active, roots
+        self.add_source(identity, node.children[0], roots)
+        self.bind_origins(node, set(self.moving[identity]))
+        shown = {root: tuple(places) for root, places in self.moving[identity].items() if places}
+        if shown: self.view_places[identity] = shown
+        else: self.view_places.pop(identity, None)
+
+    def add_source(self, identity, value, roots):
+        """Add what value borrows to the sources of a mut view: root -> the field places it is shown at, as
+        in view_places, or None when a source shows it at any place."""
+        shown, scope = self.places(value, roots), self.moving_scopes[identity][0]
+        known = self.moving[identity] = self.moving.get(identity, {}).copy()
+        for root in roots:
+            places = shown.get(root)
+            if root in known and known[root] is None or not places or not all(place[0] in scope for place in places): known[root] = None
+            else: known[root] = known.get(root, frozenset()) | frozenset(places)
+
+    def move_view(self, identity, right, roots):
+        self.validate_view(roots, right)
+        scope, first = self.moving_scopes[identity]
+        if self.enforce:
+            name = self.info[identity]["name"]
+            if UNSAFE_BLOCK in roots - first:
+                self.fail("E371", f"{name} cannot be set to a slice from c.slice_from: it borrows from its unsafe block", right,
+                          "Copy the elements into owned storage inside the unsafe block.")
+            inner = sorted(root for root in roots if root >= 0 and root not in scope)
+            if inner:
+                source = self.info[inner[0]]["name"]
+                self.fail("E245", f"{name} cannot be set to a view of {source}, which ends before {name}", right,
+                          f"Declare {source} before the block, or {name} inside it.", notes=self.loan_notes({inner[0]}, identity))
+        self.add_source(identity, right, roots)
+        if self.rebound_task_loans: self.rebound_task_loans -= {identity}
+        if self.task_loans:
+            # A task keeps the view it was given; the name now shows another part.
+            self.rebound_task_loans |= {loan for loan in self.task_loans if loan.place and loan.place[0] == identity}
+
+    def settle_moving(self, function):
+        """What each mut view of the function is ever set to: read without checks until nothing is added,
+        since one such view can be set to another one."""
+        enforce, self.enforce, self.settling = self.enforce, False, True
+        self.moving = {}
+        known = None
+        while known != self.moving:
+            known = self.moving.copy()
+            self.read_function(function)
+        self.enforce, self.settling = enforce, False
 
     def bind_field(self, binding, roots):
         # A view, or a value with views, taken out of a record by a pattern borrows what the record did.
@@ -1446,6 +1504,8 @@ class Origins:
                 if self.ir_drops and not node.attrs.get("borrow_alias") and self.drops_view(node.attrs["resolved"]): self.guards.add(node.attrs["binding"])
                 if node.attrs.get("borrow_alias"):
                     self.bind_alias(node, roots)
+                elif node.attrs["mutable"] and node.attrs["resolved"].name == "slice":
+                    self.bind_moving_view(node, roots)
                 elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]) or "dyn_trait" in node.attrs:
                     self.bind_origins(node, roots)
                     lent = self.ref_place(node.children[0])
@@ -1522,6 +1582,8 @@ class Origins:
                     if self.redirects[identity][1] and any(roots & backing for backing in self.iterations.values()):
                         self.locks[identity] = self.locks.get(identity, set()) | roots
                     self.info[identity]["origins"].update(roots)
+                elif left.kind == "name" and identity in self.moving:
+                    self.move_view(identity, right, self.expression(right))
                 else:
                     roots = self.expression(left)
                     if identity in self.view_records and identity in self.lent_by and self.lent_by[identity][0] != self.lending_places(right): del self.lent_by[identity]
@@ -1638,6 +1700,11 @@ class Origins:
         return falls_through
 
     def analyze_function(self, function):
+        self.moving, self.moving_scopes = {}, {}  # a mut view -> what it is set to (add_source); the block it is declared in
+        if function.value in self.ir.moving_views: self.settle_moving(function)
+        return self.read_function(function)
+
+    def read_function(self, function):
         self.function = function
         self.readonly_parameters = {p.attrs['binding'] for p in function.attrs['params'] if p.attrs.get('readonly')}
         self.views = {}

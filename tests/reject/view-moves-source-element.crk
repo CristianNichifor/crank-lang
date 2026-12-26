@@ -1,0 +1,13 @@
+// expect: E172
+// The view outlives the round that showed it row.
+type Row { data: [2]u8 }
+
+fn main() {
+    mut rows = [2]Row { repeat Row { data: [2]u8 { 1, 2 } } }
+    mut r: []u8 = ""
+    for mut row in rows {
+        r = row.data[0..]
+        row.data[1] = 4
+    }
+    print(r[1])
+}

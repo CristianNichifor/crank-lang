@@ -1,0 +1,183 @@
+import "base:mem"
+
+error End { Input = "end" }
+
+type Pair { left: [3]u8, right: [3]u8, count: usize }
+type Held { at: []u8 }
+enum Piece { Word([]u8), Blank }
+
+fn show(label: str, text: []u8) {
+    mut sum: usize = 0
+    for byte in text { sum = sum * 7 + byte as usize }
+    print(label, text.len, sum)
+}
+
+fn words(text: []u8) -> usize {
+    mut rest: []u8 = text
+    mut found: usize = 0
+    while rest.len > 0 {
+        while rest.len > 0 and rest[0] == ' ' { rest = rest[1..] }
+        if rest.len == 0 { break }
+        found += 1
+        while rest.len > 0 and rest[0] != ' ' { rest = rest[1..] }
+    }
+    return found
+}
+
+// The result may show either parameter.
+fn longest(a: []u8, b: []u8) -> []u8 {
+    mut best = a
+    if b.len > best.len { best = b }
+    return best
+}
+
+fn pick(comptime T: Type, left: T, right: T) -> T {
+    mut found = left
+    found = right
+    return found
+}
+
+fn next(text: []u8) -> End![]u8 {
+    if text.len == 0 { fail End.Input }
+    return text[1..]
+}
+
+fn steps(text: []u8) -> End!usize {
+    mut rest = try next(text)
+    mut count: usize = 1
+    while true {
+        rest = next(rest) catch { break }
+        count += 1
+    }
+    return count + rest.len
+}
+
+fn loops() {
+    let data = [4]u8 { 1, 2, 3, 4 }
+    // A loop keeps the view and the end that it started with.
+    mut rest = data[0..]
+    mut seen: usize = 0
+    for byte in rest {
+        seen = seen * 10 + byte as usize
+        rest = data[3..]
+    }
+    print("for", seen, rest.len)
+    rest = data[0..]
+    for i in 0..rest.len {
+        rest = rest[1..]
+        seen = i
+    }
+    print("range", seen, rest.len)
+    mut count: usize = 0
+    rest = data[0..]
+    outer: while true {
+        while rest.len > 0 {
+            rest = rest[1..]
+            count += 1
+            if count == 3 { break outer }
+            if count == 1 { continue outer }
+        }
+    }
+    print("labels", count, rest[0])
+}
+
+fn chosen(piece: Piece) -> usize {
+    mut shown: []u8 = ""
+    match piece {
+        Piece.Word(text) { shown = text }
+        Piece.Blank { shown = "none" }
+    }
+    return shown.len
+}
+
+// Two views feed each other, and a copy keeps what it was made from.
+fn crossed() {
+    let data = [2]u8 { 5, 6 }
+    let more = [1]u8 { 9 }
+    mut a = data[0..1]
+    mut b = data[1..]
+    for _ in 0..3 {
+        let kept = a
+        a = b
+        b = kept
+    }
+    show("crossed", a)
+    let before = b
+    b = more[0..]
+    show("before", before)
+    show("after", b)
+}
+
+fn deferred() {
+    let data = [2]u8 { 1, 2 }
+    mut rest = data[0..]
+    defer show("deferred", rest)
+    rest = rest[1..]
+}
+
+// Only the fields that the view is set to are lent.
+fn fields(p: mut Pair) {
+    mut rest = p.left[0..]
+    p.count += 1
+    p.right[0] = 40
+    rest = rest[1..]
+    p.right[1] = 41
+    show("fields", rest)
+    p.left[1] = 42
+}
+
+fn element_views(rows: mut []Pair) {
+    for mut row in rows {
+        mut rest: []u8 = ""
+        rest = row.left[0..]
+        show("row", rest[1..])
+        row.left[1] = 7
+    }
+    print("written", rows[1].left[1])
+}
+
+// Each buffer lives until the last use of the view, whichever one it shows then.
+fn owners(rounds: usize) -> mem.Error!void {
+    mut heap = system_allocator()
+    for round in 0..rounds {
+        let first = try buffer.fill(mut heap, 3, 7 as u8)
+        mut rest = first[0..]
+        let second = try buffer.fill(mut heap, 2, 8 as u8)
+        if round == 1 { rest = second[1..] }
+        show("owner", rest)
+    }
+}
+
+fn in_arena() -> mem.ArenaError!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    let text = try buffer.fill(mut space, 3, 4 as u8)
+    mut rest = text[0..]
+    while rest.len > 1 { rest = rest[1..] }
+    show("arena", rest)
+}
+
+fn call(f: ref fn() -> usize) -> usize { return f() }
+
+fn main() {
+    print("words", words("  one two  three "), words(""), words("   "))
+    let data = [3]u8 { 1, 2, 3 }
+    show("longest", longest(data[0..1], data[1..]))
+    show("generic", pick([]u8, data[0..2], data[2..]))
+    print("steps", steps("abc") catch 99, steps("") catch 99)
+    loops()
+    print("match", chosen(Piece.Word("abc")), chosen(Piece.Blank))
+    crossed()
+    deferred()
+    mut pair = Pair { left: [3]u8 { 1, 2, 3 }, right: [3]u8 { 4, 5, 6 }, count: 0 }
+    fields(mut pair)
+    print("pair", pair.count, pair.right[0], pair.right[1], pair.left[1])
+    mut rows = [2]Pair { repeat Pair { left: [3]u8 { 1, 2, 3 }, right: [3]u8 { 4, 5, 6 }, count: 0 } }
+    element_views(mut rows[0..])
+    owners(3) catch print("no memory")
+    in_arena() catch print("no memory")
+    mut rest = data[0..]
+    let held = Held { at: rest }
+    rest = held.at[2..]
+    print("record", rest[0], held.at[0], call(fn [copy rest]() -> usize { return rest.len }))
+}

@@ -1,0 +1,9 @@
+// expect: E172
+fn change(out: mut []u8) -> u8 {
+    mut r: []u8 = out
+    out[0] = 3
+    r = r[1..]
+    return r[0]
+}
+
+fn main() {}

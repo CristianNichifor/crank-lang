@@ -39,6 +39,7 @@ ARENA_RACE = ROOT / "tests" / "reject" / "spawn-release-block.crk"
 OWNER_RESULTS = ROOT / "tests" / "pass" / "task-owner-results.crk"
 HIDDEN = ROOT / "tests" / "pass" / "task-hidden-calls.crk"
 NESTED = ROOT / "tests" / "pass" / "task-nested.crk"
+MOVING = ROOT / "tests" / "pass" / "view-moves-threads.crk"  # one view shows each task another part
 NESTED_BESIDE = ROOT / "tests" / "pass" / "task-nested-beside.crk"
 SPLIT = ROOT / "tests" / "pass" / "views-split-mut.crk"
 SCALAR_REF = ROOT / "tests" / "pass" / "task-closure-scalar-ref.crk"
@@ -178,11 +179,14 @@ class TaskScopeTest(unittest.TestCase):
         self.agree(OWNER_RESULTS, ["26 0 0", "0"])
 
     def test_storage_shared_under_the_rules_is_free_of_data_races(self):
-        for fixture in (SHARING, SHARED, VIEWS, EXECUTOR, LENT, CONSTANTS, ELEMENTS, NESTED):
+        for fixture in (SHARING, SHARED, VIEWS, EXECUTOR, LENT, CONSTANTS, ELEMENTS, NESTED, MOVING):
             with self.subTest(fixture.name): self.race_free(fixture)
 
     def test_views_of_constants_agree(self):
         self.agree(CONSTANTS, ["8000 28800 20800", "3 5600 30400"])
+
+    def test_tasks_keep_the_part_that_a_moving_view_showed(self):
+        self.agree(MOVING, ['25727269941'] * 2)
 
     def test_elements_of_one_array_agree(self):
         self.agree(ELEMENTS, ["1500 3000 4500 6000", "7500 9000 10505 1500 12000 13500"])

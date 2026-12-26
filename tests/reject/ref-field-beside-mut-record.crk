@@ -1,0 +1,11 @@
+// expect: E112
+// The callee may write every field of the record, also the one that the other argument reads.
+type Options { depth: u64 }
+type Out { total: u64, more: u64 }
+type State { out: Out, env: ref Options, at: u64 }
+fn renew(s: mut State, out: ref Out) { s.out.total = out.total + 1 }
+fn main() {
+    let o = Options { depth: 1 }
+    mut s = State { out: Out { total: 0, more: 0 }, env: ref o, at: 0 }
+    renew(mut s, s.out)
+}

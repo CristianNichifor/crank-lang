@@ -1,0 +1,12 @@
+// expect: E245
+// The lanes are a new array in each round.
+import "base:simd"
+fn main() {
+    let first = [1]i32 { 0 }
+    mut rest = first[0..]
+    for i in 0..2 {
+        let lanes = simd.to_array(simd.splat(i32, 4, 3))
+        rest = lanes[i..]
+    }
+    print(rest[0])
+}

@@ -104,8 +104,34 @@ def imported_origins(ir, stage, *, lowered=False):
     return returned
 
 
+def _moving_views(body):
+    """The mut rest: []T locals among these nodes. Each starts without a source: its declaration sets one."""
+    return {node.attrs["binding"]: frozenset() for node in body
+            if node.kind == "bind" and node.attrs.get("mutable") and node.attrs["resolved"].name == "slice"
+            and not node.attrs.get("borrow_alias") and not node.attrs.get("alias_mutable")}
+
+
+def _blocks(fn):
+    """binding -> the blocks around its declaration, outermost first."""
+    found = {param.attrs["binding"]: () for param in fn.attrs["params"]}
+    pending = [(fn.children, ())]
+    while pending:
+        body, around = pending.pop()
+        for node in body:
+            for declared in node.attrs.get("bindings", ()) if node.kind == "destructure" else (node,) if node.kind == "bind" else ():
+                found[declared.attrs["binding"]] = around
+            for key in ("body", "else"):
+                if node.attrs.get(key):
+                    inner = around + ((id(node), key),)
+                    pending.append((node.attrs[key], inner))
+                    if node.kind == "for" and key == "body":
+                        found[node.attrs["binding"]] = inner
+    return found
+
+
 def _descriptor_flow(body, mutable, visit, after=None):
-    """Propagate descriptor values over reachable edges, including labelled jumps."""
+    """Propagate descriptor values over reachable edges, including labelled jumps.
+    mutable: the bindings to follow, or a dict of what each one holds at the start."""
     loops = []
 
     def join(left, right):
@@ -162,7 +188,7 @@ def _descriptor_flow(body, mutable, visit, after=None):
                 after[id(node)] = state
         return state
 
-    walk(body, {identity: frozenset({identity}) for identity in mutable})
+    walk(body, dict(mutable) if isinstance(mutable, dict) else {identity: frozenset({identity}) for identity in mutable})
 
 
 class DescriptorDefinitions:
@@ -366,11 +392,15 @@ class OriginEvidence:
                 continue
             self.name = name
             self.parameters = {param.attrs["binding"]: param for param in function.attrs["params"]}
-            mutable = {key for key, p in self.parameters.items()
+            mutable = {key: frozenset({key}) for key, p in self.parameters.items()
                        if p.attrs.get("mutable") and p.attrs["type"].name == "slice"}
+            if name in ir.moving_views:
+                self.blocks = _blocks(function)
+                mutable.update(_moving_views(self.listed(function)))
             if mutable:
                 self.result_roots(function.children, mutable, capture=True)
                 self.view_origins.clear()
+            self.followed = mutable
             self.handles = set()
             self.block(function.children, {})
             if verify_drops:
@@ -397,8 +427,10 @@ class OriginEvidence:
             if name in self.ir.imported or not self.carries_view(fn.attrs["return"]):
                 continue
             self.returned[name] = set()
-            redirects[name] = {param.attrs["binding"] for param in fn.attrs["params"]
+            redirects[name] = {param.attrs["binding"]: frozenset({param.attrs["binding"]}) for param in fn.attrs["params"]
                                if param.attrs["type"].name == "slice" and param.attrs.get("mutable")}
+            if name in self.ir.moving_views:
+                redirects[name].update(_moving_views(self.listed(fn)))
             for node in self.listed(fn):
                 if node.kind == "call" and not node.attrs.get("indirect"):
                     callers[self.ir.call_parts(node)[0]].add(name)
@@ -444,6 +476,8 @@ class OriginEvidence:
                     replacement = self.view_roots(node.children[1])
                     self.verify_roots(node, replacement, self.ir.binding_info[identity].get("origins", ()),
                                       f"redirect of {node.children[0].value!r}")
+                    if capture and identity not in self.parameters:
+                        self.verify_scope(node, identity, replacement)
                     return identity, replacement
             elif node.kind == "bind" and node.children:
                 identity = node.attrs["binding"]
@@ -453,6 +487,8 @@ class OriginEvidence:
                 elif self.carries_view(ty) or borrowed_type(ty):
                     if not node.attrs.get("mutable"):
                         self.view_origins[identity] = self.view_roots(node.children[0])
+                    elif identity in mutable:
+                        return identity, self.view_roots(node.children[0])
                 elif ty.name not in {"Arena", "Allocator"}:
                     self.local_storage.add(identity)
 
@@ -478,6 +514,14 @@ class OriginEvidence:
         if missing:
             labels = ", ".join(sorted(repr(self.ir.binding_info[root]["name"]) for root in missing))
             failure(self.stage, self.name, node, f"{description} omits backing storage {labels}")
+
+    def verify_scope(self, node, identity, roots):
+        """A view that is set again shows only storage declared in its own block or outside it."""
+        around = self.blocks[identity]
+        for root in sorted(roots):
+            if self.blocks[root] != around[:len(self.blocks[root])]:
+                failure(self.stage, self.name, node, f"{node.children[0].value!r} is set to a view of "
+                        f"{self.ir.binding_info[root]['name']!r}, whose block ends before it")
 
     def place_roots(self, place):
         """Replay a stable place without trusting binding_info's origin sets.
@@ -584,6 +628,8 @@ class OriginEvidence:
             return
         ty = node.attrs["resolved"]
         alias = node.attrs.get("borrow_alias") or node.attrs.get("alias_mutable")
+        if ty.name == "slice" and node.attrs.get("mutable") and not alias and identity not in self.followed:
+            failure(self.stage, self.name, node, f"the assignments of {node.value!r} were not followed")
         if alias:
             owner = _place(value)
             lenders = self.place_roots(value)

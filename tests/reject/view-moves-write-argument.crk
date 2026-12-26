@@ -1,0 +1,10 @@
+// expect: E110
+fn fill(to: mut []u8) { to[0] = 1 }
+
+fn main() {
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut r = a[0..]
+    fill(mut r)
+    print(b[0])
+}

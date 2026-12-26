@@ -1,0 +1,12 @@
+// expect: E172
+// s.out now writes what the reference field referred to.
+type T { out: mut []u64, env: ref u64 }
+fn main() {
+    mut a = [2]u64 { 1, 2 }
+    mut b = [2]u64 { 3, 4 }
+    mut s = T { out: a[0..], env: ref b[0] }
+    let v = ref s.env
+    s = T { out: b[0..], env: ref a[0] }
+    s.out[0] = 99
+    print(v + 0)
+}

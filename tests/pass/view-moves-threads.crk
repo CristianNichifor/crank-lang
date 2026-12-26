@@ -1,0 +1,29 @@
+// Each task reads the part that the view showed at its spawn, on every executor.
+fn mix(part: []i64, rounds: i64) -> i64 {
+    mut x: i64 = 1
+    for i in 0..rounds { for value in part { x = (x * 48271 + value + i) % 2147483647 } }
+    return x
+}
+
+fn parts(executor: task.Executor, data: []i64, rounds: i64) -> task.Error!i64 {
+    mut rest = data
+    mut total: i64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, mix(rest[0..2], rounds)
+        rest = rest[2..]
+        let b = try spawn tasks, mix(rest[0..2], rounds)
+        rest = rest[2..]
+        let c = try spawn tasks, mix(rest, rounds)
+        rest = data[0..1]
+        let d = try spawn tasks, mix(rest, rounds)
+        rest = rest[1..]
+        total = try task.join(move a) + 3 * try task.join(move b) + 5 * try task.join(move c) + 7 * try task.join(move d)
+    }
+    return total + rest.len as i64
+}
+
+fn main(host: Host) {
+    let data = [6]i64 { 3, 1, 4, 1, 5, 9 }
+    print(parts(task.parallel(host), data[0..], 300) catch -1)
+    print(parts(task.sequential(), data[0..], 300) catch -1)
+}

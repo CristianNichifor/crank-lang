@@ -1,0 +1,13 @@
+// expect: E172
+// rest shows the value behind the trait object.
+trait Named { fn name(self: ref Self) -> []u8 }
+type Fixed { bytes: [3]u8 }
+impl Named for Fixed { fn name(self: ref Fixed) -> []u8 { return self.bytes[0..] } }
+fn main() {
+    mut fixed = Fixed { bytes: [3]u8 { 1, 2, 3 } }
+    mut rest: []u8 = "abc"
+    let item: ref dyn Named = dyn(Named, ref fixed)
+    rest = Named.name(item)
+    fixed.bytes[0] = 9
+    print(rest[0])
+}

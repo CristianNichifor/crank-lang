@@ -116,6 +116,48 @@ class LoopVerificationTests(unittest.TestCase):
                 with self.subTest(op=op, end=end), pass_verify.verification("both"):
                     program("fn main() { for i in -3 as i8" + op + end + " { print(i) } }")
 
+    def test_a_continue_of_an_inner_loop_is_not_one_of_the_range(self):
+        inner = """export extern "C" fn probe(n: u32) -> u32 {
+    let a = [3]u32 { 1, 2, 3 }
+    mut sum: u32 = 0
+    for i in 0..n {
+        for x in a {
+            if x == 2 { continue }
+            sum += x
+        }
+    }
+    return sum
+}
+"""
+        # What the inner loop walks is read before its first round: this continue is one of the range.
+        walked = """error Error { Odd }
+fn some(a: []u32, i: usize) -> Error![]u32 {
+    if i == 1 { fail Error.Odd }
+    return a
+}
+fn main() {
+    let a = [3]u32 { 1, 2, 3 }
+    mut sum: u32 = 0
+    for i in 0..a.len {
+        for x in some(a[0..], i) catch { continue } { sum += x }
+    }
+    print(sum)
+}
+"""
+        for source in (inner, inner.replace("0..n", "0..=n"), inner.replace("continue", "break"), walked):
+            for backend, target, _ in BACKENDS:
+                with self.subTest(source=source, target=target):
+                    ir = program(source)
+                    with pass_verify.verification(target):
+                        backend(ir).generate()
+        ir = program(walked)
+        latch = next(n for n in pass_verify.nodes(ir.functions["main"].children) if n.attrs.get("latched"))
+        del latch.attrs["latched"]
+        step = next(n for n in pass_verify.nodes(ir.functions["main"].children) if "range_step" in n.attrs)
+        del step.attrs["range_step"]
+        with pass_verify.verification("native"), self.assertRaisesRegex(IRInvariantError, "continue bypasses"):
+            CBackend(ir).generate()
+
     def test_inclusive_range_keeps_its_own_condition_in_c(self):
         counting = INCLUSIVE.replace("if i == 5 { continue }", "").replace("sum += i", "sum += 2")
         for source in (INCLUSIVE, counting):
