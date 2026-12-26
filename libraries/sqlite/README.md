@@ -1,7 +1,8 @@
 # SQLite
 
 This Crank library wraps the system SQLite 3 C API for native Linux x86-64 and ARM64.
-[SQLite store](../../applications/sqlite_store/README.md) uses it as an optional named collection.
+[SQLite store](../../applications/sqlite_store/README.md) and the
+[doc-site index](../../applications/doc_site/README.md#persistent-page-index) use it as an optional named collection.
 
 Projects admit the `sqlite` collection with `allow-c` and `allow-unsafe`, permit `extern` and `unsafe`, and pin
 `api.crk` and `c-inputs.toml` with `crank lock`. The manifest declares SQLite 3.45 and accepts the `libsqlite3.so.0`
