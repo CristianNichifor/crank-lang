@@ -292,7 +292,7 @@ class UnnamedImportTests(unittest.TestCase):
         """A sample. All of them: python3 tests/test_unnamed_imports.py --corpus [seed]"""
         chosen, groups, said = random.Random(1), {}, Counter()
         for path in corpus(): groups.setdefault(("impl " in path.read_text(encoding="utf-8"), "reject" in path.parts), []).append(path)
-        for path in [path for _, group in sorted(groups.items()) for path in chosen.sample(group, 9)]:
+        for path in [path for _, group in sorted(groups.items()) for path in chosen.sample(group, 11)]:
             for answer, differs, files in taken_apart(path, self.folder, 1, modules=(chosen.choice((2, 3)),)):
                 said[answer] += 1
                 with self.subTest(path.name, files=files): self.assertIsNone(differs)
