@@ -39,11 +39,12 @@ behind them.
   allocation failure and same-instance recovery checks, runs once per architecture.
 
 Seven unit tests need GDB, Valgrind or the ports of the config parser, which the
-unit jobs do not have. `kernel reproducible C (x64)` installs the tools and runs
+unit jobs do not have, and those of `libraries/crypto` that run a program need `libssl-dev`,
+which those jobs do not install. `kernel reproducible C (x64)` installs the tools and runs
 these tests with `scripts/ci_tool_tests.py`, where a skipped test is a failure.
 That job has the most room: in four runs of 2026-12-25 it ended 3.6 minutes or
-more before the last unit job, and the tests need about one minute of CPU time.
-A test that asks for GDB or Valgrind must be in the script's list
+more before the last unit job, and the tests need about two minutes of CPU time.
+A test that asks for GDB, Valgrind or OpenSSL must be in the script's list
 (`tests/test_ci_tool_tests.py`).
 
 A program in a folder of `tests/pass`, `tests/exit` or `tests/trap` is not part of
@@ -118,7 +119,7 @@ A key hashes the group name, a version and:
   installing anything: `ImageOS`, `ImageVersion`, the architecture, the
   Python and Node versions, the pinned Wasmtime, every package apt would
   install for `ci_bootstrap.sh` (Clang, LLD, compiler-rt, build-essential,
-  plus Valgrind for cachegrind, and GDB and Valgrind for the x64 kernel job)
+  plus Valgrind for cachegrind, and GDB, Valgrind and `libssl-dev` for the x64 kernel job)
   and the installed version of each, gcc, make, libc and binutils;
 - for `cachegrind`, the same files at the base it compares with.
 

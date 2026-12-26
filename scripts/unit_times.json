@@ -111,6 +111,7 @@
 "test_crank_http": 19,
 "test_crank_http.Loopback.test_connected_session_on_each_engine": 9,
 "test_crank_http_concurrent": 12,
+"test_crypto": 40,
 "test_csv_counts": 17,
 "test_csv_counts.CsvCountsTests.test_field_exceeds_limit_on_first_byte_of_next_chunk": 8,
 "test_csv_counts.CsvCountsTests.test_quote_pair_straddles_chunk_then_eof_in_first_field": 7,

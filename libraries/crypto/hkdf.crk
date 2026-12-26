@@ -1,0 +1,40 @@
+module crypto.hkdf
+// HKDF-SHA-256 (RFC 5869) by OpenSSL: several keys from one.
+
+import "crypto:secret"
+
+/// What a derivation can fail with.
+pub error Error {
+    include secret.Error,
+    NoLabel = "the label is empty",
+    LabelTooLong = "the label is longer than 1024 bytes",
+    SaltTooLong = "the salt is longer than 65536 bytes",
+    BadLength = "the length is not between 1 and 8160 bytes",
+}
+
+/// The most bytes that one label can give: 255 blocks of the hash (RFC 5869, section 2.3).
+pub const MOST: usize = 8160
+
+/// The longest label. OpenSSL 3.0 takes no more.
+pub const LONGEST_LABEL: usize = 1024
+
+fn allowed(salt: []u8, label: []u8, size: usize) -> Error!void {
+    if label.len == 0 { fail Error.NoLabel }
+    if label.len > LONGEST_LABEL { fail Error.LabelTooLong }
+    if salt.len > secret.LONGEST { fail Error.SaltTooLong }
+    if size == 0 or size > MOST { fail Error.BadLength }
+}
+
+/// A new key of `size` bytes from `key`, for the use that `label` names. Two labels give two
+/// unrelated keys. `salt` may be public and may be empty; random bytes make the result stronger.
+pub fn derive(key: ref secret.Key, salt: []u8, label: []u8, size: usize) -> Error!secret.Key {
+    try allowed(salt, label, size)
+    return try secret.expand_key(key, salt, label, size)
+}
+
+/// The same bytes into `out`, for a use outside this library. Nothing wipes them. After a failure
+/// `out` holds nothing of the key and must not be used.
+pub fn derive_bytes(key: ref secret.Key, salt: []u8, label: []u8, out: mut []u8) -> Error!void {
+    try allowed(salt, label, out.len)
+    try secret.expand_bytes(key, salt, label, mut out)
+}

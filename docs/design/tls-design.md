@@ -1,8 +1,12 @@
 # HTTPS and cryptography over a C library
 
-Status: proposal.
+Status: partly built.
 
-- Not built: everything in sections 2 to 7. No module, option or package named here exists unless the text says "today".
+- Built: slice 0 ([C inputs of a library](../../SPEC.md#c-inputs-of-a-library)) and slice 1, as the library
+  [`libraries/crypto`](../reference/crypto.md). It is a library of its own and not a part of `tls`: a program is asked to
+  accept, and links, only `libcrypto` for a hash.
+- Not built: everything else in sections 2 to 7. No other module, option or package named here exists unless the text
+  says "today".
 - Approved by the owner on 2026-12-25: slices 0, 1 and 2, for Linux only, on the system's OpenSSL. Slices 3 to 6, and
   with them the pinned archives for macOS and Windows, need a new approval. The client stays experimental until
   somebody outside the project has reviewed it.

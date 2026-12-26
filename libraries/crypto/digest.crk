@@ -1,0 +1,69 @@
+module crypto.digest
+// Hashing piece by piece, for sha256.crk and sha512.crk.
+
+import "base:c"
+import "base:cleanup"
+import "base:mem"
+import "crypto:library"
+
+pub(package) extern "C" type evp_md_st;
+extern "C" type evp_md_ctx_st;
+extern "C" type engine_st;
+pub(package) extern "C" fn EVP_sha256() -> Ptr(evp_md_st);
+extern "C" fn EVP_sha512() -> Ptr(evp_md_st);
+extern "C" fn EVP_MD_CTX_new() -> NullableMutPtr(evp_md_ctx_st);
+extern "C" fn EVP_MD_CTX_free(context: MutPtr(evp_md_ctx_st));
+extern "C" fn EVP_DigestInit_ex(context: MutPtr(evp_md_ctx_st), kind: Ptr(evp_md_st), engine: NullableMutPtr(engine_st)) -> i32;
+extern "C" fn EVP_DigestUpdate(context: MutPtr(evp_md_ctx_st), data: Ptr(c.Opaque), size: usize) -> i32;
+extern "C" fn EVP_DigestFinal_ex(context: MutPtr(evp_md_ctx_st), sum: MutPtr(u8), size: NullableMutPtr(u32)) -> i32;
+
+pub(package) enum Kind { Sha256, Sha512 }
+
+// An unfinished hash. OpenSSL wipes and frees its state in `cleanup`.
+pub(package) type Stream { private raw: MutPtr(evp_md_ctx_st), private failed: bool }
+
+impl cleanup.Cleanup for Stream {
+    fn cleanup(self: mut Stream) {
+        // SAFETY: raw came from EVP_MD_CTX_new, and a value that cannot be copied is cleaned up once.
+        unsafe { EVP_MD_CTX_free(self.raw) }
+    }
+}
+
+pub(package) fn start(kind: Kind) -> library.Error!Stream {
+    try library.ready()
+    // SAFETY: the context is checked for null and owned by stream before anything can fail;
+    // EVP_sha256 and EVP_sha512 return constants of the library.
+    unsafe {
+        let stream = Stream { raw: c.non_null(EVP_MD_CTX_new()) catch { fail mem.Error.OutOfMemory }, failed: false }
+        mut done = 0
+        match kind {
+            Kind.Sha256 { done = EVP_DigestInit_ex(stream.raw, EVP_sha256(), c.null(engine_st)) }
+            Kind.Sha512 { done = EVP_DigestInit_ex(stream.raw, EVP_sha512(), c.null(engine_st)) }
+        }
+        if done != 1 { fail library.failure() }
+        return move stream
+    }
+}
+
+pub(package) fn add(stream: mut Stream, piece: []u8) -> library.Error!void {
+    if stream.failed { fail library.Error.LibraryFailed { code: 0 } }
+    if piece.len == 0 { return }
+    // SAFETY: piece is not empty, and C reads piece.len bytes of it during the call only.
+    unsafe {
+        if EVP_DigestUpdate(stream.raw, c.cast(c.pointer_of(piece), c.Opaque), piece.len) != 1 {
+            stream.failed = true
+            fail library.failure()
+        }
+    }
+}
+
+// The hash, in the first bytes of the result. 64 is EVP_MAX_MD_SIZE, so no hash is longer.
+pub(package) fn finish(stream: Stream) -> library.Error![64]u8 {
+    if stream.failed { fail library.Error.LibraryFailed { code: 0 } }
+    mut sum = [64]u8 { repeat 0 }
+    // SAFETY: sum has room for every hash; null means that the length is not wanted.
+    unsafe {
+        if EVP_DigestFinal_ex(stream.raw, c.pointer_of(mut sum), c.null(u32)) != 1 { fail library.failure() }
+    }
+    return sum
+}

@@ -1,0 +1,21 @@
+module crypto.hmac
+// HMAC-SHA-256 (RFC 2104) by OpenSSL: a tag that only somebody with the key can make.
+
+import "crypto:library"
+import "crypto:secret"
+
+/// What `check` can fail with.
+pub error Error {
+    include library.Error,
+    WrongTag = "the tag does not belong to this data and key",
+}
+
+/// The tag of `data`, which may be empty.
+pub fn make(key: ref secret.Key, data: []u8) -> library.Error![32]u8 { return try secret.mac(key, data) }
+
+/// Succeed only if `tag` is the whole tag of `data`. A shorter tag is wrong, also when its bytes
+/// are right. The time does not depend on where the first wrong byte is.
+pub fn check(key: ref secret.Key, data: []u8, tag: []u8) -> Error!void {
+    let right = try secret.mac(key, data)
+    secret.check(tag, right) catch { fail Error.WrongTag }
+}
