@@ -4,7 +4,7 @@ allow-c = ["sqlite"]
 allow-unsafe = ["sqlite"]
 
 [collections]
-sqlite = "sqlite"
+sqlite = "../../libraries/sqlite"
 store_cli = "../store_cli"
 
 [permissions]

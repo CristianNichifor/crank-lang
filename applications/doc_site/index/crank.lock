@@ -1,0 +1,45 @@
+# crank.lock: written by "crank lock"; do not edit
+lock = 1
+compiler = "crank sha256:f25b4f654dade49faa574520cb869ee077d9e803246d7eb63d82a8d398988cef"
+
+[[root]]
+name = "markdown"
+path = "../markdown"
+tree = "sha256:d7cb5b9d46d98ec07131fac90e8231953ce0fe77d07edf8532eb1ee8c1eb3ceb"
+files = [
+  ["blocks.crk", "sha256:45ee6f1544777e097859437dd3d38c70adfc3ab515d8f2c9e9a64adc8f4f0fad"],
+  ["characters.crk", "sha256:171093f16cf669c3f6f8d75dc15f125e946de4421dcb9ec535e74bd42793e70b"],
+  ["document.crk", "sha256:5e0784ae7945e59941aec2b3831f97deb6654a2dec034a6e59af7d4a1f0c992c"],
+  ["entities.crk", "sha256:ce20902253c7d469059926254a880bd888754a3dce7d3c2373f04e6f50908c38"],
+  ["headings.crk", "sha256:f8a00209bcd4c45256a7a55f78904eeb06045a42c58ed754b3996725e96b98db"],
+  ["html.crk", "sha256:3ad08adca89b2341528a6eb37aed799599399b936a68dcc7da7dff1a9fb58325"],
+  ["inlines.crk", "sha256:d3bc658323246e10bcc6696e00f21fc44af472e379fe55d207f98815015e058d"],
+  ["render.crk", "sha256:95eb49d88be42cf48b7869805bbc788959d597ba41ea934ce9fb7f137b85d20e"],
+  ["source.crk", "sha256:eac2888a6be3908afdfa3a7606bc134832edba91fb4ab96c8a3d65598be3959d"],
+  ["symbols.crk", "sha256:6a6301f7dbee1da4802503fd3f0311508ab597faac7b5866904a05b992660a1b"],
+  ["tables.crk", "sha256:3d6c60c0bde33557a89ca4beb9315789ad71f7a19d220bcb928705a1630dd1a8"],
+  ["targets.crk", "sha256:022d3377192e6c285a3bde4d5456551dca99c8efef925f148d31cfca10d96fcf"],
+]
+
+[[root]]
+name = "site"
+path = "../site"
+tree = "sha256:cb79ff1dab01083bdccdd51906110ded1fc1daf7be520c17317e66e47239f491"
+files = [
+  ["links.crk", "sha256:d4f3499ceed43470885cd14ba16370d0e4e5f1ef7dee84b63cb981df0974a3b7"],
+  ["names.crk", "sha256:fcdf19c2d1664634eaa6088e9d1beb78e586debb55fc0843c7e3acc07ebece99"],
+  ["pages.crk", "sha256:206fb4f0b0e026eaa416908dece8233f6f61f9125b5780c19820ba7e83aa037d"],
+  ["template.crk", "sha256:0d4802a203a50d4a5664f9aab16daa51a7cf6cc64d29456c5d9626fb8e22cddf"],
+]
+
+[[root]]
+name = "sqlite"
+path = "../../../libraries/sqlite"
+tree = "sha256:977b1d6d9a30ff52acd661f9d577784557fc628913a59a5a1a2409e5745d06b4"
+files = [
+  ["api.crk", "sha256:5bd26b609cda4d79a7930641740b3647124b6cf2159c353df3a1264e6541df57"],
+  ["audit.crk", "sha256:8055a27ad35abec46673f220bbda83e51ce5635b8131de7835ff2cddd72da555"],
+]
+c-inputs = [
+  ["c-inputs.toml", "sha256:5403f538711da4678a4fc03abd0dfef200f7aa3082635eaef2ffd584a70ee8b2"],
+]

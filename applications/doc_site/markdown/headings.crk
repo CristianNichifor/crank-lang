@@ -23,6 +23,14 @@ pub fn words_of(outline: ref Outline, at: usize) -> []u8 { return outline.text[o
 
 pub fn name_of(outline: ref Outline, at: usize) -> []u8 { return outline.text[outline.headings[at].middle..outline.headings[at].end] }
 
+// The first main heading, or the file name supplied by the caller.
+pub fn title_of(outline: ref Outline, fallback: []u8) -> []u8 {
+    for at in 0..outline.headings.len {
+        if outline.headings[at].level == 1 { return words_of(outline, at) }
+    }
+    return fallback
+}
+
 fn lower(words: []u8) -> mem.Error!Buffer(u8) {
     mut heap = system_allocator()
     // A character can become up to three.

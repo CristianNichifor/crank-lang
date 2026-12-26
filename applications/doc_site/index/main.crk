@@ -1,0 +1,166 @@
+module applications.doc_site.index.main
+
+import "base:mem"
+import "core:bytes"
+import "core:dir"
+import "core:fs"
+import "core:host" as core_host
+import "core:io"
+import "core:path"
+import "project:metadata"
+import "site:names"
+import "sqlite:api" as sqlite
+
+error Failure {
+    include mem.Error,
+    include core_host.Error,
+    include fs.Error,
+    include io.Error,
+    include path.Error,
+    include metadata.Error,
+    include sqlite.Error,
+    Usage = "usage: doc_site_index refresh SOURCE DATABASE | doc_site_index list DATABASE",
+    WrongIndex = "database is not a doc_site index of this version",
+}
+
+// DOCS in big-endian byte order, as stored by SQLite.
+const APPLICATION_ID: i64 = 1146045267
+// A version identifies the schema and the metadata derived from cached source bytes.
+const INDEX_VERSION: i64 = 1
+
+type Header { application: i64, version: i64 }
+
+fn index_header(db: ref sqlite.Database) -> Failure!Header {
+    mut row = try sqlite.prepare(ref db, "SELECT application_id, user_version FROM pragma_application_id() CROSS JOIN pragma_user_version()")
+    if !(try sqlite.step(mut row)) { fail Failure.WrongIndex }
+    return Header { application: try sqlite.column_int(row, 0), version: try sqlite.column_int(row, 1) }
+}
+
+fn is_current(header: Header) -> bool {
+    return header.application == APPLICATION_ID and header.version == INDEX_VERSION
+}
+
+fn has_schema(db: ref sqlite.Database) -> sqlite.Error!bool {
+    mut rows = try sqlite.prepare(ref db, "SELECT 1 FROM sqlite_master LIMIT 1")
+    return try sqlite.step(mut rows)
+}
+
+fn ensure_index(db: ref sqlite.Database) -> Failure!void {
+    let header = try index_header(ref db)
+    if is_current(header) { return }
+    if header.application != 0 or header.version != 0 or try has_schema(ref db) { fail Failure.WrongIndex }
+    try sqlite.execute(ref db, "CREATE TABLE pages (path BLOB PRIMARY KEY, source BLOB NOT NULL, metadata BLOB NOT NULL) WITHOUT ROWID")
+    try sqlite.execute(ref db, "PRAGMA application_id = 1146045267")
+    try sqlite.execute(ref db, "PRAGMA user_version = 1")
+}
+
+fn mark_seen(seen: mut sqlite.Statement, name: []u8, raw: []u8) -> Failure!bool {
+    try sqlite.bind_blob(mut seen, 1, name)
+    try sqlite.bind_blob(mut seen, 2, raw)
+    if !(try sqlite.step(mut seen)) { fail sqlite.Error.InvalidColumn }
+    let unchanged = try sqlite.column_int(seen, 0) != 0
+    try sqlite.step(mut seen)
+    try sqlite.reset(mut seen)
+    return unchanged
+}
+
+fn save_page(db: ref sqlite.Database, name: []u8, raw: []u8) -> Failure!void {
+    let details = try metadata.describe(name, raw)
+    mut save = try sqlite.prepare(ref db, "INSERT INTO pages VALUES (?1, ?2, ?3) ON CONFLICT(path) DO UPDATE SET source = excluded.source, metadata = excluded.metadata")
+    try sqlite.bind_blob(mut save, 1, name)
+    try sqlite.bind_blob(mut save, 2, raw)
+    try sqlite.bind_blob(mut save, 3, details)
+    try sqlite.step(mut save)
+}
+
+fn walk_pages(db: ref sqlite.Database, root: ref core_host.DirectoryAccess) -> Failure!void {
+    mut heap = system_allocator()
+    mut seen = try sqlite.prepare(ref db, "INSERT INTO temp.seen VALUES (?1) RETURNING EXISTS (SELECT 1 FROM pages WHERE path = ?1 AND source = ?2)")
+    mut walker = try dir.walk(mut heap, dir.Hidden.Skip)
+    while true {
+        match try dir.next_file(root, mut heap, mut walker) {
+            dir.Found.File { file } {
+                if !names.is_page(file) { continue }
+                let at = try path.parse(mut heap, file)
+                let raw = try dir.read_file(root, mut heap, at)
+                if !(try mark_seen(mut seen, file, raw)) { try save_page(ref db, file, raw) }
+            }
+            dir.Found.Unread { folder: _, why } { fail why }
+            dir.Found.End { return }
+        }
+    }
+}
+
+fn update(db: ref sqlite.Database, root: ref core_host.DirectoryAccess) -> Failure!void {
+    try ensure_index(ref db)
+    try sqlite.execute(ref db, "CREATE TEMP TABLE seen (path BLOB PRIMARY KEY) WITHOUT ROWID")
+    try walk_pages(ref db, root)
+    try sqlite.execute(ref db, "DELETE FROM pages WHERE path NOT IN (SELECT path FROM temp.seen)")
+    try sqlite.execute(ref db, "COMMIT")
+}
+
+fn open_database(space: mut Allocator, name: []u8, writable: bool) -> sqlite.Error!sqlite.Database {
+    if bytes.starts_with(name, "/") { return try sqlite.open(mut space, name, writable) }
+    // An explicit relative path also makes SQLite's special names ordinary filenames.
+    mut relative = try buffer.reserve(u8, mut space, name.len + 2)
+    try buffer.append(mut relative, "./")
+    try buffer.append(mut relative, name)
+    return try sqlite.open(mut space, relative, writable)
+}
+
+fn refresh(host: ref core_host.Host, source: []u8, database: []u8) -> Failure!void {
+    mut heap = system_allocator()
+    let root = try dir.open_path(host.anywhere, source)
+    defer dir.discard(move root)
+    let db = try open_database(mut heap, database, true)
+    try sqlite.execute(ref db, "BEGIN IMMEDIATE")
+    update(ref db, ref root) catch |why| {
+        if sqlite.in_transaction(ref db) { sqlite.execute(ref db, "ROLLBACK") catch {} }
+        fail why
+    }
+}
+
+fn list(host: ref core_host.Host, database: []u8) -> Failure!void {
+    mut heap = system_allocator()
+    let db = try open_database(mut heap, database, false)
+    if !is_current(try index_header(ref db)) { fail Failure.WrongIndex }
+    mut rows = try sqlite.prepare(ref db, "SELECT metadata FROM pages ORDER BY path")
+    mut line = try buffer.reserve(u8, mut heap, 256)
+    while try sqlite.step(mut rows) {
+        buffer.truncate(mut line, 0)
+        try sqlite.column_blob(rows, 0, mut line)
+        try buffer.push(mut line, '\n')
+        try io.write_stream(host.stdout, line)
+    }
+}
+
+fn run(host: ref core_host.Host, arguments: []u8) -> Failure!void {
+    let command = bytes.until(arguments, 0, 0)
+    let first = bytes.until(arguments, 0, command.len + 1)
+    if first.len == 0 { fail Failure.Usage }
+    let next = command.len + first.len + 2
+    match command {
+        "refresh" {
+            let database = bytes.until(arguments, 0, next)
+            if database.len == 0 or next + database.len + 1 != arguments.len { fail Failure.Usage }
+            try refresh(ref host, first, database)
+        }
+        "list" {
+            if next != arguments.len { fail Failure.Usage }
+            try list(ref host, first)
+        }
+        _ { fail Failure.Usage }
+    }
+}
+
+fn main(host: core_host.Host) -> Failure!i32 {
+    mut heap = system_allocator()
+    let arguments = try os.args(host, mut heap)
+    run(ref host, arguments) catch |why| {
+        try io.write_stream(host.stderr, "doc_site_index: ")
+        try io.write_stream(host.stderr, view(error_message(why)))
+        try io.write_stream(host.stderr, "\n")
+        return 2
+    }
+    return 0
+}

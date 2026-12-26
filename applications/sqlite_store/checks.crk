@@ -2,6 +2,7 @@ module applications.sqlite_store.checks
 
 import "base:c"
 import "sqlite:api"
+import "sqlite:audit"
 
 extern "C" fn sqlite3_status(operation: i32, current: MutPtr(i32), high: MutPtr(i32), reset: i32) -> i32;
 
@@ -65,27 +66,27 @@ fn one_connection() -> api.Error!void {
     let db = try api.open(mut heap, ":memory:", true)
     try api.execute(db, "CREATE TABLE entries (value BLOB PRIMARY KEY)")
     try api.execute(db, "INSERT INTO entries VALUES (x'657869737473')")
-    assert_equal(api.live_statements(db), 0)
+    assert_equal(audit.live_statements(db), 0)
 
     check_failure(db, "SELECT invalid FROM missing", 1)
-    assert_equal(api.live_statements(db), 0)
+    assert_equal(audit.live_statements(db), 0)
 
     let bind_status = bind_code(db)
     assert_equal(bind_status, 25)
-    assert_equal(api.live_statements(db), 0)
+    assert_equal(audit.live_statements(db), 0)
 
     try api.execute(db, "BEGIN IMMEDIATE")
     try api.execute(db, "INSERT INTO entries VALUES (x'756e636f6d6d6974746564')")
     let step_status = step_code(db)
     assert_equal(step_status, 19)
     assert(api.in_transaction(db))
-    assert_equal(api.live_statements(db), 0)
+    assert_equal(audit.live_statements(db), 0)
     try api.execute(db, "ROLLBACK")
     assert(!api.in_transaction(db))
-    assert_equal(api.live_statements(db), 0)
+    assert_equal(audit.live_statements(db), 0)
 
     mut read = try api.prepare(db, "SELECT count(*) FROM entries")
-    assert_equal(api.live_statements(db), 1)
+    assert_equal(audit.live_statements(db), 1)
     assert(try api.step(mut read))
     assert_equal(try api.column_int(read, 0), 1)
 }

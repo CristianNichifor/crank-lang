@@ -1,4 +1,4 @@
-module applications.sqlite_store.sqlite.api
+module sqlite.api
 
 import "base:c"
 import "base:cleanup"
@@ -124,7 +124,7 @@ pub fn prepare(db: ref Database, sql: []u8) -> Error!Statement {
 
 // SQLite owns this copy after sqlite3_bind_blob, including on bind failure.
 // SQLite calls this during a synchronous bind, reset or finalize on this thread.
-extern "C" fn sqlite_store_free_blob(blob: MutPtr(c.Opaque)) {
+extern "C" fn sqlite_release_blob(blob: MutPtr(c.Opaque)) {
     unsafe { sqlite3_free(blob) }
 }
 
@@ -138,7 +138,7 @@ pub fn bind_blob(stmt: mut Statement, index: i32, data: []u8) -> Error!void {
         let copy = c.non_null(sqlite3_malloc(size)) catch fail Error.OutOfMemory
         // sqlite3_malloc supplied fresh storage of at least length bytes.
         if length > 0 { let written = memcpy(copy, c.cast(c.pointer_of(data), c.Opaque), length) }
-        try status(sqlite3_bind_blob(stmt.raw, index, copy, length as i32, c.function_of(sqlite_store_free_blob)))
+        try status(sqlite3_bind_blob(stmt.raw, index, copy, length as i32, c.function_of(sqlite_release_blob)))
     }
 }
 
@@ -197,7 +197,7 @@ pub fn in_transaction(db: ref Database) -> bool {
     unsafe { return sqlite3_get_autocommit(db.raw) == 0 }
 }
 
-pub fn live_statements(db: ref Database) -> usize {
+pub(package) fn live_statements(db: ref Database) -> usize {
     mut count: usize = 0
     unsafe {
         mut previous = c.null(sqlite3_stmt)

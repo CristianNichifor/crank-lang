@@ -1,0 +1,15 @@
+[package]
+name = "doc_site_index"
+allow-c = ["sqlite"]
+allow-unsafe = ["sqlite"]
+
+[collections]
+markdown = "../markdown"
+site = "../site"
+sqlite = "../../../libraries/sqlite"
+
+[permissions]
+project = ["files", "anywhere", "args", "output", "extern", "unsafe"]
+markdown = []
+site = []
+sqlite = ["extern", "unsafe"]
