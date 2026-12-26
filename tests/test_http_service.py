@@ -8,6 +8,7 @@ import select
 import shutil
 import signal
 import socket
+import statistics
 import struct
 import subprocess
 import sys
@@ -874,6 +875,34 @@ class ServiceTests(unittest.TestCase):
 
     @unittest.skipUnless(NIGHTLY, "the nightly run sets CRANK_NIGHTLY=1")
     def test_five_thousand_clients_at_once(self): self.together(5000)
+
+    @unittest.skipUnless(NIGHTLY, "the nightly run sets CRANK_NIGHTLY=1")
+    def test_measure_work_per_request_with_idle_peers(self):
+        """Measure child CPU time after setup, with one active connection and a fixed request count."""
+        request = GET % b"/health"
+        expected = self.model.talk(request)[0]
+        requests = 1000
+        for size in (0, 1000, 5000):
+            with self.subTest(idle_peers=size), self.staying(places=size + 1) as (child, port):
+                with crowd(self, port, 1) as [active]:
+                    active.sendall(request)
+                    self.assertEqual(read_answer(active), expected)
+                    before = descriptors(child)
+                    with crowd(self, port, size):
+                        until(lambda: descriptors(child) == before + size)
+                        stat = Path(f"/proc/{child.pid}/schedstat")
+                        samples = []
+                        for _ in range(3):
+                            start = int(stat.read_text().split()[0])
+                            for _ in range(requests):
+                                active.sendall(request)
+                                self.assertEqual(read_answer(active), expected)
+                            end = int(stat.read_text().split()[0])
+                            self.assertGreater(end, start)
+                            samples.append((end - start) / requests)
+                        print(f"{size} idle peers, child CPU ns per GET /health "
+                              f"{statistics.median(samples):.0f} median "
+                              f"({min(samples):.0f}–{max(samples):.0f}, {requests} requests per sample)", flush=True)
 
     def test_a_client_that_never_stops_writing_ends_at_its_deadline(self):
         """There is something to read in every turn, and still a request has only so long."""
