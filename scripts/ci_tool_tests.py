@@ -37,6 +37,7 @@ TESTS = (
     'test_crypto.RunTests.test_no_configuration_file_is_read',
     'test_crypto.RunTests.test_the_declarations_match_the_headers',
     'test_crypto.RunTests.test_the_programs_of_the_page',
+    'test_tls.ClientTests.test_the_tests_inside_the_client_pass',
     'test_tls.ClientTests.test_bytes_go_both_ways_in_both_versions',
     'test_tls.ClientTests.test_only_a_right_certificate_is_accepted',
     'test_tls.ClientTests.test_the_roots_are_those_of_the_program_and_no_others',

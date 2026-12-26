@@ -297,6 +297,14 @@ class ClientTests(unittest.TestCase):
         import ssl
         return ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3
 
+    def test_the_tests_inside_the_client_pass(self):
+        # A project of its own with a copy of the library: only the C of a project that accepts it is linked.
+        inside = Folder(self)
+        shutil.copytree(ROOT / 'libraries/tls', inside.path / 'tls')
+        inside.write('crank.toml', '[package]\nname = "app"\nallow-c = ["tls"]\nallow-unsafe = ["tls"]\n\n[collections]\ntls = "tls"\n')
+        inside.crank('lock')
+        self.assertIn('1/1 tests passed', inside.crank('test', 'tls/client.crk', '--backend', 'native'))
+
     def test_bytes_go_both_ways_in_both_versions(self):
         for version in self.versions():
             for http in (False, True):

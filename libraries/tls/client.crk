@@ -471,6 +471,6 @@ pub fn explain(reason: u32, into: mut []u8) -> usize {
 }
 
 test "names of servers" {
-    for good in [5]str { "a", "example.test", "x--1.a_b.C9", "1.2.3.4a", "4a" } { assert(is_name(good)) }
-    for bad in [13]str { "", ".", ".example.test", "example.test.", "a..b", "1.2.3.4", "127.0.0.1", "::1", "a b", "a\0b", "*.example.test", "ex\xc3\xa4mple.test", "a/b" } { assert(!is_name(bad)) }
+    for good in [5]str { "a", "example.test", "x--1.a_b.C9", "1.2.3.4a", "4a" } { assert(is_name(view(good))) }
+    for bad in [13]str { "", ".", ".example.test", "example.test.", "a..b", "1.2.3.4", "127.0.0.1", "::1", "a b", "a\0b", "*.example.test", "ex\xc3\xa4mple.test", "a/b" } { assert(!is_name(view(bad))) }
 }
