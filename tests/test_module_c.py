@@ -4,12 +4,18 @@ import random
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from crank_lang.frontend.frontend import Fault  # noqa: E402
+from crank_lang.frontend.modules import ModuleLoader  # noqa: E402
 from crank_lang.incremental import module_c, program_join  # noqa: E402
+from crank_lang.incremental.module_schedule import ScheduledStore  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
+from crank_lang.ir.ir import lower  # noqa: E402
+from tools.bench.edit_stress import write_step  # noqa: E402
 
 LIB = ("type Pair { first: i32, second: i32 }\npub fn twice(x: i32) -> i32 { return x + x }\n"
        "pub fn same(comptime T: Type, value: T) -> T { return value }\n"
@@ -115,6 +121,83 @@ class ModuleCTests(unittest.TestCase):
         self.assertIs(self.store.keep_lowered.c, held)
         self.write("main.crk", MAIN)
         self.assertEqual(self.request(verified=True).body_hits, 5)
+
+    def test_invalidation_and_recovery_match_a_clean_build(self):
+        lib = """pub trait Read { fn read(self: ref Self) -> i32 }
+pub type Item { n: i32 }
+impl Read for Item { fn read(self: ref Self) -> i32 { return self.n + 1 } }
+pub fn adjust(value: i32) -> i32 { return value + 1 }
+pub fn read(comptime T: Type, item: ref T) -> i32 where T: Read { return Read.read(item) + 1 }
+"""
+        main = """import lib.{Item, adjust, read}
+import side.{other}
+fn main() {
+    let item = Item { n: 1 }
+    print(adjust(read(Item, ref item)) + other())
+}
+"""
+        side = "fn helper() -> i32 { return 7 }\npub fn other() -> i32 { return helper() }\n"
+        signature = lib.replace("adjust(value: i32)", "adjust(value: i32, offset: i32)").replace(
+            "return value + 1", "return value + offset")
+        allowed = '[permissions]\nproject = ["output"]\n'
+        steps = (
+            ("initial", {"main.crk": main, "lib.crk": lib, "side.crk": side}, "in-place", None),
+            ("private body", {"side.crk": side.replace("return 7", "return 8")}, "keep-times", None),
+            ("public signature", {"lib.crk": signature}, "replace", "E108"),
+            ("repair caller", {"main.crk": main.replace("ref item))", "ref item), 5)")}, "replace", None),
+            ("generic body", {"lib.crk": signature.replace("Read.read(item) + 1", "Read.read(item) + 4")}, "in-place", None),
+            ("trait implementation", {"lib.crk": lib.replace("self.n + 1", "self.n + 9"), "main.crk": main}, "replace", None),
+            ("delete import", {"side.crk": None}, "in-place", "E202"),
+            ("restore import", {"side.crk": side}, "replace", None),
+            ("allow output", {"crank.toml": allowed}, "in-place", None),
+            ("deny output", {"crank.toml": allowed.replace('"output"', '')}, "replace", "E410"),
+            ("restore output", {"crank.toml": allowed}, "replace", None),
+            ("broken sources", {"main.crk": main.replace("main()", "main(")}, "in-place", "E002"),
+            ("same broken sources", {}, "in-place", "E002"),
+            ("repaired sources", {"main.crk": main}, "replace", None),
+            ("parse fault precedes unreadable import", {"lib.crk": "fn broken( {", "side.crk": "// \udcff\n"}, "replace", "E002"),
+            ("original sources", {"lib.crk": lib, "side.crk": side, "crank.toml": None}, "in-place", None),
+        )
+        for store_type in (ModuleStore, ScheduledStore):
+            folder = self.folder / store_type.__name__
+            entry = folder / "main.crk"
+            store = module_c.keep(store_type(entry))
+            for name, files, mode, code in steps:
+                with self.subTest(store=store_type.__name__, step=name):
+                    write_step(folder, {"files": files, "write": mode})
+                    loader = ModuleLoader()
+                    try:
+                        _, checker, diagnostics, _ = loader.load(entry)
+                        if not diagnostics:
+                            checker.first_binding = 1 << 40
+                            fresh_ir = lower(checker)
+                    except Fault as fault:
+                        diagnostics = fault.diagnostics
+
+                    self.assertEqual(diagnostics[0].code if diagnostics else None, code)
+                    if code:
+                        held = store.keep_lowered.c
+                        with self.assertRaises(WholeProgram):
+                            program_join.check_program(store)
+                        with patch.object(store, "_check_whole", wraps=store._check_whole) as fallback:
+                            found = store.check()
+                        fallback.assert_called_once()
+                        self.assertEqual([(d.token.file, d.issue()) for d in found.diagnostics],
+                                         [(d.token.file, d.issue()) for d in diagnostics])
+                        self.assertTrue(module_c.emit(store) is None, "emitted C after the check failed")
+                        self.assertIs(store.keep_lowered.c, held)
+                    else:
+                        found = program_join.check_program(store)
+                        self.assertEqual(found.diagnostics, [])
+                        self.assertEqual([d.issue() for d in found.warnings], [d.issue() for d in checker.warnings])
+                        self.assertEqual(program_join.difference(program_join.join(store), fresh_ir), [])
+                        self.assertIsNone(module_c.difference(module_c.emit(store), module_c.clean(store)))
+            with self.subTest(store=store_type.__name__, step="missing C fragments"):
+                store.keep_lowered.c.fragments.clear()
+                result = module_c.emit(store)
+                self.assertEqual(result.body_hits, 0)
+                self.assertGreater(result.eligible_bodies_emitted, 0)
+                self.assertIsNone(module_c.difference(result, module_c.clean(store)))
 
     def test_verify_names_the_module_of_a_stale_text(self):
         self.request()
