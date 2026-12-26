@@ -18,7 +18,7 @@ import unittest
 
 from applications.http_service import oracle
 from tests.test_kv import record
-from tests.test_server import NIGHTLY, crowd, until
+from tests.test_server import NIGHTLY, crowd, descriptors, until
 from tools.connected_stream import _listen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -752,6 +752,79 @@ class ServiceTests(unittest.TestCase):
                 out, err = child.communicate(timeout=LONG)
                 self.assertEqual((child.returncode, out, err), (0, b"", b""))
             self.assertEqual(b"HTTP/1.1 201 " in got, "new" in self.stored())
+
+    def test_acknowledged_writes_survive_stop_under_buffer_pressure(self):
+        big = b'"' + b"b" * 65000 + b'"'
+        body = b'"' + b"w" * 65534 + b'"'
+        health = GET % b"/health"
+        holders = 20
+
+        def exchange(peer, request):
+            peer.sendall(request)
+            self.assertEqual(read_answer(peer), self.model.talk(request)[0])
+
+        with self.listening(self.tight_checked, places=holders + 8) as (start, address):
+            child = start()
+            with (socket.socket() as slow, crowd(self, address[1], 6) as peers,
+                  crowd(self, address[1], holders) as waiting):
+                idle, other_idle, busy, writer, probe, refused = peers
+                slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                slow.settimeout(LONG)
+                slow.connect(address)
+                exchange(probe, put("big", big))
+                exchange(probe, put("old", b"false"))
+                for peer in (*waiting, slow, *peers):
+                    exchange(peer, health)
+                opened = descriptors(child)
+                # The unread responses are larger than the socket buffers. The last request
+                # must still be waiting while other clients get responses.
+                slow.sendall(GET % b"/items/big" * 512 + put("slow-tail", b"1"))
+                until(lambda: bool(select.select([slow], [], [], 0)[0]))
+
+                # The incomplete bodies compete for the three quarters reserved for large requests.
+                pending = put("unfinished", body)[:-1]
+                for peer in waiting:
+                    peer.sendall(pending)
+                large_limit = (WAITING - WAITING // 4) // len(body)
+                until(lambda: len(select.select(waiting, [], [], 0)[0]) >= holders - large_limit)
+
+                batch = [put("busy", str(value).encode()) for value in range(64)]
+                batch += [b"DELETE /items/old HTTP/1.1\r\nHost: here\r\n\r\n"]
+                busy.sendall(b"".join(batch))
+                exchange(probe, GET % b"/items/slow-tail")
+                for request in batch:
+                    self.assertEqual(read_answer(busy), self.model.talk(request)[0])
+
+                refused.sendall(pending)
+                self.assertEqual(read_all(refused), oracle.refusal(503))
+                for peer in waiting:
+                    reset(peer)
+                until(lambda: descriptors(child) <= opened - holders)
+
+                self.assertEqual(self.stored(), self.model.items)
+                # The released buffers make room for one more large, incomplete
+                # upload, which must keep its place when the service stops.
+                request = put("recovered", body, "Expect: 100-continue")
+                writer.sendall(request[:-len(body)])
+                self.assertEqual(read_answer(writer), b"HTTP/1.1 100 Continue\r\n\r\n")
+                writer.sendall(body[:-1])
+                child.send_signal(signal.SIGTERM)
+                for peer in (idle, other_idle):
+                    self.assertEqual(read_all(peer), b"")
+                writer.sendall(body[-1:])
+                writer.shutdown(socket.SHUT_WR)
+                expected, _ = self.model.ask("PUT", "/items/recovered", body, close=True)
+                self.assertEqual(read_all(writer), expected)
+                reset(slow)
+
+            out, err = child.communicate(timeout=LONG)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+        self.assertEqual(self.stored(), self.model.items)
+        with self.service(1) as ([peer], _):
+            exchange(peer, GET % b"/items")
+            for name in sorted(self.model.items):
+                exchange(peer, GET % f"/items/{name}".encode())
 
     def test_clients_that_are_gone_leave_no_memory_behind(self):
         """Their places stay empty; each group alone fits into the budget."""
