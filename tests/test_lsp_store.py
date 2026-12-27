@@ -144,6 +144,30 @@ class StoreTests(unittest.TestCase):
                  ("change", "middle", MIDDLE), ("save", "middle"), ("disk", "deep", DEEP + "pub fn raw(p: Ptr(u8)) { }\n"), ("change", "main", MAIN), ("disk", "deep", DEEP)]
         self.same(steps)
 
+    def test_unsaved_removal_of_a_transitive_import_stays_in_the_store(self):
+        entry, middle, leaf = (self.folder / f"{name}.crk" for name in ("main", "middle", "leaf"))
+        entry.write_text("import middle.{answer}\nfn main() { print(answer()) }\n")
+        imported = "import leaf.{number}\npub fn answer() -> i32 { return number() }\n"
+        middle.write_text(imported)
+        leaf.write_text("pub fn number() -> i32 { return 7 }\n")
+        stores, buffers = Stores(1), {}
+        _, original = stores.check(str(entry), buffers, make=True)
+
+        buffers[str(middle)] = "pub fn answer() -> i32 { return 9 }\n"
+        removed = stores.check(str(entry), buffers, make=True)
+        self.assertIsNotNone(removed)
+        found, store = removed
+        self.assertIs(store, original)
+        self.assertEqual(found.diagnostics, [])
+        self.assertNotIn(leaf, store.modules)
+        self.assertEqual(middle.read_text(), imported)
+
+        del buffers[str(middle)]
+        found, store = stores.check(str(entry), buffers, make=True)
+        self.assertIs(store, original)
+        self.assertEqual(found.diagnostics, [])
+        self.assertIn(leaf, store.modules)
+
     def test_random_sessions(self):
         for seed in range(6):
             with self.subTest(seed=seed):

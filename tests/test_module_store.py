@@ -212,6 +212,27 @@ class ModuleStoreTests(unittest.TestCase):
         self.assertEqual(self.check(), ["main"])
         self.assertEqual(len(self.store.check().warnings), 3)
 
+    def test_removing_a_transitive_import_discards_its_warning(self):
+        leaf = 'pub fn number() -> i32 { unsafe { print(7) } return 7 }\n'
+        middle = 'import deep.{number}\npub fn answer() -> i32 { return number() }\n'
+        self.write("deep.crk", leaf)
+        self.write("middle.crk", middle)
+        self.write("main.crk", 'import middle.{answer}\nfn main() { print(answer()) }\n')
+        self.assertEqual(self.check(), ["deep", "middle", "main"])
+        self.assertEqual([d.code for d in self.store.check().warnings], ["W370"])
+
+        self.write("middle.crk", 'pub fn answer() -> i32 { return 9 }\n')
+        self.assertEqual(self.check(), ["middle", "main"])
+        self.assertEqual(self.store.check().warnings, [])
+        # An edit of the orphan cannot affect a warm request.
+        self.write("deep.crk", 'pub fn broken(\n')
+        self.assertEqual(self.check(), [])
+
+        self.write("deep.crk", leaf)
+        self.write("middle.crk", middle)
+        self.assertIn("middle", self.check())
+        self.assertEqual([d.code for d in self.store.check().warnings], ["W370"])
+
     def walk(self, steps):
         choice = random.Random(20261214)
         for step in range(steps):
