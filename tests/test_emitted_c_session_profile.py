@@ -47,7 +47,9 @@ class EmittedCSessionProfileTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             report = json.loads((output / "profile.json").read_text())
             self.assertEqual(report["phase"], "profile")
+            self.assertEqual(report["format"], "crank.module-emitted-c-profile.v1")
             receipts = report["receipts"]
+            self.assertGreater(receipts[1]["body_hits"], 0)
             self.assertEqual([item["scenario"] for item in receipts],
                              ["cold", "unchanged", "leaf-body"])
             self.assertEqual([item["checked"] for item in receipts], [4, 0, 1])
@@ -58,7 +60,7 @@ class EmittedCSessionProfileTests(unittest.TestCase):
                 self.assertEqual(profile["profiled_call"], "ModuleEditSession.compile")
                 self.assertTrue(profile["functions_by_cumulative_time"])
                 self.assertIsNone(receipt["fallback"])
-                for key in ("checked", "reused", "fallback"):
+                for key in ("checked", "reused", "fallback", "body_hits", "eligible_bodies_emitted"):
                     self.assertEqual(profile["counters"][key], receipt[key])
                 self.assertEqual(receipt["ir_verification"], "program_join.verify")
                 self.assertEqual(receipt["emitted_bundle_sha256"],

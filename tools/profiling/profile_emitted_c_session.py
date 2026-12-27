@@ -3,7 +3,7 @@
 This diagnostic is separate from emitted-C timing benchmarks: cProfile adds
 substantial overhead, and its reports are for attribution rather than speed
 comparisons. It checks each result against a fresh stable compile and bundle.
-Pass --module to profile the module edit session against the same fresh reference.
+With --module the C reference stays the same and program_join.verify checks the joined IR.
 Run through ``python -I -S semantic_session.py profile_emitted_c_session.py``.
 """
 from __future__ import annotations
@@ -73,6 +73,7 @@ def run(output_dir, *, lines=10_000, modules=40, module=False):
     compiler = asdict(runtime.identity)
     work = destination / "work"
     workload = scaling.generate_workload(work, "hosted-10k", lines=lines, modules=modules)
+    schema = "crank.module-emitted-c-profile.v1" if module else FORMAT
     session = None
     receipts = []
     try:
@@ -106,8 +107,10 @@ def run(output_dir, *, lines=10_000, modules=40, module=False):
                 candidate.source, candidate.manifest, candidate.native_header,
                 candidate.native_modules, candidate.native_entry)
             verification = {}
+            counters = {"body_hits": candidate.body_hits,
+                        "eligible_bodies_emitted": candidate.eligible_bodies_emitted}
             if module:
-                counters = dict(session.stats)
+                counters.update(session.stats)
                 if counters["fallback"] is not None:
                     raise ValueError(f"{scenario}: module profiling fell back: {counters['fallback']}")
                 session.verify_ir(candidate.ir)
@@ -121,13 +124,11 @@ def run(output_dir, *, lines=10_000, modules=40, module=False):
             else:
                 if candidate_ir != reference_ir or candidate_bundle != reference_bundle:
                     raise ValueError(f"{scenario}: emitted C or complete IR differs from fresh compile")
-                counters = {"body_hits": candidate.body_hits,
-                            "eligible_bodies_emitted": candidate.eligible_bodies_emitted}
             if scaling.inventory(work / "bench") != sources:
                 raise ValueError(f"{scenario}: source changed during profile")
             profile_path = profile_dir / f"{scenario}.json"
             _write(profile_path, {
-                "format": FORMAT, "scenario": scenario,
+                "format": schema, "scenario": scenario,
                 "profiled_call": profiled_call,
                 "cprofile_is_timing_benchmark": False,
                 "counters": {**counters, "functions": len(candidate.ir.functions)},
@@ -147,7 +148,7 @@ def run(output_dir, *, lines=10_000, modules=40, module=False):
         status_after = _git_status()
         if pins_after != pins_before or status_after != status_before:
             raise semantic_session.CompilerDrift("Compiler or checkout changed during profiling")
-        report = {"format": FORMAT, "phase": "profile",
+        report = {"format": schema, "phase": "profile",
                   "workload": {"name": workload.name, "requested_lines": workload.requested_lines,
                                "actual_lines": workload.lines, "modules": workload.modules},
                   "compiler": compiler, "pins_before": pins_before,
