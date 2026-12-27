@@ -1,8 +1,11 @@
 module applications.sqlite_store.checks
 
 import "base:c"
+import "core:host"
+import "project:store"
 import "sqlite:api"
 import "sqlite:audit"
+import "store_cli:options"
 
 extern "C" fn sqlite3_status(operation: i32, current: MutPtr(i32), high: MutPtr(i32), reset: i32) -> i32;
 
@@ -133,6 +136,24 @@ test "bound and returned blobs own their bytes independently" {
     assert(view(read) == view(bytes))
     api.column_blob(stmt, 0, mut read) catch |why| {
         assert(why == api.Error.InvalidColumn)
+        return
+    }
+    assert(false)
+}
+
+test "failed lookup leaves the same database ready to use" (system: host.Host) {
+    mut heap = system_allocator()
+    let db = try api.open(mut heap, ":memory:", true)
+    let chosen = try options.parse_sqlite(view("store.db\0lookup\0fruit\0"))
+    // Preparation fails because the database has no entries table yet.
+    store.read(db, chosen.command, system, mut heap) catch |why| {
+        match why {
+            store.Error.Failed { code } { assert_equal(code, 1) }
+            _ { assert(false) }
+        }
+        assert(!api.in_transaction(db))
+        assert_equal(audit.live_statements(db), 0)
+        try store.initialize(db)
         return
     }
     assert(false)

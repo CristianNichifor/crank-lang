@@ -101,6 +101,10 @@ fn apply(statements: mut Changes, wanted: ref options.Change) -> Error!void {
 
 fn parse_change(line: []u8) -> Error!options.Change { return try options.from_line(line) }
 
+fn next_line(lines: mut input.Lines, stream: ref host.Stream) -> Error!bool {
+    return try input.next(mut lines, stream)
+}
+
 fn apply_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) -> Error!void {
     mut statements = Changes {
         setting: try api.prepare(db, view(PUT)),
@@ -108,7 +112,12 @@ fn apply_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) ->
         dropping: try api.prepare(db, view(DROP)),
     }
     mut lines = try input.new(mut space)
-    while try input.next(mut lines, io.stdin) {
+    while true {
+        let more = next_line(mut lines, io.stdin) catch |why| {
+            try complain(io.stderr, lines.count + 1, why)
+            fail Error.BatchStopped
+        }
+        if !more { return }
         let wanted = parse_change(input.line(lines)) catch |why| {
             try complain(io.stderr, lines.count, why)
             fail Error.BatchStopped
@@ -120,15 +129,20 @@ fn apply_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) ->
     }
 }
 
+fn rollback(db: ref api.Database) -> Error!void {
+    if api.in_transaction(db) { try api.execute(db, "ROLLBACK") }
+}
+
 pub fn batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) -> Error!void {
     try api.execute(db, "BEGIN IMMEDIATE")
     commit_batch(db, io, mut space) catch |why| {
-        if api.in_transaction(db) { try api.execute(db, "ROLLBACK") }
+        try rollback(db)
         fail why
     }
 }
 
 fn commit_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) -> Error!void {
+    try initialize(db)
     try apply_batch(db, io, mut space)
     try api.execute(db, "COMMIT")
 }
@@ -146,7 +160,8 @@ fn get(db: ref api.Database, table: []u8, key: []u8, out: mut output.Output, str
     try output.end_line(stream, mut out)
 }
 
-fn find_many(stmt: mut api.Statement, table: []u8, out: mut output.Output, io: ref host.Host, space: mut Allocator) -> Error!i32 {
+fn find_many(db: ref api.Database, table: []u8, out: mut output.Output, io: ref host.Host, space: mut Allocator) -> Error!i32 {
+    mut stmt = try api.prepare(db, view(FIND))
     mut lines = try input.new(mut space)
     mut status: i32 = 0
     while try input.next(mut lines, io.stdin) {
@@ -167,8 +182,14 @@ fn find_many(stmt: mut api.Statement, table: []u8, out: mut output.Output, io: r
 fn lookup(db: ref api.Database, table: []u8, out: mut output.Output, io: ref host.Host, space: mut Allocator) -> Error!i32 {
     // All keys see the same snapshot even while writers make other changes.
     try api.execute(db, "BEGIN")
-    mut stmt = try api.prepare(db, view(FIND))
-    let status = try find_many(mut stmt, table, mut out, io, mut space)
+    return commit_lookup(db, table, mut out, io, mut space) catch |why| {
+        try rollback(db)
+        fail why
+    }
+}
+
+fn commit_lookup(db: ref api.Database, table: []u8, out: mut output.Output, io: ref host.Host, space: mut Allocator) -> Error!i32 {
+    let status = try find_many(db, table, mut out, io, mut space)
     try api.execute(db, "COMMIT")
     return status
 }

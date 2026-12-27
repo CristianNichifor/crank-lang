@@ -151,12 +151,32 @@ class DocSiteIndexTests(unittest.TestCase):
         before = self.contents()
         (self.source / "old.md").unlink()
         self.write("a.md", b"# Changed\n")
-        self.write("z:invalid.md", b"# Invalid path segment\n")
-        self.assertIn("invalid path segment", self.refresh(code=2).stderr)
+        invalid = "z\ninvalid.md"
+        self.write(invalid, b"# Invalid path segment\n")
+        self.assertEqual(self.refresh(code=2).stderr, "doc_site_index: z?invalid.md: invalid path segment\n")
         self.assertEqual(self.contents(), before)
-        (self.source / "z:invalid.md").unlink()
+        (self.source / invalid).unlink()
         self.refresh()
         self.assert_matches({"a.md": b"# Changed\n"})
+
+    def test_busy_commit_rolls_back_refresh_and_allows_retry(self):
+        self.write("a.md", b"# Before\n")
+        self.write("old.md", b"# Kept\n")
+        self.refresh()
+        before = self.contents()
+        self.write("a.md", b"# After\n")
+        (self.source / "old.md").unlink()
+
+        with closing(sqlite3.connect(self.db)) as reader:
+            self.assertEqual(reader.execute("PRAGMA journal_mode=DELETE").fetchone(), ("delete",))
+            reader.execute("BEGIN")
+            reader.execute("SELECT metadata FROM pages").fetchall()
+            self.assertEqual(self.refresh(code=2).stderr, "doc_site_index: SQLite database is busy\n")
+            self.assertEqual(self.contents(), before)
+            reader.rollback()
+
+        self.refresh()
+        self.assert_matches({"a.md": b"# After\n"})
 
     def test_database_argument_is_a_filesystem_path(self):
         self.write("a.md", b"# Persistent\n")

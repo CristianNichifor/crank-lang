@@ -123,6 +123,32 @@ class SqliteStoreTests(unittest.TestCase):
         self.agree(("batch",), status=2, data=b"put\tfruit\tkey\tafter\nput\tfruit\n")
         self.agree(("get", "fruit", "key"), b"before\n")
 
+    def test_batch_size_boundary_matches_table_store(self):
+        table = ("é" * 32).encode()
+        key = b"k" * 512
+        value = b"\0\xff\t" * ((1 << 20) // 3) + b"x"
+        prefix = b"\t".join((b"put", table, key, b""))
+        self.agree(("batch",), data=prefix + value)
+        self.agree(("get", table, key), value + b"\n")
+        self.agree(("batch",), status=2, data=prefix + b"changed\n" + prefix + value + b"!")
+        self.agree(("get", table, key), value + b"\n")
+
+    def test_overlong_first_batch_rolls_back_schema_and_data(self):
+        valid = b"put\tfruit\tkey\tbefore\n"
+        bad = self.invoke(SQLITE.name, "batch", data=valid + b"x" * (2 << 20))
+        self.assertEqual((bad.returncode, bad.stdout), (2, b""))
+        self.assertEqual(bad.stderr.splitlines(), [
+            b"sqlite_store: line 2: a line is longer than any change can be",
+            b"sqlite_store: nothing of the batch was kept",
+        ])
+        with closing(sqlite3.connect(self.directory / "sqlite_store.db")) as db:
+            self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE name = 'entries'").fetchall(), [])
+
+        saved = self.invoke(SQLITE.name, "batch", data=valid)
+        self.assertEqual((saved.returncode, saved.stderr), (0, b""))
+        actual = self.invoke(SQLITE.name, "dump")
+        self.assertEqual((actual.returncode, actual.stdout), (0, valid))
+
     def test_failed_sqlite_write_rolls_back_preceding_changes(self):
         saved = self.invoke(SQLITE.name, "put", "fruit", "key", "before")
         self.assertEqual(saved.returncode, 0, saved.stderr)

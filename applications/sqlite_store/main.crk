@@ -19,7 +19,6 @@ fn run(io: ref host.Host) -> store.Error!i32 {
         }
         options.Command.Batch {
             let db = try api.open(mut heap, path.as_bytes(file), true)
-            try store.initialize(db)
             try store.batch(db, io, mut heap)
         }
         _ {
