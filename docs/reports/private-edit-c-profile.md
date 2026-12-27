@@ -202,3 +202,38 @@ two rounds for KV, the edit-reuse workload and the generated project.
 shows unavailable instruction counts as `n/a`. A separate KV replay with
 pass timings and body counts writes `profiles.json`. Exclude its instrumented
 measurements from the timing comparison.
+
+## Paired check in #389
+
+The [x86-64 Linux run](https://github.com/CristianNichifor/crank-lang/actions/runs/52131080915)
+compared `a18a3f989` with the PR merge tree `7ba070501` on Python 3.14.0.
+All 404 answers across KV, edit-reuse and the generated project matched
+ordinary checking and fresh C emission. Each revision ran two rounds in
+opposite order. KV had six cold and unchanged samples and twelve samples
+per edited file including reversals. Timings below are in milliseconds.
+
+| KV request | Base median (range) | Candidate median (range) |
+| --- | ---: | ---: |
+| Cold | 732 (713.5–830.4) | 707 (696.1–813.1) |
+| Unchanged | 47 (44.5–49.4) | 47 (45.1–50.1) |
+| Main | 143 (139.2–154.0) | 144 (137.5–151.1) |
+| Store | 188 (181.5–211.6) | 187 (177.7–198.0) |
+| Commands | 66 (63.3–67.0) | 65 (59.5–69.6) |
+
+Both store medians were within 200 ms on this runner. The paired change
+ranged from −1.1% to +2.1% across rounds. Peak retained KV allocations
+were 16.13 and 16.14 MB respectively. Cold timing varied by project.
+The paired cold change was −3.6% on KV, +1.6% on edit-reuse and −0.7% on
+the generated workload. The runner denied hardware counter access. These
+measurements leave the 1% cold overhead bound across projects unresolved.
+
+In a separate profile of the candidate's forward store edit, C emission
+accounted for 51.6 ms and checking for 45.0 ms of exclusive time. Both
+revisions checked 48 map bodies and 24 sort_by bodies, including 10 closure
+checks in sort_by. The [reuse conditions](../design/private-edit-design.md#dependency-check-after-377)
+still apply.
+
+A separate 240-request replay per worker recorded zero correctness or
+coverage failures. Module RSS ended the three cycles at 92.8, 93.3 and
+93.8 MiB and peaked at 98.7 MiB. An independent set of 18 store edits and
+reversals had a 185.7 ms median (179.9–198.1).

@@ -73,3 +73,28 @@ fell between 20.9 and 51.1 ms across the projects.
 | Formatter | 21.3 / 1572.3 | 11.2 / 12.5 | 20.7 / 21.4 |
 | Build tool | 51.0 / 1244.6 | 6.9 / 7.4 | 51.2 / 51.7 |
 | KV | 25.8 / 627.5 | 5.4 / 5.7 | 25.9 / 26.1 |
+
+## First and later editor requests in #389
+
+The [x86-64 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52131080860)
+ran the same driver against the candidate merge tree (`7ba070501`) and
+then the base (`a18a3f989`) with Python 3.14.0. Both servers matched fresh
+diagnostics and navigation for all three projects, including invalid edits,
+repair and close. Each pair below gives **base / candidate** in milliseconds.
+Open includes both documents. Navigation times include definition and
+references. Each first request has one sample per revision. Later valid
+edits have four.
+
+| Project | Open | Navigation after open | First valid edit | Navigation after first edit | Later valid median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 3294.8 / 3306.0 | 3655.2 / 3662.1 | 2186.0 / 2209.5 | 2835.2 / 3072.7 | 19.7 / 21.4 |
+| Build tool | 2429.2 / 2344.7 | 577.2 / 534.9 | 1478.8 / 1351.9 | 1217.8 / 1203.6 | 46.0 / 47.6 |
+| KV | 1245.7 / 1242.1 | 99.5 / 91.5 | 667.9 / 667.8 | 674.9 / 732.4 | 24.3 / 24.9 |
+
+The server now checks the syntax of the edited buffers once when several
+importers need new stores. The [importer regression](../../tests/test_lsp_dependencies.py)
+counts that work. The timing comparison shows mixed first-edit results and
+slightly higher later medians in all three projects. It cannot establish a
+general speedup. Opening the formatter and navigating after its first edit
+each took over three seconds on the candidate. Profile those operations
+separately before changing when the server creates a store.
