@@ -50,8 +50,9 @@ is not looked up; one that goes further is a fault. A link to a folder leads to 
 
 ## Persistent page index
 
-The optional `doc_site_index` command runs on native Linux x86-64 and ARM64. Install the SQLite development package
-(`libsqlite3-dev` on Debian and Ubuntu) to build it. The program uses the system `libsqlite3.so.0`.
+The optional `doc_site_index` command runs on native Linux and macOS on x86-64 and ARM64.
+On Linux install the SQLite development package (`libsqlite3-dev` on Debian and Ubuntu).
+On macOS use Clang with the active SDK. Both hosts load the system SQLite library.
 
 ```sh
 ./crank build applications/doc_site/index/main.crk --release --target native -o outputs/doc-site-index
@@ -71,8 +72,8 @@ stores these JSON objects in `pages.metadata` and the original source bytes in `
 the snapshot between refreshes through SQLite.
 
 The index project pins the [SQLite wrapper](../../libraries/sqlite/README.md) and its C input manifest in
-`index/crank.lock`. Crank reports E824 when the development link name is missing or the library has an unexpected
-SONAME. The site generator and its portable tests build independently of SQLite.
+`index/crank.lock`. Crank reports E824 for a missing link input or a mismatch in the ELF SONAME
+or macOS SDK install name. The site generator and its portable tests build independently of SQLite.
 
 ## Markdown
 

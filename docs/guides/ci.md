@@ -397,6 +397,12 @@ The macOS jobs cover the following cases and exclusions.
   These paths change when the output moves. Compare native bytes and
   output digests at the same destination. Staged link receipts use
   published paths for both new and reused objects.
+- The [SQLite workflow](../../.github/workflows/sqlite-macos.yml) also runs the
+  [store](../../applications/sqlite_store/README.md) and [documentation index](../../applications/doc_site/README.md#persistent-page-index)
+  tests on a real macOS runner. It requires the native cases to run without skips.
+  They compare both link receipts with the SDK stub, exercise busy transactions,
+  cleanup and rollback, and check the missing-library diagnostic. The site
+  generator remains independent of the optional index.
 - Both macOS jobs build the [Node directory adapter](../../HOST-ABI.md#node-directory-support-on-macos-and-windows)
   with Apple Clang and the headers from the selected Node installation.
   They load the binary before setting `CRANK_NODE_DIR_ADDON` for the

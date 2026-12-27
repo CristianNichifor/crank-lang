@@ -4,10 +4,11 @@ An optional native command-line store with the same keys, values, and batch form
 [table_store](../table_store/README.md). It uses SQLite for storage and shares portable
 Crank command parsing, line reading, and result formatting with table_store.
 
-Build on Linux x86-64 or ARM64 with the SQLite 3 development library installed
-(`libsqlite3-dev` on Debian or Ubuntu). The [SQLite wrapper](../../libraries/sqlite/README.md)
-requests `libsqlite3.so.0` through its C input manifest, which the app's lock pins. SQLite 3.45.1 was used for the
-tests below.
+Build on Linux or macOS on x86-64 or ARM64. Linux needs SQLite development
+files (`libsqlite3-dev` on Debian or Ubuntu). On macOS use Clang with the
+active SDK, which supplies the SQLite link stub. The project pins the
+[SQLite wrapper and its C input manifest](../../libraries/sqlite/README.md).
+The commands below are the same on both hosts.
 
 ```sh
 ./crank build applications/sqlite_store/main.crk --release --target native -o outputs/sqlite_store

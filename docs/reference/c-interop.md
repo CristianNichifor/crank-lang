@@ -290,7 +290,14 @@ SHA-256. On macOS, `--link-library c` links the active SDK's
 `usr/lib/libSystem.tbd` and records the digest of that stub. Set `SDKROOT`
 to an absolute SDK path or let Crank query `xcrun`. At runtime the program
 loads the system library.
-Worked examples, with `qsort`: `tests/test_c_types.py`.
+See the `qsort` examples in `tests/test_c_types.py`.
+
+A [named collection](../../SPEC.md#c-inputs-of-a-library) can supply system
+libraries through its pinned `c-inputs.toml` on Linux and macOS. For example,
+the [SQLite wrapper](../../libraries/sqlite/README.md) lists the Linux SONAME
+and macOS dylib basename together. Objects and archives in that manifest
+remain Linux-only. The explicit `--foreign-object` option below has its own
+target rules.
 
 ## Native objects and build evidence
 
