@@ -1080,15 +1080,19 @@ class Server:
                     return False
             return True
 
-        found = []
+        found, candidates = [], set()
         for file in _project_files(root):
             path = str(file.resolve())
-            if path in self.last_good or path in self.documents:
+            if path in candidates or path in self.last_good or path in self.documents:
                 continue
+            candidates.add(path)
+            observed = path in texts
             source = current(path)
             if source is None or name not in source:
-                # Do not keep every unrelated source in a large workspace.
-                texts.pop(path, None)
+                # Keep reads already shared by candidates, and discard this
+                # text if it was read only for the spelling check.
+                if not observed:
+                    texts.pop(path)
                 continue
             cached = self.scanned.get(path)
             if (cached is None or cached.program is None
