@@ -51,7 +51,12 @@ left is yours to delete: if `OUT.part` is there already, the tool stops. It refu
 - Dictionaries, the zlib format (RFC 1950) and methods other than deflate are not there.
 
 Compression and expansion each reuse a 64 KiB input buffer through
-`core:io_chunks`. The Linux file test compresses and expands 4 MiB and
+`core:io_chunks`. Each output chunk goes through `core:io_sink.write_all`
+to a borrowed file or standard output. The tool still owns the file and
+syncs and closes it before renaming it. A write failure stops the codec
+immediately, so a later damaged member cannot replace the I/O diagnostic.
+
+The Linux file test compresses and expands 4 MiB and
 40 MiB inputs at level zero under the same 24 MiB address-space limit.
 It compares the restored bytes to the originals. The limit covers the
 whole tool process, including the codec and runtime.
