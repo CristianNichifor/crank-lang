@@ -169,30 +169,36 @@ def check(repo, nightly, pr, pr_checkouts, platforms):
     for run_id in sorted(run_ids):
         record(f"PR run {run_id} checkout", pr_checkouts.get(run_id))
 
-    for platform, expected in PLATFORMS.items():
+    for platform in PLATFORMS:
         run = platforms[platform]
         label = f"{platform} full run"
         record(label, run.get("headSha"))
-        if run.get("workflowName") != f"platforms {platform}":
-            issues.append(f"{label}: wrong or missing workflow name")
-        if run.get("event") not in {"workflow_dispatch", "schedule"}:
-            issues.append(f"{label}: expected a dispatch or scheduled full run")
-        if status(run) != "success":
-            issues.append(f"{label}: {status(run)}")
-        jobs = rows(run.get("jobs"), f"{label} jobs", issues)
-        check_jobs([(str(row.get("name") or "<unnamed>"), row) for row in jobs],
-                   expected, label, issues, optional_skips)
-        for job in jobs:
-            name = str(job.get("name"))
-            if name not in expected or status(job) != "success":
-                continue
-            step_label = f"{label}: {name} steps"
-            steps = rows(job.get("steps"), step_label, issues)
-            required_steps = platform_steps(platform, name)
-            check_jobs([(step["name"], step) for step in steps if str(step.get("name")) in required_steps],
-                       required_steps, step_label, issues, optional_skips)
+        check_platform_jobs(platform, run, issues, optional_skips)
 
     return {"ok": not issues, "revisions": revisions, "issues": issues, "optional_skips": optional_skips}
+
+
+def check_platform_jobs(platform, run, issues, optional_skips):
+    expected = PLATFORMS[platform]
+    label = f"{platform} full run"
+    if run.get("workflowName") != f"platforms {platform}":
+        issues.append(f"{label}: wrong or missing workflow name")
+    if run.get("event") not in {"workflow_dispatch", "schedule"}:
+        issues.append(f"{label}: expected a dispatch or scheduled full run")
+    if status(run) != "success":
+        issues.append(f"{label}: {status(run)}")
+    jobs = rows(run.get("jobs"), f"{label} jobs", issues)
+    check_jobs([(str(row.get("name") or "<unnamed>"), row) for row in jobs],
+               expected, label, issues, optional_skips)
+    for job in jobs:
+        name = str(job.get("name"))
+        if name not in expected or status(job) != "success":
+            continue
+        step_label = f"{label}: {name} steps"
+        steps = rows(job.get("steps"), step_label, issues)
+        required_steps = platform_steps(platform, name)
+        check_jobs([(step["name"], step) for step in steps if str(step.get("name")) in required_steps],
+                   required_steps, step_label, issues, optional_skips)
 
 
 # Pin the evidence by test identity so a deleted or skipped test cannot

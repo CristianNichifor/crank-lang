@@ -22,7 +22,8 @@ bundles must match fresh bytes. The untimed replay checks canonical IR after eac
 --profile-bodies uses its own replay to count and time checker bodies by defining module.
 Without --emit-c, one request ends after ModuleStore.check_modules. Process startup and explicit cyclic
 collection between requests are outside the latency measurements. Instructions are user-space hardware
-counts from perf_event_open. The table shows the smallest count and the median time with its range.
+counts from perf_event_open for the compiler thread. If the event cannot run throughout any request, the
+table omits counts for that tree and project. It shows the smallest complete count and median time with its range.
 
 --base measures a second compiler tree on the same sources at the same path. The trees take turns, in the
 other order in every second round. The ratio of times is that of the two medians of one round.
@@ -30,7 +31,7 @@ other order in every second round. The ratio of times is that of the two medians
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import ctypes
 import gc
 import json
@@ -97,17 +98,49 @@ def prepare(name, folder):
     return {"project": name, "entry": str(entry), "edits": written}
 
 
-def counter():
-    """(read, None), where read() is the user-space instructions of this thread; or (None, the reason)."""
-    number = PERF_EVENT_OPEN.get(platform.machine())
-    if sys.platform != "linux" or number is None: return None, "perf_event_open: only on Linux, x86-64 and ARM64"
-    # Instructions of the hardware, without the kernel and the hypervisor.
-    request = struct.pack("IIQQQQQ", 0, 112, 1, 0, 0, 0, 1 << 5 | 1 << 6).ljust(112, b"\0")
-    opened = ctypes.CDLL(None, use_errno=True).syscall(number, ctypes.c_char_p(request), 0, -1, -1, 0)
-    if opened < 0: return None, f"perf_event_open: {os.strerror(ctypes.get_errno())}"
-    def read(): return struct.unpack("Q", os.read(opened, 8))[0]
-    if read() == 0: return None, "perf_event_open counted no instructions"
-    return read, None
+class InstructionCounter:
+    """User instructions of the compiler thread, only for fully scheduled intervals."""
+
+    def __init__(self):
+        self.fd = None
+        self.unavailable = None
+        number = PERF_EVENT_OPEN.get(platform.machine())
+        if sys.platform != "linux" or number is None:
+            self.unavailable = "perf_event_open: only on Linux, x86-64 and ARM64"
+            return
+        # PERF_COUNT_HW_INSTRUCTIONS, excluding kernel and hypervisor. Include
+        # PERF_FORMAT_TOTAL_TIME_ENABLED and PERF_FORMAT_TOTAL_TIME_RUNNING.
+        request = struct.pack("IIQQQQQ", 0, 112, 1, 0, 0, 3, 1 << 5 | 1 << 6).ljust(112, b"\0")
+        opened = ctypes.CDLL(None, use_errno=True).syscall(number, ctypes.c_char_p(request), 0, -1, -1, 0)
+        if opened < 0:
+            self.unavailable = f"perf_event_open: {os.strerror(ctypes.get_errno())}"
+        else:
+            self.fd = opened
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def snapshot(self):
+        if self.unavailable:
+            return None
+        try:
+            return struct.unpack("QQQ", os.read(self.fd, 24))
+        except (OSError, struct.error) as error:
+            self.unavailable = f"perf_event_open read: {error}"
+            return None
+
+    def record(self, samples, before, after):
+        if before is None or after is None:
+            return
+        count, enabled, running = (a - b for a, b in zip(after, before, strict=True))
+        if enabled <= 0 or enabled != running:
+            self.unavailable = "perf_event_open counter did not run throughout the request"
+        elif count <= 0:
+            self.unavailable = "perf_event_open counted no instructions"
+        else:
+            samples.append(count)
 
 
 def shown(diagnostics):
@@ -194,7 +227,6 @@ def measure(config):
     from crank_lang.incremental.module_store import ModuleStore
 
     entry, edits, samples = Path(config["entry"]), config["edits"], config["samples"]
-    read, unavailable = counter()
     requests, answers, failures = {}, {}, []  # answers: state of the files -> [(request, warnings), ...]
 
     # --collection off: a request runs as the `crank` command does, without cyclic collection.
@@ -233,9 +265,9 @@ def measure(config):
         was_enabled = gc.isenabled()
         if not collects: gc.disable()
         try:
-            before, began = read and read(), time.perf_counter_ns()
+            before, began = counter.snapshot(), time.perf_counter_ns()
             found, result = request(store)
-            ended, after = time.perf_counter_ns(), read and read()
+            ended, after = time.perf_counter_ns(), counter.snapshot()
             # Reclaim cycles left by this request before re-enabling automatic collection.
             collection_start = time.perf_counter_ns()
             gc.collect()
@@ -244,7 +276,7 @@ def measure(config):
             if was_enabled: gc.enable()
         row = requests.setdefault(label, {"instructions": [], "ms": [], "collection_ms": [],
                                           "rechecked": [], "modules": len(store.modules)})
-        if read: row["instructions"].append(after - before)
+        counter.record(row["instructions"], before, after)
         row["ms"].append((ended - began) / 1e6)
         row["collection_ms"].append(collected / 1e6)
         rechecked(found, label, row, edited)
@@ -255,15 +287,21 @@ def measure(config):
         if names not in row["rechecked"]: row["rechecked"].append(names)
         if edited is not None and edited not in names: failures.append(f"{label}: {edited} was not checked again")
 
-    for _ in range(samples):
-        store = new()
-        ask(store, COLD, "original")
-    for _ in range(samples): ask(store, NO_CHANGE, "original")
-    for edit in edits:
+    with closing(InstructionCounter()) as counter:
         for _ in range(samples):
-            for text, state in (("new", edit["name"]), ("old", "original")):
-                write(edit, text)
-                ask(store, edit["name"], state, edit["file"])
+            store = new()
+            ask(store, COLD, "original")
+        for _ in range(samples): ask(store, NO_CHANGE, "original")
+        for edit in edits:
+            for _ in range(samples):
+                for text, state in (("new", edit["name"]), ("old", "original")):
+                    write(edit, text)
+                    ask(store, edit["name"], state, edit["file"])
+    unavailable = counter.unavailable
+    if unavailable:
+        # Never compare a subset of a round with a complete round.
+        for row in requests.values():
+            row["instructions"].clear()
 
     gc.collect()
     tracemalloc.start()
@@ -426,7 +464,7 @@ def summary(results, label):
     """One request over all rounds of one tree."""
     rows = [result["requests"][label] for result in results]
     counts, times = ([value for row in rows for value in row[key]] for key in ("instructions", "ms"))
-    return {"instructions": min(counts) if counts else None, "ms": median(times), "ms_range": (min(times), max(times)),
+    return {"instructions": min(counts) if len(counts) == len(times) and counts else None, "ms": median(times), "ms_range": (min(times), max(times)),
             "rechecked": max((names for row in rows for names in row["rechecked"]), key=len), "modules": rows[0]["modules"]}
 
 

@@ -210,6 +210,44 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 `scripts/ci_requirements.txt`; pip must refuse source builds or unmatched wheels.
 [Wasmtime release metadata](https://pypi.org/pypi/wasmtime/51.0.0/json)
 
+## Refresh platform evidence for one dev commit
+
+After the push checks finish, use three manual workflows on the same
+`dev` revision. Manual Linux runs execute every phase even when the push
+reused results. Wait for the runs to finish before merging another change
+to `dev`, since a push can cancel the Linux run.
+
+```sh
+git fetch origin dev
+revision=$(git rev-parse origin/dev)
+gh workflow run correctness.yml --ref dev
+gh workflow run platforms-macos.yml --ref dev
+gh workflow run platforms-windows.yml --ref dev
+gh run list --commit "$revision" --event workflow_dispatch
+```
+
+Use the three run IDs from that list. From a clean checkout at
+`$revision`, run the following with GitHub CLI access to Actions and
+the project’s Python environment. Write the report outside the checkout.
+
+```sh
+python3 scripts/ci_host_evidence.py --linux "$linux_run" --macos "$macos_run" \
+  --windows "$windows_run" > ../host-evidence.json
+```
+
+The command downloads job logs and artifacts to temporary storage. Run it
+within the 14-day artifact retention period. It checks the workflow results,
+checkout commits and archive digests. It verifies Linux receipts against
+local test discovery without executing tests, and checks macOS and Windows
+JUnit results and corpus runs. If a Linux shard needs a retry, rerun the
+entire Linux workflow so all its receipts have one attempt number.
+
+Check the exit status and the JSON `ok` field. The report lists workflow
+links, tool versions and exclusions by job. Review the skip reasons before
+drawing conclusions about coverage. This covers Linux x86-64 and AArch64,
+the two macOS shards and the full Windows x86-64 workflow. The separate
+Windows ARM64 probe and any release qualification remain outside its scope.
+
 ## macOS and Windows
 
 `.github/workflows/platforms-macos.yml` and `platforms-windows.yml` build

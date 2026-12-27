@@ -1,5 +1,7 @@
 """Small report fixtures for the CI evidence runner, without compiler workers."""
+import struct
 import unittest
+from unittest.mock import patch
 
 from tools.bench import private_edit_evidence as evidence
 
@@ -54,6 +56,47 @@ class StressEvidenceTests(unittest.TestCase):
                       evidence.stress_evidence(report, saved, worker, 4)[1])
 
 
+class InstructionCounterTests(unittest.TestCase):
+    def counter(self):
+        bench = evidence.private
+        with (patch.object(bench.sys, "platform", "linux"), patch.object(bench.platform, "machine", return_value="x86_64"),
+              patch.object(bench.ctypes, "CDLL") as library):
+            library.return_value.syscall.return_value = 901
+            return bench.InstructionCounter()
+
+    def test_instruction_interval_and_descriptor(self):
+        counter = self.counter()
+        samples = []
+        snapshots = [struct.pack("QQQ", *row) for row in ((10, 9, 8), (140, 49, 48))]
+        with patch.object(evidence.private.os, "read", side_effect=snapshots):
+            counter.record(samples, counter.snapshot(), counter.snapshot())
+        self.assertEqual(samples, [130])
+        self.assertIsNone(counter.unavailable)
+        with patch.object(evidence.private.os, "close") as close:
+            counter.close()
+            close.assert_called_once_with(901)
+
+    def test_missing_and_partial_intervals(self):
+        for result in (b"", OSError("read failed")):
+            counter = self.counter()
+            with patch.object(evidence.private.os, "read", side_effect=[result]):
+                self.assertIsNone(counter.snapshot())
+                self.assertIn("read", counter.unavailable)
+        for end in ((100, 8, 4), (100, 0, 0), (0, 8, 8)):
+            counter = self.counter()
+            counts = []
+            counter.record(counts, (0, 0, 0), end)
+            self.assertTrue(counter.unavailable)
+            self.assertFalse(counts)
+
+    def test_incomplete_round_omits_summary_counts(self):
+        row = {"ms": [2], "instructions": [100], "modules": 1, "rechecked": [[]]}
+        rounds = [{"requests": {"body": row}}, {"requests": {"body": {**row, "instructions": []}}}]
+        summary = evidence.private.summary(rounds, "body")
+        self.assertIsNone(summary["instructions"])
+        self.assertEqual(summary["ms"], 2)
+
+
 class KVEvidenceTests(unittest.TestCase):
     def test_target_is_observed_and_both_directions_are_required(self):
         requests = {"cold": {"ms": [350]}, "no change": {"ms": [150]},
@@ -68,6 +111,20 @@ class KVEvidenceTests(unittest.TestCase):
         self.assertEqual(kv["store_median_ms"], 220)
         self.assertEqual(kv["store_range_ms"], [210, 230])
         self.assertEqual(kv["target_ms"], 200)
+        self.assertIsNone(kv["compiler_instructions"])
+        for row in requests.values():
+            row["instructions"] = [100, 201][:len(row["ms"])]
+        kv, failures = evidence.kv_evidence(report, samples=1, rounds=1)
+        self.assertFalse(failures)
+        self.assertEqual(kv["compiler_instructions"]["store.crk"],
+                         {"samples": 2, "min": 100, "median": 150.5, "max": 201})
+        record = {"schedule_sha256": "fixture", "steps": 0, "module_peak_kib": None, "cycles": [], "failures": []}
+        self.assertIn("| store.crk | 2 | 100 | 150.5 | 201 |", evidence.describe({**record, "kv": kv}))
+        worker["counter_unavailable"] = "denied"
+        kv, failures = evidence.kv_evidence(report, samples=1, rounds=1)
+        self.assertFalse(failures)
+        self.assertIsNone(kv["compiler_instructions"])
+        self.assertIn("Round 1 reported denied", evidence.describe({**record, "kv": kv}))
         requests["store.crk"]["ms"].pop()
         memory["by_edit"]["store.crk"].pop("old")
         worker["answers_compared"] -= 1
