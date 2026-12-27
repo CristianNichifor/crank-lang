@@ -5,19 +5,18 @@ the compiler-style pipeline, the self-hosted lexer and parser, and one module
 of records, owning enums, generic data and a generic function. It is pinned by
 ``WORKLOAD_SHA256``; scripted edits are applied to a private copy.
 
-Each worker process holds one ``CEmissionSession`` and walks the scenarios in
-order. The ``session`` arm disables whole-bundle reuse so unchanged requests
-measure per-function reuse; the ``session+bundle`` arm is the default session. Every request is compared with a fresh stable compile plus C emission
-of the same source state, and a differing bundle fails the run. Bundles embed
-source paths, so they are compared within a worker only. Timings are
-paired within a worker and alternate which side runs first between rounds.
-One extra worker per arm records compiler phases and reuse counters without
-contributing timings.
+Each worker process walks the same scenarios in order with one persistent
+compiler session. The legacy ``session`` arm disables whole-bundle reuse and
+``session+bundle`` enables it. The ``module`` arm uses the module compiler.
+Every request is compared with a fresh stable compile plus C emission of the
+same source state. Bundles embed source paths, so comparisons are made within
+a worker. Runs alternate arm order between rounds and pair order between
+scenarios. One extra worker per arm profiles compiler phases and reuse.
 
     python3 tools/bench/benchmark_edit_reuse.py --output-dir outputs/edit-reuse --rounds 3
 
-This compares ``CEmissionSession.emit`` with compile plus C emission inside a
-warmed process. It excludes process start, native compilation and linking.
+Timings cover compilation and C emission in a warmed process. They exclude
+process start, native compilation and linking.
 """
 from __future__ import annotations
 
@@ -40,6 +39,7 @@ WORKLOAD_SHA256 = "cdf675c9ae42dca974b056fefb72ec79c33cbb324ce431d802f44ff3792d5
 FORMAT = "unified.edit-reuse-benchmark.v2"
 # Arm name -> CEmissionSession(reuse_unchanged_bundle=...).
 ARMS = {"session": False, "session+bundle": True}
+MEASUREMENT_ARMS = (*ARMS, "module")
 SCENARIOS = ("cold", "unchanged", "scalar-leaf-body", "leaf-body", "unchanged-after-edit",
              "interface", "layout", "generic-body")
 # (file, old, new) replacements; each old text must occur exactly once.
@@ -161,7 +161,16 @@ def run_worker(config):
     work = Path(config["work_dir"])
     entry = prepare(work / "workload")
     profile = config["mode"] == "profile"
-    session = CEmissionSession(reuse_unchanged_bundle=ARMS[config["arm"]])
+    arm = config["arm"]
+    if arm == "module":
+        from tools.bench.module_edit import ModuleEditSession
+        session = ModuleEditSession()
+        emit = session.emit
+    else:
+        session = CEmissionSession(reuse_unchanged_bundle=ARMS[arm])
+
+        def emit(entry):
+            return session.emit(entry, profile="hosted")
     samples = []
 
     def fresh():
@@ -181,7 +190,7 @@ def run_worker(config):
             profiler.__enter__()
         try:
             started = time.perf_counter_ns()
-            emission = session.emit(entry, profile="hosted")
+            emission = emit(entry)
             duration = time.perf_counter_ns() - started
         finally:
             if profiler is not None:
@@ -202,29 +211,32 @@ def run_worker(config):
                 session_ns, actual, emission, profiler = candidate(scenario)
                 fresh_ns, expected, ir = fresh()
             if actual != expected:
-                raise ValueError(f"{scenario}: session bundle differs from a fresh compile")
+                raise ValueError(f"{arm}/{scenario}: emitted bundle differs from a fresh compile")
             if inventory(work / "workload") != sources:
                 raise ValueError(f"{scenario}: source changed during measurement")
             sample = {"scenario": scenario, "fresh_ns": fresh_ns, "session_ns": session_ns,
                       "emitted_bundle_sha256": actual, "sources": sources,
                       "functions": len(ir.functions),
-                      "function_entries": len(session._functions._entries),
                       "c_bodies_reused": emission.body_hits,
                       "c_bodies_emitted": emission.eligible_bodies_emitted,
                       "bundle_reused": emission.bundle_reused}
-            # Concrete body checks run and skipped; ownership counts match them.
-            # A reused bundle stages no function, so it checks none.
-            sample["rechecks_run"], sample["rechecks_skipped"] = (
-                (0, 0) if emission.bundle_reused
-                else session._functions._entries.work[:2])
+            if arm == "module":
+                sample["module_stats"] = {
+                    name: session.stats[name] for name in ("fallback", "checked", "reused")}
+            else:
+                entries = session._functions._entries
+                sample["function_entries"] = len(entries)
+                # A bundle hit stages no functions. Its published graph still
+                # describes the previous request and is excluded here.
+                sample["rechecks_run"], sample["rechecks_skipped"] = (
+                    (0, 0) if emission.bundle_reused else entries.work[:2])
+                if profiler is not None:
+                    sample["dependency_queries"] = (
+                        None if emission.bundle_reused else asdict(session._functions.query_stats))
+                    sample["eligibility"] = _eligibility(ir, entries)
             if profiler is not None:
-                # A bundle hit bypasses staging. Its published graph still
-                # describes the previous request and must not be counted again.
-                sample["dependency_queries"] = (
-                    None if emission.bundle_reused else asdict(session._functions.query_stats))
                 sample["phases"] = _phases(profiler, session_ns)
                 sample["counters"] = dict(profiler.counters)
-                sample["eligibility"] = _eligibility(ir, session._functions._entries)
             samples.append(sample)
             del ir, emission
     finally:
@@ -254,13 +266,13 @@ def run(destination, *, rounds=3):
                             capture_output=True, text=True).stdout
     revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT,
                               capture_output=True, text=True).stdout.strip()
-    # Rounds alternate the arm order so neither arm always runs warmer.
-    workers = {arm: [] for arm in ARMS}
+    # Reverse the arm order on alternating rounds.
+    workers = {arm: [] for arm in MEASUREMENT_ARMS}
     for index in range(rounds):
-        for arm in (tuple(ARMS) if index % 2 == 0 else tuple(reversed(ARMS))):
+        for arm in (MEASUREMENT_ARMS if index % 2 == 0 else reversed(MEASUREMENT_ARMS)):
             workers[arm].append(_launch(destination, arm, "measure", index))
     summary = {}
-    for arm in ARMS:
+    for arm in MEASUREMENT_ARMS:
         profiled_worker = _launch(destination, arm, "profile", 0)
         rows = summary[arm] = {}
         for index, scenario in enumerate(SCENARIOS):
@@ -274,9 +286,15 @@ def run(destination, *, rounds=3):
                 "session_median_ns": statistics.median(session) if session else None,
                 "pair_ratios": [s / f for s, f in zip(session, fresh)],
                 **{name: profiled[name] for name in (
-                    "functions", "function_entries", "c_bodies_reused", "c_bodies_emitted",
-                    "bundle_reused", "rechecks_run", "rechecks_skipped",
-                    "phases", "counters", "eligibility", "dependency_queries")}}
+                    "functions", "c_bodies_reused", "c_bodies_emitted",
+                    "bundle_reused", "phases", "counters")}}
+            if arm == "module":
+                rows[scenario]["module_stats"] = profiled["module_stats"]
+                rows[scenario]["module_stats_by_round"] = [sample["module_stats"] for sample in timed]
+            else:
+                rows[scenario].update({name: profiled[name] for name in (
+                    "function_entries", "rechecks_run", "rechecks_skipped",
+                    "eligibility", "dependency_queries")})
     report = {"format": FORMAT, "revision": revision, "git_status": status,
               "workload_sha256": WORKLOAD_SHA256, "rounds": rounds,
               "workload": {"files": len(inventory(WORKLOAD)),
@@ -299,35 +317,47 @@ def render(report):
              f"{' (dirty checkout)' if report['git_status'] else ''}; workload "
              f"`{report['workload_sha256'][:12]}`, {workload['files']} files, "
              f"{workload['lines']} lines; {report['rounds']} paired rounds.",
-             "Compile plus C emission in a warmed process; every session bundle "
+             "Compile plus C emission in a warmed process; every emitted bundle "
              "matched a fresh compile.", ""]
     for arm, scenarios in report["summary"].items():
-        lines += [f"## Arm `{arm}`", "",
-                  "| Scenario | Fresh ms | Session ms | Session / fresh pairs | Functions | "
-                  "Entries | C bodies reused / emitted | Rechecks run / skipped | "
-                  "Bundle reused |",
-                  "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |"]
-        for scenario, row in scenarios.items():
-            ratios = ", ".join(f"{ratio:.2f}" for ratio in row["pair_ratios"])
-            lines.append(
-                f"| {scenario} | {_ms(row['fresh_median_ns'])} | "
-                f"{_ms(row['session_median_ns'])} | {ratios} | {row['functions']} | "
-                f"{row['function_entries']} | {row['c_bodies_reused']} / "
-                f"{row['c_bodies_emitted']} | {row['rechecks_run']} / "
-                f"{row['rechecks_skipped']} | {'yes' if row['bundle_reused'] else 'no'} |")
-        lines += ["", "### Checked dependencies", "",
-                  "A dash means a whole-bundle hit bypassed the graph.", "",
-                  "| Scenario | Demanded | Local facts unchanged / changed | Dirty | Summaries reused / built |",
-                  "| --- | ---: | ---: | ---: | ---: |"]
-        for scenario, row in scenarios.items():
-            queries = row["dependency_queries"]
-            if queries is None:
-                lines.append(f"| {scenario} | - | - | - | - |")
-            else:
-                lines.append(f"| {scenario} | {queries['demanded']} | "
-                             f"{queries['unchanged']} / {queries['changed']} | "
-                             f"{queries['dirty']} | "
-                             f"{queries['summaries_reused']} / {queries['summaries_built']} |")
+        lines += [f"## Arm `{arm}`", ""]
+        if arm == "module":
+            lines += ["| Scenario | Fresh ms | Module ms | Module / fresh pairs | Functions | "
+                      "Modules checked / reused | Fallback |",
+                      "| --- | ---: | ---: | --- | ---: | ---: | --- |"]
+            for scenario, row in scenarios.items():
+                ratios = ", ".join(f"{ratio:.2f}" for ratio in row["pair_ratios"])
+                stats = row["module_stats"]
+                lines.append(
+                    f"| {scenario} | {_ms(row['fresh_median_ns'])} | "
+                    f"{_ms(row['session_median_ns'])} | {ratios} | {row['functions']} | "
+                    f"{stats['checked']} / {stats['reused']} | {stats['fallback'] or '—'} |")
+        else:
+            lines += ["| Scenario | Fresh ms | Session ms | Session / fresh pairs | Functions | "
+                      "Entries | C bodies reused / emitted | Rechecks run / skipped | "
+                      "Bundle reused |",
+                      "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |"]
+            for scenario, row in scenarios.items():
+                ratios = ", ".join(f"{ratio:.2f}" for ratio in row["pair_ratios"])
+                lines.append(
+                    f"| {scenario} | {_ms(row['fresh_median_ns'])} | "
+                    f"{_ms(row['session_median_ns'])} | {ratios} | {row['functions']} | "
+                    f"{row['function_entries']} | {row['c_bodies_reused']} / "
+                    f"{row['c_bodies_emitted']} | {row['rechecks_run']} / "
+                    f"{row['rechecks_skipped']} | {'yes' if row['bundle_reused'] else 'no'} |")
+            lines += ["", "### Checked dependencies", "",
+                      "A dash means a whole-bundle hit bypassed the graph.", "",
+                      "| Scenario | Demanded | Local facts unchanged / changed | Dirty | Summaries reused / built |",
+                      "| --- | ---: | ---: | ---: | ---: |"]
+            for scenario, row in scenarios.items():
+                queries = row["dependency_queries"]
+                if queries is None:
+                    lines.append(f"| {scenario} | - | - | - | - |")
+                else:
+                    lines.append(f"| {scenario} | {queries['demanded']} | "
+                                 f"{queries['unchanged']} / {queries['changed']} | "
+                                 f"{queries['dirty']} | "
+                                 f"{queries['summaries_reused']} / {queries['summaries_built']} |")
         names = []
         for row in scenarios.values():
             names += [name for name in row["phases"] if name not in names]
