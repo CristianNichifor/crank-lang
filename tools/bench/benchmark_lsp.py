@@ -13,7 +13,9 @@ valid edit, an invalid edit and a repair in an imported module.
     python3 tools/bench/benchmark_lsp.py --projects --samples 3 --output outputs/lsp-projects.json
 
 The project report groups diagnostic latency by edit kind and records the
-samples, median and nearest-rank p95 for each. Definition, references and the
+samples, median and nearest-rank p95 for each, with the first sample and
+statistics for later samples reported separately. Open and navigation latency
+are reported separately from diagnostics. Definition, references and the
 full published diagnostic state must match a fresh whole analysis at every
 step, including after closing an invalid buffer. The navigation requests and
 oracle checks are outside the timed interval. A parity failure exits nonzero.
@@ -221,8 +223,11 @@ def fresh_answers(initialize, documents, navigation):
 
 def require_parity(client, navigation, expected, label):
     diagnostics, answers = expected
+    navigation_seconds = 0.0
     for method in NAVIGATION:
+        start = time.perf_counter()
         response = client.request(method, navigation)
+        navigation_seconds += time.perf_counter() - start
         if "error" in response:
             raise AssertionError(f"{label}: {method} failed: {response['error']}")
         if response["result"] != answers[method]:
@@ -233,14 +238,21 @@ def require_parity(client, navigation, expected, label):
     found = active_diagnostics(client.published)
     if found != diagnostics:
         raise AssertionError(f"{label}: diagnostics differ from fresh analysis: {found!r} != {diagnostics!r}")
+    return navigation_seconds
 
 
-def timing_summary(timings):
+def distribution(timings):
     milliseconds = sorted(seconds * 1000 for seconds in timings)
-    return {"samples": len(milliseconds),
-            "median_ms": round(statistics.median(milliseconds), 3),
-            "p95_ms": round(milliseconds[ceil(0.95 * len(milliseconds)) - 1], 3),
-            "edits_ms": [round(seconds * 1000, 3) for seconds in timings]}
+    count = len(milliseconds)
+    return {"samples": count,
+            "median_ms": round(statistics.median(milliseconds), 3) if count else None,
+            "p95_ms": round(milliseconds[ceil(0.95 * count) - 1], 3) if count else None}
+
+
+def timing_summary(timings, *, series="edits_ms"):
+    samples = [round(seconds * 1000, 3) for seconds in timings]
+    return {**distribution(timings), series: samples, "first_ms": samples[0],
+            "later": distribution(timings[1:])}
 
 
 def replay_project(workload, edited_name, anchor, samples, timeout):
@@ -280,16 +292,19 @@ def replay_project(workload, edited_name, anchor, samples, timeout):
         raise AssertionError(f"{workload.name}: valid edit must move the definition")
 
     timings = {kind: [] for kind in edits}
+    navigation_timings = {kind: [] for kind in edits}
     client = Client(timeout=timeout)
     try:
         initialized = client.request("initialize", initialize)
         if "error" in initialized:
             raise AssertionError(initialized["error"])
         client.notify("initialized", {})
+        start = time.perf_counter()
         for document in (entry_document, open_document(edited_uri, original)):
             client.notify("textDocument/didOpen", document)
             client.diagnostics_for(document["textDocument"]["uri"])
-        require_parity(client, navigation, expected["repair"], f"{workload.name} open")
+        open_seconds = time.perf_counter() - start
+        open_navigation_seconds = require_parity(client, navigation, expected["repair"], f"{workload.name} open")
         version = 1
         for sample in range(1, samples + 1):
             for kind, text in edits.items():
@@ -301,7 +316,8 @@ def replay_project(workload, edited_name, anchor, samples, timeout):
                 })
                 client.diagnostics_for(edited_uri)
                 timings[kind].append(time.perf_counter() - start)
-                require_parity(client, navigation, expected[kind], f"{workload.name} round {sample} {kind}")
+                navigation_timings[kind].append(
+                    require_parity(client, navigation, expected[kind], f"{workload.name} round {sample} {kind}"))
         # Close with an invalid unsaved buffer so the final check exercises
         # reverting to disk as well as an explicit repair.
         client.notify("textDocument/didChange", {
@@ -318,7 +334,11 @@ def replay_project(workload, edited_name, anchor, samples, timeout):
     if exit_code:
         raise AssertionError(f"{workload.name}: language server exited with {exit_code}")
     return {"edited_file": edited_name, "parity": "passed",
+            "open_ms": round(open_seconds * 1000, 3),
+            "open_navigation_ms": round(open_navigation_seconds * 1000, 3),
             **{kind: timing_summary(values) for kind, values in timings.items()},
+            "navigation": {kind: timing_summary(values, series="requests_ms")
+                           for kind, values in navigation_timings.items()},
             "server_exit": exit_code}
 
 

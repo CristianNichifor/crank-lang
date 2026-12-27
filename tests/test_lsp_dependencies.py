@@ -64,6 +64,42 @@ class EditorDependencies(unittest.TestCase):
         self.compare_fresh(False)
         self.assertIs(self.server.analyses[str(self.other)], unrelated)
 
+    def test_cold_stores_share_the_edited_buffer_preflight(self):
+        for file in (self.main, self.middle, self.leaf):
+            self.notify(file)
+        self.assertEqual(self.server.stores.held, {})
+
+        source = self.leaf.read_text()
+        definition = {"method": "textDocument/definition", "params": {
+            "textDocument": {"uri": uri_from_path(self.middle)},
+            "position": {"line": 0, "character": 14}}}
+
+        def compare_definition():
+            fresh = Server(io.BytesIO(), stores=0)
+            fresh.documents.update(self.server.documents)
+            expected = fresh.handle(definition)
+            self.assertTrue(expected)
+            self.assertEqual(self.server.handle(definition), expected)
+            self.assertTrue(all(not diagnostics for entry in self.server.published.values()
+                                for diagnostics in entry.values()))
+
+        with patch.object(self.server, "_parses", wraps=self.server._parses) as preflight:
+            self.notify(self.leaf, "didChange", "pub fn value(\n")
+            preflight.assert_called_once_with(str(self.leaf))
+            self.assertEqual(self.server.stores.held, {})
+            self.compare_fresh(True)
+            preflight.reset_mock()
+
+            self.notify(self.leaf, "didChange", "\n" + source)
+            preflight.assert_called_once_with(str(self.leaf))
+            self.assertEqual(set(self.server.stores.held), {str(self.main), str(self.middle), str(self.leaf)})
+            compare_definition()
+            preflight.reset_mock()
+
+            self.notify(self.leaf, "didChange", source)
+            preflight.assert_not_called()
+            compare_definition()
+
     def test_full_buffer_import_edits_publish_current_diagnostics_and_related_ranges(self):
         self.server.related_information = True
         main, middle, leaf = map(uri_from_path, (self.main, self.middle, self.leaf))
