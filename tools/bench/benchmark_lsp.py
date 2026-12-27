@@ -6,11 +6,24 @@ wall time from writing didChange to reading its publishDiagnostics for the
 edited document, so it includes JSON-RPC framing and pipe transfer.
 
     python3 tools/bench/benchmark_lsp.py --samples 20 --output outputs/lsp-latency.json
+
+Opt in to replay three application projects. Each sample is a round with a
+valid edit, an invalid edit and a repair in an imported module.
+
+    python3 tools/bench/benchmark_lsp.py --projects --samples 3 --output outputs/lsp-projects.json
+
+The project report groups diagnostic latency by edit kind and records the
+samples, median and nearest-rank p95 for each. Definition, references and the
+full published diagnostic state must match a fresh whole analysis at every
+step, including after closing an invalid buffer. The navigation requests and
+oracle checks are outside the timed interval. A parity failure exits nonzero.
 """
 from __future__ import annotations
 
 import argparse
+import io
 import json
+from math import ceil
 from pathlib import Path
 from queue import Empty, Queue
 import shutil
@@ -28,6 +41,22 @@ CLEAN = "fn evaluated(nodes: []Node) -> Error!u64 { return (try evaluate(nodes))
 BROKEN = "fn evaluated(nodes: []Node) -> Error!u64 { return (try evaluate(nodes)) + true }"
 
 
+# These project-root imports are editable. Named collection modules are pinned
+# by the applications' lockfiles, which the copies retain.
+PROJECTS = {
+    "formatter": ("options.crk", "options.parse("),
+    "build_tool": ("messages.crk", "messages.add("),
+    "kv": ("commands.crk", "commands.from_line("),
+}
+NAVIGATION = ("textDocument/definition", "textDocument/references")
+
+
+def remember_diagnostics(message, published):
+    if message.get("method") == "textDocument/publishDiagnostics":
+        params = message["params"]
+        published[params["uri"]] = params["diagnostics"]
+
+
 class Client:
     """Minimal scripted JSON-RPC client over the server's stdio."""
     def __init__(self, cwd=ROOT, timeout=30):
@@ -36,6 +65,7 @@ class Client:
         self.next_id = 0
         self.timeout = timeout
         self.messages = Queue()
+        self.published = {}
         self.reader = threading.Thread(target=self._receive, daemon=True)
         self.reader.start()
 
@@ -80,6 +110,7 @@ class Client:
                 break
             if isinstance(message, Exception):
                 raise message
+            remember_diagnostics(message, self.published)
             if matches(message):
                 return message
         raise TimeoutError(f"LSP server did not send {description} in {self.timeout} s")
@@ -163,12 +194,157 @@ def measure(samples):
             "edits_ms": [round(t, 3) for t in milliseconds], "server_exit": exit_code}
 
 
+def open_document(uri, text):
+    return {"textDocument": {"uri": uri, "languageId": "crank", "version": 1, "text": text}}
+
+
+def active_diagnostics(published):
+    return {uri: items for uri, items in published.items() if items}
+
+
+def fresh_answers(initialize, documents, navigation):
+    from crank_lang.tooling.lsp_server import Server, read_message
+
+    output = io.BytesIO()
+    server = Server(output, stores=0)
+    server.handle({"method": "initialize", "params": initialize})
+    for document in documents:
+        server.handle({"method": "textDocument/didOpen", "params": document})
+    answers = {method: server.handle({"method": method, "params": navigation})
+               for method in NAVIGATION}
+    output.seek(0)
+    published = {}
+    for message in iter(lambda: read_message(output), None):
+        remember_diagnostics(message, published)
+    return active_diagnostics(published), answers
+
+
+def require_parity(client, navigation, expected, label):
+    diagnostics, answers = expected
+    for method in NAVIGATION:
+        response = client.request(method, navigation)
+        if "error" in response:
+            raise AssertionError(f"{label}: {method} failed: {response['error']}")
+        if response["result"] != answers[method]:
+            raise AssertionError(f"{label}: {method} differs from fresh analysis: "
+                                 f"{response['result']!r} != {answers[method]!r}")
+    # The replies arrive after every diagnostic notification for the edit,
+    # including diagnostics in files other than the one the client changed.
+    found = active_diagnostics(client.published)
+    if found != diagnostics:
+        raise AssertionError(f"{label}: diagnostics differ from fresh analysis: {found!r} != {diagnostics!r}")
+
+
+def timing_summary(timings):
+    milliseconds = sorted(seconds * 1000 for seconds in timings)
+    return {"samples": len(milliseconds),
+            "median_ms": round(statistics.median(milliseconds), 3),
+            "p95_ms": round(milliseconds[ceil(0.95 * len(milliseconds)) - 1], 3),
+            "edits_ms": [round(seconds * 1000, 3) for seconds in timings]}
+
+
+def replay_project(workload, edited_name, anchor, samples, timeout):
+    from crank_lang.tooling.lsp_server import LineIndex, uri_from_path
+
+    entry, edited = workload / "main.crk", workload / edited_name
+    entry_text, original = entry.read_text(), edited.read_text()
+    entry_uri, edited_uri = map(uri_from_path, (entry, edited))
+    entry_document = open_document(entry_uri, entry_text)
+    navigation = {"textDocument": {"uri": entry_uri},
+                  "position": LineIndex(entry_text).position(
+                      entry_text.index(anchor) + anchor.rindex(".") + 1, "utf-16"),
+                  "context": {"includeDeclaration": True}}
+    initialize = {"processId": None, "rootUri": uri_from_path(workload),
+                  "capabilities": {"textDocument": {"publishDiagnostics": {"relatedInformation": True}}}}
+    moved = "// Move the declaration in the editor.\n\n" + original
+    edits = {"valid": moved, "invalid": moved + "\nfn unfinished(\n", "repair": original}
+
+    # Every round applies the same texts. Compute each whole-analysis answer
+    # once, away from the timed client's process.
+    expected = {kind: fresh_answers(initialize, (entry_document, open_document(edited_uri, text)), navigation)
+                for kind, text in edits.items()}
+    closed = fresh_answers(initialize, (entry_document,), navigation)
+    for kind, (diagnostics, answers) in {**expected, "close": closed}.items():
+        if kind == "invalid":
+            if edited_uri not in diagnostics or any(answers.values()):
+                raise AssertionError(f"{workload.name}: invalid edit must break the imported module and navigation")
+        else:
+            definition = answers["textDocument/definition"]
+            references = answers["textDocument/references"] or []
+            if (diagnostics or not definition or definition[0]["uri"] != edited_uri
+                    or definition[0] not in references
+                    or not any(site["uri"] == entry_uri for site in references)):
+                raise AssertionError(f"{workload.name}: {kind} must resolve to {edited_name} and its uses "
+                                     "without diagnostics")
+    if expected["valid"][1]["textDocument/definition"] == expected["repair"][1]["textDocument/definition"]:
+        raise AssertionError(f"{workload.name}: valid edit must move the definition")
+
+    timings = {kind: [] for kind in edits}
+    client = Client(timeout=timeout)
+    try:
+        initialized = client.request("initialize", initialize)
+        if "error" in initialized:
+            raise AssertionError(initialized["error"])
+        client.notify("initialized", {})
+        for document in (entry_document, open_document(edited_uri, original)):
+            client.notify("textDocument/didOpen", document)
+            client.diagnostics_for(document["textDocument"]["uri"])
+        require_parity(client, navigation, expected["repair"], f"{workload.name} open")
+        version = 1
+        for sample in range(1, samples + 1):
+            for kind, text in edits.items():
+                version += 1
+                start = time.perf_counter()
+                client.notify("textDocument/didChange", {
+                    "textDocument": {"uri": edited_uri, "version": version},
+                    "contentChanges": [{"text": text}],
+                })
+                client.diagnostics_for(edited_uri)
+                timings[kind].append(time.perf_counter() - start)
+                require_parity(client, navigation, expected[kind], f"{workload.name} round {sample} {kind}")
+        # Close with an invalid unsaved buffer so the final check exercises
+        # reverting to disk as well as an explicit repair.
+        client.notify("textDocument/didChange", {
+            "textDocument": {"uri": edited_uri, "version": version + 1},
+            "contentChanges": [{"text": edits["invalid"]}],
+        })
+        client.diagnostics_for(edited_uri)
+        require_parity(client, navigation, expected["invalid"], f"{workload.name} before close")
+        client.notify("textDocument/didClose", {"textDocument": {"uri": edited_uri}})
+        require_parity(client, navigation, closed, f"{workload.name} close")
+        exit_code = client.close()
+    finally:
+        client.stop()
+    if exit_code:
+        raise AssertionError(f"{workload.name}: language server exited with {exit_code}")
+    return {"edited_file": edited_name, "parity": "passed",
+            **{kind: timing_summary(values) for kind, values in timings.items()},
+            "server_exit": exit_code}
+
+
+def measure_projects(samples, timeout):
+    with tempfile.TemporaryDirectory() as directory:
+        projects = {}
+        for name, (edited, anchor) in PROJECTS.items():
+            workload = Path(directory).resolve() / name
+            shutil.copytree(ROOT / "applications" / name, workload)
+            projects[name] = replay_project(workload, edited, anchor, samples, timeout)
+    return {"format": "crank.lsp-project-replay.v1", "rounds_per_project": samples, "projects": projects}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--samples", type=int, default=20)
+    parser.add_argument("--samples", type=int, help="edit samples, or rounds per project with --projects")
+    parser.add_argument("--projects", action="store_true", help="replay formatter, build_tool and kv")
+    parser.add_argument("--timeout", type=float, default=120, help="seconds per response for --projects")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    report = measure(args.samples)
+    samples = args.samples if args.samples is not None else (3 if args.projects else 20)
+    if samples < 1:
+        parser.error("--samples must be positive")
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    report = measure_projects(samples, args.timeout) if args.projects else measure(samples)
     text = json.dumps(report, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

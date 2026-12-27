@@ -1,0 +1,69 @@
+name: watch and editor evidence
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/watch-editor-evidence.yml
+      - tools/bench/benchmark_build_watch.py
+      - tools/bench/benchmark_lsp.py
+      - tests/test_build_watch_benchmark.py
+permissions: { contents: read }
+concurrency:
+  group: watch-editor-evidence-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    name: native watch and project edits (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Record host and tool versions
+        run: |
+          mkdir -p "$RUNNER_TEMP/measurements"
+          {
+            git rev-parse HEAD
+            python --version
+            clang --version
+            uname -a
+            lscpu
+          } > "$RUNNER_TEMP/measurements/host.txt"
+      - name: Compare fresh and incremental watch
+        shell: bash
+        run: |
+          python tools/bench/benchmark_build_watch.py --samples 5 --lines 150 --modules 3 \
+            --json "$RUNNER_TEMP/measurements/watch.json" | tee "$RUNNER_TEMP/measurements/watch.txt"
+          echo '### Native watch' >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' "$RUNNER_TEMP/measurements/watch.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare editor responses to fresh analysis
+        if: ${{ !cancelled() }}
+        run: |
+          python tools/bench/benchmark_lsp.py --projects --samples 5 --output "$RUNNER_TEMP/measurements/editor.json"
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          from pathlib import Path
+          projects = json.loads((Path(os.environ["RUNNER_TEMP"]) / "measurements/editor.json").read_text())["projects"]
+          print("### Time to diagnostics\n")
+          print("| Project | Edit | Median ms | p95 ms |")
+          print("| --- | --- | ---: | ---: |")
+          for name, project in projects.items():
+              for kind in ("valid", "invalid", "repair"):
+                  row = project[kind]
+                  print(f"| {name} | {kind} | {row['median_ms']} | {row['p95_ms']} |")
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: watch-editor-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/measurements/
+          if-no-files-found: error
+          retention-days: 30
