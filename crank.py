@@ -935,6 +935,16 @@ def command_parser(only=None):
         s.add_argument("path", **({"nargs": "?", "default": "."} if command == "init" else {}),
                        help="Project directory" + (" (default: current directory)" if command == "init" else ""))
         s.add_argument("--name", help="Package name (default: directory name)")
+    s = sub.add_parser("env", help="Show effective build settings, collections and host tools",
+                       description="Inspect project defaults without compiling. Queries tool versions on PATH.",
+                       allow_abbrev=False, formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file", nargs="?", help=entry_help)
+    s.add_argument("--target", choices=["both", "native", "wasm"], help="Resolve settings for this build target")
+    s.add_argument("--profile", choices=["hosted", "bounded", "freestanding"], help="Override the resource profile")
+    s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES", help="Override the byte limit")
+    s.add_argument("--wasm-memory-pages", type=int, metavar="N", help="Override the default limit with fixed Wasm pages")
+    s.add_argument("--collection", action="append", default=[], metavar="NAME=DIR", help="Override a named collection root")
+    s.add_argument("--json", action="store_true", help="Print one JSON object with the schema crank.env")
     s = sub.add_parser("version", help="Print the toolchain revision and the compiler digest that crank.lock records",
                        description="Print the revision of this toolchain and the compiler line of crank.lock. "
                                    "Reads only the toolchain directory: REVISION when installed, .git in a checkout.",
@@ -1095,6 +1105,9 @@ def run_command(folders, words=None, stored=None):
     platform = None
     if getattr(args, "target", None) == "windows-msvc": platform, args.target = args.target, "native"
     try:
+        if args.command == "env":
+            from crank_lang.tooling.env_command import env_command
+            return env_command(ROOT, args)
         if args.command == "bench":
             from crank_lang.tooling.bench import bench_command
             return bench_command(args)

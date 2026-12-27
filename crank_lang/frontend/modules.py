@@ -287,8 +287,7 @@ def _collection_directory(name, folder):
     return Path(folder)
 
 
-def set_cli_collections(items):
-    """Install the --collection name=dir flags of this process."""
+def _collection_flags(items):
     table = {}
     for item in items:
         name, separator, folder = item.partition("=")
@@ -298,6 +297,12 @@ def set_cli_collections(items):
             raise ValueError(f"--collection names {name} twice")
         table[name] = _collection_directory(name, folder).absolute()
     _checked_collection_table(table)
+    return table
+
+
+def set_cli_collections(items):
+    """Install the --collection name=dir flags of this process."""
+    table = _collection_flags(items)
     _cli_collections.clear()
     _cli_collections.update(table)
 
@@ -322,7 +327,7 @@ def _checked_collection_table(table):
     return roots
 
 
-def named_collections(entry, seen=None):
+def named_collections(entry, seen=None, *, flags=None):
     """Named roots of the build that compiles entry: {name: resolved directory}, in name order.
 
     The table is the [collections] section of the nearest crank.toml at or
@@ -334,6 +339,8 @@ def named_collections(entry, seen=None):
     for a table that breaks a rule of docs/reference/collections.md, Named roots.
     seen is the caller's table of nearest_config.
     """
+    # Inspection can supply its own flags without changing later requests.
+    overrides = _cli_collections if flags is None else _collection_flags(flags)
     table = {}
     project = Path(entry).absolute().parent
     config = nearest_config(entry, seen)
@@ -344,8 +351,8 @@ def named_collections(entry, seen=None):
             raise ValueError(f"{config}: [collections] must map names to directory strings")
         project = config.parent
         table = {name: project / _collection_directory(name, value)
-                 for name, value in section.items() if name not in _cli_collections}
-    table.update(_cli_collections)
+                 for name, value in section.items() if name not in overrides}
+    table.update(overrides)
     roots = _checked_collection_table(table)
     # The project root may also be a named root: it is not a second name the user chose.
     roots[PROJECT_COLLECTION] = project.resolve()

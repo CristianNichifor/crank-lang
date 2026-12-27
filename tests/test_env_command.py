@@ -119,3 +119,14 @@ class EnvCommandTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn("E414", result.stderr)
         self.assertIn("crank.toml", result.stderr)
+
+    def test_collection_inspection_is_independent_of_previous_commands(self):
+        from unittest.mock import patch
+        from crank_lang.frontend import modules
+
+        with patch.dict(modules._cli_collections, clear=True):
+            modules.set_cli_collections([f"library={self.root}"])
+            self.assertNotIn("library", modules.named_collections(self.entry, flags=[]))
+            inspected = modules.named_collections(self.entry, flags=[f"library={self.src}"])
+            self.assertEqual(inspected["library"], self.src)
+            self.assertEqual(modules.named_collections(self.entry)["library"], self.root)
