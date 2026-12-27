@@ -3,6 +3,7 @@
 See docs/guides/ci.md. This verifies platform coverage only. It never dispatches jobs.
 """
 import argparse
+from contextlib import redirect_stdout
 import json
 from pathlib import Path
 import subprocess
@@ -92,7 +93,10 @@ def main():
         runs = {host: json.loads(subprocess.check_output(
             ["gh", "run", "view", str(getattr(args, host.lower())), "--json", FIELDS], cwd=ROOT))
                 for host in ("Linux", *evidence.PLATFORMS)}
-        report = collect(runs)
+        # The CI aggregator prints shard balancing notices during validation.
+        # Keep stdout a single report even when the timing inventory is stale.
+        with redirect_stdout(sys.stderr):
+            report = collect(runs)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         report = {"ok": False, "issues": [str(error)]}
     print(json.dumps(report, indent=2))
