@@ -14,6 +14,7 @@ tests below.
 outputs/sqlite_store/program shop.db put fruit apple green
 outputs/sqlite_store/program shop.db scan fruit --from a --to b
 printf 'put\tfruit\tpear\t\n' | outputs/sqlite_store/program shop.db batch
+outputs/sqlite_store/program shop.db check
 ```
 
 | Command | Result |
@@ -28,6 +29,7 @@ printf 'put\tfruit\tpear\t\n' | outputs/sqlite_store/program shop.db batch
 | `count TABLE [--from KEY] [--to KEY] [--limit N]` | Number of rows the scan would write |
 | `batch` | Read tab-separated `put`, `delete`, and `drop` changes and apply them in one transaction |
 | `dump` | Write a batch that reproduces the stored data |
+| `check` | Check an existing store and print `ok` on success |
 
 A successful batch initializes its schema and commits its changes together. A single write also initializes the file.
 The filename is relative to the working directory.
@@ -42,6 +44,21 @@ The table_store limits also apply here. Table names are 1 to 64 UTF-8 bytes, key
 contain up to 1 MiB of bytes other than newline. Use `batch` for a value containing a NUL
 byte. It treats all bytes after the third tab as the value. The SQLite database file and
 table_store file use different formats. Use `dump` and `batch` to move data between them.
+
+## Checking a store
+
+Run `sqlite_store FILE check` with no further arguments. It opens the file
+read-only and checks one snapshot. It first runs SQLite’s integrity check,
+then verifies the layout of `main.entries` and reads each row against the
+same table, key and value rules as `put`. The table must be `STRICT` and
+`WITHOUT ROWID` with exactly three `BLOB NOT NULL` columns in order
+(`name`, `key`, `value`) and primary key `(name, key)`.
+
+Success writes one line, `ok`, and exits with status 0. A missing file,
+missing schema, invalid row or lock that blocks reading produces a
+diagnostic on standard error and status 2. The command never initializes
+or repairs the store. Read-only access concerns the database contents.
+SQLite manages any journal and shared-memory files beside it.
 
 ## Native lifetimes
 
