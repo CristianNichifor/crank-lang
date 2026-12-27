@@ -3,6 +3,7 @@
     python3 tools/checks/feature_programs.py --family reassigned-views --seed 0
     python3 tools/checks/feature_programs.py --family trait-collisions --seed 1 --variant invalid
     python3 tools/checks/feature_programs.py --family unread-errors --seeds 0:3
+    python3 tools/checks/feature_programs.py --family borrowed-match-exits --seed 0 --variant invalid
 
 Single-seed replay writes the program to stdout and any mismatch to stderr.
 """
@@ -223,8 +224,107 @@ fn main() {{
     return CrossFeatureCase(program, '\n'.join(events) + '\n', invalid, 'E151')
 
 
-FAMILIES = {'reassigned-views': reassigned_views, 'trait-collisions': trait_collisions, 'unread-errors': unread_errors}
-CROSS_FEATURE_SEEDS = {'reassigned-views': range(2), 'trait-collisions': range(3), 'unread-errors': range(3)}
+
+def borrowed_match_exits(seed):
+    rng = random.Random(seed)
+    owner, data, count, amount, extra, guard = rng.sample(range(1, 100), 6)
+    paths = rng.sample(range(3), 3)
+    program = f'''import "base:cleanup"
+import "base:mem"
+
+error StepError {{ Stop {{ at: i32 }} }}
+error RunError {{ include mem.Error, include StepError }}
+
+type File {{ id: i32, data: Buffer(i32) }}
+impl cleanup.Cleanup for File {{
+    fn cleanup(self: mut Self) {{ print("close", self.id, self.data[0]) }}
+}}
+type Mark {{ id: i32 }}
+impl cleanup.Cleanup for Mark {{ fn cleanup(self: mut Self) {{ print("drop", self.id) }} }}
+enum Job {{ Open(File), Idle }}
+enum Work {{ Ready(Job), Empty }}
+type Stats {{ count: i32, amount: i32, extra: i32 }}
+
+fn invoke(count: mut i32, amount: ref i32, extra: mut i32, read: ref fn(i32) -> StepError!i32) -> StepError!i32 {{
+    count += amount
+    extra += 1
+    print("lend", count, extra)
+    return try read(count)
+}}
+
+fn run(path: i32) -> RunError!i32 {{
+    mut heap = system_allocator()
+    let work = Work.Ready(Job.Open(File {{ id: {owner}, data: try buffer.fill(mut heap, 2, {data}) }}))
+    mut stats = Stats {{ count: {count}, amount: {amount}, extra: {extra} }}
+    match borrow work {{
+        Work.Ready(job) {{
+            match borrow job {{
+                Job.Open(file) {{
+                    let mark = Mark {{ id: {guard} }}
+                    defer print("leave", path)
+                    let answer = try invoke(mut stats.count, ref stats.amount, mut stats.extra, fn [ref file, copy path](n) -> StepError!i32 {{
+                        let at = n + file.data[0]
+                        print("read", at)
+                        if path == 1 {{ fail StepError.Stop {{ at }} }}
+                        return at
+                    }})
+                    if path == 0 {{ return answer }}
+                    print("tail", stats.count, stats.extra)
+                    return answer + stats.extra
+                }}
+                Job.Idle {{ return -2 }}
+            }}
+        }}
+        Work.Empty {{ return -3 }}
+    }}
+}}
+
+fn show(path: i32) {{
+    let answer = run(path) catch |why| {{
+        match why {{
+            RunError.Stop {{ at }} {{ print("stop", at) }}
+            _ {{ print("unexpected error") }}
+        }}
+        return
+    }}
+    print("result", answer)
+}}
+
+fn main() {{
+    let paths = [3]i32 {{{', '.join(map(str, paths))}}}
+    for path in paths {{
+        print("run", path)
+        show(path)
+        print("live", live_allocations())
+    }}
+}}
+'''
+    # In each branch, the arm exits before the borrowed owner closes. The caller
+    # only observes the result or the translated variant after that cleanup.
+    count += amount
+    extra += 1
+    at = count + data
+    events = []
+    for path in paths:
+        events.extend((f'run {path}', f'lend {count} {extra}', f'read {at}'))
+        if path == 2:
+            events.append(f'tail {count} {extra}')
+        events.extend((f'leave {path}', f'drop {guard}', f'close {owner} {data}'))
+        events.append(f'stop {at}' if path == 1 else f'result {at + (extra if path == 2 else 0)}')
+        events.append('live 0')
+    if seed % 2:
+        invalid = program.replace('mut stats.extra, fn', 'mut stats.count, fn', 1)
+        diagnostic = 'E112'
+    else:
+        invalid = program.replace('match borrow job', 'match move job', 1)
+        diagnostic = 'E754'
+    return CrossFeatureCase(program, '\n'.join(events) + '\n', invalid, diagnostic)
+
+
+FAMILIES = {'reassigned-views': reassigned_views, 'trait-collisions': trait_collisions,
+            'unread-errors': unread_errors, 'borrowed-match-exits': borrowed_match_exits}
+CROSS_FEATURE_SEEDS = {'reassigned-views': range(2), 'trait-collisions': range(3),
+                       'unread-errors': range(3), 'borrowed-match-exits': range(1)}
 
 
 def compare(case, backends):
