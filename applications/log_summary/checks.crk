@@ -102,7 +102,7 @@ test "a line may be cut anywhere and a long one is skipped" {
     assert_equal(live_allocations(), 0)
     mut heap = system_allocator()
     let capacity_error = lines.reader(mut heap, 0) catch |why| {
-        assert(error_name(why) == "Error.InvalidCapacity")
+        assert(error_name(why) == "Error.InvalidLineCapacity")
         return
     }
     assert(false)

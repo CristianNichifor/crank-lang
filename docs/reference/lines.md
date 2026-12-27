@@ -6,7 +6,7 @@ stream, an open file or any type implementing `lines.Source`. A source's
 written. A short read is allowed. Zero means EOF.
 
 `lines.reader(mut allocator, capacity)` allocates one buffer and rejects a
-zero capacity with `lines.Error.InvalidCapacity`. Each line can contain up to
+zero capacity with `lines.Error.InvalidLineCapacity`. Each line can contain up to
 `capacity - 1` bytes before LF or EOF. The reader returns empty LF-delimited
 lines and a final nonempty unterminated line. It drops the LF and retains all
 other bytes, including any CR in CRLF.

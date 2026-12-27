@@ -2597,7 +2597,7 @@ same cause gives the same variant on all four backends:
 include all three. `core:dir` has no enum of its own.
 
 For LF-delimited bytes, `core:lines.reader(mut allocator, capacity)` allocates
-one reader buffer. Zero capacity fails with `lines.Error.InvalidCapacity`.
+one reader buffer. Zero capacity fails with `lines.Error.InvalidLineCapacity`.
 A line can contain at most `capacity - 1` bytes before LF or EOF.
 `lines.next_line(mut reader, mut source)` uses `lines.Source`, implemented for
 `Stream` and `FileAccess`. The source's `fill` returns the bytes read and

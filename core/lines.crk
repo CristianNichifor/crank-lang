@@ -13,7 +13,7 @@ pub error Error {
     include fs.Error,
     include io.Error,
     include mem.Error,
-    InvalidCapacity = "line reader capacity must be positive",
+    InvalidLineCapacity = "line reader capacity must be positive",
 }
 
 pub trait Source {
@@ -48,7 +48,7 @@ pub enum Next {
 /// Allocate the reader buffer. Capacity must be positive. Each line can
 /// contain at most capacity - 1 bytes before LF or EOF.
 export fn reader(allocator: mut Allocator, capacity: usize) -> Error!Reader {
-    if capacity == 0 { fail Error.InvalidCapacity }
+    if capacity == 0 { fail Error.InvalidLineCapacity }
     let chunk = try buffer.fill(mut allocator, capacity, 0 as u8)
     return Reader { chunk: move chunk, start: 0, end: 0, skipping: false, ended: false }
 }
