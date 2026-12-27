@@ -3,7 +3,7 @@
 Status: partly built.
 
 - Built: `tools/bench/benchmark_edit_reuse.py` and `tools/bench/edit_stress.py` compare hosted module compilation with fresh and legacy builds. Benchmarks and profilers can use the strict source bootstrap independently of the legacy session.
-- Not built: Replacement of legacy native build callers and retirement of the legacy sessions.
+- Not built: Replacement of the legacy native build API and retirement of the legacy sessions.
 
 This inventory accompanies the edit workload comparison. The replacement under
 test is a resident `ModuleStore` using `program_join` and `module_c`. It keeps
@@ -17,6 +17,28 @@ bundle, including its manifest, header, entry unit and every module unit.
 Compare diagnostics in source order, including their locations. Record module
 checks and fragment hits separately. A correct whole-program fallback counts
 towards diagnostic or output correctness and leaves incremental coverage open.
+
+## Which callers can move
+
+At #399 the only constructors outside tests are in the following tools and
+inside the legacy sessions themselves. None is a standalone CLI build or
+editor caller. The tools already expose separate module paths.
+
+| Caller | Why it still constructs the legacy session |
+| --- | --- |
+| `tools/bench/benchmark_edit_reuse.py` | Compares C emission with and without unchanged-bundle reuse. Both baselines need their original cache behavior. |
+| `tools/bench/edit_stress.py` | Replays the same edits against both legacy configurations and the module compiler. Replacing either baseline would lose an independent publication and fallback comparison. |
+| `tools/bench/benchmark_semantic_session.py` | Measures semantic cache behavior, function replay, inspectable C compilation and artifact-only emission. Module lowering and C emission have separate report formats. Module counters cannot reproduce the legacy pass and function counts. |
+| `tools/profiling/profile_semantic_session.py` | Profiles semantic compilation with verified discovery reuse disabled and records cache changes. The module profile verifies joined IR and records different work. |
+| `tools/profiling/profile_emitted_c_session.py` | Records the cost of `CEmissionSession.compile` under its own schema. Substituting the module call would mislabel the measured operation. |
+| `CEmissionSession` | Stages and publishes function entries with its emission transaction. Native builds also depend on runtime validation, artifact selection and build receipts. |
+| `FunctionReuseSession` | Uses the semantic session for the strict runtime, executable identity and dependency validation. Replacing the guard alone would leave the function transaction without those checks. |
+
+The native `CEmissionSession.build` contract is exercised by tests including
+`test_session_native_build.py`. No tool above uses that API for its timed
+compiler requests. A hosted C comparison cannot establish equivalent native
+artifacts, diagnostics or build time. Keep these tests and the independent
+comparison arms until the corresponding contracts can be retired.
 
 ## C emission shared by both implementations
 
@@ -57,8 +79,8 @@ replacement of the selected library with a different file stamp.
 This covers a selected path. A newly installed library earlier in the
 driver search order, a missing library with no path to watch, or a change
 to the toolchain itself can still require a new invocation. Shared library
-output remains outside build watch. Keep the legacy native callers and
-their tool identity checks.
+output remains outside build watch. Keep the legacy native API and its
+tool identity checks.
 
 ## Contract mapping
 
@@ -69,7 +91,7 @@ their tool identity checks.
 | `test_session_eviction.py`, `test_session_retention.py`, `test_session_request_release.py` | `test_module_session_contracts.py` removes and restores an import, checks that the active records are evicted and the module is rebuilt using its stable number. `test_check_watch.py` covers replacement of a crowded store. `test_lsp_store.py` checks editor store bounds. `test_module_loader_lifetime.py` and `test_program_join.py` cover compiler object lifetimes and collection around requests. | Single-entry eviction substitutes for multi-invocation LRU in this arm. `test_module_edit.py` checks that joined IR and replaced stores can be collected, and that closing the session releases retained modules. Long-running memory behavior still needs separate measurement. |
 | `test_published_session.py`, `test_semantic_session.py`, `test_emitted_c_reuse.py`, `test_emitted_c_bundle_reuse.py` | `test_module_c.py` exercises source failure and repair. `test_module_session_contracts.py` injects a failure after bundle generation, checks that C cache publication has not advanced, retries the edit and checks that mutating returned C dictionaries cannot corrupt a later answer. `test_build_watch.py` covers native artifact publication and repair. | The C fragment publication boundary is separate from semantic module checking. Checks can retain useful dependency work from a failed request. The legacy generation, immutable returned IR, clear/close, nested requests, executable identity and whole-bundle reuse contracts remain uncovered by a bare module store. `program_join.join` shares kept nodes and its verifier detects mutation. |
 | `test_session_query_graph.py`, `test_emitted_fragment_queries.py`, `test_fragment_digests.py`, `test_function_content_facts.py` | `test_program_join.py` plants stale IR and missing specialization or record information. `test_module_c.py` exercises read tracking, invalidation of callers and side outputs, removed fragments and stale-text controls. `test_module_schedule.py` checks ordering, repeatable edits, failure and lost workers for the scheduled checker. | Exact demand-graph shape and provenance of cached summaries are specific to legacy replay. Keep the tests for shared emission transactions, canonical content and read tracking while their helpers are still in use. |
-| `test_discovery_reuse.py`, `test_resolver_freshness.py`, `test_session_native_evidence.py` | `test_module_store.py` covers imported-file symlink retarget, shadowing, import additions and removals, lock changes and target-sensitive fallback. `test_check_watch.py` and `test_build_watch.py` reject answers overtaken by source changes. | A store resolves its entry at construction. The host must reacquire the entry for alias retargets. Strict compiler and backend-file identity across requests and the legacy discovery-record interface have no equivalent in this arm. |
+| `test_discovery_reuse.py`, `test_resolver_freshness.py`, `test_session_native_evidence.py` | `test_module_store.py` covers imported-file symlink retarget, shadowing, import additions and removals, lock changes and target-sensitive fallback. `test_check_watch.py` and `test_build_watch.py` reject answers overtaken by source changes. | A store resolves its entry at construction. The benchmark adapter reacquires the entry on each request. `test_module_entry_alias.py` retargets a symlink between identical entry files with different imports, checks the new fault against a fresh compile, then verifies repaired and reverted IR and C. Other hosts must resolve their own entry paths. Strict compiler and backend-file identity across requests and the legacy discovery-record interface have no equivalent in this arm. |
 | `test_session_native_build.py` | `test_build_watch.py` exercises native execution, executable replacement, dependency edits, source drift during linking and recovery from source and linker errors. | Shared libraries, per-build dependency facts, backend data changes and the full object reuse contract need evidence when their callers migrate. The watch tests exercise the supported hosted executable path. |
 | `test_session_connected_fixture.py`, `test_session_aggregate_fixture.py`, `test_session_function_copies.py` | `test_program_join.py` covers multiple copies and their declaration locations. `test_module_c.py` exercises records, arrays, trait implementations and generics. `test_module_fixture_parity.py` compares the connected fixture with fresh C bundles and Direct Wasm bytes across a body edit and reversal. It checks fallback, diagnostics and recovery when the aggregate fixture adds a C export. | `test_module_closure_copies.py` and `test_module_mutable_copies.py` check sibling callers, edits and reversals against fresh IR and C. The aggregate fixture needs a whole-program path for its C export. |
 | `test_semantic_session_benchmark.py`, `test_semantic_session_profile.py`, `test_emitted_c_session_profile.py`, `test_emitted_c_comparison.py`, `test_function_reuse_benchmark.py` | The paired edit benchmark and stress replay exercise the replacement on their existing workload. | The [module profiles](../reports/semantic-session-profile.md#module-compiler-profiles) and [C benchmarks](../reports/semantic-session-benchmark.md#module-compiler-measurements) support opt-in comparison. The [semantic benchmark](../reports/semantic-session-benchmark.md#module-lowering-without-c-emission) also compares module lowering with fresh checking. Legacy metrics still have callers. |
