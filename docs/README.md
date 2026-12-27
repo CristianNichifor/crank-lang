@@ -154,6 +154,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Owned byte building](reference/byte-builder.md)
 - [Binary integer fields](reference/binary.md)
 - [Streaming CSV](reference/csv.md)
+- [Read lines with bounded storage](reference/lines.md)
 - [JSON: children of a value, and JSON Lines in chunks](reference/json-children.md)
 - [Writing JSON containers from UTF-8 strings](reference/json-string-containers.md)
 - [Decimal error details](reference/error-context.md)
