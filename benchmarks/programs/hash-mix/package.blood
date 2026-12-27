@@ -1,0 +1,6 @@
+Package {
+    name: "crank_hash_mix"
+    src: "."
+    entry: "crank_hash_mix.main"
+    caps: [.Stdio]
+}

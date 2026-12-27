@@ -1,0 +1,63 @@
+// The same 32-bit and 64-bit FNV-1a and rotate/multiply rounds as main.c.
+namespace crank_hash_mix
+
+priv fn parse_rounds(data: [u8]) -> Option<u32> {
+    let size: u64 = data.len
+    if size > 0u64 && data[size - 1u64] == 10u8 { size -= 1u64 }
+    if size == 0u64 || size > 9u64 { return .None }
+
+    let rounds: u32 = 0u32
+    for i in 0u64..size {
+        let digit: u8 = data[i]
+        if digit < 48u8 || digit > 57u8 { return .None }
+        rounds = rounds * 10u32 + (digit - 48u8).to_u32()
+    }
+    if rounds > 100000000u32 { .None } else { .Some(rounds) }
+}
+
+@overflow(wrap)
+priv fn mix(rounds: u32) -> (u64, u32, u64, u32) {
+    let fnv64: u64 = 14695981039346656037u64
+    let fnv32: u32 = 2166136261u32
+    let hash64: u64 = 0u64
+    let hash32: u32 = 0u32
+    for word32 in 0u32..rounds {
+        let word: u64 = word32.to_u64()
+        let byte: u32 = word32 & 255u32
+        fnv64 = (fnv64 ^ byte.to_u64()) * 1099511628211u64
+        fnv32 = (fnv32 ^ byte) * 16777619u32
+        hash64 = (hash64 + word * 14029467366897019727u64).rotate_left(31u64) * 11400714785074694791u64
+        hash32 = (hash32 + word32 * 2246822519u32).rotate_left(13u32) * 2654435761u32
+    }
+    (fnv64, fnv32, hash64, hash32)
+}
+
+priv fn read_rounds() -> Option<u32> needs { std.sys.Stdio } {
+    match (try std.sys.Stdio.read_all_bytes(10u64)).ok() {
+        .Some(data) => parse_rounds(data.view_of()),
+        .None => .None,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let rounds = match read_rounds() {
+            .Some(value) => value,
+            .None => {
+                let _ = try std.sys.Stdio.write_out("error\n")
+                return 1u8
+            },
+        }
+        let (fnv64, fnv32, hash64, hash32) = mix(rounds)
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+        out.push_u64(fnv64)
+        out.push_byte(32u8)
+        out.push_u64(fnv32.to_u64())
+        out.push_byte(32u8)
+        out.push_u64(hash64)
+        out.push_byte(32u8)
+        out.push_u64(hash32.to_u64())
+        out.push_byte(10u8)
+        if (try std.sys.Stdio.write_out(out.view_of())).is_ok() { 0u8 } else { 1u8 }
+    }
+}
