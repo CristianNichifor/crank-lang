@@ -25,7 +25,8 @@ outputs/pipeline/program --wide outputs/colors
 ```
 
 Only the CPU scans borrow the buffers. They finish in a task scope before
-the next read, and the caller combines their results in file order. A short
+the next read, and the caller combines their results in file order. The final
+batch schedules scans only for blocks that contain data. A short
 read is filled until the block reaches 8 KiB or the stream ends. The default
 buffers hold up to 16 KiB, and wide mode holds up to 32 KiB. A pipe may block
 until the corresponding batch fills or its writer closes. Both modes emit
@@ -36,8 +37,11 @@ Combining two adjacent results joins those fragments and subtracts one
 word when a word crosses the boundary. The merge preserves a prefix or
 suffix that covers a whole block. A word can therefore span any number
 of batches without allocating space for the word. The caller emits a
-single summary after successful processing. Invalid arguments and file
-errors produce a diagnostic on stderr and exit status 1.
+single summary after successful processing and close. A read failure stops
+the pipeline before the incomplete batch is scanned. Earlier batches have
+already joined, and the caller closes the file while preserving the original
+error. Invalid arguments and file errors produce a diagnostic on stderr and
+exit status 1.
 
 Use `--threads 1` for a sequential native build. The interpreter and
 both Wasm backends use the sequential fallback. The interpreter may

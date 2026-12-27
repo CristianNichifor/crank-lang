@@ -1,6 +1,7 @@
 """A file stays on the caller while bounded groups scan it."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -28,7 +29,7 @@ class FilePipelineTests(unittest.TestCase):
     def test_scans_run_beside_one_another_without_file_tasks(self):
         report = json.loads(subprocess.check_output([*CRANK, 'effects', APP], timeout=60))
         expected = [(function, task, 'pool', [peer for peer in group if peer != task])
-                    for function, group in [('pair', 'ab'), ('quartet', 'abcd')] for task in group]
+                    for function, group in [('pair', 'ab'), ('trio', 'abc'), ('quartet', 'abcd')] for task in group]
         self.assertEqual([(t['function'], t['task'], t['runs'], t['beside']) for t in report['tasks']], expected)
 
     def test_named_file_on_each_backend(self):
@@ -78,6 +79,73 @@ class FilePipelineTests(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (0, reference(b'old invocation'), b''))
 
+
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('clang'), 'requires clang and LD_PRELOAD')
+    def test_wide_reports_late_io_failures_and_closes_the_input_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'wide'
+            subprocess.run([*CRANK, 'build', APP, '--target', 'native', '--native-artifact', 'exe',
+                            '--threads', '4', '-o', out], check=True, capture_output=True, timeout=120)
+            source = Path(folder) / 'fail_file_io.c'
+            source.write_text(r"""#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static int input = -1;
+static int blocks;
+
+ssize_t read(int fd, void *data, size_t size) {
+    ssize_t (*real_read)(int, void *, size_t) = dlsym(RTLD_NEXT, "read");
+    if (fd > STDERR_FILENO && size == 8192) {
+        input = fd;
+        if (++blocks == 8 && getenv("PIPELINE_FAIL_READ")) {
+            errno = EIO;
+            return -1;
+        }
+    }
+    return real_read(fd, data, size);
+}
+
+int close(int fd) {
+    int (*real_close)(int) = dlsym(RTLD_NEXT, "close");
+    int status = real_close(fd);
+    if (fd == input) {
+        static const char message[] = "input closed\n";
+        write(STDERR_FILENO, message, sizeof(message) - 1);
+        if (getenv("PIPELINE_FAIL_CLOSE")) {
+            errno = EIO;
+            return -1;
+        }
+    }
+    return status;
+}
+""")
+            library = Path(folder) / 'fail_file_io.so'
+            subprocess.run(['clang', '-shared', '-fPIC', source, '-o', library, '-ldl'],
+                           check=True, capture_output=True, timeout=30)
+            path = Path(folder) / 'input'
+            # The first full batch drains before a failure in the next batch.
+            data = b'a' * (7 * BLOCK - 4) + b' end'
+            path.write_bytes(data)
+            command = [out / host_target().program_name, '--wide', path]
+            for fail_read, fail_close, diagnostic in (
+                (True, False, b'input read failed'),
+                (True, True, b'input read failed'),
+                (False, True, b'file close failed'),
+            ):
+                with self.subTest(fail_read=fail_read, fail_close=fail_close):
+                    env = {**os.environ, 'LD_PRELOAD': str(library)}
+                    if fail_read:
+                        env['PIPELINE_FAIL_READ'] = '1'
+                    if fail_close:
+                        env['PIPELINE_FAIL_CLOSE'] = '1'
+                    result = subprocess.run(command, env=env, capture_output=True, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout), (1, b''))
+                    self.assertEqual(result.stderr.splitlines(), [b'input closed', diagnostic])
+            result = subprocess.run(command, capture_output=True, timeout=30)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, reference(data), b''))
 
     @unittest.skipUnless(sys.platform == 'linux' and Path('/proc/self/task').is_dir(),
                          'requires Linux process thread information')
