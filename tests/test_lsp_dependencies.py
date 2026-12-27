@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from crank_lang.frontend.lockfile import lock_command
 from crank_lang.tooling.lsp_server import Server, read_message, uri_from_path
 
 
@@ -288,19 +289,28 @@ class EditorDependencies(unittest.TestCase):
             fresh.initialize(workspace)
             fresh.documents.update(self.server.documents)
             params = {"textDocument": {"uri": uri_from_path(module)}, "position": {"line": 0, "character": 9}}
+            rename = {**params, "newName": "number"}
+            if includes_importer:
+                # The hypothetical rename changes the bytes of a pinned module.
+                for server in (fresh, self.server):
+                    with self.assertRaisesRegex(ValueError, "introduces checker errors"):
+                        server.rename(rename)
+            else:
+                edits = self.server.rename(rename)
+                self.assertEqual(edits, fresh.rename(rename))
+                self.assertEqual(set(edits["changes"]), {uri_from_path(module)})
             expected = fresh.references(params)
             self.assertEqual(uri_from_path(importer) in {ref["uri"] for ref in expected}, includes_importer)
             self.assertEqual(self.server.references(params), expected)
 
-        # Keep lock enforcement out of this fixture so the manifest alone can change the root.
-        with patch("crank_lang.frontend.lockfile._unlocked", True):
-            for root in ("original", "alternate", "original"):
-                config.write_text(f'[collections]\nlib = "../{root}"\n')
-                compare(original, root == "original")
-                compare(alternate, root == "alternate")
-                cached = self.server.scanned[str(importer)]
-                compare(original, root == "original")
-                self.assertIs(self.server.scanned[str(importer)], cached)
+        for root in ("original", "alternate", "original"):
+            config.write_text(f'[collections]\nlib = "../{root}"\n')
+            self.assertEqual(lock_command(config.parent, out=lambda _: None), 0)
+            compare(original, root == "original")
+            compare(alternate, root == "alternate")
+            cached = self.server.scanned[str(importer)]
+            compare(original, root == "original")
+            self.assertIs(self.server.scanned[str(importer)], cached)
 
     def test_broken_open_importer_does_not_contribute_stale_rename_edits(self):
         self.notify(self.leaf)
