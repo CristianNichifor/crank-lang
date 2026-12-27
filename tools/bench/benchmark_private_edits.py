@@ -5,7 +5,8 @@
     python3 tools/bench/benchmark_private_edits.py --base ../other-tree --projects kv --json outputs/private-edits.json
 
 A private edit changes function bodies of one module and nothing that an importer can see. The projects are
-applications/kv, benchmarks/edit-reuse/workload and a generated one of 5,000 lines (benchmark_scalability.py).
+applications/kv, benchmarks/edit-reuse/workload and a generated one of 5,000 lines (benchmark_scalability.py)
+by default. Use --projects formatter build_tool kv for the three application workloads.
 Each has a process of its own, which does this:
 
 1. cold: new stores check the project. The first one also fills the tables of the process.
@@ -18,7 +19,8 @@ Each has a process of its own, which does this:
 
 --emit-c measures both trees through lowering, joining and emitting the C bundle in memory. All sampled
 bundles must match fresh bytes. The untimed replay checks canonical IR after each edit and its reversal.
---profile-passes uses a separate replay to attribute check time to compiler passes.
+--profile-passes uses a separate replay to attribute check time to compiler passes. It verifies both
+directions outside the profiler. With --emit-c, it also breaks and repairs each edited file off the clock.
 --profile-bodies uses its own replay to count and time checker bodies by defining module.
 Without --emit-c, one request ends after ModuleStore.check_modules. Process startup and explicit cyclic
 collection between requests are outside the latency measurements. Instructions are user-space hardware
@@ -33,6 +35,7 @@ from __future__ import annotations
 import argparse
 from contextlib import closing, contextmanager
 import ctypes
+from functools import partial
 import gc
 import json
 import os
@@ -60,14 +63,19 @@ KV_EDITS = {
     "store.crk": (("store.crk", "if byte != 0 { return false }", "if 0 != byte { return false }"),),
     "commands.crk": (("commands.crk", "byte <= ' ' or byte == 127", "byte == 127 or byte <= ' '"),),
 }
+APP_EDITS = {
+    "kv": KV_EDITS,
+    "formatter": {"options.crk": (("options.crk", "word.len > 0 and", "word.len != 0 and"),)},
+    "build_tool": {"messages.crk": (("messages.crk", "return word.len > 0", "return word.len != 0"),)},
+}
 # Those of edit_stress.py that change one body. The table of private-edit-design.md has the first four.
 REUSE_EDITS = ("scalar-swap", "aggregate-body", "loop-constant", "local-rename", "fallible-body", "extra-statement")
 PERF_EVENT_OPEN = {"x86_64": 298, "aarch64": 241}
 
 
-def _kv(folder):
-    shutil.copytree(ROOT / "applications/kv", folder)
-    return folder / "main.crk", KV_EDITS
+def _application(name, folder):
+    shutil.copytree(ROOT / "applications" / name, folder)
+    return folder / "main.crk", APP_EDITS[name]
 
 
 def _edit_reuse(folder):
@@ -81,7 +89,9 @@ def _generated(folder):
     return made.source, {"constant": (("worker3.crk", row.format(value), row.format(value + 1)),)}
 
 
-PROJECTS = {"kv": _kv, "edit-reuse": _edit_reuse, "generated": _generated}
+PROJECTS = {name: partial(_application, name) for name in APP_EDITS}
+PROJECTS.update({"edit-reuse": _edit_reuse, "generated": _generated})
+DEFAULT_PROJECTS = ("kv", "edit-reuse", "generated")
 
 
 def prepare(name, folder):
@@ -144,7 +154,7 @@ class InstructionCounter:
 
 
 def shown(diagnostics):
-    return [[d.code, d.message, d.token.file, d.token.line, d.token.col, d.hint] for d in diagnostics]
+    return [(d.token.file, d.issue()) for d in diagnostics]
 
 
 def ordinary(entry):
@@ -155,7 +165,7 @@ def ordinary(entry):
     try:
         _, checker, diagnostics, _ = compile_path(entry)
         if not diagnostics: lower(checker)
-    except Fault as fault: return shown([fault.diagnostic]), []
+    except Fault as fault: return shown(fault.diagnostics), []
     return shown(diagnostics), shown(checker.warnings)
 
 
@@ -227,7 +237,7 @@ def measure(config):
     from crank_lang.incremental.module_store import ModuleStore
 
     entry, edits, samples = Path(config["entry"]), config["edits"], config["samples"]
-    requests, answers, failures = {}, {}, []  # answers: state of the files -> [(request, warnings), ...]
+    requests, answers, failures = {}, {}, []
 
     # --collection off: a request runs as the `crank` command does, without cyclic collection.
     # --keep-lowered: the candidate keeps the lowered modules (incremental/program_join.py); the join is not in a request.
@@ -258,7 +268,7 @@ def measure(config):
                                       result.native_modules, result.native_entry)
 
     def answer(label, state, found, result):
-        answers.setdefault(state, []).append((label, shown(found.warnings), bundle(result)))
+        answers.setdefault(state, []).append((label, shown(found.diagnostics), shown(found.warnings), bundle(result)))
 
     def ask(store, label, state, edited=None):
         gc.collect()
@@ -334,10 +344,10 @@ def measure(config):
         answer(label, state, found, result)
         if state not in references:
             diagnostics, warnings = ordinary(entry)
-            if diagnostics: failures.append(f"{state}: the ordinary check finds {diagnostics[0][:2]}")
+            if diagnostics: failures.append(f"{state}: the ordinary check finds {diagnostics[0][1]['code']}")
             reference_c = bundle(module_c.clean(store)) if emitting and not diagnostics else None
-            references[state] = warnings, reference_c
-        warnings, reference_c = references[state]
+            references[state] = diagnostics, warnings, reference_c
+        diagnostics, warnings, reference_c = references[state]
         if emitting:
             if result is None:
                 failures.append(f"{state}: the module store produced no C bundle")
@@ -348,7 +358,9 @@ def measure(config):
         # A new store keeps nothing, and numbers the copies of generic functions in its table of calls otherwise.
         failures.extend(f"{state}: {Path(path).name}, {name}: {part} differs from a new store" for path, name, part in differences(store)
                         if not (keeping and name == "calls"))
-        for label, checked, emitted in answers[state]:
+        for label, issues, checked, emitted in answers[state]:
+            if issues != diagnostics:
+                failures.append(f"{state}: the diagnostics of request {label} are not those of the ordinary check")
             if checked != warnings:
                 failures.append(f"{state}: the warnings of request {label} are not those of the ordinary check")
             if emitting and (emitted is None or emitted != reference_c):
@@ -368,7 +380,7 @@ def measure(config):
 
         for edit in edits:
             rows = phases[edit["name"]] = []
-            for text in ("new", "old"):
+            for text, state in (("new", edit["name"]), ("old", "original")):
                 write(edit, text)
                 gc.collect()
                 was_enabled = gc.isenabled()
@@ -376,12 +388,34 @@ def measure(config):
                 try:
                     with CompilerProfiler() as profiler:
                         with phase("module request"):
-                            program_join.check_program(store) if keeping else store.check_modules()
+                            found = program_join.check_program(store) if keeping else store.check_modules()
+                        result = None
                         if emitting:
-                            with phase("C emission"): module_c.emit(store)
+                            with phase("C emission"): result = module_c.emit(store)
                 finally:
                     if was_enabled: gc.enable()
-                rows.append({"direction": text, "events": profiler.events})
+                verify(store, state, found, result, label=f"pass profile {edit['name']} {text}")
+                del found, result
+                rows.append({"direction": text, "events": profiler.events, "counters": profiler.counters})
+
+        # A failed check must suppress emission, and the next valid edit must
+        # reproduce its fresh output. Keep this recovery sequence out of timings.
+        if emitting:
+            for edit in edits:
+                name = edit["name"]
+                try:
+                    path = entry.parent / edit["file"]
+                    path.write_text(edit["new"] + "\nfn unfinished( {\n", encoding="utf-8")
+                    broken = store.check()
+                    diagnostics, warnings = ordinary(entry)
+                    if not diagnostics or shown(broken.diagnostics) != diagnostics or shown(broken.warnings) != warnings:
+                        failures.append(f"{name}: broken source diagnostics differ from the ordinary check")
+                    if module_c.emit(store) is not None:
+                        failures.append(f"{name}: emitted C after a failed check")
+                    write(edit, "new")
+                    verify(store, name, *request(store), label="repair")
+                finally:
+                    write(edit, "old")
     measured = {"requests": requests, "memory": memory, "passes": phases, "counter_unavailable": unavailable}
     if config.get("profile_bodies", False):
         from crank_lang.frontend import frontend
@@ -540,7 +574,7 @@ def describe(report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--projects", nargs="+", choices=PROJECTS, default=list(PROJECTS))
+    parser.add_argument("--projects", nargs="+", choices=PROJECTS, default=list(DEFAULT_PROJECTS))
     parser.add_argument("--samples", type=int, default=3, help="cold checks, requests without a change, and round trips of each edit (default 3)")
     parser.add_argument("--base", type=Path, help="a second compiler tree to compare with")
     parser.add_argument("--candidate", type=Path, default=ROOT, help="the compiler tree to measure (default: this one)")
