@@ -350,6 +350,16 @@ pub type ByteRange { start: usize, end: usize }
 /// ```
 export fn split(data: []u8, separator: u8) -> Split { return Split { data, separator } }
 
+impl iter.Iterable for Split {
+    fn start(self: ref Split) -> ByteRange { return ByteRange { start: 0, end: bytes_find(self.data, self.separator, 0) } }
+    fn has_item(self: ref Split, cursor: ByteRange) -> bool { return cursor.start <= self.data.len }
+    fn item(self: ref Split, cursor: ByteRange) -> []u8 { return self.data[cursor.start..cursor.end] }
+    fn advance(self: ref Split, cursor: ByteRange) -> ByteRange {
+        let start = cursor.end + 1
+        return ByteRange { start, end: bytes_find(self.data, self.separator, start) }
+    }
+}
+
 // A terminator finishes the preceding field. A final unterminated field
 // is still returned, but an empty input has no fields.
 pub type Terminated { data: []u8, terminator: u8 }
@@ -360,22 +370,14 @@ export fn split_terminated(data: []u8, terminator: u8) -> Terminated {
     return Terminated { data, terminator }
 }
 
-fn field_at(data: []u8, separator: u8, start: usize) -> ByteRange {
-    return ByteRange { start, end: bytes_find(data, separator, start) }
-}
-
-impl iter.Iterable for Split {
-    fn start(self: ref Split) -> ByteRange { return field_at(self.data, self.separator, 0) }
-    fn has_item(self: ref Split, cursor: ByteRange) -> bool { return cursor.start <= self.data.len }
-    fn item(self: ref Split, cursor: ByteRange) -> []u8 { return self.data[cursor.start..cursor.end] }
-    fn advance(self: ref Split, cursor: ByteRange) -> ByteRange { return field_at(self.data, self.separator, cursor.end + 1) }
-}
-
 impl iter.Iterable for Terminated {
-    fn start(self: ref Terminated) -> ByteRange { return field_at(self.data, self.terminator, 0) }
+    fn start(self: ref Terminated) -> ByteRange { return ByteRange { start: 0, end: bytes_find(self.data, self.terminator, 0) } }
     fn has_item(self: ref Terminated, cursor: ByteRange) -> bool { return cursor.start < self.data.len }
     fn item(self: ref Terminated, cursor: ByteRange) -> []u8 { return self.data[cursor.start..cursor.end] }
-    fn advance(self: ref Terminated, cursor: ByteRange) -> ByteRange { return field_at(self.data, self.terminator, cursor.end + 1) }
+    fn advance(self: ref Terminated, cursor: ByteRange) -> ByteRange {
+        let start = cursor.end + 1
+        return ByteRange { start, end: bytes_find(self.data, self.terminator, start) }
+    }
 }
 
 test "byte statistics" {
