@@ -9,6 +9,8 @@ on:
       - tools/bench/benchmark_lsp.py
       - tools/bench/profile_lsp_navigation.py
       - tests/test_lsp_navigation_profile.py
+      - tools/bench/profile_lsp_reference_memory.py
+      - tests/test_lsp_reference_memory.py
       - tests/test_build_watch_benchmark.py
 permissions: { contents: read }
 concurrency:
@@ -96,6 +98,11 @@ jobs:
           out="$RUNNER_TEMP/measurements"
           echo '### Base navigation profile' >> "$GITHUB_STEP_SUMMARY"
           python tools/bench/profile_lsp_navigation.py --output "$out/navigation-base.json" --compare "$out/navigation.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare retained editor memory with and without importer reuse
+        shell: bash
+        run: |
+          python tools/bench/profile_lsp_reference_memory.py --output "$RUNNER_TEMP/measurements/reference-memory.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

@@ -198,3 +198,24 @@ The profiler now counts attempts to reuse a module index and how often
 it answers. Time spent on a whole-program fallback counts only toward
 whole analysis. A final request pair repeats the last lookup without
 an edit to measure the cost of checking an unchanged importer.
+
+## Cost of the first importer check in #395
+
+The [paired run](https://github.com/CristianNichifor/crank-lang/actions/runs/52146243441)
+compared the same 36 navigation requests on both revisions. Every path and
+range matched. Each cell below shows reference time on the base followed
+by time with one importer store, in milliseconds. The four-edit total
+includes the first edit and three later edits. It excludes opening and
+the final request without an edit.
+
+| Project | First edit | Later median | Four-edit total | Unchanged |
+| --- | ---: | ---: | ---: | ---: |
+| Formatter | 2,657 → 3,709 | 2,526 → 92 | 10,161 → 3,986 | 44 → 74 |
+| KV | 293 → 350 | 223 → 67 | 945 → 555 | 3 → 8 |
+| Build tool | 233 → 234 | 42 → 41 | 356 → 356 | 6 → 6 |
+
+The formatter and KV each started one store on the first edit. In both
+projects, cumulative reference time fell below the base by the second
+edit. The build tool never used the store. A user making just one edit
+paid the setup cost, and checking an unchanged importer also took longer.
+These timings describe one runner and one sequence of valid edits.

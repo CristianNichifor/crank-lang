@@ -8,7 +8,10 @@ as in benchmark_lsp. The first edit and each later edit move the declaration
 to a distinct line while keeping the source valid. The JSON includes every
 workspace entry actually analysed, and the table shows the three slowest
 entries per request. Navigation results use relative paths and LSP ranges
-so reports from different checkouts can be compared.
+so reports from different checkouts can be compared. For unopened importers,
+setup includes discovery, source reads and initial parsing. Checking includes
+validation and rechecking after setup. Index time covers IndexStore.index.
+The remaining module time includes store selection and assembling the answer.
 """
 from __future__ import annotations
 
@@ -20,9 +23,12 @@ import shutil
 import sys
 import tempfile
 from time import perf_counter_ns
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from crank_lang.tooling.lsp_index import IndexStore
+from crank_lang.tooling.lsp_store import BufferStore
 from crank_lang.tooling.lsp_server import LineIndex, Server, path_from_uri, uri_from_path
 from tools.bench.benchmark_lsp import NAVIGATION, PROJECTS, ROOT, open_document
 
@@ -50,10 +56,29 @@ class NavigationServer(Server):
     def _importer_references(self, path):
         # The base revision can predate this optional server path.
         whole = self.analysis_ns["workspace"]
-        start = perf_counter_ns()
-        result = super()._importer_references(path)
-        # Exclude an ordinary fallback already charged by _analyse.
-        self.module_ns += perf_counter_ns() - start - (self.analysis_ns["workspace"] - whole)
+        # Only instrument this importer in the single-threaded driver. The
+        # open document stores also use BufferStore and IndexStore.
+        def timed(cls, method, phase):
+            original = getattr(cls, method)
+
+            def measure(instance, *args, **kwargs):
+                start = perf_counter_ns()
+                try:
+                    return original(instance, *args, **kwargs)
+                finally:
+                    self.phase_ns[phase] += perf_counter_ns() - start
+                    if phase == "check":
+                        self.rechecked += len(instance.rechecked)
+
+            return patch.object(cls, method, measure)
+
+        with (timed(BufferStore, "_start", "setup"),
+              timed(BufferStore, "check_resident", "check"),
+              timed(IndexStore, "index", "index")):
+            start = perf_counter_ns()
+            result = super()._importer_references(path)
+            # Exclude an ordinary fallback already charged by _analyse.
+            self.module_ns += perf_counter_ns() - start - (self.analysis_ns["workspace"] - whole)
         self.module_attempts += 1
         if result is not None and path in self.reference_stores.held:
             self.module_answers += 1
@@ -72,6 +97,8 @@ class NavigationServer(Server):
         self.analysis_ns = {"workspace": 0, "outside_workspace": 0}
         self.analysis_calls = dict.fromkeys(self.analysis_ns, 0)
         self.module_ns = self.module_answers = self.module_attempts = 0
+        self.phase_ns = dict.fromkeys(("setup", "check", "index"), 0)
+        self.rechecked = 0
         self.workspace_ns = 0
         self.workspace_entries = {}
 
@@ -105,6 +132,9 @@ class NavigationServer(Server):
         start = perf_counter_ns()
         result = self.handle({"method": method, "params": params})
         total = perf_counter_ns() - start
+        phases = self.phase_ns.copy()
+        phases["check"] -= phases["setup"]  # check_resident includes _start
+        phases["other"] = self.module_ns - sum(phases.values())
         return result, {
             "total_ms": total / 1e6,
             "analysis": {scope: {"calls": self.analysis_calls[scope], "ms": ns / 1e6}
@@ -112,13 +142,14 @@ class NavigationServer(Server):
             "workspace_entries": self.workspace_entry_report(),
             "locations": self.locations(result),
             "module_analysis": {"attempts": self.module_attempts, "answers": self.module_answers,
-                                "ms": self.module_ns / 1e6},
+                                "ms": self.module_ns / 1e6, "rechecked": self.rechecked,
+                                "phase_ms": {name: ns / 1e6 for name, ns in phases.items()}},
             "workspace_scan_ms": (self.workspace_ns - self.analysis_ns["workspace"] - self.module_ns) / 1e6,
             "lookup_ms": (total - self.workspace_ns - self.analysis_ns["outside_workspace"]) / 1e6,
         }
 
 
-def profile_project(workload, edited_name, anchor, repeated_edits=3):
+def profile_project(workload, edited_name, anchor, repeated_edits=3, *, server_factory=NavigationServer):
     main, edited = workload / "main.crk", workload / edited_name
     main_text, original = main.read_text(), edited.read_text()
     main_uri, edited_uri = map(uri_from_path, (main, edited))
@@ -128,7 +159,7 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3):
             main_text.index(anchor) + anchor.rindex(".") + 1, "utf-16"),
         "context": {"includeDeclaration": True},
     }
-    server = NavigationServer(workload)
+    server = server_factory(workload)
     server.handle({"method": "initialize", "params": {"rootUri": uri_from_path(workload)}})
     for uri, source in ((main_uri, main_text), (edited_uri, original)):
         server.handle({"method": "textDocument/didOpen", "params": open_document(uri, source)})
@@ -165,8 +196,8 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3):
 
 def markdown(projects):
     lines = [
-        "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Module answers / attempts / ms | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Module answers / attempts / ms | Setup / check / index ms | Modules rechecked | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for name, project in projects.items():
         stages = [("Open", project["open"]), ("First valid edit", project["first_valid_edit"])]
@@ -178,6 +209,7 @@ def markdown(projects):
                 workspace = timing["analysis"]["workspace"]
                 outside = timing["analysis"]["outside_workspace"]
                 module = timing["module_analysis"]
+                phases = module["phase_ms"]
                 entries = timing["workspace_entries"]
                 slowest = sorted(entries, key=lambda path: (-entries[path]["ms"], path))[:3]
                 evidence = ", ".join(
@@ -191,7 +223,8 @@ def markdown(projects):
                     f"{workspace['calls']} / {workspace['ms']:.3f} | "
                     f"{outside['calls']} / {outside['ms']:.3f} | "
                     f"{module['answers']} / {module['attempts']} / {module['ms']:.3f} | "
-                    f"{timing['workspace_scan_ms']:.3f} | {timing['lookup_ms']:.3f} | {evidence or '—'} |"
+                    f"{phases['setup']:.3f} / {phases['check']:.3f} / {phases['index']:.3f} | "
+                    f"{module['rechecked']} | {timing['workspace_scan_ms']:.3f} | {timing['lookup_ms']:.3f} | {evidence or '—'} |"
                 )
     return "\n".join(lines)
 
