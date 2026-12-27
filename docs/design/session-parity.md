@@ -46,6 +46,20 @@ Linux link regression in `test_build_watch.py` checks the prior executable
 and receipt after interruption and compares repaired output with a fresh
 build. This leaves the ordinary lowering fallback for foreign inputs in place.
 
+Native watch keeps the input path spelling through a directory symlink
+followed by `..`, as the object and bitcode readers do. A retarget can
+therefore select a different object even if the two files have equal bytes.
+The watch also records the library file selected for `--link-library` and
+the system libraries of a C input manifest. Explicit link options trigger
+the extra content check before publication. The manifest case covers
+replacement of the selected library with a different file stamp.
+
+This covers a selected path. A newly installed library earlier in the
+driver search order, a missing library with no path to watch, or a change
+to the toolchain itself can still require a new invocation. Shared library
+output remains outside build watch. Keep the legacy native callers and
+their tool identity checks.
+
 ## Contract mapping
 
 | Legacy evidence in `tests/` | Module evidence | Remaining coverage |

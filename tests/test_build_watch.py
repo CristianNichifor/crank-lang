@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 import crank  # noqa: E402
-from crank_lang.backends.c import backend  # noqa: E402
+from crank_lang.backends.c import backend, native_build  # noqa: E402
 from crank_lang.backends.c.native_build import digest_file, host_target  # noqa: E402
 from crank_lang.incremental import module_c  # noqa: E402
 from crank_lang.tooling import build_watch, check_watch  # noqa: E402
@@ -403,7 +403,7 @@ class RoundTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 path = self.folder / "work"
                 path.write_bytes(b"one")
-                args = SimpleNamespace(foreign_object=[], foreign_bitcode=[], foreign_header=[], profile="hosted")
+                args = SimpleNamespace(foreign_object=[], foreign_bitcode=[], foreign_header=[], link_library=[], profile="hosted")
                 getattr(args, kind).append(path)
                 watch = Rounds(None, None)
                 with (mock.patch.object(check_watch, "stamp", lambda file: stamp(file)[:4]),
@@ -413,16 +413,71 @@ class RoundTests(unittest.TestCase):
                     path.write_bytes(b"two")
                     self.assertEqual(set(watch.changed_during_round()), {str(path)})
 
+    @unittest.skipUnless(sys.platform == "linux", "directory symlinks and POSIX path resolution")
+    def test_watch_follows_the_parent_of_the_selected_foreign_object_directory(self):
+        for name in ("one", "two"):
+            (self.folder / name / "lib").mkdir(parents=True)
+            (self.folder / name / "work.o").write_bytes(b"same")
+        link = self.folder / "current"
+        link.symlink_to("one/lib")
+        obj = link / ".." / "work.o"
+        args = SimpleNamespace(foreign_object=[obj], foreign_bitcode=[], foreign_header=[], link_library=[], profile="hosted")
+        watch = Rounds(None, None)
+        with watch.files: watch.note_inputs(args)
+        self.assertFalse(watch.changed_during_round())
+        link.unlink()
+        link.symlink_to("two/lib")
+        self.assertEqual(set(watch.changed_during_round()), {str(obj)})
+        with watch.files: watch.note_inputs(args)
+        self.assertEqual(watch.files.held[str(obj)][1][1], str(self.folder / "two/work.o"))
+        self.assertFalse(watch.changed_during_round())
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux driver library lookup")
+    def test_watch_rechecks_the_library_selected_by_the_driver(self):
+        path = self.folder / "libc.so"
+        path.write_bytes(b"one")
+        args = SimpleNamespace(foreign_object=[], foreign_bitcode=[], foreign_header=[], link_library=["c"], profile="hosted")
+        item = SimpleNamespace(name="c", soname=[], version="1", license="test")
+        library = SimpleNamespace(name="project", inputs=SimpleNamespace(systems=[item]))
+        for manifest in (False, True):
+            with self.subTest(manifest=manifest), mock.patch.object(native_build, "run", return_value=SimpleNamespace(stdout=str(path))):
+                def resolve():
+                    if manifest: return native_build.c_input_systems([library], "clang")
+                    return native_build.link_library_inputs(args.link_library, "clang")
+
+                watch = Rounds(None, None)
+                path.write_bytes(b"one")
+                with watch.files:
+                    if not manifest: watch.note_inputs(args)
+                    initial, = resolve()
+                self.assertFalse(watch.changed_during_round())
+                if manifest:
+                    replacement = self.folder / "replacement"
+                    replacement.write_bytes(b"two")
+                    replacement.replace(path)
+                    self.assertEqual(set(watch.changed_during_round()), {str(path)})
+                else:
+                    path.write_bytes(b"two")
+                    with mock.patch.object(check_watch, "stamp", return_value=watch.files.held[str(path)][0]):
+                        self.assertEqual(set(watch.changed_during_round()), {str(path)})
+                watch.files.forget([str(path)])
+                with watch.files: current, = resolve()
+                self.assertNotEqual(initial["sha256"], current["sha256"])
+                self.assertEqual([current], resolve())
+                self.assertFalse(watch.changed_during_round())
+
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_foreign_object_replaced_after_linking_preserves_the_previous_build_and_recovers(self):
         self.save("main.crk", 'extern "C" fn c_work() -> i32;\nfn main() { unsafe { print(c_work()) } }\n')
-        obj = self.folder / "work.o"
+        (self.folder / "actual/lib").mkdir(parents=True)
+        (self.folder / "current").symlink_to("actual/lib")
+        obj = self.folder / "current" / ".." / "work.o"
         options = ("--foreign-object", obj)
         watch = Script(self.entry, self.out, [], *options, incremental=True)
 
         def compile_object(value):
             self.save("work.c", f"int c_work(void) {{ return {value}; }}\n")
-            subprocess.run(["clang", "-fPIC", "-c", "work.c", "-o", "work.o"],
+            subprocess.run(["clang", "-fPIC", "-c", "work.c", "-o", "actual/work.o"],
                            cwd=self.folder, check=True, timeout=30)
 
         compile_object(5)
