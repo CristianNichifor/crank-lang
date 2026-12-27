@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.bench.profile_lsp_navigation import markdown, profile_project
+from tools.bench.profile_lsp_navigation import markdown, profile_project, verify_locations
 
 
 class NavigationProfileTests(unittest.TestCase):
@@ -53,3 +53,10 @@ class NavigationProfileTests(unittest.TestCase):
         self.assertIn("`extra.crk` (1 / ", table)
         self.assertIn("`nested/unrelated.crk` (1 / ", table)
         self.assertNotIn(str(workspace), table)
+
+        baseline = json.loads(json.dumps(report))
+        baseline["open"]["definition"]["total_ms"] += 1
+        verify_locations({"toy": report}, {"toy": baseline})
+        baseline["repeated_valid_edits"][-1]["references"]["locations"][0]["range"]["start"]["line"] += 1
+        with self.assertRaisesRegex(ValueError, "toy edit 3: references"):
+            verify_locations({"toy": report}, {"toy": baseline})

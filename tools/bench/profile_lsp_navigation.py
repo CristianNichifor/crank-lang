@@ -173,9 +173,24 @@ def markdown(projects):
     return "\n".join(lines)
 
 
+def verify_locations(projects, baseline):
+    """Compare the same sequence of requests, ignoring timing and analysis counts."""
+    if projects.keys() != baseline.keys():
+        raise ValueError("navigation projects differ")
+    for name, project in projects.items():
+        def stages(data):
+            return [data["open"], data["first_valid_edit"], *data["repeated_valid_edits"]]
+
+        for index, (current, base) in enumerate(zip(stages(project), stages(baseline[name]), strict=True)):
+            for request in ("definition", "references"):
+                if current[request]["locations"] != base[request]["locations"]:
+                    raise ValueError(f"{name} edit {index}: {request} locations differ from baseline")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--compare", type=Path, help="Require matching locations in another navigation profile")
     args = parser.parse_args()
     projects = {}
     with tempfile.TemporaryDirectory() as directory:
@@ -188,6 +203,9 @@ def main():
     report = {"format": "crank.lsp-navigation-profile.v1", "projects": projects}
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(markdown(projects))
+    if args.compare:
+        verify_locations(projects, json.loads(args.compare.read_text(encoding="utf-8"))["projects"])
+        print("\nAll definition and reference locations matched the comparison profile.")
 
 
 if __name__ == "__main__":
