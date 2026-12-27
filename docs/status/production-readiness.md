@@ -6,7 +6,7 @@
 workflows together. The [#290 qualification record](qualification-290.md)
 covers the #290 merge tree, the reviewed exclusions and the limitations of
 each runner. The table records the workflows from that qualification. See
-[post-qualification coverage](#post-qualification-coverage-through-371) and
+[post-qualification coverage](#post-qualification-coverage-through-371),
 [CI coverage for #372](#ci-coverage-for-372) and [#388](#ci-coverage-for-388) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
@@ -47,6 +47,7 @@ Git tree (`36b794e341199cefacd8cdd5d5795a43ef877517`).
 | --- | --- |
 | [Linux compiler correctness](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757960) | Units, pass corpus and Wasmtime passed on x86-64 and AArch64. Kernel checks passed on x86-64. The x86-64 runner used Python 3.14.0, Node 24.11.1, LLVM 22.1.8 and Wasmtime 51.0.0. |
 | [Windows x86-64 PR checks](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757822) | The focused suite reported 272 passed and 19 skipped. The job also checked changed pass fixtures and Wasm C exports with Clang 20.1.8 and Wasmtime 51.0.0 bindings. |
+| [Windows x86-64 full run](https://github.com/CristianNichifor/crank-lang/actions/runs/52130863596) | All four unit shards passed with 877 skipped cases in the JUnit reports. The Node directory adapter passed. All 1,268 corpus runs passed. Tools included Python 3.14.0, Node 24.11.1, Clang 20.1.8 and Wasmtime 51.0.0 bindings. |
 | [Windows ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757823) | The scoped worker probe passed with Clang 22.1.8. Coverage is limited to drain, cancellation and retirement after partial startup. |
 
 The [Linux x86-64 unit job](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757960/job/161190725343)
@@ -57,6 +58,12 @@ runs the moved launcher from `PATH` outside the checkout with `PYTHONPATH`
 unset. It builds and runs two native members, changes an imported file
 without changing its length and restores the original file. The first
 executable prints 1, 3 and 1 across those builds. The second prints 2 each time.
+
+The [Windows shard 1 report](https://github.com/CristianNichifor/crank-lang/actions/runs/52130863596/artifacts/17985213113)
+also records both relocated-install tests passing. Windows invokes the moved
+launcher with Python. The [exclusion inventory](../design/full-language.md#ci-tree-check)
+and the host limits below still apply. The native connection loop remains
+Linux-only.
 
 ## CI coverage for #372
 

@@ -12,20 +12,20 @@ standing rules. What was done and decided before is in the
   across four backends, with recorded exclusions for that tree.
 - [What works, and its limits](docs/status/capabilities.md) goes by area. The
   [readiness checks](docs/status/production-readiness.md) link the qualification matrix
-  and the [#372 CI results and platform limits](docs/status/production-readiness.md#ci-coverage-for-372).
+  and the [#388 CI results and platform limits](docs/status/production-readiness.md#ci-coverage-for-388).
 - Every [design page](docs/README.md#design) starts with its status.
 
-Selected changes since #290, through #386 (`7260bc48b`).
+Selected changes since #290, through #390.
 
 | Area | Change |
 | --- | --- |
 | Language | Borrowing from collections, range loops and inference (#291). Errors that carry data (#331). A private C pointer in a type with a cleanup (#335). Owner replacement, field moves and `defer` on storage owners (#329, #337). Host token storage checks (#338). Shared `match` arms and text patterns (#341, #363). Reference fields (#355). Reassignable local views and disjoint field loans (#366). Checks for unread errors and base trait identity (#367, #368). |
 | Library | Text output helpers (#326). Several child processes and `run_inherit` (#330, #332). Directory entries opened by place (#336). `core:listener` (#345) and Linux [`core:server`](docs/reference/server.md) (#362). Experimental native Linux [TLS client](docs/reference/tls.md) (#371). Bounded read callbacks (#372), [bounded line reading](docs/reference/lines.md) and iteration over terminated byte records. |
-| Programs in Crank | A formatter and a build tool (#328), with `--jobs` (#333). A type checker (#342). The persistent HTTP service on `core:server` (#370). `https_get` (#371). Optional SQLite index for the [documentation site](applications/doc_site/README.md#persistent-page-index) (#372). [JSON Lines query](applications/jsonl_query/README.md) filters streams and projects fields. |
+| Programs in Crank | A formatter and a build tool (#328), with `--jobs` (#333). A type checker (#342). The persistent HTTP service on `core:server` (#370). `https_get` (#371). Optional SQLite index for the [documentation site](applications/doc_site/README.md#persistent-page-index) (#372). [JSON Lines query](applications/jsonl_query/README.md) filters streams and projects fields. [Gzip and SQLite](docs/reports/native-streaming.md) process tenfold input sizes under a fixed memory limit (#387, #390). |
 | Tools | `crank check --watch` (#324); faster editor answers and one error per mistake (#327); `crank check --json` from the cache (#307). Namespace shadowing errors point to the import (#379). [Editor and native watch comparisons](docs/reports/build-watch.md) check real projects and a generated workload against fresh builds (#384, #386). |
 | Compiler speed | Cheaper checks and emission (#292 to #321); opt-in parallel parsing and C emission (#304); lowered modules and C text kept between edits, off by default (#322, #323). [Module comparisons](docs/design/session-parity.md) cover edits, lowering and C emission (#376–#378). The C emitter reuses fragments independently of legacy compiler sessions (#383). |
 | Generated code | Size and work budgets for Wasm (#301); leaner Direct Wasm (#337) |
-| Correctness checks | Nightly safety tests (#360). Generated disjoint field loans checked against a model (#369). Generated programs combine language features with expected output and diagnostic checks (#372). |
+| Correctness checks | Nightly safety tests (#360). Generated disjoint field loans checked against a model (#369). Generated programs combine language features with expected output and diagnostic checks (#372). The compiler refreshes transitive imports and distinguishes sibling mutable iterator specializations across edits (#388). |
 
 ## Next work
 
@@ -65,9 +65,9 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 1. Workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
    ([baseline](#application-performance)).
-2. The #385 KV store edit and reversal took a median 154.9 ms through hosted C
-   emission (152.4–171.0 ms across 18 samples), within the 200 ms goal on that
-   runner. [#385 CI run](https://github.com/CristianNichifor/crank-lang/actions/runs/52119254955)
+2. The [#389 paired KV comparison](docs/reports/private-edit-c-profile.md#paired-check-in-389)
+   recorded a 187 ms store median through C emission, within 200 ms on that
+   runner. The base measured 188 ms. Cold overhead still needs verification.
    Imported map and sort functions remain a reuse opportunity. The
    [dependency probe](docs/design/private-edit-design.md#dependency-check-after-377)
    covers the imported facts and local captures needed for reuse.
@@ -75,7 +75,8 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
    are opt-in on hosted Linux. On the #386 generated workload, five timed saves
    had a median save-to-execution latency of 96.91 ms incremental and 100.61 ms
    fresh. Editor diagnostics and navigation agreed with fresh analysis across
-   formatter, build tool and KV. [#386 measurement](docs/reports/build-watch.md#initial-hosted-comparison)
+   formatter, build tool and KV. [Opening projects and the first navigation](docs/reports/build-watch.md#first-and-later-editor-requests-in-389)
+   remain expensive, particularly for the formatter.
 4. `restrict` on `mut` slices, only when a benchmark loses to C and the cause is that
    Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
    on eight programs, each built as one C unit
