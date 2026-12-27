@@ -50,6 +50,7 @@ def _compilation(ir, emission):
 class ModuleEditSession:
     def __init__(self):
         self._store = None
+        self._generation = 0
         self._module_succeeded = False
         self.stats = {}
 
@@ -60,8 +61,10 @@ class ModuleEditSession:
         return store, store.modules, store.keep_lowered.c
 
     def close(self):
+        self._generation += 1
         self._store = None
         self._module_succeeded = False
+        self.stats = {}
 
     def emit(self, entry, *, profile="hosted"):
         """Return the complete C bundle."""
@@ -82,10 +85,13 @@ class ModuleEditSession:
         return program_join.verify(self._store, ir)
 
     def _request(self, entry, *, profile, result_kind, owned_ir=False):
+        # Close and successful nested requests supersede a staged request,
+        # even when both started with an empty store.
+        generation, previous = self._generation, self._store
         self._module_succeeded = False
-        self.stats = {"fallback": None, "checked": 0, "reused": 0}
+        stats = self.stats = {"fallback": None, "checked": 0, "reused": 0}
         entry = Path(entry).resolve()
-        store = _stage(self._store, entry)
+        store = _stage(previous, entry)
         try:
             program_join.check_program(store)
             result = self._from_modules(store, profile, result_kind)
@@ -101,16 +107,30 @@ class ModuleEditSession:
                     else:
                         result = deepcopy(result)
                 store.keep_reached()
-                checked = len(store.rechecked)
-                self.stats.update(checked=checked, reused=len(store.modules) - checked)
-                self._store = store
-                self._module_succeeded = True
+                if self._generation == generation:
+                    checked = len(store.rechecked)
+                    stats.update(checked=checked, reused=len(store.modules) - checked)
+                    self._store = store
+                    self._module_succeeded = True
+                    self.stats = stats
+                    self._generation += 1
                 return result
             reason = "unsupported program join"
 
         # The whole compiler owns diagnostics, including notes and ordering.
         # A fallback is never counted as a module hit, even on valid input.
-        self.stats["fallback"] = reason
+        stats["fallback"] = reason
+        try:
+            result = self._fresh(entry, profile, result_kind)
+        finally:
+            if self._generation == generation:
+                self.stats = stats
+        if self._generation == generation:
+            self._generation += 1
+        return result
+
+    @staticmethod
+    def _fresh(entry, profile, result_kind):
         ir = compile_fresh_stable(entry)
         if result_kind == "lower":
             return ir
