@@ -180,19 +180,56 @@ os.unlink('on-' + sys.argv[1])
         self.assertEqual(len(seen), 9)
         self.assertLessEqual(max(seen), 3)
 
-    def test_a_failure_with_several_jobs(self):
-        slow = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(0.5); print('slow')"]
-        self.plan([oracle.Target("a", run=["false"]), oracle.Target("b", run=slow), oracle.Target("c", run=["true"]), oracle.Target("d", ["b"], run=["true"])])
-        status, said, errors = self.run_tool("--jobs", "2")
-        self.assertEqual((status, errors), (1, "build_tool: a: the command ended with status 1\n"))
-        self.assertTrue(said.startswith("a: false\nb: ") and said.endswith("\nslow\n"), said)
-        # What ran beside it was kept.
-        self.plan([oracle.Target("b", run=slow)])
-        self.assertEqual(self.run_tool("--jobs", "2"), (0, "", ""))
-        self.plan([oracle.Target("a", run=["no-such-program"])])
-        self.assertEqual(self.run_tool("--jobs", "2"), (1, "a: no-such-program\n", "build_tool: no-such-program: program not found\n"))
-        self.plan([oracle.Target("a", outputs=["never"], run=["true"])])
-        self.assertEqual(self.run_tool("--jobs", "2"), (1, "a: true\n", "build_tool: never: no such file or directory\n"))
+    def test_failure_stops_dispatch_and_drains_running_peers(self):
+        # Both peers wait for the tool to report the failure before succeeding.
+        # This forces the failure to be observed first without ordering them by sleeps.
+        self.write({"peer.py": """import pathlib, sys, time
+trace = pathlib.Path('diagnostics')
+deadline = time.monotonic() + 10
+while 'build_tool:' not in trace.read_text():
+    if time.monotonic() >= deadline:
+        sys.exit('failure was never reported')
+    time.sleep(0.01)
+name = sys.argv[1]
+pathlib.Path(name).write_text(name)
+print(name)
+"""})
+        peers = [
+            oracle.Target(name, outputs=[name], run=[sys.executable, "-I", "-S", "peer.py", name])
+            for name in ("left", "right")
+        ]
+        for failed, diagnostic in (
+            (oracle.Target("bad", run=["false"]), "bad: the command ended with status 1"),
+            (oracle.Target("bad", run=["no-such-program"]), "no-such-program: program not found"),
+            (oracle.Target("bad", outputs=["never"], run=["true"]), "never: no such file or directory"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                for name in ("left", "right", "build.targets.state"):
+                    (self.folder / name).unlink(missing_ok=True)
+                blocked = [
+                    oracle.Target("after-bad", ["bad"], run=["true"]),
+                    oracle.Target("after-peers", ["left", "right"], run=["true"]),
+                    oracle.Target("independent", run=["true"]),
+                ]
+                self.plan([*peers, failed, *blocked])
+                with (self.folder / "diagnostics").open("w") as capture:
+                    done = subprocess.run(
+                        [self.program, "--jobs", "3"], cwd=self.folder, stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE, stderr=capture, text=True, timeout=60,
+                        env={**os.environ, "LC_ALL": "C"},
+                    )
+                self.assertEqual(done.returncode, 1)
+                self.assertEqual((self.folder / "diagnostics").read_text(), f"build_tool: {diagnostic}\n")
+                self.assertEqual(done.stdout.splitlines()[0], f"bad: {failed.run[0]}")
+                self.assertEqual(sorted(done.stdout.splitlines()[2::2]), ["left", "right"])
+                self.assertEqual(len(done.stdout.splitlines()), 5)
+                for peer in peers:
+                    self.assertEqual((self.folder / peer.name).read_text(), peer.name)
+                # The successful peers stay fresh, and the failed command is retried.
+                self.assertEqual(
+                    self.run_tool("--jobs", "3", "left", "right", "bad"),
+                    (1, f"bad: {failed.run[0]}\n", f"build_tool: {diagnostic}\n"),
+                )
         self.assertEqual([p.name for p in self.folder.glob("*crank-*")], [])
 
     def edit(self, rng, targets, model):

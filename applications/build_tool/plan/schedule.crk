@@ -1,0 +1,66 @@
+module plan.schedule
+
+import "base:mem"
+import "core:map"
+import "core:priority_queue"
+import "plan:read"
+
+pub error Error {
+    include map.Error,
+    include priority_queue.Error,
+}
+
+// Nodes are indexed by their position in the build order. The ready queue
+// keeps that order even when prerequisites complete out of order.
+type Node {
+    remaining: usize,
+    first: usize,
+}
+
+type Edge {
+    dependent: usize,
+    next: usize,
+}
+
+pub type Schedule {
+    private ready: priority_queue.Queue(usize),
+    private nodes: Buffer(Node),
+    private edges: Buffer(Edge),
+}
+
+pub fn new(plan: ref read.Plan, order: []usize) -> Error!Schedule {
+    mut heap = system_allocator()
+    mut ranks = try buffer.fill(mut heap, plan.targets.len, 0 as usize)
+    for rank in 0..order.len { ranks[order[rank]] = rank }
+    mut result = Schedule {
+        ready: try priority_queue.new(usize, mut heap, order.len),
+        nodes: try buffer.fill(mut heap, order.len, Node { remaining: 0, first: 0 }),
+        edges: try buffer.reserve(Edge, mut heap, order.len),
+    }
+    for rank in 0..order.len {
+        let needs = view(plan.targets[order[rank]].needs)
+        result.nodes[rank].remaining = needs.len
+        if needs.len == 0 { try priority_queue.push(mut result.ready, rank) }
+        for need in needs {
+            let before = ranks[try map.get(plan.names, need.text)]
+            try buffer.push(mut result.edges, Edge { dependent: rank, next: result.nodes[before].first })
+            // Zero ends a list. A link is the index of its edge plus one.
+            result.nodes[before].first = result.edges.len
+        }
+    }
+    return move result
+}
+
+pub fn complete(schedule: mut Schedule, rank: usize) -> Error!void {
+    mut link = schedule.nodes[rank].first
+    while link != 0 {
+        let edge = schedule.edges[link - 1]
+        schedule.nodes[edge.dependent].remaining -= 1
+        if schedule.nodes[edge.dependent].remaining == 0 { try priority_queue.push(mut schedule.ready, edge.dependent) }
+        link = edge.next
+    }
+}
+
+pub fn next(schedule: mut Schedule) -> mem.PopError!usize {
+    return try priority_queue.pop(mut schedule.ready)
+}

@@ -5,6 +5,7 @@ import "core:map"
 import "plan:graph"
 import "plan:model"
 import "plan:read"
+import "plan:schedule"
 import "project:messages"
 
 // Tests of what is said about a target file, in the order in which it is found.
@@ -67,4 +68,32 @@ test "a command is shown as the file has it" {
     mut text = try buffer.reserve(u8, mut heap, 0)
     try messages.command(mut text, ref plan.targets[0])
     assert_equal(text, "a: echo \"a b\" \"\" \"\\\"\\\\\" x\n")
+}
+
+test "ready targets follow build order after out of order completions" {
+    mut heap = system_allocator()
+    mut problems = try buffer.reserve(model.Problem, mut heap, 0)
+    // The target named twice is one prerequisite that satisfies two edges.
+    let plan = try read.read(mut heap, "target excluded\ntarget all\n needs left right\ntarget right\n needs root\ntarget root\ntarget left\n needs other other root\ntarget other\n", mut problems)
+    let roots = [1]usize { try map.get(plan.names, "all") }
+    let order = try graph.order(mut heap, plan, roots, mut problems)
+    assert_equal(problems.len, 0)
+    mut pending = try schedule.new(plan, order)
+    let first = try schedule.next(mut pending)
+    assert_equal(order[first], try map.get(plan.names, "other"))
+    let second = try schedule.next(mut pending)
+    assert_equal(order[second], try map.get(plan.names, "root"))
+    assert_equal(schedule.next(mut pending) catch 99, 99)
+    try schedule.complete(mut pending, second)
+    try schedule.complete(mut pending, first)
+    let left = try schedule.next(mut pending)
+    assert_equal(order[left], try map.get(plan.names, "left"))
+    let right = try schedule.next(mut pending)
+    assert_equal(order[right], try map.get(plan.names, "right"))
+    try schedule.complete(mut pending, right)
+    assert_equal(schedule.next(mut pending) catch 99, 99)
+    try schedule.complete(mut pending, left)
+    let all = try schedule.next(mut pending)
+    assert_equal(order[all], try map.get(plan.names, "all"))
+    assert_equal(schedule.next(mut pending) catch 99, 99)
 }
