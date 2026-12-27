@@ -193,3 +193,12 @@ A mismatch or missing required coverage fails the job. Inspect
 `results/evidence.json` for the failed check and `results/stress/report.json`
 or `results/kv.json` for its underlying measurements. A run interrupted
 before the report is written can still have partial artifacts.
+
+For pull requests that trigger the workflow, a second measurement checks
+the base and candidate on the same host. It alternates their order across
+two rounds for KV, the edit-reuse workload and the generated project.
+`paired.json` contains both sets of samples and the comparison appears in
+`paired.md`. The timing ratios pair medians within each round. The report
+shows unavailable instruction counts as `n/a`. A separate KV replay with
+pass timings and body counts writes `profiles.json`. Exclude its instrumented
+measurements from the timing comparison.
