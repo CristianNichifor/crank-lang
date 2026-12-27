@@ -59,3 +59,6 @@ python3 -m unittest tests.test_log_summary
 ```
 
 [Parser measurements](parser-performance.md) cover native instruction counts, Wasm fuel and module sizes on the same input.
+
+[Time-zone evidence](timezone-evidence.md) compares repeated local hours
+with ordinary hours and explains why both yield the same service summary.
