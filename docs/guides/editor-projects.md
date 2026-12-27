@@ -58,6 +58,13 @@ line ending in a pinned module or a redirected symlink even if the client
 missed the notification. Keep file watching enabled to refresh open entries
 and detect permission changes.
 
+After an edit to an open declaration, Find References can reuse checked
+modules for one unopened importer. It rechecks the importer against the
+current buffers and disk files on each request. When the module index
+cannot answer, the server analyzes the whole importer. Rename always
+uses the whole index for unopened files. Closing a document or refreshing
+workspace discovery clears the extra store.
+
 Open source buffers take precedence over source files on disk. For pinned
 imports the server compares the UTF-8 bytes of the buffer with the saved
 pin. Even a change between LF and CRLF can trigger E802. Keep the editor's

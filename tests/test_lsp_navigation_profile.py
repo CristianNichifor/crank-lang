@@ -25,7 +25,8 @@ class NavigationProfileTests(unittest.TestCase):
         self.assertEqual(set(report["open"]["references"]["workspace_entries"]),
                          {"extra.crk", "nested/unrelated.crk"})
         self.assertEqual(len(report["repeated_valid_edits"]), 2)
-        for stage in (report["open"], report["first_valid_edit"], *report["repeated_valid_edits"]):
+        for stage in (report["open"], report["first_valid_edit"], *report["repeated_valid_edits"],
+                      report["unchanged"]):
             self.assertEqual(set(stage), {"definition", "references"})
             definition = stage["definition"]
             self.assertEqual(definition["analysis"]["workspace"], {"calls": 0, "ms": 0})
@@ -37,12 +38,18 @@ class NavigationProfileTests(unittest.TestCase):
                              ["extra.crk", "main.crk", "worker.crk"])
             self.assertIn(definition["locations"][0], references["locations"])
             entries = references["workspace_entries"]
-            self.assertEqual(entries["extra.crk"]["calls"], 1)
+            if stage is report["open"]:
+                self.assertEqual(entries["extra.crk"]["calls"], 1)
+                self.assertEqual(references["module_analysis"]["attempts"], 0)
+            else:
+                self.assertNotIn("extra.crk", entries)
+                self.assertEqual(references["module_analysis"]["answers"], 1)
+                self.assertEqual(references["module_analysis"]["attempts"], 1)
             aggregate = references["analysis"]["workspace"]
             self.assertEqual(aggregate["calls"], sum(entry["calls"] for entry in entries.values()))
             self.assertAlmostEqual(aggregate["ms"], sum(entry["ms"] for entry in entries.values()))
             for timing in stage.values():
-                times = [timing["workspace_scan_ms"], timing["lookup_ms"],
+                times = [timing["workspace_scan_ms"], timing["lookup_ms"], timing["module_analysis"]["ms"],
                          *(scope["ms"] for scope in timing["analysis"].values())]
                 self.assertTrue(all(time >= 0 for time in times))
                 self.assertAlmostEqual(timing["total_ms"], sum(times))

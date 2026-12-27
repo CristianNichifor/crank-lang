@@ -175,10 +175,15 @@ class IndexStore:
         self.joined = {}                    # file -> (the lists that were joined, the Declarations, the result)
 
     def _texts(self, store):
+        # Keep names for the current text of each file, dropping past edits
+        # even when this turn ultimately needs a whole-program index.
+        previous, self.naming = self.naming, {}
         found = set()
         for path, held in store.held.items():
             if held[3].isdisjoint(TEXT_INTRINSICS): continue
-            if held[2] not in self.naming:
+            if held[2] in previous:
+                self.naming[held[2]] = previous[held[2]]
+            elif held[2] not in self.naming:
                 nodes = ModuleStore._parse(store, path).children
                 if any(node.value in TEXT_INTRINSICS for node in nodes): raise NeedsWhole  # a declaration of that name
                 self.naming[held[2]] = _values_found(nodes, _TEXT_NAMING_KINDS, TEXT_INTRINSICS)

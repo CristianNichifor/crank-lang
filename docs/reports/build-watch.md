@@ -184,3 +184,17 @@ To check another run, pass `--compare path/to/navigation.json` to the
 profiler. Use the same driver on both revisions. Paths in the results
 are relative to each temporary project, so the two checkouts can live
 in different directories.
+
+## Unopened importers in #394
+
+The [per-entry run](https://github.com/CristianNichifor/crank-lang/actions/runs/52143961135)
+identified `checks.crk` in the formatter project. Across three later edits,
+the median reference request took 2,225 ms, including 2,154 ms analyzing
+that file. In KV, analyzing its own `checks.crk` took 171 ms of 197 ms.
+The build tool needed no whole workspace analysis. All 30 definition and
+reference requests matched the base revision by path and range.
+
+The profiler now counts attempts to reuse a module index and how often
+it answers. Time spent on a whole-program fallback counts only toward
+whole analysis. A final request pair repeats the last lookup without
+an edit to measure the cost of checking an unchanged importer.

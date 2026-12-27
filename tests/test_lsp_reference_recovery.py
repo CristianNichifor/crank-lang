@@ -3,6 +3,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from crank_lang.tooling.lsp_server import Server
 
@@ -65,7 +66,6 @@ class ReferenceRecoveryTests(unittest.TestCase):
                         self.assertEqual(warmed.handle(request), expected)
                         self.assertEqual(fresh.handle(request), expected)
 
-
             compare(original, 0)
             for line, text in ((1, first + declaration + second), (2, first + second + declaration)):
                 warmed.handle({"method": "textDocument/didChange", "params": {
@@ -78,3 +78,54 @@ class ReferenceRecoveryTests(unittest.TestCase):
             compare(first + second + declaration, 2, valid=False)
             competing.unlink()
             compare(first + second + declaration, 2)
+
+    def test_reference_store_is_bounded_and_falls_back_without_publishing(self):
+        from crank_lang.tooling.lsp_index import IndexStore
+        from crank_lang.tooling.lsp_store import NeedsWhole
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            library = root / "lib.crk"
+            original = "pub fn value() -> i32 { return 7 }\n"
+            library.write_text(original)
+            clients = [root / "a.crk", root / "b.crk"]
+            for entry in clients:
+                entry.write_text("import lib.{value}\nfn main() { print(value()) }\n")
+            document = {"uri": library.as_uri()}
+            server = Server(io.BytesIO(), stores=1)
+            server.handle({"method": "textDocument/didOpen", "params": {
+                "textDocument": {**document, "text": original}}})
+
+            def references(line):
+                return server.handle({"method": "textDocument/references", "params": {
+                    "textDocument": document, "position": {"line": line, "character": 9}}})
+
+            self.assertEqual(len(references(0)), 5)
+            self.assertFalse(server.reference_stores.held)
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": document, "contentChanges": [{"text": "\n" + original}]}})
+            expected = references(1)
+            self.assertEqual(len(expected), 5)
+            self.assertEqual(set(server.reference_stores.held), {str(clients[0])})
+            self.assertEqual(set(server.stores.held), {str(library)})
+            self.assertEqual(set(server.published), {str(library)})
+            with patch.object(IndexStore, "index", side_effect=NeedsWhole) as index:
+                self.assertEqual(references(1), expected)
+                index.assert_called_once()
+            self.assertFalse(server.reference_stores.held)
+            self.assertEqual(set(server.scanned), set(map(str, clients)))
+            self.assertEqual(set(server.published), {str(library)})
+            server.handle({"method": "textDocument/didChange", "params": {
+                "textDocument": document, "contentChanges": [{"text": original}]}})
+            self.assertEqual(len(references(0)), 5)
+            self.assertEqual(len(server.reference_stores.held), 1)
+            store = server.reference_stores.held[str(clients[0])][0]
+            for edit in range(3):
+                server.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": document,
+                    "contentChanges": [{"text": original + f"// error_name {edit}\n"}]}})
+                self.assertEqual(len(references(0)), 5)
+                self.assertIs(server.reference_stores.held[str(clients[0])][0], store)
+                self.assertEqual(set(store.index.naming), {store.held[library][2]})
+            server.handle({"method": "textDocument/didClose", "params": {"textDocument": document}})
+            self.assertFalse(server.reference_stores.held)
