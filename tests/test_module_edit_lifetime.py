@@ -12,7 +12,7 @@ class ModuleEditLifetimeTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        root = Path(directory.name)
+        root = Path(directory.name).resolve()
         self.outer = root / "outer.crk"
         self.outer.write_text("fn main() { print(1) }\n")
         self.inner = root / "inner.crk"
@@ -32,6 +32,28 @@ class ModuleEditLifetimeTests(unittest.TestCase):
 
         with patch.object(self.session, "_from_modules", wrapped):
             return request()
+
+    def test_owned_result_survives_failure_repair_and_store_release(self):
+        import gc
+        from weakref import ref
+
+        first = self.session.compile(self.outer, owned_ir=True)
+        old_store = ref(self.session.published()[0])
+        old_module = ref(self.session.published()[1][self.outer])
+        self.outer.write_text("fn main() { print(3) }\n")
+        with patch.object(module_edit, "deepcopy", side_effect=RuntimeError("copy failed")):
+            with self.assertRaisesRegex(RuntimeError, "copy failed"):
+                self.session.lower(self.outer, owned_ir=True)
+        self.assertIs(self.session.published()[0], old_store())
+        repaired = self.session.compile(self.outer, owned_ir=True)
+        self.assertNotEqual(first.source, repaired.source)
+        gc.collect()
+        self.assertIsNone(old_store())
+        self.assertIsNone(old_module())
+        self.session.close()
+        self.outer.write_text("fn main() { print(1) }\n")
+        self.session.lower(self.outer)
+        self.assertIs(self.session.verify_ir(first.ir), first.ir)
 
     def test_close_overtakes_cold_and_warm_requests_and_allows_reopen(self):
         for warm in (False, True):
