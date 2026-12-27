@@ -67,20 +67,21 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 1. Workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
    ([baseline](#application-performance)).
-2. The [#389 paired KV comparison](docs/reports/private-edit-c-profile.md#paired-check-in-389)
-   recorded a 187 ms store median through C emission, within 200 ms on that
-   runner. The base measured 188 ms. Cold overhead still needs verification.
-   Imported map and sort functions remain a reuse opportunity. The
-   [dependency probe](docs/design/private-edit-design.md#dependency-check-after-377)
-   covers the imported facts and local captures needed for reuse.
+2. The [#402 paired KV run](https://github.com/CristianNichifor/crank-lang/actions/runs/52171759003)
+   measured 217 to 213 ms for a store edit through C emission, 51 to 45 ms
+   for an unchanged input and 864 to 845 ms cold. Retained allocations
+   rose from 16.14 to 16.60 MB. A separate 18-sample median of 212.4 ms
+   exceeded the 200 ms target. The runner lacked hardware counters.
+   Profile C generation and checking separately. Keep the
+   [dependency checks](docs/design/private-edit-design.md#dependency-check-after-377)
+   for imported facts and local captures before extending reuse.
 3. [Incremental builds on save](docs/guides/compiler-guide.md#build-on-every-save)
-   are opt-in on hosted Linux. On the #386 generated workload, five timed saves
-   had a median save-to-execution latency of 96.91 ms incremental and 100.61 ms
-   fresh. Editor diagnostics and navigation agreed with fresh analysis across
-   formatter, build tool and KV. [Opening projects and the first navigation](docs/reports/build-watch.md#first-and-later-editor-requests-in-389)
-   remain expensive. [Later navigation](docs/reports/build-watch.md#navigation-after-workspace-resolution-changes-in-391)
-   took a median 2.68 seconds on the formatter in #391. Measure the costs of
-   scanning the workspace, analyzing importers and searching the index separately.
+   are opt-in on hosted Linux. The [#401 navigation replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52168731749)
+   matched all 60 location comparisons. Later formatter references went
+   from 90.4 to 57.6 ms and unchanged queries from 59.6 to 54.5 ms.
+   The first formatter request still took 2.90 seconds, and the first KV
+   edit rose from 276 to 282 ms. Measure workspace discovery, importer
+   analysis and index lookup separately on the same host.
 4. `restrict` on `mut` slices, only when a benchmark loses to C and the cause is that
    Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
    on eight programs, each built as one C unit
