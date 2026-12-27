@@ -33,6 +33,13 @@ class CompilerBootstrapTests(unittest.TestCase):
                 again = session.emit(entry)
                 assert first.source == again.source
                 assert session.stats == {"checked": 0, "reused": 1, "fallback": None}
+                # Watch enters through the validating constructor, unlike the
+                # benchmark worker that initializes a verified backend directly.
+                from crank_lang.backends.c.backend import CBackend
+                from crank_lang.incremental import module_c
+                emission = module_c.Emission(session.published()[0], first.ir)
+                backend = CBackend(first.ir, profile="hosted", _function_emission_reuse=emission.transaction)
+                assert module_c.difference(again, emission.generate(backend)) is None
                 session.close()
                 runtime.validate()
                 for module in ('crank_lang.backends.c.emitted_c',

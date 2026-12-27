@@ -386,7 +386,7 @@ class _Survey:
 
     def __init__(self, contents=None):
         self.functions = {}  # name -> (function node, arena, holds, elsewhere, random, tables)
-        self.contents = contents  # emitted_c._FunctionContents of a session, which may know a row already
+        self.contents = contents  # emission_fragments._FunctionContents of a session, which may know a row already
 
     def add(self, functions):
         """Walk the functions that are not known yet.
@@ -574,9 +574,11 @@ class CBackend(NativeBoundsFacts):
         if _function_emission_reuse is not None:
             if self._native_vector_add_widths or self._native_vector_compare_widths or self._native_simd_int:
                 raise ValueError("experimental SIMD requires uncached emission")
-            from crank_lang.backends.c.emitted_c import _EmissionTransaction
+            from crank_lang.backends.c.emission_fragments import _EmissionTransaction
             if type(_function_emission_reuse) is not _EmissionTransaction:
-                raise TypeError("_function_emission_reuse must be a C emission transaction")
+                from crank_lang.backends.c.emitted_c import _EmissionTransaction as LegacyTransaction
+                if type(_function_emission_reuse) is not LegacyTransaction:
+                    raise TypeError("_function_emission_reuse must be a C emission transaction")
         producer_owned = False
         if borrowed_dispatch is not None:
             if hasattr(checker, "exports") or _function_emission_reuse is not None:
