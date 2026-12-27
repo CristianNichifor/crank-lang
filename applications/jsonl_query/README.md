@@ -47,7 +47,9 @@ consumer can delay the next read.
 
 Exit status is 0 for a clean stream, 1 if any records were invalid, or 2 for
 a usage or I/O error. Results already written to stdout can be used after a
-record error. The summary is printed after normal EOF.
+record error. The summary is printed after normal EOF. A failed result or
+diagnostic write stops the scan immediately. A failure writing the summary
+also gives status 2. Earlier output may already have reached the consumer.
 
 ```sh
 ./crank fmt --check applications/jsonl_query/main.crk
@@ -61,6 +63,11 @@ The [line reader](../../docs/reference/lines.md) lets this CLI report the
 physical line number and continue after invalid input. The simpler
 `core:json_lines` visitor stops at the first parsing error. `core:json`
 handles escaped field names and values, so the query needs no JSON tokenizer.
+
+The scan takes separate [output sinks](../../core/io_sink.crk) for projected
+values and diagnostics. The CLI lends stdout and stderr. A test lends two
+fixed-size memory buffers instead and checks both byte sequences across an
+input refill. The caller retains the streams or storage throughout.
 
 The query holds views into the argument buffer and travels by value. For
 the projection, binding `value.raw` to a local `[]u8` before constructing
