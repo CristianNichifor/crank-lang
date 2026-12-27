@@ -255,29 +255,56 @@ print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in so
     @unittest.skipUnless((install.ROOT / '.git').exists(), 'installer uses the current commit')
     def test_installed_workspace_uses_member_entries_and_native_limits(self):
         install.install(self.dest)
+        moved = self.dest.rename(self.root / 'new location')
         env = os.environ.copy()
         env.pop('PYTHONPATH', None)
-        (self.root / 'crank.toml').write_text('[workspace]\nmembers = ["left", "right"]\n')
+        if os.name == 'posix':
+            env['PATH'] = os.pathsep.join((str(moved), env.get('PATH', os.defpath)))
+            self.assertEqual(shutil.which('crank', path=env['PATH']), str(moved / 'crank'))
+            cli = ['crank']
+        else:
+            cli = [sys.executable, moved / 'crank']
+        root = self.root / 'workspace'
+        root.mkdir()
+        (root / 'crank.toml').write_text('[workspace]\nmembers = ["left", "right"]\n')
         for index, name in enumerate(('left', 'right'), 1):
-            project = self.root / name
+            project = root / name
             (project / 'src').mkdir(parents=True)
             (project / 'crank.toml').write_text(
                 '[build]\nentry = "src/app.crk"\nprofile = "bounded"\n'
                 f'[target.native]\nmemory-limit = "{index}MiB"\n')
             (project / 'main.crk').write_text('fn main() -> i32 { return 7 }\n')
+            (project / 'src/leaf.crk').write_text(f'pub fn value() -> i32 {{ return {index} }}\n')
             (project / 'src/app.crk').write_text(
-                f'fn main() {{ print({index}) }}\n\ntest "member" {{ assert(true) }}\n')
+                'import leaf.{value}\n\nfn main() { print(value()) }\n'
+                'test "member" { assert(value() > 0) }\n')
 
         def workspace(*args):
-            result = subprocess.run([sys.executable, self.dest / 'crank', 'workspace', *args],
-                                    cwd=self.root, env=env, text=True, capture_output=True, timeout=120)
+            result = subprocess.run([*cli, 'workspace', *args], cwd=root, env=env,
+                                    text=True, capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
             return result.stdout
 
         workspace('check')
         self.assertEqual(workspace('run').splitlines(), ['1', '2'])
         workspace('test')
-        workspace('build', '--target', 'native', '-o', 'out')
+        executable = 'program.exe' if os.name == 'nt' else 'program'
+
+        def check_build(left):
+            workspace('build', '--target', 'native', '-o', 'out')
+            for name, expected in (('left', left), ('right', '2')):
+                path = root / 'out' / name / executable
+                result = subprocess.run([path], cwd=root, env=env, text=True,
+                                        capture_output=True, timeout=120, check=True)
+                self.assertEqual(result.stdout.strip(), expected, path)
+
+        check_build('1')
+        leaf = root / 'left/src/leaf.crk'
+        original = leaf.read_bytes()
+        leaf.write_bytes(original.replace(b'return 1', b'return 3'))
+        check_build('3')
+        leaf.write_bytes(original)
+        check_build('1')
         docs = json.loads(workspace('doc', '--json'))
         self.assertEqual([m['member'] for m in docs['members']], ['left', 'right'])
         for flags, limits in (([], [1, 2]), (['--profile', 'bounded', '--memory-limit', '16MiB'], [16, 16])):

@@ -261,13 +261,15 @@ class ModuleStore:
 
     def _current_below(self, known):
         """Whether everything that a module used of others is as it was."""
-        for path in known.reach:
+        # A current dependency may have removed one of the files it used to reach.
+        for path in known.direct:
             if path not in self.modules and path not in self.texts and not self.exists(path): return False
             self.module(path)
         reach = tuple(dict.fromkeys(below for path in known.direct for below in (*self.modules[path].reach, path)))
+        if reach != known.reach: return False
         # A warning in a copy of a generic function has its place in the file of that function.
         if any(self.texts[path] != text for path, text in known.warned.items()): return False
-        return reach == known.reach and all(known.reads_the_same(path, self.modules[path]) for path in reach)
+        return all(known.reads_the_same(path, self.modules[path]) for path in reach)
 
     def _check(self, path):
         program = self.parsed.pop(path, None) or self._parse(path)

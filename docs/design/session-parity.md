@@ -42,7 +42,7 @@ three legacy session implementations. Legacy benchmark arms still use them.
 | `test_session_query_graph.py`, `test_emitted_fragment_queries.py`, `test_fragment_digests.py`, `test_function_content_facts.py` | `test_program_join.py` plants stale IR and missing specialization or record information. `test_module_c.py` exercises read tracking, invalidation of callers and side outputs, removed fragments and stale-text controls. `test_module_schedule.py` checks ordering, repeatable edits, failure and lost workers for the scheduled checker. | Exact demand-graph shape and provenance of cached summaries are specific to legacy replay. Keep the tests for shared emission transactions, canonical content and read tracking while their helpers are still in use. |
 | `test_discovery_reuse.py`, `test_resolver_freshness.py`, `test_session_native_evidence.py` | `test_module_store.py` covers imported-file symlink retarget, shadowing, import additions and removals, lock changes and target-sensitive fallback. `test_check_watch.py` and `test_build_watch.py` reject answers overtaken by source changes. | A store resolves its entry at construction. The host must reacquire the entry for alias retargets. Strict compiler and backend-file identity across requests and the legacy discovery-record interface have no equivalent in this arm. |
 | `test_session_native_build.py` | `test_build_watch.py` exercises native execution, executable replacement, dependency edits, source drift during linking and recovery from source and linker errors. | Shared libraries, per-build dependency facts, backend data changes and the full object reuse contract need evidence when their callers migrate. The watch tests exercise the supported hosted executable path. |
-| `test_session_connected_fixture.py`, `test_session_aggregate_fixture.py`, `test_session_function_copies.py` | `test_program_join.py` covers multiple copies and their declaration locations. `test_module_c.py` exercises records, arrays, trait implementations and generics. `test_module_fixture_parity.py` compares the connected fixture with fresh C bundles and Direct Wasm bytes across a body edit and reversal. It checks fallback, diagnostics and recovery when the aggregate fixture adds a C export. | Exact closure and mutable-iteration copies still need dedicated evidence. The aggregate fixture needs a whole-program path for its C export. |
+| `test_session_connected_fixture.py`, `test_session_aggregate_fixture.py`, `test_session_function_copies.py` | `test_program_join.py` covers multiple copies and their declaration locations. `test_module_c.py` exercises records, arrays, trait implementations and generics. `test_module_fixture_parity.py` compares the connected fixture with fresh C bundles and Direct Wasm bytes across a body edit and reversal. It checks fallback, diagnostics and recovery when the aggregate fixture adds a C export. | `test_module_closure_copies.py` and `test_module_mutable_copies.py` check sibling callers, edits and reversals against fresh IR and C. The aggregate fixture needs a whole-program path for its C export. |
 | `test_semantic_session_benchmark.py`, `test_semantic_session_profile.py`, `test_emitted_c_session_profile.py`, `test_emitted_c_comparison.py`, `test_function_reuse_benchmark.py` | The paired edit benchmark and stress replay exercise the replacement on their existing workload. | The [module profiles](../reports/semantic-session-profile.md#module-compiler-profiles) and [C benchmarks](../reports/semantic-session-benchmark.md#module-compiler-measurements) support opt-in comparison. The [semantic benchmark](../reports/semantic-session-benchmark.md#module-lowering-without-c-emission) also compares module lowering with fresh checking. Legacy metrics still have callers. |
 
 The focused module evidence also includes `test_module_faults.py` for repeated
@@ -102,6 +102,22 @@ the first argument to the second, matching clean module and whole-program
 analysis. Reverting restores the original facts. This exercises module
 invalidation. Reusing an individual specialization still requires tracking
 these reads and the other inputs to the instance.
+
+## Changing dependencies and generated copies
+
+A cached transitive import list may include files that are no longer part of
+the project. The module store refreshes direct imports first and compares
+their current reach with the previous reach before consulting saved warning
+sources. This lets a caller drop a dependency even when its file has already
+been deleted. The tests cover the resident store, scheduled checks, persisted
+warnings and editor buffers.
+
+Two sibling modules can instantiate the same generic mutable iterator
+function with different argument types. When keeping lowered modules, the
+compiler assigns each copy a number derived from the generic declaration
+and the concrete arguments. Both siblings can then share a single copy
+after an edit makes their types agree. Ordinary builds continue to number
+copies in discovery order.
 
 ## Fallback classification
 

@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.incremental import module_c, program_join
+from crank_lang.incremental.module_schedule import ScheduledStore
 from crank_lang.incremental.module_store import ModuleStore
 
 LIB = "pub fn value() -> i32 { return 7 }\n"
@@ -99,6 +100,34 @@ class ModuleSessionContracts(unittest.TestCase):
         self.assertEqual(self.store.numbers[self.lib], old_number)
         self.assertIsNone(module_c.difference(repaired, original))
         self.assertIn("value", {name.rpartition("__")[2] for _, name in self.store.keep_lowered.c.emitted})
+
+    def test_scheduled_c_recovers_after_removing_a_transitive_source(self):
+        leaf = self.entry.with_name("leaf.crk")
+        source = "pub fn number() -> i32 { return 7 }\n"
+        middle = "import leaf.{number}\npub fn value() -> i32 { return number() }\n"
+        leaf.write_text(source)
+        self.lib.write_text(middle)
+        self.store = module_c.keep(ScheduledStore(self.entry))
+        self.check()
+        original = self.emit()
+
+        self.lib.write_text(LIB.replace("return 7", "return 9"))
+        leaf.unlink()
+        self.assertEqual(self.check().modules, [str(self.lib), str(self.entry)])
+        self.assertEqual(self.store.unscheduled, [])
+        self.assertNotIn(leaf, self.store.modules)
+        self.assertNotIn(leaf, self.store.held)
+        program_join.verify(self.store)
+        edited = self.emit()
+        self.assertNotIn(str(leaf), edited.native_modules)
+        self.assertIsNotNone(module_c.difference(edited, original))
+        self.assertEqual(self.check().modules, [])
+
+        leaf.write_text(source)
+        self.lib.write_text(middle)
+        self.check()
+        program_join.verify(self.store)
+        self.assertIsNone(module_c.difference(self.emit(), original))
 
     def test_mutating_a_returned_bundle_leaves_the_next_emission_intact(self):
         self.check()
