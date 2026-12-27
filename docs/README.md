@@ -36,6 +36,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 | Report a bad decimal field | [Port validator](../examples/error-context.crk) | [Error details](reference/error-context.md) |
 | Share a counter across workers | [Atomic operations](../tools/checks/wasm_thread_probe/spawn_atomic.crk) | [Clang and Direct Wasm workers](reference/wasm-workers.md) |
 | Replay a simulation | [Round-robin scheduler](../applications/simulation/README.md) | [Deque storage](reference/deque.md) and [bitsets](reference/bitset.md) |
+| Filter and project JSON Lines | [JSON Lines query](../applications/jsonl_query/README.md) | [Bounded line reader](reference/lines.md) |
 | Count CSV records by key | [CSV counts](../applications/csv_counts/README.md) | [Streaming CSV](reference/csv.md) |
 | Process files concurrently | [File pipeline](../applications/file_pipeline/README.md) | [Guarded reads](design/threads-and-task-io.md#t3a-guarded-read-pairs) and [deadlines](design/threads-and-task-io.md#file-read-deadlines) |
 | Echo a host-granted stream | [Typed connection](../tests/fixtures/stream-net.crk) | [TCP host and grants](../tools/connected_stream/README.md) |

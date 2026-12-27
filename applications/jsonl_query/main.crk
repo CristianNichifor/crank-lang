@@ -133,8 +133,12 @@ fn scan(comptime S: Type, input: mut S, output: ref system.Stream, errors: ref s
 
 fn scan_file(host: ref system.Host, q: Query, reader: mut lines.Reader, decoded: mut []u8) -> Failure!Counts {
     mut file = try fs.open_path(host.anywhere, q.file)
-    defer fs.discard(move file)
-    return scan(mut file, host.stdout, host.stderr, q, mut reader, mut decoded)
+    let counts = scan(mut file, host.stdout, host.stderr, q, mut reader, mut decoded) catch |why| {
+        fs.discard(move file)
+        fail why
+    }
+    try fs.close(move file)
+    return counts
 }
 
 fn run(host: mut system.Host) -> Failure!i32 {

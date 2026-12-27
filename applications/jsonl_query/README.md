@@ -7,7 +7,7 @@ field as one JSON value per line. String comparison is case-sensitive and
 decodes JSON escapes without normalizing Unicode. If a key appears twice, its
 first occurrence wins.
 
-Build the CLI from the repository root:
+Build the CLI from the repository root and pipe records into it.
 
 ```sh
 ./crank build applications/jsonl_query/main.crk --target native -o outputs/jsonl_query
@@ -15,7 +15,7 @@ printf '%s\n' '{"kind":"ok","id":7}' '{"kind":"skip","id":8}' '{"kind":"ok","id"
     outputs/jsonl_query/program kind ok id
 ```
 
-Stdout contains two JSON values:
+The selected IDs appear on stdout, one per line.
 
 ```text
 7
@@ -23,7 +23,7 @@ null
 ```
 
 Stderr reports `lines=3 matched=2 emitted=2 errors=0`. Use a filename as the
-last argument to read a file:
+last argument to read a file.
 
 ```sh
 printf '%s\n' '{"kind":"ok","data":{"x":1}}' > records.jsonl
@@ -53,3 +53,15 @@ record error. The summary is printed after normal EOF.
 ./crank test applications/jsonl_query/main.crk --backend all
 python3 -m unittest discover -s tests -p test_jsonl_query.py
 ```
+
+## Library and language notes
+
+The [line reader](../../docs/reference/lines.md) lets this CLI report the
+physical line number and continue after invalid input. The simpler
+`core:json_lines` visitor stops at the first parsing error. `core:json`
+handles escaped field names and values, so the query needs no JSON tokenizer.
+
+The query holds views into the argument buffer and travels by value. For
+the projection, binding `value.raw` to a local `[]u8` before constructing
+the result lets the compiler track its source. Write the result before
+asking the reader to refill the buffer.

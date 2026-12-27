@@ -40,3 +40,5 @@ python3 -m unittest tests.test_log_summary
 ./crank test --backend all applications/log_summary/main.crk
 ./crank test --backend all applications/log_summary/checks.crk
 ```
+
+[Parser measurements](parser-performance.md) cover native instruction counts, Wasm fuel and module sizes on the same input.

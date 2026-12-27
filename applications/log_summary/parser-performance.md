@@ -2,19 +2,19 @@
 
 On the standard 20,000-line medium log-summary workload, checking the
 fixed-width timestamp in place and validating service bytes while finding
-the field end reduced native instructions by 22.7%. The timestamp check
+the field end reduced native instructions by 22.7% in isolation. The timestamp check
 still validates shape alone. Level and duration use the existing parsers,
 and the summary and diagnostics match the oracle byte for byte.
 
-| Release metric | Before | After | Change |
-| --- | ---: | ---: | ---: |
-| Native Callgrind instructions | 14,555,699 | 11,254,536 | −22.7% |
-| Direct Wasm fuel | 71,339,287 | 47,420,662 | −33.5% |
-| Clang Wasm fuel | 50,324,774 | 32,113,438 | −36.2% |
-| Direct Wasm module bytes | 39,472 | 39,652 | +0.46% |
-| Clang Wasm module bytes | 95,798 | 96,187 | +0.41% |
+| Release metric | Before | Parser alone | Parser with shared reader | Combined change |
+| --- | ---: | ---: | ---: | ---: |
+| Native Callgrind instructions | 14,555,699 | 11,254,536 | 11,294,590 | −22.4% |
+| Direct Wasm fuel | 71,339,287 | 47,420,662 | 47,540,698 | −33.4% |
+| Clang Wasm fuel | 50,324,774 | 32,113,438 | 32,113,438 | −36.2% |
+| Direct Wasm module bytes | 39,472 | 39,652 | 39,898 | +1.08% |
+| Clang Wasm module bytes | 95,798 | 96,187 | 96,413 | +0.64% |
 
-The baseline was commit `3310b76c9`. Both versions used the release
+The baseline was commit `3310b76c9`. All three versions used the release
 commands from `tools/bench/benchmark_programs.py` with Clang 22 for native
 and Clang Wasm. Each run read the `medium` case from `log_summary()` on
 stdin. The fixture is 1,194,063 bytes with SHA-256
