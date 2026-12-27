@@ -164,3 +164,32 @@ rounded to milliseconds. The body profiler recorded 48 map checks and 24
 sort checks per store edit, including 10 closure checks in the sort module.
 Those counts identify repeated work. They do not establish that it is safe
 to keep a specialized body when the caller changes.
+
+## Repeatable checks on GitHub Actions
+
+Run the [private edit evidence workflow](../../.github/workflows/private-edit-evidence.yml)
+on the revision under study. It also runs on pull requests into dev that
+change the workflow, its runner or its fixtures. The report appears in the
+job summary. The artifact includes the checkout revision, host details,
+schedule, per-request records and KV results.
+
+Each compiler worker stays alive for three passes over the same 80 requests.
+The first request of passes two and three restores the original sources,
+including the original set of files. Each answer must agree with fresh
+compilation and with the corresponding answer on the first pass. The report
+separates invalid edits that preserve published state, undo repairs, private
+edits with module hits and successful whole-program fallbacks. Compare the
+resident memory of the module process across passes. Its RSS includes the
+Python runtime and allocator, so growth alone cannot establish a leak.
+
+Three separate KV processes each time three edit-and-revert pairs per file.
+The store median covers 18 requests through hosted C emission. It excludes
+native compilation, linking and explicit collection. The 200 ms target is
+reported independently of correctness. The KV retained allocation figure
+comes from Python allocation tracing after collection, in decimal MB. It
+measures different data from the stress worker's RSS in MiB.
+
+A mismatch or missing required coverage fails the job. Inspect
+`results/evidence.json` for the failed check and `results/stress/report.json`
+or `results/kv.json` for its underlying measurements. A run interrupted
+before the report is written can still have partial artifacts.
