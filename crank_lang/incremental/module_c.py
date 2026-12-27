@@ -382,8 +382,12 @@ class Emission:
         def references(named, scan):
             # The first call after the bodies sees the names each used text referred to last time.
             recorder.restore()
-            names = held.names
-            transaction.previous_references = held.named, {text: names[key] for key, text in recorder.texts.items() if key in names}
+            # A caller's key can survive a dependency change that rewrites
+            # its C text. Only a fragment hit proves the text stayed equal.
+            if held.named == named:
+                names = held.names
+                transaction.previous_references = named, {recorder.texts[key]: names[key]
+                                                          for key in recorder.reused if key in names}
             return _EmissionTransaction.references(transaction, named, scan)
 
         transaction.references = references

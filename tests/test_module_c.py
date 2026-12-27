@@ -87,19 +87,31 @@ class ModuleCTests(unittest.TestCase):
         self.assertIsNone(self.wrong(self.request(verified=True)))
 
     def test_passed_buffer_change_rechecks_callers_with_unchanged_sources(self):
-        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.c import backend
 
         self.write("main.crk", """fn size(items: ref Buffer(i32)) -> usize { return items.len }
-fn forward(items: ref Buffer(i32)) -> usize { return size(ref items) }
+fn forward(items: ref Buffer(i32), extra: usize) -> usize { return size(ref items) + extra }
 fn main() { print(1) }
 """)
-        first = self.request(verified=True)
-        with patch.object(CBackend, "ARGUMENT_REGISTERS", 0):
-            changed = self.request(verified=True)
+        # Only size changes its calling convention. The key of forward
+        # stays equal while its C call and hence the text to scan change.
+        with patch.object(backend.CBackend, "ARGUMENT_REGISTERS", 2):
+            first = self.request(verified=True)
+        previous = self.store.keep_lowered.c
+        key = next(key for key in previous.names if key[0] == "forward")
+        with patch.object(backend.CBackend, "ARGUMENT_REGISTERS", 0):
+            with patch.object(backend, "referenced_names", wraps=backend.referenced_names) as scan:
+                changed = self.request()
+            current = self.store.keep_lowered.c
+            self.assertEqual(previous.named, current.named)
+            text = current.fragments[key].body.text
+            self.assertNotEqual(previous.fragments[key].body.text, text)
+            self.assertIn(text, [call.args[0] for call in scan.call_args_list])
             self.assertIsNotNone(module_c.difference(first, changed))
             self.assertIsNone(self.wrong(changed))
             self.assertEqual(self.request().body_hits, 3)
-        self.assertIsNone(module_c.difference(first, self.request(verified=True)))
+        with patch.object(backend.CBackend, "ARGUMENT_REGISTERS", 2):
+            self.assertIsNone(module_c.difference(first, self.request(verified=True)))
 
     def test_reused_text_skips_compression_within_a_per_store_budget(self):
         original = self.request()
