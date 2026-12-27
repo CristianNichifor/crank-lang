@@ -10,7 +10,7 @@ Void has a representation but deliberately has no object layout.
 from dataclasses import dataclass
 from typing import TypeAlias
 from crank_lang.backends.shared.backend_cleanup import DestructionPlans
-from crank_lang.frontend.error_data import result_carries_data, word_type
+from crank_lang.frontend.error_data import carries_data, word_type
 from crank_lang.frontend.frontend import Ty, VOID, niche_tag, NICHE_EMPTY
 from crank_lang.integer_types import INTEGER_TYPES
 
@@ -229,10 +229,21 @@ class BackendLayouts:
         self.records = records if records is not None else {}
         self._destruction = destruction or DestructionPlans(self.records)
         self._representations = {}
+        self._error_payloads = {}
         # One table per target, keyed by type: a repeated request hashes the
         # type once and builds nothing.
         self._layouts = {target: {} for target in TARGETS}
         self._active = set()
+
+    def result_carries_data(self, ty: Ty) -> bool:
+        """All E!T results share the same payload decision for E in this IR."""
+        if ty.name != "error" or not isinstance(ty.size, Ty) or ty.size.elem is not None:
+            return False
+        enum = ty.size
+        found = self._error_payloads.get(enum.name)
+        if found is None:
+            found = self._error_payloads[enum.name] = carries_data(self.records, enum)
+        return found
 
     def representation(self, ty: Ty) -> Representation:
         rep = self._representations.get(ty)
@@ -285,7 +296,7 @@ class BackendLayouts:
         if ty.name == 'error':
             # The flag word holds the error code, 0 for success.
             value = Field('value', Reference(ty.elem if ty.elem != VOID else Ty('u8')))
-            if result_carries_data(self.records, ty):
+            if self.result_carries_data(ty):
                 # A failure keeps the data of its error where a success keeps the value.
                 value = Field('', Union((value, Field('data', Reference(word_type(self.records, ty.size))))))
             return Struct((Field('failed', SCALARS['u32']), value))
