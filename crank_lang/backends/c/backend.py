@@ -23,7 +23,7 @@ from crank_lang.frontend.frontend import (Fault, Node, Ty, VOID, BOOL, NUMBERS, 
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
-from crank_lang.frontend.error_data import carries_data, result_carries_data, word_type
+from crank_lang.frontend.error_data import carries_data, word_type
 from crank_lang.ir.call_count_sums import call_count_additions
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import monotone_offsets
@@ -1545,7 +1545,7 @@ class CBackend(NativeBoundsFacts):
         return True
     def carries_data(self, ty):
         """Whether ty is an E!T whose E carries data."""
-        return result_carries_data(self.ir.records, ty)
+        return self.layouts.result_carries_data(ty)
     def result_macro(self, ty, action):
         """The macro for a result that an internal function returns by the convention of its kind:
         E for a code alone, C for a small value beside it, D for data or a value (c_error_data.py)."""

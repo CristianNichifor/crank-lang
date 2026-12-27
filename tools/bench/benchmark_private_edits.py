@@ -19,6 +19,7 @@ Each has a process of its own, which does this:
 --emit-c measures both trees through lowering, joining and emitting the C bundle in memory. All sampled
 bundles must match fresh bytes. The untimed replay checks canonical IR after each edit and its reversal.
 --profile-passes uses a separate replay to attribute check time to compiler passes.
+--profile-bodies uses its own replay to count and time checker bodies by defining module.
 Without --emit-c, one request ends after ModuleStore.check_modules. Process startup and explicit cyclic
 collection between requests are outside the latency measurements. Instructions are user-space hardware
 counts from perf_event_open. The table shows the smallest count and the median time with its range.
@@ -29,6 +30,7 @@ other order in every second round. The ratio of times is that of the two medians
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import ctypes
 import gc
 import json
@@ -122,6 +124,68 @@ def ordinary(entry):
         if not diagnostics: lower(checker)
     except Fault as fault: return shown([fault.diagnostic]), []
     return shown(diagnostics), shown(checker.warnings)
+
+
+@contextmanager
+def _profile_bodies(project_root, compiler_root):
+    """Measure exclusive process CPU time in top-level body blocks."""
+    from unittest.mock import patch
+
+    from crank_lang.frontend.frontend import Checker
+
+    original = Checker.block
+    modules = {}
+    nested_ns = []
+    closure_specializations = set()
+
+    def closure_body(checker, fn):
+        if fn.attrs.get("closure"):
+            return True  # lifted literal
+        # The source checker records ref fn specializations in its instance
+        # chains. Carry their identities across to the concrete checker.
+        key = (fn.value, fn.token.file, fn.token.line, fn.token.col)
+        if fn.value in checker.made_names:
+            link = checker.chains.links.get(fn.value)
+            if link is not None and link.template in checker.closure_templates:
+                closure_specializations.add(key)
+        return key in closure_specializations
+
+    def defining_module(file):
+        path = Path(file)
+        if path.is_relative_to(project_root):
+            return path.relative_to(project_root).as_posix()
+        if path.is_relative_to(compiler_root):
+            return "<compiler>/" + path.relative_to(compiler_root).as_posix()
+        return str(file)
+
+    def block(checker, body, iteration_root=None):
+        fn = checker.current
+        # The checker also calls block() for branches, loops, and speculative
+        # closure inference. Only the complete declaration body counts.
+        if fn is None or body is not fn.children:
+            return original(checker, body, iteration_root)
+        stage = "concrete" if checker._lowered else "source"
+        closure = closure_body(checker, fn)
+        nested_ns.append(0)
+        start = time.process_time_ns()
+        try:
+            return original(checker, body, iteration_root)
+        finally:
+            elapsed = time.process_time_ns() - start
+            exclusive = elapsed - nested_ns.pop()
+            if nested_ns:
+                nested_ns[-1] += elapsed
+            stages = modules.setdefault(defining_module(fn.token.file), {})
+            row = stages.setdefault(stage, dict(
+                checks=0, cpu_ns=0, closure_checks=0, closure_cpu_ns=0))
+            row["checks"] += 1
+            row["cpu_ns"] += exclusive
+            if closure:
+                row["closure_checks"] += 1
+                row["closure_cpu_ns"] += exclusive
+
+    with patch.object(Checker, "block", block):
+        yield modules
 
 
 def measure(config):
@@ -228,9 +292,8 @@ def measure(config):
 
     references = {}
 
-    def verify(state):
-        found, result = request(store)
-        answer("answers", state, found, result)
+    def verify(store, state, found, result, label="answers"):
+        answer(label, state, found, result)
         if state not in references:
             diagnostics, warnings = ordinary(entry)
             if diagnostics: failures.append(f"{state}: the ordinary check finds {diagnostics[0][:2]}")
@@ -253,13 +316,13 @@ def measure(config):
             if emitting and (emitted is None or emitted != reference_c):
                 failures.append(f"{state}: the C bundle of request {label} differs from a fresh compilation")
 
-    verify("original")
+    verify(store, "original", *request(store))
     for edit in edits:
         write(edit, "new")
-        verify(edit["name"])
+        verify(store, edit["name"], *request(store))
         write(edit, "old")
-        if emitting: verify("original")
-    if not emitting: verify("original")
+        if emitting: verify(store, "original", *request(store))
+    if not emitting: verify(store, "original", *request(store))
 
     phases = {}
     if config.get("profile_passes", False):
@@ -281,8 +344,30 @@ def measure(config):
                 finally:
                     if was_enabled: gc.enable()
                 rows.append({"direction": text, "events": profiler.events})
-    return {"requests": requests, "memory": memory, "passes": phases, "counter_unavailable": unavailable,
-            "answers_compared": sum(map(len, answers.values())), "failures": list(dict.fromkeys(failures))}
+    measured = {"requests": requests, "memory": memory, "passes": phases, "counter_unavailable": unavailable}
+    if config.get("profile_bodies", False):
+        from crank_lang.frontend import frontend
+
+        body_checks = measured["body_checks"] = {}
+        compiler_root = Path(frontend.__file__).resolve().parents[2]
+        profiled = new()
+        request(profiled)
+        for edit in edits:
+            rows = body_checks[edit["name"]] = []
+            for direction, state in (("new", edit["name"]), ("old", "original")):
+                write(edit, direction)
+                gc.collect()
+                was_enabled = gc.isenabled()
+                if not collects: gc.disable()
+                try:
+                    with _profile_bodies(entry.parent, compiler_root) as modules:
+                        found, result = request(profiled)
+                finally:
+                    if was_enabled: gc.enable()
+                verify(profiled, state, found, result, label="body profile")
+                rows.append({"direction": direction, "modules": dict(sorted(modules.items()))})
+
+    return {**measured, "answers_compared": sum(map(len, answers.values())), "failures": list(dict.fromkeys(failures))}
 
 
 def worker(config):
@@ -311,12 +396,15 @@ def _commit(tree):
     return done.stdout.strip() or None
 
 
-def run(trees, projects, samples, rounds, collection="on", keep_lowered=False, *, emit_c=False, profile_passes=False):
+def run(trees, projects, samples, rounds, collection="on", keep_lowered=False, *, emit_c=False, profile_passes=False,
+        profile_bodies=False):
     """Every arm sees the same files at the same path. --keep-lowered alone applies to the candidate."""
     report = {"format": FORMAT, "trees": {arm: {"path": str(tree), "commit": _commit(tree)} for arm, tree in trees.items()},
               "samples": samples, "rounds": rounds, "collection": collection, "keep_lowered": keep_lowered or emit_c,
               "emit_c": emit_c, "profile_passes": profile_passes, "python": platform.python_version(), "machine": platform.machine(),
               "load_at_start": os.getloadavg() if hasattr(os, "getloadavg") else None, "projects": {}, "failures": []}
+    if profile_bodies:
+        report["profile_bodies"] = True
     with tempfile.TemporaryDirectory(prefix="private-edits-") as folder:
         folder = Path(folder).resolve()
         # All of them before the first measurement: a stale edit is known at once.
@@ -327,7 +415,8 @@ def run(trees, projects, samples, rounds, collection="on", keep_lowered=False, *
                 for arm in list(trees)[::-1 if turn % 2 else 1]:
                     result = _launch(trees[arm], prepared[name], samples, folder,
                                      {"collection": collection, "keep_lowered": keep_lowered and arm == "candidate",
-                                      "emit_c": emit_c, "profile_passes": profile_passes})
+                                      "emit_c": emit_c, "profile_passes": profile_passes,
+                                      "profile_bodies": profile_bodies})
                     found[arm].append(result)
                     report["failures"] += [f"{name}, {arm}, round {turn + 1}: {failure}" for failure in result["failures"]]
     return report
@@ -399,6 +488,7 @@ def main(argv=None):
     parser.add_argument("--keep-lowered", action="store_true", help="the candidate keeps the lowered modules (program_join.py)")
     parser.add_argument("--emit-c", action="store_true", help="both trees keep lowered modules and emit hosted C")
     parser.add_argument("--profile-passes", action="store_true", help="record pass timings from a separate replay in the JSON report")
+    parser.add_argument("--profile-bodies", action="store_true", help="record body checks by defining module and checker stage in the JSON report")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.worker is not None:
@@ -411,9 +501,10 @@ def main(argv=None):
     for tree in trees.values():
         if not (tree / "crank_lang/incremental/module_store.py").is_file(): parser.error(f"{tree} has no module store")
     if args.profile_passes and args.json is None: parser.error("--profile-passes requires --json")
+    if args.profile_bodies and args.json is None: parser.error("--profile-bodies requires --json")
     try:
         report = run(trees, list(dict.fromkeys(args.projects)), args.samples, rounds, args.collection, args.keep_lowered,
-                     emit_c=args.emit_c, profile_passes=args.profile_passes)
+                     emit_c=args.emit_c, profile_passes=args.profile_passes, profile_bodies=args.profile_bodies)
     except (RuntimeError, ValueError) as error:
         print(f"benchmark_private_edits: {error}", file=sys.stderr)
         return 1

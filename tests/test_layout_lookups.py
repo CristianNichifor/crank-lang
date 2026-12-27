@@ -121,6 +121,25 @@ class CountedTy(Ty):
 
 
 class LayoutLookupTests(unittest.TestCase):
+    def test_result_payload_is_checked_once_per_error_enum_and_ir(self):
+        class Variants(list):
+            visits = 0
+
+            def __iter__(self):
+                self.visits += 1
+                return super().__iter__()
+
+        for payload in (VOID, Ty('Details')):
+            enum = record('enum', ('Plain', VOID), ('Other', payload))
+            enum.attrs['error_enum'] = True
+            enum.children = Variants(enum.children)
+            layouts = BackendLayouts({'E': enum})
+            for value in (VOID, Ty('i32'), Ty('u64')):
+                self.assertEqual(layouts.result_carries_data(Ty('error', value, Ty('E'))), payload != VOID)
+            self.assertFalse(layouts.result_carries_data(Ty('error', VOID)))
+            self.assertFalse(layouts.result_carries_data(Ty('E')))
+            self.assertEqual(enum.children.visits, 1)
+
     def test_every_layout_matches_the_uncached_rules_on_both_targets(self):
         layouts = BackendLayouts(fixtures())
         differing = set()

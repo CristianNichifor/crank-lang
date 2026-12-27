@@ -31,6 +31,25 @@ def first_diagnostic(path):
 
 
 class MutReturnTests(unittest.TestCase):
+    def test_forwarding_needs_a_marked_callee(self):
+        from unittest.mock import patch
+        from crank_lang.frontend import traits
+        from crank_lang.frontend.frontend import compile_source
+
+        _, _, checker, diagnostics = compile_source("""
+fn pass_through(comptime T: Type, x: T) -> T { return x }
+fn forward(comptime T: Type, x: T) -> T { return pass_through(T, x) }
+fn main() { print(forward(i32, 7)) }
+""")
+        self.assertEqual(diagnostics, [])
+        with patch.object(traits, "_forwards_type_parameter", wraps=traits._forwards_type_parameter) as scan:
+            traits.mark_instance_checked(checker)
+            scan.assert_not_called()
+        # A mark already present when this pass starts must still propagate.
+        checker.functions["pass_through"].attrs["instance_checked"] = True
+        traits.mark_instance_checked(checker)
+        self.assertTrue(checker.functions["forward"].attrs["instance_checked"])
+
     def test_reject_fixtures(self):
         for name, code in REJECTS.items():
             with self.subTest(fixture=name):

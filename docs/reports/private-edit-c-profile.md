@@ -75,6 +75,23 @@ checks of `sort_by.crk` bodies. Ten generated closure bodies accounted for
 generic AST tree copier to closure templates saved about 1% of store checking
 instructions on Python 3.14 and was left out.
 
+Use the body-check replay to reproduce the attribution with the current tree.
+
+```sh
+python3 tools/bench/benchmark_private_edits.py --projects kv --samples 1 \
+  --collection off --emit-c --profile-bodies --json /tmp/crank-kv-bodies.json
+jq '.projects.kv.candidate[0].body_checks["store.crk"]' /tmp/crank-kv-bodies.json
+```
+
+Each edit and reversal reports the top-level body checks and process CPU
+nanoseconds by defining file. Sum the `source` and `concrete` rows for the
+totals above. The source checker generates and checks closure
+specializations, and the concrete checker rechecks lowered bodies as needed.
+The closure fields are subsets that include lifted literals and copies
+specialized for closure calls. Bundled paths start with `<compiler>/`. The
+replay compares canonical IR and C bundles against fresh compilation and
+runs outside the latency, memory and pass measurements.
+
 A follow-up experiment can test reusing concrete imported instance checks. In
 particular, a private change in `store.crk` leaves the generic declaration
 texts in `map.crk` and `sort_by.crk` unchanged. The reuse key would also need
@@ -90,3 +107,31 @@ medium batch workload, three runs under `tools/icount.c` gave 60,920,711
 instructions at base and 60,920,700 at the candidate by median. The hardware
 count ranges overlapped (60,920,685–60,920,762 and 60,920,655–60,920,782).
 All outputs and final stores matched byte for byte.
+
+## Follow-up after #373
+
+On the #373 tree, the body replay counted 48 checks of imported map bodies
+and 24 of sort_by on each store edit and reversal. Ten of the latter were
+closure specializations. The two compiler changes in `1774c4a47` leave
+those checks in place. The frontend skips the search for generic callers
+when no callee needs per-instance checking. C emission checks for error
+payloads once per error enum in each layout registry.
+
+The comparison used the command above with #373 as the base, three samples
+in two alternating rounds, and pass profiling off. Times are medians on a
+shared Linux x86-64 host with CPython 3.14.0. Instruction counts are minima
+in millions.
+
+| Request | #373 ms | Updated ms | #373 instructions | Updated instructions |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 937 | 917 | 4,748.3 | 4,697.6 |
+| Unchanged | 62 | 55 | 293.0 | 282.6 |
+| main.crk | 191 | 173 | 950.2 | 934.4 |
+| store.crk | 242 | 229 | 1,176.8 | 1,161.7 |
+| commands.crk | 78 | 81 | 388.0 | 377.5 |
+
+All 124 comparisons matched fresh checking and C emission. Both trees
+retained at most 16.06 MB. A separate native release build produced
+byte-identical KV C text and executables. The store edit still exceeded
+200 ms. Commands took 3 ms longer by median, with paired changes ranging
+from a 1.7% decrease to an 8.3% increase.
