@@ -669,7 +669,11 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
     def test_workspace_output_publication_works_across_temp_filesystems(self):
         # /tmp and the workspace may be separate mounts. Foreign staging must
         # still publish both cache entries and artifacts successfully.
-        temporary = tempfile.TemporaryDirectory(dir=ROOT, prefix='.native-c-test-')
+        # Keep the workspace mount, but keep generated files out of the
+        # source snapshot taken by other CI shards sharing this checkout.
+        outputs = ROOT / 'outputs'
+        outputs.mkdir(exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(dir=outputs, prefix='.native-c-test-')
         self.addCleanup(temporary.cleanup)
         self.output = Path(temporary.name) / 'nested' / 'out'
         obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
