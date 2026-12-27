@@ -111,6 +111,8 @@ class KVEvidenceTests(unittest.TestCase):
         self.assertEqual(kv["store_median_ms"], 220)
         self.assertEqual(kv["store_range_ms"], [210, 230])
         self.assertEqual(kv["target_ms"], 200)
+        self.assertEqual(kv["request_ms"]["cold"], {"samples": 1, "min": 350, "median": 350, "max": 350})
+        self.assertEqual(kv["request_ms"]["main.crk"]["median"], 220)
         self.assertIsNone(kv["compiler_instructions"])
         for row in requests.values():
             row["instructions"] = [100, 201][:len(row["ms"])]
@@ -124,7 +126,9 @@ class KVEvidenceTests(unittest.TestCase):
         kv, failures = evidence.kv_evidence(report, samples=1, rounds=1)
         self.assertFalse(failures)
         self.assertIsNone(kv["compiler_instructions"])
-        self.assertIn("Round 1 reported denied", evidence.describe({**record, "kv": kv}))
+        display = evidence.describe({**record, "kv": kv})
+        self.assertIn("Round 1 reported denied", display)
+        self.assertIn("| commands.crk | 2 | 210.0 | 220.0 | 230.0 |", display)
         requests["store.crk"]["ms"].pop()
         memory["by_edit"]["store.crk"].pop("old")
         worker["answers_compared"] -= 1

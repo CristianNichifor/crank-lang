@@ -89,7 +89,8 @@ def kv_evidence(report, samples, rounds):
                          **dict.fromkeys(edits, 2 * samples)}
     # The untimed verifier checks the original and both states of every edit.
     expected_answers = sum(expected_requests.values()) + 1 + 2 * len(edits)
-    store_ms, retained, answers = [], [], 0
+    retained, answers = [], 0
+    elapsed = {label: [] for label in expected_requests}
     counts = {label: [] for label in expected_requests}
     unavailable = []
     for index, worker in enumerate(workers, 1):
@@ -104,8 +105,7 @@ def kv_evidence(report, samples, rounds):
             if not reason and (len(instructions) != count or any(value <= 0 for value in instructions)):
                 unavailable.append(f"Round {index} had incomplete counts for {label}")
             counts[label].extend(instructions)
-            if label == "store.crk":
-                store_ms.extend(timings)
+            elapsed[label].extend(timings)
         answers += worker["answers_compared"]
         if worker["answers_compared"] != expected_answers:
             failures.append(f"KV round {index} did not check all {expected_answers} answers")
@@ -114,7 +114,12 @@ def kv_evidence(report, samples, rounds):
             failures.append(f"KV round {index} did not record retained data for both directions of every edit")
         else:
             retained.append(worker["memory"]["after_edit_bytes"])
+    store_ms = elapsed["store.crk"]
     return {
+        "request_ms": {
+            label: {"samples": len(values), "min": min(values), "median": median(values), "max": max(values)}
+            for label, values in elapsed.items() if values
+        },
         "counter_unavailable": unavailable,
         "compiler_instructions": None if unavailable else {
             label: {"samples": len(values), "min": min(values), "median": median(values), "max": max(values)}
@@ -153,6 +158,11 @@ def describe(evidence):
         lines += ["", f"KV store edits and reversals through hosted C took a median {med:.1f} ms "
                   f"({low:.1f}–{high:.1f} ms across {kv['store_samples']} samples). "
                   f"The median was {med - target:+.1f} ms relative to the {target} ms target."]
+    if kv and kv["request_ms"]:
+        lines += ["", "KV hosted C emission, including checking and lowering.", "",
+                  "| Request | Samples | Min ms | Median ms | Max ms |", "| --- | ---: | ---: | ---: | ---: |"]
+        for label, row in kv["request_ms"].items():
+            lines.append(f"| {label} | {row['samples']} | {row['min']:.1f} | {row['median']:.1f} | {row['max']:.1f} |")
     if kv and kv["max_retained_bytes"] is not None:
         lines += ["", f"KV peak retained Python allocations after an edit or reversal were "
                   f"{kv['max_retained_bytes'] / 1e6:.2f} MB."]

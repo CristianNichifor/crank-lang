@@ -1,5 +1,6 @@
 """Offline batch 4 receipt checks against real Git trees."""
 import hashlib
+import io
 import json
 from xml.etree import ElementTree as ET
 import zipfile
@@ -81,6 +82,19 @@ class ReleaseEvidenceTests(unittest.TestCase):
                              completed(name="Preserve correctness evidence")])
                              for row in self.pr["statusCheckRollup"]
                              if row["workflowName"] == "compiler correctness"])
+
+    def test_host_refresh_outputs_one_json_document_even_with_aggregator_notices(self):
+        def collect(_):
+            print("::notice title=Unit test times are stale::refresh timings")
+            return {"ok": True, "issues": []}
+
+        argv = ["ci_host_evidence", "--linux", "1", "--macos", "2", "--windows", "3"]
+        with (patch.object(sys, "argv", argv), patch.object(subprocess, "check_output", return_value=b"{}"),
+              patch.object(ci_host_evidence, "collect", collect), patch.object(sys, "stdout", io.StringIO()) as out,
+              patch.object(sys, "stderr", io.StringIO()) as err):
+            self.assertEqual(ci_host_evidence.main(), 0)
+        self.assertEqual(json.loads(out.getvalue()), {"ok": True, "issues": []})
+        self.assertIn("::notice", err.getvalue())
 
     def test_host_refresh_requires_exact_manual_dev_revision_even_for_equal_trees(self):
         linux = self.manual_runs()

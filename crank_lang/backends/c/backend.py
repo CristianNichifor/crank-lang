@@ -5511,7 +5511,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _network_grants=None, _windows_network_grants=None, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
-          compiler_jobs=1, _module_store=None, _publish=None, _reproduce_output=None):
+          compiler_jobs=1, _module_store=None, _publish=None, _reproduce_output=None, _watch_libraries=None):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     _publish(staged, output) is for a native build that must leave the last one in place until all of the new
@@ -5685,10 +5685,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     compiler=shutil.which("clang")
     if not compiler and not emit: raise ValueError("clang is required for compilation")
     from crank_lang.backends.c.native_build import link_library_inputs
-    libraries = link_library_inputs(link_libraries, compiler)
+    libraries = link_library_inputs(link_libraries, compiler, _watch_libraries)
     if c_inputs:
         from crank_lang.backends.c.native_build import c_input_systems
-        libraries += c_input_systems(c_inputs, compiler)
+        libraries += c_input_systems(c_inputs, compiler, _watch_libraries)
     bitcode_inputs, bitcode_pin = (), None
     if foreign_bitcode:
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs

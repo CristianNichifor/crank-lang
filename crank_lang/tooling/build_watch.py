@@ -7,12 +7,14 @@ and lowered modules and can also keep emitted function text. Both use the native
 The files of a build appear in the output folder together, when all of them are made from files that are still
 as they were read. Until then, and after a build that fails, those of the last good one stay.
 """
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
 from crank_lang.frontend.target_files import asked
-from crank_lang.tooling.check_watch import Watch, captured, output_closed, publish_text, stay
+from crank_lang.tooling.check_watch import Files, Watch, captured, output_closed, publish_text, stamp, stay
 
 
 def refusal(args):
@@ -29,14 +31,43 @@ def refusal(args):
     return None
 
 
+def _compiler():
+    # Match the backend's driver search, including recovery when none was
+    # found. Even a full sweep must not read a large executable on each poll.
+    path = shutil.which("clang")
+    if path is None: return None
+    return path, os.path.realpath(path), stamp(path)
+
+
+class BuildFiles(Files):
+    """The driver is a search result, separate from the source files."""
+
+    compiler = None
+
+    def __enter__(self):
+        self.compiler = _compiler()
+        return super().__enter__()
+
+    def changed(self, read=False):
+        found = super().changed(read)
+        current = _compiler()
+        if current != self.compiler:
+            path = (current or self.compiler)[0]
+            found[path] = (current[2] if current else None, ("compiler", current))
+        return found
+
+
 class Rounds(Watch):
     """What a round of crank build --watch asks of the watch around it: crank.py calls it stored."""
+
+    files_type = BuildFiles
 
     def __init__(self, check, publish, *, incremental=False, **options):
         super().__init__(check, publish, **options)
         self.incremental = incremental
         self.used_incremental = False
         self.foreign_inputs = False
+        self.library_paths = {}  # driver filename -> last selected path, even across a failed lookup
         self.headers = {}  # foreign headers -> what they include, as last known
 
     stored = property(lambda self: self)  # Watch.round hands it to the command

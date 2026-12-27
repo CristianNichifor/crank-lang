@@ -442,8 +442,8 @@ class RoundTests(unittest.TestCase):
         for manifest in (False, True):
             with self.subTest(manifest=manifest), mock.patch.object(native_build, "run", return_value=SimpleNamespace(stdout=str(path))):
                 def resolve():
-                    if manifest: return native_build.c_input_systems([library], "clang")
-                    return native_build.link_library_inputs(args.link_library, "clang")
+                    if manifest: return native_build.c_input_systems([library], "clang", watch.library_paths)
+                    return native_build.link_library_inputs(args.link_library, "clang", watch.library_paths)
 
                 watch = Rounds(None, None)
                 path.write_bytes(b"one")
@@ -465,6 +465,93 @@ class RoundTests(unittest.TestCase):
                 self.assertNotEqual(initial["sha256"], current["sha256"])
                 self.assertEqual([current], resolve())
                 self.assertFalse(watch.changed_during_round())
+                if manifest:
+                    from crank_lang.frontend.frontend import Fault
+                    library.token = None
+                    path.unlink()
+                    with mock.patch.object(native_build, "run", return_value=SimpleNamespace(stdout=path.name)):
+                        with watch.files, self.assertRaises(Fault) as failed:
+                            resolve()
+                    self.assertEqual(failed.exception.diagnostic.code, "E824")
+                    path.write_bytes(b"restored")
+                    self.assertEqual(set(watch.files.changed()), {str(path)})
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux driver library lookup")
+    def test_driver_remembers_the_missing_shared_library_even_with_an_archive_fallback(self):
+        shared, archive = self.folder / "libwork.so", self.folder / "libwork.a"
+        shared.write_bytes(b"first")
+        archive.write_bytes(b"fallback")
+
+        def lookup(command, **options):
+            name = command[-1].split("=")[1]
+            path = self.folder / name
+            return SimpleNamespace(stdout=str(path) if path.exists() else name)
+
+        watch = Rounds(None, None)
+        with mock.patch.object(native_build, "run", lookup):
+            def resolve():
+                with watch.files:
+                    selected, = native_build.link_library_inputs(["work"], "clang", watch.library_paths)
+                    return Path(selected["path"])
+
+            self.assertEqual(resolve(), shared)
+            shared.unlink()
+            self.assertEqual(resolve(), archive)
+            shared.write_bytes(b"second")
+            self.assertEqual(set(watch.files.changed()), {str(shared)})
+            self.assertEqual(resolve(), shared)
+            archive.unlink()
+            self.assertFalse(watch.files.changed())
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("clang"), "Linux shared library input")
+    def test_removed_shared_library_keeps_previous_executable_and_relinks_after_repair(self):
+        self.save("main.crk", 'extern "C" fn c_work() -> i32;\nfn main() { unsafe { print(c_work()) } }\n')
+        clang = shutil.which("clang")
+        driver = self.folder / "clang"
+        driver.write_text(f'#!/bin/sh\nexec "{clang}" -Wno-unused-command-line-argument -B"{self.folder}" -L"{self.folder}" "$@"\n')
+        driver.chmod(0o755)
+        link = self.folder / "libcrank_watch_work.so"
+
+        def select(value):
+            # Keep each SONAME available so we can actually run the last
+            # published executable while the linker's name is missing.
+            version = f"{link.name}.{value}"
+            subprocess.run([clang, "-shared", "-fPIC", f"-Wl,-soname,{version}", "-x", "c", "-", "-o", version],
+                           cwd=self.folder, input=f"int c_work(void) {{ return {value}; }}\n",
+                           text=True, check=True, timeout=30)
+            link.symlink_to(version)
+
+        options = ("--link-library", "crank_watch_work")
+        receipt = self.out / "module.native.json"
+        with mock.patch.dict(os.environ, PATH=f'{self.folder}{os.pathsep}{os.environ["PATH"]}',
+                             LD_LIBRARY_PATH=str(self.folder)):
+            select(5)
+            watch = Script(self.entry, self.out, [], *options, incremental=True)
+            watch.round(1, set())
+            self.assertEqual(watch.rounds[0].status, 0, watch.rounds[0].errors)
+            self.assertEqual(printed(self.out), ["5"])
+            previous = receipt.read_bytes()
+            link.unlink()
+            self.assertIn(str(link), watch.files.changed())
+            watch.round(2, {str(link)})
+            status, _, errors = ordinary("build", "--target", "native", "--native-artifact", "exe",
+                                         "-o", self.folder / "fresh", *options, self.entry)
+            self.assertIn("the linker finds no libcrank_watch_work.so", errors)
+            self.assertEqual((status, watch.rounds[1].errors), (1, errors))
+            self.assertEqual(receipt.read_bytes(), previous)
+            self.assertEqual(printed(self.out), ["5"])
+
+            select(7)
+            changes = set(watch.files.changed())
+            self.assertIn(str(link), changes)
+            watch.round(3, changes)
+            self.assertEqual([(r.status, r.incremental) for r in watch.rounds], [(0, False), (1, False), (0, False)])
+            self.assertEqual(printed(self.out), ["7"])
+            self.compare(*options)
+            record, = json.loads(receipt.read_text())["link_libraries"]
+            self.assertEqual(record["sha256"], digest_file(link))
+            self.assertEqual(record["resolved_path"], str(link.resolve()))
+            self.assertEqual([record], json.loads((self.folder / "fresh" / receipt.name).read_text())["link_libraries"])
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_foreign_object_replaced_after_linking_preserves_the_previous_build_and_recovers(self):
