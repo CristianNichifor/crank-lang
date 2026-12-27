@@ -1,6 +1,10 @@
 # S3 decision draft for a native macOS server
 
-**Awaiting owner review.** [S1 and S2](large-servers-design.md#13-what-was-built-and-what-differs)
+Status: proposal.
+
+- Not built: the S3 macOS server adapter and its host-specific tests await owner review.
+
+[S1 and S2](large-servers-design.md#13-what-was-built-and-what-differs)
 run on Linux. On macOS the [current behavior](../reference/server.md#backends-and-systems)
 remains `NoBackend` and launcher refusal. Existing macOS compiler jobs exercise that
 boundary. This proposal has no measurements on macOS.
