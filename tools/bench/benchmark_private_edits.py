@@ -479,6 +479,31 @@ def _files(row):
     return f"{len(row['rechecked'])} of {row['modules']}{names}"
 
 
+def describe_passes(report):
+    """Show the largest costs for each direction without counting child phases twice."""
+    lines = []
+    for project, trees in report["projects"].items():
+        for arm, runs in trees.items():
+            for number, run in enumerate(runs, 1):
+                for edit, profiles in run.get("passes", {}).items():
+                    for profile in profiles:
+                        costs = {}
+                        for event in profile["events"]:
+                            phase = event["phase"]
+                            costs[phase] = costs.get(phase, 0) + event["exclusive_ns"]
+                        if not costs:
+                            continue
+                        largest = sorted(costs, key=costs.get, reverse=True)[:3]
+                        shown = ", ".join(f"{key} {costs[key] / 1e6:.1f}" for key in largest)
+                        direction = {"new": "edit", "old": "undo"}[profile["direction"]]
+                        lines.append(f"| {project} | {arm} | {number} | {edit} | {direction} | {shown} |")
+    if not lines:
+        return []
+    return ["", "Largest exclusive phase times in the separate instrumented replay (ms).", "",
+            "| Project | Tree | Round | File | Direction | Top three phases |",
+            "| --- | --- | ---: | --- | --- | --- |", *lines, ""]
+
+
 def describe(report):
     arms = list(report["trees"])
     lines = [f"{arm}: {tree['path']} at {tree['commit'] or 'an unknown commit'}" for arm, tree in report["trees"].items()] + [""]
@@ -510,7 +535,7 @@ def describe(report):
     verified = "ordinary check and fresh C emission" if report.get("emit_c") else "ordinary check"
     verdict = [f"FAILED {failure}" for failure in report["failures"]] or [
         f"Answers: all {sum(result['answers_compared'] for result in results)} match the {verified}."]
-    return "\n".join([*lines, *memory, "", *notes, *verdict])
+    return "\n".join([*lines, *memory, "", *notes, *verdict, *describe_passes(report)])
 
 
 def main(argv=None):

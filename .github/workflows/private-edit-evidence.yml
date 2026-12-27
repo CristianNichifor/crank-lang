@@ -54,7 +54,8 @@ jobs:
           cat "$out/paired.md" >> "$GITHUB_STEP_SUMMARY"
           python tools/bench/benchmark_private_edits.py --base "$RUNNER_TEMP/base" \
             --projects kv --collection off --emit-c --samples 1 --rounds 1 \
-            --profile-passes --profile-bodies --json "$out/profiles.json"
+            --profile-passes --profile-bodies --json "$out/profiles.json" | tee "$out/profiles.md"
+          cat "$out/profiles.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Publish measurements
         if: always()
         run: |
