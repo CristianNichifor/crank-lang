@@ -264,7 +264,7 @@ fn check_number(db: ref api.Database, query: []u8, expected: i64) -> Error!bool 
 }
 
 fn check_snapshot(db: ref api.Database, space: mut Allocator) -> Error!void {
-    if !try check_number(db, "SELECT integrity_check='ok' FROM pragma_integrity_check(1)", 1) { fail Error.BadIntegrity }
+    if !try check_number(db, "SELECT integrity_check='ok' FROM pragma_integrity_check", 1) { fail Error.BadIntegrity }
     if !try check_number(db, view(CHECK_TABLE), 1) { fail Error.BadSchema }
     if !try check_number(db, view(CHECK_COLUMNS), 3) { fail Error.BadSchema }
 
