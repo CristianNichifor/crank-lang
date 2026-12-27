@@ -49,6 +49,7 @@ Git tree (`36b794e341199cefacd8cdd5d5795a43ef877517`).
 | [Windows x86-64 PR checks](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757822) | The focused suite reported 272 passed and 19 skipped. The job also checked changed pass fixtures and Wasm C exports with Clang 20.1.8 and Wasmtime 51.0.0 bindings. |
 | [Windows x86-64 full run](https://github.com/CristianNichifor/crank-lang/actions/runs/52130863596) | All four unit shards passed with 877 skipped cases in the JUnit reports. The Node directory adapter passed. All 1,268 corpus runs passed. Tools included Python 3.14.0, Node 24.11.1, Clang 20.1.8 and Wasmtime 51.0.0 bindings. |
 | [Windows ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757823) | The scoped worker probe passed with Clang 22.1.8. Coverage is limited to drain, cancellation and retirement after partial startup. |
+| [macOS shard 0](https://github.com/CristianNichifor/crank-lang/actions/runs/52130860702/job/161197149805) | 3,428 unit tests passed and 247 were skipped. All 318 corpus runs passed with Python 3.14.0, Node 24.11.1 and Homebrew Clang 23.1.7. This row covers the first of two shards. |
 
 The [Linux x86-64 unit job](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757960/job/161190725343)
 recorded both relocated-install tests as passing in
