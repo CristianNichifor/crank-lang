@@ -1410,6 +1410,7 @@ def instance_call(checker, n, fn, args):
     appended to the program, so the check loop checks it after this caller.
     """
     from crank_lang.frontend.frontend import type_operand
+    from crank_lang.frontend.generic_data import CONTENT_NAMES, _instance_number
     params = fn.attrs["params"]
     if len(params) != len(args):
         if len(args) == sum(not p.attrs["comptime"] for p in params):
@@ -1434,7 +1435,9 @@ def instance_call(checker, n, fn, args):
     instances = checker.__dict__.setdefault("for_mut_instances", {})
     if key not in instances:
         instance = copy.deepcopy(fn)
-        name = f"{fn.value}__for_mut_{len(instances)}"
+        # Kept modules are joined without rewriting calls in their bodies.
+        number = _instance_number(key) if CONTENT_NAMES[0] else len(instances)
+        name = f"{fn.value}__for_mut_{number}"
         while name in checker.functions: name += "_"
         instance.value = name
         checker.made_names[name] = f"{fn.value} of {key[1]}"
