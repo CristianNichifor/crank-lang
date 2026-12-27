@@ -135,3 +135,32 @@ retained at most 16.06 MB. A separate native release build produced
 byte-identical KV C text and executables. The store edit still exceeded
 200 ms. Commands took 3 ms longer by median, with paired changes ranging
 from a 1.7% decrease to an 8.3% increase.
+
+## Three-project check after #377
+
+At `9b2b453b6` on Linux x86-64 with CPython 3.14.0, all 121 comparisons
+matched ordinary checking and fresh hosted C emission. Each private edit
+rechecked a single module. This run measures the current compiler on a shared
+host. Use a paired run to attribute a change to a patch.
+
+```sh
+python3 tools/bench/benchmark_private_edits.py --samples 3 --collection off \
+  --emit-c --profile-passes --profile-bodies --json /tmp/crank-three-projects.json
+```
+
+| Request | Median ms (range) | M instructions |
+| --- | ---: | ---: |
+| KV main | 179 (173–199) | 935.3 |
+| KV store | 244 (238–279) | 1,163.4 |
+| KV commands | 80 (77–81) | 378.3 |
+| Slowest edit-reuse median, loop constant | 171 (168–179) | 788.1 |
+| Generated constant | 138 (129–168) | 583.3 |
+
+KV retained 16.06 MB after edits and reversals. The store edit was the
+only median over 200 ms. In a separate replay of that edit and its reversal,
+C emission took 70–71 ms, checking took 58 ms and specialization plus
+specialization checking took about 25 ms. These are exclusive phase times
+rounded to milliseconds. The body profiler recorded 48 map checks and 24
+sort checks per store edit, including 10 closure checks in the sort module.
+Those counts identify repeated work. They do not establish that it is safe
+to keep a specialized body when the caller changes.

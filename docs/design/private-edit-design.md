@@ -6,7 +6,7 @@ Status: partly built.
   [incremental builds on save](../guides/compiler-guide.md#build-on-every-save). Edits of `crank check --watch` (#324) and of the language server (#327, #333)
   are answered from the module store.
 - Not built: slice 5, the removal of the old sessions, and slice 2, whose prototype missed its bar.
-  Two of three KV edits exceeded 200 ms in the [latest profile](../reports/private-edit-c-profile.md).
+  The KV store edit exceeded 200 ms in the [three-project check](../reports/private-edit-c-profile.md#three-project-check-after-377).
 
 Agreed 2026-12-24. This continues slices F and G of [module
 interfaces](module-interfaces-design.md). Measurements are for commit 6ef25560. Those of the
