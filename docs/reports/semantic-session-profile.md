@@ -48,3 +48,28 @@ purposes; official comparison evidence should be produced from a committed,
 frozen checkout. This evidence describes phase attribution and hit/miss correctness only. It
 does not establish an uninstrumented speedup, a standalone CLI improvement, or
 a causal copy-cost result.
+
+## Module compiler profiles
+
+Use the same strict bootstrap with `--module` to profile the module compiler.
+The first command records checking and lowering for four edits. The second
+includes C emission and covers cold, unchanged and leaf-body requests.
+
+```sh
+python3 -I -S crank_lang/incremental/semantic_session.py tools/profiling/profile_semantic_session.py \
+  --module --lines 10000 --modules 40 --output-dir /tmp/crank-module-lowering
+python3 -I -S crank_lang/incremental/semantic_session.py tools/profiling/profile_emitted_c_session.py \
+  --module --lines 10000 --modules 40 --output-dir /tmp/crank-module-emission
+```
+
+Each request must use the module compiler. A fallback stops the profile.
+The receipt counts checked and reused modules. The C profile also records
+the number of emitted and reused bodies. An unchanged request can reuse
+all modules while still spending time joining them and assembling C.
+
+The verifier runs outside the recorder. `program_join.verify` compares the
+joined program with ordinary clean lowering, accounting for compiler-local
+module and binding numbers. The joined and fresh-stable object graphs carry
+different metadata, so their raw fingerprints can differ. The C profile keeps
+both fingerprints and requires identical ordered output bundles. The legacy
+profiles retain their original fingerprint checks.

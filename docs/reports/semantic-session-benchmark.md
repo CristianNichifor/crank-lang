@@ -227,6 +227,27 @@ the single-round 100k probe cannot establish repeatability.
 Evidence uses `emitted-c-verification.json`, `emitted-c-raw.json`, and
 `emitted-c-report.md`, separate from existing benchmark modes.
 
+### Module compiler measurements
+
+The two C benchmarks accept `--module` to compare a resident module store with
+fresh stable compilation. Run from a clean checkout and use separate output
+directories for the two return contracts.
+
+```sh
+python3 tools/bench/benchmark_semantic_session.py quick-emitted-c --module \
+  --workload-profile hosted-10k --output-dir /tmp/module-compile-10k
+python3 tools/bench/benchmark_semantic_session.py quick-emitted-c-artifact --module \
+  --workload-profile hosted-10k --output-dir /tmp/module-emit-10k
+```
+
+Both modes check the complete ordered C bundle against the fresh reference.
+The compile mode also checks the joined IR with `program_join.verify` before
+timing. The artifact mode returns only the bundle. A module fallback disqualifies
+the sample. Keep module counts separate from C body hits when interpreting a
+warm request. See [module profiles](semantic-session-profile.md#module-compiler-profiles)
+for pass attribution and the distinction between clean lowering and raw IR
+fingerprints.
+
 ### Artifact-only emitted C
 
 `quick-emitted-c-artifact` is a separate mode for the `CEmissionSession.emit()`
