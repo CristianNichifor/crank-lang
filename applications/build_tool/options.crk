@@ -28,10 +28,8 @@ pub fn parse(space: mut Allocator, arguments: []u8) -> Error!Options {
     }
     mut wants_file = false
     mut wants_jobs = false
-    mut start: usize = 0
-    while start < arguments.len {
-        let word = bytes.until(arguments, 0, start)
-        start += word.len + 1
+    let words = bytes.split_terminated(arguments, 0)
+    for word in words {
         if wants_file {
             options.file = try clone(mut space, word)
             wants_file = false

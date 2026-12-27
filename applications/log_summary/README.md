@@ -31,8 +31,8 @@ newline is malformed. If the input cannot be read, the cause goes to standard
 error and the status is 1. `crank run` takes the file after `--`:
 `./crank run applications/log_summary/main.crk -- app.log`.
 
-`lines.crk` reads lines from any `Source`, `entry.crk` parses one, `main.crk`
-adds up and prints. `oracle.py` is the Python reference model, and
+[`core:lines`](../../docs/reference/lines.md) reads lines from any `Source`.
+`entry.crk` parses one and `main.crk` adds up and prints. `oracle.py` is the Python reference model, and
 `benchmarks/programs/log-summary/main.c` the C port it is measured against.
 
 ```sh
@@ -40,3 +40,5 @@ python3 -m unittest tests.test_log_summary
 ./crank test --backend all applications/log_summary/main.crk
 ./crank test --backend all applications/log_summary/checks.crk
 ```
+
+[Parser measurements](parser-performance.md) cover native instruction counts, Wasm fuel and module sizes on the same input.

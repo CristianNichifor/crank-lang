@@ -74,6 +74,18 @@ fn pair(executor: task.Executor, first: []u8, second: []u8) -> task.Error!Counts
     return result
 }
 
+fn trio(executor: task.Executor, first: []u8, second: []u8, third: []u8) -> task.Error!Counts {
+    mut result = empty()
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, scan(first)
+        let b = try spawn tasks, scan(second)
+        let c = try spawn tasks, scan(third)
+        let left = combine(try task.join(move a), try task.join(move b))
+        result = combine(left, try task.join(move c))
+    }
+    return result
+}
+
 fn quartet(executor: task.Executor, first: []u8, second: []u8, third: []u8, fourth: []u8) -> task.Error!Counts {
     mut result = empty()
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
@@ -107,6 +119,7 @@ fn process(executor: task.Executor, file: mut core_host.FileAccess, wide: bool) 
             if k == 0 { return combine(result, try pair(executor, first[0..n], second[0..m])) }
             mut l: usize = 0
             if k == BLOCK { l = try fs.read_up_to(mut file, mut extra[BLOCK..2 * BLOCK]) }
+            if l == 0 { return combine(result, try trio(executor, first[0..n], second[0..m], extra[0..k])) }
             let batch = try quartet(executor, first[0..n], second[0..m], extra[0..k], extra[BLOCK..BLOCK + l])
             result = combine(result, batch)
             if l < BLOCK { break }
@@ -131,8 +144,12 @@ fn run(host: ref core_host.Host) -> Failure!Counts {
     let path = args[start..end]
     for byte in path { if byte == 0 { fail Failure.Usage } }
     mut file = try fs.open_path(host.anywhere, path)
-    defer fs.discard(move file)
-    return process(task.parallel(host), mut file, wide)
+    let result = process(task.parallel(host), mut file, wide) catch |why| {
+        fs.discard(move file)
+        fail why
+    }
+    try fs.close(move file)
+    return result
 }
 
 fn main(host: core_host.Host) -> io.Error!i32 {

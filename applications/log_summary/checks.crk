@@ -1,13 +1,11 @@
 module applications.log_summary.checks
 
 import "core:byte_builder"
+import "core:lines"
 import "core:text" as texts
 import "project:entry"
-import "project:lines"
 
-// Tests of entry.crk and lines.crk. They are apart because of their helper
-// functions: a program leaves out the tests of the modules it imports, but not
-// the other functions, so there the helpers would make main.crk larger.
+// Keep the entry parser and reader test helpers out of the application build.
 
 // What these tests call can fail with.
 error Failure { include lines.Error, include texts.Error }
@@ -26,10 +24,20 @@ test "a good line gives its service, level and duration" {
     assert(found.service == "billing")
     assert(found.failed)
     assert_equal(found.millis, 124)
+
+    let spaced = try entry.parse_line(" \t9999-99-99T99:99:99Z\tWARN\r~\t0 label")
+    assert(spaced.service == "~")
+    assert(!spaced.failed)
+    assert_equal(spaced.millis, 0)
 }
 
 test "a bad line names its reason" {
     assert(reason("2026-12-12 INFO api 1 x") == "Error.BadTime")
+    assert(reason("2026-12-12T13:37:00") == "Error.BadTime")
+    assert(reason("2026-12-12T13:37:00Z") == "Error.BadLevel")
+    assert(reason("2026-12-12T13:37:00ZINFO api 1 x") == "Error.BadTime")
+    assert(reason("2026-12-12T13:37:0!Z INFO api 1 x") == "Error.BadTime")
+    assert(reason("2026-12-12T13:37:00Z INFO api\nname 1 x") == "Error.BadService")
     assert(reason("2026-12-12T13:37:00Z info api 1 x") == "Error.BadLevel")
     assert(reason("2026-12-12T13:37:00Z INFO") == "Error.BadService")
     assert(reason("2026-12-12T13:37:00Z INFO api") == "Error.NoDuration")
@@ -59,14 +67,14 @@ impl lines.Source for Script {
 fn expect(text: []u8, step: usize, capacity: usize, want: []u8) -> Failure!void {
     mut heap = system_allocator()
     mut source = Script { text: try texts.from_slice(mut heap, text), at: 0, step }
-    mut r = try lines.reader(capacity)
+    mut r = try lines.reader(mut heap, capacity)
     mut seen = try byte_builder.new(mut heap)
     while true {
         let next = try lines.next_line(mut r, mut source)
         match next {
             lines.Next.Line { start, end } {
                 try byte_builder.append_byte(mut seen, 124)
-                try byte_builder.append_slice(mut seen, r.chunk[start..end])
+                try byte_builder.append_slice(mut seen, lines.line_bytes(ref r, start, end))
             }
             lines.Next.TooLong { try byte_builder.append_byte(mut seen, 35) }
             lines.Next.End { break }
@@ -81,6 +89,10 @@ fn cut_anywhere() -> Failure!void {
         try expect("one\n\nthree\nfour", step, 6, "|one||three|four")
         try expect("one\ntoo long\nx\n", step, 4, "|one#|x")
         try expect("one\ntoo long", step, 4, "|one#")
+        try expect("abc\r\nxy\r\nz\r", step, 5, "|abc\r|xy\r|z\r")
+        try expect("abc\r\nxy\r\nz\r", step, 4, "#|xy\r|z\r")
+        try expect("1234", step, 4, "#")
+        try expect("\nx\n\n", step, 1, "|#|")
     }
     try expect("", 1, 4, "")
 }
@@ -88,5 +100,11 @@ fn cut_anywhere() -> Failure!void {
 test "a line may be cut anywhere and a long one is skipped" {
     cut_anywhere() catch assert(false)
     assert_equal(live_allocations(), 0)
+    mut heap = system_allocator()
+    let capacity_error = lines.reader(mut heap, 0) catch |why| {
+        assert(error_name(why) == "Error.InvalidLineCapacity")
+        return
+    }
+    assert(false)
 }
 fn main() {}

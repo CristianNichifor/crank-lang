@@ -138,3 +138,27 @@ test "until walks the arguments of a program" {
     assert_equal(lengths("é\x00日本\x00"), 26)
     assert_equal(lengths("no end"), 6)
 }
+
+// Compare each view to a scan that treats every separator as a terminator.
+fn records_match(data: []u8) -> bool {
+    mut at: usize = 0
+    let fields = bytes.split_terminated(data, 0)
+    for field in fields {
+        if at >= data.len { return false }
+        let start = at
+        while at < data.len and data[at] != 0 { at += 1 }
+        if field != data[start..at] { return false }
+        if at < data.len { at += 1 }
+    }
+    return at == data.len
+}
+
+test "terminators preserve empty records without adding a trailing field" {
+    assert(records_match(""))
+    assert(records_match("\x00"))
+    assert(records_match("\x00\x00"))
+    assert(records_match("one\x00\x00three\x00"))
+    assert(records_match("one\x00two"))
+    assert(records_match("unterminated"))
+    assert(records_match([4]u8 { 255, 0, 0, 128 }))
+}

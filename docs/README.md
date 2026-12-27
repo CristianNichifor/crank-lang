@@ -36,6 +36,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 | Report a bad decimal field | [Port validator](../examples/error-context.crk) | [Error details](reference/error-context.md) |
 | Share a counter across workers | [Atomic operations](../tools/checks/wasm_thread_probe/spawn_atomic.crk) | [Clang and Direct Wasm workers](reference/wasm-workers.md) |
 | Replay a simulation | [Round-robin scheduler](../applications/simulation/README.md) | [Deque storage](reference/deque.md) and [bitsets](reference/bitset.md) |
+| Filter and project JSON Lines | [JSON Lines query](../applications/jsonl_query/README.md) | [Bounded line reader](reference/lines.md) |
 | Count CSV records by key | [CSV counts](../applications/csv_counts/README.md) | [Streaming CSV](reference/csv.md) |
 | Process files concurrently | [File pipeline](../applications/file_pipeline/README.md) | [Guarded reads](design/threads-and-task-io.md#t3a-guarded-read-pairs) and [deadlines](design/threads-and-task-io.md#file-read-deadlines) |
 | Echo a host-granted stream | [Typed connection](../tests/fixtures/stream-net.crk) | [TCP host and grants](../tools/connected_stream/README.md) |
@@ -54,6 +55,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 | Queue work with fixed storage | [Deque](reference/deque.md) · [Priority queue](reference/priority-queue.md) | The deque stores copyable values. The priority queue accepts owners and pops the smallest item first. |
 | Track membership by index | [Bitset](reference/bitset.md) | Choose an exclusive upper bound at creation. Iterate in ascending order. |
 | Read a stream a chunk at a time | [Read and consume callbacks](../tests/pass/io-chunks.crk) · [Gzip](../applications/gzip_tool/main.crk) | [`core:io_chunks`](../core/io_chunks.crk) borrows nonempty scratch space. A zero-byte read delivers one final empty slice to the consumer. |
+| Read bounded lines from a file or stream | [Line reader](reference/lines.md) · [Log summary](../applications/log_summary/README.md) | Reuse one buffer and continue after an overlong line. |
 | Decode a byte stream | [CSV counts](../applications/csv_counts/README.md) · [Binary integers](reference/binary.md) | CSV fields can span chunks. Binary reads and writes take byte offsets and check space before access. |
 | Divide a runtime-sized range | [Bounded worker batches](reference/work.md) | Each worker claims chunks until the range ends or the caller cancels. Join the tasks before using their results. |
 | Share data between tasks | [Typed channel](reference/sync.md) · [Task example](../tests/pass/sync-channel-typed.crk) | One to eight senders and one receiver exchange scalars, four-field records or fixed-width blocks. Capacity is fixed. |
@@ -152,6 +154,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Owned byte building](reference/byte-builder.md)
 - [Binary integer fields](reference/binary.md)
 - [Streaming CSV](reference/csv.md)
+- [Read lines with bounded storage](reference/lines.md)
 - [JSON: children of a value, and JSON Lines in chunks](reference/json-children.md)
 - [Writing JSON containers from UTF-8 strings](reference/json-string-containers.md)
 - [Decimal error details](reference/error-context.md)

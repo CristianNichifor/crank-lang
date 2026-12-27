@@ -360,6 +360,26 @@ impl iter.Iterable for Split {
     }
 }
 
+// A terminator finishes the preceding field. A final unterminated field
+// is still returned, but an empty input has no fields.
+pub type Terminated { data: []u8, terminator: u8 }
+
+/// Iterate over records such as the NUL-terminated arguments from os.args.
+/// Consecutive terminators preserve empty records.
+export fn split_terminated(data: []u8, terminator: u8) -> Terminated {
+    return Terminated { data, terminator }
+}
+
+impl iter.Iterable for Terminated {
+    fn start(self: ref Terminated) -> ByteRange { return ByteRange { start: 0, end: bytes_find(self.data, self.terminator, 0) } }
+    fn has_item(self: ref Terminated, cursor: ByteRange) -> bool { return cursor.start < self.data.len }
+    fn item(self: ref Terminated, cursor: ByteRange) -> []u8 { return self.data[cursor.start..cursor.end] }
+    fn advance(self: ref Terminated, cursor: ByteRange) -> ByteRange {
+        let start = cursor.end + 1
+        return ByteRange { start, end: bytes_find(self.data, self.terminator, start) }
+    }
+}
+
 test "byte statistics" {
     let input = [4]u8 { 65, 49, 10, 50 }
     let stats = inspect(input)

@@ -15,15 +15,15 @@ standing rules. What was done and decided before is in the
   and the [#372 CI results and platform limits](docs/status/production-readiness.md#ci-coverage-for-372).
 - Every [design page](docs/README.md#design) starts with its status.
 
-Selected changes merged since #290, through #372 (`43212c891`).
+Selected changes since #290.
 
 | Area | Change |
 | --- | --- |
 | Language | Borrowing from collections, range loops and inference (#291). Errors that carry data (#331). A private C pointer in a type with a cleanup (#335). Owner replacement, field moves and `defer` on storage owners (#329, #337). Host token storage checks (#338). Shared `match` arms and text patterns (#341, #363). Reference fields (#355). Reassignable local views and disjoint field loans (#366). Checks for unread errors and base trait identity (#367, #368). |
-| Library | Text output helpers (#326). Several child processes and `run_inherit` (#330, #332). Directory entries opened by place (#336). `core:listener` (#345) and Linux [`core:server`](docs/reference/server.md) (#362). Experimental native Linux [TLS client](docs/reference/tls.md) (#371). Bounded read callbacks (#372). |
-| Programs in Crank | A formatter and a build tool (#328), with `--jobs` (#333). A type checker (#342). The persistent HTTP service on `core:server` (#370). `https_get` (#371). Optional SQLite index for the [documentation site](applications/doc_site/README.md#persistent-page-index) (#372). |
-| Tools | `crank check --watch` (#324); faster editor answers and one error per mistake (#327); `crank check --json` from the cache (#307) |
-| Compiler speed | Cheaper checks and emission (#292 to #321); opt-in parallel parsing and C emission (#304); lowered modules and C text kept between edits, off by default (#322, #323) |
+| Library | Text output helpers (#326). Several child processes and `run_inherit` (#330, #332). Directory entries opened by place (#336). `core:listener` (#345) and Linux [`core:server`](docs/reference/server.md) (#362). Experimental native Linux [TLS client](docs/reference/tls.md) (#371). Bounded read callbacks (#372), [bounded line reading](docs/reference/lines.md) and iteration over terminated byte records. |
+| Programs in Crank | A formatter and a build tool (#328), with `--jobs` (#333). A type checker (#342). The persistent HTTP service on `core:server` (#370). `https_get` (#371). Optional SQLite index for the [documentation site](applications/doc_site/README.md#persistent-page-index) (#372). [JSON Lines query](applications/jsonl_query/README.md) filters streams and projects fields. |
+| Tools | `crank check --watch` (#324); faster editor answers and one error per mistake (#327); `crank check --json` from the cache (#307). Namespace shadowing errors point to the import (#379). |
+| Compiler speed | Cheaper checks and emission (#292 to #321); opt-in parallel parsing and C emission (#304); lowered modules and C text kept between edits, off by default (#322, #323). [Module comparisons](docs/design/session-parity.md) cover edits, lowering and C emission (#376–#378). |
 | Generated code | Size and work budgets for Wasm (#301); leaner Direct Wasm (#337) |
 | Correctness checks | Nightly safety tests (#360). Generated disjoint field loans checked against a model (#369). Generated programs combine language features with expected output and diagnostic checks (#372). |
 
@@ -65,9 +65,10 @@ Decided against, or parked: [`Option(ref T)`](docs/design/optional-references-de
 
 1. Workloads where Crank is behind C, and Direct Wasm behind Clang Wasm
    ([baseline](#application-performance)).
-2. Rechecking imported map and sort functions in an edited module. Two of the
-   three [KV edits](docs/reports/private-edit-c-profile.md) still missed the 200 ms
-   goal through C emission. [Incremental builds on save](docs/guides/compiler-guide.md#build-on-every-save)
+2. Rechecking imported map and sort functions in an edited module. The [KV store edit](docs/reports/private-edit-c-profile.md#three-project-check-after-377)
+   still missed the 200 ms goal through C emission. The [dependency probe](docs/design/private-edit-design.md#dependency-check-after-377)
+   shows why the compiler must account for imported facts and local captures before
+   reusing individual instances. [Incremental builds on save](docs/guides/compiler-guide.md#build-on-every-save)
    are opt-in on hosted Linux.
 3. `restrict` on `mut` slices, only when a benchmark loses to C and the cause is that
    Clang cannot rule out overlap. Measured gain: at most 0.03% of the instructions
