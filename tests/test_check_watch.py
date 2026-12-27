@@ -222,34 +222,6 @@ class WatchTests(unittest.TestCase):
         with mock.patch.object(check_watch.Files, "note", noted): rounds = watch.play()
         self.assertEqual(rounds, [(1, []), (0, ["middle.crk"])])
 
-    def test_no_success_for_a_check_overtaken_at_the_retry_limit(self):
-        path = self.entry
-        answers, reads = [], []
-
-        def check(_):
-            check_watch.target_files.asked(path)
-            reads.append(path.read_text())
-            if len(reads) <= check_watch.RETRIES:
-                path.write_text("x" * len(reads))
-                return 0, "stale success", ""
-            return 1, "", "current error"
-
-        watch = Watch(check, lambda *row: answers.append(row), sleep=lambda _: None)
-        watch.round(2, set())
-        self.assertEqual(len(reads), check_watch.RETRIES + 1)
-        self.assertEqual(answers, [(2, [str(path)], 1, 1, "", "current error")])
-
-    def test_continuous_rewrites_honor_closed_reader(self):
-        def check(_):
-            check_watch.target_files.asked(self.entry)
-            self.entry.write_text(self.entry.read_text() + " ")
-            return 0, "stale success", ""
-
-        watch = Watch(check, lambda *row: self.fail("published an overtaken result"),
-                      sleep=lambda _: None, closed=lambda: True)
-        with self.assertRaises(Closed):
-            watch.round(1, set())
-
     def test_a_folder_and_a_file_with_an_old_stamp_give_one_answer(self):
         # As a rename that only changes case does on Windows: the time of the change is not in the stamp.
         stamp, middle = check_watch.stamp, self.folder / "middle.crk"

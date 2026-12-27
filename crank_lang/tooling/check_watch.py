@@ -32,7 +32,7 @@ SWEEP = 25       # every so many looks, files are read even when their size and 
 SETTLE = 0.02    # seconds in which a changed file must stay as it is before it is checked
 GONE = 10        # so many times SETTLE for a file that is gone or empty: a save may be between two steps
 SETTLES = 150    # looks after which files that keep changing are checked as they are
-RETRIES = 3      # attempts before reporting a failure or reclaiming a batch of overtaken checks
+RETRIES = 3      # checks of one round whose files changed meanwhile, before an answer is given all the same
 UNKNOWN_STAMP = object()  # None already names a path that does not exist
 
 
@@ -158,26 +158,18 @@ class Watch:
         return self.files.changed(read)
 
     def round(self, number, changed):
-        while True:
-            with session_request():
-                for _ in range(RETRIES):
-                    _as_a_new_process()
-                    self.files.forget(changed)
-                    with self.files: answer = self.check(self.stored)
-                    moved = self.changed_during_round()
-                    if not moved: break
-                    # Files changed under the check, so it may have seen half of an edit.
-                    changed = changed | moved.keys()
-                    self.settle()
-                # A failure can still be reported during continuous saves.
-                # Never signal success for inputs we already know have changed.
-                publish = not moved or answer[0] != 0
-                if publish:
-                    paths = sorted({os.path.realpath(path) for path in changed}) if number > 1 else []
-                    self.publish(number, paths, len(self.files.held), *answer)
-            gc.collect()  # Bound garbage even when saves keep overtaking the check.
-            if publish: return
-            if self.closed(): raise Closed
+        with session_request():
+            for _ in range(RETRIES):
+                _as_a_new_process()
+                self.files.forget(changed)
+                with self.files: answer = self.check(self.stored)
+                moved = self.changed_during_round()
+                if not moved: break
+                # Files changed under the check, so it may have seen half of an edit.
+                changed = changed | moved.keys()
+                self.settle()
+            self.publish(number, sorted({os.path.realpath(path) for path in changed}) if number > 1 else [], len(self.files.held), *answer)
+        gc.collect()  # the answer is given, and what the check left in cycles is not to add up
 
     def run(self):
         number, changed = 1, set()

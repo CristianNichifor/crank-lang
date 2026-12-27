@@ -134,9 +134,9 @@ read one line:
   one. Several files saved together give one answer or more; the last one holds.
 - A file that is gone or empty is checked after 0.2 seconds, because an editor
   may be between two steps of a save. Files that change during a check are
-  checked again before reporting success. After three interrupted attempts
-  the watcher can report a failure while edits continue. A successful answer
-  waits for a check whose inputs stay unchanged.
+  checked again. After three interrupted attempts the watcher reports the
+  last attempt and starts a new round for the changes it detected. During
+  continuous saves an intermediate result can describe an earlier revision.
 - Ctrl-C ends the command with status 130. A reader that closes the pipe ends it
   with status 0 (on Windows, at the next answer).
 - `--cache` is refused, since the results are in memory. With `--strict-unsafe`,
