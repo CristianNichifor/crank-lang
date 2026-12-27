@@ -1,0 +1,54 @@
+# Module compiler parity with legacy sessions
+
+Status: partly built.
+
+- Built: `tools/bench/benchmark_edit_reuse.py` and `tools/bench/edit_stress.py` compare hosted module compilation with fresh and legacy builds.
+- Not built: Migration of all profiling and native build callers and retirement of the legacy sessions.
+
+This inventory accompanies the edit workload comparison. The replacement under
+test is a resident `ModuleStore` using `program_join` and `module_c`. It keeps
+checked and lowered modules and C fragments for one entry. The hosted Linux
+build watcher owns source validation and native output publication. Check watch
+and the editor have their own store lifetimes and fallback behavior.
+
+A successful incremental comparison requires a module answer and a matching
+fresh answer. Compare canonical lowered IR where available and the complete C
+bundle, including its manifest, header, entry unit and every module unit.
+Compare diagnostics in source order, including their locations. Record module
+checks and fragment hits separately. A correct whole-program fallback counts
+towards diagnostic or output correctness and leaves incremental coverage open.
+
+## Contract mapping
+
+| Legacy evidence in `tests/` | Module evidence | Remaining coverage |
+| --- | --- | --- |
+| `test_semantic_session.py`, `test_incremental_functions.py`, `test_session_parse_reuse.py` | `test_module_store.py` checks private and public edits, imported facts, permissions, source order and same-size, same-time changes against the ordinary checker. `test_program_join.py` compares lowered IR and C, checks edit reversal and counts which modules lower again. `test_module_c.py` compares warnings, diagnostics and complete C bundles across edits and repairs. | Function-level recheck and pass-skip counts belong to the legacy replay implementation. Measure module work and elapsed time on the same workloads before retirement. |
+| `test_session_scan_reuse.py`, `test_session_frozen_parse.py`, `test_session_parse_bound.py`, `test_parse_cache_misses.py` | `test_module_store.py` exercises changed naming, source bytes and import resolution. `test_check_watch.py` checks that retired modules leave the resident store. The new `test_module_session_contracts.py` checks removal of retained source text, checked modules and emission records. | Freeze/thaw, copy counts, corrupt serialized parses and the parse-cache capacity formula describe the retired representation. The independent disk cache tests in `test_module_cache.py` retain their own storage contract. |
+| `test_session_eviction.py`, `test_session_retention.py`, `test_session_request_release.py` | `test_module_session_contracts.py` removes and restores an import, checks that the active records are evicted and the module is rebuilt using its stable number. `test_check_watch.py` covers replacement of a crowded store. `test_lsp_store.py` checks editor store bounds. `test_module_loader_lifetime.py` and `test_program_join.py` cover compiler object lifetimes and collection around requests. | Single-entry eviction substitutes for multi-invocation LRU in this arm. Retained memory across long edit sequences and the lifetime of a finished joined program need their own evidence. |
+| `test_published_session.py`, `test_semantic_session.py`, `test_emitted_c_reuse.py`, `test_emitted_c_bundle_reuse.py` | `test_module_c.py` exercises source failure and repair. `test_module_session_contracts.py` injects a failure after bundle generation, checks that C cache publication has not advanced, retries the edit and checks that mutating returned C dictionaries cannot corrupt a later answer. `test_build_watch.py` covers native artifact publication and repair. | The C fragment publication boundary is separate from semantic module checking. Checks can retain useful dependency work from a failed request. The legacy generation, immutable returned IR, clear/close, nested requests, executable identity and whole-bundle reuse contracts remain uncovered by a bare module store. `program_join.join` shares kept nodes and its verifier detects mutation. |
+| `test_session_query_graph.py`, `test_emitted_fragment_queries.py`, `test_fragment_digests.py`, `test_function_content_facts.py` | `test_program_join.py` plants stale IR and missing specialization or record information. `test_module_c.py` exercises read tracking, invalidation of callers and side outputs, removed fragments and stale-text controls. `test_module_schedule.py` checks ordering, repeatable edits, failure and lost workers for the scheduled checker. | Exact demand-graph shape and provenance of cached summaries are specific to legacy replay. Keep the tests for shared emission transactions, canonical content and read tracking while their helpers are still in use. |
+| `test_discovery_reuse.py`, `test_resolver_freshness.py`, `test_session_native_evidence.py` | `test_module_store.py` covers imported-file symlink retarget, shadowing, import additions and removals, lock changes and target-sensitive fallback. `test_check_watch.py` and `test_build_watch.py` reject answers overtaken by source changes. | A store resolves its entry at construction. The host must reacquire the entry for alias retargets. Strict compiler and backend-file identity across requests and the legacy discovery-record interface have no equivalent in this arm. |
+| `test_session_native_build.py` | `test_build_watch.py` exercises native execution, executable replacement, dependency edits, source drift during linking and recovery from source and linker errors. | Shared libraries, per-build dependency facts, backend data changes and the full object reuse contract need evidence when their callers migrate. The watch tests exercise the supported hosted executable path. |
+| `test_session_connected_fixture.py`, `test_session_aggregate_fixture.py`, `test_session_function_copies.py` | `test_program_join.py` covers multiple copies and their declaration locations. `test_module_c.py` exercises records, arrays, trait implementations and generics. A direct check, join and C generation of `tests/fixtures/session_connected/main.crk` matches the fresh bundle. | Fixture-specific edit sequences, exact closure and mutable-iteration copies, and Direct Wasm byte parity for the connected fixture need dedicated evidence. The aggregate fixture needs a whole-program path for its C export. |
+| `test_semantic_session_benchmark.py`, `test_semantic_session_profile.py`, `test_emitted_c_session_profile.py`, `test_emitted_c_comparison.py`, `test_function_reuse_benchmark.py` | The paired edit benchmark and stress replay exercise the replacement on their existing workload. | The semantic-only, artifact and profile tools need separate migration and parity evidence for their workload identities, metrics and fresh references. |
+
+The focused module evidence also includes `test_module_faults.py` for repeated
+faults and repair, including exact diagnostic parity in randomized edits.
+Scheduled checking and editor buffer recovery provide evidence for those
+entry points. The hosted edit benchmark should identify its own module and
+fallback answers.
+
+## Fallback classification
+
+| Class | Reproducer or boundary | Treatment |
+| --- | --- | --- |
+| Invalid or incomplete inputs | `test_module_c.py::test_invalidation_and_recovery_match_a_clean_build` covers parse and type errors, missing imports, unreadable sources and denied permissions. `test_module_schedule.py` covers import-cycle diagnostics. | Compare the fallback diagnostic with the ordinary compiler and keep checking after repair. Charge the fallback to that request. |
+| Valid C interop and native-only inputs | `tests/fixtures/session_aggregates/main.crk` has an `export extern "C"` declaration and currently requests the whole program with reason `C interface`. `test_module_store.py::test_a_type_of_the_native_target_below_needs_the_whole_program` covers target-specific native types. | Preserve the fixtures and keep the whole-program path. The aggregate fixture's successful legacy C emission establishes that the module refusal is a coverage gap. |
+| Valid source needing whole-program facts | `ModuleStore` explicitly declines owning closures, target-specific files, cross-module task and arena relationships, and some permission-sensitive task deadlines. Tests for target files, task arenas and cross-module deadlines live in `test_module_store.py` and `test_build_watch.py`. | Record the actual refusal reason and preserve the ordinary answer. Support for nearby cases, such as typed channels or a deadline checked in its own module, must be counted separately. |
+| Join limitations after successful checking | `test_program_join.py::test_what_cannot_be_joined_is_counted_and_gives_no_program` plants a growing copy chain. Join guards also cover copies requested outside a function, incompatible data copy owners, the arena-pass answer and module-name collisions. | A checked store can still need fresh lowering and emission. Record the join reason and pin a reproducer when a valid workload reaches it. The planted chain tests the guard. |
+| Host or option exclusions | `build_watch.py` restricts its module path to hosted Linux executable builds with supported options. Shared libraries, C build inputs, several verifier and I/O options and multiple compiler jobs take the ordinary path. | Compare them through the supported entry point when migrating their callers. A fallback on every request provides no replacement performance evidence. |
+
+Removal of a legacy caller needs evidence for the contracts it depends on,
+including supported native outputs, failed request recovery, and incremental
+work and memory on its workload. Keep fallback reproducers and caller-specific
+tests until each gap is resolved.

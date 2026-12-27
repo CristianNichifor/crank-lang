@@ -1,4 +1,5 @@
 """The frozen edit-reuse workload and its measurement script."""
+import json
 from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
@@ -80,13 +81,43 @@ class EditReuseWorkloadTests(unittest.TestCase):
 
     def test_measurement_reports_each_request_kind_against_fresh_compiles(self):
         with tempfile.TemporaryDirectory() as directory:
-            report = harness.run(Path(directory) / "out", rounds=0)
-            self.assertTrue((Path(directory) / "out" / "report.md").read_text()
-                            .startswith("# Edit-reuse measurement"))
+            output = Path(directory) / "out"
+            report = harness.run(output, rounds=1)
+            markdown = (output / "report.md").read_text()
+            self.assertTrue(markdown.startswith("# Edit-reuse measurement"))
+            self.assertIn("## Arm `module`", markdown)
+            self.assertIn("Modules checked / reused", markdown)
+            measured = {
+                arm: json.loads((output / f"{arm}-measure-0" / "result.json").read_text())["samples"]
+                for arm in harness.MEASUREMENT_ARMS
+            }
         self.assertEqual(report["workload_sha256"], harness.WORKLOAD_SHA256)
-        self.assertEqual(tuple(report["summary"]), tuple(harness.ARMS))
+        self.assertEqual(tuple(report["summary"]), ("session", "session+bundle", "module"))
+        for arm, samples in measured.items():
+            for sample, reference in zip(samples, measured["session"]):
+                with self.subTest(arm=arm, scenario=sample["scenario"]):
+                    self.assertEqual(sample["scenario"], reference["scenario"])
+                    self.assertEqual(sample["sources"], reference["sources"])
+                    self.assertNotIn("phases", sample)
+                    row = report["summary"][arm][sample["scenario"]]
+                    self.assertEqual(row["fresh_ns"], [sample["fresh_ns"]])
+                    self.assertEqual(row["session_ns"], [sample["session_ns"]])
+                    self.assertIn("unattributed", row["phases"])
+        modules = report["summary"]["module"]
+        self.assertEqual(tuple(modules), harness.SCENARIOS)
+        for scenario, row in modules.items():
+            stats, = row["module_stats_by_round"]
+            self.assertEqual(stats, row["module_stats"], scenario)
+            self.assertGreaterEqual(stats["checked"], 0, scenario)
+            self.assertGreaterEqual(stats["reused"], 0, scenario)
+        self.assertEqual(modules["cold"]["module_stats"]["reused"], 0)
+        self.assertTrue(any(row["module_stats"]["reused"] > 0
+                            and row["module_stats"]["fallback"] is None
+                            for row in modules.values()))
+
         unchanged = {"unchanged", "unchanged-after-edit"}
-        for arm, scenarios in report["summary"].items():
+        for arm in harness.ARMS:
+            scenarios = report["summary"][arm]
             self.assertEqual(tuple(scenarios), harness.SCENARIOS)
             for scenario, row in scenarios.items():
                 reused = arm == "session+bundle" and scenario in unchanged
@@ -102,7 +133,6 @@ class EditReuseWorkloadTests(unittest.TestCase):
                         self.assertEqual(queries["unchanged"], 0)
                     elif scenario in unchanged:
                         self.assertGreater(queries["summaries_reused"], 0)
-                self.assertEqual(row["fresh_ns"], [])
                 self.assertEqual(row["bundle_reused"], reused, (arm, scenario))
                 self.assertEqual("resolution" in row["phases"], not reused, (arm, scenario))
                 self.assertEqual(row["counters"].get("session_bundle_hits", 0), int(reused))
