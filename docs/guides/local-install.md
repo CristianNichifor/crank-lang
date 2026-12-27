@@ -77,6 +77,20 @@ crank test main.crk --backend all
 On Windows, replace `crank` in each command with
 `python "$HOME\crank-local\crank"`. The run prints `42`.
 
+## Check workspace rebuilds
+
+From the checkout, run the installed workspace smoke test with the native
+Clang toolchain available.
+
+```sh
+python3 -m unittest -v tests.test_local_install.LocalInstallTests.test_installed_workspace_uses_member_entries_and_native_limits
+```
+
+On Windows, use `python` in place of `python3`. The test moves the installed
+toolchain, builds both workspace members in a separate temporary directory
+and runs the native executables. It then changes an imported file, rebuilds
+into the same directory and repeats the check after restoring the file.
+
 ## Check the installed tools
 
 The installation includes the Unicode tables and their
