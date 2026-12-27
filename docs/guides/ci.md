@@ -248,6 +248,18 @@ drawing conclusions about coverage. This covers Linux x86-64 and AArch64,
 the two macOS shards and the full Windows x86-64 workflow. The separate
 Windows ARM64 probe and any release qualification remain outside its scope.
 
+## Native server contract
+
+[`server-contract.yml`](../../.github/workflows/server-contract.yml)
+runs the shared `tests.test_server.ServerContract` cases on native Linux
+and macOS for changes to the server runtime, launcher, core module,
+fixtures or test suite. Each host must run every case without skips.
+These checks cover behavior such as wakeups, deadlines and slot reuse.
+
+For the [S3 macOS trial](../design/macos-server-decision.md), dispatch
+`platforms-macos.yml` separately on the same revision to run both full
+shards. Capacity measurements are a separate follow-up.
+
 ## macOS and Windows
 
 `.github/workflows/platforms-macos.yml` and `platforms-windows.yml` build

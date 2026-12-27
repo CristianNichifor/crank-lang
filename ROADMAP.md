@@ -47,9 +47,11 @@ The [HTTP service](applications/http_service/README.md) and the
 [type checker](applications/type_checker/README.md) prompted shared `match` arms and
 [`core:listener`](docs/reference/listener.md). The persistent service now uses
 [`core:server`](docs/reference/server.md) on native Linux (slices S1 and S2 of the
-[large-server design](docs/design/large-servers-design.md)). It can serve up to 10,000
-simultaneous clients on one thread. The listener is still available for native programs
-with up to eight clients.
+[large-server design](docs/design/large-servers-design.md)). Its Linux table has up to 10,000
+places on one thread. The [S3 macOS trial](docs/design/macos-server-decision.md)
+uses `kqueue` and the same behavior tests. A separate follow-up will measure
+macOS capacity, fairness and stop latency. The listener remains available
+for native programs with up to eight clients.
 
 Nongeneric records can hold [shared reference fields](docs/reference/stored-views.md#reference-fields)
 since #355. A call can lend a field beside a disjoint reference field since #366.

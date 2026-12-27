@@ -52,8 +52,8 @@ The runners used Python 3.14.0 and Node 24.11.1.
 | [macOS](https://github.com/CristianNichifor/crank-lang/actions/runs/52155523449) | Both unit shards passed with 636 skips. All 634 corpus runs passed. | 23.1.7 |
 
 This record covers #398 only. The Windows ARM64 probe runs separately.
-The macOS jobs cover the existing platform limits. The
-[server proposal](../design/macos-server-decision.md) remains under review.
+The macOS jobs predate the [S3 server trial](../design/macos-server-decision.md)
+and provide no evidence for its behavior or capacity.
 
 ## CI coverage for #388
 
