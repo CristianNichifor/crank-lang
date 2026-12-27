@@ -490,8 +490,8 @@ class SymbolIndex:
                 best = (start, end, hover, target)
         return best
 
-    def uses(self):
-        """(file, its occurrences in any order)."""
+    def uses(self, declaring_file=None):
+        """(file, occurrences). An index may skip files with no sites targeting declaring_file."""
         return self.occurrences.items()
 
     def listed(self, file):
@@ -826,10 +826,12 @@ class Server:
     @staticmethod
     def _importable(nodes):
         """The spelling of a declaration -> (file, declaration), in the order of the program."""
-        declarations = {}
+        declarations, resolved = {}, {}
         for node in nodes:
             if node.kind in _DECLARATION_KINDS and node.value and node.token.file:
-                file = str(Path(node.token.file).resolve())
+                if node.token.file not in resolved:
+                    resolved[node.token.file] = str(Path(node.token.file).resolve())
+                file = resolved[node.token.file]
                 declarations.setdefault(short_name(node.attrs.get("display_name", node.value)), []).append((file, node))
         return declarations
 
@@ -1002,7 +1004,7 @@ class Server:
         for other in [*self._consistent_analyses(analysis, target[0]),
                       *(other for _, other in (self._workspace_analyses(analysis, target[0], name, references=True)
                                                if scan_workspace else ()))]:
-            for file, items in other.index.uses():
+            for file, items in other.index.uses(target[0]):
                 for start, end, _, site in items:
                     if site == target and (include or (file, start, end) != target):
                         found.setdefault((file, start, end), other)
