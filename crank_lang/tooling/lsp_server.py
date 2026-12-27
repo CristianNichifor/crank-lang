@@ -48,6 +48,7 @@ from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
 from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.lockfile import bytes_digest, check_pinned
 from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache, named_collections, resolve_import
 from crank_lang.frontend.target_files import other_files
 from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, Later, NeedsWhole, Stores, Superseded
@@ -579,14 +580,13 @@ class OverlayLoader(ModuleLoader):
             return text
         # A pinned import must match the bytes we analyse. Without this
         # digest the lock checker falls back to the saved file on disk.
-        from crank_lang.frontend.lockfile import bytes_digest
         self.byte_digests[str(path)] = bytes_digest(text.encode("utf-8"))
         return text
 
 
 class Analysis:
     def __init__(self, sources, program, index, grouped, *, checker=None, ir=None, doc_issues=(),
-                 refused=None, collections=(), resolution=None):
+                 refused=None, collections=(), resolution=None, pin_inputs=None):
         self.sources = sources        # resolved path -> analysed text
         self.program = program        # resolved module tree, or None after a fault
         self.index = index            # SymbolIndex
@@ -594,6 +594,7 @@ class Analysis:
         self.doc_issues = doc_issues  # checked-documentation diagnostics for the entry
         self.collections = collections  # resolved collection roots observed by discovery
         self.resolution = resolution    # target and import choices for workspace scan reuse
+        self.pin_inputs = pin_inputs    # inputs for checking pins against current bytes
 
         self._line_indexes = {}       # built on demand for this analysis's source texts
         self._checker, self._ir = checker, ir
@@ -769,16 +770,23 @@ class Server:
         if found or not remember:
             checker = ir = None
         index.stop = None
-        resolution = None
+        resolution = pin_inputs = None
+        collections = loader.collection_table()
         if scan_workspace and program is not None:
             imports = tuple(dict.fromkeys((importer, spelling, target)
                                           for importer, spelling, target, _ in loader.imports))
             siblings = tuple((path, tuple(file.resolve() for file in others))
                              for path, others in loader.target_files.items())
             resolution = loader.target, imports, siblings
+            if collections:
+                tokens = {target: at for _, _, target, at in reversed(loader.imports)}
+                interfaces = {file: (source, tokens.get(loader.real(selected), program.token))
+                              for selected, others in loader.target_files.items()
+                              for file, source in others.items()}
+                pin_inputs = tuple(loader.imports), interfaces
         return Analysis(sources, program, index, self._by_file(path, found), checker=checker if ir is None else None,
                         ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None,
-                        collections=loader.collection_table(), resolution=resolution)
+                        collections=collections, resolution=resolution, pin_inputs=pin_inputs)
 
     @staticmethod
     def _index_declarations(program, index):
@@ -1031,7 +1039,7 @@ class Server:
         Every .crk file under the workspace root whose text spells name and
         that no open entry already analysed is checked as an entry through the
         module loader. Reuse requires unchanged text throughout its import
-        graph, including open buffers, and unchanged module resolution.
+        graph, including open buffers, unchanged module resolution and valid pins.
         Hidden directories (.git, .worktrees) are skipped.
         """
         if not name:
@@ -1092,6 +1100,26 @@ class Server:
                     return False
             return True
 
+        overlay_digests = {}
+
+        def pins_hold(path, cached):
+            if cached.pin_inputs is None:
+                return True
+            imports, interfaces = cached.pin_inputs
+            roots = {name: Path(root) for name, root in cached.collections}
+            digests = {}
+            for file in cached.sources.keys() & self.documents.keys():
+                if file not in overlay_digests:
+                    overlay_digests[file] = bytes_digest(self.documents[file].encode("utf-8"))
+                digests[file] = overlay_digests[file]
+            # Disk text can be unchanged after newline decoding even when the
+            # pinned bytes changed. Let the pin checker read disk inputs again.
+            try:
+                check_pinned(path, imports, roots, cached.sources, digests, interfaces=interfaces)
+            except (Fault, OSError, ValueError):
+                return False
+            return True
+
         found, candidates = [], set()
         for file in _project_files(root):
             path = str(file.resolve())
@@ -1110,7 +1138,8 @@ class Server:
             if (cached is None or cached.program is None
                     or not same_collections(path, cached.collections)
                     or any(current(dep) != old for dep, old in cached.sources.items())
-                    or not same_imports(cached)):
+                    or not same_imports(cached)
+                    or not pins_hold(path, cached)):
                 cached = self.scanned[path] = self._analyse(path, self.documents, remember=False, scan_workspace=True)
             if cached.program is not None and cached.sources.get(declaring_file) == text:
                 found.append((path, cached))
