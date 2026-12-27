@@ -43,7 +43,7 @@ def replay(workload, edited, anchor, enabled):
         server.reference_stores.limit = 0
     tracemalloc.start()
     try:
-        profile = profile_project(workload, edited, anchor, server_factory=lambda _: server)
+        profile = profile_project(workload, edited, anchor, server_factory=lambda _: server, unchanged_samples=1)
         server.handle({"method": "textDocument/didClose", "params": {
             "textDocument": {"uri": uri_from_path(workload / edited)}}})
         closed = server.retained()

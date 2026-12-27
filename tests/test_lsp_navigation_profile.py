@@ -38,8 +38,14 @@ class NavigationProfileTests(unittest.TestCase):
         self.assertEqual(set(report["open"]["references"]["workspace_entries"]),
                          {"extra.crk", "nested/unrelated.crk"})
         self.assertEqual(len(report["repeated_valid_edits"]), 2)
-        for stage in (report["open"], report["first_valid_edit"], *report["repeated_valid_edits"],
-                      report["unchanged"]):
+        unchanged = [report["unchanged"], *report["repeated_unchanged"]]
+        self.assertEqual(len(unchanged), 5)
+        for request, summary in report["unchanged_summary"].items():
+            for key, stats in summary.items():
+                timings = [sample[request] for sample in unchanged]
+                values = sorted(row["module_analysis"]["ms"] if key == "module_ms" else row[key] for row in timings)
+                self.assertEqual(stats, {"min": values[0], "median": values[2], "max": values[4]})
+        for stage in (report["open"], report["first_valid_edit"], *report["repeated_valid_edits"], *unchanged):
             self.assertEqual(set(stage), {"definition", "references"})
             definition = stage["definition"]
             self.assertEqual(definition["analysis"]["workspace"], {"calls": 0, "ms": 0})
@@ -80,9 +86,14 @@ class NavigationProfileTests(unittest.TestCase):
 
         self.assertGreater(rechecked(report["first_valid_edit"]), rechecked(report["repeated_valid_edits"][0]))
         self.assertGreater(rechecked(report["repeated_valid_edits"][0]), 0)
-        self.assertEqual(rechecked(report["unchanged"]), 0)
+        for sample in unchanged:
+            self.assertEqual(rechecked(sample), 0)
+            for request in sample:
+                self.assertEqual(sample[request]["locations"], report["repeated_valid_edits"][-1][request]["locations"])
         table = markdown({"toy": report})
         self.assertIn("| toy | First valid edit | references |", table)
+        self.assertIn("| toy | references | 5 |", table)
+        self.assertIn("| toy | definition | 5 |", table)
         self.assertIn("| toy | Later valid edit 2 | definition |", table)
         self.assertIn("`extra.crk` (1 / ", table)
         self.assertIn("`nested/unrelated.crk` (1 / ", table)
@@ -93,4 +104,9 @@ class NavigationProfileTests(unittest.TestCase):
         verify_locations({"toy": report}, {"toy": baseline})
         baseline["repeated_valid_edits"][-1]["references"]["locations"][0]["range"]["start"]["line"] += 1
         with self.assertRaisesRegex(ValueError, "toy edit 3: references"):
+            verify_locations({"toy": report}, {"toy": baseline})
+
+        baseline = json.loads(json.dumps(report))
+        baseline["repeated_unchanged"][-1]["references"]["locations"].pop()
+        with self.assertRaisesRegex(ValueError, "toy unchanged 5: references"):
             verify_locations({"toy": report}, {"toy": baseline})
