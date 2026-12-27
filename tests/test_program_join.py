@@ -13,7 +13,7 @@ from crank_lang.backends.c.backend import CBackend  # noqa: E402
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend  # noqa: E402
 from crank_lang.frontend.frontend import Fault, Node  # noqa: E402
 from crank_lang.frontend.modules import ModuleLoader  # noqa: E402
-from crank_lang.incremental import program_join  # noqa: E402
+from crank_lang.incremental import module_c, program_join  # noqa: E402
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram  # noqa: E402
 from crank_lang.interpreter.runtime import Interpreter  # noqa: E402
 from crank_lang.ir.ir import lower  # noqa: E402
@@ -85,6 +85,19 @@ class JoinedProgramTests(unittest.TestCase):
             for kind in ("c", "wasm"):
                 with self.subTest(kind=kind, modules=len(sources)):
                     self.assertEqual(emitted(kind, program_join.join(store)), emitted(kind, clean(self.entry)))
+
+    def test_clean_verification_uses_the_stores_test_selection(self):
+        sources = dict(PLAIN)
+        sources["main.crk"] += 'test "double" { assert(twice(2) == 4) }\n'
+        store = self.project(sources)
+        for enabled in (False, True):
+            with self.subTest(include_tests=enabled):
+                program_join.keep(store, include_tests=enabled)
+                module_c.keep(store)
+                program_join.check_program(store)
+                joined = program_join.verify(store)
+                self.assertEqual(len(joined.tests), int(enabled))
+                self.assertIsNotNone(module_c.emit(store, verified=True))
 
     def test_a_joined_program_knows_the_views_that_are_set_again(self):
         # Without that the replay of the IR does not follow them and refuses the program.

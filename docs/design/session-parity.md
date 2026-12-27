@@ -48,13 +48,26 @@ fallback already owns its tree. The mutation and failure tests in
 `test_module_edit.py` cover this opt-in contract. Default benchmark timings
 exclude the copy.
 
+A close or a successful nested request supersedes a pending request, even
+when both started cold. The older request can return its result but cannot
+publish its store or counters over the new state. A successful fresh fallback
+updates the counters and leaves the previous module store intact. A failed
+nested request leaves the outer request eligible to publish. Closing releases
+the store and permits a cold restart. These rules cover reentrant calls in
+one worker. They provide no synchronization between threads.
+`test_module_edit_lifetime.py` also retains an owned result across a failed
+copy and retry and checks that the replaced store and module are collectible.
+
 On Linux, `test_build_watch.py` checks object keys and reuse for a private
 dependency edit and reversal, source and executable digests on each build,
 and the edited output against a fresh native build. Only the edited module
 needs a new object. Reverting uses all original keys. The raw
 `module.ir.json` files can differ between these paths, so the comparison
 covers generated C, layouts and executable behavior without establishing
-identical serialized IR.
+identical serialized IR. For example, a clean build records whole-program
+analysis counters that a join does not calculate. The clean IR and C verifiers
+use the store's test selection, so an entry with test blocks can be checked
+both as a native watch build and as a test program.
 
 In `test_specialization_fact_invalidation.py`, an imported function changes
 which input backs its result. Its declaration digest and the calling generic
