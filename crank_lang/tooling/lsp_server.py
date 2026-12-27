@@ -48,7 +48,7 @@ from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
 from crank_lang.frontend.frontend import Fault
-from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache, named_collections
+from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache, named_collections, resolve_import
 from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, Later, NeedsWhole, Stores, Superseded
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -585,13 +585,14 @@ class OverlayLoader(ModuleLoader):
 
 class Analysis:
     def __init__(self, sources, program, index, grouped, *, checker=None, ir=None, doc_issues=(),
-                 refused=None, collections=()):
+                 refused=None, collections=(), resolution=None):
         self.sources = sources        # resolved path -> analysed text
         self.program = program        # resolved module tree, or None after a fault
         self.index = index            # SymbolIndex
         self.grouped = grouped        # resolved path -> [checker diagnostics]
         self.doc_issues = doc_issues  # checked-documentation diagnostics for the entry
         self.collections = collections  # resolved collection roots observed by discovery
+        self.resolution = resolution    # target and import choices for workspace scan reuse
 
         self._line_indexes = {}       # built on demand for this analysis's source texts
         self._checker, self._ir = checker, ir
@@ -730,7 +731,8 @@ class Server:
             grouped.setdefault(str(Path(diagnostic.token.file).resolve()) if diagnostic.token.file else path, []).append(diagnostic)
         return grouped
 
-    def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None, refused=None):
+    def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None, refused=None,
+                 scan_workspace=False):
         """refused: called if a later lowering finds a fault of the permissions. Without it they are checked here."""
         self.count_garbage()
         loader = OverlayLoader(texts, self.parse_cache, item_docs=remember and self.check_item_docs, digests=digests, stop=stop)
@@ -766,9 +768,14 @@ class Server:
         if found or not remember:
             checker = ir = None
         index.stop = None
+        resolution = None
+        if scan_workspace and program is not None:
+            imports = tuple(dict.fromkeys((importer, spelling, target)
+                                          for importer, spelling, target, _ in loader.imports))
+            resolution = loader.target, imports
         return Analysis(sources, program, index, self._by_file(path, found), checker=checker if ir is None else None,
                         ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None,
-                        collections=loader.collection_table())
+                        collections=loader.collection_table(), resolution=resolution)
 
     @staticmethod
     def _index_declarations(program, index):
@@ -1021,7 +1028,7 @@ class Server:
         Every .crk file under the workspace root whose text spells name and
         that no open entry already analysed is checked as an entry through the
         module loader. Reuse requires unchanged text throughout its import
-        graph, including open buffers, and unchanged named collection roots.
+        graph, including open buffers, and unchanged module resolution.
         Hidden directories (.git, .worktrees) are skipped.
         """
         if not name:
@@ -1031,7 +1038,7 @@ class Server:
         # Share dependency reads across candidates for this scan. Some clients
         # never send disk notifications. A failed discovery may omit a missing
         # module from sources entirely, so retry it on the next scan.
-        texts, config_folders = {}, {}
+        texts, config_folders, resolved = {}, {}, {}
 
         def current(path):
             if path not in texts:
@@ -1050,6 +1057,25 @@ class Server:
                 return False
             return tuple((name, str(root)) for name, root in roots.items()) == previous
 
+        def same_imports(cached):
+            # Source texts cannot reveal a new candidate or a retargeted symlink.
+            target, imports = cached.resolution
+
+            def roots():
+                return {name: Path(root) for name, root in cached.collections}
+
+            for importer, spelling, previous in imports:
+                scope = cached.collections if ":" in spelling else importer.parent
+                key = target, scope, spelling
+                if key not in resolved:
+                    try:
+                        resolved[key] = resolve_import(importer, spelling, named=roots, target=target).resolve()
+                    except (Fault, OSError):
+                        resolved[key] = None
+                if resolved[key] != previous:
+                    return False
+            return True
+
         found = []
         for file in _project_files(root):
             path = str(file.resolve())
@@ -1063,8 +1089,9 @@ class Server:
             cached = self.scanned.get(path)
             if (cached is None or cached.program is None
                     or not same_collections(path, cached.collections)
-                    or any(current(dep) != old for dep, old in cached.sources.items())):
-                cached = self.scanned[path] = self.analyse(path, remember=False)
+                    or any(current(dep) != old for dep, old in cached.sources.items())
+                    or not same_imports(cached)):
+                cached = self.scanned[path] = self._analyse(path, self.documents, remember=False, scan_workspace=True)
             if cached.program is not None and cached.sources.get(declaring_file) == text:
                 found.append((path, cached))
         return found
