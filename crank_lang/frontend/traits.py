@@ -1343,15 +1343,19 @@ def mark_instance_checked(checker):
     known once the impl for C is, so such a body is copied with its type
     arguments substituted at every concrete call and checked as that copy.
     """
+    changed = False
     for fn in checker.functions.values():
+        if fn.attrs.get("instance_checked"):
+            changed = True
+            continue
         params = fn.attrs.get("params", [])
         types = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == Ty("Type")}
         places = {p.value for p in params if not p.attrs["comptime"] and p.attrs["type"].name in types}
         if fn.children and places and _walks_parameter_mutably(fn.children, places):
-            fn.attrs["instance_checked"] = True
+            fn.attrs["instance_checked"] = changed = True
     # A generic that passes its own type parameter to one is copied per instance too,
-    # so every call of a marked function finally names a concrete type.
-    changed = True
+    # so every call of a marked function finally names a concrete type. Without a
+    # marked callee the forwarding scans cannot find a new instance.
     while changed:
         changed = False
         for fn in checker.functions.values():
