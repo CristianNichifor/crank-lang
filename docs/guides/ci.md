@@ -258,7 +258,21 @@ These checks cover behavior such as wakeups, deadlines and slot reuse.
 
 For the [S3 macOS trial](../design/macos-server-decision.md), dispatch
 `platforms-macos.yml` separately on the same revision to run both full
-shards. Capacity measurements are a separate follow-up.
+shards. For a separate capacity run, select the same revision in
+the native server contract workflow and enable the `capacity` input.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f capacity=true
+```
+
+Record the run ID and verify its head SHA against the tested branch. Each
+host runs the contract first. The optional [loopback exercise](../../tools/bench/server_capacity.py)
+then tries 1,000, 5,000 and 10,000 clients in order on that runner. Each job
+has 30 minutes including setup and artifact upload. Inspect both
+`capacity-*` artifacts for completed stages, host limits and measured
+resource use. An unavailable or missing stage provides no evidence for
+that size. Even a successful run describes the tested host and workload
+only. Regular pull requests run the behavioral checks without the load.
 
 ## macOS and Windows
 

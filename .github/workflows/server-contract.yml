@@ -1,6 +1,11 @@
 name: native server contract
 on:
   workflow_dispatch:
+    inputs:
+      capacity:
+        description: Run sequential loopback capacity measurements after contract checks
+        type: boolean
+        default: false
   pull_request:
     branches: [dev]
     paths:
@@ -10,6 +15,8 @@ on:
       - tools/connected_stream/_listen.py
       - tests/test_server.py
       - tests/test_server_hosts.py
+      - tests/test_server_capacity.py
+      - tools/bench/server_capacity.py
       - tests/support/server-*.c
       - runtime/c/c_listener_runtime.h
       - tests/fixtures/server/**
@@ -25,7 +32,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.capacity && 30 || 15 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -66,3 +73,17 @@ jobs:
               suite.addTests(tests)
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           sys.exit(int(not result.wasSuccessful() or bool(result.skipped)))
+      - name: Measure loopback capacity
+        if: github.event_name == 'workflow_dispatch' && inputs.capacity
+        timeout-minutes: 24
+        run: |
+          mkdir -p "$RUNNER_TEMP/capacity"
+          python -m tools.bench.server_capacity --sizes 1000 5000 10000 --output "$RUNNER_TEMP/capacity/report.json"
+      - name: Keep completed stages and host limits
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.capacity
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: capacity-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/capacity/
+          if-no-files-found: error
+          retention-days: 30
