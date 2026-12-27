@@ -1,4 +1,5 @@
 """Exercise the native JSON Lines query command with real stdin and files."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,6 +44,18 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b"[1, false]\nnull\n")
         self.assertEqual(result.stderr, b"lines=4 matched=3 emitted=2 errors=0\n")
+
+    def test_stream_across_buffer_refills_matches_decoded_json(self):
+        records = [{"kind": "café" if index % 3 else "other",
+                    "data": [index, {"message": "a\nb" * (index % 11)}]}
+                   for index in range(5000)]
+        wire = b"\n".join(json.dumps(row).encode() for row in records)
+        self.assertGreater(len(wire), 4 * 65536)
+        result = self.invoke("kind", "café", "data", data=wire)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        want = [row["data"] for row in records if row["kind"] == "café"]
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], want)
+        self.assertEqual(result.stderr, f"lines=5000 matched={len(want)} emitted={len(want)} errors=0\n".encode())
 
     def test_file_ignores_stdin(self):
         path = self.folder / "input file.jsonl"
