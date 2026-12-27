@@ -3,7 +3,7 @@
 Status: partly built.
 
 - Built: `tools/bench/benchmark_edit_reuse.py` and `tools/bench/edit_stress.py` compare hosted module compilation with fresh and legacy builds.
-- Not built: Migration of all profiling and native build callers and retirement of the legacy sessions.
+- Not built: Replacement of the legacy semantic benchmark and native build callers, and retirement of the legacy sessions.
 
 This inventory accompanies the edit workload comparison. The replacement under
 test is a resident `ModuleStore` using `program_join` and `module_c`. It keeps
@@ -30,7 +30,7 @@ towards diagnostic or output correctness and leaves incremental coverage open.
 | `test_discovery_reuse.py`, `test_resolver_freshness.py`, `test_session_native_evidence.py` | `test_module_store.py` covers imported-file symlink retarget, shadowing, import additions and removals, lock changes and target-sensitive fallback. `test_check_watch.py` and `test_build_watch.py` reject answers overtaken by source changes. | A store resolves its entry at construction. The host must reacquire the entry for alias retargets. Strict compiler and backend-file identity across requests and the legacy discovery-record interface have no equivalent in this arm. |
 | `test_session_native_build.py` | `test_build_watch.py` exercises native execution, executable replacement, dependency edits, source drift during linking and recovery from source and linker errors. | Shared libraries, per-build dependency facts, backend data changes and the full object reuse contract need evidence when their callers migrate. The watch tests exercise the supported hosted executable path. |
 | `test_session_connected_fixture.py`, `test_session_aggregate_fixture.py`, `test_session_function_copies.py` | `test_program_join.py` covers multiple copies and their declaration locations. `test_module_c.py` exercises records, arrays, trait implementations and generics. A direct check, join and C generation of `tests/fixtures/session_connected/main.crk` matches the fresh bundle. | Fixture-specific edit sequences, exact closure and mutable-iteration copies, and Direct Wasm byte parity for the connected fixture need dedicated evidence. The aggregate fixture needs a whole-program path for its C export. |
-| `test_semantic_session_benchmark.py`, `test_semantic_session_profile.py`, `test_emitted_c_session_profile.py`, `test_emitted_c_comparison.py`, `test_function_reuse_benchmark.py` | The paired edit benchmark and stress replay exercise the replacement on their existing workload. | The semantic-only, artifact and profile tools need separate migration and parity evidence for their workload identities, metrics and fresh references. |
+| `test_semantic_session_benchmark.py`, `test_semantic_session_profile.py`, `test_emitted_c_session_profile.py`, `test_emitted_c_comparison.py`, `test_function_reuse_benchmark.py` | The paired edit benchmark and stress replay exercise the replacement on their existing workload. | The [module profiles](../reports/semantic-session-profile.md#module-compiler-profiles) and [C benchmarks](../reports/semantic-session-benchmark.md#module-compiler-measurements) support opt-in comparison. Semantic-only timings, legacy metrics and the strict bootstrap still need a retirement plan. |
 
 The focused module evidence also includes `test_module_faults.py` for repeated
 faults and repair, including exact diagnostic parity in randomized edits.

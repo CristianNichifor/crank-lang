@@ -1,8 +1,9 @@
-"""Capture bounded, per-scenario cProfile evidence for CEmissionSession.
+"""Capture bounded, per-scenario cProfile evidence for emitted-C sessions.
 
 This diagnostic is separate from emitted-C timing benchmarks: cProfile adds
 substantial overhead, and its reports are for attribution rather than speed
 comparisons. It checks each result against a fresh stable compile and bundle.
+With --module the C reference stays the same and program_join.verify checks the joined IR.
 Run through ``python -I -S semantic_session.py profile_emitted_c_session.py``.
 """
 from __future__ import annotations
@@ -56,7 +57,7 @@ def _profile_rows(profile):
     return rows[:MAX_FUNCTIONS]
 
 
-def run(output_dir, *, lines=10_000, modules=40):
+def run(output_dir, *, lines=10_000, modules=40, module=False):
     if not semantic_session._BOOTSTRAPPED or semantic_session._RUNTIME is None:
         raise semantic_session.CompilerDrift("Profile driver requires strict source bootstrap")
     runtime = semantic_session._RUNTIME
@@ -72,11 +73,18 @@ def run(output_dir, *, lines=10_000, modules=40):
     compiler = asdict(runtime.identity)
     work = destination / "work"
     workload = scaling.generate_workload(work, "hosted-10k", lines=lines, modules=modules)
+    schema = "crank.module-emitted-c-profile.v1" if module else FORMAT
     session = None
     receipts = []
     try:
-        from crank_lang.backends.c.emitted_c import CEmissionSession
-        session = CEmissionSession()
+        if module:
+            from tools.bench.module_edit import ModuleEditSession
+            session = ModuleEditSession()
+            profiled_call = "ModuleEditSession.compile"
+        else:
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+            session = CEmissionSession()
+            profiled_call = "CEmissionSession.compile"
         for scenario in SCENARIOS:
             scaling.mutate(work, scenario)
             sources = scaling.inventory(work / "bench")
@@ -98,27 +106,41 @@ def run(output_dir, *, lines=10_000, modules=40):
             candidate_bundle = _emitted_bundle_sha256(
                 candidate.source, candidate.manifest, candidate.native_header,
                 candidate.native_modules, candidate.native_entry)
-            if candidate_ir != reference_ir or candidate_bundle != reference_bundle:
-                raise ValueError(f"{scenario}: emitted C or complete IR differs from fresh compile")
+            verification = {}
+            counters = {"body_hits": candidate.body_hits,
+                        "eligible_bodies_emitted": candidate.eligible_bodies_emitted}
+            if module:
+                counters.update(session.stats)
+                if counters["fallback"] is not None:
+                    raise ValueError(f"{scenario}: module profiling fell back: {counters['fallback']}")
+                session.verify_ir(candidate.ir)
+                if candidate_bundle != reference_bundle:
+                    raise ValueError(f"{scenario}: emitted C differs from fresh compile")
+                verification = {
+                    "ir_verification": "program_join.verify",
+                    "reference_ir_sha256": reference_ir,
+                    "reference_emitted_bundle_sha256": reference_bundle,
+                }
+            else:
+                if candidate_ir != reference_ir or candidate_bundle != reference_bundle:
+                    raise ValueError(f"{scenario}: emitted C or complete IR differs from fresh compile")
             if scaling.inventory(work / "bench") != sources:
                 raise ValueError(f"{scenario}: source changed during profile")
             profile_path = profile_dir / f"{scenario}.json"
             _write(profile_path, {
-                "format": FORMAT, "scenario": scenario,
-                "profiled_call": "CEmissionSession.compile",
+                "format": schema, "scenario": scenario,
+                "profiled_call": profiled_call,
                 "cprofile_is_timing_benchmark": False,
-                "counters": {"body_hits": candidate.body_hits,
-                             "eligible_bodies_emitted": candidate.eligible_bodies_emitted,
-                             "functions": len(candidate.ir.functions)},
+                "counters": {**counters, "functions": len(candidate.ir.functions)},
                 "ir_sha256": candidate_ir, "emitted_bundle_sha256": candidate_bundle,
                 "functions_by_cumulative_time": _profile_rows(profiler),
+                **verification,
             })
             receipts.append({"scenario": scenario, "profile": str(profile_path),
                              "profile_sha256": scaling.sha256(profile_path.read_bytes()),
                              "sources": sources, "ir_sha256": candidate_ir,
                              "emitted_bundle_sha256": candidate_bundle,
-                             "body_hits": candidate.body_hits,
-                             "eligible_bodies_emitted": candidate.eligible_bodies_emitted})
+                             **counters, **verification})
             del candidate
 
         runtime.validate()
@@ -126,7 +148,7 @@ def run(output_dir, *, lines=10_000, modules=40):
         status_after = _git_status()
         if pins_after != pins_before or status_after != status_before:
             raise semantic_session.CompilerDrift("Compiler or checkout changed during profiling")
-        report = {"format": FORMAT, "phase": "profile",
+        report = {"format": schema, "phase": "profile",
                   "workload": {"name": workload.name, "requested_lines": workload.requested_lines,
                                "actual_lines": workload.lines, "modules": workload.modules},
                   "compiler": compiler, "pins_before": pins_before,
@@ -144,10 +166,11 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--lines", type=int, default=10_000)
     parser.add_argument("--modules", type=int, default=40)
+    parser.add_argument("--module", action="store_true", help="profile the module edit session")
     args = parser.parse_args(argv)
     if not 1 <= args.lines <= 10_000 or not 1 <= args.modules <= 40:
         parser.error("profile bounds are lines <= 10,000 and modules <= 40")
-    run(args.output_dir, lines=args.lines, modules=args.modules)
+    run(args.output_dir, lines=args.lines, modules=args.modules, module=args.module)
 
 
 if __name__ == "__main__":

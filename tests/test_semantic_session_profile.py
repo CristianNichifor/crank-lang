@@ -71,6 +71,34 @@ class SemanticSessionProfileTests(unittest.TestCase):
             self.assertNotIn('semantic session miss checking/lowering', warm_phases)
             self.assertNotIn('semantic session snapshot copy', warm_phases)
 
+    def test_module_profile_verifies_joined_ir_outside_each_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "module"
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"),
+                 str(ROOT / "tools/profiling/profile_semantic_session.py"), "--output-dir", str(output),
+                 "--lines", "40", "--modules", "2", "--module"],
+                cwd=ROOT, capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            report = json.loads((output / "profile.json").read_text())
+            self.assertEqual(report["format"], profile.MODULE_FORMAT)
+            rows = report["receipts"]
+            self.assertEqual([row["scenario"] for row in rows], list(profile.SCENARIOS))
+            for row in rows:
+                self.assertEqual(row["ir_verification"], "program_join.verify")
+                self.assertIsNone(row["module_stats"]["fallback"])
+                self.assertNotIn("cache_after", row)
+                self.assertEqual(row["pins_before"], row["pins_after"])
+                trace = json.loads(Path(row["profile"]).read_text())
+                phases = [event["phase"] for event in trace["events"]]
+                self.assertEqual(phases.count("module lowering request"), 1)
+                self.assertNotIn("semantic session request", phases)
+            self.assertEqual(rows[0]["module_stats"]["reused"], 0)
+            self.assertEqual(rows[1]["module_stats"]["checked"], 0)
+            self.assertEqual(rows[1]["module_stats"]["reused"], rows[0]["module_stats"]["checked"])
+            self.assertGreater(rows[2]["module_stats"]["reused"], 0)
+            self.assertGreater(rows[2]["module_stats"]["checked"], 0)
+
     def test_strict_bootstrap_rejection_happens_before_output_creation(self):
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / 'profile'
