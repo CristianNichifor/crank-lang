@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from crank_lang.tooling.lsp_store import NeedsWhole
 from tools.bench.profile_lsp_navigation import markdown, profile_project, verify_locations
 
 
@@ -20,6 +22,17 @@ class NavigationProfileTests(unittest.TestCase):
             nested.mkdir()
             (nested / "unrelated.crk").write_text("fn value() -> i32 { return 11 }\n")
             report = profile_project(workspace, "worker.crk", "worker.value(", repeated_edits=2)
+
+            with patch("crank_lang.tooling.lsp_index.IndexStore.index", side_effect=NeedsWhole):
+                fallback = profile_project(workspace, "worker.crk", "worker.value(", repeated_edits=0)
+
+        first = fallback["first_valid_edit"]["references"]
+        self.assertEqual(first["locations"], report["first_valid_edit"]["references"]["locations"])
+        self.assertEqual(first["workspace_entries"]["extra.crk"]["calls"], 1)
+        self.assertEqual(first["module_analysis"]["answers"], 0)
+        self.assertGreater(first["module_analysis"]["phase_ms"]["index"], 0)
+        self.assertAlmostEqual(first["total_ms"], first["module_analysis"]["ms"] + first["workspace_scan_ms"]
+                               + first["lookup_ms"] + sum(scope["ms"] for scope in first["analysis"].values()))
 
         self.assertNotIn(str(workspace), json.dumps(report))
         self.assertEqual(set(report["open"]["references"]["workspace_entries"]),
@@ -45,15 +58,29 @@ class NavigationProfileTests(unittest.TestCase):
                 self.assertNotIn("extra.crk", entries)
                 self.assertEqual(references["module_analysis"]["answers"], 1)
                 self.assertEqual(references["module_analysis"]["attempts"], 1)
+                phases = references["module_analysis"]["phase_ms"]
+                for name in ("setup", "check", "index"):
+                    self.assertGreater(phases[name], 0)
             aggregate = references["analysis"]["workspace"]
             self.assertEqual(aggregate["calls"], sum(entry["calls"] for entry in entries.values()))
             self.assertAlmostEqual(aggregate["ms"], sum(entry["ms"] for entry in entries.values()))
             for timing in stage.values():
+                module = timing["module_analysis"]
+                phases = module["phase_ms"]
+                self.assertEqual(set(phases), {"setup", "check", "index", "other"})
+                self.assertTrue(all(time >= 0 for time in phases.values()))
+                self.assertAlmostEqual(module["ms"], sum(phases.values()))
                 times = [timing["workspace_scan_ms"], timing["lookup_ms"], timing["module_analysis"]["ms"],
                          *(scope["ms"] for scope in timing["analysis"].values())]
                 self.assertTrue(all(time >= 0 for time in times))
                 self.assertAlmostEqual(timing["total_ms"], sum(times))
 
+        def rechecked(stage):
+            return stage["references"]["module_analysis"]["rechecked"]
+
+        self.assertGreater(rechecked(report["first_valid_edit"]), rechecked(report["repeated_valid_edits"][0]))
+        self.assertGreater(rechecked(report["repeated_valid_edits"][0]), 0)
+        self.assertEqual(rechecked(report["unchanged"]), 0)
         table = markdown({"toy": report})
         self.assertIn("| toy | First valid edit | references |", table)
         self.assertIn("| toy | Later valid edit 2 | definition |", table)
