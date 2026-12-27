@@ -1038,7 +1038,7 @@ class Server:
         # Share dependency reads across candidates for this scan. Some clients
         # never send disk notifications. A failed discovery may omit a missing
         # module from sources entirely, so retry it on the next scan.
-        texts, config_folders, resolved = {}, {}, {}
+        texts, config_folders, collections, resolved = {}, {}, {}, {}
 
         def current(path):
             if path not in texts:
@@ -1051,11 +1051,15 @@ class Server:
         def same_collections(path, previous):
             if not previous:
                 return True
-            try:
-                roots = named_collections(path, config_folders)
-            except (OSError, ValueError):
-                return False
-            return tuple((name, str(root)) for name, root in roots.items()) == previous
+            # Files in one directory share their nearest manifest and project root.
+            folder = os.path.dirname(path)
+            if folder not in collections:
+                try:
+                    roots = named_collections(path, config_folders)
+                    collections[folder] = tuple((name, str(root)) for name, root in roots.items())
+                except (OSError, ValueError):
+                    collections[folder] = None
+            return collections[folder] == previous
 
         def same_imports(cached):
             # Source texts cannot reveal a new candidate or a retargeted symlink.

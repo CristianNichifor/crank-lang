@@ -48,6 +48,13 @@ before expecting its policy to change. Configure the client to send
 including files written by command-line tools. A save notification for
 either configuration file also rechecks open entries.
 
+Find references and rename also scan unopened files in the workspace.
+Before reusing a scan, the server compares the source text, the named
+collection roots the importer used and the files selected for its imports.
+This catches a remapped collection, a competing target file or a redirected
+symlink even if the client missed the notification. Keep file watching
+enabled for changes to permissions and pins and to refresh open entries.
+
 Open source buffers take precedence over source files on disk. For pinned
 imports the server compares the UTF-8 bytes of the buffer with the saved
 pin. Even a change between LF and CRLF can trigger E802. Keep the editor's

@@ -61,12 +61,14 @@ jobs:
                   row = project[kind]
                   print(f"| {name} | {kind} | {row['median_ms']} | {row['p95_ms']} |")
           print("\n### Cold and later requests (ms)\n")
-          print("| Project | Open | Open navigation | First valid | Later valid median | First valid navigation |")
-          print("| --- | ---: | ---: | ---: | ---: | ---: |")
+          print("| Project | Open | Open navigation | First valid | Later valid median | First valid navigation | Later valid navigation median |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
           for name, project in projects.items():
               valid = project["valid"]
+              navigation = project["navigation"]["valid"]
               print(f"| {name} | {project['open_ms']} | {project['open_navigation_ms']} | "
-                    f"{valid['first_ms']} | {valid['later']['median_ms']} | {project['navigation']['valid']['first_ms']} |")
+                    f"{valid['first_ms']} | {valid['later']['median_ms']} | "
+                    f"{navigation['first_ms']} | {navigation['later']['median_ms']} |")
           PY
       - name: Replay editor requests with the base compiler
         if: github.event_name == 'pull_request'
