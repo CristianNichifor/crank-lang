@@ -1,0 +1,108 @@
+// expect: ready
+import "core:io_sink"
+
+enum Ending { Stall, TooMany, Refused }
+
+type ShortWriter {
+    bytes: [8]u8,
+    used: usize,
+    calls: usize,
+    boundary: usize,
+    ending: Ending,
+}
+
+impl io_sink.Sink for ShortWriter {
+    fn write(self: mut Self, data: []u8) -> io_sink.Error!usize {
+        // A retry after a terminal outcome fails here instead of hanging the test.
+        assert(data.len > 0 and self.calls == self.used)
+        self.calls += 1
+        if self.used == self.boundary {
+            match self.ending {
+                Ending.Stall { return 0 }
+                Ending.TooMany { return data.len + 1 }
+                Ending.Refused { fail io_sink.Error.PermissionDenied }
+            }
+        }
+        self.bytes[self.used] = data[0]
+        self.used += 1
+        return 1
+    }
+}
+
+fn writer(boundary: usize, ending: Ending) -> ShortWriter {
+    return ShortWriter { bytes: [8]u8 { repeat 99 }, used: 0, calls: 0, boundary, ending }
+}
+
+fn interrupted(data: []u8, ending: Ending, expected: io_sink.Error) {
+    for boundary in 0..data.len {
+        mut target = writer(boundary, ending)
+        io_sink.write_all(mut target, data) catch |why| {
+            assert_equal(why, expected)
+            assert_equal(target.calls, boundary + 1)
+            assert_equal(target.used, boundary)
+            assert_equal(target.bytes[0..boundary], data[0..boundary])
+            assert_equal(target.bytes[boundary], 99)
+            continue
+        }
+        assert(false)
+    }
+}
+
+test "a stalled or failed writer leaves exactly its accepted prefix" {
+    let binary = [6]u8 { 0, 64, 255, 0, 10, 128 }
+    interrupted(binary, Ending.Stall, io_sink.Error.NoProgress)
+    interrupted(binary, Ending.TooMany, io_sink.Error.InvalidCount)
+    interrupted(binary, Ending.Refused, io_sink.Error.PermissionDenied)
+}
+
+test "short writes consume each byte once and never call a sink with empty input" {
+    mut target = writer(8, Ending.Refused)
+    try io_sink.write_all(mut target, "")
+    assert_equal(target.calls, 0)
+    try io_sink.write_all(mut target, "abcdefgh")
+    try io_sink.write_all(mut target, "")
+    assert_equal(target.calls, 8)
+    assert_equal(target.bytes[0..8], view("abcdefgh"))
+}
+
+test "memory accepts exact fit after an oversized request without changing the prefix" {
+    mut storage = [5]u8 { repeat 99 }
+    mut target = io_sink.Memory { out: storage[1..4], used: 0 }
+    try io_sink.write_all(mut target, "a")
+    io_sink.write_all(mut target, "xyz") catch |why| {
+        assert_equal(why, io_sink.Error.SinkFull)
+        assert_equal(target.used, 1)
+        assert_equal(target.out[0..3], view("acc"))
+        try io_sink.write_all(mut target, "bc")
+        try io_sink.write_all(mut target, "")
+        assert_equal(target.used, 3)
+        assert_equal(storage[0..5], view("cabcc"))
+        return
+    }
+    assert(false)
+}
+
+test "an invalid memory cursor is refused before subtracting capacity" {
+    mut storage = [1]u8 { 42 }
+    mut target = io_sink.Memory { out: storage[0..], used: 2 }
+    io_sink.write_all(mut target, "x") catch |why| {
+        assert_equal(why, io_sink.Error.SinkFull)
+        assert_equal(target.used, 2)
+        assert_equal(storage[0], 42)
+        return
+    }
+    assert(false)
+}
+
+fn main(system: Host) -> io_sink.Error!void {
+    mut storage = [6]u8 { repeat 0 }
+    mut target = io_sink.Memory { out: storage[0..], used: 0 }
+    try io_sink.write_all(mut target, "ready\n")
+    assert_equal(target.used, 6)
+    mut writable = move system
+    io_sink.write_all(mut writable.stdin, storage) catch |why| {
+        assert_equal(why, io_sink.Error.NoOutputRight)
+        return io_sink.write_all(mut writable.stdout, storage)
+    }
+    assert(false)
+}
