@@ -861,12 +861,11 @@ class Server:
             item["data"] = {"replacement": issue["replacement"]}
         return item
 
-    def _update_diagnostics(self, path, targets, *, saved=False, typed=False, edited=()):
+    def _update_diagnostics(self, path, targets, *, saved=False, can_start_store=None):
         # The documentation of items is checked with the symbols of the full analysis.
         checked = None
         if not self.check_item_docs:
-            # Half a word is the usual state of a text under edit. A store that has only this to say is not worth its start.
-            make = typed and (path in self.stores.held or all(map(self._parses, edited)))
+            make = can_start_store is not None and path not in self.stores.held and can_start_store()
             checked = self.stores.check(path, self.documents, make, saved)
         if checked is not None:
             self.count_garbage()
@@ -1600,6 +1599,18 @@ class Server:
             self.scanned.clear()
         targets = {}  # Preserve notification order, edited documents first.
 
+        parses = None
+
+        def can_start_store():
+            # All entries in this refresh see the same edited buffers. Avoid
+            # cloning cached parse trees for the same preflight per importer.
+            nonlocal parses
+            if parses is None:
+                parses = all(map(self._parses, edited))
+            return parses
+
+        start_store = can_start_store if typed and self.stores.limit else None
+
         def reads(entry, paths):
             analysis, good = self.analyses.unfinished(entry), self.last_good.unfinished(entry)
             return (analysis is None or not paths.isdisjoint(analysis.sources)
@@ -1608,7 +1619,7 @@ class Server:
             if entry in self.documents:
                 others = changed - {entry}
                 if others and reads(entry, others): self.last_good.pop(entry, None)
-                self._update_diagnostics(entry, targets, saved=saved, typed=typed, edited=edited)
+                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store)
             else:
                 targets.update(dict.fromkeys(self.published.pop(entry, ())))
         for entry in self.documents:
@@ -1618,7 +1629,7 @@ class Server:
                 # Completion may retain a broken document's previous index,
                 # but it must never retain a superseded imported interface.
                 self.last_good.pop(entry, None)
-                self._update_diagnostics(entry, targets, saved=saved, typed=typed, edited=edited)
+                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store)
         self._publish_targets(targets)
 
     def handle(self, message):

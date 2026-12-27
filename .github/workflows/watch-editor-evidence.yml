@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
@@ -59,7 +60,24 @@ jobs:
               for kind in ("valid", "invalid", "repair"):
                   row = project[kind]
                   print(f"| {name} | {kind} | {row['median_ms']} | {row['p95_ms']} |")
+          print("\n### Cold and later requests (ms)\n")
+          print("| Project | Open | Open navigation | First valid | Later valid median | First valid navigation |")
+          print("| --- | ---: | ---: | ---: | ---: | ---: |")
+          for name, project in projects.items():
+              valid = project["valid"]
+              print(f"| {name} | {project['open_ms']} | {project['open_navigation_ms']} | "
+                    f"{valid['first_ms']} | {valid['later']['median_ms']} | {project['navigation']['valid']['first_ms']} |")
           PY
+      - name: Replay editor requests with the base compiler
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          # Use the same measurement code with each checkout's own server and projects.
+          cp tools/bench/benchmark_lsp.py "$RUNNER_TEMP/base/tools/bench/benchmark_lsp.py"
+          cd "$RUNNER_TEMP/base"
+          python tools/bench/benchmark_lsp.py --projects --samples 5 --output "$RUNNER_TEMP/measurements/editor-base.json"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

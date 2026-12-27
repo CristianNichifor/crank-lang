@@ -3372,7 +3372,8 @@ class Checker(ViewTypes):
         return frozenset()
     def lookup(self, name, node):
         for scope in reversed(self.scopes):
-            if name in scope: return scope[name]
+            binding = scope.get(name)
+            if binding is not None: return binding
         name = self.function_display(name)  # an imported module hides the functions of the entry under such a name
         if name in self.handler_names:
             self.fail("E314", f"{name!r} is bound only inside its catch handler", node, "Use the error in the handler, or copy what the rest needs into a variable there.")
@@ -3647,6 +3648,10 @@ class Checker(ViewTypes):
                     pending.append(child)
         return self.plain_value(ty)
     def valid_type(self, ty, node, allow_slice=False, allow_fallible_view=False):
+        # A scalar name can also carry a token, pointee or generic arguments.
+        if (ty.name in _SCALAR_NAMES and ty.elem is None and ty.size is None
+                and not ty.args and ty.name not in self.records):
+            return
         if ty.name == "error" and ty.size: self.error_enum(ty, node)
         slot_loan = (is_function_type(ty) and ty.args[:1] == (Ty(ENV_POINTER),) and dyn_loan_result(ty.elem)
                      and not any(dyn_slice_argument(arg) for arg in ty.args))

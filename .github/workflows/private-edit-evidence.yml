@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
@@ -37,6 +38,21 @@ jobs:
             free -b
           } > "$RUNNER_TEMP/edits/host.txt"
           python tools/bench/private_edit_evidence.py --output-dir "$RUNNER_TEMP/edits/results"
+      - name: Compare both compilers on this runner
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          out="$RUNNER_TEMP/edits"
+          python tools/bench/benchmark_private_edits.py --base "$RUNNER_TEMP/base" \
+            --projects kv edit-reuse generated --collection off --emit-c --samples 3 --rounds 2 \
+            --json "$out/paired.json" | tee "$out/paired.md"
+          cat "$out/paired.md" >> "$GITHUB_STEP_SUMMARY"
+          python tools/bench/benchmark_private_edits.py --base "$RUNNER_TEMP/base" \
+            --projects kv --collection off --emit-c --samples 1 --rounds 1 \
+            --profile-passes --profile-bodies --json "$out/profiles.json"
       - name: Publish measurements
         if: always()
         run: |

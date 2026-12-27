@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -395,6 +396,45 @@ class RoundTests(unittest.TestCase):
         self.assertIn("E213", rounds[1].errors)
         self.assertEqual(self.seen, [["5"], ["5"], ["6"], ["6"], ["6"]])
         self.assertIn("UNI_MEMORY_LIMIT", (self.out / "module.c").read_text())
+
+    @unittest.skipUnless(sys.platform == "linux" and all(shutil.which(tool) for tool in
+                         ("clang", "ld.lld", "llvm-bcanalyzer")), "requires Linux and LLVM ThinLTO tools")
+    def test_foreign_bitcode_edits_rebuild_with_the_whole_program(self):
+        self.save("main.crk", 'extern "C" fn c_work() -> i32;\nfn main() { unsafe { print(c_work()) } }\n')
+        bitcode = self.folder / "work.bc"
+
+        def compile_bitcode(value):
+            self.save("work.c", f"int c_work(void) {{ return {value}; }}\n")
+            subprocess.run(["clang", "-O3", "-fPIC", "-flto=thin", "-c", "work.c", "-o", "next.bc"],
+                           cwd=self.folder, check=True, capture_output=True, timeout=30)
+            (self.folder / "next.bc").replace(bitcode)
+            return digest_file(bitcode)
+
+        def recorded_digest(folder):
+            receipt = json.loads((folder / "module.native.json").read_text())
+            self.assertEqual(receipt["native_lto"], "thin")
+            record, = receipt["foreign_bitcode"]
+            self.assertEqual(record["resolved_path"], str(bitcode))
+            return record["sha256"]
+
+        initial = compile_bitcode(5)
+        options = ("--release", "--native-lto", "thin", "--foreign-bitcode", bitcode)
+        retained = []
+        steps = self.spaced(lambda: bitcode.write_bytes(b"invalid bitcode"))
+        steps.append(lambda: retained.append(recorded_digest(self.out)))
+        steps.extend(self.spaced(lambda: compile_bitcode(6)))
+        rounds = Script(self.entry, self.out, steps, "--target", "native", *options, incremental=True).play()
+        self.assertEqual([(found.status, found.changed, found.incremental) for found in rounds],
+                         [(0, [], False), (1, ["work.bc"], False), (0, ["work.bc"], False)])
+        self.assertIn("E321", rounds[1].errors)
+        self.assertEqual(retained, [initial])
+        self.assertEqual(self.seen, [["5"], ["6"]])
+
+        self.compare(*options)
+        repaired = recorded_digest(self.out)
+        self.assertNotEqual(repaired, initial)
+        self.assertEqual(repaired, recorded_digest(self.folder / "fresh"))
+        self.assertEqual(repaired, digest_file(bitcode))
 
     def test_a_program_that_runs_is_replaced_or_named(self):
         self.save("main.crk", 'import "core:host"\nimport "core:io"\nimport lib.{answer}\nfn main(system: host.Host) -> io.Error!void {\n'
