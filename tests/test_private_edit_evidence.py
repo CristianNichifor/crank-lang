@@ -97,6 +97,62 @@ class InstructionCounterTests(unittest.TestCase):
         self.assertEqual(summary["ms"], 2)
 
 
+class EmissionEvidenceTests(unittest.TestCase):
+    def profile(self, direction="new"):
+        def event(number, parent, phase, exclusive, inclusive):
+            return {"id": number, "parent_id": parent, "phase": phase, "error": False,
+                    "exclusive_ns": exclusive * 1_000_000, "inclusive_ns": inclusive * 1_000_000}
+
+        return {"direction": direction,
+                "events": [event(0, None, "module request", 40, 40),
+                           event(3, 2, "lower", 1, 1),
+                           event(2, 1, "IR join", 2, 3),
+                           event(4, 1, "emitter setup", 4, 4),
+                           event(5, 1, "C generation", 7, 7),
+                           event(6, 1, "fragment publication", 2, 2),
+                           event(1, None, "C emission", 3, 19)],
+                "counters": {"fragment hits": 0, "bodies emitted": 3, "fragments published": 3}}
+
+    def test_profile_breakdown_does_not_count_nested_time_twice(self):
+        times, counts = evidence.emission_row(self.profile())
+        self.assertEqual(times, [ms * 1_000_000 for ms in (2, 4, 7, 2, 1, 3, 19)])
+        self.assertEqual(counts, [0, 3, 3])
+
+    def test_rejects_missing_or_inconsistent_profile_data(self):
+        profile = self.profile()
+        profile["events"][1]["exclusive_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "Unreconciled phase lower"):
+            evidence.emission_row(profile)
+        profile = self.profile()
+        profile["events"].pop(-2)
+        with self.assertRaisesRegex(ValueError, "Incomplete C emission phases"):
+            evidence.emission_row(profile)
+        profile = self.profile()
+        del profile["counters"]["fragment hits"]
+        with self.assertRaisesRegex(ValueError, "Incomplete C emission counters"):
+            evidence.emission_row(profile)
+
+    def test_require_candidate_edit_undo_and_repair_on_all_applications(self):
+        report = {"emit_c": True, "profile_passes": True, "profile_bodies": True,
+                  "samples": 1, "rounds": 1, "failures": [], "projects": {}}
+        for name, edits in evidence.private.APP_EDITS.items():
+            passes = {key: [self.profile(), self.profile("old")] for key in edits}
+            worker = {"answers_compared": 3 + 9 * len(edits), "passes": passes}
+            report["projects"][name] = {"candidate": [worker], "base": [{}]}
+        table = evidence.describe_profiles(report)
+        for name in ("kv", "formatter", "build_tool"):
+            self.assertIn(f"| {name} | 1 |", table)
+        self.assertIn("| undo | 2.000 | 4.000 | 7.000 | 2.000 | 1.000 | 3.000 | 19.000 | 0 | 3 | 3 |", table)
+        kv = report["projects"]["kv"]["candidate"][0]
+        kv["answers_compared"] -= 1
+        with self.assertRaisesRegex(ValueError, "did not verify"):
+            evidence.describe_profiles(report)
+        kv["answers_compared"] += 1
+        kv["passes"]["store.crk"].pop()
+        with self.assertRaisesRegex(ValueError, "missing edit or undo"):
+            evidence.describe_profiles(report)
+
+
 class KVEvidenceTests(unittest.TestCase):
     def test_target_is_observed_and_both_directions_are_required(self):
         requests = {"cold": {"ms": [350]}, "no change": {"ms": [150]},
