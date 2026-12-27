@@ -73,6 +73,46 @@ class ModuleCTests(unittest.TestCase):
         self.assertEqual(self.request().body_hits, 5)
         self.assertEqual(self.emitted(), [])
 
+    def test_shared_callee_facts_are_checked_once_per_emission(self):
+        from crank_lang.backends.c.backend import CBackend
+
+        self.write("main.crk", MAIN.replace("x + 3", "twice(x) + 3"))
+        self.request()
+        facts = []
+        fact = module_c._Recorder._fact
+
+        def counted(recorder, kind, name):
+            facts.append((kind, name))
+            return fact(recorder, kind, name)
+
+        with patch.object(module_c._Recorder, "_fact", counted), patch.object(
+                CBackend, "passed_positions", autospec=True, side_effect=CBackend.passed_positions) as positions:
+            result = self.request()
+        self.assertIsNone(self.wrong(result))
+        self.assertEqual(result.body_hits, 5)
+        reads = [key for fragment in self.store.keep_lowered.c.fragments.values()
+                 for key, _ in fragment.dependencies if isinstance(key, tuple)]
+        self.assertGreater(len(reads), len(set(reads)))
+        self.assertCountEqual(facts, set(reads))
+        positions.assert_not_called()
+        self.write("lib.crk", STATES["lib.crk"][1])
+        self.assertIsNone(self.wrong(self.request(verified=True)))
+
+    def test_passed_buffer_change_rechecks_callers_with_unchanged_sources(self):
+        from crank_lang.backends.c.backend import CBackend
+
+        self.write("main.crk", """fn size(items: ref Buffer(i32)) -> usize { return items.len }
+fn forward(items: ref Buffer(i32)) -> usize { return size(ref items) }
+fn main() { print(1) }
+""")
+        first = self.request(verified=True)
+        with patch.object(CBackend, "ARGUMENT_REGISTERS", 0):
+            changed = self.request(verified=True)
+            self.assertIsNotNone(module_c.difference(first, changed))
+            self.assertIsNone(self.wrong(changed))
+            self.assertEqual(self.request().body_hits, 3)
+        self.assertIsNone(module_c.difference(first, self.request(verified=True)))
+
     def test_text_that_only_moved_is_kept(self):
         self.request()
         self.write("main.crk", STATES["main.crk"][5])
