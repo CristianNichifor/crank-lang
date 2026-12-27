@@ -98,3 +98,29 @@ slightly higher later medians in all three projects. It cannot establish a
 general speedup. Opening the formatter and navigating after its first edit
 each took over three seconds on the candidate. Profile those operations
 separately before changing when the server creates a store.
+
+## Navigation after workspace resolution changes in #391
+
+The [x86-64 comparison](https://github.com/CristianNichifor/crank-lang/actions/runs/52136241996)
+ran the candidate (`ae82a0328`) first, then the base (`567255f57`). Both
+servers matched fresh diagnostics, definitions and references. The candidate
+rechecks the paths selected by imports before reusing a workspace scan.
+The [resolution tests](../../tests/test_lsp_workspace_resolution.py) cover
+new competing providers and symlink changes. The [dependency tests](../../tests/test_lsp_dependencies.py)
+also change a collection root and check rename against a fresh server.
+
+Each cell shows base / candidate time in milliseconds for definition and
+references together. First means one request pair. Later medians cover
+four pairs per project, following valid edits.
+
+| Project | First navigation after opening | First after valid edit | Later median |
+| --- | ---: | ---: | ---: |
+| Formatter | 5364.4 / 5155.7 | 4312.6 / 4157.1 | 2621.7 / 2683.0 |
+| Build tool | 898.9 / 919.0 | 1727.8 / 1735.2 | 244.0 / 221.0 |
+| KV | 161.3 / 186.1 | 931.7 / 1215.0 | 250.6 / 302.3 |
+
+Later navigation took longer for KV and the formatter and less time for
+the build tool. This run combines workspace scanning, analysis and index
+lookups. It cannot isolate the cost of checking import paths. Measure each
+part before changing cache reuse. Use the paired base on the same runner
+for comparison, since the base timings also vary between runs.
