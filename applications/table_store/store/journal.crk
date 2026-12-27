@@ -204,16 +204,22 @@ fn write_log(sink: mut sinks.Sink, data: []u8) -> failure.Error!void {
 }
 
 // Writes all that counts into a new file: a checkpoint without a table, the trees, and the
-// checkpoint that makes them count.
-pub fn write_compact(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path, p: mut pagers.Pager, c: ref changes.Changes, state: State) -> failure.Error!void {
+// checkpoint that makes them count. The caller must sync and close the returned writer.
+pub fn write_compact(space: mut Allocator, folder: ref host.DirectoryAccess, at: ref path.Path, p: mut pagers.Pager, c: ref changes.Changes, state: State) -> failure.Error!host.FileAccess {
     let sink = try sinks.open(mut space, folder, at)
     mut b = try builders.new(mut space, move sink)
-    defer builders.close(move b)
+    compact_pages(mut space, mut b, mut p, c, state) catch |why| {
+        builders.close(move b)
+        fail why
+    }
+    return try sinks.finish(builders.into_sink(move b))
+}
+
+fn compact_pages(space: mut Allocator, b: mut builders.Builder, p: mut pagers.Pager, c: ref changes.Changes, state: State) -> failure.Error!void {
     try sinks.cut(mut b.sink, 0)
     let _first = try sinks.write_checkpoint(mut b.sink, layout.NO_ROOT)
     b.sink.change = 1
     let root = try tables.copy(mut space, mut p, c, state.tables, mut b)
     try sinks.sync(mut b.sink)
     let _last = try sinks.write_checkpoint(mut b.sink, root)
-    return try sinks.sync(mut b.sink)
 }

@@ -29,9 +29,10 @@ pub fn new(space: mut Allocator, sink: sinks.Sink) -> failure.Error!Builder {
     return Builder { sink: move sink, levels: move levels }
 }
 
+pub fn into_sink(b: Builder) -> sinks.Sink { return move b.sink }
+
 pub fn close(b: Builder) {
-    let sink = move b.sink
-    sinks.close(move sink)
+    sinks.close(into_sink(move b))
 }
 
 fn size(b: ref Builder, level: usize) -> usize {

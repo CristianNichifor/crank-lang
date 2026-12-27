@@ -94,6 +94,16 @@ pub fn flush(s: mut Sink) -> failure.Error!void {
     buffer.truncate(mut s.held, 0)
 }
 
+// Hand the last checkpoint and its writer to the caller for sync, close and rename.
+pub fn finish(s: Sink) -> failure.Error!host.FileAccess {
+    mut held = move s
+    flush(mut held) catch |why| {
+        close(move held)
+        fail why
+    }
+    return move held.file
+}
+
 // Waits until all pages are on the disk.
 pub fn sync(s: mut Sink) -> failure.Error!void {
     try flush(mut s)

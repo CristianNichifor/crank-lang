@@ -40,9 +40,12 @@ read or write a file. Damage is said with the byte of the file, counted from 0, 
 gzip_tool: notes.txt.gz: byte 4711: the checksum of the content is wrong
 ```
 
-`OUT` is written as `OUT.part` and gets its name when it is complete and on the disk, so a damaged file, a full disk or a
-power loss leaves the old `OUT` as it was. The tool deletes an `OUT.part` that it cannot finish; one that a killed run
-left is yours to delete: if `OUT.part` is there already, the tool stops. It refuses an `OUT` that is a folder. On standard output, what was right before the damage is already written.
+`OUT` is written as `OUT.part`. The tool refuses an existing `OUT.part` or a directory at `OUT`.
+It syncs and closes the completed file before renaming it over `OUT` (`dir.Publication.FileOnly`).
+Damage or a write, sync, close or rename failure leaves the old `OUT` in place. The tool reports the
+first error and tries to remove its temporary file. A failed cleanup or interrupted run can leave
+`OUT.part` for you to remove. The tool does not sync the parent directory, so the new name may
+be lost on power failure. Standard output may already contain the bytes before a damaged block.
 
 ## Limits
 

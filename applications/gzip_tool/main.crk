@@ -233,21 +233,8 @@ fn to_file(host: mut core_host.Host, from: []u8, to: []u8, wanted: options.Optio
         dir.delete_file(root, part) catch {}
         return try result
     }
-    give_name(root, part, name, move target) catch |why| {
-        dir.delete_file(root, part) catch {}
-        fail why
-    }
+    try dir.publish_file(root, part, name, move target, dir.Publication.FileOnly)
     return code
-}
-
-// On the disk before it has the name: a power loss leaves the old file or the whole new one.
-fn give_name(root: ref core_host.DirectoryAccess, part: ref path.Path, name: ref path.Path, target: core_host.FileAccess) -> fs.Error!void {
-    mut file = move target
-    let synced = fs.sync(mut file)
-    let closed = fs.close(move file)
-    try synced
-    try closed
-    try dir.rename(root, part, name)
 }
 
 fn is_folder(root: ref core_host.DirectoryAccess, name: ref path.Path) -> bool {
