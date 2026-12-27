@@ -91,6 +91,12 @@ class RoundTests(unittest.TestCase):
         self.assertEqual({path.name for path in self.out.iterdir()}, {path.name for path in fresh.iterdir()})
         self.assertEqual(printed(self.out), printed(fresh))
 
+    def native_maps(self, output=None):
+        output = self.out if output is None else output
+        sidecar = json.loads((output / "module.ir.json").read_text())
+        # Lowering can give the same Crank declaration different internal names.
+        return sorted(sidecar["c_symbols"].values()), sidecar.get("c_debug")
+
     def test_rounds_leave_what_a_new_build_makes(self):
         for options in ((), ("--release",)):
             with self.subTest(options):
@@ -166,6 +172,10 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(rounds[3].errors.strip(), "linker: simulated failure")
         self.assertEqual(self.seen, [["43"], ["43"], ["43"], ["45"]])
         self.compare(*options)
+        symbols, debug = self.native_maps()
+        self.assertTrue(symbols)
+        self.assertIsNone(debug)
+        self.assertEqual((symbols, debug), self.native_maps(self.folder / "fresh"))
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_incremental_native_object_reuse_matches_a_fresh_build(self):
@@ -191,19 +201,43 @@ class RoundTests(unittest.TestCase):
             self.assertIn("runtime", cold)
             self.assertFalse(any(unit["reused"] for unit in cold.values()))
 
-            self.save("lib.crk", LIB.replace("x + 1", "x + 2"))
-            edited = build(2, {str(lib)}, "43")
+            cold_maps = self.native_maps()
+            answer, = [symbol for symbol, debug in cold_maps[1]["functions"].items()
+                       if debug["name"] == "lib::answer"]
+            self.assertIn(answer, cold_maps[0])
+            self.assertEqual(cold_maps[1]["functions"][answer]["line"], 1)
+
+            # Move the declaration without changing its IR body. Cached code
+            # must still report the new source location to the debugger.
+            self.save("lib.crk", "\n" + LIB)
+            build(2, {str(lib)}, "42")
+            self.compare(*options)
+            moved = self.native_maps()
+            self.assertEqual(moved, self.native_maps(self.folder / "fresh"))
+            self.assertEqual(moved[0], cold_maps[0])
+            self.assertEqual(moved[1]["functions"][answer]["line"], 2)
+
+            self.save("lib.crk", "\n" + LIB.replace("x + 1", "x + 2"))
+            edited = build(3, {str(lib)}, "43")
             self.assertEqual(edited.keys(), cold.keys())
             for name, unit in edited.items():
                 self.assertEqual(unit["reused"], name != edited_module, name)
                 self.assertEqual(unit["key"] == cold[name]["key"], unit["reused"], name)
             self.compare(*options)
+            edited_symbols, edited_debug = self.native_maps()
+            self.assertEqual((edited_symbols, edited_debug), self.native_maps(self.folder / "fresh"))
+            self.assertEqual(edited_symbols, cold_maps[0])
+            answer_debug = edited_debug["functions"][answer]
+            self.assertEqual((answer_debug["file"], answer_debug["line"]), ("lib.crk", 2))
+            self.assertEqual([(binding["name"], binding["line"]) for binding in answer_debug["bindings"]],
+                             [("x", 2), ("limit", 3)])
             layouts = "module.layouts.json"
             self.assertEqual((self.out / layouts).read_bytes(),
                              (self.folder / "fresh" / layouts).read_bytes())
 
             self.save("lib.crk", LIB)
-            reverted = build(3, {str(lib)}, "42")
+            reverted = build(4, {str(lib)}, "42")
+            self.assertEqual(self.native_maps(), cold_maps)
             self.assertEqual(reverted.keys(), cold.keys())
             for name, unit in reverted.items():
                 self.assertTrue(unit["reused"], name)
@@ -228,11 +262,25 @@ class RoundTests(unittest.TestCase):
                 '}\n')
         self.save("main.crk", main)
         deadline = main.replace("        let a =", "        time.cancel_after(tasks, clock, time.from_millis(40))\n        let a =")
-        saves = self.spaced(self.write("main.crk", deadline), self.write("main.crk", main))
+        fresh = self.folder / "fresh"
+        main_map = []
+
+        def compare_fallback_maps():
+            status, _, errors = ordinary("build", "--target", "native", "--native-artifact", "exe",
+                                         "--scalar", "-o", fresh, self.entry)
+            self.assertEqual(status, 0, errors)
+            maps = self.native_maps()
+            self.assertEqual(maps, self.native_maps(fresh))
+            main_map.extend(debug for debug in maps[1]["functions"].values() if debug["name"] == "main")
+
+        saves = self.spaced(self.write("main.crk", deadline))
+        saves += [compare_fallback_maps, *self.spaced(self.write("main.crk", main))]
         watch = Script(self.entry, self.out, saves, "--scalar", incremental=True)
         rounds = watch.play()
         self.assertEqual([(found.status, found.incremental) for found in rounds], [(0, True), (0, False), (0, True)])
         self.assertEqual(self.seen, [["-3"], ["7"]])
+        fallback_main, = main_map
+        self.assertEqual((fallback_main["file"], fallback_main["line"]), ("main.crk", 2))
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_unused_core_arena_code_does_not_change_incremental_native_output(self):

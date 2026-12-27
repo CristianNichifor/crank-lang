@@ -162,6 +162,54 @@ class EditorDependencies(unittest.TestCase):
         self.watch((self.leaf, 1))
         self.compare_fresh(False)
 
+    def test_navigation_tracks_moved_import_declaration_through_repair_and_close(self):
+        leaf_uri, importer_uri = map(uri_from_path, (self.leaf, self.middle))
+        leaf_text = self.leaf.read_text()
+        importer_text = self.middle.read_text()
+
+        def value_at(uri, line, column):
+            return {"uri": uri, "range": {
+                "start": {"line": line, "character": column},
+                "end": {"line": line, "character": column + len("value")},
+            }}
+
+        def check(declaration_line, importer_shift=0):
+            fresh = Server(io.BytesIO(), stores=0)
+            for path, text in self.server.documents.items():
+                fresh.handle({"method": "textDocument/didOpen", "params": {
+                    "textDocument": {"uri": uri_from_path(path), "text": text}}})
+            import_line, call_line = importer_text.splitlines()
+            imported = value_at(importer_uri, importer_shift, import_line.index("value"))
+            called = value_at(importer_uri, importer_shift + 1, call_line.index("value"))
+            declaration = (None if declaration_line is None
+                           else value_at(leaf_uri, declaration_line, leaf_text.index("value")))
+            sites = (imported, called)
+            if str(self.leaf) in self.server.documents and declaration is not None:
+                sites += (declaration,)
+            for site in sites:
+                params = {"textDocument": {"uri": site["uri"]}, "position": site["range"]["start"]}
+                for method, expected in (
+                        ("definition", None if declaration is None else [declaration]),
+                        ("references", None if declaration is None else [declaration, imported, called])):
+                    with self.subTest(method=method, site=site, declaration_line=declaration_line):
+                        request = {"method": f"textDocument/{method}", "params": params}
+                        self.assertEqual(fresh.handle(request), expected)
+                        self.assertEqual(self.server.handle(request), expected)
+
+        self.notify(self.middle)
+        self.notify(self.leaf)
+        check(0)
+        self.notify(self.leaf, "didChange", "// Move the declaration\n\n" + leaf_text)
+        check(2)
+        self.notify(self.leaf, "didChange", "\n\npub fn value(\n")
+        check(None)
+        self.notify(self.middle, "didChange", "\n" + importer_text)
+        check(None, importer_shift=1)
+        self.notify(self.leaf, "didChange", "\n\n\n" + leaf_text)
+        check(3, importer_shift=1)
+        self.notify(self.leaf, "didClose")
+        check(0, importer_shift=1)
+
     def test_scans_validate_other_dependencies_even_without_a_watcher(self):
         self.main.write_text("import middle.{result}\nimport leaf.{value}\nfn main() { print(value(), result()) }\n")
         self.notify(self.leaf)
