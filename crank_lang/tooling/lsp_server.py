@@ -49,6 +49,7 @@ from urllib.request import url2pathname
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache, named_collections, resolve_import
+from crank_lang.frontend.target_files import other_files
 from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, Later, NeedsWhole, Stores, Superseded
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -772,7 +773,9 @@ class Server:
         if scan_workspace and program is not None:
             imports = tuple(dict.fromkeys((importer, spelling, target)
                                           for importer, spelling, target, _ in loader.imports))
-            resolution = loader.target, imports
+            siblings = tuple((path, tuple(file.resolve() for file in others))
+                             for path, others in loader.target_files.items())
+            resolution = loader.target, imports, siblings
         return Analysis(sources, program, index, self._by_file(path, found), checker=checker if ir is None else None,
                         ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None,
                         collections=loader.collection_table(), resolution=resolution)
@@ -1063,7 +1066,16 @@ class Server:
 
         def same_imports(cached):
             # Source texts cannot reveal a new candidate or a retargeted symlink.
-            target, imports = cached.resolution
+            target, imports, siblings = cached.resolution
+            # A newly added sibling can invalidate an interface while leaving
+            # the selected file and every previously observed source unchanged.
+            for path, previous in siblings:
+                try:
+                    current_siblings = tuple(file.resolve() for file in other_files(path))
+                except OSError:
+                    return False
+                if current_siblings != previous:
+                    return False
 
             def roots():
                 return {name: Path(root) for name, root in cached.collections}
