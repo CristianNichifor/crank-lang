@@ -82,10 +82,17 @@ library triggers a fresh lookup. The driver still chooses each link input.
 
 Watch also tracks the Clang path selected on PATH, its resolved location
 and file metadata. This catches replacement, disappearance and recovery
-without reading the compiler binary on each poll. An executable change
-that preserves all observed metadata, a change to a tool that Clang invokes,
-a previously unseen library or an earlier match in a new search directory
-can still require a new invocation. Building a shared library as the output
+without reading the compiler binary on each poll. For named Linux system
+libraries the watcher asks Clang for search directories once per build.
+It watches missing candidates before the first existing file in up to 64
+advertised absolute directories per filename. Installing a missing library
+or adding an earlier match there can wake the build. The driver still
+selects the input. Polling does not invoke Clang. A macOS SDK stub that
+was missing during lookup is also watched.
+
+An executable change that preserves all observed metadata, a change to a
+tool that Clang invokes, or a library outside the observed directories can
+still require a new invocation. Building a shared library as the output
 remains outside build watch. Keep the legacy native API and its tool identity
 checks.
 
@@ -108,6 +115,19 @@ faults and repair, including exact diagnostic parity in randomized edits.
 Scheduled checking and editor buffer recovery provide evidence for those
 entry points. The hosted edit benchmark should identify its own module and
 fallback answers.
+
+## Lifetime of generated C
+
+A successful IR-only edit releases digest entries for functions no longer
+present in the joined IR. The adapter stages the new digest table before
+copying an owned result, so a failed copy leaves the prior one intact.
+The fragment recorder can reuse a previous native name scan only when
+the names agree and the fragment was reused. Re-emitting a caller after
+a dependency changes can alter the text even when its key stays the same.
+
+Each module store can keep up to 1 MiB of reused C body strings unpacked.
+New bodies stay unpacked until first reuse. The budget limits repeated
+decompression work and does not cap total store memory.
 
 ## Results across requests
 
