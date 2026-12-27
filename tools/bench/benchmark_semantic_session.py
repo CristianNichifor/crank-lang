@@ -580,7 +580,6 @@ def run_emitted_c_worker(config):
             from crank_lang.backends.c.backend import CBackend
             backend = CBackend(ir, profile=profile)
             source, manifest = backend.generate()
-        duration = time.perf_counter_ns() - started if started is not None else None
         reuse_counters = None
         if emission is not None:
             ir = None if artifact_only else emission.ir
@@ -590,6 +589,7 @@ def run_emitted_c_worker(config):
         bundle = emission if emission is not None else backend
         native_header, native_modules, native_entry = (
             bundle.native_header, bundle.native_modules, bundle.native_entry)
+        duration = time.perf_counter_ns() - started if started is not None else None
         runtime.validate()
         if scaling.inventory(work / 'bench') != sources:
             raise ValueError('Source changed during emitted-C compilation')
@@ -640,7 +640,7 @@ def run_emitted_c_worker(config):
 
 def _validate_module_emitted_sample(sample):
     counters = sample.get('module_counters', {})
-    if (set(counters) != {'checked', 'reused', 'fallback'}
+    if (not isinstance(counters, dict) or set(counters) != {'checked', 'reused', 'fallback'}
             or counters['fallback'] is not None
             or any(type(counters[key]) is not int or counters[key] < 0 for key in ('checked', 'reused'))
             or counters['checked'] + counters['reused'] != len(sample['sources'])):
@@ -1699,7 +1699,10 @@ def _module_emitted_c_preflight_valid(verification, dest, current_pins, *, scena
     try:
         workload = emitted_c_workload(profile)
         scenarios = list(_emitted_c_scenarios(scenario, profile))
-        reference, check = (verification[key]['medium'] for key in ('workloads', 'emitted_c_checks'))
+        references, checks = verification['workloads'], verification['emitted_c_checks']
+        if set(references) != {'medium'} or set(checks) != {'medium'}:
+            return False
+        reference, check = references['medium'], checks['medium']
         validate_emitted_worker(reference)
         validate_emitted_worker(check, reference)
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -1724,12 +1727,17 @@ def _module_emitted_c_summary(report):
         raise ValueError(f'Module emitted-C summary requires {rounds} complete paired rounds')
     verification = report['verification']
     if (verification.get('format') != benchmark_format or verification.get('benchmark_kind') != kind
-            or verification.get('workload_profile') != profile or verification.get('scenario', 'all') != scenario
+            or verification.get('phase') != f'verify-{kind}' or verification.get('workload_profile') != profile
+            or verification.get('scenario', 'all') != scenario
             or list(scenarios) != report.get('scenario_order') or list(scenarios) != verification.get('scenario_order')):
         raise ValueError('Module emitted-C report differs from its verified workload')
     candidate_arm, fresh_arm = arms = EMITTED_C_WORKER_ARMS[kind]
     reference, check = verification['workloads']['medium'], verification['emitted_c_checks']['medium']
     validate_emitted_worker(check, reference)
+    if (check['arm'] != candidate_arm or check['benchmark_kind'] != kind
+            or any(row['phase'] != 'verified' or row['verification_scope'] != 'full'
+                   for row in (check, reference))):
+        raise ValueError('Module emitted-C summary requires full paired preflight')
     verified = {candidate_arm: check, fresh_arm: reference}
     durations = {arm: {target: [] for target in scenarios} for arm in arms}
     rss = {arm: [] for arm in arms}
@@ -1884,7 +1892,8 @@ def _quick_emitted_c(dest, *, workload_profile, scenario, deadline_seconds, cloc
             verification = json.loads(verification_bytes)
             if verification.get('workload_profile') != workload_profile:
                 raise ValueError('Existing emitted-C preflight uses a different workload profile')
-            if not preflight_check(verification, dest, before, scenario=scenario):
+            if (verification.get('benchmark_kind') != benchmark_kind
+                    or not preflight_check(verification, dest, before, scenario=scenario)):
                 raise ValueError('Existing emitted-C preflight does not match exact pins, workload, hits or paths')
         else:
             verification = {'format': benchmark_format, 'phase': 'incomplete',
