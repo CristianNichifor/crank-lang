@@ -1,10 +1,15 @@
 """Publication and fallback boundaries of the module benchmark worker."""
+from copy import copy
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.emitted_c import CEmission
 from crank_lang.incremental import module_c, program_join
+from tools.bench import benchmark_scalability as scaling
+from tools.bench.benchmark_semantic_session import compile_fresh_stable
 from tools.bench.module_edit import ModuleEditSession
 
 
@@ -55,3 +60,62 @@ class ModuleEditTests(unittest.TestCase):
         self.assertEqual(self.session.stats, {"checked": 0, "reused": 1, "fallback": None})
         self.session.close()
         self.assertEqual(self.session.published(), (None, None, None))
+
+    def test_compile_joins_once_and_verifies_lowered_workload_edits(self):
+        root = self.entry.parent
+        workload = scaling.generate_workload(root, lines=100, modules=3)
+        lower_session = ModuleEditSession()
+        self.addCleanup(lower_session.close)
+        for scenario in scaling.EDIT_SCENARIOS:
+            with self.subTest(scenario=scenario):
+                scaling.mutate(root, scenario)
+                with patch.object(program_join, "lowered_program",
+                                  wraps=program_join.lowered_program) as join:
+                    result = self.session.compile(workload.source)
+                join.assert_called_once()
+                self.assertIs(self.session.verify_ir(result.ir), result.ir)
+                backend = CBackend(compile_fresh_stable(workload.source))
+                source, manifest = backend.generate()
+                fresh = CEmission(source, manifest, backend.native_header,
+                                  backend.native_modules, backend.native_entry, 0, 0)
+                self.assertIsNone(module_c.difference(result, fresh))
+                with patch.object(CBackend, "_initialize", side_effect=AssertionError("C setup")):
+                    lowered = lower_session.lower(workload.source)
+                self.assertIs(lower_session.verify_ir(lowered), lowered)
+
+    def test_compile_failure_keeps_published_generation(self):
+        self.session.compile(self.entry)
+        before = self.session.published()
+        self.entry.write_text("fn main() { print(2) }\n")
+        generate = module_c.Emission.generate
+
+        def interrupted(*args, **kwargs):
+            generate(*args, **kwargs)
+            raise RuntimeError("interrupted after generating C")
+
+        with patch.object(module_c.Emission, "generate", interrupted):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.session.compile(self.entry)
+        for old, new in zip(before, self.session.published(), strict=True):
+            self.assertIs(old, new)
+        result = self.session.compile(self.entry)
+        self.assertIs(self.session.verify_ir(result.ir), result.ir)
+
+    def test_ir_verification_rejects_mismatch_and_fallback(self):
+        ir = self.session.lower(self.entry)
+        wrong = copy(ir)
+        wrong.functions = {}
+        with self.assertRaisesRegex(RuntimeError, "not that of a clean build"):
+            self.session.verify_ir(wrong)
+
+        store = self.session.published()[0]
+        with patch.object(program_join, "lowered_program", return_value=None):
+            fallback = self.session.compile(self.entry)
+            self.assertEqual(self.session.stats["fallback"], "unsupported program join")
+            self.assertIn("main", fallback.ir.functions)
+            with self.assertRaisesRegex(RuntimeError, "requires a successful module request"):
+                self.session.verify_ir(fallback.ir)
+            with patch.object(CBackend, "_initialize", side_effect=AssertionError("C setup")):
+                lowered = self.session.lower(self.entry)
+            self.assertIn("main", lowered.functions)
+        self.assertIs(self.session.published()[0], store)

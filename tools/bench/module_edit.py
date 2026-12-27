@@ -5,12 +5,14 @@ compares complete entries (including tests) with the stable fresh compiler.
 Only successful module requests advance the published store.
 """
 from copy import copy
+from dataclasses import dataclass
 from pathlib import Path
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.c.emitted_c import CEmission
 from crank_lang.incremental import module_c, program_join
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram
+from crank_lang.ir.ir import ProgramIR
 from tools.bench.benchmark_semantic_session import compile_fresh_stable
 
 
@@ -30,9 +32,25 @@ def _stage(previous, entry):
     return store
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ModuleEditCompilation(CEmission):
+    """C bundle and the joined, read-only module IR used to generate it."""
+
+    ir: ProgramIR
+
+
+def _compilation(ir, emission):
+    return ModuleEditCompilation(
+        emission.source, emission.manifest, emission.native_header,
+        emission.native_modules, emission.native_entry, emission.body_hits,
+        emission.eligible_bodies_emitted, ir=ir,
+    )
+
+
 class ModuleEditSession:
     def __init__(self):
         self._store = None
+        self._module_succeeded = False
         self.stats = {}
 
     def published(self):
@@ -43,14 +61,34 @@ class ModuleEditSession:
 
     def close(self):
         self._store = None
+        self._module_succeeded = False
 
     def emit(self, entry, *, profile="hosted"):
+        """Return the complete C bundle."""
+        return self._request(entry, profile=profile, result_kind="emit")
+
+    def compile(self, entry, *, profile="hosted"):
+        """Return the complete C bundle and its read-only IR."""
+        return self._request(entry, profile=profile, result_kind="compile")
+
+    def lower(self, entry):
+        """Return the read-only IR without running C emission."""
+        return self._request(entry, profile=None, result_kind="lower")
+
+    def verify_ir(self, ir):
+        """Check the supplied joined IR against the module compiler's clean-build oracle."""
+        if not self._module_succeeded or ir is None:
+            raise RuntimeError("Module IR verification requires a successful module request")
+        return program_join.verify(self._store, ir)
+
+    def _request(self, entry, *, profile, result_kind):
+        self._module_succeeded = False
         self.stats = {"fallback": None, "checked": 0, "reused": 0}
         entry = Path(entry).resolve()
         store = _stage(self._store, entry)
         try:
             program_join.check_program(store)
-            result = module_c.emit(store, profile=profile)
+            result = self._from_modules(store, profile, result_kind)
         except (WholeProgram, OSError, UnicodeError) as error:
             reason = str(error) or type(error).__name__
         else:
@@ -59,13 +97,30 @@ class ModuleEditSession:
                 checked = len(store.rechecked)
                 self.stats.update(checked=checked, reused=len(store.modules) - checked)
                 self._store = store
+                self._module_succeeded = True
                 return result
             reason = "unsupported program join"
 
         # The whole compiler owns diagnostics, including notes and ordering.
         # A fallback is never counted as a module hit, even on valid input.
         self.stats["fallback"] = reason
-        backend = CBackend(compile_fresh_stable(entry), profile=profile)
+        ir = compile_fresh_stable(entry)
+        if result_kind == "lower":
+            return ir
+        backend = CBackend(ir, profile=profile)
         source, manifest = backend.generate()
-        return CEmission(source, manifest, backend.native_header, dict(backend.native_modules),
-                         backend.native_entry, 0, 0)
+        result = CEmission(source, manifest, backend.native_header, dict(backend.native_modules),
+                           backend.native_entry, 0, 0)
+        return _compilation(ir, result) if result_kind == "compile" else result
+
+    @staticmethod
+    def _from_modules(store, profile, result_kind):
+        if result_kind == "emit":
+            return module_c.emit(store, profile=profile)
+        ir = program_join.lowered_program(store)
+        if ir is None or result_kind == "lower":
+            return ir
+        emission = module_c.Emission(store, ir)
+        backend = object.__new__(CBackend)
+        backend._initialize(ir, profile=profile, _function_emission_reuse=emission.transaction)
+        return _compilation(ir, emission.generate(backend))
