@@ -52,6 +52,7 @@ class Checked:
 
 
 class ModuleStore:
+    unit_type = ModuleUnit
     keep_lowered = None  # program_join.Keeping: then each module keeps its lowered program, to be joined
 
     def __init__(self, entry):
@@ -276,7 +277,7 @@ class ModuleStore:
         known = self.modules.pop(path, None)
         module = CheckedModule(path, self.texts[path], *self.targets[path])
         module.tasks = path in self.tasks
-        unit = ModuleUnit(self, path, program)
+        unit = self.unit_type(self, path, program)
         try: (self.keep_lowered or module).check(*(module, unit) if self.keep_lowered else (unit,), self.permissions is not None)
         except Fault as fault: return self.refused(module, unit, known, fault)
         module.warned = {held: self.texts[held] for held in (path, *module.reach) if any(found.token.file == str(held) for found in module.warnings)}

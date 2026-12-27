@@ -674,7 +674,8 @@ class Server:
         self.last_good = Analyses()  # entry path -> last Analysis that parsed
         self.stores = Stores(stores)
         # One repeatedly affected unopened importer, separate from edited entries.
-        self.reference_stores = Stores(min(1, stores))
+        from crank_lang.tooling.lsp_index import ReferenceStore
+        self.reference_stores = Stores(min(1, stores), ReferenceStore)
         self.superseded = None       # says whether the analysis under way is not needed any more
         self.uncollected = 0         # checks and analyses since the last collection of a session, see run
         self.encoding = "utf-16"
@@ -1038,7 +1039,7 @@ class Server:
     def _importer_references(self, path):
         """Recheck a closed importer without publishing it as an open document."""
         stores = self.reference_stores
-        checked = stores.check(path, self.documents, make=True, ownership=False)
+        checked = stores.check(path, self.documents, make=True, ownership=False, stop=self.superseded)
         if checked is None or checked[0].diagnostics:
             stores.held.pop(path, None)
             return None
@@ -1049,7 +1050,8 @@ class Server:
         later = Later(path, *checked, ordinary, False)
         later.checks = self.count_garbage
         later.stop = lambda: self.superseded is not None and self.superseded()
-        result = later.analysis()
+        try: result = later.analysis()
+        finally: checked[1].captured.clear()
         if later.whole:
             stores.held.pop(path, None)
             self.scanned[path] = result

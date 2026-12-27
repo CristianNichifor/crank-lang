@@ -5,6 +5,10 @@ on:
     branches: [dev]
     paths:
       - .github/workflows/watch-editor-evidence.yml
+      - crank_lang/tooling/lsp_index.py
+      - crank_lang/tooling/lsp_store.py
+      - crank_lang/tooling/lsp_server.py
+      - crank_lang/tooling/build_watch.py
       - tools/bench/benchmark_build_watch.py
       - tools/bench/benchmark_lsp.py
       - tools/bench/profile_lsp_navigation.py

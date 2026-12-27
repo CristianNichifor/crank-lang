@@ -1019,6 +1019,13 @@ def macos_sdk():
     return Path(root)
 
 
+def _library_path(path):
+    # Watch the path the driver chose before following a possible symlink.
+    from crank_lang.frontend.target_files import asked
+    asked(path)
+    return path.resolve(strict=True)
+
+
 def link_library_inputs(names, compiler):
     """The system library behind each --link-library NAME, as the linker driver finds it.
 
@@ -1048,7 +1055,7 @@ def link_library_inputs(names, compiler):
                                  text=True, timeout=60).stdout.strip())
                 if found.is_absolute(): break
             else: raise ValueError(f"--link-library {name}: the linker finds no lib{name}.so or lib{name}.a")
-        resolved = found.resolve(strict=True)
+        resolved = _library_path(found)
         inputs.append({"name": name, "path": str(found), "resolved_path": str(resolved),
                        "sha256": digest_file(resolved)})
     return inputs
@@ -1102,7 +1109,7 @@ def c_input_systems(libraries, compiler):
                 if not path.is_absolute():
                     raise Fault("E824", f"the system has no {file} to link: {wanted}", library.token,
                                 f"Install the development package of {item.name}, for example lib{item.name}-dev on Debian and Ubuntu.")
-                resolved = path.resolve(strict=True)
+                resolved = _library_path(path)
                 data = resolved.read_bytes()
                 # libc.so may be a linker script, so the driver finds libc itself.
                 soname = None if item.name == "c" else elf_soname(data)

@@ -215,6 +215,8 @@ class _ObservedSpellings(dict):
 
 class _FragmentRecorder:
     """Record and replay C function bodies by content and the inputs they read."""
+    function_table = _ObservedFunctions
+
     def __init__(self, backend, previous, previous_environment, contents):
         self.backend = backend
         self._contents = contents
@@ -262,7 +264,7 @@ class _FragmentRecorder:
         self.environment = (environment, facts)
         if self.previous_environment != self.environment:
             self.previous = {}
-        self._functions = _ObservedFunctions(self.backend.ir.functions)
+        self._functions = self.function_table(self.backend.ir.functions)
         self._program = copy.copy(self.backend.ir)
         self._program.functions = self._functions
         self._spellings = self.backend.ctype_spellings = _ObservedSpellings(self.backend.ctype_spellings)

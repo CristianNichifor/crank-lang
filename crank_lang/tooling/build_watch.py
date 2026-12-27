@@ -7,7 +7,6 @@ and lowered modules and can also keep emitted function text. Both use the native
 The files of a build appear in the output folder together, when all of them are made from files that are still
 as they were read. Until then, and after a build that fails, those of the last good one stay.
 """
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -47,8 +46,10 @@ class Rounds(Watch):
         self.used_incremental = False
         self.files.any_save = False
         inputs = (*args.foreign_object, *args.foreign_bitcode, *args.foreign_header, *self._included(args.foreign_header))
-        self.foreign_inputs = bool(inputs)
-        for path in inputs: asked(os.path.abspath(path))
+        self.foreign_inputs = bool(inputs or args.link_library)
+        # Match the backend's spelling. In link/../file, .. applies to the
+        # directory the link selects, which may change between builds.
+        for path in inputs: asked(Path(path).absolute())
         if args.profile == "freestanding": raise ValueError("--watch builds a hosted program, and crank.toml asks for the profile freestanding")
 
     def lowered(self, args, compiler_jobs):

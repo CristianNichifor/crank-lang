@@ -4790,10 +4790,15 @@ class CBackend(NativeBoundsFacts):
         self.debug_texts = {}  # function -> its body, and the same with names for a debugger
         emission_environment = None
         if self._function_emission_reuse is not None:
+            # Module fragments record these dependencies by callee. Only the
+            # whole-environment path needs a second walk of every parameter.
+            fragments = getattr(self._function_emission_reuse, "fragments", None)
+            tables = () if getattr(fragments, "records_function_tables", False) else (
+                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions())
             emission_environment = (
                 self.profile, self.region_enabled, self.region_only,
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
-                tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
+                *tables,
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
                 tuple(sorted(self.preserved_recursive_functions)),
                 self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines,

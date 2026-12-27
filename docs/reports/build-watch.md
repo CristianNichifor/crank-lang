@@ -219,3 +219,26 @@ projects, cumulative reference time fell below the base by the second
 edit. The build tool never used the store. A user making just one edit
 paid the setup cost, and checking an unchanged importer also took longer.
 These timings describe one runner and one sequence of valid edits.
+
+## Initial importer work and retained allocations in #396
+
+The [instrumented run](https://github.com/CristianNichifor/crank-lang/actions/runs/52149067406)
+split the formatter's first importer check into 348 ms of setup, 1,816 ms
+of checking and 1,370 ms of indexing. It checked 35 modules initially, one
+on each later edit and zero on an unchanged request. Building the index
+can check a module a second time to collect locations. The recheck count
+covers the module store only.
+
+A separate replay on that revision compared the default store limit with
+the importer store disabled. Each mode used a fresh Python process.
+The table shows live allocations tracked by Python after collection, in
+MiB. The driver is included. Closing the edited document leaves the main
+entry open. Both projects released the importer store on close.
+
+| Project | Four edits, disabled | Four edits, enabled | Closed, disabled | Closed, enabled |
+| --- | ---: | ---: | ---: | ---: |
+| Formatter | 109.40 | 100.31 | 108.09 | 85.59 |
+| KV | 23.26 | 22.60 | 21.69 | 19.41 |
+
+The measurements do not cover process RSS, peak memory or long sessions.
+See `reference-memory.json` in the workflow artifact for every sample.

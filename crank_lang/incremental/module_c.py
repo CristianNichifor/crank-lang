@@ -230,8 +230,11 @@ class _Recorder(_FragmentRecorder):
     a body asks for, and the answers are dependencies of its text beside the functions that it read. The modes
     stay in the environment, and the types and names of the program in the facts, as a whole."""
 
+    records_function_tables = True
+    function_table = _Functions
+
     def __init__(self, backend, held, contents):
-        super().__init__(backend, dict(held.fragments), held.environment, contents)
+        super().__init__(backend, held.fragments, held.environment, contents)
         self.known = {key[0]: key for key in held.fragments}
         self.emitted_functions, self.reason, self.tables, self.positions = [], None, None, {}
         self.texts = {}  # key of a fragment of this request -> its text as generate() has it
@@ -255,15 +258,13 @@ class _Recorder(_FragmentRecorder):
         return records and (records[0],)
 
     def set_environment(self, environment):
-        # Entries 6 to 8 are the symbols, the external functions and the passed parameters of every function.
-        super().set_environment((*environment[:6], *environment[9:]))
+        super().set_environment(environment)
         self.changed = self.environment is not None and self.previous_environment is not None and self.previous_environment != self.environment
         if self.changed:
             # Which one says where to look; every text is emitted again whichever it was.
             REASONS["a fact of the program changed: " + ("a mode" if self.previous_environment[0] != self.environment[0] else "types, closures or names")] += 1
         if self.environment is None: return
         backend = self.backend
-        observed = self._functions = self._program.functions = _Functions(backend.ir.functions)
         def current(): return self._functions
         self.tables = plain = {_SYMBOL: backend.function_symbols, _PASSED: backend._passed_buffers, _EXTERNAL: backend.external_functions,
                                _VOID: backend.typed_void_results, _WORD: backend.typed_word_results}
