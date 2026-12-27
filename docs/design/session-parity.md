@@ -1,5 +1,10 @@
 # Module compiler parity with legacy sessions
 
+Status: partly built.
+
+- Built: `tools/bench/benchmark_edit_reuse.py` and `tools/bench/edit_stress.py` compare hosted module compilation with fresh and legacy builds.
+- Not built: Migration of all profiling and native build callers and retirement of the legacy sessions.
+
 This inventory accompanies the edit workload comparison. The replacement under
 test is a resident `ModuleStore` using `program_join` and `module_c`. It keeps
 checked and lowered modules and C fragments for one entry. The hosted Linux
