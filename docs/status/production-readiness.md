@@ -7,7 +7,7 @@ workflows together. The [#290 qualification record](qualification-290.md)
 covers the #290 merge tree, the reviewed exclusions and the limitations of
 each runner. The table records the workflows from that qualification. See
 [post-qualification coverage](#post-qualification-coverage-through-371),
-[CI coverage for #372](#ci-coverage-for-372) and [#388](#ci-coverage-for-388) for later changes.
+[CI coverage for #372](#ci-coverage-for-372), [#388](#ci-coverage-for-388) and [#398](#ci-coverage-for-398) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -36,6 +36,24 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The 10,000-connection limit is the table capacity. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## CI coverage for #398
+
+All three manual workflows tested [the merged commit](https://github.com/CristianNichifor/crank-lang/commit/beddc971d23b7ed02f348faf6ff2c4dfe2c5d99c)
+on `dev`. The [host verifier](../../scripts/ci_host_evidence.py) checked
+the job lists, artifact digests and test reports. The Linux receipts also
+matched the checked-out sources and independently discovered test inventory.
+The runners used Python 3.14.0 and Node 24.11.1.
+
+| Workflow | Scope | Clang |
+| --- | --- | --- |
+| [Linux](https://github.com/CristianNichifor/crank-lang/actions/runs/52155529447) | All 27 jobs passed, including 17 test phases across x86-64 and AArch64. | 22.1.8 on x86-64 |
+| [Windows](https://github.com/CristianNichifor/crank-lang/actions/runs/52155526355) | Four unit shards passed with 879 skips. All 1,268 corpus runs passed. | 20.1.8 |
+| [macOS](https://github.com/CristianNichifor/crank-lang/actions/runs/52155523449) | Both unit shards passed with 636 skips. All 634 corpus runs passed. | 23.1.7 |
+
+This record covers #398 only. The Windows ARM64 probe runs separately.
+The macOS jobs cover the existing platform limits. The
+[server proposal](../design/macos-server-decision.md) remains under review.
 
 ## CI coverage for #388
 
