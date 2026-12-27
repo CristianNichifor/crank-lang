@@ -336,6 +336,12 @@ class GzipToolTests(unittest.TestCase):
                 target = self.folder / f"{backend}-{kind}"
                 built = crank("build", APPLICATION / "main.crk", "--release", "--target", "wasm", "--wasm-backend", backend, *options, "-o", target)
                 self.assertEqual(built.returncode, 0, built.stderr)
+                if kind == "node" and sys.platform == "linux":
+                    with tempfile.TemporaryDirectory() as work:
+                        (Path(work) / "input.gz").write_bytes(gzip.compress(b"published bytes"))
+                        (Path(work) / "output").write_bytes(b"old")
+                        subprocess.run(["node", ROOT / "tests/support/publication.mjs", target, "gzip_tool"],
+                                       cwd=work, check=True, timeout=60)
                 for arguments, given in cases:
                     with self.subTest(backend, kind=kind, arguments=arguments):
                         command = (wasi_command(target / "module.wasm", list(arguments)) if options

@@ -1,6 +1,7 @@
 """applications/table_store on both Wasm backends, with Node and as a WASI module, and its unit tests on every backend."""
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import unittest
 
@@ -14,6 +15,21 @@ class TableStoreWasmTests(Store, unittest.TestCase):
     WAYS = (*WASM, *(f"{backend}-wasi" for backend in WASM))
 
     def test_every_command_and_the_same_bytes_on_every_backend(self): self.every_command(*self.WAYS)
+
+    @unittest.skipUnless(sys.platform == "linux", "needs Node directory operations")
+    def test_compaction_publication_errors(self):
+        probe = Path(__file__).parent / "support/publication.mjs"
+        nested = self.root / "saved" / "t.db"
+        nested.parent.mkdir()
+        for way in WASM:
+            with self.subTest(way=way):
+                self.file.unlink(missing_ok=True)
+                self.right("put", "t", "key", "value", way=way)
+                self.file.replace(nested)
+                subprocess.run(["node", probe.resolve(), self.folder / way, "table_store"],
+                               cwd=self.root, check=True, timeout=60)
+                nested.replace(self.file)
+                self.assertEqual(self.right("dump", way=way), b"put\tt\tkey\tvalue\n")
 
     def test_random_changes_on_direct_wasm(self):
         self.random_run(100, "direct-wasi", 4)
