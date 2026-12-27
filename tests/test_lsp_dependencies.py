@@ -275,7 +275,8 @@ class EditorDependencies(unittest.TestCase):
         original = self.root / "original" / "values.crk"
         alternate = self.root / "alternate" / "values.crk"
         for module in (original, alternate):
-            module.write_text(self.leaf.read_text())
+            # Pin the exact LF bytes sent by notify(), including on Windows.
+            module.write_bytes(self.leaf.read_text().encode("utf-8"))
         importer = self.root / "client" / "use.crk"
         importer.write_text('import "lib:values"\nfn main() { print(values.value()) }\n')
         config = importer.with_name("crank.toml")
