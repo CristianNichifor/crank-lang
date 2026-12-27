@@ -50,3 +50,26 @@ nearest-rank p95 is the slowest sample in that category.
 ```sh
 python3 tools/bench/benchmark_lsp.py --projects --samples 5 --output outputs/editor.json
 ```
+
+## Initial hosted comparison
+
+The [x64 run](https://github.com/CristianNichifor/crank-lang/actions/runs/52121830317)
+on the PR merge tree `b9e9f1736` used Python 3.14.0 and Clang 18.1.3.
+All six native build pairs agreed on the 143-line, three-worker workload.
+These are milliseconds across five timed saves on a shared runner.
+
+| Milestone | Fresh median (range) | Incremental median (range) |
+| --- | ---: | ---: |
+| Generated C | 17.00 (16.88–17.01) | 14.30 (14.21–14.66) |
+| Published | 100.02 (97.72–102.50) | 96.33 (95.98–97.87) |
+| Executed | 100.61 (98.31–103.03) | 96.91 (96.52–98.46) |
+
+Editor answers matched fresh analysis throughout. The first valid edit
+accounted for the slowest sample in all three projects. Later valid edits
+fell between 20.9 and 51.1 ms across the projects.
+
+| Project | Valid median / p95 ms | Invalid median / p95 ms | Repair median / p95 ms |
+| --- | ---: | ---: | ---: |
+| Formatter | 21.3 / 1572.3 | 11.2 / 12.5 | 20.7 / 21.4 |
+| Build tool | 51.0 / 1244.6 | 6.9 / 7.4 | 51.2 / 51.7 |
+| KV | 25.8 / 627.5 | 5.4 / 5.7 | 25.9 / 26.1 |
