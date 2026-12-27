@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts import check_release_evidence as evidence
+from scripts import check_release_evidence as evidence, ci_host_evidence
 
 
 def completed(**fields):
@@ -70,6 +70,36 @@ class ReleaseEvidenceTests(unittest.TestCase):
 
     def check(self):
         return evidence.check(self.repo, self.nightly, self.pr, self.checkouts, self.platforms)
+
+    def manual_runs(self):
+        for run in self.platforms.values():
+            run["headBranch"] = "dev"
+        return completed(workflowName="compiler correctness", event="workflow_dispatch",
+                         headSha=self.promotion, headBranch="dev",
+                         jobs=[completed(name=row["name"], steps=[
+                             completed(name="Run correctness phase"),
+                             completed(name="Preserve correctness evidence")])
+                             for row in self.pr["statusCheckRollup"]
+                             if row["workflowName"] == "compiler correctness"])
+
+    def test_host_refresh_requires_exact_manual_dev_revision_even_for_equal_trees(self):
+        linux = self.manual_runs()
+        self.assertEqual(ci_host_evidence.validate_runs(self.promotion, linux, self.platforms), [])
+        for field, value in (("headSha", self.nightly), ("event", "pull_request"), ("headBranch", "main")):
+            with self.subTest(field=field), patch.dict(self.platforms["Windows"], {field: value}):
+                with self.assertRaisesRegex(ValueError, "Windows: expected a manual dev run"):
+                    ci_host_evidence.validate_runs(self.promotion, linux, self.platforms)
+
+    def test_host_refresh_rejects_reuse_and_incomplete_full_runs(self):
+        linux = self.manual_runs()
+        phase = next(job for job in linux["jobs"] if job["name"].endswith(" / phase"))
+        phase["steps"][0]["conclusion"] = "skipped"
+        self.platforms["macOS"]["jobs"].pop()
+        self.platforms["Windows"]["jobs"] = [completed(name="focused (windows-latest)")]
+        with self.assertRaises(ValueError) as error:
+            ci_host_evidence.validate_runs(self.promotion, linux, self.platforms)
+        for expected in ("missing fresh results", "macOS full run: missing required", "Windows full run: missing required"):
+            self.assertIn(expected, str(error.exception))
 
     def test_different_commit_ids_can_cover_the_same_tree(self):
         report = self.check()
