@@ -50,6 +50,12 @@ left is yours to delete: if `OUT.part` is there already, the tool stops. It refu
 - The time of a file, its rights and its owner are not kept.
 - Dictionaries, the zlib format (RFC 1950) and methods other than deflate are not there.
 
+Compression and expansion each reuse a 64 KiB input buffer through
+`core:io_chunks`. The Linux file test compresses and expands 4 MiB and
+40 MiB inputs at level zero under the same 24 MiB address-space limit.
+It compares the restored bytes to the originals. The limit covers the
+whole tool process, including the codec and runtime.
+
 ## How it is made
 
 | File | Content |

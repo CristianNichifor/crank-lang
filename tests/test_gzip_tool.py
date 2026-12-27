@@ -1,4 +1,5 @@
 """applications/gzip_tool agrees with Python's gzip and zlib in both directions."""
+import filecmp
 import gzip
 from pathlib import Path
 import random
@@ -120,6 +121,23 @@ class GzipToolTests(unittest.TestCase):
             # Stored: 5 bytes for each block, 18 around them. Full blocks are never the last. No level may be larger.
             self.assertEqual(sizes[0], len(content) + 5 * (len(content) // BLOCK + 1) + 18, name)
             self.assertLessEqual(max(sizes), sizes[0], name)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("prlimit"), "needs Linux prlimit")
+    def test_file_round_trip_under_one_address_space_limit(self):
+        # The larger source and stored gzip both exceed the process address space.
+        chunk = bytes(range(256)) * 4096
+        command = ["prlimit", "--as=25165824:25165824", "--", self.folder / "native" / PROGRAM]
+        for size_mib in (4, 40):
+            with self.subTest(size_mib=size_mib):
+                source = self.root / "source"
+                with source.open("wb") as stream:
+                    for _ in range(size_mib):
+                        stream.write(chunk)
+                for args in (("compress", "--level", "0", "source", "packed.gz"),
+                             ("expand", "packed.gz", "restored")):
+                    run = subprocess.run([*command, *args], cwd=self.root, capture_output=True, timeout=120)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
+                self.assertTrue(filecmp.cmp(source, self.root / "restored", shallow=False))
 
     def test_the_tool_expands_what_python_packs(self):
         for name, content in contents():

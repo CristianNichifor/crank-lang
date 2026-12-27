@@ -29,12 +29,13 @@ printf 'put\tfruit\tpear\t\n' | outputs/sqlite_store/program shop.db batch
 | `batch` | Read tab-separated `put`, `delete`, and `drop` changes and apply them in one transaction |
 | `dump` | Write a batch that reproduces the stored data |
 
-A write initializes the file. The filename is relative to the working directory.
+A successful batch initializes its schema and commits its changes together. A single write also initializes the file.
+The filename is relative to the working directory.
 SQLite may create a journal beside it. Status 0 indicates success, 1 indicates at least
 one missing key in a lookup or a missing key or table in a single get, delete, or drop,
 and 2 indicates a failure. Reports go to standard error. A busy database fails immediately.
-A batch accepts a final line without a newline. Missing keys or tables in a batch delete
-or drop have no effect.
+A batch accepts a final line without a newline. Rejected input reports its line number and rolls back the batch.
+Missing keys or tables in a batch delete or drop have no effect.
 
 The table_store limits also apply here. Table names are 1 to 64 UTF-8 bytes, keys are 1 to
 512 bytes, and neither can contain ASCII control characters. Values may be empty and may

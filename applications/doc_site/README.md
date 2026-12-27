@@ -62,8 +62,8 @@ outputs/doc-site-index/program list outputs/doc-site.sqlite
 `refresh` maintains one source tree per database. Give it a database file path outside the source tree. Pages use the same
 Markdown parser, titles, anchors and directory walk as the site generator. Each refresh reads all visible Markdown
 files and compares their exact bytes with the indexed copies. It parses new and changed pages, removes vanished
-paths, and commits the updates together. A failed refresh preserves the previous index. A successful refresh writes
-nothing to standard output.
+paths, and commits the updates together. A failed refresh preserves the previous index. Unreadable pages and
+subdirectories are reported by source-relative path. A successful refresh writes nothing to standard output.
 
 `list` opens the database read-only and writes one JSON object per line, ordered by source-relative path. Each object
 contains `path`, `title` and `headings`. Each heading has a `level`, `id` and `text`, in document order. The database
