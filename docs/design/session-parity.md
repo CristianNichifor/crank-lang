@@ -89,6 +89,12 @@ The same comparison covers fallback for a cross-module deadline. Release
 builds retain the symbol names and omit the debugger map. The tests cover
 hosted Linux executables. Shared libraries remain outside build watch.
 
+The [Linux x86-64 unit run](https://github.com/CristianNichifor/crank-lang/actions/runs/52131080908)
+also exercised foreign bitcode replacement under ThinLTO. This option uses
+the ordinary compiler. Replacing only the bitcode with invalid input reports
+E321 and preserves the previous executable and receipt. After repair, the
+program output, generated C files and bitcode digest match a clean build.
+
 The editor test in `test_lsp_dependencies.py` opens an importer and its
 dependency, moves the declaration in memory and temporarily breaks its
 syntax. It moves the import and call during the error, repairs the dependency
