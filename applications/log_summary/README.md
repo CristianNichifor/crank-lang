@@ -33,7 +33,24 @@ error and the status is 1. `crank run` takes the file after `--`:
 
 [`core:lines`](../../docs/reference/lines.md) reads lines from any `Source`.
 `entry.crk` parses one and `main.crk` adds up and prints. `oracle.py` is the Python reference model, and
-`benchmarks/programs/log-summary/main.c` the C port it is measured against.
+the [C, Rust, Go and Zig ports](../../benchmarks/programs/log-summary) implement
+the same streaming contract.
+
+## Competitor comparison
+
+The [competitor workflow](../../.github/workflows/benchmark-competitors.yml)
+validates each native port and both Crank Wasm builds against the Python
+oracle before measuring. It checks every output byte and exit status on
+standard input, including malformed records, ties, signed durations and
+the 64 KiB boundary. Native validation also checks a file name containing
+a space, a missing file and excess arguments. Missing-file diagnostics
+vary by platform, but require a `log_summary:` prefix and status 1.
+
+Only the seeded stdin workloads of 500, 20,000 and 800,000 lines are timed.
+Each native sample includes startup, input, computation, formatting and
+exit. Compare the two Wasm guest times separately. Raw samples, build
+commands, source digests and CLI results are in the workflow artifacts.
+See the [CI guide](../../docs/guides/ci.md#competitor-benchmarks).
 
 ```sh
 python3 -m unittest tests.test_log_summary

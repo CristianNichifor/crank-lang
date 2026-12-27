@@ -32,8 +32,9 @@ def programs(report):
     lines = ['## Programs (benchmark_programs.py)', '',
              f'Native: process wall ms (startup included), rounds: {rounds}. '
              f'Wasm: guest ms in a fresh Node instance (startup, compile and instantiate excluded), {report["samples"]} rounds. '
-             'Medians; the two groups are not comparable. A ratio is the median of the per-round '
-             'ratios, with the middle half of them in brackets.', '']
+             'Each group uses its own clock. Each ratio is the median of the paired rounds. '
+             'Brackets show the middle half of individual ratios.', '']
+    intervals = []
     rows, ratio_rows, wasm_rows, build_rows = [], [], [], []
     for workload, entry in report['workloads'].items():
         for size, runners in entry['runtime'].items():
@@ -44,12 +45,25 @@ def programs(report):
                                                  for k in NATIVE if k != 'c')])
             wasm_rows.append([workload, size, *(ms(get(k, 'guest_ms')) for k in WASM),
                               paired(*(samples(k, 'guest_ms') for k in WASM))])
+            if 'paired' in entry:
+                def interval(key):
+                    record = entry['paired'][size].get(key)
+                    if record is None:
+                        return '—'
+                    low, high = record['interval95']
+                    return f'{low:.3f}–{high:.3f}'
+                intervals.append([workload, size, *(interval(k) for k in NATIVE if k != 'c'), interval('direct-wasm')])
         build = entry['build']
         build_rows.append([workload, *(ms(build.get(k + '_full_command', {}).get('median_ms'))
                                        for k in ('unified-release', 'direct-wasm', 'clang-wasm', *NATIVE[1:]))])
     lines += table(['Workload', 'Size', *NATIVE], rows)
     lines += table(['Workload', 'Size', *(f'{k} / c' for k in NATIVE if k != 'c')], ratio_rows)
     lines += table(['Workload', 'Size', 'Direct Wasm guest', 'Clang Wasm guest', 'Direct/Clang'], wasm_rows)
+    if intervals:
+        lines += ['## Approximate 95% bootstrap intervals for the median paired ratios', '',
+                  'These intervals describe the sampled rounds on this runner. '
+                  'Few Wasm rounds limit precision. Repeat on a quiet host before claiming a win.', '']
+        lines += table(['Workload', 'Size', *(f'{k} / c' for k in NATIVE if k != 'c'), 'Direct/Clang'], intervals)
     lines += ['Full build command ms (warm caches):', '']
     lines += table(['Workload', 'unified-release', 'direct-wasm', 'clang-wasm', *NATIVE[1:]], build_rows)
     return lines

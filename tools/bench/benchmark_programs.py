@@ -34,12 +34,12 @@ SOURCES = {'expressions': 'expression-evaluator', 'packets': 'packet-report'}
 # experiments (scalar locals, error results) iterate.
 STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'word-count',
             'json': 'json', 'sort': 'sort', 'group-by': 'group-by'}
-WORKLOADS = {**SOURCES, **STANDARD}
 # Library workloads: count-gated (bench_changed.py) against a C port only; no
 # Rust, Go or Zig port, so the competitor run leaves them out.
 LIBRARY = {'identifier-intern': 'identifier-intern', 'split-once': 'split-once'}
-# Applications measured here, with a C port only, by their directory.
+# Each application has a C port. Only log-summary also has Rust, Go and Zig ports.
 APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check', 'kv': 'kv'}
+WORKLOADS = {**SOURCES, **STANDARD, 'log-summary': APPLICATIONS['log-summary']}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
 PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random', 'split-once', 'random-fill', 'reading-queue'}
@@ -59,6 +59,7 @@ SIZES = ('small', 'medium', 'large')
 # Rounds of the native runs per size; Wasm, with a Node process each, takes --samples.
 NATIVE_ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 SEED = 173205
+BOOTSTRAP = 2000
 NODE_FLAGS = ['--no-wasm-lazy-compilation']
 
 
@@ -981,6 +982,37 @@ def execute(dest, key, case, tools):
     return {'status': status, 'stdout': stdout.decode('ascii')}, times
 
 
+def validate_log_cli(dest, commands, sample):
+    """Check file selection and error exits outside the timed stdin runs."""
+    path = 'service log.txt'
+    cases = (
+        Case('named-file', b'ignored', sample.stdout, args=(path,), files=((path, sample.data),)),
+        Case('missing-file', b'', b'', status=1, args=('missing',)),
+        Case('usage', b'', b'', status=1, args=(path, path), files=((path, sample.data),)),
+    )
+    checks = {}
+    for case in cases:
+        results = {}
+        for key in commands:
+            if key in WASM:
+                continue  # The Wasm driver supplies stdin only.
+            run = run_case([artifact(dest, key)], case, timeout=30)
+            check_outcome(case, run.returncode, run.stdout, key)
+            # Platform and language runtimes spell OS errors differently.
+            if case.name == 'missing-file':
+                valid = (run.stderr.startswith(b'log_summary: ') and
+                         bool(run.stderr.removeprefix(b'log_summary: ').strip()) and b'usage:' not in run.stderr)
+            elif case.name == 'usage':
+                valid = run.stderr.strip() == b'log_summary: usage: log_summary [FILE]'
+            else:
+                valid = not run.stderr
+            if not valid:
+                raise ValueError(f'{key}/{case.name}: unexpected stderr {run.stderr[:400]!r}')
+            results[key] = {'status': run.returncode, 'stderr': run.stderr.decode(errors='replace')}
+        checks[case.name] = {'input': case.metadata(), 'results': results}
+    return checks
+
+
 def summarize(values):
     return {'median_ms': statistics.median(values), 'samples_ms': values}
 
@@ -1004,14 +1036,43 @@ def round_orders(runners, rounds, seed):
         yield tuple(order)
 
 
-def runtimes(dest, cases, tools, samples):
+def paired(base, candidate, seed):
+    """Per-round candidate/base ratios, their median and a seeded bootstrap 95% interval of it."""
+    if len(base) != len(candidate) or not base:
+        raise ValueError(f'paired samples need equal, nonzero counts, got {len(base)} and {len(candidate)}')
+    ratios = [c / b for b, c in zip(base, candidate)]
+    rng = random.Random(seed)
+    medians = sorted(statistics.median(rng.choices(ratios, k=len(ratios))) for _ in range(BOOTSTRAP))
+    return {'ratios': ratios, 'median_ratio': statistics.median(ratios),
+            'interval95': [medians[int(BOOTSTRAP * 0.025)], medians[int(BOOTSTRAP * 0.975) - 1]],
+            'min_ratio': min(ratios), 'max_ratio': max(ratios),
+            'candidate_faster_rounds': sum(ratio < 1 for ratio in ratios)}
+
+
+def paired_timings(workload, timings):
+    """Keep process and guest comparisons separate and resample whole rounds."""
+    result = {}
+    for size, runners in timings.items():
+        comparisons = {}
+        for key, metrics in runners.items():
+            if key in ('c', 'clang-wasm'):
+                continue
+            reference, metric = ('clang-wasm', 'guest_ms') if key in WASM else ('c', 'process_ms')
+            seed = f'{SEED}/{workload}/{size}/{reference}'
+            comparisons[key] = {'reference': reference, 'metric': metric, 'seed': seed,
+                                **paired(runners[reference][metric]['samples_ms'], metrics[metric]['samples_ms'], seed)}
+        result[size] = comparisons
+    return result
+
+
+def runtimes(dest, cases, tools, samples, *, orders=None):
     """Time one size and one kind of runner at a time.
 
     All sizes and runners used to share one order from one fixed seed, so every
     report had the same jobs before each program. On one Xeon that order put json
     at 1.17x to 1.28x C in four tries; large runs alone gave 1.08x. Now only
     runs of the same size and kind compete, in orders of each workload's own,
-    and the first run is not measured.
+    and every runner gets an unmeasured run first.
     """
     native = (*NATIVE, *(('zig',) if tools['zig'] else ()))
     records = {case.name: {key: {} for key in (*native, *WASM)} for case in cases if case.name in SIZES}
@@ -1019,8 +1080,12 @@ def runtimes(dest, cases, tools, samples):
         if case.name not in SIZES:
             continue
         for runners, rounds in ((native, NATIVE_ROUNDS[case.name]), (WASM, samples)):
-            execute(dest, runners[0], case, tools)
+            for key in runners:
+                execute(dest, key, case, tools)
             for order in round_orders(runners, rounds, f'{SEED}/{dest.name}/{case.name}/{runners[0]}'):
+                if orders is not None:
+                    group = 'wasm' if runners == WASM else 'native'
+                    orders.setdefault(case.name, {}).setdefault(group, []).append(order)
                 for key in order:
                     _, metrics = execute(dest, key, case, tools)
                     for name, value in metrics.items():
@@ -1085,13 +1150,17 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
     dest.mkdir(parents=True, exist_ok=True)
     inputs = {k: GENERATORS[k]() for k in workloads}
     sources = [source_path(k) for k in workloads]
+    if 'log-summary' in workloads:
+        app = source_path('log-summary').parent
+        sources += [app / 'entry.crk', app / 'oracle.py']
     sources += [ROOT / 'benchmarks/programs' / k / ('main.' + ext)
                 for k in workloads for ext in ('c', 'rs', 'go')]
     if tools['zig']:
         sources += [ROOT / 'benchmarks/programs' / k / 'main.zig' for k in workloads]
     sources += [ROOT / 'crank.py', Path(__file__).resolve(), *(ROOT / 'crank_lang').rglob('*.py')]
-    sources += list((ROOT / 'core').rglob('*.crk'))
-    sources += [ROOT / f for f in ('tools/bench/benchmark_programs_wasm.mjs', 'runtime/js/wasm-runtime.mjs', 'runtime/c/c_runtime.h')]
+    for folder, pattern in (('core', '*.crk'), ('base', '*.crk'), ('runtime/c', '*.h'), ('runtime/js', '*.mjs')):
+        sources.extend((ROOT / folder).rglob(pattern))
+    sources.append(ROOT / 'tools/bench/benchmark_programs_wasm.mjs')
     hashes = file_hashes(sources)
     datasets = {k: {c.name: c.metadata() for c in cases} for k, cases in inputs.items()}
     manifest = dest / 'validation.json'
@@ -1111,12 +1180,16 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
             source = source_path(workload)
             for case in cases:
                 if interpreted(workload, case):
-                    result = command([sys.executable, ROOT / 'crank', 'run', source, '--steps', '200000'],
+                    steps = '2000000' if workload == 'log-summary' else '200000'
+                    result = command([sys.executable, ROOT / 'crank', 'run', source, '--steps', steps],
                                      data=case.data, check=False)
                     check_outcome(case, result.returncode, result.stdout, 'interpreter')
                     interpreter_checks[case.name] = {'status': result.returncode, 'stdout': result.stdout.decode('ascii')}
             report['workloads'][workload] = {'commands': commands, 'checks': checks, 'interpreter': interpreter_checks,
                                              'artifacts': artifact_inventory(base, commands)}
+            if workload == 'log-summary':
+                sample = next(case for case in cases if case.name == 'medium')
+                report['workloads'][workload]['native_cli'] = validate_log_cli(base, commands, sample)
             print(f'{workload}: {len(cases)*len(commands)} compiled and {len(interpreter_checks)} interpreter checks passed', flush=True)
         report['complete'] = True
         write_json(manifest, report)
@@ -1138,13 +1211,17 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
     report['methodology'] = {
         'cache_state': 'Validation precedes measurement. OS cache uncontrolled. Go and Zig use persistent per-output build caches. No cache eviction.',
         'native': 'Fresh process per invocation; same input pipe and captured stdout/status. Includes startup, reading, computation, formatting, exit.',
-        'wasm': 'Fresh Node process, module and instance. Input preloaded before compilation. Guest time includes synchronous host byte copies and formatting. No deliberate guest warmup.',
+        'wasm': 'Fresh Node process, module and instance. Input preloaded before compilation. Guest time includes synchronous host byte copies and formatting. First guest invocation on each instance.',
         'build': 'First two in-process stages omit output writes. Direct artifact API starts at typed IR. Full commands include process startup and normal artifact writes; native Unified produces executable and shared library. Go/Zig cache hits may reuse compiled work.',
-        'order': 'One size at a time, native and Wasm apart, after one unmeasured run. A new seeded order each round; sample i of every runner is round i. Runtime samples finish before any timed build command.',
+        'paired': f'Per-round ratios to native C or Clang Wasm, median and percentile 95% interval from {BOOTSTRAP} seeded bootstrap resamples of the rounds. Shared-runner estimates only.',
+        'order': 'One size at a time, native and Wasm apart, after one unmeasured run per runner. A new seeded order each round; sample i of every runner is round i. Runtime samples finish before any timed build command.',
     }
     for workload, cases in inputs.items():
-        report['workloads'][workload]['runtime'] = runtimes(dest / workload, cases, tools, samples)
+        entry = report['workloads'][workload]
+        entry['orders'] = {}
+        entry['runtime'] = runtimes(dest / workload, cases, tools, samples, orders=entry['orders'])
     for workload, entry in report['workloads'].items():
+        entry['paired'] = paired_timings(workload, entry['runtime'])
         timed_dir = dest / 'build-timing' / workload
         entry['build_commands'] = {key: args for key, args in build_commands(workload, timed_dir, tools).items()
                                    if key != 'unified-debug'}

@@ -13,6 +13,12 @@ on:
       - tools/bench/benchmark_competitor_ports.py
       - tests/test_competitor_ports.py
       - benchmarks/programs/hash-mix/**
+      - benchmarks/programs/log-summary/**
+      - applications/log_summary/*.crk
+      - applications/log_summary/oracle.py
+      - tools/bench/benchmark_programs.py
+      - tools/bench/benchmark_programs_wasm.mjs
+      - tests/test_program_benchmarks.py
 permissions: { contents: read }
 concurrency:
   group: benchmark-competitors-${{ github.ref }}
@@ -49,10 +55,9 @@ jobs:
           path: ${{ runner.temp }}/ports/
           if-no-files-found: error
   bench:
-    if: github.event_name != 'pull_request'
     name: competitor benchmarks (x64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 65
     env:
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -76,27 +81,30 @@ jobs:
         run: bash scripts/ci_bootstrap.sh
       # Each benchmark step runs even if an earlier one failed, so the summary
       # reports whatever finished.
-      - name: Programs (all standard workloads)
+      - name: Programs (standard workloads and log summary)
         if: ${{ !cancelled() }}
-        timeout-minutes: 25
+        timeout-minutes: 35
         run: |
+          zig version
           python tools/bench/benchmark_programs.py validate --output "$RUNNER_TEMP/bench/programs"
           python tools/bench/benchmark_programs.py measure --output "$RUNNER_TEMP/bench/programs" --samples 5
       - name: Config arena
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         timeout-minutes: 12
         run: python tools/bench/benchmark_config_arena.py measure --output-dir "$RUNNER_TEMP/bench/arena" --samples 3
       - name: Zig build times
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         timeout-minutes: 14
         run: python scripts/ci_zig_build_times.py --output "$RUNNER_TEMP/bench/zig" --cold-samples 1 --warm-samples 2
       - name: Write summary
         if: ${{ !cancelled() }}
         run: |
+          extra=()
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            extra=(--arena "$RUNNER_TEMP/bench/arena/raw.json" --zig "$RUNNER_TEMP/bench/zig/zig-build-times.md")
+          fi
           python scripts/ci_competitor_summary.py --commit "$GITHUB_SHA" \
-            --programs "$RUNNER_TEMP/bench/programs/report.json" \
-            --arena "$RUNNER_TEMP/bench/arena/raw.json" \
-            --zig "$RUNNER_TEMP/bench/zig/zig-build-times.md" \
+            --programs "$RUNNER_TEMP/bench/programs/report.json" "${extra[@]}" \
             --output "$RUNNER_TEMP/bench/summary.md"
           cat "$RUNNER_TEMP/bench/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload reports
