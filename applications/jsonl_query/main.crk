@@ -1,0 +1,213 @@
+module applications.jsonl_query.main
+
+import "core:format"
+import "core:fs"
+import "core:host" as system
+import "core:io"
+import "core:json"
+import "core:lines"
+import "core:option"
+import "core:utf8"
+
+const LINE_CAPACITY: usize = 65536
+
+error Failure {
+    include format.Error,
+    include lines.Error,
+    include system.Error,
+    include utf8.Error,
+    Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]",
+    CountOverflow = "line count exceeds u64",
+}
+
+type Query { field: []u8, value: []u8, project: []u8, file: []u8 }
+type Selection { matched: bool, raw: []u8 }
+type Counts { lines: u64, matched: u64, emitted: u64, errors: u64 }
+
+fn query(arguments: []u8) -> Failure!Query {
+    mut ends = [4]usize { repeat 0 }
+    mut count: usize = 0
+    for i in 0..arguments.len {
+        if arguments[i] == 0 {
+            if count == ends.len { fail Failure.Usage }
+            ends[count] = i
+            count += 1
+        }
+    }
+    if count < 3 or ends[count - 1] + 1 != arguments.len { fail Failure.Usage }
+    let field = arguments[0..ends[0]]
+    let value = arguments[ends[0] + 1..ends[1]]
+    let project = arguments[ends[1] + 1..ends[2]]
+    try utf8.validate(field)
+    try utf8.validate(value)
+    try utf8.validate(project)
+    let rest = ends[2] + 1
+    mut file = arguments[rest..rest]
+    if count == 4 {
+        file = arguments[rest..ends[3]]
+        if file.len == 0 { fail Failure.Usage }
+    }
+    return Query { field, value, project, file }
+}
+
+fn matches(data: []u8, field: []u8, expected: []u8, decoded: mut []u8) -> json.Error!bool {
+    match try json.lookup(data, field) {
+        option.Option.Some(value) {
+            if value.kind != json.Kind.String { return false }
+            let size = try json.decode_string(value.raw, mut decoded)
+            return decoded[0..size] == expected
+        }
+        option.Option.None { return false }
+    }
+}
+
+fn select(data: []u8, q: Query, decoded: mut []u8) -> json.Error!Selection {
+    if try matches(data, q.field, q.value, mut decoded) {
+        match try json.lookup(data, q.project) {
+            option.Option.Some(value) {
+                let raw: []u8 = value.raw
+                return Selection { matched: true, raw }
+            }
+            option.Option.None { return Selection { matched: true, raw: data[0..0] } }
+        }
+    }
+    return Selection { matched: false, raw: data[0..0] }
+}
+
+fn report(error_output: ref system.Stream, number: u64, message: str) -> Failure!void {
+    mut row = [128]u8 { repeat 0 }
+    mut out = format.Writer { out: row[0..], used: 0 }
+    try format.text(mut out, "jsonl_query: line ")
+    try format.decimal_u64(mut out, number)
+    try format.text(mut out, ": ")
+    try format.text(mut out, message)
+    try format.byte(mut out, '\n')
+    try io.write_stream(error_output, row[0..out.used])
+}
+
+fn report_counts(output: ref system.Stream, counts: ref Counts) -> Failure!void {
+    mut row = [128]u8 { repeat 0 }
+    mut out = format.Writer { out: row[0..], used: 0 }
+    try format.text(mut out, "lines=")
+    try format.decimal_u64(mut out, counts.lines)
+    try format.text(mut out, " matched=")
+    try format.decimal_u64(mut out, counts.matched)
+    try format.text(mut out, " emitted=")
+    try format.decimal_u64(mut out, counts.emitted)
+    try format.text(mut out, " errors=")
+    try format.decimal_u64(mut out, counts.errors)
+    try format.byte(mut out, '\n')
+    try io.write_stream(output, row[0..out.used])
+}
+
+fn scan(comptime S: Type, input: mut S, output: ref system.Stream, errors: ref system.Stream,
+    q: Query, reader: mut lines.Reader, decoded: mut []u8) -> Failure!Counts where S: lines.Source {
+    mut counts = Counts { lines: 0, matched: 0, emitted: 0, errors: 0 }
+    while true {
+        let next = try lines.next_line(mut reader, mut input)
+        match next { lines.Next.End { return counts } _ {} }
+        if counts.lines == 18446744073709551615 { fail Failure.CountOverflow }
+        counts.lines += 1
+        match next {
+            lines.Next.Line { start, end } {
+                let selection = select(lines.line_bytes(ref reader, start, end), q, mut decoded) catch |why| {
+                    counts.errors += 1
+                    try report(errors, counts.lines, error_message(why))
+                    continue
+                }
+                if selection.matched { counts.matched += 1 }
+                if selection.raw.len > 0 {
+                    try io.write_stream(output, selection.raw)
+                    try io.write_stream(output, "\n")
+                    counts.emitted += 1
+                }
+            }
+            lines.Next.TooLong {
+                counts.errors += 1
+                try report(errors, counts.lines, "record exceeds 65535 bytes")
+            }
+            lines.Next.End {}
+        }
+    }
+}
+
+fn scan_file(host: ref system.Host, q: Query, reader: mut lines.Reader, decoded: mut []u8) -> Failure!Counts {
+    mut file = try fs.open_path(host.anywhere, q.file)
+    defer fs.discard(move file)
+    return scan(mut file, host.stdout, host.stderr, q, mut reader, mut decoded)
+}
+
+fn run(host: mut system.Host) -> Failure!i32 {
+    mut heap = system_allocator()
+    let arguments = try os.args(host, mut heap)
+    if view(arguments) == view("--help\x00") or view(arguments) == view("-h\x00") {
+        try io.write_stream(host.stdout, view(error_message(Failure.Usage)))
+        try io.write_stream(host.stdout, "\n")
+        return 0
+    }
+    let q = try query(arguments)
+    mut reader = try lines.reader(mut heap, LINE_CAPACITY)
+    mut decoded = try buffer.fill(mut heap, LINE_CAPACITY, 0 as u8)
+    mut counts = Counts { lines: 0, matched: 0, emitted: 0, errors: 0 }
+    if q.file.len == 0 or q.file == view("-") {
+        counts = try scan(mut host.stdin, host.stdout, host.stderr, q, mut reader, mut decoded)
+    } else {
+        counts = try scan_file(host, q, mut reader, mut decoded)
+    }
+    try report_counts(host.stderr, ref counts)
+    if counts.errors > 0 { return 1 }
+    return 0
+}
+
+fn main(host: system.Host) -> i32 {
+    mut own = move host
+    return run(mut own) catch |why| {
+        io.write_stream(own.stderr, "jsonl_query: ") catch {}
+        io.write_stream(own.stderr, view(error_message(why))) catch {}
+        io.write_stream(own.stderr, "\n") catch {}
+        return 2
+    }
+}
+
+test "arguments retain empty fields and strings" {
+    let q = try query("kind\x00\x00\x00-\x00")
+    assert_equal(q.field, view("kind"))
+    assert_equal(q.value.len, 0)
+    assert_equal(q.project.len, 0)
+    assert_equal(q.file, view("-"))
+    query("kind\x00x\x00") catch |why| {
+        assert_equal(why, Failure.Usage)
+        return
+    }
+    assert(false)
+}
+
+test "escaped names and strings match, projected JSON keeps its spelling" {
+    let q = try query("kind\x00yes\x00result\x00")
+    mut decoded = [16]u8 { repeat 0 }
+    let selected = try select("{\"k\\u0069nd\":\"y\\u0065s\",\"result\": [1, null] }", q, mut decoded)
+    assert(selected.matched)
+    assert_equal(selected.raw, view("[1, null]"))
+}
+
+test "missing projection differs from null and non-string filters do not match" {
+    let q = try query("kind\x00true\x00result\x00")
+    mut decoded = [16]u8 { repeat 0 }
+    let absent = try select("{\"kind\":\"true\"}", q, mut decoded)
+    assert(absent.matched)
+    assert_equal(absent.raw.len, 0)
+    let explicit = try select("{\"kind\":\"true\",\"result\":null}", q, mut decoded)
+    assert_equal(explicit.raw, view("null"))
+    let flag = try select("{\"kind\":true,\"result\":null}", q, mut decoded)
+    assert(!flag.matched)
+}
+
+test "a nonmatching record still validates its suffix" {
+    let q = try query("kind\x00yes\x00result\x00")
+    mut decoded = [16]u8 { repeat 0 }
+    select("{\"kind\":\"no\",\"result\":]}", q, mut decoded) catch |why| {
+        assert_equal(why, json.Error.InvalidSyntax)
+        return
+    }
+    assert(false)
+}

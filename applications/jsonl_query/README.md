@@ -1,0 +1,55 @@
+# Query JSON Lines
+
+`jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]` reads one JSON
+object per line. It selects objects whose top-level filter field is a JSON
+string equal to the supplied UTF-8 argument, then emits the top-level output
+field as one JSON value per line. String comparison is case-sensitive and
+decodes JSON escapes without normalizing Unicode. If a key appears twice, its
+first occurrence wins.
+
+Build the CLI from the repository root:
+
+```sh
+./crank build applications/jsonl_query/main.crk --target native -o outputs/jsonl_query
+printf '%s\n' '{"kind":"ok","id":7}' '{"kind":"skip","id":8}' '{"kind":"ok","id":null}' |
+    outputs/jsonl_query/program kind ok id
+```
+
+Stdout contains two JSON values:
+
+```text
+7
+null
+```
+
+Stderr reports `lines=3 matched=2 emitted=2 errors=0`. Use a filename as the
+last argument to read a file:
+
+```sh
+printf '%s\n' '{"kind":"ok","data":{"x":1}}' > records.jsonl
+outputs/jsonl_query/program kind ok data records.jsonl
+```
+
+This emits `{"x":1}`. An absent output field increments `matched` but
+emits nothing. The projected value keeps its original spelling, including
+quotes around strings. An absent filter field or a filter field of any other
+JSON type never matches. Use `--help` for the command syntax.
+
+Every physical line counts, including blank lines, so a blank line is a
+record error. CRLF and a final line without LF are accepted. Each line can
+contain up to 65,535 bytes before its LF, counting any CR. The program
+reports malformed JSON, non-object records and overlong lines on stderr with
+one-based line numbers. It resumes at the following line. The line reader
+and string decoding each use a reusable 64 KiB buffer. JSON validation
+applies the nesting limit of `core:json`. Output is written as each matching
+record is read, and a slow consumer can delay the next read.
+
+Exit status is 0 for a clean stream, 1 if any records were invalid, or 2 for
+a usage or I/O error. Results already written to stdout can be used after a
+record error. The summary is printed after normal EOF.
+
+```sh
+./crank fmt --check applications/jsonl_query/main.crk
+./crank test applications/jsonl_query/main.crk --backend all
+python3 -m unittest discover -s tests -p test_jsonl_query.py
+```
