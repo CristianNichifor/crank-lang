@@ -732,9 +732,7 @@ declared `const uint8_t *`.
   backends.
 - `until(data, byte, from)` is the view of `data` from `from` up to the next
   `byte`, without it, or to the end when there is none; it is empty when `from`
-  is past the end. It walks `os.args`, where each argument ends with a NUL:
-  read `bytes.until(arguments, 0, start)` while `start < arguments.len`, then
-  add the length of the argument and 1 to `start`.
+  is past the end.
 - `until_any(data, set, from)` is the same up to the next byte that is one of the
   bytes in `set: []u8`, and `while_any(data, set, from)` the view of `data` from
   `from` on as long as its bytes are in `set`. Both are empty when `from` is past
@@ -754,6 +752,11 @@ declared `const uint8_t *`.
 - `split(data, separator)` is a value that `for` walks, bound to a name first:
   each part is a view of `data`, and `n` separators give `n + 1` parts, some
   of which may be empty.
+- `split_terminated(data, terminator)` yields one borrowed view per terminator
+  and a final view if bytes remain. Empty input yields no views. A leading
+  terminator or adjacent terminators preserve empty fields. For example,
+  `bytes.split_terminated(arguments, 0)` walks the NUL-terminated arguments
+  from `os.args` without adding another argument at the end.
 - `split_once(data, separator)` gives `Option(bytes.SplitPair)`. Its `Some`
   payload holds two read-only views, `left` before the first matching byte and
   `right` after it. Either view may be empty, and later separators stay in
