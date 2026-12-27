@@ -42,7 +42,7 @@ lowest turn in brackets):
 | System | Mechanism | Note |
 | --- | --- | --- |
 | Linux, first | `epoll`, level-triggered | goes round the ready connections when the list is short (read: epoll_wait(2); measured: 5,000 ready, a list of 50, each reported once in 100 calls) |
-| macOS, second | `kqueue`, level-triggered | not tried, not looked up again |
+| macOS, second | `kqueue`, level-triggered | [S3 decision draft](macos-server-decision.md), awaiting review and host measurements |
 | Windows, third | `ProcessSocketNotifications`, level-triggered | needs [build 20348](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-processsocketnotifications) (read). Older systems keep `WSAPoll` and at most 512 places. A registration must be gone before its socket is closed |
 
 Level-triggered, because edge-triggered turns one forgotten read into a client that hangs for ever. Interest changes only when a client
@@ -321,7 +321,7 @@ Pull requests test 1,000 connections, a nightly run 5,000, both with sanitizers.
 | --- | --- | --- | --- |
 | S1 | `core:server` on Linux: table, epoll, deadlines, stop signal, `finish`, `address`; launcher limits | L | yes: one program holds 5,000 clients and ends cleanly |
 | S2 | The HTTP service on it: no scan over all clients, one budget for requests; `--max-per-address` | M | the first real server; then `core:listener` shrinks |
-| S3 | macOS with `kqueue` | M | |
+| S3 | [macOS with `kqueue`](macos-server-decision.md) | M | awaiting owner review |
 | S4 | `--processes N` | S | several cores for services without shared data |
 | S5 | Windows | L | |
 | S6 | Keyed map, K1 to K3 of its own design | M | more than 500 items |

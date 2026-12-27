@@ -20,7 +20,7 @@ from crank_lang.frontend.error_handlers import _TEXT_NAMING_KINDS, TEXT_INTRINSI
 from crank_lang.frontend.frontend import Fault, Node, clone_ast
 from crank_lang.incremental.module_store import ModuleStore
 from crank_lang.incremental.module_unit import ModuleUnit, WholeProgram
-from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex
+from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex, _IMPORT_LIST
 from crank_lang.tooling.lsp_store import BufferStore, NeedsWhole
 
 
@@ -49,6 +49,7 @@ class Declarations:
         self.keys = [places[start] for start in self.starts]
         self.where = {key: None if self.keys.count(key) > 1 else number for number, key in enumerate(self.keys)}
         self.indexed, self.shown = {}, {}
+        self.has_import_list = _IMPORT_LIST.search(text) is not None
 
     def index(self, form):
         """A SymbolIndex with the declarations alone."""
@@ -304,7 +305,10 @@ class IndexStore:
         if faulty != store.entry: below(store.modules[store.entry].reach)
         one(store.entry)
         self.sound = {file: held for file, held in self.sound.items() if file in declarations}
-        self.joined = {file: held for file, held in self.joined.items() if file in declarations}
+        # A query may skip this file, so discard its previous declaration
+        # forms here instead of waiting for the next join to replace them.
+        self.joined = {file: held for file, held in self.joined.items()
+                       if file in declarations and held[1] is declarations[file]}
         form = GENERIC if any(held.generic for held in checked) else PLAIN
         # Without generic types a fault anywhere, or a text function that is not in use, changes what the end of the check does.
         if form == PLAIN and (found is not None or self.texts): raise NeedsWhole
@@ -362,6 +366,10 @@ class ModuleIndex(SymbolIndex):
         if self._named is None: self._named = Server._importable(self.nodes())
         return self._named
 
+    def _may_list_imports(self, file):
+        own = self._declarations.get(file)
+        return own is None or own.has_import_list or own.text != self.sources[file]
+
     def _of(self, file):
         if file not in self._files:
             own = self._declarations.get(file)
@@ -371,7 +379,8 @@ class ModuleIndex(SymbolIndex):
                 held = self._joined[file] = lists, own, _join(lists, own.starts if own else ())
             items, mixed = held[2]
             imports = SymbolIndex(self.sources)
-            Server._index_import_lists(file, self._named_nodes(), imports)
+            if self._may_list_imports(file):
+                Server._index_import_lists(file, self._named_nodes(), imports)
             declared = own.index(self._form).occurrences.get(file, ()) if own else ()
             included = [item for part in self._parts for item in part.included[self._form].get(file, ())]
             self._files[file] = [*items, *declared, *included, *imports.occurrences.get(file, ())], mixed
@@ -388,8 +397,17 @@ class ModuleIndex(SymbolIndex):
         if len({*found, *copies}) > 1: raise NeedsWhole(self.later)
         return copies[0]
 
-    def uses(self):
+    def uses(self, declaring_file=None):
+        # The checker records every resolved target in Part.reads, including
+        # generic copies in another file. Declarations and included variants
+        # point at themselves. Import lists are resolved separately in _of.
+        if declaring_file is not None:
+            candidates = {declaring_file}
+            for part in self._parts:
+                candidates.update(part.reads.get(declaring_file, ()))
         for file in self.sources:
+            if declaring_file is not None and file not in candidates and not self._may_list_imports(file):
+                continue
             items, mixed = self._of(file)
             if items or mixed: yield file, [*items, *mixed]
 

@@ -137,6 +137,19 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
         self.assertIn("original: the warnings of request cold are not those of the ordinary check", found["failures"])
         self.assertIn("body: the warnings of request body are not those of the ordinary check", found["failures"])
 
+    def test_profile_summary_groups_exclusive_cost_per_direction(self):
+        def event(phase, ms):
+            return {"phase": phase, "exclusive_ns": ms * 1_000_000, "inclusive_ns": 99_000_000}
+
+        run = {"passes": {"leaf.crk": [
+            {"direction": "new", "events": [event("check", 3), event("emit", 4), event("check", 2)]},
+            {"direction": "old", "events": [event("emit", 1)]},
+        ]}}
+        lines = bench.describe_passes({"projects": {"small": {"candidate": [run]}}})
+        self.assertIn("| small | candidate | 1 | leaf.crk | edit | check 5.0, emit 4.0 |", lines)
+        self.assertIn("| small | candidate | 1 | leaf.crk | undo | emit 1.0 |", lines)
+        self.assertFalse(bench.describe_passes({"projects": {"small": {"candidate": [{}]}}}))
+
     def test_two_trees_and_the_written_samples(self):
         printed, path = io.StringIO(), self.folder / "out/report.json"
         with patch.object(bench, "PROJECTS", {"small": small}), contextlib.redirect_stdout(printed):

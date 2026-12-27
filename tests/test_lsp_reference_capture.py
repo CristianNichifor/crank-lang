@@ -96,3 +96,39 @@ class ReferenceCaptureTests(unittest.TestCase):
         with self.observe_rechecks() as rechecked:
             self.assertEqual(self.references(self.server, 1), self.references(self.fresh, 1))
         self.assertIn(self.library, rechecked)
+
+    def test_skip_unrelated_joins_and_revisit_import_lists_after_disk_edit(self):
+        helper = self.root / "helper.crk"
+        helper.write_text("pub fn unrelated() -> i32 { return 3 }\n")
+        self.checks.write_text('import "project:helper"\nimport "project:library" as lib\n'
+                               "fn use_number() -> i32 { return lib.answer() + helper.unrelated() }\n")
+        # No import list needs a program-wide lookup. The helper is checked
+        # and its body indexed, but none of its occurrences target library.
+        with patch.object(Server, "_importable", wraps=Server._importable) as lookup:
+            for _ in range(2):
+                self.assertEqual(len(self.references(self.server, 2)), 2)
+            lookup.assert_not_called()
+        store = self.server.reference_stores.held[str(self.checks)][0]
+        self.assertIn(str(helper), store.index.sound)
+        self.assertNotIn(str(helper), store.index.joined)
+        self.assertIn(str(self.checks), store.index.joined)
+
+        # The imported name is a reference even without a call in the helper.
+        helper.write_text("import library.{answer}\npub fn unrelated() -> i32 { return 3 }\n")
+        expected = self.references(self.fresh, 2)
+        self.assertEqual(len(expected), 3)
+        self.assertEqual(self.references(self.server, 2), expected)
+        self.assertIn(str(helper), store.index.joined)
+
+    def test_selecting_by_target_file_preserves_every_resolved_occurrence(self):
+        for edit in (1, 2):
+            self.move(edit)
+            self.assertEqual(self.references(self.server, edit), self.references(self.fresh, edit))
+            index = self.server._importer_references(str(self.checks)).index
+
+            def targeting(occurrences, file):
+                return [(path, start, end, site) for path, items in occurrences for start, end, _, site in items
+                        if site is not None and site[0] == file]
+
+            for file in index.sources:
+                self.assertEqual(targeting(index.uses(file), file), targeting(index.uses(), file))

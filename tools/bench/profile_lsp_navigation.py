@@ -12,6 +12,9 @@ so reports from different checkouts can be compared. For unopened importers,
 setup includes discovery, source reads and initial parsing. Checking includes
 validation and rechecking after setup. Index time covers IndexStore.index.
 The remaining module time includes store selection and assembling the answer.
+After the final edit, five unchanged request pairs isolate warm lookup costs.
+The first pair remains in unchanged, followed by repeated_unchanged. Each
+median and range in unchanged_summary includes all five pairs.
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+from statistics import median
 import sys
 import tempfile
 from time import perf_counter_ns
@@ -149,7 +153,23 @@ class NavigationServer(Server):
         }
 
 
-def profile_project(workload, edited_name, anchor, repeated_edits=3, *, server_factory=NavigationServer):
+def unchanged_summary(samples):
+    def stats(values):
+        return {"min": min(values), "median": median(values), "max": max(values)}
+
+    summary = {}
+    for request in ("definition", "references"):
+        rows = [sample[request] for sample in samples]
+        summary[request] = {key: stats([row[key] for row in rows])
+                            for key in ("total_ms", "workspace_scan_ms", "lookup_ms")}
+        summary[request]["module_ms"] = stats([row["module_analysis"]["ms"] for row in rows])
+    return summary
+
+
+def profile_project(workload, edited_name, anchor, repeated_edits=3, *, server_factory=NavigationServer,
+                    unchanged_samples=5):
+    if unchanged_samples < 1:
+        raise ValueError("at least one unchanged sample is required")
     main, edited = workload / "main.crk", workload / edited_name
     main_text, original = main.read_text(), edited.read_text()
     main_uri, edited_uri = map(uri_from_path, (main, edited))
@@ -186,12 +206,16 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3, *, server_f
             raise AssertionError(f"{workload.name}: edit {edit} did not move the definition one line")
         previous = definition
         edits.append(timing)
-    _, unchanged = sample()
-    for request in unchanged:
-        if unchanged[request]["locations"] != edits[-1][request]["locations"]:
-            raise AssertionError(f"{workload.name}: {request} locations changed without an edit")
+    unchanged = []
+    for index in range(1, unchanged_samples + 1):
+        _, timing = sample()
+        for request in timing:
+            if timing[request]["locations"] != edits[-1][request]["locations"]:
+                raise AssertionError(f"{workload.name} unchanged {index}: {request} locations changed without an edit")
+        unchanged.append(timing)
     return {"open": opened, "first_valid_edit": edits[0], "repeated_valid_edits": edits[1:],
-            "unchanged": unchanged}
+            "unchanged": unchanged[0], "repeated_unchanged": unchanged[1:],
+            "unchanged_summary": unchanged_summary(unchanged)}
 
 
 def markdown(projects):
@@ -226,6 +250,15 @@ def markdown(projects):
                     f"{phases['setup']:.3f} / {phases['check']:.3f} / {phases['index']:.3f} | "
                     f"{module['rechecked']} | {timing['workspace_scan_ms']:.3f} | {timing['lookup_ms']:.3f} | {evidence or '—'} |"
                 )
+    lines.extend(["", "Unchanged navigation in ms, median (minimum–maximum)", "",
+                  "| Project | Request | Samples | Total | Module | Scan only | Lookup |",
+                  "| --- | --- | ---: | ---: | ---: | ---: | ---: |"])
+    for name, project in projects.items():
+        count = 1 + len(project["repeated_unchanged"])
+        for request, summary in project["unchanged_summary"].items():
+            values = [summary[key] for key in ("total_ms", "module_ms", "workspace_scan_ms", "lookup_ms")]
+            cells = " | ".join(f"{row['median']:.3f} ({row['min']:.3f}–{row['max']:.3f})" for row in values)
+            lines.append(f"| {name} | {request} | {count} | {cells} |")
     return "\n".join(lines)
 
 
@@ -235,12 +268,18 @@ def verify_locations(projects, baseline):
         raise ValueError("navigation projects differ")
     for name, project in projects.items():
         def stages(data):
-            return [data["open"], data["first_valid_edit"], *data["repeated_valid_edits"], data["unchanged"]]
+            yield "open", data["open"]
+            for index, stage in enumerate([data["first_valid_edit"], *data["repeated_valid_edits"]], 1):
+                yield f"edit {index}", stage
+            for index, stage in enumerate([data["unchanged"], *data.get("repeated_unchanged", ())], 1):
+                yield f"unchanged {index}", stage
 
-        for index, (current, base) in enumerate(zip(stages(project), stages(baseline[name]), strict=True)):
+        for (label, current), (expected, base) in zip(stages(project), stages(baseline[name]), strict=True):
+            if label != expected:
+                raise ValueError(f"{name}: navigation stages differ")
             for request in ("definition", "references"):
                 if current[request]["locations"] != base[request]["locations"]:
-                    raise ValueError(f"{name} edit {index}: {request} locations differ from baseline")
+                    raise ValueError(f"{name} {label}: {request} locations differ from baseline")
 
 
 def main():
