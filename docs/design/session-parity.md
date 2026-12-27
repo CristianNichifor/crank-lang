@@ -82,6 +82,19 @@ analysis counters that a join does not calculate. The clean IR and C verifiers
 use the store's test selection, so an entry with test blocks can be checked
 both as a native watch build and as a test program.
 
+The native watch test moves a declaration without editing its body, edits
+the body and then reverts both changes. It compares emitted C symbol names
+and the debugger's function and binding locations against a fresh build.
+The same comparison covers fallback for a cross-module deadline. Release
+builds retain the symbol names and omit the debugger map. The tests cover
+hosted Linux executables. Shared libraries remain outside build watch.
+
+The editor test in `test_lsp_dependencies.py` opens an importer and its
+dependency, moves the declaration in memory and temporarily breaks its
+syntax. It moves the import and call during the error, repairs the dependency
+and closes the buffer. At each step it checks definition and reference
+ranges against explicit source positions and a server with no module store.
+
 In `test_specialization_fact_invalidation.py`, an imported function changes
 which input backs its result. Its declaration digest and the calling generic
 instance stay stable. The incremental caller's inferred origin changes from

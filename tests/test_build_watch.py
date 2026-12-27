@@ -95,7 +95,7 @@ class RoundTests(unittest.TestCase):
         output = self.out if output is None else output
         sidecar = json.loads((output / "module.ir.json").read_text())
         # Lowering can give the same Crank declaration different internal names.
-        return set(sidecar["c_symbols"].values()), sidecar["c_debug"]
+        return sorted(sidecar["c_symbols"].values()), sidecar.get("c_debug")
 
     def test_rounds_leave_what_a_new_build_makes(self):
         for options in ((), ("--release",)):
@@ -172,6 +172,10 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(rounds[3].errors.strip(), "linker: simulated failure")
         self.assertEqual(self.seen, [["43"], ["43"], ["43"], ["45"]])
         self.compare(*options)
+        symbols, debug = self.native_maps()
+        self.assertTrue(symbols)
+        self.assertIsNone(debug)
+        self.assertEqual((symbols, debug), self.native_maps(self.folder / "fresh"))
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_incremental_native_object_reuse_matches_a_fresh_build(self):
@@ -203,8 +207,18 @@ class RoundTests(unittest.TestCase):
             self.assertIn(answer, cold_maps[0])
             self.assertEqual(cold_maps[1]["functions"][answer]["line"], 1)
 
+            # Move the declaration without changing its IR body. Cached code
+            # must still report the new source location to the debugger.
+            self.save("lib.crk", "\n" + LIB)
+            build(2, {str(lib)}, "42")
+            self.compare(*options)
+            moved = self.native_maps()
+            self.assertEqual(moved, self.native_maps(self.folder / "fresh"))
+            self.assertEqual(moved[0], cold_maps[0])
+            self.assertEqual(moved[1]["functions"][answer]["line"], 2)
+
             self.save("lib.crk", "\n" + LIB.replace("x + 1", "x + 2"))
-            edited = build(2, {str(lib)}, "43")
+            edited = build(3, {str(lib)}, "43")
             self.assertEqual(edited.keys(), cold.keys())
             for name, unit in edited.items():
                 self.assertEqual(unit["reused"], name != edited_module, name)
@@ -222,7 +236,7 @@ class RoundTests(unittest.TestCase):
                              (self.folder / "fresh" / layouts).read_bytes())
 
             self.save("lib.crk", LIB)
-            reverted = build(3, {str(lib)}, "42")
+            reverted = build(4, {str(lib)}, "42")
             self.assertEqual(self.native_maps(), cold_maps)
             self.assertEqual(reverted.keys(), cold.keys())
             for name, unit in reverted.items():
