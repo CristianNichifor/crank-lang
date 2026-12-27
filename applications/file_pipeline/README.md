@@ -45,23 +45,24 @@ need a higher `--steps` budget for large inputs.
 
 ## Native measurements
 
-On one Linux host, release builds read a cached 64 MiB input made from
-repeated pseudorandom bytes. The table shows median wall time in
-milliseconds over nine interleaved runs per setting, including process
-startup. Every run produced the same summary.
+On Linux x86-64, release builds read 64 MiB of cached binary data
+generated with Python 3.14 `random.Random(372).randbytes(64 << 20)`.
+Each cell is the median wall time in milliseconds of 15 interleaved runs
+after one warm-up, including startup. The baseline is #372. Every run
+produced the same summary.
 
 | Participants | Previous two blocks | Current default | `--wide` |
 | ---: | ---: | ---: | ---: |
-| 1 | 140.4 | 143.9 | 162.4 |
-| 2 | 192.0 | 191.2 | 137.0 |
-| 4 | 174.7 | 191.7 | 141.4 |
+| 1 | 140.7 | 138.8 | 138.6 |
+| 2 | 191.2 | 135.1 | 126.4 |
+| 4 | 190.1 | 169.2 | 131.1 |
 
-In this run, wide batches reduced elapsed time at two and four participants.
-Four participants still took slightly longer than two in wide mode, and
-wide mode cost more at one participant. For 128-byte inputs, medians across
-all settings ranged from 1.10 to 1.28 ms. For 16 KiB, they ranged from 1.22
-to 1.59 ms. The two-block default keeps the smaller pipe wait and buffer
-limit.
+The scan now records the prefix at the first separator. Wide batches
+reduced elapsed time at two and four participants on this input. Two
+participants were slightly faster than four in wide mode. For 128-byte
+inputs, medians ranged from 1.06 to 1.15 ms. For 16 KiB, they ranged
+from 1.16 to 1.50 ms. The two-block default keeps the smaller pipe wait
+and buffer limit.
 
 ```sh
 ./crank effects applications/file_pipeline/main.crk

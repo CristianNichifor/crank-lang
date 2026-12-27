@@ -30,14 +30,14 @@ fn empty() -> Counts {
 fn scan(data: []u8) -> Counts {
     mut result = empty()
     result.bytes = data.len as u64
-    mut leading = true
+    // Until the first separator, the whole block may be one word.
+    result.prefix = result.bytes
     for byte in data {
         if byte == 10 { result.lines += 1 }
         if byte == 32 or (byte >= 9 and byte <= 13) {
-            leading = false
+            if result.prefix == result.bytes { result.prefix = result.suffix }
             result.suffix = 0
         } else {
-            if leading { result.prefix += 1 }
             if result.suffix == 0 { result.words += 1 }
             result.suffix += 1
             if result.suffix > result.longest { result.longest = result.suffix }
@@ -165,4 +165,12 @@ test "every split preserves empty fragments and binary words" {
         assert_equal(result.prefix, 2)
         assert_equal(result.suffix, 4)
     }
+}
+
+test "four scans preserve a word through two whole middle blocks" {
+    let batch = try quartet(task.sequential(), "a bc", "de", "fg", "hi j")
+    assert_equal(batch.words, 3)
+    assert_equal(batch.longest, 8)
+    assert_equal(batch.prefix, 1)
+    assert_equal(batch.suffix, 1)
 }
