@@ -84,12 +84,17 @@ This checksum is a simple byte sum, not a cryptographic checksum.
 ./crank test examples/buffers.crk --backend all
 ./crank verify
 ./crank check examples/telemetry.crk --json
+./crank env examples/telemetry.crk --target native --json
 ./crank ast examples/telemetry.crk
 ./crank ir examples/telemetry.crk
 ./crank tokens examples/telemetry.crk
 ./crank demo
 ./crank fmt --check examples/telemetry.crk
 ```
+
+Use [`crank env`](../reference/build-defaults.md#inspect-the-settings-with-crank-env)
+to inspect the selected entry, build settings and host tools without
+building the program. Version checks can run tools from `PATH`.
 
 An editor or a coding agent that checks after each edit can add `--cache on`:
 `./crank check FILE --json --cache on` checks only the modules that an edit

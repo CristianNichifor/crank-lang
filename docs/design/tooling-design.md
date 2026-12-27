@@ -3,11 +3,12 @@
 Status: partly built.
 
 - Built: the `crank` command (T1), `crank.toml` with `[package]`, `[collections]`, `[build]` and
-  `[target]` ([build defaults](../reference/build-defaults.md)), `crank.lock` and `crank sbom` (T4),
+  `[target]`, [`crank env`](../reference/build-defaults.md#inspect-the-settings-with-crank-env),
+  `crank.lock` and `crank sbom` (T4),
   offline builds (T5), test blocks on four backends (T7), property tests with
   [`core:property`](../reference/property.md) (T8), `crank fmt` and `crank fix` (T9), `crank lsp`,
   and `build.json` with `--reproduce-check` and E817.
-- Not built: the `[test]` table, `crank env`, the `vendor:` checks E811 and E812, and the compiler
+- Not built: the `[test]` table, the `vendor:` checks E811 and E812, and the compiler
   as a library (T10, `core:crank`).
 
 Written 2026-12-10 from `origin/dev` at 3db5a65. It supersedes sections 1 to 3 of the first tooling
@@ -101,7 +102,8 @@ Rules:
    output directory. `fmt`, `fix` and `lock` write source-controlled files and
    print each path they changed.
 3. With no FILE, a command uses `[build] entry` of the nearest `crank.toml`.
-   With no manifest and no FILE it is a usage error, not a search.
+   A build with no manifest needs a FILE. For inspection in an empty
+   directory, `crank env` reports defaults for `main.crk`.
 4. Compiler-developer commands move under `crank dev` so the user surface
    stays small.
 
@@ -114,14 +116,14 @@ Rules:
 | `crank fmt [PATHS] [--check]` | canonical layout, section 6 | new |
 | `crank fix <rule> [PATHS] [--check]`, `crank fix --list` | named mechanical rewrites, section 6 | `fix-imports` (queued) |
 | `crank lock [--check]` | write or verify `crank.lock`, section 3 | new |
-| `crank env [--json]` | print the resolved manifest path, collection table, profile, memory limit, backends and tool versions | new |
+| `crank env [FILE] [--json]` | inspect the [effective build settings](../reference/build-defaults.md), their sources, collection roots, backends and host tools | built |
 | `crank lsp` | language server on stdio, section 7 | new |
 | `crank profile FILE` | allocation, function and compiler-phase profiles | `profile` (`crank.py:242-251`) |
 | `crank dev tokens|ast|ir|effects FILE` | dumps | `crank.py:203` |
 | `crank dev verify|demo|play|playground|call|fuzz` | conformance gate, demos, export call, program fuzzer | `crank.py:230-255`, `tools/checks/fuzz_differential.py` |
 
 Flags shared by every command that compiles: `--collection NAME=DIR`,
-`--profile`, `--memory-limit` (alias `--wasm-memory-pages`), `--release`,
+`--profile`, `--memory-limit`, `--release`,
 `--unlocked`, `--json`. `--backend` takes `interpreter`, `native`, `wasm`,
 `direct-wasm` or `all`, and `all` means four, which fixes the gap at
 `crank.py:344`.
@@ -183,10 +185,8 @@ Rules:
    unknown keys": a typo must not change a build silently.
 2. Precedence: flag, then `[target.<name>]`, then `[build]`, then the built-in
    default. `crank env` prints the value and which of the four supplied it.
-3. The manifest is read only when a command needs it: a named root, a target
-   name, no FILE argument, or `crank test`/`lock`/`env`. `crank build file.crk`
-   on a file with only `base:`/`core:` imports does no manifest I/O, keeping
-   the property at `docs/reference/collections.md`.
+3. Both `crank build file.crk` and `crank env file.crk` consult the nearest
+   manifest for build defaults, even for an entry with no named imports.
 4. Every value that changes an artifact joins the session key next to
    `DependencyManifest.collections` (`docs/reference/collections.md`).
 5. There is no `[dependencies]` table, no version field and no URL the

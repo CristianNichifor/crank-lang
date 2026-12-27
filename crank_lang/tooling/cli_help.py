@@ -17,7 +17,7 @@ GROUPS = (
     ("Measure and compare output", ("snapshot", "bench", "profile")),
     ("Foreign code and special hosts", ("bindgen", "call", "run-wasi-filter", "run-wasm-workers")),
     ("Compiler inspection", ("tokens", "ast", "ir")),
-    ("Toolchain", ("version", "verify", "fuzz", "demo")),
+    ("Toolchain", ("env", "version", "verify", "fuzz", "demo")),
 )
 
 OPTIONS = (

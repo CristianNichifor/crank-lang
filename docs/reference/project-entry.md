@@ -27,6 +27,10 @@ leaves the working directory unchanged. For example, `-o artifacts` above
 writes relative to the invocation directory. Everything after `--` in
 `crank run` goes to the program.
 
+To see the selected entry and where its settings come from, run
+[`crank env --target native`](build-defaults.md#inspect-the-settings-with-crank-env)
+from the project directory.
+
 Pass a path to choose a different source or test another document.
 For example, `crank test docs --docs` still checks examples in the given
 directory. `crank test` alone runs the selected entry's tests. It does
