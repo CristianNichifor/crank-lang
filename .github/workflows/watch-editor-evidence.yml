@@ -7,6 +7,8 @@ on:
       - .github/workflows/watch-editor-evidence.yml
       - tools/bench/benchmark_build_watch.py
       - tools/bench/benchmark_lsp.py
+      - tools/bench/profile_lsp_navigation.py
+      - tests/test_lsp_navigation_profile.py
       - tests/test_build_watch_benchmark.py
 permissions: { contents: read }
 concurrency:
@@ -80,6 +82,11 @@ jobs:
           cp tools/bench/benchmark_lsp.py "$RUNNER_TEMP/base/tools/bench/benchmark_lsp.py"
           cd "$RUNNER_TEMP/base"
           python tools/bench/benchmark_lsp.py --projects --samples 5 --output "$RUNNER_TEMP/measurements/editor-base.json"
+      - name: Profile editor navigation separately from the timing comparison
+        shell: bash
+        run: |
+          python tools/bench/profile_lsp_navigation.py --output "$RUNNER_TEMP/measurements/navigation.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
