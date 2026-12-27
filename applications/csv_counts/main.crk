@@ -2,10 +2,12 @@ module applications.csv_counts.main
 
 import "core:bytes"
 import "core:csv"
+import "core:format"
 import "core:format_digits"
 import "core:host" as core_host
 import "core:io"
 import "core:map"
+import "core:parse"
 import "core:sort_by"
 
 const GROUPS: usize = 1024
@@ -13,40 +15,92 @@ const FIELD: usize = 256
 
 error Failure {
     include csv.Error,
-    include format_digits.Error,
+    include core_host.Error,
+    include format.Error,
     include io.Error,
     include map.Error,
+    Usage = "usage: csv_counts [--fields N | --merge]",
+    WrongWidth = "wrong number of CSV fields",
+    InvalidCount = "expected a positive u64 count",
     TooManyGroups = "more than 1024 distinct keys",
     CountOverflow = "group count exceeds u64",
 }
 
 type Row { start: usize, end: usize, count: u64 }
 
-fn add(counts: mut map.Map(u64), key: []u8) -> Failure!void {
-    if map.len(counts) == GROUPS and !map.contains(counts, key) { fail Failure.TooManyGroups }
-    let count = mut try map.get_or_add(mut counts, key, 0)
-    if count == 18446744073709551615 { fail Failure.CountOverflow }
-    count += 1
+// Without --fields the record width can vary. With --fields 0 the first
+// complete record sets it. The merge format always has a key and a count.
+type Width { checked: bool, merge: bool, expected: u64, record: u64, fields: u64 }
+
+fn options(args: []u8) -> Failure!Width {
+    mut width = Width { checked: args.len > 0, merge: false, expected: 0, record: 1, fields: 0 }
+    if args.len == 0 { return width }
+    if args == "--merge\x00" {
+        width.merge = true
+        width.expected = 2
+        return width
+    }
+    let prefix = "--fields\x00"
+    if args.len < prefix.len + 2 or !bytes.starts_with(args, view(prefix)) { fail Failure.Usage }
+    let digits = args[prefix.len..args.len - 1]
+    if digits[0] < '0' or digits[0] > '9' { fail Failure.Usage }
+    width.expected = (parse.value(u32, digits) catch fail Failure.Usage) as u64
+    return width
 }
 
-fn read_counts(input: ref core_host.Stream, counts: mut map.Map(u64)) -> Failure!void {
+fn add(counts: mut map.Map(u64), key: []u8, amount: u64) -> Failure!void {
+    if map.len(counts) == GROUPS and !map.contains(counts, key) { fail Failure.TooManyGroups }
+    let count = mut try map.get_or_add(mut counts, key, 0)
+    if count > 18446744073709551615 - amount { fail Failure.CountOverflow }
+    count += amount
+}
+
+type Key { data: [FIELD]u8, size: usize }
+
+// Count only decoded fields. Embedded newlines and a split CRLF need no
+// special handling here. At EOF the final field follows this same path.
+fn accept(width: mut Width, counts: mut map.Map(u64), key: mut Key, field: []u8, last: bool) -> Failure!void {
+    width.fields += 1
+    if last and width.checked {
+        if width.expected == 0 { width.expected = width.fields }
+        if width.fields != width.expected { fail Failure.WrongWidth }
+    }
+    if width.merge {
+        if width.fields == 1 {
+            for i in 0..field.len { key.data[i] = field[i] }
+            key.size = field.len
+        } else if last {
+            if field.len == 0 or field[0] < '0' or field[0] > '9' { fail Failure.InvalidCount }
+            let amount = parse.value(u64, field) catch fail Failure.InvalidCount
+            if amount == 0 { fail Failure.InvalidCount }
+            try add(mut counts, key.data[0..key.size], amount)
+        }
+    } else if width.fields == 1 {
+        try add(mut counts, field, 1)
+    }
+    if last {
+        width.fields = 0
+        width.record += 1
+    }
+}
+
+fn read_counts(input: ref core_host.Stream, counts: mut map.Map(u64), width: mut Width) -> Failure!void {
     mut block = [1024]u8 { repeat 0 }
     mut field = [FIELD]u8 { repeat 0 }
     mut reader = csv.new()
-    mut first = true
+    mut key = Key { data: [FIELD]u8 { repeat 0 }, size: 0 }
     while true {
         let n = try io.read(input, mut block[0..])
         if n == 0 { break }
         for i in 0..n {
             let event = try csv.feed(mut reader, block[i], mut field[0..])
             if event.ready {
-                if first { try add(mut counts, field[0..event.size]) }
-                first = event.last
+                try accept(mut width, mut counts, mut key, field[0..event.size], event.last)
             }
         }
     }
     let final = try csv.finish(mut reader)
-    if first and final.ready { try add(mut counts, field[0..final.size]) }
+    if final.ready { try accept(mut width, mut counts, mut key, field[0..final.size], final.last) }
 }
 
 // Two quotes per input byte, two surrounding quotes, a comma, 20 digits and CRLF.
@@ -57,10 +111,10 @@ fn encode(out: mut []u8, key: []u8, count: u64) -> Failure!usize {
     return n + try csv.write_field(mut out[n..], digits[0..size], true)
 }
 
-fn run(input: ref core_host.Stream, output: ref core_host.Stream) -> Failure!void {
+fn run(input: ref core_host.Stream, output: ref core_host.Stream, width: mut Width) -> Failure!void {
     mut heap = system_allocator()
     mut counts = try map.new(u64, mut heap, GROUPS)
-    try read_counts(input, mut counts)
+    try read_counts(input, mut counts, mut width)
     mut names = try buffer.reserve(u8, mut heap, map.len(counts) * FIELD)
     mut rows = try buffer.reserve(Row, mut heap, map.len(counts))
     for entry in counts {
@@ -76,10 +130,35 @@ fn run(input: ref core_host.Stream, output: ref core_host.Stream) -> Failure!voi
     }
 }
 
-fn main(host: core_host.Host) -> io.Error!i32 {
-    run(host.stdin, host.stdout) catch |why| {
+fn explain(output: ref core_host.Stream, why: Failure, width: Width) -> Failure!void {
+    mut line = [128]u8 { repeat 0 }
+    mut out = format.Writer { out: line[0..], used: 0 }
+    match why {
+        Failure.WrongWidth {
+            mut shared = width.expected
+            if width.fields < shared { shared = width.fields }
+            try format.write(mut out, "record {} field {}: expected {} fields, got {}", width.record, shared + 1, width.expected, width.fields)
+        }
+        Failure.InvalidCount {
+            try format.write(mut out, "record {} field 2: expected a positive u64 count", width.record)
+        }
+        _ { try format.text(mut out, error_message(why)) }
+    }
+    try format.byte(mut out, '\n')
+    let size = out.used
+    try io.write_stream(output, line[0..size])
+}
+
+fn main(host: core_host.Host) -> Failure!i32 {
+    mut heap = system_allocator()
+    let args = try os.args(host, mut heap)
+    mut width = options(args) catch |why| {
         try io.write_stream(host.stderr, view(error_message(why)))
         try io.write_stream(host.stderr, "\n")
+        return 2
+    }
+    run(host.stdin, host.stdout, mut width) catch |why| {
+        try explain(host.stderr, why, width)
         return 1
     }
     return 0
@@ -88,8 +167,8 @@ fn main(host: core_host.Host) -> io.Error!i32 {
 test "repeated keys share one counter" {
     mut heap = system_allocator()
     mut counts = try map.new(u64, mut heap, 4)
-    try add(mut counts, "a")
-    try add(mut counts, "a")
+    try add(mut counts, "a", 1)
+    try add(mut counts, "a", 1)
     assert_equal(map.len(counts), 1)
     let count: u64 = try map.get(counts, "a")
     assert_equal(count, 2)
@@ -101,4 +180,38 @@ test "worst case output fits one line buffer" {
     let size = try encode(mut line[0..], key[0..], 18446744073709551615)
     assert_equal(size, line.len)
     assert_equal(line[514..size], view(",18446744073709551615\r\n"))
+}
+
+test "the first record determines the width even with empty fields" {
+    mut width = try options("--fields\x000\x00")
+    mut heap = system_allocator()
+    mut counts = try map.new(u64, mut heap, 4)
+    mut key = Key { data: [FIELD]u8 { repeat 0 }, size: 0 }
+    try accept(mut width, mut counts, mut key, "", false)
+    try accept(mut width, mut counts, mut key, "", true)
+    assert_equal(width.expected, 2)
+    assert_equal(width.record, 2)
+    accept(mut width, mut counts, mut key, "a", true) catch |why| {
+        assert_equal(error_name(why), "Failure.WrongWidth")
+        assert_equal(width.fields, 1)
+        return
+    }
+    assert(false)
+}
+
+test "merge adds a full unsigned count and rejects overflow before addition" {
+    mut width = try options("--merge\x00")
+    mut heap = system_allocator()
+    mut counts = try map.new(u64, mut heap, 4)
+    mut key = Key { data: [FIELD]u8 { repeat 0 }, size: 0 }
+    try accept(mut width, mut counts, mut key, "a", false)
+    try accept(mut width, mut counts, mut key, "18446744073709551615", true)
+    try accept(mut width, mut counts, mut key, "a", false)
+    accept(mut width, mut counts, mut key, "1", true) catch |why| {
+        assert_equal(error_name(why), "Failure.CountOverflow")
+        let count: u64 = try map.get(counts, "a")
+        assert_equal(count, 18446744073709551615)
+        return
+    }
+    assert(false)
 }

@@ -18,10 +18,53 @@ north,2
 "south ""bay""",1
 ```
 
+## Check the record width
+
+With no arguments, records can have different numbers of fields. Use
+`--fields N` to require exactly N fields or `--fields 0` to learn the
+width from the first record. N consists of decimal digits from 0 through
+4294967295. Invalid arguments produce a usage message and exit status 2.
+
+```sh
+printf 'a,1\nb,2\n' | outputs/csv_counts/program --fields 2
+printf '"north\nbay",1\nsouth' | outputs/csv_counts/program --fields 0
+# The second command exits with status 1 and empty stdout.
+# stderr reports "record 2 field 2: expected 2 fields, got 1".
+```
+
+Record and field numbers start at one. The diagnostic identifies the first
+missing or extra field after the [CSV decoder](../../docs/reference/csv.md)
+finishes the record. A newline inside quotes belongs to the field. A blank
+line has one empty field and a trailing comma adds an empty field. The
+last record needs no newline. Empty input produces no output in every mode.
+
+## Merge earlier reports
+
+`--merge` reads two-column CSV reports and sums the counts for identical
+keys. For example, combine two daily reports by concatenating their rows.
+
+```sh
+printf 'east,2\r\nwest,1\r\neast,3\r\n' | outputs/csv_counts/program --merge
+```
+
+```text
+east,5
+west,1
+```
+
+Each row must have exactly two fields. The second must contain only ASCII
+digits and represent a positive count at most 18446744073709551615. Leading
+zeros are allowed. A row with extra fields fails the width check before the
+count is parsed. The sum for each key must also fit in a `u64`.
+
+## Streaming limits
+
 The program reads at most 1 KiB at a time through the standard input grant.
-It validates every CSV field, retaining only the first field of each record
-as a map key. Each decoded field can occupy up to 256 bytes. The map holds up
-to 1,024 distinct keys and a 64-bit unsigned count per key. A repeat at
+It validates every CSV field and uses the first field as a map key. Merge
+mode keeps a copy of the key in fixed scratch space until its count arrives.
+Width tracking requires no per-record allocation. Each decoded field can
+occupy up to 256 bytes. The map holds up to 1,024 distinct keys and a
+64-bit unsigned count per key. A repeat at
 capacity still increments its count. The sort copies at most 256 KiB of key
 bytes and one offset pair and count per distinct key.
 
@@ -31,9 +74,9 @@ output grant. A slow pipe blocks the current write before the next row is
 encoded. The reusable output buffer holds 537 bytes even when every key
 byte needs escaping. Host runners may buffer standard streams separately.
 
-Malformed CSV, non-UTF-8 keys, input failures and exceeded limits produce a
-diagnostic on stderr and exit status 1 before any rows are written. A write
-failure can leave a prefix on stdout.
+Malformed CSV, width or count errors, non-UTF-8 keys, input failures and
+exceeded limits produce a diagnostic on stderr and exit status 1 before
+any rows are written. A write failure can leave a prefix on stdout.
 
 ```sh
 printf 'a,ok\nb,"unfinished' | outputs/csv_counts/program
