@@ -5684,11 +5684,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     lto_link_options(native_lto)
     compiler=shutil.which("clang")
     if not compiler and not emit: raise ValueError("clang is required for compilation")
-    from crank_lang.backends.c.native_build import link_library_inputs
-    libraries = link_library_inputs(link_libraries, compiler, _watch_libraries)
-    if c_inputs:
-        from crank_lang.backends.c.native_build import c_input_systems
-        libraries += c_input_systems(c_inputs, compiler, _watch_libraries)
+    from crank_lang.backends.c.native_build import system_libraries
+    libraries = system_libraries(compiler, link_libraries, c_inputs, _watch_libraries)
     bitcode_inputs, bitcode_pin = (), None
     if foreign_bitcode:
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs

@@ -212,6 +212,23 @@ class ModuleStoreTests(unittest.TestCase):
         self.assertEqual(self.check(), ["main"])
         self.assertEqual(len(self.store.check().warnings), 3)
 
+    def test_stable_reach_only_compares_replaced_modules(self):
+        self.write("deep.crk", "pub fn number() -> i32 { return 7 }\n")
+        self.write("middle.crk", "import deep.{number}\npub fn answer() -> i32 { return number() }\n")
+        self.write("main.crk", "import middle.{answer}\nfn main() { print(answer()) }\n")
+        self.assertEqual(self.check(), ["deep", "middle", "main"])
+        with patch.object(CheckedModule, "reads_the_same", autospec=True,
+                          side_effect=CheckedModule.reads_the_same) as compared:
+            self.assertEqual(self.check(), [])
+            compared.assert_not_called()
+            self.write("deep.crk", "pub fn number() -> i32 { return 8 }\n")
+            self.assertEqual(self.check(), ["deep"])
+            self.assertEqual([(call.args[0].path.stem, call.args[1].stem) for call in compared.call_args_list],
+                             [("middle", "deep"), ("main", "deep")])
+            compared.reset_mock()
+            self.assertEqual(self.check(), [])
+            compared.assert_not_called()
+
     def test_removing_a_transitive_import_discards_its_warning(self):
         leaf = 'pub fn number() -> i32 { unsafe { print(7) } return 7 }\n'
         middle = 'import deep.{number}\npub fn answer() -> i32 { return number() }\n'

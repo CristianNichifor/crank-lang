@@ -30,6 +30,20 @@ def _stage(previous, entry):
     return store
 
 
+def _prune_digests(store, ir):
+    # Lowering alone skips C emission, which normally drops digest rows
+    # holding replaced or removed functions. Use the joined identities
+    # before an owned copy gives each function a new identity.
+    held = store.keep_lowered.c
+    if not held.digests:
+        return
+    live = {id(fn) for fn in ir.functions.values()}
+    if not held.digests.keys() <= live:
+        # The previous generation still owns held until publication.
+        store.keep_lowered.c = copy(held)
+        store.keep_lowered.c.digests = {key: row for key, row in held.digests.items() if key in live}
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ModuleEditCompilation(CEmission):
     """C bundle and the joined module IR used to generate it."""
@@ -97,6 +111,8 @@ class ModuleEditSession:
             reason = str(error) or type(error).__name__
         else:
             if result is not None:
+                if result_kind == "lower":
+                    _prune_digests(store, result)
                 # Joined trees share nodes with retained modules. Detach before
                 # publishing so a failed copy cannot advance the session.
                 if owned_ir:
