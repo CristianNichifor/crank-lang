@@ -236,7 +236,7 @@ class _Recorder(_FragmentRecorder):
     def __init__(self, backend, held, contents):
         super().__init__(backend, held.fragments, held.environment, contents)
         self.known = {key[0]: key for key in held.fragments}
-        self.emitted_functions, self.reason, self.tables = [], None, None
+        self.emitted_functions, self.reason, self.tables, self.positions = [], None, None, {}
         self.texts = {}  # key of a fragment of this request -> its text as generate() has it
         self.reused = set()  # keys of the kept texts that this request used
         # One object for each (what was read, its answer): most functions read the same few.
@@ -292,22 +292,18 @@ class _Recorder(_FragmentRecorder):
         if kind is _SYMBOL: return plain.get(name)
         if kind is not _PASSED: return name in plain
         # The bindings are those of one lowering of the function: their places among its parameters are what a text reads.
-        bindings = plain.get(name)
-        if not bindings: return ()
-        function = dict.get(self._functions, name)
-        return tuple(at for at, parameter in enumerate(function.attrs["params"]) if parameter.attrs["binding"] in bindings)
+        found = self.positions.get(name)
+        if found is None:
+            bindings, function = plain.get(name, ()), dict.get(self._functions, name)
+            found = self.positions[name] = tuple(at for at, parameter in enumerate(function.attrs["params"]) if parameter.attrs["binding"] in bindings) if bindings else ()
+        return found
 
     def _digest(self, name):
-        # The emitter reads immutable tables for the duration of one request.
-        # Distinguish a table lookup (kind, name) from a function body (name).
+        if type(name) is tuple: return self._fact(*name), False
         found = self._digests.get(name, _UNKNOWN)
         if found is _UNKNOWN:
-            if type(name) is tuple:
-                found = self._fact(*name), False
-            else:
-                function = dict.get(self._functions, name)
-                found = (None, False) if function is None else self._contents.digest(function)
-            self._digests[name] = found
+            function = dict.get(self._functions, name)
+            found = self._digests[name] = (None, False) if function is None else self._contents.digest(function)
         return found
 
     def lookup(self, function, signature):

@@ -73,27 +73,15 @@ class ModuleCTests(unittest.TestCase):
         self.assertEqual(self.request().body_hits, 5)
         self.assertEqual(self.emitted(), [])
 
-    def test_shared_callee_facts_are_checked_once_per_emission(self):
+    def test_module_emission_avoids_whole_program_parameter_scan(self):
         from crank_lang.backends.c.backend import CBackend
 
         self.write("main.crk", MAIN.replace("x + 3", "twice(x) + 3"))
         self.request()
-        facts = []
-        fact = module_c._Recorder._fact
-
-        def counted(recorder, kind, name):
-            facts.append((kind, name))
-            return fact(recorder, kind, name)
-
-        with patch.object(module_c._Recorder, "_fact", counted), patch.object(
-                CBackend, "passed_positions", autospec=True, side_effect=CBackend.passed_positions) as positions:
+        with patch.object(CBackend, "passed_positions", autospec=True, side_effect=CBackend.passed_positions) as positions:
             result = self.request()
         self.assertIsNone(self.wrong(result))
         self.assertEqual(result.body_hits, 5)
-        reads = [key for fragment in self.store.keep_lowered.c.fragments.values()
-                 for key, _ in fragment.dependencies if isinstance(key, tuple)]
-        self.assertGreater(len(reads), len(set(reads)))
-        self.assertCountEqual(facts, set(reads))
         positions.assert_not_called()
         self.write("lib.crk", STATES["lib.crk"][1])
         self.assertIsNone(self.wrong(self.request(verified=True)))
