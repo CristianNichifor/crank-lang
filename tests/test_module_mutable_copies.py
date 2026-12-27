@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from crank_lang.incremental import program_join
+from crank_lang.incremental import module_c, program_join
 from crank_lang.incremental.module_store import ModuleStore
 
 SHARED = """import "base:iter"
@@ -55,7 +55,7 @@ class ModuleMutableCopyTests(TestCase):
             for name, source in (("shared", SHARED), ("left", LEFT), ("right", RIGHT), ("main", MAIN)):
                 (root / f"{name}.crk").write_text(source, encoding="utf-8")
             left = root / "left.crk"
-            store = program_join.keep(ModuleStore(root / "main.crk"))
+            store = module_c.keep(ModuleStore(root / "main.crk"))
             outputs = []
             same_type = RIGHT.replace("right()", "left()")
             for source, expected_copies in ((LEFT, 2), (same_type, 1), (LEFT, 2)):
@@ -63,6 +63,7 @@ class ModuleMutableCopyTests(TestCase):
                 program_join.check_program(store)
                 ir = program_join.lowered_program(store, verified=True)
                 self.assertIsNotNone(ir)
+                self.assertIsNotNone(module_c.emit(store, verified=True))
                 copies = {name: origin for name, origin in ir.made_names.items() if "__fill__for_mut_" in name}
                 self.assertEqual(len(copies), expected_copies)
                 self.assertEqual(len(set(copies.values())), expected_copies)
