@@ -6,7 +6,8 @@
 workflows together. The [#290 qualification record](qualification-290.md)
 covers the #290 merge tree, the reviewed exclusions and the limitations of
 each runner. The table records the workflows from that qualification. See
-[post-qualification coverage](#post-qualification-coverage-through-371) for later changes.
+[post-qualification coverage](#post-qualification-coverage-through-371) and
+[CI coverage for #372](#ci-coverage-for-372) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -36,11 +37,29 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
 
-## Application and compiler checks after #371
+## CI coverage for #372
 
-These checks can be repeated independently. The [CI guide](../guides/ci.md)
-lists the tools needed for the native tests. Only Linux x86-64 was exercised
-locally for this batch. The older qualification above covers its own revision.
+[#372](https://github.com/CristianNichifor/crank-lang/pull/372) merged as
+`43212c891`, with the same Git tree as tested commit `a9ec41c61`
+(`316a7af63ba069fc4c9272389782d013293038ae`).
+
+| Check | Result and scope |
+| --- | --- |
+| [Linux compiler correctness](https://github.com/CristianNichifor/crank-lang/actions/runs/52020291248) | Passed units, the pass corpus and Wasmtime phases on x86-64 and AArch64, plus the x86-64 kernel checks. Tools included Python 3.14.0, Node 24.11.1, LLVM 22 and Wasmtime 51.0.0. |
+| [Windows x86-64](https://github.com/CristianNichifor/crank-lang/actions/runs/52020291122) | Passed focused PR tests, changed pass fixtures and Wasm C exports with Python 3.14.0, Node 24.11.1, LLVM 20.1.8 and Wasmtime 51.0.0 bindings. The full units and corpus steps and the Node worker directory-grant step were skipped. |
+| [Windows ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52020291166) | Passed the native Windows SDK scoped worker probe with Clang 22.1.8. Coverage is limited to drain, cancellation and retirement after partial startup. |
+| [macOS](https://github.com/CristianNichifor/crank-lang/actions/runs/52020285328) | Both units and corpus shards passed with Python 3.14.0, Node 24.11.1 and Homebrew Clang 23.1.7. [Shard 0](https://github.com/CristianNichifor/crank-lang/actions/runs/52020285328/job/160842818019) passed on the first attempt. After a runner capacity cancellation, [shard 1](https://github.com/CristianNichifor/crank-lang/actions/runs/52020285328/job/160857519799) passed on attempt two. |
+| Linux x86-64 benchmarks | [Cachegrind instruction counts and paired timing](https://github.com/CristianNichifor/crank-lang/actions/runs/52020291177) and [changed-path checks and compiler throughput](https://github.com/CristianNichifor/crank-lang/actions/runs/52020291169) passed. Paired timing reports direction only. |
+| Local merged-tree verification | The relocated install test below and `./crank test docs --docs` passed on Linux x86-64 (118/118 documentation examples), with Python 3.14.0, Node 24.11.1 and Clang 22.1.8. |
+
+Platform jobs apply the [exclusion inventory](../design/full-language.md#ci-tree-check).
+The macOS shard reports record their skips. The feature-specific host limits
+are listed below.
+
+## Application and compiler checks in #372
+
+These checks can be repeated independently with the tools in the
+[CI guide](../guides/ci.md).
 
 | Area | How to repeat the checks | Scope |
 | --- | --- | --- |
