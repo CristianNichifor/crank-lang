@@ -1286,6 +1286,7 @@ class Server:
 
     def code_actions(self, params):
         """Quick fixes and selection-based refactorings for the document."""
+        from .lsp_catch import catch_actions
         from .lsp_extract import extract_actions
         from .lsp_extract_function import function_actions
         from .lsp_imports import auto_import_actions
@@ -1297,6 +1298,8 @@ class Server:
         if not only or {"refactor", "refactor.extract"}.intersection(only):
             actions.extend(extract_actions(self, params))
             actions.extend(function_actions(self, params))
+        if not only or {"refactor", "refactor.rewrite"}.intersection(only):
+            actions.extend(catch_actions(self, params))
         if only and "quickfix" not in only:
             return actions
         uri = params["textDocument"]["uri"]
@@ -1714,7 +1717,7 @@ class Server:
             "referencesProvider": True,
             "documentHighlightProvider": True,
             "renameProvider": {"prepareProvider": True},
-            "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.extract"]},
+            "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.extract", "refactor.rewrite"]},
             "completionProvider": {"triggerCharacters": []},
             "workspaceSymbolProvider": True,
             "semanticTokensProvider": {"legend": {"tokenTypes": _SEMANTIC_TOKEN_TYPES,
