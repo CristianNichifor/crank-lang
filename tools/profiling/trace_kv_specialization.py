@@ -30,10 +30,10 @@ CAPTURE = "fn [ref names](a, b)"
 
 
 def snapshot(module, value):
-   data = PlainData()
-   data.names = StableNames(module.names.modules)
-   data.files, data.placed = module.files, {}
-   return data.data(value)
+    data = PlainData()
+    data.names = StableNames(module.names.modules)
+    data.files, data.placed = module.files, {}
+    return data.data(value)
 
 
 class SummaryReads(dict):
