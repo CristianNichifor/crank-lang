@@ -101,6 +101,25 @@ fn main() { print(1) }
             self.assertEqual(self.request().body_hits, 3)
         self.assertIsNone(module_c.difference(first, self.request(verified=True)))
 
+    def test_reused_text_skips_compression_within_a_per_store_budget(self):
+        original = self.request()
+        fragments = self.store.keep_lowered.c.fragments
+        limit = min(sys.getsizeof(fragment.body.text) for fragment in fragments.values())
+        with (patch.object(module_c, "PLAIN_BYTES", limit),
+              patch.object(module_c, "packed", wraps=module_c.packed) as pack,
+              patch.object(module_c.zlib, "decompress", wraps=module_c.zlib.decompress) as decompress):
+            self.assertIsNone(module_c.difference(original, self.request()))
+            self.assertEqual(pack.call_count, len(fragments) - 1)
+            decompress.assert_not_called()
+            self.assertIsNone(module_c.difference(original, self.request()))
+            self.assertEqual(pack.call_count, len(fragments) - 1)
+            self.assertEqual(decompress.call_count, len(fragments) - 1)
+            current = self.store.keep_lowered.c.fragments.values()
+            plain = [f.body.text for f in current if isinstance(f.body.text, str)]
+            self.assertEqual(sum(map(sys.getsizeof, plain)), limit)
+            self.write("main.crk", STATES["main.crk"][1])
+            self.assertIsNone(self.wrong(self.request(verified=True)))
+
     def test_text_that_only_moved_is_kept(self):
         self.request()
         self.write("main.crk", STATES["main.crk"][5])

@@ -28,6 +28,7 @@ generate() makes it for a clean build.
 """
 from collections import Counter
 import zlib
+from sys import getsizeof
 from itertools import count
 
 from crank_lang.backends.c.backend import CBackend
@@ -38,7 +39,8 @@ REASONS = Counter()  # why a function was emitted; "kept" for one that was not
 FORGET = set()       # for tests that must fail: "dependencies", "selections", "types", "facts", "content"
 
 
-PACK = True          # a kept text is held compressed from its first reuse on: a third of the size, unpacked in each request that uses it
+PACK = True
+PLAIN_BYTES = 1 << 20  # per store, for reused bodies that can skip compression and decompression
 _SERIAL = count(1)   # one number for each kept function object of this process
 _UNKNOWN = object()  # a content that was not walked yet
 
@@ -50,7 +52,7 @@ class KeptC:
     def __init__(self):
         self.fragments, self.environment, self.facts = {}, None, None
         # emitted_c keeps the names that a text refers to under the whole text, the runtime's included. Here they are
-        # beside the fragment, valid for the C names of `named`: the text itself is held once, and packed.
+        # beside the fragment, valid for the C names of `named`: the text itself is held once.
         self.named, self.names = None, {}
         self.digests = {}  # id of a kept function -> (that function, (its number, False), the walk of its content); it holds the function, so the id is its own
         self.emitted = ()  # (file, function) of each body that the last request emitted
@@ -393,12 +395,18 @@ class Emission:
             if store.sources is self.sources and getattr(store.keep_lowered, "c", None) is held:
                 kept = KeptC()
                 texts, (kept.named, found) = recorder.texts, transaction.staged_references
+                remaining = PLAIN_BYTES
                 for key, fragment in recorder.staged.items():
                     body = fragment.body
-                    # Pack at first reuse, so a request that emits a new body does not pay for packing it.
+                    # As before, newly emitted text stays plain until first reuse.
+                    # Keep a bounded share plain thereafter. Packed bodies stay packed.
                     if type(body.text) is str and PACK and key in recorder.reused:
-                        body = type(body)(packed(body.text), body.helpers, body.uses_process, body.uses_network)
-                        fragment = type(fragment)(body, fragment.dependencies, fragment.types, fragment.selections)
+                        size = getsizeof(body.text)
+                        if size <= remaining:
+                            remaining -= size
+                        else:
+                            body = type(body)(packed(body.text), body.helpers, body.uses_process, body.uses_network)
+                            fragment = type(fragment)(body, fragment.dependencies, fragment.types, fragment.selections)
                     kept.fragments[key] = fragment
                     names = found.get(texts[key])
                     if names is not None: kept.names[key] = names
