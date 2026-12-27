@@ -48,7 +48,7 @@ from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
 from crank_lang.frontend.frontend import Fault
-from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache
+from crank_lang.frontend.modules import SOURCE_SUFFIX, ModuleLoader, ParseCache, named_collections
 from crank_lang.tooling.lsp_store import MAX_STORES, Analyses, Later, NeedsWhole, Stores, Superseded
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -584,12 +584,14 @@ class OverlayLoader(ModuleLoader):
 
 
 class Analysis:
-    def __init__(self, sources, program, index, grouped, *, checker=None, ir=None, doc_issues=(), refused=None):
+    def __init__(self, sources, program, index, grouped, *, checker=None, ir=None, doc_issues=(),
+                 refused=None, collections=()):
         self.sources = sources        # resolved path -> analysed text
         self.program = program        # resolved module tree, or None after a fault
         self.index = index            # SymbolIndex
         self.grouped = grouped        # resolved path -> [checker diagnostics]
         self.doc_issues = doc_issues  # checked-documentation diagnostics for the entry
+        self.collections = collections  # resolved collection roots observed by discovery
 
         self._line_indexes = {}       # built on demand for this analysis's source texts
         self._checker, self._ir = checker, ir
@@ -765,7 +767,8 @@ class Server:
             checker = ir = None
         index.stop = None
         return Analysis(sources, program, index, self._by_file(path, found), checker=checker if ir is None else None,
-                        ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None)
+                        ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None,
+                        collections=loader.collection_table())
 
     @staticmethod
     def _index_declarations(program, index):
@@ -1018,7 +1021,8 @@ class Server:
         Every .crk file under the workspace root whose text spells name and
         that no open entry already analysed is checked as an entry through the
         module loader. Reuse requires unchanged text throughout its import
-        graph, including open buffers. Hidden directories (.git, .worktrees) are skipped.
+        graph, including open buffers, and unchanged named collection roots.
+        Hidden directories (.git, .worktrees) are skipped.
         """
         if not name:
             return []
@@ -1027,7 +1031,7 @@ class Server:
         # Share dependency reads across candidates for this scan. Some clients
         # never send disk notifications. A failed discovery may omit a missing
         # module from sources entirely, so retry it on the next scan.
-        texts = {}
+        texts, config_folders = {}, {}
 
         def current(path):
             if path not in texts:
@@ -1036,6 +1040,15 @@ class Server:
                 except (OSError, UnicodeDecodeError):
                     texts[path] = None
             return texts[path]
+
+        def same_collections(path, previous):
+            if not previous:
+                return True
+            try:
+                roots = named_collections(path, config_folders)
+            except (OSError, ValueError):
+                return False
+            return tuple((name, str(root)) for name, root in roots.items()) == previous
 
         found = []
         for file in _project_files(root):
@@ -1048,8 +1061,9 @@ class Server:
                 texts.pop(path, None)
                 continue
             cached = self.scanned.get(path)
-            if cached is None or cached.program is None or any(
-                    current(dep) != old for dep, old in cached.sources.items()):
+            if (cached is None or cached.program is None
+                    or not same_collections(path, cached.collections)
+                    or any(current(dep) != old for dep, old in cached.sources.items())):
                 cached = self.scanned[path] = self.analyse(path, remember=False)
             if cached.program is not None and cached.sources.get(declaring_file) == text:
                 found.append((path, cached))
