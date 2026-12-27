@@ -64,7 +64,8 @@ fn keep_greatest(last: mut Buffer(u8), leaf: []u8, count: usize) -> failure.Erro
 
 // Goes on to the first key of the next leaf. Each leaf has to begin behind the one before,
 // so a broken tree cannot keep a walk going for ever.
-fn next_leaf(c: mut Cursor, p: mut pagers.Pager) -> failure.Error!void {
+pub fn next_leaf(c: mut Cursor, p: mut pagers.Pager) -> failure.Error!void {
+    if c.count == 0 { return }
     try keep_greatest(mut c.last, c.leaf, c.count)
     c.count = 0
     c.at = 0

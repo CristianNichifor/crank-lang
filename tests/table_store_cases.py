@@ -45,6 +45,7 @@ STEPS = (
     (("lookup", "fruit"), 1, "pear\tgreen\n", ""),
     (("tables",), 0, "fruit\t4\ntree\t1\n", ""),
     (("compact",), 0, "", ""),
+    (("scan", "fruit"), 0, "apple\tred, sour\nbanana\t\ncherry\ta\tb\npear\tgreen\n", ""),
     (("get", "tree", "oak"), 0, LONG + "\n", ""),
     (("delete", "fruit", "pear"), 0, "", ""),
     (("delete", "fruit", "pear"), 1, "", "no such key"),
