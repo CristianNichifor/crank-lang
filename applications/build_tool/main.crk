@@ -16,6 +16,7 @@ import "plan:digest"
 import "plan:graph"
 import "plan:model"
 import "plan:read"
+import "plan:schedule"
 import "project:messages"
 import "project:options"
 
@@ -45,6 +46,7 @@ error Failure {
     include map.Error,
     include path.Error,
     include process.Error,
+    include schedule.Error,
     include options.Error,
 }
 
@@ -277,18 +279,6 @@ fn build_all(build: mut Build, order: []usize) -> Failure!i32 {
     return DONE
 }
 
-// How far each target is when several run at once.
-enum State { Waiting, Running, Made }
-impl Equal for State from fields
-
-fn can_start(plan: ref read.Plan, states: []State, at: usize) -> map.Error!bool {
-    if states[at] != State.Waiting { return false }
-    for need in plan.targets[at].needs {
-        if states[try map.get(plan.names, need.text)] != State.Made { return false }
-    }
-    return true
-}
-
 fn begin(access: ref core_host.ProcessAccess, running: mut process.Children, words: []model.Word, at: usize) -> process.Error!void {
     mut heap = system_allocator()
     mut command = try process.command(mut heap, words[0].text)
@@ -320,23 +310,21 @@ fn say_ended(host: ref core_host.Host, target: ref model.Target, ended: process.
 fn build_together(build: mut Build, order: []usize, jobs: usize) -> Failure!i32 {
     mut heap = system_allocator()
     mut running = try process.children(mut heap)
-    mut states = try buffer.fill(mut heap, build.plan.targets.len, State.Waiting)
-    mut inputs = try buffer.fill(mut heap, build.plan.targets.len, 0 as u64)
+    mut pending = try schedule.new(build.plan, order)
+    mut inputs = try buffer.fill(mut heap, order.len, 0 as u64)
     mut result = DONE
     while true {
-        // One pass is enough: each target stands after what it needs.
-        for at in order {
-            if result != DONE or process.count(running) == jobs { break }
-            if !try can_start(build.plan, states, at) { continue }
+        while result == DONE and process.count(running) < jobs {
+            let rank = schedule.next(mut pending) catch break
+            let at = order[rank]
             mut going_in: u64 = 0
             match try look_at(mut build, at, mut going_in) {
-                Before.Fresh { states[at] = State.Made }
+                Before.Fresh { try schedule.complete(mut pending, rank) }
                 Before.Unreadable { result = FAILED }
                 Before.Stale {
                     let target = ref build.plan.targets[at]
-                    inputs[at] = going_in
-                    states[at] = State.Running
-                    begin(build.host.process, mut running, target.command, at) catch |why| {
+                    inputs[rank] = going_in
+                    begin(build.host.process, mut running, target.command, rank) catch |why| {
                         mut line = try buffer.reserve(u8, mut heap, 128)
                         try messages.command(mut line, target)
                         try io.write_stream(build.host.stdout, line)
@@ -346,10 +334,14 @@ fn build_together(build: mut Build, order: []usize, jobs: usize) -> Failure!i32 
                 }
             }
         }
+        let children = process.count(running)
+        if children == 0 { break }
         mut output = try byte_builder.new(mut heap)
         mut errors = try byte_builder.new(mut heap)
         let next = process.wait_any(mut running, mut output, mut errors) catch |why| {
-            // The output of a command is lost, and nobody knows of which.
+            // A capture error reaps one child. If the wait made no progress,
+            // propagate the tool error so cleanup stops the remaining children.
+            if process.count(running) == children { fail why }
             try complain(build.host, "", view(error_message(why)))
             result = FAILED
             continue
@@ -357,10 +349,11 @@ fn build_together(build: mut Build, order: []usize, jobs: usize) -> Failure!i32 
         match next {
             option.Option.None { break }
             option.Option.Some(ended) {
-                let at = ended.tag
+                let rank = ended.tag
+                let at = order[rank]
                 try say_ended(build.host, build.plan.targets[at], ended, byte_builder.into_bytes(move output), byte_builder.into_bytes(move errors))
-                if ended.status == 0 and try take_down(mut build, at, inputs[at]) { states[at] = State.Made }
-                else { result = FAILED }
+                if ended.status != 0 or !try take_down(mut build, at, inputs[rank]) { result = FAILED }
+                if result == DONE { try schedule.complete(mut pending, rank) }
                 try save(build)
             }
         }

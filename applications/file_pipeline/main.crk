@@ -11,7 +11,7 @@ error Failure {
     include core_host.Error,
     include fs.Error,
     include task.Error,
-    Usage = "usage: file_pipeline FILE",
+    Usage = "usage: file_pipeline [--wide] FILE",
 }
 
 type Counts {
@@ -30,14 +30,14 @@ fn empty() -> Counts {
 fn scan(data: []u8) -> Counts {
     mut result = empty()
     result.bytes = data.len as u64
-    mut leading = true
+    // Until the first separator, the whole block may be one word.
+    result.prefix = result.bytes
     for byte in data {
         if byte == 10 { result.lines += 1 }
         if byte == 32 or (byte >= 9 and byte <= 13) {
-            leading = false
+            if result.prefix == result.bytes { result.prefix = result.suffix }
             result.suffix = 0
         } else {
-            if leading { result.prefix += 1 }
             if result.suffix == 0 { result.words += 1 }
             result.suffix += 1
             if result.suffix > result.longest { result.longest = result.suffix }
@@ -74,10 +74,27 @@ fn pair(executor: task.Executor, first: []u8, second: []u8) -> task.Error!Counts
     return result
 }
 
-fn process(executor: task.Executor, file: mut core_host.FileAccess) -> Failure!Counts {
+fn quartet(executor: task.Executor, first: []u8, second: []u8, third: []u8, fourth: []u8) -> task.Error!Counts {
+    mut result = empty()
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, scan(first)
+        let b = try spawn tasks, scan(second)
+        let c = try spawn tasks, scan(third)
+        let d = try spawn tasks, scan(fourth)
+        let left = combine(try task.join(move a), try task.join(move b))
+        let right = combine(try task.join(move c), try task.join(move d))
+        result = combine(left, right)
+    }
+    return result
+}
+
+fn process(executor: task.Executor, file: mut core_host.FileAccess, wide: bool) -> Failure!Counts {
     mut space = system_allocator()
     mut first = try buffer(u8, mut space, BLOCK)
     mut second = try buffer(u8, mut space, BLOCK)
+    mut extra_size: usize = 0
+    if wide { extra_size = 2 * BLOCK }
+    mut extra = try buffer(u8, mut space, extra_size)
     mut result = empty()
     while true {
         let n = try fs.read_up_to(mut file, mut first[0..BLOCK])
@@ -85,6 +102,16 @@ fn process(executor: task.Executor, file: mut core_host.FileAccess) -> Failure!C
         if n < BLOCK { return combine(result, scan(first[0..n])) }
         let m = try fs.read_up_to(mut file, mut second[0..BLOCK])
         if m == 0 { return combine(result, scan(first[0..n])) }
+        if wide and m == BLOCK {
+            let k = try fs.read_up_to(mut file, mut extra[0..BLOCK])
+            if k == 0 { return combine(result, try pair(executor, first[0..n], second[0..m])) }
+            mut l: usize = 0
+            if k == BLOCK { l = try fs.read_up_to(mut file, mut extra[BLOCK..2 * BLOCK]) }
+            let batch = try quartet(executor, first[0..n], second[0..m], extra[0..k], extra[BLOCK..BLOCK + l])
+            result = combine(result, batch)
+            if l < BLOCK { break }
+            continue
+        }
         let batch = try pair(executor, first[0..n], second[0..m])
         result = combine(result, batch)
         if m < BLOCK { break }
@@ -96,15 +123,20 @@ fn run(host: ref core_host.Host) -> Failure!Counts {
     mut space = system_allocator()
     let args = try os.args(host, mut space)
     if args.len < 2 { fail Failure.Usage }
-    let path = args[0..args.len - 1]
+    let end = args.len - 1
+    let wide = end >= 7 and args[0..7] == view("--wide\x00")
+    mut start: usize = 0
+    if wide { start = 7 }
+    if start == end { fail Failure.Usage }
+    let path = args[start..end]
     for byte in path { if byte == 0 { fail Failure.Usage } }
     mut file = try fs.open_path(host.anywhere, path)
     defer fs.discard(move file)
-    return process(task.parallel(host), mut file)
+    return process(task.parallel(host), mut file, wide)
 }
 
 fn main(host: core_host.Host) -> io.Error!i32 {
-    let result = run(host) catch |why| {
+    let result = run(ref host) catch |why| {
         try io.write_stream(host.stderr, view(error_message(why)))
         try io.write_stream(host.stderr, "\n")
         return 1
@@ -133,4 +165,12 @@ test "every split preserves empty fragments and binary words" {
         assert_equal(result.prefix, 2)
         assert_equal(result.suffix, 4)
     }
+}
+
+test "four scans preserve a word through two whole middle blocks" {
+    let batch = try quartet(task.sequential(), "a bc", "de", "fg", "hi j")
+    assert_equal(batch.words, 3)
+    assert_equal(batch.longest, 8)
+    assert_equal(batch.prefix, 1)
+    assert_equal(batch.suffix, 1)
 }

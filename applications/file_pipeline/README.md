@@ -15,10 +15,21 @@ bytes 14 lines 1 words 3 longest 5
 ```
 
 The caller opens the named path through the host's read capability and
-fills two reusable 8 KiB buffers in order. Only the CPU scans borrow the
-buffers. They run in a task scope, so both scans finish before the next
-read. A final unpaired block runs on the caller. A pipe may block until
-the next pair of buffers fills or its writer closes.
+fills two reusable 8 KiB buffers in order. With `--wide FILE`, full batches
+contain four 8 KiB blocks. Build with `--threads 4` so up to four participants,
+including the caller, can scan those blocks concurrently.
+
+```sh
+./crank build applications/file_pipeline/main.crk --target native --release --threads 4 -o outputs/pipeline
+outputs/pipeline/program --wide outputs/colors
+```
+
+Only the CPU scans borrow the buffers. They finish in a task scope before
+the next read, and the caller combines their results in file order. A short
+read is filled until the block reaches 8 KiB or the stream ends. The default
+buffers hold up to 16 KiB, and wide mode holds up to 32 KiB. A pipe may block
+until the corresponding batch fills or its writer closes. Both modes emit
+their summary after EOF. A lone argument named `--wide` is still a file path.
 
 Each scan keeps the lengths of its first and last unbroken word fragments.
 Combining two adjacent results joins those fragments and subtracts one
@@ -31,6 +42,27 @@ errors produce a diagnostic on stderr and exit status 1.
 Use `--threads 1` for a sequential native build. The interpreter and
 both Wasm backends use the sequential fallback. The interpreter may
 need a higher `--steps` budget for large inputs.
+
+## Native measurements
+
+On Linux x86-64, release builds read 64 MiB of cached binary data
+generated with Python 3.14 `random.Random(372).randbytes(64 << 20)`.
+Each cell is the median wall time in milliseconds of 15 interleaved runs
+after one warm-up, including startup. The baseline is #372. Every run
+produced the same summary.
+
+| Participants | Previous two blocks | Current default | `--wide` |
+| ---: | ---: | ---: | ---: |
+| 1 | 140.7 | 138.8 | 138.6 |
+| 2 | 191.2 | 135.1 | 126.4 |
+| 4 | 190.1 | 169.2 | 131.1 |
+
+The scan now records the prefix at the first separator. Wide batches
+reduced elapsed time at two and four participants on this input. Two
+participants were slightly faster than four in wide mode. For 128-byte
+inputs, medians ranged from 1.06 to 1.15 ms. For 16 KiB, they ranged
+from 1.16 to 1.50 ms. The two-block default keeps the smaller pipe wait
+and buffer limit.
 
 ```sh
 ./crank effects applications/file_pipeline/main.crk

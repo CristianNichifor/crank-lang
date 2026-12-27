@@ -1,0 +1,61 @@
+// The body joins the middle task. Unread owners and failures still belong to the scope.
+import "base:mem"
+
+error Work { include task.Error, include mem.Error, Bad { job: i32, position: u32 } }
+error Batch { Body, include Work }
+
+fn part(job: i32, broken: bool) -> Work!Buffer(u8) {
+    mut heap = system_allocator()
+    mut bytes = try buffer(u8, mut heap, 32)
+    for i in 0..bytes.len { bytes[i] = job as u8 }
+    if broken { fail Work.Bad { job, position: 4000000000 + job as u32 } }
+    return move bytes
+}
+
+fn step(stop: bool) -> Batch!void {
+    if stop { fail Batch.Body }
+}
+
+fn batch(executor: task.Executor, flags: i64) -> Batch!i64 {
+    mut value: i64 = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let _first = try spawn group, part(1, (flags & 1) != 0)
+        let middle = try spawn group, part(2, (flags & 2) != 0)
+        let _last = try spawn group, part(3, (flags & 4) != 0)
+        try step((flags & 8) != 0)
+        let bytes = try task.join(move middle)
+        value = bytes[0] as i64
+    }
+    return value
+}
+
+fn result(executor: task.Executor, flags: i64) -> i64 {
+    return batch(executor, flags) catch |why| {
+        match why {
+            Batch.Bad { job, position } { return job as i64 * 10000000000 + position as i64 }
+            Batch.Body { return -1 }
+            Batch.OutOfMemory, Batch.Cancelled, Batch.DeadlineExceeded { return -2 }
+        }
+    }
+}
+
+fn run(executor: task.Executor) {
+    for flags in 0..16 as i64 {
+        print(result(executor, flags), live_allocations())
+    }
+}
+
+fn main(host: Host) {
+    run(task.sequential())
+    run(task.parallel(host))
+}
+
+test "the body and explicit joins take precedence over implicit joins" {
+    let ex = task.sequential()
+    let before = live_allocations()
+    assert_equal(result(ex, 0), 2)
+    assert_equal(result(ex, 5), 14000000001)
+    assert_equal(result(ex, 7), 24000000002)
+    assert_equal(result(ex, 15), -1)
+    assert_equal(live_allocations(), before)
+}

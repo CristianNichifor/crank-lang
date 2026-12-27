@@ -58,12 +58,16 @@ The status is 0, or 1 when a command failed, or 2 when the tool itself stopped, 
 
 ## Several commands at once
 
-With `--jobs 2` or more a command starts as soon as all that its target needs is made and fewer than N
-run. The tool says each command when it has ended, followed by all that it wrote to the standard
+With `--jobs 2` or more, the tool queues targets once all their prerequisites are made.
+When more than one target is ready, it starts them in the order shown by `--list`, up to N
+running commands. The tool says each command when it has ended, followed by all that it wrote to the standard
 output, so the output of two commands never mixes. What it wrote to the standard error comes whole as well, at the
 same moment. The order is that of the ends, and it can differ from one build to the next. These commands
-read an empty standard input, and at most 16 MiB of each stream are kept. When one fails, no other
-starts, and those that run may end and are kept. When the tool stops itself with status 2, it kills them.
+read an empty standard input, and at most 16 MiB of each stream are kept. Once the tool
+observes a failure, it stops starting commands. This includes a command that fails to
+start, a nonzero exit, or a command whose declared output cannot be read. The tool waits
+for commands already running, reports their results and saves their successful outputs
+for the next build. When the tool stops itself with status 2, it kills running commands.
 
 With one job nothing of this holds: the tool says the command first, and the command has the standard streams of the tool.
 
