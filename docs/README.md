@@ -301,6 +301,7 @@ parked or superseded. `tests/test_design_status.py` checks the form.
 - [Keyed table hash: the seed of core maps](design/keyed-hash.md)
 - [Language direction: what to take, what to refuse, how to replace code step by step](design/language-direction.md)
 - [Servers with thousands of connections](design/large-servers-design.md)
+- [macOS server decision draft](design/macos-server-decision.md)
 - [Lean 4 as an out-of-band verification oracle](design/lean-oracle.md)
 - [A listener: services that stay up](design/listener-design.md)
 - [Memory: allocators, bounds, profiles and failure](design/memory-design.md)
