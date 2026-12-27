@@ -124,3 +124,47 @@ the build tool. This run combines workspace scanning, analysis and index
 lookups. It cannot isolate the cost of checking import paths. Measure each
 part before changing cache reuse. Use the paired base on the same runner
 for comparison, since the base timings also vary between runs.
+
+## Where navigation time goes in #392
+
+The [x86-64 Linux run](https://github.com/CristianNichifor/crank-lang/actions/runs/52138946021)
+compared the candidate (`8957f55be`) with #391 (`6ca006383`). Both matched
+fresh editor answers. The [workspace lookup tests](../../tests/test_lsp_workspace_lookup.py)
+verify that a scan reads a shared dependency once in the tested ordering
+and validates a symlinked importer once during rename. Later navigation
+medians in milliseconds were similar on the same runner.
+
+| Project | Base | Candidate |
+| --- | ---: | ---: |
+| Formatter | 2,205.0 | 2,215.5 |
+| Build tool | 186.8 | 189.3 |
+| KV | 261.5 | 262.3 |
+
+The separate [navigation profiler](../../tools/bench/profile_lsp_navigation.py)
+runs the server in process. It opens both documents and moves the imported
+declaration down one line per valid edit. Each sample asks for the definition
+before finding references. The run excludes transport, the preceding edit
+notification and the invalid edits in the paired comparison above. The
+two experiments have different workloads.
+
+```sh
+python3 tools/bench/profile_lsp_navigation.py --output outputs/lsp-navigation.json
+```
+
+These are medians of the three edits after the first. Times are milliseconds.
+Analysis counts and time refer to whole analyses during the reference scan.
+Scan time excludes those calls. Remaining time includes any deferred editor
+work during the request. Columns are independent medians.
+
+| Project | Definition | References | Analyses | Analysis time | Scan time | Remaining reference time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Formatter | 22.9 | 2,424.2 | 1 | 2,383.6 | 25.7 | 15.1 |
+| Build tool | 39.1 | 32.9 | 0 | 0.0 | 1.9 | 31.0 |
+| KV | 24.3 | 193.8 | 1 | 172.4 | 3.3 | 17.9 |
+
+The formatter spends most of its reference time reanalyzing an unopened
+entry. [Formatter checks](../../applications/formatter/checks.crk) import
+the edited options module and call `options.parse`. Measure that entry
+directly before changing reuse. The profiler counts calls without recording
+their filenames. Any reuse must still track changed imports, source positions
+and unsaved buffers.
