@@ -33,6 +33,21 @@ class NativeTaskExecution(unittest.TestCase):
                 self.assertEqual(result.returncode, 6, result.stderr)
                 self.assertEqual(groups, ["2"])
 
+    def test_error_order_and_owned_results_in_one_batch(self):
+        # The body can fail before the middle join. The two unjoined
+        # siblings are then considered in spawn order only on success.
+        expected = []
+        for mask in range(16):
+            first = next((job for job in (2, 1, 3) if mask & (1 << (job - 1))), None)
+            value = 2 if first is None else first * 10_000_000_000 + 4_000_000_000 + first
+            expected.append(f"{-1 if mask & 8 else value} 0")
+        for threads in (1, 2, 4):
+            with self.subTest(threads=threads):
+                result, groups = self.execute("pass/task-result-order.crk", threads, "--release")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected * 2)
+                self.assertEqual(groups, ["3"])
+
     def test_release_channel_ends_share_one_pool_batch(self):
         for kind, expected in (("tasks", "2016"), ("typed", "-128"), ("blocks", "18336"),
                                ("multi", "42"), ("multi-records", "2016"), ("multi-blocks", "42")):
