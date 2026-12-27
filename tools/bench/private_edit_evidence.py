@@ -90,11 +90,20 @@ def kv_evidence(report, samples, rounds):
     # The untimed verifier checks the original and both states of every edit.
     expected_answers = sum(expected_requests.values()) + 1 + 2 * len(edits)
     store_ms, retained, answers = [], [], 0
+    counts = {label: [] for label in expected_requests}
+    unavailable = []
     for index, worker in enumerate(workers, 1):
+        reason = worker.get("counter_unavailable")
+        if reason:
+            unavailable.append(f"Round {index} reported {reason}")
         for label, count in expected_requests.items():
             timings = worker["requests"].get(label, {}).get("ms", [])
             if len(timings) != count:
                 failures.append(f"KV round {index} did not measure {count} {label} requests")
+            instructions = worker["requests"].get(label, {}).get("instructions", [])
+            if not reason and (len(instructions) != count or any(value <= 0 for value in instructions)):
+                unavailable.append(f"Round {index} had incomplete counts for {label}")
+            counts[label].extend(instructions)
             if label == "store.crk":
                 store_ms.extend(timings)
         answers += worker["answers_compared"]
@@ -106,6 +115,11 @@ def kv_evidence(report, samples, rounds):
         else:
             retained.append(worker["memory"]["after_edit_bytes"])
     return {
+        "counter_unavailable": unavailable,
+        "compiler_instructions": None if unavailable else {
+            label: {"samples": len(values), "min": min(values), "median": median(values), "max": max(values)}
+            for label, values in counts.items()
+        },
         "store_samples": len(store_ms), "target_ms": KV_TARGET_MS, "answers_compared": answers,
         "max_retained_bytes": max(retained, default=None),
         "store_median_ms": median(store_ms) if store_ms else None,
@@ -142,6 +156,14 @@ def describe(evidence):
     if kv and kv["max_retained_bytes"] is not None:
         lines += ["", f"KV peak retained Python allocations after an edit or reversal were "
                   f"{kv['max_retained_bytes'] / 1e6:.2f} MB."]
+    if kv and kv["compiler_instructions"]:
+        lines += ["", "KV compiler thread, user-space hardware instructions through C emission.", "",
+                  "| Request | Samples | Min | Median | Max |", "| --- | ---: | ---: | ---: | ---: |"]
+        for label, row in kv["compiler_instructions"].items():
+            lines.append(f"| {label} | {row['samples']} | {row['min']:,} | {row['median']:,} | {row['max']:,} |")
+    elif kv:
+        lines += ["", "KV compiler instruction counts unavailable. Timing and memory are reported separately.",
+                  *[f"- {reason}" for reason in kv["counter_unavailable"]]]
     if evidence["failures"]:
         lines += ["", "## Failures", "", *(f"- {failure}" for failure in evidence["failures"])]
     return "\n".join(lines) + "\n"
