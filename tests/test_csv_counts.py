@@ -3,6 +3,7 @@ from collections import Counter
 import csv
 import io
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -152,7 +153,10 @@ class CsvCountsTests(unittest.TestCase):
                 proc = subprocess.run(command, input=data, capture_output=True, timeout=120)
                 self.assertEqual((proc.returncode, proc.stdout), (status, expected), proc.stderr)
                 if args:
-                    self.assertEqual(proc.stderr, diagnostic)
+                    errors = proc.stderr
+                    if backend == 'interpreter':
+                        errors = re.sub(rb'\[[\d.]+ ms(?:; \d+ tokens)?; \d+ interpreter steps\]\r?\n\Z', b'', errors)
+                    self.assertEqual(errors, diagnostic)
                 elif diagnostic:
                     self.assertIn(diagnostic, proc.stderr)
 
