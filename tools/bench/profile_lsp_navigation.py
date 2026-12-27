@@ -47,6 +47,18 @@ class NavigationServer(Server):
                 calls, duration = self.workspace_entries.get(path, (0, 0))
                 self.workspace_entries[path] = calls + 1, duration + elapsed
 
+    def _importer_references(self, path):
+        # The base revision can predate this optional server path.
+        whole = self.analysis_ns["workspace"]
+        start = perf_counter_ns()
+        result = super()._importer_references(path)
+        # Exclude an ordinary fallback already charged by _analyse.
+        self.module_ns += perf_counter_ns() - start - (self.analysis_ns["workspace"] - whole)
+        self.module_attempts += 1
+        if result is not None and path in self.reference_stores.held:
+            self.module_answers += 1
+        return result
+
     def _workspace_analyses(self, *args, **kwargs):
         self.in_workspace_scan = True
         start = perf_counter_ns()
@@ -59,6 +71,7 @@ class NavigationServer(Server):
     def reset_timings(self):
         self.analysis_ns = {"workspace": 0, "outside_workspace": 0}
         self.analysis_calls = dict.fromkeys(self.analysis_ns, 0)
+        self.module_ns = self.module_answers = self.module_attempts = 0
         self.workspace_ns = 0
         self.workspace_entries = {}
 
@@ -98,7 +111,9 @@ class NavigationServer(Server):
                          for scope, ns in self.analysis_ns.items()},
             "workspace_entries": self.workspace_entry_report(),
             "locations": self.locations(result),
-            "workspace_scan_ms": (self.workspace_ns - self.analysis_ns["workspace"]) / 1e6,
+            "module_analysis": {"attempts": self.module_attempts, "answers": self.module_answers,
+                                "ms": self.module_ns / 1e6},
+            "workspace_scan_ms": (self.workspace_ns - self.analysis_ns["workspace"] - self.module_ns) / 1e6,
             "lookup_ms": (total - self.workspace_ns - self.analysis_ns["outside_workspace"]) / 1e6,
         }
 
@@ -140,22 +155,29 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3):
             raise AssertionError(f"{workload.name}: edit {edit} did not move the definition one line")
         previous = definition
         edits.append(timing)
-    return {"open": opened, "first_valid_edit": edits[0], "repeated_valid_edits": edits[1:]}
+    _, unchanged = sample()
+    for request in unchanged:
+        if unchanged[request]["locations"] != edits[-1][request]["locations"]:
+            raise AssertionError(f"{workload.name}: {request} locations changed without an edit")
+    return {"open": opened, "first_valid_edit": edits[0], "repeated_valid_edits": edits[1:],
+            "unchanged": unchanged}
 
 
 def markdown(projects):
     lines = [
-        "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Module answers / attempts / ms | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for name, project in projects.items():
         stages = [("Open", project["open"]), ("First valid edit", project["first_valid_edit"])]
         stages.extend((f"Later valid edit {i}", sample)
                       for i, sample in enumerate(project["repeated_valid_edits"], 1))
+        stages.append(("Unchanged", project["unchanged"]))
         for stage, sample in stages:
             for request, timing in sample.items():
                 workspace = timing["analysis"]["workspace"]
                 outside = timing["analysis"]["outside_workspace"]
+                module = timing["module_analysis"]
                 entries = timing["workspace_entries"]
                 slowest = sorted(entries, key=lambda path: (-entries[path]["ms"], path))[:3]
                 evidence = ", ".join(
@@ -168,6 +190,7 @@ def markdown(projects):
                     f"| {name} | {stage} | {request} | {timing['total_ms']:.3f} | "
                     f"{workspace['calls']} / {workspace['ms']:.3f} | "
                     f"{outside['calls']} / {outside['ms']:.3f} | "
+                    f"{module['answers']} / {module['attempts']} / {module['ms']:.3f} | "
                     f"{timing['workspace_scan_ms']:.3f} | {timing['lookup_ms']:.3f} | {evidence or '—'} |"
                 )
     return "\n".join(lines)
@@ -179,7 +202,7 @@ def verify_locations(projects, baseline):
         raise ValueError("navigation projects differ")
     for name, project in projects.items():
         def stages(data):
-            return [data["open"], data["first_valid_edit"], *data["repeated_valid_edits"]]
+            return [data["open"], data["first_valid_edit"], *data["repeated_valid_edits"], data["unchanged"]]
 
         for index, (current, base) in enumerate(zip(stages(project), stages(baseline[name]), strict=True)):
             for request in ("definition", "references"):

@@ -673,6 +673,8 @@ class Server:
         self.analyses = Analyses()   # entry path -> Analysis
         self.last_good = Analyses()  # entry path -> last Analysis that parsed
         self.stores = Stores(stores)
+        # One repeatedly affected unopened importer, separate from edited entries.
+        self.reference_stores = Stores(min(1, stores))
         self.superseded = None       # says whether the analysis under way is not needed any more
         self.uncollected = 0         # checks and analyses since the last collection of a session, see run
         self.encoding = "utf-16"
@@ -997,7 +999,7 @@ class Server:
         name = (analysis.sources.get(target[0]) or "")[target[1]:target[2]]
         found = {}
         for other in [*self._consistent_analyses(analysis, target[0]),
-                      *(other for _, other in (self._workspace_analyses(analysis, target[0], name)
+                      *(other for _, other in (self._workspace_analyses(analysis, target[0], name, references=True)
                                                if scan_workspace else ()))]:
             for file, items in other.index.uses():
                 for start, end, _, site in items:
@@ -1033,7 +1035,27 @@ class Server:
                 return folder
         return resolved.parent
 
-    def _workspace_analyses(self, analysis, declaring_file, name):
+    def _importer_references(self, path):
+        """Recheck a closed importer without publishing it as an open document."""
+        stores = self.reference_stores
+        checked = stores.check(path, self.documents, make=True, ownership=False)
+        if checked is None or checked[0].diagnostics:
+            stores.held.pop(path, None)
+            return None
+
+        def ordinary(_):
+            return self._analyse(path, self.documents, remember=False, scan_workspace=True)
+
+        later = Later(path, *checked, ordinary, False)
+        later.checks = self.count_garbage
+        later.stop = lambda: self.superseded is not None and self.superseded()
+        result = later.analysis()
+        if later.whole:
+            stores.held.pop(path, None)
+            self.scanned[path] = result
+        return result
+
+    def _workspace_analyses(self, analysis, declaring_file, name, *, references=False):
         """(path, Analysis) of unopened project .crk files that may use name declared in declaring_file.
 
         Every .crk file under the workspace root whose text spells name and
@@ -1120,6 +1142,8 @@ class Server:
                 return False
             return True
 
+        stores = self.reference_stores
+        stores.refresh += 1
         found, candidates = [], set()
         for file in _project_files(root):
             path = str(file.resolve())
@@ -1135,6 +1159,19 @@ class Server:
                     texts.pop(path)
                 continue
             cached = self.scanned.get(path)
+            # A first scan uses the ordinary index. Start a store only for
+            # an importer whose open dependency was subsequently edited.
+            # Rename still requires the whole index, including all bodies.
+            if (references and stores.limit and declaring_file in self.documents
+                    and (path in stores.held or cached is not None and cached.loaded
+                         and declaring_file in cached.sources and cached.sources[declaring_file] != text)):
+                self.scanned.pop(path, None)
+                current_analysis = self._importer_references(path)
+                if current_analysis is not None:
+                    if current_analysis.loaded and current_analysis.sources.get(declaring_file) == text:
+                        found.append((path, current_analysis))
+                    continue
+                cached = None
             if (cached is None or cached.program is None
                     or not same_collections(path, cached.collections)
                     or any(current(dep) != old for dep, old in cached.sources.items())
@@ -1687,6 +1724,7 @@ class Server:
         # resolution without modifying any previously loaded source.
         if rediscover:
             self.scanned.clear()
+            self.reference_stores.held.clear()
         targets = {}  # Preserve notification order, edited documents first.
 
         parses = None
@@ -1772,6 +1810,7 @@ class Server:
                     self._refresh_entries(set(), rediscover=True)
                 return None
             if method == "textDocument/didOpen":
+                self.reference_stores.held.pop(path, None)
                 self.documents[path] = document["text"]
             elif method == "textDocument/didChange":
                 self.documents[path] = self.apply_changes(self.text_of(path), params["contentChanges"])
@@ -1783,6 +1822,7 @@ class Server:
                 self.analyses.pop(path, None)
                 self.last_good.pop(path, None)
                 self.stores.held.pop(path, None)
+                self.reference_stores.held.clear()
             # A missing import has no source dependency until its buffer opens.
             created = method == "textDocument/didOpen" and not Path(path).is_file()
             self._refresh_entries({path}, edited=(path,), rediscover=created, saved=method == "textDocument/didSave")
