@@ -1,0 +1,26 @@
+import "base:c"
+import "base:cleanup"
+
+extern "C" fn malloc(size: usize) -> NullableMutPtr(u8);
+extern "C" fn free(memory: MutPtr(u8));
+
+pub type Handle {
+    private raw: MutPtr(u8),
+    size: usize,
+}
+
+impl cleanup.Cleanup for Handle {
+    fn cleanup(self: mut Handle) {
+        unsafe { free(self.raw) }
+        print("released")
+    }
+}
+
+pub error OpenError { Missing = "no storage" }
+
+pub fn obtain(size: usize) -> OpenError!Handle {
+    unsafe {
+        let raw = c.non_null(malloc(size)) catch fail OpenError.Missing
+        return Handle { raw, size }
+    }
+}

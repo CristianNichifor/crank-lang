@@ -1,0 +1,9 @@
+fn first(items: []i32) -> []i32 { return items[0..1] }
+
+fn main() {
+    mut values = [3]i32 { 4, 5, 6 }
+    let head = first(view(values))
+    print(head[0])
+    values[0] = 9
+    print(values[0])
+}

@@ -1,0 +1,12 @@
+import "core:fs"
+
+fn main(system: Host) -> fs.Error!void {
+    mut file = try fs.open_path(system.anywhere, "sample")
+    mut data = [1]u8 { 0 }
+    fs.read_exact(mut file, mut data) catch |why| {
+        fs.discard(move file)
+        fail why
+    }
+    fs.discard(move file)
+    print(data[0])
+}

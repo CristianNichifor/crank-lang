@@ -105,6 +105,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 ### Language
 
 - [Quick reference of the syntax](reference/agent-quick-reference.md)
+- [Readability tasks for people and coding agents](guides/readability.md)
 - [Access, initialization, cleanup and failure](reference/operational-contract.md)
 - [Modules: collections and qualified imports](reference/collections.md)
 - [Generic functions over concrete data](reference/generic-functions.md)

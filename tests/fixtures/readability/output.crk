@@ -1,0 +1,8 @@
+import "core:io"
+
+fn main(system: Host) -> i32 {
+    with IO = stdio(system) {
+        io.write_all("ready\n") catch |why| { return 3 }
+    }
+    return 0
+}

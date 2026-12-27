@@ -1,0 +1,10 @@
+import handles.{Handle, obtain}
+
+fn consume(item: Handle) { print(item.size) }
+
+fn main() -> i32 {
+    let item = obtain(8) catch return 1
+    let next = move item
+    consume(move next)
+    return 0
+}
