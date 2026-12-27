@@ -449,6 +449,8 @@ def clean(store, profile="hosted"):
     loader = ModuleLoader()
     checker, diagnostics = loader.check(loader.discover(store.entry))
     if diagnostics: raise NotChecked(diagnostics[0].code)
+    if store.keep_lowered is not None:
+        checker.include_tests = store.keep_lowered.include_tests
     backend = CBackend(checker, profile=profile)
     source, manifest = backend.generate()
     return CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry, 0, 0)
