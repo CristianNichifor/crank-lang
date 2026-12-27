@@ -49,8 +49,8 @@ fn read_chunks(comptime S: Type, source: mut S, block: mut []u8,
     consume: ref fn([]u8) -> io_chunks.ConsumeStep(Expanding)) -> Expanding!void where S: Source {
     let result = io_chunks.read(Expanding, mut block, fn [mut source](loan) {
             mut scratch = move loan
-            let count = Source.read(mut source, mut scratch.bytes) catch |why| { return io_chunks.ReadStep(Expanding).Failed(why) }
-            return io_chunks.ReadStep(Expanding).Bytes(count)
+            let count = Source.read(mut source, mut scratch.bytes) catch |why| { return io_chunks.ReadStep.Failed(why) }
+            return io_chunks.ReadStep.Bytes(count)
         }, consume)
     match result {
         option.Option.None {}
@@ -65,8 +65,8 @@ where S: Source, T: io_sink.Sink {
     mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
     try io_sink.write_all(mut target, writer.header())
     try read_chunks(mut source, mut block, fn [mut w, mut target](piece) {
-            compress_chunk(mut w, mut target, piece) catch |why| { return io_chunks.ConsumeStep(Expanding).Failed(why) }
-            return io_chunks.ConsumeStep(Expanding).More
+            compress_chunk(mut w, mut target, piece) catch |why| { return io_chunks.ConsumeStep.Failed(why) }
+            return io_chunks.ConsumeStep.More
     })
     writer.pack(mut w, true)
     try io_sink.write_all(mut target, writer.output(w))
@@ -92,9 +92,9 @@ where S: Source, T: io_sink.Sink {
     mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
     let command = wanted.command
     try read_chunks(mut source, mut block, fn [mut r, mut target, copy command, copy file](piece) {
-            let done = expand_chunk(mut r, mut target, command, file, piece) catch |why| { return io_chunks.ConsumeStep(Expanding).Failed(why) }
-            if done { return io_chunks.ConsumeStep(Expanding).Done }
-            return io_chunks.ConsumeStep(Expanding).More
+            let done = expand_chunk(mut r, mut target, command, file, piece) catch |why| { return io_chunks.ConsumeStep.Failed(why) }
+            if done { return io_chunks.ConsumeStep.Done }
+            return io_chunks.ConsumeStep.More
     })
 }
 

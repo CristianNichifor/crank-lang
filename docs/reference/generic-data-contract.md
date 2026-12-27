@@ -1,6 +1,28 @@
 # Concrete generic records and enums
 
-A data declaration takes one or more explicit type parameters. For example, `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }` declare templates. Applications outside match arms spell all arguments in declaration order. Record construction uses `Box(i32) {value: 7}`. Enum construction uses `Choice(i32).Value(7)` or `Choice(i32).Empty`. Each match arm names the same enum, as `Choice.Value(v)` or in full as `Choice(i32).Value(v)`; the matched value fixes omitted arguments. Field and variant order follow the declaration.
+A record or enum declares its type parameters in order. For example,
+`type Box(comptime T: Type) { value: T }` and
+`enum Choice(comptime T: Type) { Empty, Value(T) }` declare templates.
+Write all type arguments in a type such as `Choice(i32)`. A constructor
+can name them explicitly, as in `Box(i32) { value: 7 }`,
+`Choice(i32).Value(7)` or `Choice(i32).Empty`.
+
+When the expected type already fixes the arguments, leave them out of the
+constructor. For example, `let answer: Choice(i32) = Choice.Value(7)`
+gets `i32` from the annotation. The payload is checked against that type.
+Without an expected type, `let answer = Choice.Value(7)` gives
+[E130](../../tests/reject/open-constructor-alone.crk), even though the
+payload is a number. See the [complete list of contexts](../../SPEC.md#concrete-generic-data).
+
+A callback's return type works the same way. In the
+[chunk reader example](../../tests/pass/io-chunks.crk), the first argument
+of `io_chunks.read` fixes the error type `Fault` for both callbacks.
+The reader can return `io_chunks.ReadStep.Bytes(1)` and the consumer can
+return `io_chunks.ConsumeStep.More` without repeating `Fault`.
+
+Each match arm names the enum. The matched value fixes omitted arguments,
+so `Choice.Value(v)` matches the same variant as `Choice(i32).Value(v)`
+when matching a `Choice(i32)`. Field and variant order follow the declaration.
 
 Arguments can be numeric types, bool, str, ordinary nominal record or enum types, nested concrete applications, or supported Buffer types with named or applied element arguments. Fixed arrays and error unions can appear in fields and payloads. A read-only view such as `[]u8` is also allowed wherever the resulting storage is legal. Raw arrays, errors, void, Type, and contexts are excluded as arguments. A template can refer to its parameters within nested applications. Generic functions may use their Type parameters in applications within signatures and bodies; concrete specialization rechecks storage and operations. Other uses require concrete arguments. Default arguments and integer data parameters remain unsupported. See the [generic function contract](generic-functions.md).
 
