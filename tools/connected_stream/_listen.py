@@ -2,7 +2,7 @@
 
 The launcher owns the address: it binds the exact numeric endpoint, starts the program with the
 listening socket and the rule for its peers, and keeps no copy. The program can only accept.
-docs/design/listener-design.md, slices L1 and L2, and docs/design/large-servers-design.md, slices S1 and S2.
+docs/design/listener-design.md, slices L1 and L2, and docs/design/large-servers-design.md, slices S1 to S3.
 """
 import argparse
 from contextlib import ExitStack
@@ -107,13 +107,21 @@ def bound_listener(family, address, port, server_places=0):
 
 def allow_descriptors(places):
     """Raise the soft limit of this process, which its child inherits, to what so many connections need."""
+    if sys.platform not in ('linux', 'darwin'):
+        raise ValueError('core:server runs on Linux and macOS only. Elsewhere server.open gives NoBackend')
     import resource
-    needed = places + SPARE_DESCRIPTORS
+    # The macOS stop handler wakes kqueue through a dedicated pipe.
+    needed = places + SPARE_DESCRIPTORS + (2 if sys.platform == 'darwin' else 0)
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft == resource.RLIM_INFINITY or soft >= needed: return
     if hard != resource.RLIM_INFINITY and hard < needed:
-        raise ValueError(f'--max-connections {places} needs {needed} open descriptors, and the hard limit is {hard} (ulimit -Hn, LimitNOFILE= of a service)')
-    resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+        raise ValueError(f'--max-connections {places} needs {needed} open descriptors, and the hard limit is {hard} (ulimit -Hn)')
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+    except (OSError, ValueError) as exc:
+        # macOS can enforce a system ceiling below an unlimited hard limit.
+        raise ValueError(f'--max-connections {places} needs {needed} open descriptors, '
+                         f'but raising the soft limit from {soft} failed ({exc})') from exc
 
 
 def lowered(path, allow_c=()):
@@ -297,13 +305,16 @@ def parser():
     made = argparse.ArgumentParser(prog='crank-stream', allow_abbrev=False, usage='%(prog)s --listen LOCAL --accept-from RANGE '
                                    '--max-connections N [options] source [-- ARGS ...]',
                                    description='Bind and listen for a native Crank program that uses core:listener or core:server. '
+                                   'Use core:server on Linux or, experimentally, on macOS. '
                                    'What follows -- are the arguments of os.args.')
     made.add_argument('source', type=Path)
     made.add_argument('--listen', required=True, metavar='LOCAL',
                       help='bind and listen on this exact numeric IPv4:port or [IPv6]:port; port 0 takes a free one')
     made.add_argument('--accept-from', action='append', default=[], metavar='RANGE',
                       help=f'accept peers of this ADDRESS/LENGTH range (required, up to {RANGES}); anyone is 0.0.0.0/0')
-    made.add_argument('--max-connections', type=int, metavar='N', help=f'connections at once, 1 to {PLACES} with core:listener, 1 to {SERVER_PLACES} with core:server (required)')
+    made.add_argument('--max-connections', type=int, metavar='N',
+                      help=f'requested connection limit, 1 to {PLACES} with core:listener, '
+                      f'1 to {SERVER_PLACES} with core:server (required, subject to host limits)')
     made.add_argument('--max-per-address', type=int, metavar='N', help='core:server: connections of one address at once, where an IPv6 /64 counts as one '
                       '(required when a range goes beyond loopback; behind a proxy it is the number of connections)')
     folder = made.add_mutually_exclusive_group()
@@ -359,8 +370,6 @@ def main(argv):
         nonlocal server
         server = found
         if server:
-            if sys.platform != 'linux':
-                raise ValueError('core:server runs on Linux only so far; elsewhere server.open gives NoBackend')
             if args.max_per_address is None and not all(network.is_loopback for network in ranges):
                 made.error('--listen requires --max-per-address N for a range beyond loopback: without it one client may take every place')
             allow_descriptors(args.max_connections)
