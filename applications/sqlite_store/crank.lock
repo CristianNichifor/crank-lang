@@ -5,13 +5,13 @@ compiler = "crank sha256:9b6ea596d3f1ea1f0cd9ef207bf7dd3bba72abe72601147e3570b61
 [[root]]
 name = "sqlite"
 path = "../../libraries/sqlite"
-tree = "sha256:977b1d6d9a30ff52acd661f9d577784557fc628913a59a5a1a2409e5745d06b4"
+tree = "sha256:b38deb9fe49776de658a05ceab5732f36552125f693f457bc750ddcb78e951f0"
 files = [
   ["api.crk", "sha256:5bd26b609cda4d79a7930641740b3647124b6cf2159c353df3a1264e6541df57"],
   ["audit.crk", "sha256:8055a27ad35abec46673f220bbda83e51ce5635b8131de7835ff2cddd72da555"],
 ]
 c-inputs = [
-  ["c-inputs.toml", "sha256:5403f538711da4678a4fc03abd0dfef200f7aa3082635eaef2ffd584a70ee8b2"],
+  ["c-inputs.toml", "sha256:5bfb8e4c093fe93ade6c51d0c29f3719c332227c96a7182f529b20a448d030c3"],
 ]
 
 [[root]]

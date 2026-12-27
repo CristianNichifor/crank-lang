@@ -7703,7 +7703,7 @@ def reject_foreign_features(program, target, evidence=None):
     """
     from crank_lang.support.compiler_profile import phase
     for library in getattr(program, "c_inputs", None) or getattr(program, "attrs", {}).get("c_inputs", ()):
-        raise Fault("E212", f"{library.name} brings C inputs, which only a native build for Linux links; {target} is unsupported", library.token)
+        raise Fault("E212", f"{library.name} brings C inputs, which require native Linux or, for system libraries only, native macOS. {target} is unsupported", library.token)
     with phase("native evidence"):
         if evidence is None:
             token = native_only_feature_token(program)

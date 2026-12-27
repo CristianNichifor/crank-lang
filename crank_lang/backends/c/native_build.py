@@ -1070,6 +1070,13 @@ def _driver_library(compiler, file, watched, search):
     return path
 
 
+def _sdk_stub(sdk_lib, name):
+    from crank_lang.frontend.target_files import asked
+    stub = sdk_lib / ("libSystem.tbd" if name == "c" else f"lib{name}.tbd")
+    asked(stub)
+    return stub
+
+
 def link_library_inputs(names, compiler, watched=None, search=()):
     """The system library behind each --link-library NAME, as the linker driver finds it.
 
@@ -1088,10 +1095,7 @@ def link_library_inputs(names, compiler, watched=None, search=()):
             # dylibs, including libc (part of libSystem).
             if sdk_lib is None:
                 sdk_lib = macos_sdk() / "usr/lib"
-            stub = sdk_lib / ("libSystem.tbd" if name == "c" else f"lib{name}.tbd")
-            if watched is not None:
-                from crank_lang.frontend.target_files import asked
-                asked(stub)
+            stub = _sdk_stub(sdk_lib, name)
             if stub.is_file():
                 found = stub
             elif name == "c":
@@ -1111,12 +1115,15 @@ def link_library_inputs(names, compiler, watched=None, search=()):
 _ELF_LINKER_REQUESTS = frozenset({0x6fff4c01, 0x6fff4c04})
 
 
-def c_input_target():
+def c_input_target(libraries=()):
     """The name of this host in c-inputs.toml, or None where no library may bring C."""
     import platform
     import sys
     from crank_lang.frontend.c_inputs import TARGETS
     machine = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(platform.machine().lower())
+    # Object and archive validation is ELF-only. Darwin accepts SDK libraries alone.
+    if sys.platform == "darwin" and machine and not any(lib.inputs.files for lib in libraries):
+        return f"{machine}-macos"
     return target if sys.platform == "linux" and (target := f"{machine}-linux") in TARGETS else None
 
 
@@ -1142,28 +1149,70 @@ def c_input_files(libraries, target):
     return found
 
 
+def macos_stub_soname(data):
+    """The dylib basename of the main SDK stub. The linker checks the target slice."""
+    try:
+        text = data.decode("utf-8").strip()
+        if text.startswith("{"):
+            stub = json.loads(text)
+            if stub["tapi_tbd_version"] != 5: return None
+            names = {row["name"] for row in stub["main_library"]["install_names"]}
+        else:
+            # YAML stubs may embed additional libraries as later documents.
+            header, _, body = text.partition("\n")
+            if header.rstrip() not in ("--- !tapi-tbd", "--- !tapi-tbd-v3"): return None
+            main = re.split(r"^(?:---|\.\.\.)", body, maxsplit=1, flags=re.MULTILINE)[0]
+            names = set()
+            for value in re.findall(r"^install-name:[ \t]*(.*)$", main, re.MULTILINE):
+                value = value.strip()
+                if len(value) > 1 and value[0] in ("'", '"') and value[-1] == value[0]:
+                    value = value[1:-1]
+                names.add(value)
+        if len(names) == 1:
+            match = re.fullmatch(r"/usr/lib/(lib[A-Za-z0-9_+.-]+\.dylib)", names.pop())
+            if match: return match[1]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return None
+
+
 def c_input_systems(libraries, compiler, watched=None, search=()):
     """The system libraries of the accepted libraries. The linker gets exactly the file that was looked at."""
     from crank_lang.frontend.frontend import Fault
     found = {}
+    darwin = host_target() == MACHO
+    sdk_lib = None
     for library in libraries:
         for item in library.inputs.systems:
             wanted = f"{library.name} wants {' or '.join(item.soname) or 'libc'}"
             if item.name not in found:
-                file = f"lib{item.name}.so"
-                path = _driver_library(compiler, file, watched, search)
-                if not path.is_absolute():
-                    raise Fault("E824", f"the system has no {file} to link: {wanted}", library.token,
-                                f"Install the development package of {item.name}, for example lib{item.name}-dev on Debian and Ubuntu.")
-                resolved = _library_path(path)
-                data = resolved.read_bytes()
-                # libc.so may be a linker script, so the driver finds libc itself.
-                soname = None if item.name == "c" else elf_soname(data)
+                if darwin:
+                    try:
+                        if sdk_lib is None:
+                            sdk_lib = macos_sdk() / "usr/lib"
+                        path = _sdk_stub(sdk_lib, item.name)
+                        resolved = path.resolve(strict=True)
+                        data = resolved.read_bytes()
+                    except (ValueError, OSError, RuntimeError) as error:
+                        raise Fault("E824", f"cannot read macOS SDK stub for {item.name}: {error}. {wanted}", library.token,
+                                    "Check the selected macOS SDK and SDKROOT.") from None
+                    soname = None if item.name == "c" else macos_stub_soname(data)
+                else:
+                    file = f"lib{item.name}.so"
+                    path = _driver_library(compiler, file, watched, search)
+                    if not path.is_absolute():
+                        raise Fault("E824", f"the system has no {file} to link: {wanted}", library.token,
+                                    f"Install the development package of {item.name}, for example lib{item.name}-dev on Debian and Ubuntu.")
+                    resolved = _library_path(path)
+                    data = resolved.read_bytes()
+                    # libc.so may be a linker script, so the driver finds libc itself.
+                    soname = None if item.name == "c" else elf_soname(data)
                 found[item.name] = {"name": item.name, "path": str(path), "resolved_path": str(resolved), "sha256": sha256(data).hexdigest(),
                                     "exact": item.name != "c", "soname": soname, "libraries": []}
             record = found[item.name]
             if item.name != "c" and record["soname"] not in item.soname:
-                raise Fault("E824", f"{record['path']} is {record['soname'] or 'no shared library with a SONAME for this machine'}, and {wanted}", library.token,
+                missing = "no SDK stub with a dylib install name" if darwin else "no shared library with a SONAME for this machine"
+                raise Fault("E824", f"{record['path']} is {record['soname'] or missing}, and {wanted}", library.token,
                             f"Install a version of {item.name} that {library.name} was written for.")
             record["libraries"].append({"library": library.name, "version": item.version, "license": item.license})
     return list(found.values())
