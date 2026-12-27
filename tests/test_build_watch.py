@@ -397,6 +397,63 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(self.seen, [["5"], ["5"], ["6"], ["6"], ["6"]])
         self.assertIn("UNI_MEMORY_LIMIT", (self.out / "module.c").read_text())
 
+    def test_foreign_inputs_are_checked_even_when_stamps_match(self):
+        stamp = check_watch.stamp
+        for kind in ("foreign_object", "foreign_bitcode", "foreign_header"):
+            with self.subTest(kind=kind):
+                path = self.folder / "work"
+                path.write_bytes(b"one")
+                args = SimpleNamespace(foreign_object=[], foreign_bitcode=[], foreign_header=[], profile="hosted")
+                getattr(args, kind).append(path)
+                watch = Rounds(None, None)
+                with (mock.patch.object(check_watch, "stamp", lambda file: stamp(file)[:4]),
+                      mock.patch.object(watch, "_included", return_value=())):
+                    with watch.files: watch.note_inputs(args)
+                    self.assertFalse(watch.changed_during_round())
+                    path.write_bytes(b"two")
+                    self.assertEqual(set(watch.changed_during_round()), {str(path)})
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_foreign_object_replaced_after_linking_preserves_the_previous_build_and_recovers(self):
+        self.save("main.crk", 'extern "C" fn c_work() -> i32;\nfn main() { unsafe { print(c_work()) } }\n')
+        obj = self.folder / "work.o"
+        options = ("--foreign-object", obj)
+        watch = Script(self.entry, self.out, [], *options, incremental=True)
+
+        def compile_object(value):
+            self.save("work.c", f"int c_work(void) {{ return {value}; }}\n")
+            subprocess.run(["clang", "-fPIC", "-c", "work.c", "-o", "work.o"],
+                           cwd=self.folder, check=True, timeout=30)
+
+        compile_object(5)
+        watch.round(1, set())
+        self.assertEqual(printed(self.out), ["5"])
+        receipt = self.out / "module.native.json"
+        previous = receipt.read_bytes()
+        compile_object(6)
+        install, stamp = watch.install, check_watch.stamp
+
+        def replace_before_install(staged, output):
+            obj.write_bytes(bytes(obj.stat().st_size))
+            return install(staged, output)
+
+        with (mock.patch.object(watch, "install", replace_before_install),
+              mock.patch.object(check_watch, "stamp", lambda path: stamp(path)[:4] if Path(path) == obj else stamp(path))):
+            watch.round(2, {str(obj)})
+        status, _, errors = ordinary("build", "--target", "native", "--native-artifact", "exe", *options, self.entry)
+        self.assertEqual((status, watch.rounds[1].errors), (1, errors))
+        self.assertEqual(printed(self.out), ["5"])
+        self.assertEqual(receipt.read_bytes(), previous)
+
+        compile_object(7)
+        watch.round(3, {str(obj)})
+        self.assertEqual([(r.status, r.incremental) for r in watch.rounds], [(0, False), (1, False), (0, False)])
+        self.assertEqual(printed(self.out), ["7"])
+        self.compare(*options)
+        record, = json.loads(receipt.read_text())["foreign_objects"]
+        self.assertEqual(record["sha256"], digest_file(obj))
+        self.assertEqual([record], json.loads((self.folder / "fresh" / receipt.name).read_text())["foreign_objects"])
+
     @unittest.skipUnless(sys.platform == "linux" and all(shutil.which(tool) for tool in
                          ("clang", "ld.lld", "llvm-bcanalyzer")), "requires Linux and LLVM ThinLTO tools")
     def test_foreign_bitcode_edits_rebuild_with_the_whole_program(self):
