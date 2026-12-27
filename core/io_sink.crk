@@ -1,0 +1,62 @@
+module core.io_sink
+
+import "core:fs"
+import "core:host"
+import "core:io"
+
+pub error Error {
+    include fs.Error,
+    include io.Error,
+    NoProgress = "output sink made no progress",
+    InvalidCount = "output sink reported more bytes than supplied",
+    SinkFull = "output exceeds the memory sink capacity",
+}
+
+pub trait Sink {
+    /// Accept a prefix of data and return its length. A nonempty request
+    /// must make progress or fail. The caller retains ownership of data.
+    fn write(self: mut Self, data: []u8) -> Error!usize
+}
+
+// The caller passes a writable stream such as stdout or stderr.
+impl Sink for host.Stream {
+    fn write(self: mut host.Stream, data: []u8) -> Error!usize {
+        try io.write_stream(self, data)
+        return data.len
+    }
+}
+
+// The caller decides when to sync and close the file.
+impl Sink for host.FileAccess {
+    fn write(self: mut host.FileAccess, data: []u8) -> Error!usize {
+        try fs.write(mut self, data)
+        return data.len
+    }
+}
+
+/// Append into caller storage starting at used. A write that does not
+/// fit leaves the bytes and used unchanged.
+pub type Memory { out: mut []u8, used: usize }
+
+impl Sink for Memory {
+    fn write(self: mut Memory, data: []u8) -> Error!usize {
+        if self.used > self.out.len or data.len > self.out.len - self.used { fail Error.SinkFull }
+        let start = self.used
+        for index in 0..data.len { self.out[start + index] = data[index] }
+        self.used = start + data.len
+        return data.len
+    }
+}
+
+/// Send all bytes, retrying only the unwritten suffix of a short write.
+/// Empty input makes no calls. The first failure stops the loop and any
+/// bytes already accepted remain with the sink. No storage is allocated.
+export fn write_all(comptime T: Type, target: mut T, data: []u8) -> Error!void where T: Sink {
+    mut at: usize = 0
+    while at < data.len {
+        let count = try Sink.write(mut target, data[at..])
+        if count == 0 { fail Error.NoProgress }
+        if count > data.len - at { fail Error.InvalidCount }
+        at += count
+    }
+}

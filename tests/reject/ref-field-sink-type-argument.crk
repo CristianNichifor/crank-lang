@@ -1,0 +1,19 @@
+// expect: E172
+// A mut sink argument still infers a type argument. Pass the stream directly.
+import "core:host"
+import "core:io"
+import "core:io_sink"
+
+type Output { stream: ref host.Stream }
+
+impl io_sink.Sink for Output {
+    fn write(self: mut Output, data: []u8) -> io_sink.Error!usize {
+        try io.write_stream(self.stream, data)
+        return data.len
+    }
+}
+
+fn main(system: host.Host) -> io_sink.Error!void {
+    mut target = Output { stream: ref system.stdout }
+    try io_sink.write_all(mut target, "hello")
+}
