@@ -83,6 +83,32 @@ class ModuleEditTests(unittest.TestCase):
                     lowered = lower_session.lower(workload.source)
                 self.assertIs(lower_session.verify_ir(lowered), lowered)
 
+    def test_owned_ir_does_not_expose_kept_nodes(self):
+        original = self.session.compile(self.entry)
+        for mode in ("compile", "lower"):
+            with self.subTest(mode=mode):
+                result = getattr(self.session, mode)(self.entry, owned_ir=True)
+                ir = result.ir if mode == "compile" else result
+                self.assertEqual(self.session.stats, {"checked": 0, "reused": 1, "fallback": None})
+                ir.functions["main"].children.clear()
+                ir.functions["main"].token.line = 999
+                ir.functions.clear()
+                self.session.verify_ir(original.ir)
+                again = self.session.compile(self.entry)
+                self.session.verify_ir(again.ir)
+                self.assertIsNone(module_c.difference(original, again))
+
+    def test_copy_failure_does_not_publish_an_edit(self):
+        self.session.lower(self.entry)
+        before = self.session.published()
+        self.entry.write_text("fn main() { print(2) }\n")
+        with patch("tools.bench.module_edit.deepcopy", side_effect=RuntimeError("copy failed")):
+            with self.assertRaisesRegex(RuntimeError, "copy failed"):
+                self.session.compile(self.entry, owned_ir=True)
+        for old, new in zip(before, self.session.published(), strict=True):
+            self.assertIs(old, new)
+        self.session.verify_ir(self.session.lower(self.entry, owned_ir=True))
+
     def test_compile_failure_keeps_published_generation(self):
         self.session.compile(self.entry)
         before = self.session.published()

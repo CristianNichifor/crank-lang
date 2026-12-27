@@ -1,6 +1,7 @@
 """crank build --watch: each round leaves what a new crank build makes, and a round that fails leaves the last program."""
 from contextlib import redirect_stderr
 import io
+import json
 import os
 from pathlib import Path
 import select
@@ -17,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 import crank  # noqa: E402
 from crank_lang.backends.c import backend  # noqa: E402
-from crank_lang.backends.c.native_build import host_target  # noqa: E402
+from crank_lang.backends.c.native_build import digest_file, host_target  # noqa: E402
 from crank_lang.incremental import module_c  # noqa: E402
 from crank_lang.tooling import build_watch, check_watch  # noqa: E402
 from crank_lang.tooling.build_watch import Rounds  # noqa: E402
@@ -165,6 +166,48 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(rounds[3].errors.strip(), "linker: simulated failure")
         self.assertEqual(self.seen, [["43"], ["43"], ["43"], ["45"]])
         self.compare(*options)
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_incremental_native_object_reuse_matches_a_fresh_build(self):
+        lib = self.folder / "lib.crk"
+        options = ("--scalar", "--build-facts")
+        watch = Script(self.entry, self.out, [], *options, incremental=True)
+
+        def build(number, changed, expected):
+            watch.round(number, changed)
+            report = watch.rounds[-1]
+            self.assertEqual((report.status, report.incremental), (0, True), report.errors)
+            self.assertEqual(printed(self.out), [expected])
+            facts = json.loads((self.out / "build.json").read_text())
+            self.assertEqual(facts["inputs"]["lib.crk"], digest_file(lib))
+            self.assertEqual(facts["outputs"][PROGRAM], digest_file(self.out / PROGRAM))
+            receipt = json.loads((self.out / ".native-cache" / "build.json").read_text())
+            return {unit["module"]: unit for unit in receipt["units"]}
+
+        with mock.patch.dict(os.environ, {"CRANK_NATIVE_OBJECT_CACHE": "", "UNI_NATIVE_JOBS": "1"}):
+            cold = build(1, set(), "42")
+            edited_module = "module:" + str(lib)
+            self.assertIn(edited_module, cold)
+            self.assertIn("runtime", cold)
+            self.assertFalse(any(unit["reused"] for unit in cold.values()))
+
+            self.save("lib.crk", LIB.replace("x + 1", "x + 2"))
+            edited = build(2, {str(lib)}, "43")
+            self.assertEqual(edited.keys(), cold.keys())
+            for name, unit in edited.items():
+                self.assertEqual(unit["reused"], name != edited_module, name)
+                self.assertEqual(unit["key"] == cold[name]["key"], unit["reused"], name)
+            self.compare(*options)
+            layouts = "module.layouts.json"
+            self.assertEqual((self.out / layouts).read_bytes(),
+                             (self.folder / "fresh" / layouts).read_bytes())
+
+            self.save("lib.crk", LIB)
+            reverted = build(3, {str(lib)}, "42")
+            self.assertEqual(reverted.keys(), cold.keys())
+            for name, unit in reverted.items():
+                self.assertTrue(unit["reused"], name)
+                self.assertEqual(unit["key"], cold[name]["key"], name)
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_a_cross_module_deadline_rebuilds_with_the_whole_program(self):

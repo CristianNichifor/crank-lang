@@ -173,20 +173,24 @@ def observe_store(path):
         entries.sort(key=encoded)
 
 
-def trace_project(entry):
-    """Run a new store with instrumentation scoped to the project's store.crk."""
-    entry = Path(entry).resolve()
-    with observe_store(entry.with_name("store.crk")) as report:
+def trace_check(store, importer):
+    """Trace one check of the selected importer, including on an existing store."""
+    with observe_store(Path(importer).resolve()) as report:
         try:
-            ModuleStore(entry).check_modules()
+            store.check_modules()
         except WholeProgram as reason:
             if not isinstance(reason.__cause__, Fault):
                 raise
-            diagnostic = reason.__cause__.diagnostic
-            code = diagnostic.code
+            code = reason.__cause__.diagnostic.code
         else:
             code = None
     return {"diagnostic": code, **report}
+
+
+def trace_project(entry):
+    """Run a new store with instrumentation scoped to the project's store.crk."""
+    entry = Path(entry).resolve()
+    return trace_check(ModuleStore(entry), entry.with_name("store.crk"))
 
 
 def replace_once(source, old, new):

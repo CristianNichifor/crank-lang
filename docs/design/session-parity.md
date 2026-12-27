@@ -38,6 +38,32 @@ Scheduled checking and editor buffer recovery provide evidence for those
 entry points. The hosted edit benchmark should identify its own module and
 fallback answers.
 
+## Results across requests
+
+The benchmark adapter's `lower` and `compile` methods normally return read-only
+IR that can share nodes with retained modules. Callers that mutate the result
+can request `owned_ir=True`. The adapter copies joined IR before publication.
+A failed copy leaves the previous generation available for retry. A fresh
+fallback already owns its tree. The mutation and failure tests in
+`test_module_edit.py` cover this opt-in contract. Default benchmark timings
+exclude the copy.
+
+On Linux, `test_build_watch.py` checks object keys and reuse for a private
+dependency edit and reversal, source and executable digests on each build,
+and the edited output against a fresh native build. Only the edited module
+needs a new object. Reverting uses all original keys. The raw
+`module.ir.json` files can differ between these paths, so the comparison
+covers generated C, layouts and executable behavior without establishing
+identical serialized IR.
+
+In `test_specialization_fact_invalidation.py`, an imported function changes
+which input backs its result. Its declaration digest and the calling generic
+instance stay stable. The incremental caller's inferred origin changes from
+the first argument to the second, matching clean module and whole-program
+analysis. Reverting restores the original facts. This exercises module
+invalidation. Reusing an individual specialization still requires tracking
+these reads and the other inputs to the instance.
+
 ## Fallback classification
 
 | Class | Reproducer or boundary | Treatment |
