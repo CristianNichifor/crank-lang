@@ -14,7 +14,11 @@ validation and rechecking after setup. Index time covers IndexStore.index.
 The remaining module time includes store selection and assembling the answer.
 After the final edit, five unchanged request pairs isolate warm lookup costs.
 The first pair remains in unchanged, followed by repeated_unchanged. Each
-median and range in unchanged_summary includes all five pairs.
+median and range in unchanged_summary includes all five pairs. Notifications
+for each open are measured separately, including the number and duration of
+whole-program checks. The CLI ends by adding a missing import to the
+dependency in memory and then removing it. These requests follow the warm
+samples so their recovery work cannot warm up the earlier stages.
 """
 from __future__ import annotations
 
@@ -33,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from crank_lang.tooling.lsp_index import IndexStore
 from crank_lang.tooling.lsp_store import BufferStore
-from crank_lang.tooling.lsp_server import LineIndex, Server, path_from_uri, uri_from_path
+from crank_lang.tooling.lsp_server import LineIndex, OverlayLoader, Server, path_from_uri, uri_from_path
 from tools.bench.benchmark_lsp import NAVIGATION, PROJECTS, ROOT, open_document
 
 
@@ -131,6 +135,28 @@ class NavigationServer(Server):
 
         return sorted(locations, key=position_key)
 
+    def notify(self, method, params):
+        """Count whole checks separately from discovery, which can still run on a hit."""
+        self.reset_timings()
+        checks = elapsed = 0
+        check = OverlayLoader.check
+
+        def timed(loader, *args, **kwargs):
+            nonlocal checks, elapsed
+            checks += 1
+            start = perf_counter_ns()
+            try:
+                return check(loader, *args, **kwargs)
+            finally:
+                elapsed += perf_counter_ns() - start
+
+        with patch.object(OverlayLoader, "check", timed):
+            start = perf_counter_ns()
+            self.handle({"method": method, "params": params})
+            total = perf_counter_ns() - start
+        return {"total_ms": total / 1e6, "analyses": self.analysis_calls["outside_workspace"],
+                "whole_checks": checks, "whole_check_ms": elapsed / 1e6}
+
     def measure(self, method, params):
         self.reset_timings()
         start = perf_counter_ns()
@@ -167,7 +193,7 @@ def unchanged_summary(samples):
 
 
 def profile_project(workload, edited_name, anchor, repeated_edits=3, *, server_factory=NavigationServer,
-                    unchanged_samples=5):
+                    unchanged_samples=5, recovery=False):
     if unchanged_samples < 1:
         raise ValueError("at least one unchanged sample is required")
     main, edited = workload / "main.crk", workload / edited_name
@@ -181,24 +207,30 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3, *, server_f
     }
     server = server_factory(workload)
     server.handle({"method": "initialize", "params": {"rootUri": uri_from_path(workload)}})
-    for uri, source in ((main_uri, main_text), (edited_uri, original)):
-        server.handle({"method": "textDocument/didOpen", "params": open_document(uri, source)})
+    notifications = {
+        "open main": server.notify("textDocument/didOpen", open_document(main_uri, main_text)),
+        "open dependency": server.notify("textDocument/didOpen", open_document(edited_uri, original)),
+    }
 
-    def sample():
+    def sample(*, missing=False):
         (definition, definition_timing), (references, references_timing) = (
             server.measure(method, navigation) for method in NAVIGATION
         )
-        if (not definition or definition[0]["uri"] != edited_uri or not references
-                or definition[0] not in references or not any(site["uri"] == main_uri for site in references)):
+        if missing:
+            if definition or references:
+                raise AssertionError(f"{workload.name}: stale navigation through a missing import")
+        elif (not definition or definition[0]["uri"] != edited_uri or not references
+              or definition[0] not in references or not any(site["uri"] == main_uri for site in references)):
             raise AssertionError(f"{workload.name}: navigation did not resolve to {edited_name} and its uses")
-        return definition[0], {"definition": definition_timing, "references": references_timing}
+        return (definition[0] if definition else None), {"definition": definition_timing, "references": references_timing}
 
     previous, opened = sample()
     edits = []
     for edit in range(1, repeated_edits + 2):
+        moved = "// Move the declaration in the editor.\n" * edit + original
         server.handle({"method": "textDocument/didChange", "params": {
             "textDocument": {"uri": edited_uri, "version": edit + 1},
-            "contentChanges": [{"text": "// Move the declaration in the editor.\n" * edit + original}],
+            "contentChanges": [{"text": moved}],
         }})
         definition, timing = sample()
         old_line = previous["range"]["start"]["line"]
@@ -213,21 +245,53 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3, *, server_f
             if timing[request]["locations"] != edits[-1][request]["locations"]:
                 raise AssertionError(f"{workload.name} unchanged {index}: {request} locations changed without an edit")
         unchanged.append(timing)
-    return {"open": opened, "first_valid_edit": edits[0], "repeated_valid_edits": edits[1:],
-            "unchanged": unchanged[0], "repeated_unchanged": unchanged[1:],
-            "unchanged_summary": unchanged_summary(unchanged)}
+    report = {"open": opened, "first_valid_edit": edits[0], "repeated_valid_edits": edits[1:],
+              "unchanged": unchanged[0], "repeated_unchanged": unchanged[1:],
+              "unchanged_summary": unchanged_summary(unchanged), "notifications": notifications}
+    if recovery:
+        # Break the dependency so the unchanged importer cannot fall back
+        # to a definition from its own last good buffer. The memory replay
+        # closes the dependency directly after its unchanged sample.
+        # Keep the optional module header before all imports.
+        start = moved.index(original)
+        if original.startswith("module "):
+            start += original.index("\n") + 1
+        broken = moved[:start] + 'import "project:missing_navigation_module"\n' + moved[start:]
+        path = path_from_uri(edited_uri)
+        for version, (stage, source) in enumerate((("missing", broken), ("repair", moved)), len(edits) + 2):
+            notifications[stage] = server.notify("textDocument/didChange", {
+                "textDocument": {"uri": edited_uri, "version": version},
+                "contentChanges": [{"text": source}],
+            })
+            _, report[stage] = sample(missing=stage == "missing")
+            issues = server.published[path].get(path, ())
+            if bool(issues) != (stage == "missing"):
+                raise AssertionError(f"{workload.name} {stage}: unexpected dependency diagnostics")
+            notifications[stage]["diagnostics"] = [{"code": d["code"], "range": d["range"]} for d in issues]
+        for request in report["repair"]:
+            if report["repair"][request]["locations"] != edits[-1][request]["locations"]:
+                raise AssertionError(f"{workload.name}: {request} locations changed after repair")
+    return report
 
 
 def markdown(projects):
-    lines = [
+    lines = ["| Project | Notification | Total ms | Analyses | Whole checks | Whole check ms |",
+             "| --- | --- | ---: | ---: | ---: | ---: |"]
+    for name, project in projects.items():
+        for stage, timing in project["notifications"].items():
+            lines.append(f"| {name} | {stage} | {timing['total_ms']:.3f} | {timing['analyses']} | "
+                         f"{timing['whole_checks']} | {timing['whole_check_ms']:.3f} |")
+    lines.extend(["",
         "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Module answers / attempts / ms | Setup / check / index ms | Modules rechecked | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
-    ]
+    ])
     for name, project in projects.items():
         stages = [("Open", project["open"]), ("First valid edit", project["first_valid_edit"])]
         stages.extend((f"Later valid edit {i}", sample)
                       for i, sample in enumerate(project["repeated_valid_edits"], 1))
         stages.append(("Unchanged", project["unchanged"]))
+        if "missing" in project:
+            stages.extend((("Missing import", project["missing"]), ("Repair", project["repair"])))
         for stage, sample in stages:
             for request, timing in sample.items():
                 workspace = timing["analysis"]["workspace"]
@@ -263,7 +327,7 @@ def markdown(projects):
 
 
 def verify_locations(projects, baseline):
-    """Compare the same sequence of requests, ignoring timing and analysis counts."""
+    """Compare locations and recovery diagnostics, ignoring timing and analysis counts."""
     if projects.keys() != baseline.keys():
         raise ValueError("navigation projects differ")
     for name, project in projects.items():
@@ -273,10 +337,16 @@ def verify_locations(projects, baseline):
                 yield f"edit {index}", stage
             for index, stage in enumerate([data["unchanged"], *data.get("repeated_unchanged", ())], 1):
                 yield f"unchanged {index}", stage
+            if "missing" in data:
+                yield "missing", data["missing"]
+                yield "repair", data["repair"]
 
         for (label, current), (expected, base) in zip(stages(project), stages(baseline[name]), strict=True):
             if label != expected:
                 raise ValueError(f"{name}: navigation stages differ")
+            if label in ("missing", "repair"):
+                if project["notifications"][label]["diagnostics"] != baseline[name]["notifications"][label]["diagnostics"]:
+                    raise ValueError(f"{name} {label}: diagnostics differ from baseline")
             for request in ("definition", "references"):
                 if current[request]["locations"] != base[request]["locations"]:
                     raise ValueError(f"{name} {label}: {request} locations differ from baseline")
@@ -292,7 +362,7 @@ def main():
         for name, (edited, anchor) in PROJECTS.items():
             workload = Path(directory).resolve() / name
             shutil.copytree(ROOT / "applications" / name, workload)
-            projects[name] = profile_project(workload, edited, anchor)
+            projects[name] = profile_project(workload, edited, anchor, recovery=True)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     report = {"format": "crank.lsp-navigation-profile.v1", "projects": projects}
