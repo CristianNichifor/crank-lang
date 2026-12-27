@@ -1,4 +1,4 @@
-"""A file stays on the caller while bounded groups scan it."""
+"""Scan files in bounded groups and compare pairs of files byte for byte."""
 import json
 import os
 import shutil
@@ -10,6 +10,7 @@ import time
 import unittest
 
 from crank_lang.backends.c.native_build import host_target
+from tests.test_file_pipeline_admission import check_build_facts
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,12 +26,72 @@ def reference(data):
     return f'bytes {len(data)} lines {lines} words {len(words)} longest {longest}\n'.encode()
 
 
+def comparison(left, right):
+    if left == right:
+        return 0, b'equal\n'
+    offset = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), min(len(left), len(right)))
+    return 1, f'different {offset}\n'.encode()
+
+
+def compare_probe(folder):
+    """Fragment the inputs differently and trace cleanup even before the first read."""
+    source = folder / 'compare_io.c'
+    source.write_text(r"""#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int matches(int fd, const char *path) {
+    struct stat file, expected;
+    return path && *path && fd > STDERR_FILENO && !fstat(fd, &file) && !stat(path, &expected) &&
+           file.st_dev == expected.st_dev && file.st_ino == expected.st_ino;
+}
+
+ssize_t read(int fd, void *data, size_t size) {
+    ssize_t (*real_read)(int, void *, size_t) = dlsym(RTLD_NEXT, "read");
+    // Let one fragment through in the second block before failing.
+    if (matches(fd, getenv("FAIL_READ")) && lseek(fd, 0, SEEK_CUR) > 8192) {
+        errno = EIO;
+        return -1;
+    }
+    if (matches(fd, "left") && size > 257) size = 257;
+    if (matches(fd, "right") && size > 509) size = 509;
+    return real_read(fd, data, size);
+}
+
+int close(int fd) {
+    int (*real_close)(int) = dlsym(RTLD_NEXT, "close");
+    int left = matches(fd, "left"), right = matches(fd, "right");
+    int fail = matches(fd, getenv("FAIL_CLOSE"));
+    const char *fault = getenv("FAIL_READ");
+    if ((left || right) && fault && *fault) {
+        // A failed fill keeps its partial cursor. Its join_all sibling
+        // finishes the whole second block even when the left join fails.
+        off_t expected = matches(fd, fault) ? 8192 + (left ? 257 : 509) : 16384;
+        if (lseek(fd, 0, SEEK_CUR) != expected) write(STDERR_FILENO, "wrong cursor\n", 13);
+    }
+    int status = real_close(fd);
+    if (left) write(STDERR_FILENO, "closed left\n", 12);
+    if (right) write(STDERR_FILENO, "closed right\n", 13);
+    if (fail) { errno = EIO; return -1; }
+    return status;
+}
+""")
+    library = folder / 'compare_io.so'
+    subprocess.run(['clang', '-shared', '-fPIC', source, '-o', library, '-ldl'],
+                   check=True, capture_output=True, timeout=30)
+    return library
+
+
 class FilePipelineTests(unittest.TestCase):
-    def test_scans_run_beside_one_another_without_file_tasks(self):
+    def test_scans_run_beside_one_another(self):
         report = json.loads(subprocess.check_output([*CRANK, 'effects', APP], timeout=60))
         expected = [(function, task, 'pool', [peer for peer in group if peer != task])
                     for function, group in [('pair', 'ab'), ('trio', 'abc'), ('quartet', 'abcd')] for task in group]
-        self.assertEqual([(t['function'], t['task'], t['runs'], t['beside']) for t in report['tasks']], expected)
+        scans = [t for t in report['tasks'] if t['function'] in ('pair', 'trio', 'quartet')]
+        self.assertEqual([(t['function'], t['task'], t['runs'], t['beside']) for t in scans], expected)
 
     def test_named_file_on_each_backend(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -79,6 +140,71 @@ class FilePipelineTests(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (0, reference(b'old invocation'), b''))
 
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin', 'win32'), 'needs native thread support')
+    def test_compare_files_with_and_without_parallel_io(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            probe = compare_probe(folder) if sys.platform == 'linux' and shutil.which('clang') else None
+            for parallel in (False, True):
+                out = folder / ('parallel' if parallel else 'sequential')
+                flags = ['--threads', '2', '--parallel-io'] if parallel else ['--threads', '1']
+                subprocess.run([*CRANK, 'build', APP, '--target', 'native', '--native-artifact', 'exe',
+                                '--build-facts', *flags, '-o', out], check=True, capture_output=True, timeout=120)
+                check_build_facts(self, out, parallel=parallel)
+                program = out / host_target().program_name
+                with self.subTest(parallel=parallel):
+                    self.compare_inputs(program, folder)
+                    if probe:
+                        self.compare_fragmented(program, folder, probe)
+
+    def compare_inputs(self, program, folder):
+        left, right = folder / 'left file', folder / 'right file'
+        data = bytes(range(256)) * 129
+        cases = [(b'', b''), (data[:BLOCK], data[:BLOCK]), (data, data)]
+        for offset in (0, BLOCK - 1, BLOCK, BLOCK + 1, 3 * BLOCK + 1):
+            # Two differing bytes. Only the first offset may be reported.
+            cases.append((data, data[:offset] + b'\x80\x81' + data[offset + 2:]))
+            cases.append((data[:offset], data))
+            cases.append((data, data[:offset]))
+        for a, b in cases:
+            left.write_bytes(a)
+            right.write_bytes(b)
+            expected = comparison(a, b)
+            with self.subTest(sizes=(len(a), len(b)), expected=expected):
+                result = subprocess.run([program, '--compare', left, right], capture_output=True, timeout=30)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (*expected, b''))
+        for alias in (left, left.name):
+            result = subprocess.run([program, '--compare', left, alias], cwd=folder, capture_output=True, timeout=30)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'equal\n', b''))
+        usage = b'usage: file_pipeline --compare LEFT RIGHT\n'
+        missing = b'no such file or directory\n'
+        for args, diagnostic in (([left], usage), ([left, right, right], usage), (['', right], usage),
+                                 ([left, ''], usage), (['absent', right], missing), ([left, 'absent'], missing)):
+            result = subprocess.run([program, '--compare', *args], cwd=folder, capture_output=True, timeout=30)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b'', diagnostic), args)
+        (folder / '--compare').write_bytes(data)
+        result = subprocess.run([program, '--compare'], cwd=folder, capture_output=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, reference(data), b''))
+
+    def compare_fragmented(self, program, folder, probe):
+        data = bytes(range(256)) * 70
+        (folder / 'left').write_bytes(data)
+        (folder / 'right').write_bytes(data)
+        both = [b'closed left', b'closed right']
+        for right, read_error, close_error, closed, error in (
+                ('absent', '', '', [b'closed left'], b'no such file or directory'),
+                ('right', 'left', '', both, b'input read failed'),
+                ('right', 'right', '', both, b'input read failed'),
+                ('right', 'right', 'left', both, b'input read failed'),
+                ('right', '', 'left', both, b'file close failed'),
+                ('right', '', 'right', both, b'file close failed'),
+                ('right', '', '', both, None)):
+            with self.subTest(right=right, read_error=read_error, close_error=close_error):
+                env = {**os.environ, 'LD_PRELOAD': str(probe), 'FAIL_READ': read_error, 'FAIL_CLOSE': close_error}
+                result = subprocess.run([program, '--compare', 'left', right], cwd=folder, env=env,
+                                        capture_output=True, timeout=30)
+                self.assertEqual((result.returncode, result.stdout), (2, b'') if error else (0, b'equal\n'))
+                self.assertCountEqual(result.stderr.splitlines(), closed + ([error] if error else []))
 
     @unittest.skipUnless(sys.platform == 'linux' and shutil.which('clang'), 'requires clang and LD_PRELOAD')
     def test_wide_reports_late_io_failures_and_closes_the_input_once(self):

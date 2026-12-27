@@ -9,7 +9,7 @@ import "store_cli:limits"
 
 pub error Error {
     Usage = "usage: table_store [--memory MIB] FILE get TABLE KEY | put TABLE KEY VALUE | delete TABLE KEY | drop TABLE | tables | lookup TABLE | (scan | count) TABLE [--from KEY] [--to KEY] [--limit N] | batch | dump | compact | check",
-    SqliteUsage = "usage: sqlite_store FILE get TABLE KEY | put TABLE KEY VALUE | delete TABLE KEY | drop TABLE | tables | lookup TABLE | (scan | count) TABLE [--from KEY] [--to KEY] [--limit N] | batch | dump",
+    SqliteUsage = "usage: sqlite_store FILE get TABLE KEY | put TABLE KEY VALUE | delete TABLE KEY | drop TABLE | tables | lookup TABLE | (scan | count) TABLE [--from KEY] [--to KEY] [--limit N] | batch | dump | check",
     BadLine = "a line is put, delete or drop, then the table, the key and the value, with a tab between them",
     BadTable = "a table has a name of 1 to 64 bytes of UTF-8 without control characters",
     BadKey = "a key is 1 to 512 bytes without control characters",
@@ -42,7 +42,7 @@ const MOST_WORDS: usize = 12
 const MEBIBYTE: usize = 1048576
 const MOST_MEMORY: usize = 32
 
-fn check_table(name: []u8) -> Error!void {
+pub fn check_table(name: []u8) -> Error!void {
     if name.len == 0 or name.len > limits.LONGEST_TABLE or has_control(name) { fail Error.BadTable }
     utf8.validate(name) catch fail Error.BadTable
 }
@@ -52,9 +52,9 @@ fn has_control(text: []u8) -> bool {
     return false
 }
 
-fn check_key(key: []u8) -> Error!void { if key.len == 0 or key.len > limits.LONGEST_KEY or has_control(key) { fail Error.BadKey } }
+pub fn check_key(key: []u8) -> Error!void { if key.len == 0 or key.len > limits.LONGEST_KEY or has_control(key) { fail Error.BadKey } }
 
-fn check_value(value: []u8) -> Error!void {
+pub fn check_value(value: []u8) -> Error!void {
     if value.len > limits.LONGEST_VALUE or bytes.until(value, '\n', 0).len < value.len { fail Error.BadValue }
 }
 
@@ -96,7 +96,7 @@ pub fn parse_sqlite(arguments: []u8) -> Error!Options {
         fail why
     }
     match borrow chosen.command {
-        Command.Compact, Command.Check { fail Error.SqliteUsage }
+        Command.Compact { fail Error.SqliteUsage }
         _ { return chosen }
     }
 }

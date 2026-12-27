@@ -11,7 +11,9 @@ outputs/table_store/program shop.db scan fruit --from a --to b
 
 The [SQLite store](../sqlite_store/README.md) implements the common commands against an
 optional native SQLite database. A `dump` from either store can be loaded by the other's
-`batch` command.
+`batch` command. Run `check` with the program that owns the file format.
+The [SQLite check](../sqlite_store/README.md#checking-a-store) validates
+SQLite integrity, the store schema and its rows.
 
 ## This one or `applications/kv`
 

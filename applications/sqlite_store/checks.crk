@@ -158,3 +158,21 @@ test "failed lookup leaves the same database ready to use" (system: host.Host) {
     }
     assert(false)
 }
+
+test "store checks release statements and leave the connection reusable" {
+    mut heap = system_allocator()
+    let db = try api.open(mut heap, ":memory:", true)
+    try store.initialize(db)
+    try api.execute(db, "INSERT INTO entries VALUES (x'61',x'62',x'0a')")
+    store.check(db, mut heap) catch |why| {
+        assert(why == store.Error.BadValue)
+        assert_equal(audit.live_statements(db), 0)
+        assert(!api.in_transaction(db))
+        try api.execute(db, "UPDATE entries SET value=x'00ff'")
+        try store.check(db, mut heap)
+        assert_equal(audit.live_statements(db), 0)
+        assert(!api.in_transaction(db))
+        return
+    }
+    assert(false)
+}

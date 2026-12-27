@@ -6,6 +6,7 @@ import "core:io" as streams
 import "core:path"
 import "sqlite:api"
 import "store_cli:input"
+import "store_cli:limits"
 import "store_cli:options"
 import "store_cli:output"
 
@@ -19,6 +20,8 @@ pub error Error {
     NoSuchKey = "no such key",
     NoSuchTable = "no such table",
     BatchStopped = "nothing of the batch was kept",
+    BadIntegrity = "SQLite integrity check failed",
+    BadSchema = "unexpected SQLite store schema",
 }
 
 const SCHEMA: str = "CREATE TABLE IF NOT EXISTS entries (name BLOB NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY (name, key)) STRICT, WITHOUT ROWID"
@@ -249,6 +252,52 @@ fn dump(db: ref api.Database, stream: ref host.Stream, out: mut output.Output) -
     }
 }
 
+// Check the logical schema independently of the SQL spelling used to create it.
+const CHECK_TABLE: str = "SELECT count(*) FROM pragma_table_list('entries') WHERE schema='main' AND type='table' AND strict=1 AND wr=1 AND ncol=3"
+const CHECK_COLUMNS: str = "SELECT count(*) FROM pragma_table_xinfo('entries','main') WHERE type='BLOB' AND [notnull]=1 AND hidden=0 AND (cid,name,pk) IN ((0,'name',1),(1,'key',2),(2,'value',0))"
+
+fn check_number(db: ref api.Database, query: []u8, expected: i64) -> Error!bool {
+    mut stmt = try api.prepare(db, query)
+    if !try api.step(mut stmt) { return false }
+    if try api.column_int(stmt, 0) != expected { return false }
+    return !try api.step(mut stmt)
+}
+
+fn check_snapshot(db: ref api.Database, space: mut Allocator) -> Error!void {
+    if !try check_number(db, "SELECT integrity_check='ok' FROM pragma_integrity_check", 1) { fail Error.BadIntegrity }
+    if !try check_number(db, view(CHECK_TABLE), 1) { fail Error.BadSchema }
+    if !try check_number(db, view(CHECK_COLUMNS), 3) { fail Error.BadSchema }
+
+    // Reject oversized fields before copying. column_blob also checks the
+    // storage class. Reuse one buffer for all three fields and all rows.
+    mut rows = try api.prepare(db, "SELECT length(name), length(key), length(value), name, key, value FROM main.entries")
+    mut field = try buffer.reserve(u8, mut space, limits.LONGEST_KEY)
+    while try api.step(mut rows) {
+        if try api.column_int(rows, 0) > limits.LONGEST_TABLE as i64 { fail Error.BadTable }
+        if try api.column_int(rows, 1) > limits.LONGEST_KEY as i64 { fail Error.BadKey }
+        if try api.column_int(rows, 2) > limits.LONGEST_VALUE as i64 { fail Error.BadValue }
+        buffer.truncate(mut field, 0)
+        try api.column_blob(rows, 3, mut field)
+        try options.check_table(field)
+        buffer.truncate(mut field, 0)
+        try api.column_blob(rows, 4, mut field)
+        try options.check_key(field)
+        buffer.truncate(mut field, 0)
+        try api.column_blob(rows, 5, mut field)
+        try options.check_value(field)
+    }
+}
+
+pub fn check(db: ref api.Database, space: mut Allocator) -> Error!void {
+    // All three checks see one snapshot. Release it before writing output.
+    try api.execute(db, "BEGIN")
+    check_snapshot(db, mut space) catch |why| {
+        try rollback(db)
+        fail why
+    }
+    try rollback(db)
+}
+
 pub fn read(db: ref api.Database, command: ref options.Command, io: ref host.Host, space: mut Allocator) -> Error!i32 {
     mut out = try output.new(mut space)
     mut status: i32 = 0
@@ -259,6 +308,10 @@ pub fn read(db: ref api.Database, command: ref options.Command, io: ref host.Hos
         options.Command.Lookup { table } { status = try lookup(db, table, mut out, io, mut space) }
         options.Command.Tables { try tables(db, io.stdout, mut out) }
         options.Command.Dump { try dump(db, io.stdout, mut out) }
+        options.Command.Check {
+            try check(db, mut space)
+            try buffer.append(mut out.held, "ok\n")
+        }
         _ { fail Error.SqliteUsage }
     }
     try output.write_out(io.stdout, mut out)

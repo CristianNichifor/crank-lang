@@ -16,11 +16,23 @@ SQLITE = ROOT / "applications/sqlite_store"
 TABLE = ROOT / "applications/table_store"
 NATIVE = sys.platform == "linux" and platform.machine() in ("x86_64", "aarch64")
 
+SCHEMA = """CREATE TABLE entries (
+    name BLOB NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY(name,key)
+) STRICT, WITHOUT ROWID"""
+
 
 def crank(*args):
     return subprocess.run(
         [sys.executable, ROOT / "crank", *args], cwd=ROOT, capture_output=True, timeout=300
     )
+
+
+@unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")
+class SqliteParserTests(unittest.TestCase):
+    def test_portable_commands_on_every_backend(self):
+        checked = crank("test", SQLITE / "portable_checks.crk", "--backend", "all")
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertEqual(checked.stdout.count(b"tests passed"), 4, checked.stdout)
 
 
 @unittest.skipUnless(NATIVE, "needs a native Linux x86-64 or ARM64 host")
@@ -64,6 +76,119 @@ class SqliteStoreTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout), (status, expected), (app.name, args, result.stderr))
             if status == 0:
                 self.assertEqual(result.stderr, b"", (app.name, args))
+
+    def check_store(self, *, error=None, name=SQLITE.name):
+        """Check reads the existing store without creating or changing files."""
+        def snapshot():
+            return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in self.directory.iterdir()}
+
+        before = snapshot()
+        result = self.invoke(name, "check")
+        self.assertEqual(snapshot(), before)
+        if error is None:
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"ok\n", b""))
+        else:
+            self.assertEqual((result.returncode, result.stdout), (2, b""), result.stderr)
+            self.assertTrue(result.stderr.startswith(b"sqlite_store: "), result.stderr)
+            self.assertIn(error, result.stderr)
+
+    def test_check_does_not_initialize_missing_empty_or_unrelated_files(self):
+        path = self.directory / "sqlite_store.db"
+        self.check_store(error=b"SQLite")
+        self.assertFalse(path.exists())
+        path.touch()
+        self.check_store(error=b"schema")
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE unrelated (n INTEGER)")
+        self.check_store(error=b"schema")
+        path.write_bytes(b"not a SQLite database" * 30)
+        self.check_store(error=b"SQLite")
+
+    def test_check_schema_even_when_sqlite_integrity_is_ok(self):
+        path = self.directory / "sqlite_store.db"
+        for ddl in (
+            SCHEMA.replace("key BLOB", "key TEXT"),
+            SCHEMA.replace("value BLOB NOT NULL", "value BLOB"),
+            SCHEMA.replace("PRIMARY KEY(name,key)", "PRIMARY KEY(key,name)"),
+            SCHEMA.replace("STRICT, ", ""),
+            SCHEMA.replace(", WITHOUT ROWID", ""),
+            SCHEMA.replace("value BLOB NOT NULL", "value BLOB NOT NULL, extra BLOB"),
+        ):
+            with self.subTest(ddl=ddl):
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute("DROP TABLE IF EXISTS entries")
+                    db.execute(ddl)
+                    if "key TEXT" in ddl:
+                        db.execute("INSERT INTO entries VALUES (x'61','key',x'62')")
+                        db.commit()
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                self.check_store(error=b"schema")
+
+    def test_check_validates_records_after_sqlite_integrity(self):
+        path = self.directory / "sqlite_store.db"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(SCHEMA)
+            self.check_store()
+            db.executemany("INSERT INTO entries VALUES (?,?,?)", [
+                (b"a", b"first", b""),
+                (("é" * 32).encode(), b"\xff" * 512, b"\0\xff\t\r" * (1 << 18)),
+            ])
+            db.commit()
+            self.check_store()
+            for field, invalid, diagnostic in (
+                (0, [b"", b"bad\x7f", b"\xff", b"t" * 65], b"table"),
+                (1, [b"", b"bad\t", b"k" * 513], b"key"),
+                (2, [b"bad\n", b"v" * ((1 << 20) + 1)], b"value"),
+            ):
+                for bad in invalid:
+                    with self.subTest(field=field, length=len(bad)):
+                        row = [b"z", b"key", b"value"]
+                        row[field] = bad
+                        db.execute("INSERT INTO entries VALUES (?,?,?)", row)
+                        db.commit()
+                        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                        self.check_store(error=diagnostic)
+                        db.execute("DELETE FROM entries WHERE name=? AND key=?", row[:2])
+                        db.commit()
+        self.check_store()
+
+    def test_check_reports_integrity_failure_even_with_valid_entries(self):
+        path = self.directory / "sqlite_store.db"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(SCHEMA)
+            # Build an index in reverse order. A fresh reader uses the
+            # standard collation and can detect the inconsistent index.
+            db.execute("CREATE TABLE other (word TEXT)")
+            db.create_collation("NOCASE", lambda a, b: (a < b) - (a > b))
+            db.execute("CREATE INDEX bad_order ON other(word COLLATE NOCASE)")
+            db.execute("INSERT INTO other VALUES ('a'), ('b'), ('c')")
+            db.commit()
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertNotEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        self.check_store(error=b"integrity")
+
+    def test_check_reads_committed_rows_and_reports_exclusive_lock(self):
+        saved = self.invoke(SQLITE.name, "put", "fruit", "key", "before")
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        path = self.directory / "sqlite_store.db"
+        with closing(sqlite3.connect(path, timeout=0)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE entries SET value=x'0a'")
+            # Closing another descriptor in this process could release the
+            # SQLite lock. Avoid opening the database for a snapshot here.
+            read = self.invoke(SQLITE.name, "check")
+            self.assertEqual((read.returncode, read.stdout, read.stderr), (0, b"ok\n", b""))
+            db.rollback()
+            db.execute("BEGIN EXCLUSIVE")
+            blocked = self.invoke(SQLITE.name, "check")
+            self.assertEqual((blocked.returncode, blocked.stdout), (2, b""))
+            self.assertIn(b"SQLite database is busy", blocked.stderr)
+            db.rollback()
+        self.check_store()
+        with closing(sqlite3.connect(path, timeout=0)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            self.assertEqual(db.execute("SELECT value FROM entries").fetchall(), [(b"before",)])
+            db.rollback()
 
     def test_commands_match_table_store_and_a_byte_dict(self):
         self.agree(("get", "fruit", "missing"), status=2)
@@ -202,5 +327,11 @@ class SqliteStoreTests(unittest.TestCase):
         rejected = self.invoke("sanitized", "batch", data=b"put\ta\tb\twrong\ninvalid\n")
         self.assertEqual(rejected.returncode, 2, rejected.stderr)
         self.assertEqual(rejected.stderr.splitlines()[-1], b"sqlite_store: nothing of the batch was kept")
+        self.check_store(name="sanitized")
         actual = self.invoke("sanitized", "scan", "a")
         self.assertEqual((actual.returncode, actual.stdout, actual.stderr), (0, b"b\t\0\xff\nc\t\n", b""))
+
+        with closing(sqlite3.connect(self.directory / "sanitized.db")) as db:
+            db.execute("UPDATE entries SET value=x'0a'")
+            db.commit()
+        self.check_store(name="sanitized", error=b"value")

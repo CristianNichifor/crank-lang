@@ -16,12 +16,31 @@ test "the SQLite CLI parses the shared range format" {
     }
 }
 
-test "the SQLite CLI omits table_store-specific options" {
-    let bad = options.parse_sqlite(view("store.db\0check\0")) catch |why| {
-        assert(why == options.Error.SqliteUsage)
-        return
+fn sqlite_usage(args: []u8) -> bool {
+    let bad = options.parse_sqlite(args) catch |why| { return why == options.Error.SqliteUsage }
+    return false
+}
+
+test "check takes only the file and command" {
+    let chosen = try options.parse_sqlite(view("store.db\0check\0"))
+    assert(chosen.file == "store.db")
+    match borrow chosen.command {
+        options.Command.Check {}
+        _ { assert(false) }
     }
-    assert(false)
+    assert(sqlite_usage("store.db\0check\0fruit\0"))
+    assert(sqlite_usage("store.db\0check\0--limit\02\0"))
+}
+
+test "compact and the memory flag stay specific to table_store" {
+    assert(sqlite_usage("store.db\0compact\0"))
+    assert(sqlite_usage("--memory\04\0store.db\0check\0"))
+    let chosen = try options.parse(view("--memory\04\0store.db\0check\0"))
+    assert_equal(chosen.memory, 4194304)
+    match borrow chosen.command {
+        options.Command.Check {}
+        _ { assert(false) }
+    }
 }
 
 test "the batch parser preserves binary and empty values" {
