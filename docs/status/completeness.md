@@ -165,7 +165,7 @@ in the C, Rust, Go, Zig, Odin and Swift columns is **(general knowledge)**.
 | Debugger | partial | debug builds, and C libraries in every build, name the `.crk` line of a trap. Native and Clang Wasm debug builds map lines to source (`tests/test_debug_lines.py`). Debuggers show source names of locals (`tests/test_debug_names.py`) and generated names of functions; a GDB adapter shows both and typed values. Direct Wasm has opt-in DWARF 4 with source locations, scalars, eligible records and stable aliases, tagged enums, fixed arrays and selected mutable element aliases | gdb | gdb, lldb | delve | lldb | debuggers via PDB/DWARF | lldb |
 | Profiler | have | `crank profile --alloc / --functions / --compiler`; #238 uses the native target executable name and wide CRT paths for Windows allocation reports | perf | perf | pprof | perf | external | Instruments |
 | Standard library breadth | partial | map, set, list, pool, option, sort, text, parse, format, path, dir, fs, io, host, [process](../reference/process.md) (POSIX and Windows native and interpreter, E209 on Wasm), deterministic [random](../reference/random.md), and capability-based wall-clock time and sleep ([time](../reference/time.md), #221). `bytes.split_once` returns `Option(bytes.SplitPair)` with two borrowed byte views around the first matching separator and no allocation (#237, SPEC.md, `tests/pass/bytes-split-once.crk`, rejection cases and `benchmarks/programs/split-once` count workload). #242 adds OS entropy, open-file kind, JSON validation and string output, byte regex matching and numeric IPv4 endpoints. #243 and #244 add numeric IPv6 endpoints, JSON traversal, decoding and serialization, regex alternatives and match offsets, and process argument rollback. #259 adds streaming JSON Lines, process wait budgets and one-shot TCP requests on POSIX. There are also [UTF-8 stream validation](../reference/utf8.md#validate-a-stream-and-count-scalar-values), [ordered map removal](../reference/map.md#removal), [bounded regex replacements](../reference/regex.md), [configuration error locations](../../examples/config-location.crk) and Linux process group timeouts. [TCP reconnects](../reference/tcp-client.md) consume ordered grants. [Pipelines](../reference/process-pipelines.md) support two stages on Linux. `process.Children` runs several programs at once (#332) | libc | large | very large | large | large | large |
-| Compile speed | missing | 0.96-1.15 s per native build against 0.08-0.34 s for C (run 49266380539, 2026-12-14; not measured again here since #292 to #323 made the compiler cheaper). `crank check --watch` (#324) checks again on every save | fast | slow | very fast | slow | fast | slow |
+| Compile speed | missing | The December 14 full-build baseline was 0.96–1.15 s for Crank and 0.08–0.34 s for C. [Later edit measurements](#later-edit-measurements) cover hosted C emission and native watch saves. `crank check --watch` (#324) checks again on every save | fast | slow | very fast | slow | fast | slow |
 | Portability and targets | partial | x86_64 and arm64 Linux in CI (`correctness.yml`), wasm32; macOS and Windows workflows exist, with platform gaps (F25) | everywhere | tiered | many | cross by default | several | Apple, Linux |
 
 ### Phase map
@@ -271,6 +271,21 @@ part of the starter gate (D4); the compiler has its own instruction gate,
 
 Every compiler took longer than in run 49104860090 except Go: the processor is
 another one.
+
+### Later edit measurements
+
+The #385 hosted x86-64 run at `c739cdfd` measured 18 KV store edits and reversals
+through hosted C emission. The median was 154.9 ms (152.4–171.0 ms), within
+the 200 ms goal. The run compared 93 KV answers. Its separate sustained-edit
+schedule ran 240 requests per isolated arm, with no correctness or coverage
+failures. [#385 CI run](https://github.com/CristianNichifor/crank-lang/actions/runs/52119254955)
+
+The #386 hosted x86-64 run at `b9e9f1736` measured five saves on a generated
+143-line workload. Fresh and incremental medians were 17.00 and 14.30 ms
+through C emission, 100.02 and 96.33 ms through publication, and 100.61 and
+96.91 ms through execution. These are resident watch timings. Editor answers
+for formatter, build tool and KV matched fresh analysis. The initial valid
+edit was the slowest sample in each project. [#386 measurement](../reports/build-watch.md#initial-hosted-comparison)
 
 ## 6. Specialisation limits (F20)
 

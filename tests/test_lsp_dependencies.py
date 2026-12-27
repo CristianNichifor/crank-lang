@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from crank_lang.frontend.lockfile import lock_command
 from crank_lang.tooling.lsp_server import Server, read_message, uri_from_path
 
 
@@ -267,6 +268,50 @@ class EditorDependencies(unittest.TestCase):
         check(False)
         self.middle.write_text(text)
         check(True)
+
+    def test_scans_validate_collection_roots_without_a_watcher(self):
+        for name in ("original", "alternate", "client"):
+            (self.root / name).mkdir()
+        original = self.root / "original" / "values.crk"
+        alternate = self.root / "alternate" / "values.crk"
+        for module in (original, alternate):
+            # Pin the exact LF bytes sent by notify(), including on Windows.
+            module.write_bytes(self.leaf.read_text().encode("utf-8"))
+        importer = self.root / "client" / "use.crk"
+        importer.write_text('import "lib:values"\nfn main() { print(values.value()) }\n')
+        config = importer.with_name("crank.toml")
+        workspace = {"rootUri": uri_from_path(self.root)}
+        self.server.initialize(workspace)
+        self.notify(original)
+        self.notify(alternate)
+
+        def compare(module, includes_importer):
+            fresh = Server(io.BytesIO())
+            fresh.initialize(workspace)
+            fresh.documents.update(self.server.documents)
+            params = {"textDocument": {"uri": uri_from_path(module)}, "position": {"line": 0, "character": 9}}
+            rename = {**params, "newName": "number"}
+            if includes_importer:
+                # The hypothetical rename changes the bytes of a pinned module.
+                for server in (fresh, self.server):
+                    with self.assertRaisesRegex(ValueError, "introduces checker errors"):
+                        server.rename(rename)
+            else:
+                edits = self.server.rename(rename)
+                self.assertEqual(edits, fresh.rename(rename))
+                self.assertEqual(set(edits["changes"]), {uri_from_path(module)})
+            expected = fresh.references(params)
+            self.assertEqual(uri_from_path(importer) in {ref["uri"] for ref in expected}, includes_importer)
+            self.assertEqual(self.server.references(params), expected)
+
+        for root in ("original", "alternate", "original"):
+            config.write_text(f'[collections]\nlib = "../{root}"\n')
+            self.assertEqual(lock_command(config.parent, out=lambda _: None), 0)
+            compare(original, root == "original")
+            compare(alternate, root == "alternate")
+            cached = self.server.scanned[str(importer)]
+            compare(original, root == "original")
+            self.assertIs(self.server.scanned[str(importer)], cached)
 
     def test_broken_open_importer_does_not_contribute_stale_rename_edits(self):
         self.notify(self.leaf)
