@@ -1,7 +1,11 @@
 # File pipeline
 
-Count bytes, LF characters, words and the longest word in one file. Words
-are runs of bytes separated by ASCII whitespace (space or bytes 9 through
+Count bytes, LF characters, words and the longest word in one file, or
+[compare two files](#compare-two-files) byte by byte.
+
+## Count words
+
+Words are runs of bytes separated by ASCII whitespace (space or bytes 9 through
 13). Lengths are in bytes. NUL and non-UTF-8 bytes are ordinary word data.
 
 ```sh
@@ -47,9 +51,45 @@ Use `--threads 1` for a sequential native build. The interpreter and
 both Wasm backends use the sequential fallback. The interpreter may
 need a higher `--steps` budget for large inputs.
 
+## Compare two files
+
+Use `--compare LEFT RIGHT` to print the zero-based offset of the first
+different byte. If one file is a prefix of the other, the offset is the
+shorter length. Comparison includes NUL and non-UTF-8 bytes.
+
+```sh
+./crank build applications/file_pipeline/main.crk --target native --threads 2 --parallel-io --build-facts -o outputs/compare
+printf 'red' > outputs/left
+printf 'redder' > outputs/right
+outputs/compare/program --compare outputs/left outputs/right
+```
+
+This prints `different 3` and exits with status 1. Equal files print
+`equal` and exit with status 0. Bad comparison arguments or a file error
+produce a diagnostic on stderr and status 2. A lone `--compare` still
+names a file to scan.
+
+The two tasks each fill one 8 KiB buffer, repeating short reads until the
+block is full or the file ends. Both tasks finish before comparison or
+error reporting, with the left read checked first. A pipe may block until
+enough data arrives or its writer closes.
+
+The default build reads on the caller. To opt in to
+[parallel file I/O](../../docs/design/threads-and-task-io.md#parallel-file-io)
+on hosted Linux, macOS or Windows, use the flags above with stable,
+independent regular files. Follow the
+[Windows held file requirements](../../docs/design/threads-and-task-io.md#windows-file-reads).
+If the paths refer to the same file, including through hard links, or
+identity cannot be established, the caller reads in spawn order.
+
+`crank effects` marks the two tasks in `compare_files` as `io_candidate`.
+A parallel build with `--build-facts` lists the pair under `guarded_io`
+in `build.json`. These reports describe eligibility. The runtime checks
+the open files on each visit to the task scope.
+
 ## Native measurements
 
-On Linux x86-64, release builds read 64 MiB of cached binary data
+For the counting modes on Linux x86-64, release builds read 64 MiB of cached binary data
 generated with Python 3.14 `random.Random(372).randbytes(64 << 20)`.
 Each cell is the median wall time in milliseconds of 15 interleaved runs
 after one warm-up, including startup. The baseline is #372. Every run
@@ -71,5 +111,5 @@ and buffer limit.
 ```sh
 ./crank effects applications/file_pipeline/main.crk
 ./crank test applications/file_pipeline/main.crk --backend all
-python3 -m unittest tests.test_file_pipeline
+python3 -m unittest tests.test_file_pipeline tests.test_file_pipeline_admission
 ```
