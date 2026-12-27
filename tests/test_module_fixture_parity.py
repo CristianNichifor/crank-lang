@@ -114,6 +114,36 @@ class ModuleFixtureParityTests(unittest.TestCase):
         self.assert_fresh_bundle(recovered)
         self.assertIsNone(module_c.difference(recovered, before))
 
+    def test_imported_sort_tracks_the_callers_closure_and_repair(self):
+        shutil.copytree(FIXTURES.parents[1] / "applications" / "kv", self.project)
+        store = self.project / "store.crk"
+        original = store.read_text()
+        comparison = "precedes(names[a.start..a.end], names[b.start..b.end])"
+        self.assertEqual(original.count(comparison), 1)
+        reverse = original.replace(comparison, "precedes(names[b.start..b.end], names[a.start..a.end])")
+        invalid = reverse.replace("fn [ref names](a, b)", "fn [ref missing](a, b)")
+        self.assertNotEqual(invalid, reverse)
+        before = self.session.compile(self.entry)
+        self.session.verify_ir(before.ir)
+        store.write_text(reverse)
+        changed = self.session.compile(self.entry)
+        self.assertEqual(self.session.stats["checked"], 1)
+        self.assertGreater(self.session.stats["reused"], 0)
+        self.session.verify_ir(changed.ir)
+        self.assert_fresh_bundle(changed)
+        self.assertNotEqual(before.source, changed.source)
+        store.write_text(invalid)
+        with self.assertRaises(Fault) as actual:
+            self.session.compile(self.entry)
+        with self.assertRaises(Fault) as expected:
+            compile_fresh_stable(self.entry)
+        self.assertEqual(actual.exception.diagnostic.code, "E235")
+        self.assertEqual(actual.exception.diagnostic, expected.exception.diagnostic)
+        store.write_text(original)
+        restored = self.session.compile(self.entry)
+        self.session.verify_ir(restored.ir)
+        self.assertIsNone(module_c.difference(restored, before))
+
 
 if __name__ == "__main__":
     unittest.main()

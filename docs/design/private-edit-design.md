@@ -146,6 +146,29 @@ Much of `store.crk` is outside the reach of the design. Closure copies are 25.0%
 the whole unit, not on one function. Estimated ceilings for this edit: about 33% as designed, roughly 40% with
 closure copies, which need a key that also covers the caller's closure.
 
+### Dependency check after #377
+
+The current compiler does not satisfy the dependency condition for slice 2.
+In `crank_lang/incremental/module_unit.py`, `ModuleUnit.discover` copies
+declarations through `CheckedModule.take`. Two other inputs matter
+when reusing a single instance.
+
+- `ModuleUnit.check` passes inferred facts from `module.imported` to the checker
+  separately. For example, KV inserts a `Place` through `map.set`. The generic
+  `map.append` calls `utf8.validate`. A copy of the declaration alone does
+  not record the imported facts used by subsequent analysis.
+- KV passes a comparator to `sort_by.unstable`. Its body comes from
+  `applications/kv/store.crk`. In `crank_lang/frontend/closures.py`, `_lift`
+  resolves the captured `names` binding in the caller. Reusing the imported
+  sort declaration alone cannot distinguish the two comparator directions
+  in `tests/test_module_fixture_parity.py` or detect a missing capture.
+
+Whole-module checking compares imported facts via `facts_of` and rechecks
+the changed caller. Keep that behavior. Before reopening per-instance reuse,
+show how a single instance records both imported facts and caller inputs,
+including closure bodies, targets and captures. The [three-project measurements](../reports/private-edit-c-profile.md#three-project-check-after-377)
+identify the expensive edit but do not prove that a narrower cache is valid.
+
 ## 5. Budget
 
 Estimates for the kv `store.crk` edit, the most expensive one measured. Only the first two rows are measured.
