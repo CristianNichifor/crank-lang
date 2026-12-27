@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures/server"
 LINUX = sys.platform == "linux"
 # A host enters the contract when its native runtime and launcher support core:server.
-SERVER_HOSTS = {"linux"}
+SERVER_HOSTS = {"linux", "darwin"}
 SERVER_SUPPORTED = sys.platform in SERVER_HOSTS
 # The fixtures wait up to 60 seconds; observable wakeups must arrive sooner.
 WAKE_TIMEOUT = 10
@@ -189,7 +189,7 @@ class Launcher(unittest.TestCase):
 
     @unittest.skipIf(SERVER_SUPPORTED, "core:server runs here")
     def test_other_systems(self):
-        self.assertIn("core:server runs on Linux only", self.refused("--max-connections", "9"))
+        self.assertIn("core:server runs on Linux and macOS only", self.refused("--max-connections", "9"))
 
     @unittest.skipUnless(LINUX, "needs Linux")
     def test_too_few_descriptors(self):
@@ -398,6 +398,37 @@ class ServerContract(unittest.TestCase):
         self.assertEqual(got[2], b"in")
         self.assertTrue(all(one in (b"", None) for one in got[:2]), got)
 
+    def test_read_write_and_expiry_merge_before_reuse(self):
+        lines, got = self.probed("combined", 2, 1)
+        self.assertEqual(lines, ["replacement: 2"])
+        self.assertEqual(got[1], b"ok")
+
+    def test_both_directions_make_progress_with_one_entry(self):
+        lines, _ = self.probed("fair", 3, 3)
+        self.assertEqual(len(lines), 3, lines)
+        for line in lines:
+            label, reads, writes = line.split()
+            self.assertEqual(label, "turns:")
+            self.assertGreater(min(int(reads), int(writes)), 0, lines)
+
+    def test_buffered_eof_preserves_the_reply(self):
+        payload = b"x" * 32768 + b"\n"
+
+        def queued(port):
+            nonlocal first
+            first = connect(port)
+            self.addCleanup(first.close)
+            first.settimeout(WAKE_TIMEOUT)
+            first.sendall(payload)
+            first.shutdown(socket.SHUT_WR)
+
+        first = None
+        with served("lines", places=1, before=queued) as (child, port):
+            self.assertEqual(read_all(first), payload)
+            with connect(port) as second:
+                self.assertEqual(ask(second, b"next"), b"next")
+            stopped(self, child, timeout=WAKE_TIMEOUT)
+
     def test_deadlines_agree_with_a_plain_list(self):
         self.assertEqual(self.probed("deadlines", 64, 64)[0], ["reported: true open: 40", "all ended"])
 
@@ -480,6 +511,18 @@ class ServerContract(unittest.TestCase):
                         reset(first)
                     self.assertEqual(answer(later), b"later")
                 stopped(self, child, timeout=WAKE_TIMEOUT)
+
+
+@unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang"), "needs macOS and Clang")
+class MacOSQueue(unittest.TestCase):
+    def test_filter_failures_stale_names_and_wakeup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            probe = Path(folder) / "queue"
+            subprocess.run(["clang", "-std=c11", "-Wall", "-Werror", "-g", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", "-I", ROOT / "runtime/c",
+                            ROOT / "tests/support/server-kqueue.c", "-o", probe], check=True)
+            done = subprocess.run([probe], capture_output=True, text=True, timeout=LONG)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 @unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux and Clang")

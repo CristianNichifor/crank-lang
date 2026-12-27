@@ -134,8 +134,8 @@ def require_target_modules(checker, target, *, wasi=False, wasi_socket=False, pr
             # A hosted module runs and learns NoBackend from server.open.
             if not (wasi or component or profile == "freestanding"): continue
             host = "WASI" if wasi else "Wasm components" if component else "freestanding Wasm"
-            raise Fault("E209", f"core:server is not available on {host}: only a native Linux program gets a listener from the launcher", token,
-                        "Build this program with --target native and start it with crank-stream --listen.")
+            raise Fault("E209", f"core:server is not available on {host}", token,
+                        "Use --target native on Linux or macOS (experimental) and start the program with crank-stream --listen.")
         raise Fault("E209", f"{module_name} is not available on Wasm: it starts other programs, which Wasm and WASI cannot", token,
                     "Build this program with --target native, or leave the module out of what the Wasm build imports.")
 

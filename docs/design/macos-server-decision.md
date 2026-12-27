@@ -1,37 +1,31 @@
-# S3 decision draft for a native macOS server
+# S3 trial for a native macOS server
 
-Status: proposal.
+Status: partly built.
 
-- Not built: the S3 macOS server adapter and its host-specific tests await owner review.
+- Built: the approved trial connects the [native server](../reference/server.md#backends-and-systems)
+  to `kqueue` and shares the [server contract](../../tests/test_server.py) with Linux.
+- Not built: a macOS capacity qualification and the separate Windows S5 adapter.
 
-[S1 and S2](large-servers-design.md#13-what-was-built-and-what-differs)
-run on Linux. On macOS the [current behavior](../reference/server.md#backends-and-systems)
-remains `NoBackend` and launcher refusal. Existing macOS compiler jobs exercise that
-boundary. This proposal has no measurements on macOS.
+## Trial scope
 
-## Decisions for the owner
+The owner approved an experimental native macOS adapter. Keep the public
+API, launcher options and single-threaded model of [S1 and S2](large-servers-design.md#13-what-was-built-and-what-differs).
+The first question is whether applications observe the same behavior on
+both systems. A separate follow-up must measure macOS load, resource
+limits and shutdown behavior before making a capacity claim.
 
-1. **Start S3 or defer it?** I recommend a native macOS trial behind the
-   existing [server contract](../../tests/test_server.py). Keep the public
-   API, launcher options and single-threaded model unchanged. Defer if the
-   second host does not yet justify maintaining another runtime implementation.
-2. **What counts as enough evidence?** I recommend requiring parity on a real
-   macOS runner and a separate capacity run before advertising the Linux
-   10,000-place limit. If host limits prevent that run, bring the measured
-   ceiling back for review before adopting a lower macOS limit.
-3. **How should stop wake the loop?** I recommend a dedicated nonblocking
-   pipe and the existing stop flag. Budget two descriptors for the pipe.
-   This keeps signal delivery separate from queue ownership. A queue-native
-   wakeup would need a separate review of signal handling and shutdown races.
+Use the existing stop flag and a dedicated nonblocking pipe. Budget two
+descriptors for the pipe. A queue-native wakeup would need a separate
+review of signal handling and shutdown races.
 
-## Proposed mapping
+## Runtime design
 
 Keep the deadline heap and event budget in [core/server.crk](../../core/server.crk).
 Share peer naming, table validation, admission limits and stop state with the
-[Linux runtime](../../runtime/c/c_server_runtime.h). Isolate queue operations,
+[native runtime](../../runtime/c/c_server_runtime.h). Isolate queue operations,
 accepted socket setup and wakeup descriptors. Keep the
 [launcher](../../tools/connected_stream/_listen.py), target diagnostics and
-runtime availability in agreement when enabling the trial.
+runtime availability in agreement.
 
 - **Interest and identity.** Use level-triggered read and write filters
   without `EV_CLEAR`. Watch the listening socket for reads only while
@@ -60,7 +54,7 @@ runtime availability in agreement when enabling the trial.
 ## Acceptance on one revision
 
 Run `python3 -m unittest tests.test_server.ServerContract` on native Linux
-and macOS with Clang. Enable the macOS test host only with an implementation.
+and macOS with Clang.
 Require every contract case to execute on both hosts. A skipped class cannot
 establish parity. Compare observable outcomes independently of kernel event order.
 
@@ -71,13 +65,18 @@ establish parity. Compare observable outcomes independently of kernel event orde
 | Full table, descriptor shortage, idle peers | No busy loop. Deadlines still fire and admission resumes after capacity returns. |
 | Buffered EOF, reset, interrupted wait and repeated stop during a write | Release the slot, wake promptly and preserve the pending response on orderly stop. |
 
-Extend the shared fixtures for missing combinations. Keep Linux-specific
+Keep Linux-specific
 `/proc`, `prlimit` and epoll probes separate. Record the commit, OS, CPU,
 SDK, Clang, descriptor limits, skipped cases and job links. Run both full
-macOS shards and Linux correctness. Separately repeat the Linux 5,000-client
-workload on macOS, recording idle CPU, memory, fairness and stop latency.
-Test the proposed capacity separately with all 10,000 places occupied.
-Keep S3 experimental if fairness, resources or teardown remain unresolved.
+macOS shards and Linux correctness.
+
+## Capacity follow-up
+
+Repeat the Linux 5,000-client workload on macOS and measure idle CPU,
+memory, fairness and stop latency. Test a full 10,000-place table separately.
+If the host cannot run either case, record the limiting resource and the
+largest completed case for review. Keep S3 experimental while capacity,
+fairness or teardown remains unresolved.
 
 Windows S5, multiprocessing, channels, shared mutation, TLS and changes
 to `core:listener` need separate decisions.

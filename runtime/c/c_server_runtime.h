@@ -1,4 +1,4 @@
-/* The sockets of core:server (docs/design/large-servers-design.md, slices S1 and S2).
+/* The sockets of core:server (docs/design/large-servers-design.md, slices S1 to S3).
    It comes after c_listener_runtime.h and uses its checks of the grant and of
    a peer. Like that file it names no call that opens a socket, binds, listens
    or connects. The grant is one variable, read and removed before main runs:
@@ -10,11 +10,15 @@
    reads or writes a socket in it. A name is 47 bits of turn and 16 of place,
    and every call compares all of it with the place before it touches the
    socket. So a wrong name, whoever made it, reaches no other client. */
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 #include <signal.h>
+#include <time.h>
+#ifdef __APPLE__
+#include <sys/event.h>
+#else
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
-#include <time.h>
+#endif
 
 enum {
     uni_serve_most = 10000,  /* tools/connected_stream/_listen.py, SERVER_PLACES */
@@ -27,7 +31,7 @@ enum {
     uni_serve_watched = 1, uni_serve_paused = 2, uni_serve_shut = 4
 };
 /* The head of the table. */
-enum { uni_serve_mark, uni_serve_queue, uni_serve_free, uni_serve_state, uni_serve_broken, uni_serve_again };
+enum { uni_serve_mark, uni_serve_queue, uni_serve_free, uni_serve_state, uni_serve_broken, uni_serve_again, uni_serve_bell_read };
 /* A place: its name, the socket with its flags above it (or the next free place),
    and the address of the peer. */
 enum { uni_serve_name, uni_serve_socket, uni_serve_peer };
@@ -38,7 +42,7 @@ UNI_RUNTIME_STORAGE unsigned uni_serve_places UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE unsigned uni_serve_each UNI_RUNTIME_INIT(= 0);
 /* Set by SIGTERM and SIGINT, which also ring the bell that ends a wait. */
 UNI_RUNTIME_STORAGE volatile sig_atomic_t uni_serve_asked UNI_RUNTIME_INIT(= 0);
-UNI_RUNTIME_STORAGE int uni_serve_bell UNI_RUNTIME_INIT(= -1);
+UNI_RUNTIME_STORAGE volatile sig_atomic_t uni_serve_bell UNI_RUNTIME_INIT(= -1);
 UNI_RUNTIME_STORAGE struct sigaction uni_serve_before[2];
 
 static void uni_serve_grant(const char *text) {
@@ -109,6 +113,38 @@ static uni_u64 *uni_serve_find(const uni_u64 *table, uni_u64 name) {
 static int uni_serve_fd(const uni_u64 *line) { return (int)(line[uni_serve_socket] & 0xffffffffU); }
 static unsigned uni_serve_flags(const uni_u64 *line) { return (unsigned)(line[uni_serve_socket] >> 32); }
 
+#ifdef __APPLE__
+/* One change per call, without an event list: a failed change reports errno.
+   Ordinary level-triggered filters keep reporting readiness until it is used. */
+static int uni_serve_filter(const uni_u64 *table, int fd, short filter, int add, uni_u64 name) {
+    struct kevent64_s change = {0};
+    change.ident = (unsigned)fd;
+    change.filter = filter;
+    change.flags = add ? EV_ADD : EV_DELETE;
+    change.udata = name;
+    struct timespec poll = {0};
+    int result;
+    do {
+        result = kevent64((int)table[uni_serve_queue], &change, 1, NULL, 0, 0, &poll);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0 && !add && errno == ENOENT) return 0;
+    return result;
+}
+
+static int uni_serve_change(const uni_u64 *table, int fd, unsigned have, unsigned want, uni_u64 name) {
+    unsigned changed = have ^ want;
+    if ((changed & uni_serve_reads) && uni_serve_filter(table, fd, EVFILT_READ, want & uni_serve_reads, name)) return -1;
+    if ((changed & uni_serve_writes) && uni_serve_filter(table, fd, EVFILT_WRITE, want & uni_serve_writes, name)) return -1;
+    return 0;
+}
+
+static void uni_serve_forget(const uni_u64 *table, int fd, unsigned directions) {
+    /* A failed second change may have left either filter installed. Try both
+       deletions independently, even if the first filter is already gone. */
+    if (directions & uni_serve_reads) uni_serve_filter(table, fd, EVFILT_READ, 0, 0);
+    if (directions & uni_serve_writes) uni_serve_filter(table, fd, EVFILT_WRITE, 0, 0);
+}
+#else
 static int uni_serve_watch(const uni_u64 *table, int how, int socket, unsigned events, uni_u64 name) {
     struct epoll_event event;
     memset(&event, 0, sizeof event);
@@ -116,6 +152,17 @@ static int uni_serve_watch(const uni_u64 *table, int how, int socket, unsigned e
     event.data.u64 = name;
     return epoll_ctl((int)table[uni_serve_queue], how, socket, &event);
 }
+
+static int uni_serve_change(const uni_u64 *table, int fd, unsigned have, unsigned want, uni_u64 name) {
+    unsigned events = ((want & uni_serve_reads) ? EPOLLIN : 0) | ((want & uni_serve_writes) ? EPOLLOUT : 0);
+    return uni_serve_watch(table, !have ? EPOLL_CTL_ADD : !want ? EPOLL_CTL_DEL : EPOLL_CTL_MOD, fd, events, name);
+}
+
+static void uni_serve_forget(const uni_u64 *table, int fd, unsigned directions) {
+    (void)directions;
+    uni_serve_watch(table, EPOLL_CTL_DEL, fd, 0, 0);
+}
+#endif
 
 static uni_u64 uni_serve_now(void) {
     struct timespec now;
@@ -131,7 +178,8 @@ static void uni_serve_guard(uni_u64 *table) {
     uni_u64 state = table[uni_serve_state];
     int want = !(state & (uni_serve_paused | uni_serve_shut)) && table[uni_serve_free] != uni_serve_nowhere;
     if (want == (int)(state & uni_serve_watched)) return;
-    if (uni_serve_watch(table, want ? EPOLL_CTL_ADD : EPOLL_CTL_DEL, uni_listen_door, EPOLLIN, uni_serve_door)) {
+    if (uni_serve_change(table, uni_listen_door, want ? 0 : uni_serve_reads,
+                         want ? uni_serve_reads : 0, uni_serve_door)) {
         /* No memory for it now. */
         if (want) {
             table[uni_serve_state] |= uni_serve_paused;
@@ -152,7 +200,8 @@ static void uni_serve_signal(int number) {
     uni_u64 one = 1;
     (void)number;
     uni_serve_asked = 1;
-    if (write(uni_serve_bell, &one, sizeof one) < 0) { /* It rings already. */ }
+    /* A full nonblocking pipe or counter already wakes the waiter. */
+    while (write(uni_serve_bell, &one, sizeof one) < 0 && errno == EINTR) {}
     errno = cause;
 }
 
@@ -163,21 +212,40 @@ static void uni_serve_stop(uni_u64 *table) {
     uni_serve_guard(table);
     uni_listen_shut(uni_listen_door);
     uni_listen_door = UNI_LISTEN_NONE;
-    uni_serve_watch(table, EPOLL_CTL_DEL, uni_serve_bell, 0, 0);
+    uni_serve_forget(table, (int)table[uni_serve_bell_read], uni_serve_reads);
 }
 
 static int uni_serve_open(uni_u64 *table, uni_u64 len) {
     if (uni_serve_stage != 1 || len != uni_serve_words()) return -1;
+    /* Keep both ends until process exit once the handler is installed.
+       Another thread may still be writing when the server closes. */
+#ifdef __APPLE__
+    int queue = kqueue(), ends[2];
+    if (queue < 0) return -1;
+    if (fcntl(queue, F_SETFD, FD_CLOEXEC) < 0 || pipe(ends) < 0) {
+        close(queue);
+        return -1;
+    }
+    int bell = ends[0], writer = ends[1];
+    if (uni_listen_private(bell) || uni_listen_private(writer)) {
+        close(bell);
+        close(writer);
+        close(queue);
+        return -1;
+    }
+#else
     int queue = epoll_create1(EPOLL_CLOEXEC);
-    /* It stays open to the end of the program: another thread may still be in the handler. */
-    int bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    int bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK), writer = bell;
+#endif
     memset(table, 0, (size_t)len * sizeof *table);
     table[uni_serve_queue] = (uni_u64)queue;
+    table[uni_serve_bell_read] = (uni_u64)bell;
     /* A server whose door cannot be watched is none: the program hears of it here. */
-    if (queue < 0 || bell < 0 || uni_serve_watch(table, EPOLL_CTL_ADD, bell, EPOLLIN, uni_serve_ring)
-        || uni_serve_watch(table, EPOLL_CTL_ADD, uni_listen_door, EPOLLIN, uni_serve_door)) {
+    if (queue < 0 || bell < 0 || uni_serve_change(table, bell, 0, uni_serve_reads, uni_serve_ring)
+        || uni_serve_change(table, uni_listen_door, 0, uni_serve_reads, uni_serve_door)) {
         if (queue >= 0) close(queue);
         if (bell >= 0) close(bell);
+        if (writer != bell) close(writer);
         return -1;
     }
     for (unsigned place = 0; place < uni_serve_places; ++place) {
@@ -188,7 +256,7 @@ static int uni_serve_open(uni_u64 *table, uni_u64 len) {
     table[uni_serve_state] = uni_serve_watched;
     table[uni_serve_mark] = uni_serve_marked(table);
     uni_serve_stage = 2;
-    uni_serve_bell = bell;
+    uni_serve_bell = writer;
     struct sigaction action;
     memset(&action, 0, sizeof action);
     action.sa_handler = uni_serve_signal;
@@ -222,7 +290,18 @@ static uni_i64 uni_serve_accept(uni_u64 *table) {
         struct sockaddr_storage peer;
         socklen_t size = sizeof peer;
         memset(&peer, 0, sizeof peer);
+#ifdef __APPLE__
+        int socket = accept(uni_listen_door, (struct sockaddr *)&peer, &size);
+        int on = 1;
+        if (socket >= 0 && (uni_listen_private(socket) || setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on))) {
+            int cause = errno;
+            uni_listen_shut(socket);
+            errno = cause;
+            socket = -1;
+        }
+#else
         int socket = accept4(uni_listen_door, (struct sockaddr *)&peer, &size, SOCK_NONBLOCK | SOCK_CLOEXEC);
+#endif
         if (socket < 0) {
             int cause = errno;
             if (cause == EAGAIN || cause == EWOULDBLOCK) return -2;
@@ -232,6 +311,10 @@ static uni_i64 uni_serve_accept(uni_u64 *table) {
             table[uni_serve_again] = uni_serve_now() + uni_serve_pause;
             uni_serve_guard(table);
             return cause == EMFILE || cause == ENFILE || cause == ENOBUFS || cause == ENOMEM ? -3 : -1;
+        }
+        if (uni_serve_asked) {
+            uni_listen_shut(socket);
+            return -4;
         }
         /* Before any byte is read: the peer the kernel reports, not one it claims. */
         if (!uni_listen_allowed(&peer) || uni_serve_crowded(table, uni_listen_address(&peer))) {
@@ -255,7 +338,7 @@ static void uni_serve_drop(uni_u64 *table, uni_u64 *line) {
     unsigned flags = uni_serve_flags(line);
     /* A child process that has not reached exec yet would keep the socket in the queue. */
     if ((flags & (uni_serve_reads | uni_serve_writes)) && !(flags & uni_serve_lost))
-        uni_serve_watch(table, EPOLL_CTL_DEL, socket, 0, 0);
+        uni_serve_forget(table, socket, flags);
     if (flags & uni_serve_lost) --table[uni_serve_broken];
     uni_listen_shut(socket);
     uni_u64 place = line[uni_serve_name] & 65535;
@@ -274,12 +357,15 @@ static void uni_serve_interest(uni_u64 *table, uni_u64 *line, unsigned want) {
     unsigned flags = uni_serve_flags(line), have = flags & (uni_serve_reads | uni_serve_writes);
     want &= uni_serve_reads | uni_serve_writes;
     if (want == have || (flags & uni_serve_lost)) return;
-    unsigned events = ((want & uni_serve_reads) ? EPOLLIN : 0) | ((want & uni_serve_writes) ? EPOLLOUT : 0);
     flags = uni_serve_live | want;
-    if (uni_serve_watch(table, !have ? EPOLL_CTL_ADD : !want ? EPOLL_CTL_DEL : EPOLL_CTL_MOD, uni_serve_fd(line), events, line[uni_serve_name])) {
+    if (uni_serve_change(table, uni_serve_fd(line), have, want, line[uni_serve_name])) {
         /* The system has no memory or no watch left. The next wait reports the peer, whose
            transfers fail, instead of leaving it without an answer. */
-        if (have) uni_serve_watch(table, EPOLL_CTL_DEL, uni_serve_fd(line), 0, 0);
+#ifdef __APPLE__
+        uni_serve_forget(table, uni_serve_fd(line), have | want);
+#else
+        if (have) uni_serve_forget(table, uni_serve_fd(line), have);
+#endif
         flags |= uni_serve_lost;
         ++table[uni_serve_broken];
     }
@@ -289,7 +375,11 @@ static void uni_serve_interest(uni_u64 *table, uni_u64 *line, unsigned want) {
 /* Fill the list at the end of the table with at most room names and what they are ready for.
    Gives their number, with bit 32 for a client at the door and bit 33 while the service stops. */
 static uni_i64 uni_serve_wait(uni_u64 *table, uni_u64 room, uni_i64 timeout) {
+#ifdef __APPLE__
+    struct kevent64_s found[uni_serve_list];
+#else
     struct epoll_event found[uni_serve_list];
+#endif
     uni_u64 *list = table + uni_serve_words() - 2 * uni_serve_list;
     unsigned count = 0, incoming = 0;
     if (room > uni_serve_list) room = uni_serve_list;
@@ -314,22 +404,55 @@ static uni_i64 uni_serve_wait(uni_u64 *table, uni_u64 room, uni_i64 timeout) {
         list[2 * count++ + 1] = uni_serve_reads | uni_serve_writes;
     }
     if (count < room) {
-        int events = epoll_wait((int)table[uni_serve_queue], found, (int)(room - count), count || timeout < 0 ? 0 : (int)timeout);
+        if (count || timeout < 0) timeout = 0;
+        int queue = (int)table[uni_serve_queue], capacity = (int)(room - count);
+#ifdef __APPLE__
+        struct timespec limit = { (time_t)(timeout / 1000), (long)(timeout % 1000) * 1000000L };
+        int events = kevent64(queue, NULL, 0, found, capacity, 0, &limit);
+#else
+        int events = epoll_wait(queue, found, capacity, (int)timeout);
+#endif
+        /* An interruption can end a turn early. Restarting this wait could
+           let the next deadline pass. */
         if (events < 0 && errno != EINTR) return -1;
         for (int at = 0; at < events; ++at) {
+#ifdef __APPLE__
+            uni_u64 name = found[at].udata;
+#else
             uni_u64 name = found[at].data.u64;
-            unsigned bits = found[at].events, ready = 0;
+#endif
             if (name == uni_serve_door) incoming = 1;
             const uni_u64 *line = uni_serve_find(table, name);
-            if (!line) continue;
+            if (!line || (uni_serve_flags(line) & uni_serve_lost)) continue;
+            unsigned ready = 0;
+#ifdef __APPLE__
+            /* An orderly read EOF can still carry data. Deliver its read
+               filter and let recv drain it before the application replies. */
+            if (found[at].flags & EV_ERROR) ready = uni_serve_reads | uni_serve_writes;
+            if (found[at].filter == EVFILT_READ) ready |= uni_serve_reads;
+            if (found[at].filter == EVFILT_WRITE) ready |= uni_serve_writes;
+            ready &= uni_serve_flags(line);
+            if (!ready) continue;
+            /* The two filters can both report the same live peer. Only
+               search this bounded batch, never the table of all peers. */
+            unsigned index = 0;
+            while (index < count && list[2 * index] != name) ++index;
+            if (index < count) {
+                list[2 * index + 1] |= ready;
+                continue;
+            }
+#else
+            unsigned bits = found[at].events;
             if (bits & (EPOLLERR | EPOLLHUP)) ready = uni_serve_reads | uni_serve_writes;
             if (bits & EPOLLIN) ready |= uni_serve_reads;
             if (bits & EPOLLOUT) ready |= uni_serve_writes;
+            ready &= uni_serve_flags(line);
+#endif
             list[2 * count] = name;
-            list[2 * count++ + 1] = ready & uni_serve_flags(line);
+            list[2 * count++ + 1] = ready;
         }
-        if (uni_serve_asked) uni_serve_stop(table);
     }
+    if (uni_serve_asked) uni_serve_stop(table);
     int stopping = (table[uni_serve_state] & uni_serve_shut) != 0;
     return (uni_i64)count | (uni_i64)(incoming && !stopping) << 32 | (uni_i64)stopping << 33;
 }

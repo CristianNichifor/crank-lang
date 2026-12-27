@@ -3,8 +3,9 @@
 Status: partly built.
 
 - Built: slice S1, `core:server` on Linux with `--stop-timeout` ([reference](../reference/server.md)), and slice S2, the
-  [HTTP service](../../applications/http_service/README.md) on it with `--max-per-address`. Section 13 says what differs from the text below.
-- Not built: S3 to S9, and removing `keep`, `watch` and `wait` from `core:listener`, neither of them approved. `--processes`,
+  [HTTP service](../../applications/http_service/README.md) on it with `--max-per-address`. The [S3 trial](macos-server-decision.md)
+  adds native macOS readiness with `kqueue`. Section 13 describes the Linux measurements.
+- Not built: S4 to S9 and removal of `keep`, `watch` and `wait` from `core:listener`. `--processes`,
   `sync.change` and waiting channels do not exist.
 
 **Recommendation.** Add one module, `core:server`: one loop on one thread that holds up to 10,000 connections through the system's
@@ -42,7 +43,7 @@ lowest turn in brackets):
 | System | Mechanism | Note |
 | --- | --- | --- |
 | Linux, first | `epoll`, level-triggered | goes round the ready connections when the list is short (read: epoll_wait(2); measured: 5,000 ready, a list of 50, each reported once in 100 calls) |
-| macOS, second | `kqueue`, level-triggered | [S3 decision draft](macos-server-decision.md), awaiting review and host measurements |
+| macOS, second | `kqueue`, level-triggered | [S3 trial](macos-server-decision.md), capacity measurements pending |
 | Windows, third | `ProcessSocketNotifications`, level-triggered | needs [build 20348](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-processsocketnotifications) (read). Older systems keep `WSAPoll` and at most 512 places. A registration must be gone before its socket is closed |
 
 Level-triggered, because edge-triggered turns one forgotten read into a client that hangs for ever. Interest changes only when a client
@@ -321,7 +322,7 @@ Pull requests test 1,000 connections, a nightly run 5,000, both with sanitizers.
 | --- | --- | --- | --- |
 | S1 | `core:server` on Linux: table, epoll, deadlines, stop signal, `finish`, `address`; launcher limits | L | yes: one program holds 5,000 clients and ends cleanly |
 | S2 | The HTTP service on it: no scan over all clients, one budget for requests; `--max-per-address` | M | the first real server; then `core:listener` shrinks |
-| S3 | [macOS with `kqueue`](macos-server-decision.md) | M | awaiting owner review |
+| S3 | [macOS with `kqueue`](macos-server-decision.md) | M | experimental, with the shared native server contract |
 | S4 | `--processes N` | S | several cores for services without shared data |
 | S5 | Windows | L | |
 | S6 | Keyed map, K1 to K3 of its own design | M | more than 500 items |
@@ -340,7 +341,7 @@ Pull requests test 1,000 connections, a nightly run 5,000, both with sanitizers.
 
 ## 11. Not proven
 
-Nothing was tried on macOS or Windows. Loopback hides slow networks. How evenly processes share
+These measurements cover Linux. The S3 trial has separate macOS acceptance criteria. Windows remains unimplemented. Loopback hides slow networks. How evenly processes share
 clients is not measured. `sync.change` was tried for one fixed store without a real lock, not for every `T`.
 
 ## 12. Questions for the owner

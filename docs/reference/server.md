@@ -1,14 +1,19 @@
 # A server: thousands of clients in one loop
 
-`core:server` holds up to 10,000 connections on one thread. The launcher binds and listens; the
-program gets the open listener, takes clients and gives each a deadline. All memory for the
-connections comes from the allocator that the program passes, once, at the start. It runs on Linux in
-native programs. The design, with what is not built yet, is in
-[large-servers-design.md](../design/large-servers-design.md); slices S1 and S2 of it are built. [The HTTP service](../../applications/http_service/README.md) uses it. For up to eight clients
-and code that waits for one of them, [core:listener](listener.md) is simpler.
+`core:server` manages connections on one thread. The launcher binds and
+listens. The program takes clients from the open listener and sets their
+deadlines. The server allocates its connection table once at startup.
+
+Native Linux uses `epoll`. The [native macOS trial](../design/macos-server-decision.md)
+uses `kqueue` with the same API and launcher flags. macOS capacity and
+performance remain unmeasured. The [HTTP service](../../applications/http_service/README.md)
+uses the Linux server. For up to eight clients, [core:listener](listener.md)
+is simpler.
+
+Save the example below as `echo.crk` and start it on loopback.
 
 ```sh
-./crank-stream --listen 127.0.0.1:8080 --accept-from 127.0.0.0/8 --max-connections 5000 \
+./crank-stream --listen 127.0.0.1:8080 --accept-from 127.0.0.0/8 --max-connections 16 \
     --clock echo.crk
 ```
 
@@ -156,7 +161,7 @@ table and the whole name. It compares the name with the place, and the table wit
 ## Memory
 
 `open` allocates 52 bytes for each place and 4.2 KiB, and nothing is allocated later. `--memory-limit`
-counts it. The kernel takes about 2.9 KB more for an idle connection. What the program keeps for a client is its own business: the example
+counts it. On Linux the kernel takes about 2.9 KB more for an idle connection. What the program keeps for a client is its own business: the example
 keeps no block for an idle one. With 5,000 clients, limit what all of them hold together, not only each.
 
 ## Stopping
@@ -172,15 +177,17 @@ The flags are those of [core:listener](listener.md#the-grant), with these differ
 
 | Flag | Meaning |
 | --- | --- |
-| `--max-connections N` | 1 to 10,000. The launcher raises its soft limit of descriptors to N + 64 and refuses to start where the hard limit is lower |
+| `--max-connections N` | Request 1 to 10,000 table places. The launcher needs a descriptor limit of at least N + 64 and raises the soft limit if necessary. The table size alone gives no guarantee of host capacity. |
 | `--max-per-address N` | connections of one address at once, where an IPv6 /64 counts as one address. Required when a range goes beyond loopback. Behind a proxy all clients have its address: give the number of connections |
 | `--stop-timeout SECONDS` | from the signal to the kill; 10 without it |
 | `--timeout SECONDS` | the program is asked to stop after this long, with the same time to do it; the status is 1 |
 
-- As many clients as there are places wait in the queue of the system, at least 128 and at most `net.core.somaxconn`.
-- The kernel holds about 64 KiB of unread bytes for a client.
+- The launcher requests a listen backlog of at least 128 and otherwise the
+  configured number of places. The host can cap this value. On Linux the
+  cap is `net.core.somaxconn`.
+- On Linux the kernel holds about 64 KiB of unread bytes for a client.
 - What is beyond `--max-per-address` is closed before a byte is read, like a peer outside the ranges. The runtime counts the places
-  when a client comes, which takes about 8 instructions for each place, and only with a limit below `--max-connections`.
+  when a client comes, which on Linux takes about 8 instructions for each place, and only with a limit below `--max-connections`.
 - Someone with an IPv6 /56 or /48 has many /64 networks. The limit slows them down and does not stop them.
 
 A program uses `core:listener` or `core:server`, not both; the launcher refuses it. A [permissions] table must give the code that uses the server
@@ -191,20 +198,23 @@ A program uses `core:listener` or `core:server`, not both; the launcher refuses 
 | Where | `server.open` |
 | --- | --- |
 | native on Linux, started by `crank-stream --listen` | the server |
-| native on Linux, started in any other way | `NoGrant` |
-| native on macOS and Windows | `NoBackend`; `crank-stream --listen` refuses the program there |
+| native on macOS, started by `crank-stream --listen` | experimental server (S3) |
+| native on Linux or macOS without a launcher grant | `NoGrant` |
+| native on Windows | `NoBackend`; `crank-stream --listen` refuses the program there |
 | interpreter, Clang Wasm, Direct Wasm | `NoBackend`; `crank-stream --listen` refuses these backends |
 | WASI, components, freestanding Wasm | E209 at the import |
 | native with connections fixed at the build or with task I/O under `--parallel-io` | `NoBackend` |
 
 A program that does not import `core:server` has the same generated code as before on every backend.
 
-Run the tests with `python3 -m unittest tests.test_server`; `CRANK_NIGHTLY=1` adds the one with 5,000 clients.
+Run the tests with `python3 -m unittest tests.test_server`. On Linux,
+`CRANK_NIGHTLY=1` adds the case with 5,000 clients.
 
 The shared native server contract is available with
 `python3 -m unittest tests.test_server.ServerContract`. It checks deadline expiry, wakeups from
 connections, client data and stop signals, draining pending responses during stop, and slot reuse
 after EOF or reset. It also checks that stale peer names cannot affect a replacement connection
-and that a one-entry event list makes progress. The contract currently runs on Linux with Clang.
-macOS needs the proposed S3 adapter before it can run the contract. Windows support is a separate
-decision. Descriptor and memory measurements that use `/proc` or `prlimit` stay in the Linux tests.
+and that a one-entry event list makes progress. Run the contract on
+Linux and macOS with Clang. Every case must execute on each host to
+establish parity. Descriptor and memory measurements that use `/proc`
+or `prlimit` stay in the Linux tests. Windows support is a separate decision.

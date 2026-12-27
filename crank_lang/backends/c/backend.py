@@ -5119,8 +5119,10 @@ void crank_run_guarded(void (*test)(void)) {
             if getattr(self, "wasi_socket", False) == "grants" and any(SERVE_CALL in body for body in bodies): header += "\n" + SERVE_ABSENT
             # -std=c11 hides unsetenv unless this precedes the first include.
             if getattr(self, "listens", False): header = "#define _DEFAULT_SOURCE 1\n" + header
-            # The same for accept4.
-            if getattr(self, "serves", False): header = "#ifndef _GNU_SOURCE\n#define _GNU_SOURCE 1\n#endif\n" + header
+            # Expose accept4 on Linux and kevent64 on Darwin before libc headers.
+            if getattr(self, "serves", False):
+                header = ("#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE 1\n"
+                          "#elif defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE 1\n#endif\n" + header)
             if getattr(self, "wasi_socket", False):
                 mode = WASI_SOCKET_MODES[self.wasi_socket][0]
                 header += f"\n#define UNI_SOCKET_MODE {mode}\n" + self.runtime_text("c_wasi_socket.h")
