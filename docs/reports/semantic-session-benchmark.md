@@ -227,6 +227,26 @@ the single-round 100k probe cannot establish repeatability.
 Evidence uses `emitted-c-verification.json`, `emitted-c-raw.json`, and
 `emitted-c-report.md`, separate from existing benchmark modes.
 
+### Module lowering without C emission
+
+Run the semantic-only comparison from a clean checkout.
+
+```sh
+python3 tools/bench/benchmark_semantic_session.py quick --module \
+  --output-dir /tmp/crank-module-lowering-50k
+```
+
+This uses the 50,000-line generated workload. Each worker checks a cold entry,
+repeats the unchanged source and then applies a leaf-body edit. The fresh arm
+uses ordinary checking and lowering. The module arm retains checked modules
+between requests and returns the joined IR. Neither arm emits C.
+
+The preflight verifies the joined IR against an independent clean lowering.
+The fingerprints describe each compiler's own object graph. Module identifiers
+and binding numbers can differ. The timed rounds use the same source files and
+exclude verification. Compare checked and reused module counts alongside the
+three pairs of timings. A whole-program fallback cannot count as module reuse.
+
 ### Module compiler measurements
 
 The two C benchmarks accept `--module` to compare a resident module store with
