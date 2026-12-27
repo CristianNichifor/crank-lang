@@ -30,3 +30,23 @@ and edit offset. An incremental fallback or mismatched answer fails the run.
 The timing excludes parity reads and comparisons. The typed IR sidecar
 contains compiler counters and internal identifiers, and has its own parity
 contract.
+
+## Editor comparison on the same runner
+
+The [watch and editor workflow](../../.github/workflows/watch-editor-evidence.yml)
+runs five paired saves on a generated workload and then five rounds per
+project on copies of formatter, build_tool and KV. It runs when its drivers
+change or on manual dispatch. The artifact includes the host, commit, raw
+watch samples and editor results. Timing has no pass threshold.
+
+For each project the editor moves an imported declaration, introduces a
+syntax error and repairs the file. It closes the buffer after one more
+invalid edit to test restoration from disk. Diagnostics, definitions and
+references must match fresh analysis at each step. Timing starts at the
+full-text change and ends at the edited file's diagnostic notification.
+It excludes the separate navigation checks. With five samples the reported
+nearest-rank p95 is the slowest sample in that category.
+
+```sh
+python3 tools/bench/benchmark_lsp.py --projects --samples 5 --output outputs/editor.json
+```
