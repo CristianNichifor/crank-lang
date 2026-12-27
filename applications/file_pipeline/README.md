@@ -87,6 +87,36 @@ A parallel build with `--build-facts` lists the pair under `guarded_io`
 in `build.json`. These reports describe eligibility. The runtime checks
 the open files on each visit to the task scope.
 
+## Resume after cancellation
+
+[checkpoint.crk](checkpoint.crk) demonstrates reading a one-byte header
+and resuming at the payload after cancellation. It uses a sequential
+executor and a fixed test clock so the result does not depend on timing.
+
+```sh
+mkdir -p outputs
+printf 'AB' > outputs/packet
+./crank run --backend interpreter applications/file_pipeline/checkpoint.crk -- outputs/packet
+```
+
+```text
+header 1 65
+task cancelled 170
+deadline exceeded 170
+resume 1 66
+```
+
+The first task reads `A` before the caller requests cancellation. Its
+join returns one byte. The next spawn in the same scope is cancelled.
+A new scope with a zero-duration deadline also stops before reading.
+Both leave the destination byte at its initial value of 170. An ordinary
+read on the same handle returns `B`, showing exactly where the file
+cursor stopped. A count of zero in either read means EOF.
+
+See [file effects at a join](../../docs/design/threads-and-task-io.md#file-effects-at-a-join)
+for partial reads, failed writes and deadline races. The comparison
+command keeps its original `join_all` policy and has no timeout.
+
 ## Native measurements
 
 For the counting modes on Linux x86-64, release builds read 64 MiB of cached binary data

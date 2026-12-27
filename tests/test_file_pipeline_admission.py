@@ -76,3 +76,18 @@ class ComparisonAdmissionTests(unittest.TestCase):
                         run = subprocess.run([*CRANK, 'run', '--backend', backend, APP, '--', '--compare', left, right],
                                              capture_output=True, timeout=120)
                         self.assertEqual((run.returncode, run.stdout), (status, expected), run.stderr)
+
+    def test_cancelled_and_expired_reads_preserve_cursor_and_destination(self):
+        example = APP.with_name('checkpoint.crk')
+        # Numeric byte values distinguish a real NUL from EOF, and a
+        # preserved destination (170) from either of the two input bytes.
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'header and payload'
+            source.write_bytes(b'\xff\x00')
+            expected = (b'header 1 255\ntask cancelled 170\n'
+                        b'deadline exceeded 170\nresume 1 0\n')
+            for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+                with self.subTest(backend=backend):
+                    run = subprocess.run([*CRANK, 'run', '--backend', backend, example, '--', source],
+                                         capture_output=True, timeout=120)
+                    self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)

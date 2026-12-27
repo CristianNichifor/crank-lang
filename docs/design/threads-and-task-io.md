@@ -400,6 +400,33 @@ undo a write. No operation is replayed. See the
 [task report](../reference/function-effects.md#parallel-file-io) for
 `io_candidate` and the `guarded_io` build facts.
 
+#### File effects at a join
+
+A join reports a result. It cannot rewind the file. The
+[file pipeline](../../applications/file_pipeline/README.md#compare-two-files)
+checks the left result before the right on every visit to its comparison
+loop. It uses `join_all` with explicit joins, so a failed left fill can
+coexist with a successful right fill. Only a successful pair advances the
+comparison offset. With implicit joins, the first error in spawn order
+wins. With explicit joins, the caller chooses which result to inspect first.
+
+| Observation | Result and progress | Example or check |
+| --- | --- | --- |
+| Both fills succeed | Compare only the returned lengths. A short block at EOF can end the comparison. A short individual read may need another read. | [Fragmented inputs](../../tests/test_file_pipeline.py) |
+| One fill fails partway through a block | Propagate the read error. The bytes already read and both cursor positions survive. The sibling finishes and both handles are released. | [Failure during the second block](../../tests/test_file_pipeline.py) |
+| Cancellation requested before a spawn | The later task in that scope returns `Cancelled` at the join without entering its body. A separate call with a cancelled token checks the required right before checking that token. | [Cancelled read](../../applications/file_pipeline/checkpoint.crk) |
+| Cancellation requested after a header read | The first join still returns its byte count. Resume from the payload. A token copied into an earlier task cannot observe a later cancellation request. | [Cursor and destination checks](../../tests/test_file_pipeline_admission.py) |
+| Deadline reached at the spawn gate | Join reports `DeadlineExceeded`. No read starts and the destination is unchanged. | [Zero-duration test clock](../../applications/file_pipeline/checkpoint.crk) |
+| Deadline races an admitted read | A completed read keeps its bytes and cursor movement. Another read can expire independently. An in-progress syscall can outlast the deadline. | [Native deadline groups](../../tests/test_task_file_deadline_groups.py) |
+| Write fails after the host accepts a prefix | The prefix remains. Neither a later error nor cancellation rolls it back. Replaying a whole append could duplicate data. | [Partial write and cleanup](../../tests/test_task_file_writes.py) |
+
+`--parallel-io` does not add preemption. The
+[deadline-specific native path](#file-read-deadlines) and
+[Node worker waits](../reference/wasm-workers.md#cancellable-file-and-stream-operations)
+each require their own host support. The [checkpoint example](../../applications/file_pipeline/README.md#resume-after-cancellation)
+uses only ordinary sequential task semantics. It makes no claim about
+interrupting a blocked read, cancelling a running write or worker overlap.
+
 #### User-defined I/O tasks
 
 Use a normal function when an operation needs its own loop, protocol state

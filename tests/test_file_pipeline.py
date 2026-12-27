@@ -51,7 +51,8 @@ static int matches(int fd, const char *path) {
 
 ssize_t read(int fd, void *data, size_t size) {
     ssize_t (*real_read)(int, void *, size_t) = dlsym(RTLD_NEXT, "read");
-    if (matches(fd, getenv("FAIL_READ")) && lseek(fd, 0, SEEK_CUR) >= 8192) {
+    // Let one fragment through in the second block before failing.
+    if (matches(fd, getenv("FAIL_READ")) && lseek(fd, 0, SEEK_CUR) > 8192) {
         errno = EIO;
         return -1;
     }
@@ -64,6 +65,13 @@ int close(int fd) {
     int (*real_close)(int) = dlsym(RTLD_NEXT, "close");
     int left = matches(fd, "left"), right = matches(fd, "right");
     int fail = matches(fd, getenv("FAIL_CLOSE"));
+    const char *fault = getenv("FAIL_READ");
+    if ((left || right) && fault && *fault) {
+        // A failed fill keeps its partial cursor. Its join_all sibling
+        // finishes the whole second block even when the left join fails.
+        off_t expected = matches(fd, fault) ? 8192 + (left ? 257 : 509) : 16384;
+        if (lseek(fd, 0, SEEK_CUR) != expected) write(STDERR_FILENO, "wrong cursor\n", 13);
+    }
     int status = real_close(fd);
     if (left) write(STDERR_FILENO, "closed left\n", 12);
     if (right) write(STDERR_FILENO, "closed right\n", 13);

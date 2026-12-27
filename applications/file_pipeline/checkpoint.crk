@@ -1,0 +1,55 @@
+module applications.file_pipeline.checkpoint
+
+import "core:fs"
+import "core:host"
+
+error Failure {
+    include host.Error,
+    include fs.TransferError,
+    Usage = "usage: checkpoint FILE",
+}
+
+// Read the header, then cancel before the next task can consume the payload.
+// The sequential executor makes the point of cancellation reproducible.
+fn checkpoint(file: mut host.FileAccess, payload: mut []u8) -> fs.TransferError!void {
+    mut header = [1]u8 { 0 }
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        let token = task.cancel_token(group)
+        let first = try spawn group, fs.read_cancellable(mut file, mut header, token)
+        task.request_cancel(group)
+        let used = try task.join(move first)
+        print("header", used, header[0])
+        let second = try spawn group, fs.read_cancellable(mut file, mut payload, token)
+        try task.join(move second)
+    }
+}
+
+fn expired(file: mut host.FileAccess, payload: mut []u8) -> fs.TransferError!void {
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(group, time.test_clock(), time.from_nanos(0))
+        let token = task.cancel_token(group)
+        let pending = try spawn group, fs.read_cancellable(mut file, mut payload, token)
+        try task.join(move pending)
+    }
+}
+
+fn main(system: Host) -> Failure!void {
+    mut heap = system_allocator()
+    let args = try os.args(system, mut heap)
+    if args.len < 2 { fail Failure.Usage }
+    let path = args[0..args.len - 1]
+    for byte in path { if byte == 0 { fail Failure.Usage } }
+    mut file = try fs.open_path(system.anywhere, path)
+    defer fs.discard(move file)
+    mut payload = [1]u8 { 170 }
+    checkpoint(mut file, mut payload) catch |why| {
+        if why != fs.TransferError.Cancelled { fail why }
+        print(error_message(why), payload[0])
+    }
+    expired(mut file, mut payload) catch |why| {
+        if why != fs.TransferError.DeadlineExceeded { fail why }
+        print(error_message(why), payload[0])
+    }
+    let used = try fs.read(mut file, mut payload)
+    print("resume", used, payload[0])
+}
