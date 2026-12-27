@@ -24,10 +24,20 @@ test "a good line gives its service, level and duration" {
     assert(found.service == "billing")
     assert(found.failed)
     assert_equal(found.millis, 124)
+
+    let spaced = try entry.parse_line(" \t9999-99-99T99:99:99Z\tWARN\r~\t0 label")
+    assert(spaced.service == "~")
+    assert(!spaced.failed)
+    assert_equal(spaced.millis, 0)
 }
 
 test "a bad line names its reason" {
     assert(reason("2026-12-12 INFO api 1 x") == "Error.BadTime")
+    assert(reason("2026-12-12T13:37:00") == "Error.BadTime")
+    assert(reason("2026-12-12T13:37:00Z") == "Error.BadLevel")
+    assert(reason("2026-12-12T13:37:00ZINFO api 1 x") == "Error.BadTime")
+    assert(reason("2026-12-12T13:37:0!Z INFO api 1 x") == "Error.BadTime")
+    assert(reason("2026-12-12T13:37:00Z INFO api\nname 1 x") == "Error.BadService")
     assert(reason("2026-12-12T13:37:00Z info api 1 x") == "Error.BadLevel")
     assert(reason("2026-12-12T13:37:00Z INFO") == "Error.BadService")
     assert(reason("2026-12-12T13:37:00Z INFO api") == "Error.NoDuration")

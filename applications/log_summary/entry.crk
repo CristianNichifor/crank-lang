@@ -42,17 +42,21 @@ fn field_end(line: []u8, from: usize) -> usize {
     return at
 }
 
-// In shape 0 stands for any digit, every other byte for itself.
-fn has_shape(text: []u8, shape: []u8) -> bool {
-    if text.len != shape.len { return false }
-    mut at: usize = 0
-    for byte in shape {
-        if byte == ZERO {
-            if text[at] < ZERO or text[at] > NINE { return false }
-        } else if text[at] != byte { return false }
-        at += 1
+fn digit(byte: u8) -> bool { return byte >= ZERO and byte <= NINE }
+
+fn timestamp_end(line: []u8, from: usize) -> Error!usize {
+    let rest = line[from..]
+    if rest.len < 20 { fail Error.BadTime }
+    if rest.len > 20 and !blank(rest[20]) { fail Error.BadTime }
+    if !(digit(rest[0]) and digit(rest[1]) and digit(rest[2]) and digit(rest[3])
+        and rest[4] == '-' and digit(rest[5]) and digit(rest[6])
+        and rest[7] == '-' and digit(rest[8]) and digit(rest[9])
+        and rest[10] == 'T' and digit(rest[11]) and digit(rest[12])
+        and rest[13] == ':' and digit(rest[14]) and digit(rest[15])
+        and rest[16] == ':' and digit(rest[17]) and digit(rest[18]) and rest[19] == 'Z') {
+        fail Error.BadTime
     }
-    return true
+    return from + 20
 }
 
 fn is_error(level: []u8) -> Error!bool {
@@ -63,24 +67,30 @@ fn is_error(level: []u8) -> Error!bool {
     }
 }
 
-fn is_name(text: []u8) -> bool {
-    if text.len == 0 or text.len > NAME_LIMIT { return false }
-    for byte in text { if byte <= SPACE or byte > 126 { return false } }
-    return true
+fn name_end(line: []u8, from: usize) -> Error!usize {
+    mut at = from
+    while at < line.len {
+        let byte = line[at]
+        if byte <= SPACE or byte > 126 {
+            if blank(byte) { break }
+            fail Error.BadService
+        }
+        at += 1
+    }
+    if at == from or at - from > NAME_LIMIT { fail Error.BadService }
+    return at
 }
 
 pub fn parse_line(line: []u8) -> Error!Entry { return parse_line_from(line, skip_blanks(line, 0)) }
 
 // Parses a line whose leading blanks end at `time`.
 pub fn parse_line_from(line: []u8, time: usize) -> Error!Entry {
-    let time_end = field_end(line, time)
-    if !has_shape(line[time..time_end], "0000-00-00T00:00:00Z") { fail Error.BadTime }
+    let time_end = try timestamp_end(line, time)
     let level = skip_blanks(line, time_end)
     let level_end = field_end(line, level)
     let failed = try is_error(line[level..level_end])
     let service = skip_blanks(line, level_end)
-    let service_end = field_end(line, service)
-    if !is_name(line[service..service_end]) { fail Error.BadService }
+    let service_end = try name_end(line, service)
     let duration = skip_blanks(line, service_end)
     let duration_end = field_end(line, duration)
     if duration == duration_end { fail Error.NoDuration }
