@@ -1,4 +1,4 @@
-module applications.log_summary.lines
+module core.lines
 
 import "base:mem"
 import "core:bytes"
@@ -13,10 +13,11 @@ pub error Error {
     include fs.Error,
     include io.Error,
     include mem.Error,
+    InvalidCapacity = "line reader capacity must be positive",
 }
 
 pub trait Source {
-    // Reads at most into.len bytes; 0 means the end.
+    /// Fill up to into.len bytes and return the count. Return zero only at EOF.
     fn fill(self: mut Self, into: mut []u8) -> Error!usize
 }
 
@@ -28,27 +29,33 @@ impl Source for core_host.FileAccess {
     fn fill(self: mut core_host.FileAccess, into: mut []u8) -> Error!usize { return try fs.read(mut self, mut into) }
 }
 
-// Lines of a source, held one chunk at a time. A line that does not fit the
-// chunk with its newline is skipped.
+/// A bounded reader that owns one byte buffer.
 pub type Reader {
-    chunk: Buffer(u8),
-    start: usize,
-    end: usize,
-    skipping: bool,
-    ended: bool,
+    private chunk: Buffer(u8),
+    private start: usize,
+    private end: usize,
+    private skipping: bool,
+    private ended: bool,
 }
 
-// A line is a range of reader.chunk, valid until the next call.
+/// A line range for line_bytes, an overlong line, or end of input.
 pub enum Next {
     Line { start: usize, end: usize },
     TooLong,
     End,
 }
 
-pub fn reader(capacity: usize) -> Error!Reader {
-    mut heap = system_allocator()
-    let chunk = try buffer.fill(mut heap, capacity, 0 as u8)
+/// Allocate the reader buffer. Capacity must be positive. Each line can
+/// contain at most capacity - 1 bytes before LF or EOF.
+export fn reader(allocator: mut Allocator, capacity: usize) -> Error!Reader {
+    if capacity == 0 { fail Error.InvalidCapacity }
+    let chunk = try buffer.fill(mut allocator, capacity, 0 as u8)
     return Reader { chunk: move chunk, start: 0, end: 0, skipping: false, ended: false }
+}
+
+/// Borrow a range returned by next_line from this reader's current buffer.
+export fn line_bytes(r: ref Reader, start: usize, end: usize) -> []u8 {
+    return r.chunk[start..end]
 }
 
 fn keep_unread(r: mut Reader) {
@@ -66,7 +73,10 @@ fn take_line(r: mut Reader, end: usize, rest: usize) -> Next {
     return Next.Line { start, end }
 }
 
-pub fn next_line(comptime S: Type, r: mut Reader, source: mut S) -> Error!Next where S: Source {
+/// Return the next line without its LF. A trailing CR remains in the range.
+/// Report TooLong once per overlong line after skipping through its LF or EOF.
+/// A final unterminated line is returned when nonempty.
+export fn next_line(comptime S: Type, r: mut Reader, source: mut S) -> Error!Next where S: Source {
     mut at = r.start
     while !r.ended {
         match bytes.index_of_from(r.chunk[0..r.end], NEWLINE, at) {

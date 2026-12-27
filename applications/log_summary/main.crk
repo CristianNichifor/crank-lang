@@ -5,12 +5,12 @@ import "core:format"
 import "core:fs"
 import "core:host" as core_host
 import "core:io"
+import "core:lines"
 import "core:map"
 import "core:owned_list"
 import "core:sort"
 import "core:text" as texts
 import "project:entry"
-import "project:lines"
 
 // Summarises a log of "time level service milliseconds message" lines, read
 // from the file named on the command line or from standard input: one row per
@@ -100,7 +100,8 @@ fn add_line(summary: mut Summary, line: []u8, number: u64) -> Failure!void {
 }
 
 fn summarise(comptime S: Type, source: mut S) -> Failure!Summary where S: lines.Source {
-    mut r = try lines.reader(CHUNK_BYTES)
+    mut heap = system_allocator()
+    mut r = try lines.reader(mut heap, CHUNK_BYTES)
     mut summary = try new_summary()
     mut number: u64 = 0
     while true {
@@ -108,7 +109,7 @@ fn summarise(comptime S: Type, source: mut S) -> Failure!Summary where S: lines.
         number += 1
         match next {
             lines.Next.Line { start, end } {
-                try add_line(mut summary, r.chunk[start..end], number)
+                try add_line(mut summary, lines.line_bytes(ref r, start, end), number)
             }
             lines.Next.TooLong {
                 try add_malformed(mut summary, number, entry.Error.LineTooLong)

@@ -2596,6 +2596,17 @@ same cause gives the same variant on all four backends:
 `io.Error` and `parse.Error` have different names, so one error enum may
 include all three. `core:dir` has no enum of its own.
 
+For LF-delimited bytes, `core:lines.reader(mut allocator, capacity)` allocates
+one reader buffer. Zero capacity fails with `lines.Error.InvalidCapacity`.
+A line can contain at most `capacity - 1` bytes before LF or EOF.
+`lines.next_line(mut reader, mut source)` uses `lines.Source`, implemented for
+`Stream` and `FileAccess`. The source's `fill` returns the bytes read and
+returns zero only at EOF. The result is a `Line { start, end }` range,
+`TooLong` after skipping through the next LF or EOF, or `End`. Borrow the
+current range with `lines.line_bytes(ref reader, start, end)` until the next
+advance. LF is omitted and all other bytes are retained. The reader also
+returns a nonempty final line without LF. See [bounded lines](docs/reference/lines.md).
+
 Fixtures: `tests/fixtures/host-file-causes.crk`, `tests/test_file_errors.py`,
 `tests/test_dir_changes.py`.
 
