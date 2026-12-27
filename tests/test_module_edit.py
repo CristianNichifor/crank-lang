@@ -119,3 +119,50 @@ class ModuleEditTests(unittest.TestCase):
                 lowered = self.session.lower(self.entry)
             self.assertIn("main", lowered.functions)
         self.assertIs(self.session.published()[0], store)
+
+    def test_only_live_modules_survive_a_mixed_sequence_of_requests(self):
+        import gc
+        from weakref import ref
+
+        root = self.entry.parent
+        workload = scaling.generate_workload(root, lines=100, modules=3)
+        seen = []
+        for number, scenario in enumerate(scaling.EDIT_SCENARIOS):
+            scaling.mutate(root, scenario)
+            if number % 2:
+                ir = self.session.lower(workload.source)
+            else:
+                ir = self.session.compile(workload.source).ir
+            self.session.verify_ir(ir)
+            joined = ref(ir)
+            del ir
+            gc.collect()
+            self.assertIsNone(joined(), scenario)
+            for prior, modules in seen:
+                self.assertIsNone(prior(), scenario)
+                for path, old in modules.items():
+                    if old() is not None:
+                        self.assertIs(old(), self.session.published()[1][path], scenario)
+            store, modules, _ = self.session.published()
+            seen.append((ref(store), {path: ref(module) for path, module in modules.items()}))
+            del store, modules, _
+        self.session.close()
+        gc.collect()
+        for prior, modules in seen:
+            self.assertIsNone(prior())
+            self.assertTrue(all(old() is None for old in modules.values()))
+
+    def test_reopening_after_close_starts_cold_and_drops_the_old_entry(self):
+        self.session.emit(self.entry)
+        self.session.lower(self.entry)
+        self.assertEqual(self.session.stats["reused"], 1)
+        self.session.close()
+        ir = self.session.lower(self.entry)
+        self.assertEqual(self.session.stats, {"checked": 1, "reused": 0, "fallback": None})
+        self.session.verify_ir(ir)
+        other = self.entry.with_name("another.crk")
+        other.write_bytes(self.entry.read_bytes())
+        result = self.session.compile(other)
+        self.session.verify_ir(result.ir)
+        self.assertEqual(self.session.stats, {"checked": 1, "reused": 0, "fallback": None})
+        self.assertEqual(set(self.session.published()[1]), {other.resolve()})

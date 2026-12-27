@@ -24,6 +24,9 @@ from tools.bench import benchmark_scalability as scaling
 ROOT = Path(__file__).resolve().parents[2]
 SIZES = scaling.SIZES
 ARMS = ('session', 'fresh')
+MODULE_LOWERING_KIND = 'module-lowering'
+MODULE_LOWERING_FORMAT = 'unified.module-lowering-benchmark.v1'
+MODULE_LOWERING_ARMS = ('module-lower', 'fresh')
 FUNCTION_REUSE_ARMS = ('function-reuse', 'fresh-stable')
 EMITTED_C_ARMS = ('emitted-c', 'fresh-stable')
 EMITTED_C_ARTIFACT_KIND = 'emitted-c-artifact'
@@ -416,12 +419,30 @@ def run_worker(config):
     from crank_lang.incremental import semantic_session
     if not semantic_session._BOOTSTRAPPED:
         raise RuntimeError('Worker requires the strict semantic source bootstrap')
-    accepted_arms = ARMS + FUNCTION_REUSE_ARMS if config.get('benchmark_kind') == 'function-reuse' else ARMS
+    kind = config.get('benchmark_kind', 'semantic-session')
+    module = kind == MODULE_LOWERING_KIND
+    accepted_arms = ARMS
+    if module:
+        accepted_arms = MODULE_LOWERING_ARMS
+    elif kind == 'function-reuse':
+        accepted_arms += FUNCTION_REUSE_ARMS
     if config['mode'] not in ('verify', 'measure') or config['arm'] not in accepted_arms:
         raise ValueError('Unsupported worker mode/arm')
-    scenarios = tuple(config.get('scenarios', SCENARIOS))
+    measured = config['mode'] == 'measure'
+    fingerprint_ir = config.get('fingerprint_ir', True)
+    verification_scope = config.get('verification_scope', 'full')
+    reference = config.get('reference')
+    module_candidate = module and config['arm'] == MODULE_LOWERING_ARMS[0]
+    scenarios = tuple(config.get('scenarios', QUICK_SCENARIOS if module else SCENARIOS))
     if not scenarios or any(item not in SCENARIOS for item in scenarios):
         raise ValueError('Unsupported worker scenarios')
+    if module:
+        expected_fingerprint = not measured
+        if (scenarios != QUICK_SCENARIOS or fingerprint_ir is not expected_fingerprint
+                or verification_scope != ('preflight-only' if measured else 'full')):
+            raise ValueError('Invalid module lowering verification or timing configuration')
+        if (module_candidate or measured) and not reference:
+            raise ValueError('Module lowering requires a verified reference')
     runtime = semantic_session._RUNTIME
     runtime.validate()
     compiler = json.loads(json.dumps(asdict(runtime.identity)))
@@ -435,24 +456,35 @@ def run_worker(config):
     if config['arm'] == 'function-reuse':
         from crank_lang.incremental.incremental_functions import FunctionReuseSession
         reuse_session = FunctionReuseSession()
+    module_session = None
+    if module_candidate:
+        from tools.bench.module_edit import ModuleEditSession
+        module_session = ModuleEditSession()
     result = {'phase': 'incomplete', 'arm': config['arm'], 'work_dir': str(work),
               'workload': {'name': workload.name, 'requested_lines': workload.requested_lines,
                            'actual_lines': workload.lines, 'modules': workload.modules},
               'compiler': compiler, 'max_entries': 1 if session else None, 'samples': [],
               'scenario_order': list(scenarios),
-              'benchmark_kind': config.get('benchmark_kind', 'semantic-session')}
+              'benchmark_kind': kind}
+    if module:
+        result['format'] = MODULE_LOWERING_FORMAT
+        if reference:
+            validate_worker(reference)
+            _validate_module_lowering_reference(result, reference, measured)
     for scenario in scenarios:
         scaling.mutate(work, scenario)
         sources = scaling.inventory(work / 'bench')
-        if config.get('reference'):
-            expected = config['reference']['samples'][len(result['samples'])]
+        if reference:
+            expected = reference['samples'][len(result['samples'])]
             if expected['scenario'] != scenario or expected['sources'] != sources:
                 raise ValueError('Generated source/reference drift before compilation')
         runtime.validate()
         before = _cache(session)
-        started = time.perf_counter_ns() if config['mode'] == 'measure' else None
+        started = time.perf_counter_ns() if measured else None
         reuse_result = None
-        if reuse_session:
+        if module_session is not None:
+            ir = module_session.lower(workload.source)
+        elif reuse_session:
             reuse_result = reuse_session.compile(workload.source)
             ir = reuse_result.ir
         elif session:
@@ -467,13 +499,18 @@ def run_worker(config):
         runtime.validate()
         if scaling.inventory(work / 'bench') != sources:
             raise ValueError('Source changed during compilation')
-        fingerprint = canonical_ir_sha256(ir) if config.get('fingerprint_ir', True) else None
+        sample = {'scenario': scenario, 'duration_ns': duration, 'cache_before': before,
+                  'cache_after': _cache(session), 'sources': sources}
+        if module_session is not None:
+            sample['module_counters'] = _module_sample_counters(module_session, scenario, 'Module lowering')
+            if fingerprint_ir:
+                module_session.verify_ir(ir)
+                sample['ir_oracle'] = MODULE_IR_ORACLE
+        fingerprint = canonical_ir_sha256(ir) if fingerprint_ir else None
         del ir
         runtime.validate()
         if scaling.inventory(work / 'bench') != sources:
             raise ValueError('Source changed during postcompile verification')
-        sample = {'scenario': scenario, 'duration_ns': duration, 'cache_before': before,
-                  'cache_after': _cache(session), 'sources': sources}
         if reuse_result is not None:
             sample['reuse_counters'] = {
                 'eligible_functions': reuse_result.eligible_functions,
@@ -488,17 +525,20 @@ def run_worker(config):
         if fingerprint is not None:
             sample['ir_sha256'] = fingerprint
         result['samples'].append(sample)
-        if config.get('reference') and config.get('fingerprint_ir', True) and fingerprint != expected['ir_sha256']:
+        if (reference and fingerprint_ir and not module_candidate
+                and fingerprint != expected['ir_sha256']):
             raise ValueError('Complete IR differs from fresh checked reference')
     runtime.validate()
-    result['phase'] = 'measured' if config['mode'] == 'measure' else 'verified'
-    result['peak_rss'] = _worker_peak_rss(RSS_SCOPE if config.get('fingerprint_ir', True) else QUICK_RSS_SCOPE)
-    result['verification_scope'] = config.get('verification_scope', 'full')
-    validate_worker(result, config.get('reference'))
+    result['phase'] = 'measured' if measured else 'verified'
+    result['peak_rss'] = _worker_peak_rss(RSS_SCOPE if fingerprint_ir else QUICK_RSS_SCOPE)
+    result['verification_scope'] = verification_scope
+    validate_worker(result, reference)
     if session:
         session.close()
     if reuse_session:
         reuse_session.close()
+    if module_session is not None:
+        module_session.close()
     return result
 
 
@@ -595,9 +635,7 @@ def run_emitted_c_worker(config):
             raise ValueError('Source changed during emitted-C compilation')
         sample = {'scenario': scenario, 'duration_ns': duration, 'sources': sources}
         if module_candidate:
-            sample['module_counters'] = emission_session.stats.copy()
-            if sample['module_counters']['fallback'] is not None:
-                raise ValueError(f"Module emitted-C {scenario} fell back: {sample['module_counters']['fallback']}")
+            sample['module_counters'] = _module_sample_counters(emission_session, scenario, 'Module emitted-C')
         if not is_setup and config.get('fingerprint_ir', True):
             if ir is not None:
                 if module_candidate:
@@ -638,18 +676,25 @@ def run_emitted_c_worker(config):
     return result
 
 
-def _validate_module_emitted_sample(sample):
+def _module_sample_counters(session, scenario, label):
+    counters = session.stats.copy()
+    if counters['fallback'] is not None:
+        raise ValueError(f"{label} {scenario} fell back: {counters['fallback']}")
+    return counters
+
+
+def _validate_module_counters(sample):
     counters = sample.get('module_counters', {})
     if (not isinstance(counters, dict) or set(counters) != {'checked', 'reused', 'fallback'}
             or counters['fallback'] is not None
             or any(type(counters[key]) is not int or counters[key] < 0 for key in ('checked', 'reused'))
             or counters['checked'] + counters['reused'] != len(sample['sources'])):
-        raise ValueError('Missing or inconsistent emitted-C module counters')
+        raise ValueError('Missing or inconsistent module counters')
     checked, reused = counters['checked'], counters['reused']
     if ((sample['scenario'] == 'cold' and reused != 0)
             or (sample['scenario'] == 'unchanged' and checked != 0)
             or (sample['scenario'] == 'leaf-body' and (not checked or not reused))):
-        raise ValueError('Emitted-C module counters do not demonstrate useful module reuse')
+        raise ValueError('Module counters do not demonstrate useful module reuse')
 
 
 def validate_emitted_worker(record, reference=None):
@@ -705,7 +750,7 @@ def validate_emitted_worker(record, reference=None):
               or len(sample.get('emitted_bundle_sha256', '')) != 64):
             raise ValueError('Missing full emitted-C preflight fingerprints')
         if module_candidate:
-            _validate_module_emitted_sample(sample)
+            _validate_module_counters(sample)
         elif 'module_counters' in sample:
             raise ValueError('Other emitted-C arm claims module cache counters')
         if module_candidate and not artifact_only and not timed_without_hashes:
@@ -746,7 +791,7 @@ def validate_emitted_worker(record, reference=None):
                 expected_seed_fields.add('emission_counters')
             if module_candidate:
                 expected_seed_fields.add('module_counters')
-                _validate_module_emitted_sample(seed)
+                _validate_module_counters(seed)
             if (set(seed) != expected_seed_fields or seed['duration_ns'] is not None
                     or type(reuse.get('eligible_bodies_emitted')) is not int or reuse['eligible_bodies_emitted'] < 1
                     or type(reuse.get('reused_bodies')) is not int or reuse['reused_bodies'] != 0
@@ -814,8 +859,59 @@ def validate_worker(record, reference=None):
         raise ValueError('Malformed worker receipt') from error
 
 
+def _validate_worker_identity(record, reference):
+    if any(record[field] != reference[field] for field in ('work_dir', 'workload', 'compiler')):
+        raise ValueError('Reference path/workload/compiler identity drift')
+
+
+def _validate_module_lowering_reference(record, reference, measured):
+    reference_arm = record['arm'] if measured else 'fresh'
+    if (reference.get('phase') != 'verified' or reference.get('arm') != reference_arm
+            or reference.get('benchmark_kind') != MODULE_LOWERING_KIND):
+        raise ValueError('Invalid module lowering reference')
+    _validate_worker_identity(record, reference)
+
+
+def _sha256_digest(value):
+    return isinstance(value, str) and len(value) == 64 and all(digit in '0123456789abcdef' for digit in value)
+
+
+def _validate_module_lowering_samples(record, measured, candidate):
+    modules = record['workload']['modules']
+    expected_sources = {'generic.crk', 'main.crk', *(f'worker{i}.crk' for i in range(modules))}
+    fields = {'scenario', 'duration_ns', 'sources', 'cache_before', 'cache_after'}
+    if not measured:
+        fields.add('ir_sha256')
+    if candidate:
+        fields.add('module_counters')
+        if not measured:
+            fields.add('ir_oracle')
+    for row in record['samples']:
+        if set(row) != fields:
+            raise ValueError('Invalid module lowering sample fields')
+        sources = row['sources']
+        if set(sources) != expected_sources or any(not _sha256_digest(digest) for digest in sources.values()):
+            raise ValueError('Invalid module lowering source inventory')
+        if not measured and not _sha256_digest(row['ir_sha256']):
+            raise ValueError('Invalid module lowering IR fingerprint')
+        if candidate:
+            _validate_module_counters(row)
+            if not measured and row['ir_oracle'] != MODULE_IR_ORACLE:
+                raise ValueError('Missing clean-lowering oracle for joined module IR')
+
+    cold, _, edited = [row['sources'] for row in record['samples']]
+    if {source for source in cold if cold[source] != edited[source]} != {'worker0.crk'}:
+        raise ValueError('Module lowering leaf edit must change only worker0.crk')
+
+
 def _validate_worker(record, reference=None):
-    arms = FUNCTION_REUSE_ARMS if record.get('benchmark_kind') == 'function-reuse' else ARMS
+    kind = record.get('benchmark_kind')
+    module = kind == MODULE_LOWERING_KIND
+    arms = ARMS
+    if module:
+        arms = MODULE_LOWERING_ARMS
+    elif kind == 'function-reuse':
+        arms = FUNCTION_REUSE_ARMS
     if record.get('phase') not in ('verified', 'measured') or record.get('arm') not in arms:
         raise ValueError('Incomplete/unsupported worker receipt')
     samples = record.get('samples', [])
@@ -826,20 +922,26 @@ def _validate_worker(record, reference=None):
             or record['peak_rss']['value'] < 0):
         raise ValueError('Benchmark requires process peak RSS in KiB')
     verification_scope = record.get('verification_scope', 'full')
-    expected_rss_scope = QUICK_RSS_SCOPE if verification_scope == 'preflight-only' and record['phase'] == 'measured' else RSS_SCOPE
+    measured = record['phase'] == 'measured'
+    module_candidate = module and record['arm'] == MODULE_LOWERING_ARMS[0]
+    if module and (record.get('format') != MODULE_LOWERING_FORMAT or record.get('max_entries') is not None
+                   or scenarios != QUICK_SCENARIOS
+                   or verification_scope != ('preflight-only' if measured else 'full')):
+        raise ValueError('Invalid module lowering worker format or scope')
+    expected_rss_scope = QUICK_RSS_SCOPE if verification_scope == 'preflight-only' and measured else RSS_SCOPE
     if record['peak_rss']['scope'] != expected_rss_scope:
         raise ValueError('Ambiguous process peak RSS scope')
     before = {'hits': 0, 'misses': 0, 'size': 0}
     for index, row in enumerate(samples):
         duration = row.get('duration_ns')
-        if record['phase'] == 'measured':
+        if measured:
             if type(duration) is not int or duration <= 0:
                 raise ValueError('Missing positive compile duration')
         elif duration is not None:
             raise ValueError('Verification contains compile timing')
         if not row.get('sources'):
             raise ValueError('Missing source evidence')
-        if verification_scope == 'preflight-only' and record['phase'] == 'measured':
+        if verification_scope == 'preflight-only' and measured:
             if 'ir_sha256' in row:
                 raise ValueError('Timed worker must not fingerprint IR')
         elif len(row.get('ir_sha256', '')) != 64:
@@ -869,71 +971,127 @@ def _validate_worker(record, reference=None):
         raise ValueError('Edit scenario did not change sources')
     if len(samples) > 3 and samples[2]['sources'] == samples[3]['sources']:
         raise ValueError('Edit scenario did not change sources')
+    if module:
+        _validate_module_lowering_samples(record, measured, module_candidate)
     if reference:
         validate_worker(reference)
-        if record['work_dir'] != reference['work_dir'] or record['workload'] != reference['workload'] or record['compiler'] != reference['compiler']:
-            raise ValueError('Reference path/workload/compiler identity drift')
+        if module:
+            _validate_module_lowering_reference(record, reference, measured)
+        else:
+            _validate_worker_identity(record, reference)
         for row, expected in zip(samples, reference['samples']):
             if row['sources'] != expected['sources']:
                 raise ValueError('Source differs from reference')
-            if verification_scope != 'preflight-only' and row['ir_sha256'] != expected['ir_sha256']:
+            if (verification_scope != 'preflight-only' and not module_candidate
+                    and row['ir_sha256'] != expected['ir_sha256']):
                 raise ValueError('Source or complete IR differs from reference')
+            if module_candidate and measured and row['module_counters'] != expected['module_counters']:
+                raise ValueError('Module lowering counters differ from preflight')
 
 
 def summarize(report):
-    if report.get('phase') not in ('measure', 'quick') or len(report.get('rounds', [])) < 3:
+    module = report.get('benchmark_kind') == MODULE_LOWERING_KIND
+    arms = MODULE_LOWERING_ARMS if module else ARMS
+    candidate, fresh = arms
+    phases = ('quick-module-lowering',) if module else ('measure', 'quick')
+    if report.get('phase') not in phases or len(report.get('rounds', [])) < 3:
         raise ValueError('At least three complete paired rounds are required')
     rounds = report['rounds']
     if [r['round'] for r in rounds] != list(range(len(rounds))):
         raise ValueError('Missing/duplicate paired rounds')
     sizes = list(rounds[0]['workloads'])
+    verification = report['verification']
+    references = verification['workloads']
+    verified = {fresh: references, candidate: references}
+    scenarios = report.get('scenario_order', SCENARIOS)
+    if module:
+        if (len(rounds) != 3 or sizes != ['medium'] or list(scenarios) != list(QUICK_SCENARIOS)
+                or report.get('format') != MODULE_LOWERING_FORMAT):
+            raise ValueError('Invalid module lowering report shape')
+        verified[candidate] = verification['module_checks']
+        reference = references['medium']
+        work = Path(reference['work_dir'])
+        if not _quick_verification_valid(verification, work.parent.parent, verification['pins'], module=True):
+            raise ValueError('Invalid module lowering preflight')
     compile_rows, paired, rebuild = [], [], []
-    for r in rounds:
+    for index, r in enumerate(rounds):
         if set(r['workloads']) != set(sizes):
             raise ValueError('Missing paired workload')
+        if module and r.get('arm_order') != list(arms if index % 2 == 0 else reversed(arms)):
+            raise ValueError('Unexpected module lowering arm order')
         for size in sizes:
-            if set(r['workloads'][size]) != set(ARMS):
+            if set(r['workloads'][size]) != set(arms):
                 raise ValueError('Missing paired arm')
-            for arm in ARMS:
-                validate_worker(r['workloads'][size][arm], report['verification']['workloads'][size])
+            for arm in arms:
+                record = r['workloads'][size][arm]
+                validate_worker(record, verified[arm][size])
+                if module and (record['arm'] != arm or record['phase'] != 'measured'
+                               or record.get('benchmark_kind') != MODULE_LOWERING_KIND):
+                    raise ValueError('Module lowering requires paired timed receipts')
+    ratio_key = 'module_over_fresh' if module else 'session_over_fresh'
     for size in sizes:
-        scenarios = report.get('scenario_order', SCENARIOS)
         for index, scenario in enumerate(scenarios):
-            observations = {arm: [r['workloads'][size][arm]['samples'][index]['duration_ns'] for r in rounds] for arm in ARMS}
-            for arm in ARMS:
+            observations = {arm: [r['workloads'][size][arm]['samples'][index]['duration_ns'] for r in rounds] for arm in arms}
+            for arm in arms:
                 compile_rows.append({'size': size, 'scenario': scenario, 'arm': arm, 'ns': stats(observations[arm])})
             paired.append({'size': size, 'scenario': scenario, 'pairs': len(rounds),
-                           'session_over_fresh': stats([a / b for a, b in zip(observations['session'], observations['fresh'])])})
+                           ratio_key: stats([a / b for a, b in zip(observations[candidate], observations[fresh])])})
         for index, scenario in enumerate(scenarios[1:], 1):
             rebuild.append({'size': size, 'scenario': scenario, 'pairs': len(rounds),
-                            'rebuild_over_cold': stats([r['workloads'][size]['session']['samples'][index]['duration_ns'] /
-                                r['workloads'][size]['session']['samples'][0]['duration_ns'] for r in rounds])})
+                            'rebuild_over_cold': stats([r['workloads'][size][candidate]['samples'][index]['duration_ns'] /
+                                r['workloads'][size][candidate]['samples'][0]['duration_ns'] for r in rounds])})
+    if module:
+        return {'compile': compile_rows, 'paired': paired, 'module_rebuild': rebuild,
+                'module_counters': [{'scenario': row['scenario'], **row['module_counters']}
+                                    for row in verified[candidate]['medium']['samples']]}
     return {'compile': compile_rows, 'paired': paired, 'session_rebuild': rebuild}
 
 
 def render(report):
     summary = summarize(report)
+    module = report.get('benchmark_kind') == MODULE_LOWERING_KIND
+    arms = MODULE_LOWERING_ARMS if module else ARMS
+    label = 'module' if module else 'session'
     scenarios = report.get('scenario_order', SCENARIOS)
     def display(s, divisor=1):
         return f'{s["median"]/divisor:.3f} [{s["min"]/divisor:.3f}–{s["max"]/divisor:.3f}]'
-    lines = ['# Persistent semantic session comparison', '',
-        'Same compiler revision; fixed ' + ' → '.join(scenarios) + ' order.',
-        'Compile-operation wall time includes discovery/checking/lowering and session guards/copies as applicable. It excludes bootstrap, harness guards, canonical verification, emission and execution. This is not end-to-end CLI time.',
-        'Session max_entries=1; cold/mutated requests miss, only unchanged requests hit. Fresh arm has no ParseCache or semantic cache.', '',
-        '| Size | Scenario | Arm | Seconds median [min–max] |', '| --- | --- | --- | ---: |']
+    if module:
+        workload = report['verification']['workloads']['medium']['workload']
+        lines = ['# Module semantic lowering comparison', '',
+            f'Generated arithmetic workload with {workload["requested_lines"]:,} requested lines. '
+            'Fixed ' + ' → '.join(scenarios) + ' order on the same compiler revision.',
+            'The `module-lower` arm uses `ModuleEditSession.lower()`. The `fresh` arm loads, checks, and lowers through the ordinary compiler.',
+            'Timings cover discovery, checking, and lowering, including module cache maintenance. Both arms stop after IR construction. The timer excludes bootstrap, source inventory checks, and preflight IR verification.']
+    else:
+        lines = ['# Persistent semantic session comparison', '',
+            'Same compiler revision; fixed ' + ' → '.join(scenarios) + ' order.',
+            'Compile-operation wall time includes discovery/checking/lowering and session guards/copies as applicable. It excludes bootstrap, harness guards, canonical verification, emission and execution. This is not end-to-end CLI time.',
+            'Session max_entries=1; cold/mutated requests miss, only unchanged requests hit. Fresh arm has no ParseCache or semantic cache.']
+    lines += ['', '| Size | Scenario | Arm | Seconds median [min–max] |', '| --- | --- | --- | ---: |']
     for row in summary['compile']:
         lines.append(f'| {row["size"]} | {row["scenario"]} | {row["arm"]} | {display(row["ns"],1e9)} |')
-    lines += ['', '| Size | Scenario | Paired session / fresh ratio [min–max] |', '| --- | --- | ---: |']
+    lines += ['', f'| Size | Scenario | Paired {label} / fresh ratio [min–max] |', '| --- | --- | ---: |']
     for row in summary['paired']:
-        lines.append(f'| {row["size"]} | {row["scenario"]} | {display(row["session_over_fresh"])} |')
-    lines += ['', '| Size | Session scenario | Paired rebuild / session cold ratio [min–max] |', '| --- | --- | ---: |']
-    for row in summary['session_rebuild']:
+        lines.append(f'| {row["size"]} | {row["scenario"]} | {display(row[f"{label}_over_fresh"])} |')
+    lines += ['', f'| Size | {label.capitalize()} scenario | Paired rebuild / {label} cold ratio [min–max] |', '| --- | --- | ---: |']
+    for row in summary[f'{label}_rebuild']:
         lines.append(f'| {row["size"]} | {row["scenario"]} | {display(row["rebuild_over_cold"])} |')
     lines += ['', '| Round | Size | Arm | Whole-worker peak RSS KiB |', '| ---: | --- | --- | ---: |']
     for r in report['rounds']:
         for size, workers in r['workloads'].items():
-            for arm in ARMS:
+            for arm in arms:
                 lines.append(f'| {r["round"]} | {size} | {arm} | {workers[arm]["peak_rss"]["value"]} |')
+    if module:
+        lines += ['', '| Scenario | Modules checked | Modules reused |', '| --- | ---: | ---: |']
+        for row in summary['module_counters']:
+            lines.append(f'| {row["scenario"]} | {row["checked"]} | {row["reused"]} |')
+        lines += ['', QUICK_RSS_SCOPE, '',
+            '`ModuleEditSession.verify_ir()` compares the joined IR with an independent clean lowering in preflight. '
+            'Each arm records its own graph fingerprint. The module join and ordinary compiler can assign different identities.',
+            'Every timed request used the same generated source contents and the same module counts as its preflight. '
+            'Three paired rounds alternate arm order. The ranges describe the observed samples for this synthetic workload.',
+            'Source, compiler, and tool pins and each round’s order are retained in `module-lowering-raw.json`.', '']
+        return '\n'.join(lines)
     lines += ['', QUICK_RSS_SCOPE if report.get('mode') == 'quick' else RSS_SCOPE, '',
         ('Complete IR graph fingerprints agree during preflight; timed workers do not fingerprint.' if report.get('mode') == 'quick' else 'Reference and measured complete IR graph fingerprints agree, including metadata and alias edges. This checks equivalence to a fresh compile, not independent numeric execution correctness.'),
         'Three or more paired rounds; observed ranges are not confidence intervals. Fixed dependency-ordered scenarios and unmanaged OS caches prevent causal attribution to one compiler phase. Separate processes per size/round/arm; arm order alternates by round.',
@@ -1004,6 +1162,11 @@ def _launch(destination, config, label, *, deadline=None, clock=time.monotonic):
             raise ValueError(f'Timed worker emitted forbidden emitted-bundle fingerprints ({label})')
     else:
         validate_worker(receipt, config.get('reference'))
+        if config.get('benchmark_kind') == MODULE_LOWERING_KIND:
+            expected_phase = 'measured' if config['mode'] == 'measure' else 'verified'
+            if (receipt.get('benchmark_kind') != MODULE_LOWERING_KIND or receipt.get('arm') != config['arm']
+                    or receipt.get('phase') != expected_phase):
+                raise ValueError(f'Module lowering worker receipt does not match request ({label})')
     return receipt
 
 
@@ -1089,28 +1252,36 @@ def measure(dest, rounds=3):
     return result
 
 
-def _quick_verification_valid(verification, dest, current_pins):
-    if (verification.get('format') != FORMAT or verification.get('phase') != 'verify'
+def _quick_verification_valid(verification, dest, current_pins, *, module=False):
+    candidate, fresh = MODULE_LOWERING_ARMS if module else ARMS
+    benchmark_format = MODULE_LOWERING_FORMAT if module else FORMAT
+    phase = 'verify-module-lowering' if module else 'verify'
+    checks_key = 'module_checks' if module else 'session_checks'
+    work_name = 'module-lowering-work' if module else 'work'
+    if (verification.get('format') != benchmark_format or verification.get('phase') != phase
             or verification.get('pins') != current_pins
             or verification.get('scenario_order') != list(QUICK_SCENARIOS)
             or verification.get('quick') is not True):
         return False
-    references, checks = verification.get('workloads'), verification.get('session_checks')
+    references, checks = verification.get('workloads'), verification.get(checks_key)
     if not isinstance(references, dict) or set(references) != {'medium'} or not isinstance(checks, dict) or set(checks) != {'medium'}:
         return False
     reference = references['medium']
     check = checks['medium']
-    expected_work = str((dest / 'medium' / 'work').resolve())
+    expected_work = str((dest / 'medium' / work_name).resolve())
     try:
         validate_worker(reference)
         validate_worker(check, reference)
     except ValueError:
         return False
+    if module and (verification.get('benchmark_kind') != MODULE_LOWERING_KIND
+                   or any(record.get('benchmark_kind') != MODULE_LOWERING_KIND for record in (reference, check))):
+        return False
     workload = reference.get('workload', {})
     modules = max(2, SIZES['medium'] // 250)
     expected_actual_lines = expected_workload_lines(SIZES['medium'], modules)
-    return (reference.get('phase') == 'verified' and reference.get('arm') == 'fresh'
-            and check.get('phase') == 'verified' and check.get('arm') == 'session'
+    return (reference.get('phase') == 'verified' and reference.get('arm') == fresh
+            and check.get('phase') == 'verified' and check.get('arm') == candidate
             and reference.get('scenario_order') == list(QUICK_SCENARIOS)
             and check.get('scenario_order') == list(QUICK_SCENARIOS)
             and reference.get('work_dir') == expected_work and check.get('work_dir') == expected_work
@@ -1118,22 +1289,33 @@ def _quick_verification_valid(verification, dest, current_pins):
                              'actual_lines': expected_actual_lines, 'modules': modules})
 
 
-def quick(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic):
+def quick(dest, *, module=False, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic):
     """Run fixed 50k, three-scenario paired comparison under one wall deadline."""
     if (type(deadline_seconds) not in (int, float) or not math.isfinite(deadline_seconds)
             or deadline_seconds <= 0 or deadline_seconds > QUICK_DEADLINE_SECONDS):
         raise ValueError('Quick deadline must be finite, positive and at most 300 seconds')
     dest = Path(dest).resolve()
     dest.mkdir(parents=True, exist_ok=True)
-    raw_path, verification_path = dest / 'raw.json', dest / 'verification.json'
-    if raw_path.exists() or (dest / 'report.md').exists():
+    arms = MODULE_LOWERING_ARMS if module else ARMS
+    candidate, fresh = arms
+    benchmark_format = MODULE_LOWERING_FORMAT if module else FORMAT
+    phase = 'quick-module-lowering' if module else 'quick'
+    verification_phase = 'verify-module-lowering' if module else 'verify'
+    checks_key = 'module_checks' if module else 'session_checks'
+    prefix = 'module-lowering-' if module else ''
+    work_name = 'module-lowering-work' if module else 'work'
+    kind = {'benchmark_kind': MODULE_LOWERING_KIND} if module else {}
+    raw_path = dest / f'{prefix}raw.json'
+    verification_path = dest / f'{prefix}verification.json'
+    report_path = dest / f'{prefix}report.md'
+    if raw_path.exists() or report_path.exists():
         raise ValueError('Quick evidence already exists')
     started = clock()
     deadline = started + deadline_seconds
     before = pins()
-    raw = {'format': FORMAT, 'phase': 'incomplete', 'mode': 'quick', 'deadline_seconds': deadline_seconds,
+    raw = {'format': benchmark_format, 'phase': 'incomplete', 'mode': phase, 'deadline_seconds': deadline_seconds,
            'verification_scope': 'preflight-only', 'scenario_order': list(QUICK_SCENARIOS),
-           'rss_scope': QUICK_RSS_SCOPE, 'rounds': []}
+           'rss_scope': QUICK_RSS_SCOPE, 'rounds': [], **kind}
     scaling.write_json(raw_path, raw)
     verification_bytes = None
     try:
@@ -1141,24 +1323,28 @@ def quick(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic
         if verification_path.exists():
             verification_bytes = verification_path.read_bytes()
             verification = json.loads(verification_bytes)
-            if not _quick_verification_valid(verification, dest, before):
+            if not _quick_verification_valid(verification, dest, before, module=module):
                 raise ValueError('Existing preflight does not exactly match quick pins, 50k workload, scenarios and paths')
         else:
-            verification = {'format': FORMAT, 'phase': 'incomplete', 'quick': True, 'pins': before,
-                            'workloads': {}, 'session_checks': {}, 'scenario_order': list(QUICK_SCENARIOS),
-                            'session_max_entries': 1}
+            verification = {'format': benchmark_format, 'phase': 'incomplete', 'quick': True, 'pins': before,
+                            'workloads': {}, checks_key: {}, 'scenario_order': list(QUICK_SCENARIOS), **kind}
+            if not module:
+                verification['session_max_entries'] = 1
             scaling.write_json(verification_path, verification)
-            config = {'mode': 'verify', 'arm': 'fresh', 'work_dir': str(dest / 'medium' / 'work'),
+            config = {'mode': 'verify', 'arm': fresh, 'work_dir': str(dest / 'medium' / work_name),
                       'workload': {'name': 'medium', 'requested_lines': SIZES['medium'],
                                    'modules': max(2, SIZES['medium'] // 250)},
-                      'scenarios': list(QUICK_SCENARIOS), 'fingerprint_ir': True}
-            verification['workloads']['medium'] = _launch(dest, config, 'quick-verify-fresh', deadline=deadline, clock=clock)
+                      'scenarios': list(QUICK_SCENARIOS), 'fingerprint_ir': True, **kind}
+            verification['workloads']['medium'] = _launch(dest, config, f'{phase}-verify-{fresh}', deadline=deadline, clock=clock)
             scaling.write_json(verification_path, verification)
-            session_config = {**config, 'arm': 'session', 'reference': verification['workloads']['medium']}
-            verification['session_checks']['medium'] = _launch(dest, session_config, 'quick-verify-session', deadline=deadline, clock=clock)
+            candidate_config = {**config, 'arm': candidate, 'reference': verification['workloads']['medium']}
+            verification[checks_key]['medium'] = _launch(
+                dest, candidate_config, f'{phase}-verify-{candidate}', deadline=deadline, clock=clock)
             if pins() != before:
                 raise ValueError('Source/compiler/tool drift during quick preflight')
-            verification['phase'] = 'verify'
+            verification['phase'] = verification_phase
+            if module and not _quick_verification_valid(verification, dest, before, module=True):
+                raise ValueError('Module lowering preflight did not establish clean IR and module reuse')
             verification_bytes = json.dumps(verification, sort_keys=True, indent=2).encode('utf-8') + b'\n'
             verification_path.write_bytes(verification_bytes)
         if not verification_bytes:
@@ -1167,15 +1353,16 @@ def quick(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic
         raw['verification_sha256'] = scaling.sha256(verification_bytes)
         scaling.write_json(raw_path, raw)
         reference = verification['workloads']['medium']
+        verified = {fresh: reference, candidate: verification[checks_key]['medium'] if module else reference}
         for index in range(3):
-            row = {'round': index, 'arm_order': list(ARMS if index % 2 == 0 else reversed(ARMS)), 'workloads': {'medium': {}}}
+            row = {'round': index, 'arm_order': list(arms if index % 2 == 0 else reversed(arms)), 'workloads': {'medium': {}}}
             raw['rounds'].append(row)
             for arm in row['arm_order']:
                 config = {'mode': 'measure', 'arm': arm, 'work_dir': reference['work_dir'],
                           'workload': {k: reference['workload'][k] for k in ('name', 'requested_lines', 'modules')},
-                          'reference': reference, 'scenarios': list(QUICK_SCENARIOS),
-                          'fingerprint_ir': False, 'verification_scope': 'preflight-only'}
-                row['workloads']['medium'][arm] = _launch(dest, config, f'quick-{index}-medium-{arm}', deadline=deadline, clock=clock)
+                          'reference': verified[arm], 'scenarios': list(QUICK_SCENARIOS),
+                          'fingerprint_ir': False, 'verification_scope': 'preflight-only', **kind}
+                row['workloads']['medium'][arm] = _launch(dest, config, f'{phase}-{index}-medium-{arm}', deadline=deadline, clock=clock)
                 scaling.write_json(raw_path, raw)
             if clock() >= deadline:
                 raise QuickDeadlineExceeded('Shared quick deadline expired between workers')
@@ -1184,10 +1371,10 @@ def quick(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic
             raise QuickDeadlineExceeded('Shared quick deadline expired at completion')
         if verification_path.read_bytes() != verification_bytes or pins() != before:
             raise ValueError('Source/compiler/tool/verification drift after quick measurement')
-        raw['phase'] = 'quick'
+        raw['phase'] = phase
         raw['summaries'] = summarize(raw)
         scaling.write_json(raw_path, raw)
-        (dest / 'report.md').write_text(render(raw), encoding='utf-8')
+        report_path.write_text(render(raw), encoding='utf-8')
         return raw
     except BaseException as error:
         raw['phase'] = 'incomplete'
@@ -2002,15 +2189,18 @@ def main(argv=None):
     parser.add_argument('--workload-profile', choices=tuple(EMITTED_C_WORKLOAD_PROFILES),
                         default='standard-50k')
     parser.add_argument('--scenario', choices=('all', *QUICK_SCENARIOS), default='all')
-    parser.add_argument('--module', action='store_true', help='Use the module candidate in emitted-C quick phases')
+    parser.add_argument('--module', action='store_true', help='Use the module candidate in semantic or emitted-C quick phases')
     options = parser.parse_args(args)
-    if options.module and options.phase not in ('quick-emitted-c', 'quick-emitted-c-artifact'):
-        parser.error('--module requires an emitted-C quick phase')
+    if options.module and options.phase not in ('quick', 'quick-emitted-c', 'quick-emitted-c-artifact'):
+        parser.error('--module requires a semantic or emitted-C quick phase')
     if options.scenario != 'all' and (options.phase not in ('quick-emitted-c', 'quick-emitted-c-artifact')
                                       or options.workload_profile != 'hosted-100k'):
         parser.error('Single scenarios require an emitted-C quick phase with the hosted-100k workload profile')
     if options.phase == 'quick':
-        quick(options.output_dir)
+        if options.module:
+            quick(options.output_dir, module=True)
+        else:
+            quick(options.output_dir)
     elif options.phase == 'quick-function-reuse':
         quick_function_reuse(options.output_dir)
     elif options.phase in ('quick-emitted-c', 'quick-emitted-c-artifact'):

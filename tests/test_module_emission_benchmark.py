@@ -23,8 +23,8 @@ class ModuleEmissionBenchmarkTests(unittest.TestCase):
                 run.assert_called_once_with(dest, workload_profile='standard-50k',
                                             scenario='all', module=True)
         with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
-            bench.main(['quick', '--output-dir', str(dest), '--module'])
-        self.assertIn('--module requires an emitted-C quick phase', stderr.getvalue())
+            bench.main(['quick-function-reuse', '--output-dir', str(dest), '--module'])
+        self.assertIn('--module requires a semantic or emitted-C quick phase', stderr.getvalue())
 
     def test_both_module_modes_verify_and_measure_real_workers(self):
         # Exercise the split protocol and one paired round with the same small

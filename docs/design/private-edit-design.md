@@ -6,7 +6,7 @@ Status: partly built.
   [incremental builds on save](../guides/compiler-guide.md#build-on-every-save). Edits of `crank check --watch` (#324) and of the language server (#327, #333)
   are answered from the module store.
 - Not built: slice 5, the removal of the old sessions, and slice 2, whose prototype missed its bar.
-  Two of three KV edits exceeded 200 ms in the [latest profile](../reports/private-edit-c-profile.md).
+  The KV store edit exceeded 200 ms in the [three-project check](../reports/private-edit-c-profile.md#three-project-check-after-377).
 
 Agreed 2026-12-24. This continues slices F and G of [module
 interfaces](module-interfaces-design.md). Measurements are for commit 6ef25560. Those of the
@@ -145,6 +145,29 @@ Much of `store.crk` is outside the reach of the design. Closure copies are 25.0%
 `map.append`, which returns a `mut` borrow, is 8.3%; both are excluded. About 27% of the recheck (sampled) is work on
 the whole unit, not on one function. Estimated ceilings for this edit: about 33% as designed, roughly 40% with
 closure copies, which need a key that also covers the caller's closure.
+
+### Dependency check after #377
+
+The current compiler does not satisfy the dependency condition for slice 2.
+In `crank_lang/incremental/module_unit.py`, `ModuleUnit.discover` copies
+declarations through `CheckedModule.take`. Two other inputs matter
+when reusing a single instance.
+
+- `ModuleUnit.check` passes inferred facts from `module.imported` to the checker
+  separately. For example, KV inserts a `Place` through `map.set`. The generic
+  `map.append` calls `utf8.validate`. A copy of the declaration alone does
+  not record the imported facts used by subsequent analysis.
+- KV passes a comparator to `sort_by.unstable`. Its body comes from
+  `applications/kv/store.crk`. In `crank_lang/frontend/closures.py`, `_lift`
+  resolves the captured `names` binding in the caller. Reusing the imported
+  sort declaration alone cannot distinguish the two comparator directions
+  in `tests/test_module_fixture_parity.py` or detect a missing capture.
+
+Whole-module checking compares imported facts via `facts_of` and rechecks
+the changed caller. Keep that behavior. Before reopening per-instance reuse,
+show how a single instance records both imported facts and caller inputs,
+including closure bodies, targets and captures. The [three-project measurements](../reports/private-edit-c-profile.md#three-project-check-after-377)
+identify the expensive edit but do not prove that a narrower cache is valid.
 
 ## 5. Budget
 
