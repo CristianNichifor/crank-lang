@@ -320,7 +320,6 @@ def run_worker(config):
     from crank_lang.incremental.compiler_bootstrap import require_runtime
     require_runtime("Worker requires the strict source bootstrap")
     from crank_lang.backends.c.backend import CBackend
-    from crank_lang.backends.c.emitted_c import CEmissionSession
     from crank_lang.frontend.frontend import Fault
     from crank_lang.frontend.modules import ModuleLoader
     from crank_lang.ir.ir import lower
@@ -334,6 +333,7 @@ def run_worker(config):
         from tools.bench.module_edit import ModuleEditSession
         session = ModuleEditSession()
     elif arm in LEGACY_ARMS:
+        from crank_lang.backends.c.emitted_c import CEmissionSession
         session = CEmissionSession(reuse_unchanged_bundle=LEGACY_ARMS[arm])
     elif arm != FRESH:
         raise ValueError(f"Unknown edit-stress arm: {arm}")

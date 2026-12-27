@@ -133,6 +133,8 @@ class ModuleEmissionBenchmarkTests(unittest.TestCase):
                       patch.object(ModuleEditSession, 'verify_ir', side_effect=AssertionError('artifact IR check'))):
                     bench.run_worker(dict(artifact, arm='module-emit', reference=reference))
                 import sys
+                assert 'crank_lang.backends.c.emitted_c' not in sys.modules
+                assert 'crank_lang.incremental.incremental_functions' not in sys.modules
                 assert 'crank_lang.incremental.semantic_session' not in sys.modules
             '''))
             bootstrap = bench.ROOT / 'crank_lang/incremental/compiler_bootstrap.py'

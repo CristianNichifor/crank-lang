@@ -18,6 +18,19 @@ Compare diagnostics in source order, including their locations. Record module
 checks and fragment hits separately. A correct whole-program fallback counts
 towards diagnostic or output correctness and leaves incremental coverage open.
 
+## C emission shared by both implementations
+
+`crank_lang/backends/c/emission_fragments.py` owns the C bundle type, content
+digests, fragment recording and the request-local transaction. The module
+compiler supplies its own recorder and keeps the selected fragments after
+successful generation. The legacy `emitted_c` module re-exports the shared
+types and extends the transaction with function generation keys, hit counts
+and environment invalidation.
+
+The strict worker tests exercise both launchers and verify that lowering,
+compiling and re-emitting a module can finish without importing any of the
+three legacy session implementations. Legacy benchmark arms still use them.
+
 ## Contract mapping
 
 | Legacy evidence in `tests/` | Module evidence | Remaining coverage |

@@ -9,7 +9,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c import emitted_c
+from crank_lang.backends.c import emission_fragments
 from crank_lang.backends.c.emitted_c import _content
 from crank_lang.frontend.frontend import Node, Token, Ty
 
@@ -21,7 +21,7 @@ from pathlib import Path
 import pickle
 from hashlib import sha256
 from unittest.mock import patch
-from crank_lang.backends.c import emitted_c
+from crank_lang.backends.c import emission_fragments
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.c.emitted_c import CEmissionSession
 from crank_lang.frontend.frontend import Token
@@ -63,7 +63,7 @@ def plain(value):
     data = b''.join(data)
     return sha256(data).digest(), b'task' in data
 
-compact = emitted_c._content
+compact = emission_fragments._content
 forward, backward = {}, {}
 
 def checked(value):
@@ -74,16 +74,16 @@ def checked(value):
         assert new[1] == old[1]
         assert forward.setdefault(old, new) == new and backward.setdefault(new, old) == old
     return new
-emitted_c._content = checked
+emission_fragments._content = checked
 
 def emit(session, profile='hosted'):
     """The bodies written for a bundle that matched a fresh one."""
     written = []
-    capture = emitted_c._FragmentRecorder.capture
+    capture = emission_fragments._FragmentRecorder.capture
     def observe(recorder, body):
         written.append(recorder._pending and recorder._pending[0][0])
         return capture(recorder, body)
-    with patch.object(emitted_c._FragmentRecorder, 'capture', observe):
+    with patch.object(emission_fragments._FragmentRecorder, 'capture', observe):
         result = session.emit(path, profile=profile)
     backend = CBackend(compile_fresh_stable(path), profile=profile)
     source, manifest = backend.generate()
@@ -118,11 +118,11 @@ def decoded(value):
     """value, read back from the bytes its key is a digest of."""
     data = io.BytesIO()
 
-    class Sink(emitted_c._ContentDigest):
+    class Sink(emission_fragments._ContentDigest):
         def write(self, part):
             data.write(part)
             return super().write(part)
-    with patch.object(emitted_c, '_ContentDigest', Sink):
+    with patch.object(emission_fragments, '_ContentDigest', Sink):
         if _content(value) is None:
             raise AssertionError('no digest')
     file = None
@@ -163,7 +163,7 @@ class ContentKeyTests(unittest.TestCase):
         declarations = [*program.functions.values(), *program.records.values()]
         self.assertGreater(len(declarations), 100)
         for declaration in declarations:
-            content = emitted_c._declaration_content(declaration)
+            content = emission_fragments._declaration_content(declaration)
             self.assertEqual(decoded(content), unplaced(content), declaration.value)
 
     def test_an_omitted_file_is_the_file_of_the_token_before_it(self):
@@ -297,7 +297,7 @@ class FragmentSessionTests(unittest.TestCase):
                 left[0] -= 1
                 if not left[0]: raise MemoryError('key failed')
                 return checked(value)
-            with patch.object(emitted_c, '_content', broken):
+            with patch.object(emission_fragments, '_content', broken):
                 rejected(MemoryError, 'key failed')
             with patch.object(CBackend, 'helper_source', side_effect=RuntimeError('bundle failed')):
                 rejected(RuntimeError, 'bundle failed')
@@ -305,7 +305,7 @@ class FragmentSessionTests(unittest.TestCase):
             assert 'first' in written and not written & {'second', 'lone', 'wide'}, written
 
             # Without keys every body is written, correctly, and none is retained.
-            with patch.object(emitted_c, '_content', lambda value: None):
+            with patch.object(emission_fragments, '_content', lambda value: None):
                 emit(session)
             assert not session._fragments and session._fragment_environment is None
             assert emit(session) == cold
