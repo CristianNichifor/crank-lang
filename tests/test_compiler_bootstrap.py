@@ -29,9 +29,19 @@ class CompilerBootstrapTests(unittest.TestCase):
                 entry.write_text('fn main() { print(1) }')
                 session = ModuleEditSession()
                 session.verify_ir(session.lower(entry))
+                first = session.compile(entry)
+                again = session.emit(entry)
+                assert first.source == again.source
+                assert session.stats == {"checked": 0, "reused": 1, "fallback": None}
                 session.close()
                 runtime.validate()
-                assert 'crank_lang.incremental.semantic_session' not in sys.modules
+                for module in ('crank_lang.backends.c.emitted_c',
+                               'crank_lang.incremental.incremental_functions',
+                               'crank_lang.incremental.semantic_session'):
+                    assert module not in sys.modules, module
+                from crank_lang.backends.c import emitted_c, emission_fragments
+                assert emitted_c.CEmission is emission_fragments.CEmission
+                assert isinstance(again, emitted_c.CEmission)
                 from crank_lang.incremental import semantic_session
                 assert semantic_session.CompilerDrift is compiler_bootstrap.CompilerDrift
                 assert compiler_bootstrap.require_runtime() is runtime

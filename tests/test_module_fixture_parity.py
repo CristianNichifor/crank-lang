@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import CBackend
-from crank_lang.backends.c.emitted_c import CEmission
+from crank_lang.backends.c.emission_fragments import CEmission
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.frontend.frontend import Fault
 from crank_lang.incremental import module_c

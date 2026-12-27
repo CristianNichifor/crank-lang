@@ -5,7 +5,7 @@ its lowered modules (program_join.keep), and emit(store) is one request. Native 
 with the same options as a fresh build before asking an Emission to generate C.
 
 Nothing here writes C. The program is program_join.join(store), the emitter is CBackend, and the kept text
-is that of emitted_c: a _Fragment holds the text of one function with its helpers, the types it spelled and
+is that of emission_fragments: a _Fragment holds the text of one function with its helpers, the types it spelled and
 the runtime parts it turned on, under the function's name, signature and content, with the content of each
 function that its emission read. The emitter's environment and _FragmentRecorder._program_facts() hold what
 a text may read of the program besides: when one of them differs, every text is emitted again.
@@ -31,7 +31,7 @@ import zlib
 from itertools import count
 
 from crank_lang.backends.c.backend import CBackend
-from crank_lang.backends.c.emitted_c import CEmission, _EmissionTransaction, _FragmentRecorder, _FunctionContents, _ObservedFunctions, _content, _declaration_content
+from crank_lang.backends.c.emission_fragments import CEmission, _EmissionTransaction, _FragmentRecorder, _FunctionContents, _ObservedFunctions, _content, _declaration_content
 from crank_lang.incremental import program_join
 
 REASONS = Counter()  # why a function was emitted; "kept" for one that was not
@@ -364,7 +364,7 @@ class Emission:
         self.store, self.ir = store, ir
         self.held = getattr(store.keep_lowered, "c", None)
         if self.held is None: self.held = KeptC()  # a clean emission of the joined program
-        self.transaction = _EmissionTransaction({}, {}, None, None, None)
+        self.transaction = _EmissionTransaction()
         self.transaction.contents = _Contents(self.held.facts, self.held, ir.functions)
 
     def generate(self, backend, *, verified=False):

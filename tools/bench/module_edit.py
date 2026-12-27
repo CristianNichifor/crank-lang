@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from crank_lang.backends.c.backend import CBackend
-from crank_lang.backends.c.emitted_c import CEmission
+from crank_lang.backends.c.emission_fragments import CEmission
 from crank_lang.incremental import module_c, program_join
 from crank_lang.incremental.module_store import ModuleStore, WholeProgram
 from crank_lang.ir.ir import ProgramIR

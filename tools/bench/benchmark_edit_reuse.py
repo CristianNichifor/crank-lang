@@ -155,7 +155,6 @@ def run_worker(config):
     from crank_lang.backends.c.backend import CBackend
     from tools.bench.benchmark_semantic_session import _emitted_bundle_sha256, compile_fresh_stable
     from crank_lang.support.compiler_profile import CompilerProfiler
-    from crank_lang.backends.c.emitted_c import CEmissionSession
 
     work = Path(config["work_dir"])
     entry = prepare(work / "workload")
@@ -166,6 +165,7 @@ def run_worker(config):
         session = ModuleEditSession()
         emit = session.emit
     else:
+        from crank_lang.backends.c.emitted_c import CEmissionSession
         session = CEmissionSession(reuse_unchanged_bundle=ARMS[arm])
 
         def emit(entry):
