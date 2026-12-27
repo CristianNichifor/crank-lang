@@ -7,6 +7,8 @@ on:
       - .github/workflows/streaming-evidence.yml
       - tools/bench/benchmark_streaming.py
       - tools/bench/output_adapter.py
+      - tests/fixtures/output-adapter.crk
+      - tests/test_output_adapter.py
       - core/io_sink.crk
       - tests/pass/io-sink-boundaries.crk
       - tests/test_streaming_benchmark.py
