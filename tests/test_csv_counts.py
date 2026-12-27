@@ -1,4 +1,7 @@
 """Check the first-column CSV pipeline at stream, storage and output boundaries."""
+from collections import Counter
+import csv
+import io
 from pathlib import Path
 import struct
 import subprocess
@@ -13,6 +16,34 @@ from crank_lang.backends.c.native_build import host_target
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'applications/csv_counts/main.crk'
 CRANK = [sys.executable, ROOT / 'crank']
+
+
+def reference(data, fields=None, *, merge=False):
+    """Use Python's CSV codec on well-formed input, mapping each byte to one character."""
+    expected = 2 if merge else fields
+    counts = Counter()
+    source = io.StringIO(data.decode('latin1'), newline='')
+    for record, row in enumerate(csv.reader(source, strict=True), 1):
+        # Crank treats a blank line as a record with one empty field.
+        row = row or ['']
+        if expected == 0:
+            expected = len(row)
+        if expected is not None and len(row) != expected:
+            field = min(expected, len(row)) + 1
+            return 1, b'', f'record {record} field {field}: expected {expected} fields, got {len(row)}\n'.encode()
+        key = row[0]
+        amount = 1
+        if merge:
+            number = row[1].encode('latin1')
+            if not number.isdigit() or not 1 <= int(number) < 2 ** 64:
+                return 1, b'', f'record {record} field 2: expected a positive u64 count\n'.encode()
+            amount = int(number)
+        counts[key] += amount
+        if counts[key] >= 2 ** 64:
+            return 1, b'', b'group count exceeds u64\n'
+    output = io.StringIO(newline='')
+    csv.writer(output).writerows(sorted(counts.items()))
+    return 0, output.getvalue().encode('latin1'), b''
 
 
 class CsvCountsTests(unittest.TestCase):
@@ -33,6 +64,67 @@ class CsvCountsTests(unittest.TestCase):
                 proc = subprocess.run([self.program], input=data, capture_output=True, timeout=30)
                 self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, expected, b''))
 
+    def check_native(self, data, args, expected):
+        proc = subprocess.run([self.program, *args], input=data, capture_output=True, timeout=30)
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), expected)
+        return proc.stdout
+
+    def test_csv_width_policy_against_independent_reader(self):
+        cases = [
+            b'', b'\n\r\n""', b',\n,,\r\n', b'a,b\n\n', b'\nfirst,second',
+            b'a,\r\nb,\nc,', b'"x,y","a\r\nb"\n"z""z",\xff\x00\nlast',
+            b'a,"\r\n"\r\nb,c,d,e\nwrong', b'\xc3\xa9,"\xff,\x00"\na,\x80',
+            b'key,' + b',' * 255,
+        ]
+        for data in cases:
+            for width in (None, 0, 2):
+                with self.subTest(data=data, width=width):
+                    args = [] if width is None else ['--fields', str(width)]
+                    self.check_native(data, args, reference(data, width))
+
+    def test_width_at_argument_limits(self):
+        for width in ('0002', '4294967295'):
+            self.check_native(b'a,b', ['--fields', width], reference(b'a,b', int(width)))
+        for args in (['--fields'], ['--fields', '4294967296'], ['--fields', '-1'],
+                     ['--fields', '+2'], ['--fields', '2x'], ['--merge', '--fields', '2']):
+            with self.subTest(args=args):
+                self.check_native(b'a,1', args, (2, b'', b'usage: csv_counts [--fields N | --merge]\n'))
+
+    def test_width_after_split_crlf_counts_records_instead_of_physical_lines(self):
+        # The quoted CRLF adds a physical line. The final row has no newline.
+        prefix = (b'z,' + b'x' * 252 + b'\n') * 3 + b'z,"' + b'x' * 248 + b'\r\n"\n'
+        self.assertEqual(len(prefix), 1020)
+        data = prefix + b'a,b\r\n"x""y"'
+        self.assertEqual(data[1023:1025], b'\r\n')
+        expected = reference(data, 0)
+        self.assertEqual(expected, (1, b'', b'record 6 field 2: expected 2 fields, got 1\n'))
+        self.check_backends(data, *expected, args=['--fields', '0'])
+
+    def test_merge_imports_counts_from_two_independent_runs(self):
+        parts = [b'"x\ny",1\r\n,\n"a""b",\xff', b',\n"x\ny",\x00\n"x\ny",']
+        reports = [self.check_native(data, [], reference(data)) for data in parts]
+        merged = b''.join(reports)
+        expected = reference(b'\n'.join(parts))
+        self.assertEqual(reference(merged, merge=True), expected)
+        self.check_backends(merged, *expected, args=['--merge'])
+
+    def test_merge_boundaries_and_precedence(self):
+        limit = b'18446744073709551615'
+        cases = [b'', b'a,00001\na,"002"\r\nb,' + limit, b'a,' + limit + b'\na,1',
+                 b'a,1\nb,invalid,3', b'a,1\n"b\nc"', b'a,1\nb,18446744073709551616']
+        cases.extend(b'"x\r\ny",1\r\nb,' + bad for bad in (b'', b'0', b'-1', b'+1', b' 2', b'2\x00', b'\xff'))
+        for data in cases:
+            with self.subTest(data=data):
+                self.check_native(data, ['--merge'], reference(data, merge=True))
+
+    def test_malformed_csv_precedes_width_or_count_errors(self):
+        for args in (['--fields', '2'], ['--merge']):
+            with self.subTest(args=args):
+                proc = subprocess.run([self.program, *args], input=b'a,1\nb,invalid,"unfinished',
+                                      capture_output=True, timeout=30)
+                self.assertEqual((proc.returncode, proc.stdout), (1, b''))
+                self.assertIn(b'unterminated', proc.stderr)
+
     def test_quote_pair_straddles_chunk_then_eof_in_first_field(self):
         # Four 255-byte rows and three bytes put the first quote of the pair at offset 1023.
         data = (b'z,' + b'x' * 252 + b'\n') * 4 + b'"ab""c",ok\r\n"line\nbreak",ok\n"ab""c"'
@@ -51,13 +143,17 @@ class CsvCountsTests(unittest.TestCase):
         self.check_backends(data + b'\n', 0, b'a,1\r\nz,4\r\n')
         self.check_backends(data, 1, b'', b'expected LF after CSV record CR')
 
-    def check_backends(self, data, status, expected, diagnostic=None):
+    def check_backends(self, data, status, expected, diagnostic=None, *, args=()):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
-                proc = subprocess.run([*CRANK, 'run', '--backend', backend, APP], input=data,
-                                      capture_output=True, timeout=120)
+                command = [*CRANK, 'run', '--backend', backend, APP]
+                if args:
+                    command.extend(['--', *args])
+                proc = subprocess.run(command, input=data, capture_output=True, timeout=120)
                 self.assertEqual((proc.returncode, proc.stdout), (status, expected), proc.stderr)
-                if diagnostic:
+                if args:
+                    self.assertEqual(proc.stderr, diagnostic)
+                elif diagnostic:
                     self.assertIn(diagnostic, proc.stderr)
 
     def test_bad_input_never_emits_a_partial_report(self):
