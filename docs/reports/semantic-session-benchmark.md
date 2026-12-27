@@ -22,7 +22,7 @@ both edits require full checking and lowering. The fresh arm calls
 not isolate parsing cost or establish a benefit over a parse-cache baseline.
 
 `SemanticSession` runs through its source-only bootstrap before any compiler
-imports, with `python -I -S crank_lang/incremental/semantic_session.py CLIENT`. Each size/round/arm starts a new worker; its four scenario samples share that
+imports, with `python -I -S crank_lang/incremental/compiler_bootstrap.py CLIENT`. Each size/round/arm starts a new worker; its four scenario samples share that
 worker and cache.
 The worker explicitly sets `SemanticSession(max_entries=1)`, retaining at most
 one complete whole-program snapshot rather than the API default of eight. This

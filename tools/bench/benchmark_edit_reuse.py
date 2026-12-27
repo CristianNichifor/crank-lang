@@ -150,9 +150,8 @@ def _phases(profiler, total_ns):
 
 
 def run_worker(config):
-    from crank_lang.incremental import semantic_session
-    if not semantic_session._BOOTSTRAPPED:
-        raise RuntimeError("Worker requires the strict semantic source bootstrap")
+    from crank_lang.incremental.compiler_bootstrap import require_runtime
+    require_runtime("Worker requires the strict source bootstrap")
     from crank_lang.backends.c.backend import CBackend
     from tools.bench.benchmark_semantic_session import _emitted_bundle_sha256, compile_fresh_stable
     from crank_lang.support.compiler_profile import CompilerProfiler
@@ -251,7 +250,7 @@ def _launch(destination, arm, mode, round_index):
     config = work / "config.json"
     config.write_text(json.dumps({"work_dir": str(work), "mode": mode, "arm": arm,
                                   "round": round_index, "result": str(work / "result.json")}))
-    subprocess.run([sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"),
+    subprocess.run([sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/compiler_bootstrap.py"),
                     str(Path(__file__).resolve()), "--worker", str(config)],
                    cwd=ROOT, check=True)
     return json.loads((work / "result.json").read_text())

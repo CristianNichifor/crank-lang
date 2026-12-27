@@ -604,7 +604,7 @@ class CEmissionSession:
 
     @contextmanager
     def _guard_runtime(self):
-        from crank_lang.incremental.semantic_session import CompilerDrift
+        from crank_lang.incremental.compiler_bootstrap import CompilerDrift
         try:
             yield
         except CompilerDrift:

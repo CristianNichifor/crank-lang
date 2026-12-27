@@ -416,9 +416,8 @@ def run_worker(config):
     """Private strict-bootstrap worker; never call through ordinary imports."""
     if config.get('benchmark_kind') in EMITTED_C_WORKER_ARMS:
         return run_emitted_c_worker(config)
-    from crank_lang.incremental import semantic_session
-    if not semantic_session._BOOTSTRAPPED:
-        raise RuntimeError('Worker requires the strict semantic source bootstrap')
+    from crank_lang.incremental.compiler_bootstrap import require_runtime
+    runtime = require_runtime('Worker requires the strict source bootstrap')
     kind = config.get('benchmark_kind', 'semantic-session')
     module = kind == MODULE_LOWERING_KIND
     accepted_arms = ARMS
@@ -443,7 +442,6 @@ def run_worker(config):
             raise ValueError('Invalid module lowering verification or timing configuration')
         if (module_candidate or measured) and not reference:
             raise ValueError('Module lowering requires a verified reference')
-    runtime = semantic_session._RUNTIME
     runtime.validate()
     compiler = json.loads(json.dumps(asdict(runtime.identity)))
     work = Path(config['work_dir']).resolve()
@@ -451,7 +449,10 @@ def run_worker(config):
         shutil.rmtree(work / 'bench')
     workload = scaling.generate_workload(work, config['workload']['name'],
         lines=config['workload']['requested_lines'], modules=config['workload']['modules'])
-    session = semantic_session.SemanticSession(max_entries=1) if config['arm'] == 'session' else None
+    session = None
+    if config['arm'] == 'session':
+        from crank_lang.incremental.semantic_session import SemanticSession
+        session = SemanticSession(max_entries=1)
     reuse_session = None
     if config['arm'] == 'function-reuse':
         from crank_lang.incremental.incremental_functions import FunctionReuseSession
@@ -551,9 +552,8 @@ def _emitted_bundle_sha256(source, manifest, native_header, native_modules, nati
 
 def run_emitted_c_worker(config):
     """Strict worker timing compile plus C emission, never native linking."""
-    from crank_lang.incremental import semantic_session
-    if not semantic_session._BOOTSTRAPPED:
-        raise RuntimeError('Worker requires the strict semantic source bootstrap')
+    from crank_lang.incremental.compiler_bootstrap import require_runtime
+    runtime = require_runtime('Worker requires the strict source bootstrap')
     benchmark_kind = config.get('benchmark_kind')
     candidate_arms = EMITTED_C_WORKER_ARMS.get(benchmark_kind)
     if candidate_arms is None or config.get('mode') not in ('verify', 'measure'):
@@ -571,7 +571,6 @@ def run_emitted_c_worker(config):
     if scenarios != QUICK_SCENARIOS and (len(scenarios) != 1 or scenarios[0] not in QUICK_SCENARIOS):
         raise ValueError('Unsupported emitted-C worker scenario order')
     setup = _emitted_c_setup(scenarios, config['arm'])
-    runtime = semantic_session._RUNTIME
     runtime.validate()
     compiler = json.loads(json.dumps(asdict(runtime.identity)))
     work = Path(config['work_dir']).resolve()
@@ -1116,7 +1115,7 @@ def _launch(destination, config, label, *, deadline=None, clock=time.monotonic):
     if request.exists() or response.exists():
         raise ValueError('Worker evidence already exists')
     scaling.write_json(request, config)
-    command = [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/semantic_session.py'), str(Path(__file__).resolve()), '_worker', str(request), str(response)]
+    command = [sys.executable, '-I', '-S', str(ROOT / 'crank_lang/incremental/compiler_bootstrap.py'), str(Path(__file__).resolve()), '_worker', str(request), str(response)]
     if deadline is None:
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
     else:

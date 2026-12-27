@@ -132,8 +132,10 @@ class ModuleEmissionBenchmarkTests(unittest.TestCase):
                 with (patch.object(ModuleEditSession, 'compile', side_effect=AssertionError('artifact compile')),
                       patch.object(ModuleEditSession, 'verify_ir', side_effect=AssertionError('artifact IR check'))):
                     bench.run_worker(dict(artifact, arm='module-emit', reference=reference))
+                import sys
+                assert 'crank_lang.incremental.semantic_session' not in sys.modules
             '''))
-            bootstrap = bench.ROOT / 'crank_lang/incremental/semantic_session.py'
+            bootstrap = bench.ROOT / 'crank_lang/incremental/compiler_bootstrap.py'
             result = subprocess.run([sys.executable, '-I', '-S', str(bootstrap), str(script)],
                                     cwd=bench.ROOT, capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

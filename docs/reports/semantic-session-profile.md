@@ -38,7 +38,7 @@ drift fails closed before the profile is accepted.
 Run a bounded profile through the strict bootstrap:
 
 ```sh
-python -I -S crank_lang/incremental/semantic_session.py tools/profiling/profile_semantic_session.py \
+python -I -S crank_lang/incremental/compiler_bootstrap.py tools/profiling/profile_semantic_session.py \
   --output-dir outputs/semantic-session-profile \
   --lines 40 --modules 2
 ```
@@ -56,9 +56,9 @@ The first command records checking and lowering for four edits. The second
 includes C emission and covers cold, unchanged and leaf-body requests.
 
 ```sh
-python3 -I -S crank_lang/incremental/semantic_session.py tools/profiling/profile_semantic_session.py \
+python3 -I -S crank_lang/incremental/compiler_bootstrap.py tools/profiling/profile_semantic_session.py \
   --module --lines 10000 --modules 40 --output-dir /tmp/crank-module-lowering
-python3 -I -S crank_lang/incremental/semantic_session.py tools/profiling/profile_emitted_c_session.py \
+python3 -I -S crank_lang/incremental/compiler_bootstrap.py tools/profiling/profile_emitted_c_session.py \
   --module --lines 10000 --modules 40 --output-dir /tmp/crank-module-emission
 ```
 
