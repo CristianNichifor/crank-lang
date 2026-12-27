@@ -5,7 +5,10 @@
 The in-process server excludes transport and handles open and edit notifications
 before timing navigation. Definition runs before references at each revision,
 as in benchmark_lsp. The first edit and each later edit move the declaration
-to a distinct line while keeping the source valid.
+to a distinct line while keeping the source valid. The JSON includes every
+workspace entry actually analysed, and the table shows the three slowest
+entries per request. Navigation results use relative paths and LSP ranges
+so reports from different checkouts can be compared.
 """
 from __future__ import annotations
 
@@ -20,24 +23,29 @@ from time import perf_counter_ns
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from crank_lang.tooling.lsp_server import LineIndex, Server, uri_from_path
+from crank_lang.tooling.lsp_server import LineIndex, Server, path_from_uri, uri_from_path
 from tools.bench.benchmark_lsp import NAVIGATION, PROJECTS, ROOT, open_document
 
 
 class NavigationServer(Server):
-    def __init__(self):
+    def __init__(self, workload):
         super().__init__(io.BytesIO())
+        self.workload = workload.resolve()
         self.in_workspace_scan = False
         self.reset_timings()
 
-    def _analyse(self, *args, **kwargs):
+    def _analyse(self, path, *args, **kwargs):
         scope = "workspace" if self.in_workspace_scan else "outside_workspace"
         start = perf_counter_ns()
         try:
-            return super()._analyse(*args, **kwargs)
+            return super()._analyse(path, *args, **kwargs)
         finally:
-            self.analysis_ns[scope] += perf_counter_ns() - start
+            elapsed = perf_counter_ns() - start
+            self.analysis_ns[scope] += elapsed
             self.analysis_calls[scope] += 1
+            if self.in_workspace_scan:
+                calls, duration = self.workspace_entries.get(path, (0, 0))
+                self.workspace_entries[path] = calls + 1, duration + elapsed
 
     def _workspace_analyses(self, *args, **kwargs):
         self.in_workspace_scan = True
@@ -52,6 +60,32 @@ class NavigationServer(Server):
         self.analysis_ns = {"workspace": 0, "outside_workspace": 0}
         self.analysis_calls = dict.fromkeys(self.analysis_ns, 0)
         self.workspace_ns = 0
+        self.workspace_entries = {}
+
+    def workspace_entry_report(self):
+        entries = {}
+        for path, (calls, elapsed) in self.workspace_entries.items():
+            entry = Path(path)
+            name = (entry.relative_to(self.workload).as_posix()
+                    if entry.is_relative_to(self.workload) else "<outside project>")
+            totals = entries.setdefault(name, {"calls": 0, "ms": 0.0})
+            totals["calls"] += calls
+            totals["ms"] += elapsed / 1e6
+        return dict(sorted(entries.items()))
+
+    def locations(self, result):
+        locations = []
+        for location in result or ():
+            path = Path(path_from_uri(location["uri"]))
+            if not path.is_relative_to(self.workload):
+                raise AssertionError(f"{self.workload.name}: navigation returned an external location")
+            locations.append({"path": path.relative_to(self.workload).as_posix(), "range": location["range"]})
+
+        def position_key(location):
+            start, end = location["range"]["start"], location["range"]["end"]
+            return location["path"], start["line"], start["character"], end["line"], end["character"]
+
+        return sorted(locations, key=position_key)
 
     def measure(self, method, params):
         self.reset_timings()
@@ -62,6 +96,8 @@ class NavigationServer(Server):
             "total_ms": total / 1e6,
             "analysis": {scope: {"calls": self.analysis_calls[scope], "ms": ns / 1e6}
                          for scope, ns in self.analysis_ns.items()},
+            "workspace_entries": self.workspace_entry_report(),
+            "locations": self.locations(result),
             "workspace_scan_ms": (self.workspace_ns - self.analysis_ns["workspace"]) / 1e6,
             "lookup_ms": (total - self.workspace_ns - self.analysis_ns["outside_workspace"]) / 1e6,
         }
@@ -77,7 +113,7 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3):
             main_text.index(anchor) + anchor.rindex(".") + 1, "utf-16"),
         "context": {"includeDeclaration": True},
     }
-    server = NavigationServer()
+    server = NavigationServer(workload)
     server.handle({"method": "initialize", "params": {"rootUri": uri_from_path(workload)}})
     for uri, source in ((main_uri, main_text), (edited_uri, original)):
         server.handle({"method": "textDocument/didOpen", "params": open_document(uri, source)})
@@ -109,8 +145,8 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3):
 
 def markdown(projects):
     lines = [
-        "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Scan only ms | Lookup ms |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
+        "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for name, project in projects.items():
         stages = [("Open", project["open"]), ("First valid edit", project["first_valid_edit"])]
@@ -120,11 +156,19 @@ def markdown(projects):
             for request, timing in sample.items():
                 workspace = timing["analysis"]["workspace"]
                 outside = timing["analysis"]["outside_workspace"]
+                entries = timing["workspace_entries"]
+                slowest = sorted(entries, key=lambda path: (-entries[path]["ms"], path))[:3]
+                evidence = ", ".join(
+                    f"`{path}` ({entries[path]['calls']} / {entries[path]['ms']:.3f})"
+                    for path in slowest
+                )
+                if len(entries) > len(slowest):
+                    evidence += f", +{len(entries) - len(slowest)} more"
                 lines.append(
                     f"| {name} | {stage} | {request} | {timing['total_ms']:.3f} | "
                     f"{workspace['calls']} / {workspace['ms']:.3f} | "
                     f"{outside['calls']} / {outside['ms']:.3f} | "
-                    f"{timing['workspace_scan_ms']:.3f} | {timing['lookup_ms']:.3f} |"
+                    f"{timing['workspace_scan_ms']:.3f} | {timing['lookup_ms']:.3f} | {evidence or '—'} |"
                 )
     return "\n".join(lines)
 
