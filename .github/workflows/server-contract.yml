@@ -9,6 +9,9 @@ on:
       - runtime/c/c_server*.h
       - tools/connected_stream/_listen.py
       - tests/test_server.py
+      - tests/test_server_hosts.py
+      - tests/support/server-*.c
+      - runtime/c/c_listener_runtime.h
       - tests/fixtures/server/**
 permissions: { contents: read }
 concurrency:
