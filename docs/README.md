@@ -384,6 +384,7 @@ Experiments and their measurements.
 
 - [Borrowed access and explicit copying](reports/borrowing-benchmark.md)
 - [Native watch and editor save latency](reports/build-watch.md)
+- [Native gzip and SQLite streaming](reports/native-streaming.md)
 - [KV private edits through hosted C](reports/private-edit-c-profile.md)
 - [Small compiler-style workload](reports/compiler-workload.md)
 - [Arena configuration parser](reports/config-arena.md)
