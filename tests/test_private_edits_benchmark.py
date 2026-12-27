@@ -54,6 +54,7 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
     def test_only_the_edited_module_is_checked_again(self):
         found = self.measure()
         self.assertEqual(found["failures"], [])
+        self.assertNotIn("body_checks", found)
         rechecked = {label: row["rechecked"] for label, row in found["requests"].items()}
         self.assertEqual(rechecked["no change"], [[]])
         self.assertEqual(rechecked["body"], [["leaf.crk"]])
@@ -71,6 +72,42 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
         for profile in profiles:
             self.assertLessEqual({"checking", "specialization", "lower", "C emission"},
                                  {event["phase"] for event in profile["events"]})
+
+    def test_profiles_concrete_bodies_by_definition_and_counts_closures_once(self):
+        def with_closure(folder):
+            folder.mkdir()
+            (folder / "helper.crk").write_text(
+                "pub fn same(comptime T: Type, value: T) -> T { return value }\n"
+                "pub fn apply(comptime T: Type, value: T, f: ref fn(T) -> T) -> T { return f(value) }\n")
+            (folder / "main.crk").write_text(
+                "import helper.{apply, same}\n"
+                "fn main() { print(apply(i32, same(i32, 21), fn [](x: i32) -> i32 { "
+                "if x == 0 { return 0 } return x * 2 })) }\n")
+            return folder / "main.crk", {"body": (("main.crk", "x * 2", "x + x"),)}
+
+        with patch.dict(bench.PROJECTS, {"small": with_closure}):
+            found = self.measure(emit_c=True, profile_bodies=True, collection="off")
+
+        self.assertEqual(found["failures"], [])
+        self.assertEqual(found["requests"]["body"]["rechecked"], [["main.crk"]])
+        rows = found["body_checks"]["body"]
+        self.assertEqual([row["direction"] for row in rows], ["new", "old"])
+        for row in rows:
+            with self.subTest(direction=row["direction"]):
+                modules = row["modules"]
+                self.assertIn("helper.crk", modules, modules)
+                self.assertIn("main.crk", modules, modules)
+                helper = modules["helper.crk"]["concrete"]
+                main = modules["main.crk"]["source"]
+                self.assertEqual((helper["checks"], helper["closure_checks"]), (1, 0))
+                imported_source = modules["helper.crk"]["source"]
+                self.assertEqual(imported_source["closure_checks"], 1)
+                self.assertLessEqual(0, imported_source["closure_cpu_ns"])
+                self.assertLessEqual(imported_source["closure_cpu_ns"], imported_source["cpu_ns"])
+                self.assertEqual((main["checks"], main["closure_checks"]), (2, 1))
+                self.assertGreaterEqual(helper["cpu_ns"], 0)
+                self.assertGreaterEqual(main["closure_cpu_ns"], 0)
+                self.assertLessEqual(main["closure_cpu_ns"], main["cpu_ns"])
 
     def test_emitting_stale_c_fails_even_when_the_edited_module_was_checked(self):
         original = module_c.emit
@@ -103,9 +140,13 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
     def test_two_trees_and_the_written_samples(self):
         printed, path = io.StringIO(), self.folder / "out/report.json"
         with patch.object(bench, "PROJECTS", {"small": small}), contextlib.redirect_stdout(printed):
-            self.assertEqual(bench.main(["--base", str(ROOT), "--samples", "1", "--rounds", "1", "--json", str(path)]), 0, printed.getvalue())
+            self.assertEqual(bench.main(["--base", str(ROOT), "--samples", "1", "--rounds", "1",
+                                         "--profile-bodies", "--json", str(path)]), 0, printed.getvalue())
         report = json.loads(path.read_text())
         self.assertEqual({arm: len(rows) for arm, rows in report["projects"]["small"].items()}, {"base": 1, "candidate": 1})
+        self.assertTrue(report["profile_bodies"])
+        for rows in report["projects"]["small"].values():
+            self.assertIn("body", rows[0]["body_checks"])
         self.assertIn("1 of 2: leaf.crk", printed.getvalue())
         # Without counts the table still has the times.
         for rows in report["projects"]["small"].values():

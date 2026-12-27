@@ -75,6 +75,23 @@ checks of `sort_by.crk` bodies. Ten generated closure bodies accounted for
 generic AST tree copier to closure templates saved about 1% of store checking
 instructions on Python 3.14 and was left out.
 
+Use the body-check replay to reproduce the attribution with the current tree.
+
+```sh
+python3 tools/bench/benchmark_private_edits.py --projects kv --samples 1 \
+  --collection off --emit-c --profile-bodies --json /tmp/crank-kv-bodies.json
+jq '.projects.kv.candidate[0].body_checks["store.crk"]' /tmp/crank-kv-bodies.json
+```
+
+Each edit and reversal reports the top-level body checks and process CPU
+nanoseconds by defining file. Sum the `source` and `concrete` rows for the
+totals above. The source checker generates and checks closure
+specializations, and the concrete checker rechecks lowered bodies as needed.
+The closure fields are subsets that include lifted literals and copies
+specialized for closure calls. Bundled paths start with `<compiler>/`. The
+replay compares canonical IR and C bundles against fresh compilation and
+runs outside the latency, memory and pass measurements.
+
 A follow-up experiment can test reusing concrete imported instance checks. In
 particular, a private change in `store.crk` leaves the generic declaration
 texts in `map.crk` and `sort_by.crk` unchanged. The reuse key would also need
