@@ -533,6 +533,30 @@ sample (the `Runs` column, the same for both arms, at most 64) so one sample
 spans many ticks; times are reported per run. Timing stays informational:
 only the instruction count gates.
 
+### Native streaming comparison
+
+The [streaming workflow](../../.github/workflows/streaming-evidence.yml)
+runs on demand and when its driver, tests or workflow change in a PR to
+`dev`. It compares the checkout with #386 (`7260bc48b`), immediately before
+the streaming changes in #387. Each revision builds its own applications
+and compiler on the same Linux x86-64 runner. Reproduce the comparison on
+Linux with Clang, SQLite development files, GNU time and `prlimit` installed.
+Use a separate checkout of the base revision.
+
+```sh
+python3 tools/bench/benchmark_streaming.py --base ../crank-base --output-dir outputs/streaming
+```
+
+Level-zero gzip compression and expansion use 4 and 40 MiB of raw data.
+SQLite imports 4,096 and 40,960 binary records. Every application run has a
+24 MiB address-space limit. Python checks the expanded bytes and every
+database row after the timer stops. The two timed rounds reverse the order
+of the revisions. Rates include process launch and use input bytes. They
+are informational. A separate instrumented build measures Crank allocations.
+SQLite's internal allocations contribute to process RSS and address space
+but fall outside Crank's counters. See `results.json` for individual samples
+and `summary.md` for medians, ranges and peak memory.
+
 ### Reference compiler archive cache
 
 Correctness shards cache the pinned Zig, Go, rustc and rust-std download archives,
