@@ -87,6 +87,15 @@ jobs:
         run: |
           python tools/bench/profile_lsp_navigation.py --output "$RUNNER_TEMP/measurements/navigation.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Compare navigation locations and workspace analysis on the base revision
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          cp tools/bench/profile_lsp_navigation.py "$RUNNER_TEMP/base/tools/bench/profile_lsp_navigation.py"
+          cd "$RUNNER_TEMP/base"
+          out="$RUNNER_TEMP/measurements"
+          echo '### Base navigation profile' >> "$GITHUB_STEP_SUMMARY"
+          python tools/bench/profile_lsp_navigation.py --output "$out/navigation-base.json" --compare "$out/navigation.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

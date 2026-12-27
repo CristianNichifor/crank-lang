@@ -165,6 +165,22 @@ work during the request. Columns are independent medians.
 The formatter spends most of its reference time reanalyzing an unopened
 entry. [Formatter checks](../../applications/formatter/checks.crk) import
 the edited options module and call `options.parse`. Measure that entry
-directly before changing reuse. The profiler counts calls without recording
+directly before changing reuse. The #392 profile counted calls without recording
 their filenames. Any reuse must still track changed imports, source positions
 and unsaved buffers.
+
+
+## Comparing workspace entries
+
+On pull requests that run the editor comparison, CI replays the same
+navigation driver and project edits on both revisions. Each request in
+`navigation.json` and `navigation-base.json` records whole analysis counts
+and wall time by workspace entry. The summary shows up to three entries
+per request in descending time order. Timing is informational. A change to
+any definition or reference path or range fails the comparison, including
+a reference that disappears from an unopened importer.
+
+To check another run, pass `--compare path/to/navigation.json` to the
+profiler. Use the same driver on both revisions. Paths in the results
+are relative to each temporary project, so the two checkouts can live
+in different directories.

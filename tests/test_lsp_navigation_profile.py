@@ -1,9 +1,10 @@
 """Exercise the navigation timing breakdown on a small in-process workspace."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from tools.bench.profile_lsp_navigation import markdown, profile_project
+from tools.bench.profile_lsp_navigation import markdown, profile_project, verify_locations
 
 
 class NavigationProfileTests(unittest.TestCase):
@@ -15,16 +16,31 @@ class NavigationProfileTests(unittest.TestCase):
             (workspace / "worker.crk").write_text("pub fn value() -> i32 { return 7 }\n")
             (workspace / "extra.crk").write_text(
                 "import \"project:worker\"\nfn extra() -> i32 { return worker.value() }\n")
+            nested = workspace / "nested"
+            nested.mkdir()
+            (nested / "unrelated.crk").write_text("fn value() -> i32 { return 11 }\n")
             report = profile_project(workspace, "worker.crk", "worker.value(", repeated_edits=2)
 
+        self.assertNotIn(str(workspace), json.dumps(report))
+        self.assertEqual(set(report["open"]["references"]["workspace_entries"]),
+                         {"extra.crk", "nested/unrelated.crk"})
         self.assertEqual(len(report["repeated_valid_edits"]), 2)
         for stage in (report["open"], report["first_valid_edit"], *report["repeated_valid_edits"]):
             self.assertEqual(set(stage), {"definition", "references"})
             definition = stage["definition"]
             self.assertEqual(definition["analysis"]["workspace"], {"calls": 0, "ms": 0})
             self.assertEqual(definition["workspace_scan_ms"], 0)
+            self.assertEqual(definition["workspace_entries"], {})
+            self.assertEqual([site["path"] for site in definition["locations"]], ["worker.crk"])
             references = stage["references"]
-            self.assertGreater(references["analysis"]["workspace"]["calls"], 0)
+            self.assertEqual([site["path"] for site in references["locations"]],
+                             ["extra.crk", "main.crk", "worker.crk"])
+            self.assertIn(definition["locations"][0], references["locations"])
+            entries = references["workspace_entries"]
+            self.assertEqual(entries["extra.crk"]["calls"], 1)
+            aggregate = references["analysis"]["workspace"]
+            self.assertEqual(aggregate["calls"], sum(entry["calls"] for entry in entries.values()))
+            self.assertAlmostEqual(aggregate["ms"], sum(entry["ms"] for entry in entries.values()))
             for timing in stage.values():
                 times = [timing["workspace_scan_ms"], timing["lookup_ms"],
                          *(scope["ms"] for scope in timing["analysis"].values())]
@@ -34,3 +50,13 @@ class NavigationProfileTests(unittest.TestCase):
         table = markdown({"toy": report})
         self.assertIn("| toy | First valid edit | references |", table)
         self.assertIn("| toy | Later valid edit 2 | definition |", table)
+        self.assertIn("`extra.crk` (1 / ", table)
+        self.assertIn("`nested/unrelated.crk` (1 / ", table)
+        self.assertNotIn(str(workspace), table)
+
+        baseline = json.loads(json.dumps(report))
+        baseline["open"]["definition"]["total_ms"] += 1
+        verify_locations({"toy": report}, {"toy": baseline})
+        baseline["repeated_valid_edits"][-1]["references"]["locations"][0]["range"]["start"]["line"] += 1
+        with self.assertRaisesRegex(ValueError, "toy edit 3: references"):
+            verify_locations({"toy": report}, {"toy": baseline})

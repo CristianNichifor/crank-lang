@@ -53,6 +53,28 @@ class WorkspaceResolutionTests(unittest.TestCase):
         competing.unlink()
         self.check_references(importer_found=True)
 
+    def test_new_target_sibling_can_break_an_unchanged_native_import(self):
+        native = self.root / "helper.native.crk"
+        native.write_text("pub fn increment() -> i32 { return 7 }\n")
+        self.importer.write_text("import provider.{value}\nimport helper.{increment}\n"
+                                 "fn main() { print(value() + increment()) }\n")
+        self.check_references(importer_found=True)
+
+        sibling = self.root / "helper.wasm.crk"
+        sibling.write_text("pub fn increment() -> i64 { return 7 }\n")
+        self.check_references(importer_found=False)
+        failed = self.server.scanned[str(self.importer)]
+        self.assertIn("E299", [d.code for items in failed.grouped.values() for d in items])
+
+        sibling.write_text(native.read_text())
+        self.check_references(importer_found=True)
+        cached = self.server.scanned[str(self.importer)]
+        self.check_references(importer_found=True)
+        self.assertIs(self.server.scanned[str(self.importer)], cached)
+        sibling.unlink()
+        self.check_references(importer_found=True)
+        self.assertNotIn(str(sibling), self.server.scanned[str(self.importer)].sources)
+
     def test_import_symlink_retarget_discards_cached_references(self):
         alias = self.root / "alias.crk"
         alternate = self.root / "alternate.crk"
