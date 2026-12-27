@@ -245,7 +245,9 @@ enum Job {{ Open(File), Idle }}
 enum Work {{ Ready(Job), Empty }}
 type Stats {{ count: i32, amount: i32, extra: i32 }}
 
-fn invoke(count: mut i32, amount: ref i32, extra: mut i32, read: ref fn(i32) -> StepError!i32) -> StepError!i32 {{
+fn leave(mark: ref Mark, path: i32) {{ print("leave", path, mark.id) }}
+
+fn invoke(count: mut i32, amount: i32, extra: mut i32, read: ref fn(i32) -> StepError!i32) -> StepError!i32 {{
     count += amount
     extra += 1
     print("lend", count, extra)
@@ -261,8 +263,8 @@ fn run(path: i32) -> RunError!i32 {{
             match borrow job {{
                 Job.Open(file) {{
                     let mark = Mark {{ id: {guard} }}
-                    defer print("leave", path)
-                    let answer = try invoke(mut stats.count, ref stats.amount, mut stats.extra, fn [ref file, copy path](n) -> StepError!i32 {{
+                    defer leave(ref mark, path)
+                    let answer = try invoke(mut stats.count, stats.amount, mut stats.extra, fn [ref file, copy path](n) -> StepError!i32 {{
                         let at = n + file.data[0]
                         print("read", at)
                         if path == 1 {{ fail StepError.Stop {{ at }} }}
@@ -309,7 +311,7 @@ fn main() {{
         events.extend((f'run {path}', f'lend {count} {extra}', f'read {at}'))
         if path == 2:
             events.append(f'tail {count} {extra}')
-        events.extend((f'leave {path}', f'drop {guard}', f'close {owner} {data}'))
+        events.extend((f'leave {path} {guard}', f'drop {guard}', f'close {owner} {data}'))
         events.append(f'stop {at}' if path == 1 else f'result {at + (extra if path == 2 else 0)}')
         events.append('live 0')
     if seed % 2:
@@ -317,7 +319,7 @@ fn main() {{
         diagnostic = 'E112'
     else:
         invalid = program.replace('match borrow job', 'match move job', 1)
-        diagnostic = 'E754'
+        diagnostic = 'E160'
     return CrossFeatureCase(program, '\n'.join(events) + '\n', invalid, diagnostic)
 
 
