@@ -1,9 +1,11 @@
 // The work of table_store for `batch` into a new file, `lookup` and `scan` of one table,
 // written in C the plain way, to compare instruction counts (measure.py beside this file). It writes the same
 // bytes as the program in Crank for the same input. It knows no log, no lock, no far values
-// and no recovery, trusts the file but for the checksums, and checks no index.
+// and no recovery. Legacy reads trust the file but for the checksums and page numbers.
+// scan-checked validates the pages it reads and uses the same cursor walk as Crank's
+// full scan, for clean checkpoint-only files with inline values.
 //     compare MIB FILE batch < changes      compare MIB FILE lookup TABLE < keys
-//     compare MIB FILE scan TABLE
+//     compare MIB FILE scan TABLE      compare MIB FILE scan-checked TABLE
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -291,8 +293,201 @@ static void scan(u32 page, u32 level) {
     }
 }
 
+// The full scan in Crank uses a fixed pager budget regardless of the MIB argument.
+enum { SCAN_MEMORY = 262144, SCAN_SETS = SCAN_MEMORY / PAGE / WAYS + 1,
+       HIGHEST_LEVEL = 24, LONGEST_KEY = 512, LONGEST_VALUE = 1048576,
+       LONGEST_CELL = 1000, LAST_CHANGE_SHIFT = 62 };
+enum { CHECKPOINT = 1, LEAF = 2, INNER = 3, VALUE = 4, LOG = 5 };
+typedef struct {
+    u32 kind, level;
+    size_t count;
+    u32 number, base;
+    u64 change;
+    size_t used;
+} Head;
+typedef struct { u32 page; u64 used; Head head; } CheckedSlot;
+typedef struct {
+    int file;
+    u32 pages;
+    u64 tick;
+    CheckedSlot *slots;
+    u8 *frames;
+} CheckedPager;
+
+static Head check_page(const u8 *p, u32 page) {
+    if (crc(p + 4, PAGE - 4) != get32(p)) die("page checksum mismatch");
+    Head h = { p[4], p[5], get16(p + 6), page, get32(p + 12), get64(p + 16), get32(p + 24) };
+    if (h.kind < CHECKPOINT || h.kind > LOG) die("unexpected page kind");
+    int first = page == 0 && h.base == 0 && h.kind == CHECKPOINT;
+    if (get32(p + 8) != page || (h.base >= page && !first)) die("wrong page position");
+    if (h.used < HEADER || h.used > PAGE || h.change > (UINT64_C(1) << LAST_CHANGE_SHIFT))
+        die("invalid page header");
+    if (h.kind != LEAF && h.kind != INNER) return h;
+    if ((h.kind == LEAF && h.level != 0) || (h.kind == INNER && (h.level == 0 || h.level > HIGHEST_LEVEL)))
+        die("invalid tree level");
+
+    size_t at = HEADER + 2 * h.count;
+    if (!h.count || at > h.used) die("invalid cell count");
+    for (size_t i = 0; i < h.count; i++) {
+        if (get16(p + HEADER + 2 * i) != at || at + 6 > h.used) die("invalid cell offset");
+        if (h.kind == LEAF) {
+            size_t key = get16(p + at), value = get32(p + at + 2);
+            if (!key || key > LONGEST_KEY || value > LONGEST_VALUE) die("invalid leaf cell");
+            if (6 + key + value > LONGEST_CELL) die("scan-checked requires inline values");
+            at += 6 + key + value;
+        } else {
+            u32 child = get32(p + at);
+            size_t key = get16(p + at + 4);
+            if (!child || child >= page || !key || key > LONGEST_KEY) die("invalid inner cell");
+            at += 6 + key;
+        }
+        if (at > h.used) die("cell extends beyond used bytes");
+    }
+    if (at != h.used) die("cell lengths disagree with page header");
+    return h;
+}
+
+static const u8 *load_checked(CheckedPager *p, u32 page, Head *head) {
+    size_t first = page % SCAN_SETS * WAYS, oldest = first;
+    p->tick++;
+    for (size_t i = first; i < first + WAYS; i++) {
+        if (p->slots[i].page == page) {
+            p->slots[i].used = p->tick;
+            *head = p->slots[i].head;
+            return p->frames + i * PAGE;
+        }
+        if (p->slots[i].used < p->slots[oldest].used) oldest = i;
+    }
+    if (page >= p->pages) die("missing page");
+    u8 *to = p->frames + oldest * PAGE;
+    if (pread(p->file, to, PAGE, (off_t)page * PAGE) != PAGE) die("cannot read page");
+    *head = check_page(to, page);
+    p->slots[oldest] = (CheckedSlot){ page, p->tick, *head };
+    return to;
+}
+
+static const u8 *load_checked_tree(CheckedPager *p, u32 page, u32 level, Head *head) {
+    const u8 *data = load_checked(p, page, head);
+    if (head->kind != (level ? INNER : LEAF) || head->level != level) die("unexpected tree page");
+    return data;
+}
+
+static Root checked_root(const u8 *data, size_t len, u32 page) {
+    if (len != 16) die("invalid root length");
+    Root r = read_root(data);
+    if (r.level > HIGHEST_LEVEL || r.keys > (UINT64_C(1) << LAST_CHANGE_SHIFT) ||
+        (r.page == 0) != (r.keys == 0) || (r.page && r.page >= page))
+        die("invalid root");
+    return r;
+}
+
+static Root checked_table_root(CheckedPager *p, Root tables, Text name) {
+    if (!tables.page) return (Root){ 0, 0, 0 };
+    u32 page = tables.page;
+    Head head;
+    for (u32 level = tables.level; level; level--) {
+        const u8 *data = load_checked_tree(p, page, level, &head);
+        page = get32(cell(data, find_child(data, name)));
+    }
+    const u8 *data = load_checked_tree(p, page, 0, &head);
+    int found, index = find(data, name, &found);
+    if (!found) return (Root){ 0, 0, 0 };
+    const u8 *c = cell(data, index);
+    return checked_root(c + 6 + get16(c), get32(c + 2), tables.page);
+}
+
+typedef struct { u32 page, level; int index, count; } ScanStep;
+typedef struct {
+    ScanStep steps[HIGHEST_LEVEL];
+    size_t depth;
+    u8 leaf[PAGE];
+    u8 last[LONGEST_KEY];
+    int at, count;
+} ScanCursor;
+
+static void scan_descend(ScanCursor *s, CheckedPager *p, u32 page, u32 level) {
+    Text from = { (const u8 *)"", 0 };
+    Head head;
+    while (level) {
+        const u8 *data = load_checked_tree(p, page, level, &head);
+        int index = find_child(data, from);
+        s->steps[s->depth++] = (ScanStep){ page, level, index, head.count };
+        page = get32(cell(data, index));
+        level--;
+    }
+    const u8 *data = load_checked_tree(p, page, 0, &head);
+    memcpy(s->leaf, data, PAGE);
+    int found;
+    s->count = head.count;
+    s->at = find(s->leaf, from, &found);
+}
+
+static void scan_next_leaf(ScanCursor *s, CheckedPager *p) {
+    Text first = leaf_key(cell(s->leaf, 0));
+    Text last = leaf_key(cell(s->leaf, s->count - 1));
+    if (compare(first, last) > 0) last = first;
+    memcpy(s->last, last.at, last.len);
+    last.at = s->last;
+    s->count = s->at = 0;
+    while (s->depth) {
+        ScanStep *step = &s->steps[s->depth - 1];
+        if (step->index + 1 < step->count) {
+            Head head;
+            step->index++;
+            const u8 *data = load_checked_tree(p, step->page, step->level, &head);
+            scan_descend(s, p, get32(cell(data, step->index)), step->level - 1);
+            if (compare(leaf_key(cell(s->leaf, 0)), last) <= 0) die("leaves are out of order");
+            return;
+        }
+        s->depth--;
+    }
+}
+
+static void scan_checked(const char *file, Text name) {
+    static const char magic[] = "crank-table-store 1\n    ";
+    CheckedPager p = { 0 };
+    p.frames = calloc(SCAN_SETS * WAYS, PAGE);
+    p.slots = more(NULL, SCAN_SETS * WAYS * sizeof *p.slots);
+    if (!p.frames) die("allocation failed");
+    for (size_t i = 0; i < SCAN_SETS * WAYS; i++) p.slots[i] = (CheckedSlot){ .page = UINT32_MAX };
+    if ((p.file = open(file, O_RDONLY)) < 0) die("cannot open the file");
+    off_t size = lseek(p.file, 0, SEEK_END);
+    if (size < PAGE || size % PAGE || (u64)(size / PAGE) >= UINT32_MAX) die("invalid file length");
+    p.pages = size / PAGE;
+    u8 start[HEADER + sizeof magic - 1];
+    if (pread(p.file, start, sizeof start, 0) != sizeof start ||
+        memcmp(start + HEADER, magic, sizeof magic - 1)) die("wrong file format");
+    Head head;
+    const u8 *checkpoint = load_checked(&p, p.pages - 1, &head);
+    // Crank reloads the final checkpoint through the pager during recovery.
+    checkpoint = load_checked(&p, p.pages - 1, &head);
+    if (head.kind != CHECKPOINT || head.used != 72 ||
+        memcmp(checkpoint + HEADER, magic, sizeof magic - 1))
+        die("scan-checked requires a final checkpoint");
+    Root tables = checked_root(checkpoint + 56, 16, head.number);
+    Root root = checked_table_root(&p, tables, name);
+    if (root.page) {
+        ScanCursor s;
+        s.depth = 0;
+        scan_descend(&s, &p, root.page, root.level);
+        while (s.count) {
+            const u8 *c = cell(s.leaf, s.at);
+            Text key = leaf_key(c);
+            say(key.at, key.len);
+            say("\t", 1);
+            say(key.at + key.len, get32(c + 2));
+            end_line();
+            if (++s.at == s.count) scan_next_leaf(&s, &p);
+        }
+    }
+    write_all(1, said, said_len);
+    close(p.file);
+    free(p.slots);
+    free(p.frames);
+}
+
 int main(int n, char **words) {
-    if (n < 4) die("usage: compare MIB FILE batch | lookup TABLE | scan TABLE");
+    if (n < 4) die("usage: compare MIB FILE batch | lookup TABLE | scan TABLE | scan-checked TABLE");
     size_t memory = strtoul(words[1], 0, 10) << 20; Text line;
     make_rows();
     if (!strcmp(words[3], "batch")) {
@@ -306,6 +501,11 @@ int main(int n, char **words) {
         }
         if (text_len) tables = fold(tables);
         flush_pages(); fsync(out); write_checkpoint(tables); flush_pages(); return fsync(out);
+    }
+    if (!strcmp(words[3], "scan-checked")) {
+        if (n != 5) die("usage: compare MIB FILE scan-checked TABLE");
+        scan_checked(words[2], (Text){ (const u8 *)words[4], strlen(words[4]) });
+        return 0;
     }
     open_pages(words[2], memory);
     off_t size = lseek(in, 0, SEEK_END);
