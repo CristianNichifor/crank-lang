@@ -1,0 +1,59 @@
+name: streaming evidence
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/streaming-evidence.yml
+      - tools/bench/benchmark_streaming.py
+      - tests/test_streaming_benchmark.py
+permissions: { contents: read }
+concurrency:
+  group: streaming-evidence-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  evidence:
+    name: gzip and SQLite streaming (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      # #386 is the last dev revision before the streaming changes in #387.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: 7260bc48bbcb0a621dc47fc643da66bf8c592b30
+          path: streaming-base
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Compare gzip and SQLite with the pre-change tools
+        run: |
+          mv streaming-base "$RUNNER_TEMP/base"
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y libsqlite3-dev time
+          out="$RUNNER_TEMP/streaming"
+          mkdir -p "$out"
+          {
+            git rev-parse HEAD
+            git -C "$RUNNER_TEMP/base" rev-parse HEAD
+            python --version
+            clang --version
+            pkg-config --modversion sqlite3
+            uname -a
+            lscpu
+          } > "$out/host.txt"
+          python tools/bench/benchmark_streaming.py --base "$RUNNER_TEMP/base" --output-dir "$out"
+          cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: streaming-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/streaming/
+          if-no-files-found: error
+          retention-days: 30
