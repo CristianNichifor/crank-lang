@@ -546,6 +546,7 @@ def verify(store, joined=None):
     checker, diagnostics = loader.check(loader.discover(store.entry))
     if diagnostics: raise RuntimeError(f"compiler error: the modules were joined, and the whole check finds {diagnostics[0].code}")
     checker.first_binding = 1 << 40  # as in a kept module: far from every other integer of the program
+    checker.include_tests = store.keep_lowered.include_tests
     found = difference(joined, lower(checker), 1)
     if found: raise RuntimeError(f"compiler error: the joined program is not that of a clean build: {found[0][0]}: {found[0][1]}")
     return joined

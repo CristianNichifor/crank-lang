@@ -86,6 +86,17 @@ class JoinedProgramTests(unittest.TestCase):
                 with self.subTest(kind=kind, modules=len(sources)):
                     self.assertEqual(emitted(kind, program_join.join(store)), emitted(kind, clean(self.entry)))
 
+    def test_clean_verification_uses_the_stores_test_selection(self):
+        sources = dict(PLAIN)
+        sources["main.crk"] += 'test "double" { assert(twice(2) == 4) }\n'
+        store = self.project(sources)
+        for enabled in (False, True):
+            with self.subTest(include_tests=enabled):
+                program_join.keep(store, include_tests=enabled)
+                program_join.check_program(store)
+                joined = program_join.verify(store)
+                self.assertEqual(len(joined.tests), int(enabled))
+
     def test_a_joined_program_knows_the_views_that_are_set_again(self):
         # Without that the replay of the IR does not follow them and refuses the program.
         self.project({"lib.crk": "pub fn last(comptime T: Type, a: []T, b: []T) -> []T { mut r = a if b.len > 0 { r = b[b.len - 1..] } return r }\n"
