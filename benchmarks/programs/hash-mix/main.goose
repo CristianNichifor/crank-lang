@@ -5,6 +5,7 @@ fn read_rounds() -> i64 {
     var input: u8[>..] = [];
     if !read_stdin(input, 16) { return -1; }
     var end = input.len;
+    if end == 0 { return -1; }
     if input[end - 1] == 10 { end -= 1; }
     if end == 0 || end > 9 { return -1; }
 
