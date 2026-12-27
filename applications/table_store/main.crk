@@ -105,8 +105,27 @@ fn read(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options)
 fn scan(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, range: ref options.Range, out: mut output.Output) -> Failure!void {
     try changes.sort(mut c, mut space)
     let root = try fold.table_root(mut space, mut p, state.tables, table)
-    mut s = try cursor.scan(mut space, mut p, root, c, changes.group_of(c, table), range.from)
+    let group = changes.group_of(c, table)
     mut left = range.limit
+    // A table with no pending changes can stream one checked leaf at a time.
+    if !group.dropped and group.first == group.end {
+        mut tree = try cursor.open(mut space, mut p, root, range.from)
+        while left > 0 and tree.count > 0 {
+            for index in tree.at..tree.count {
+                let key = layout.leaf_key(tree.leaf, index)
+                if range.to.len > 0 and layout.compare(key, range.to) >= 0 { return }
+                try buffer.append(mut out.held, key)
+                try buffer.push(mut out.held, '\t')
+                try pagers.append_value(mut p, tree.leaf, index, mut out.held)
+                try output.end_line(host.stdout, mut out)
+                left -= 1
+                if left == 0 { return }
+            }
+            try cursor.next_leaf(mut tree, mut p)
+        }
+        return
+    }
+    mut s = try cursor.scan(mut space, mut p, root, c, group, range.from)
     while left > 0 and try cursor.next_key(mut s, mut p, c) {
         let key = cursor.scan_key(s, c)
         if range.to.len > 0 and layout.compare(key, range.to) >= 0 { break }

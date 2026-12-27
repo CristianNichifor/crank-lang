@@ -32,6 +32,25 @@ class TableStoreTests(Store, unittest.TestCase):
             status, output, said = self.run_store(*words, given=GIVEN.get(words[0], b""), way="interpreter")
             self.assertEqual([status, output.decode(), said], expected, words)
 
+    def test_scan_across_compacted_leaves_and_pending_changes(self):
+        rows = {b"k%04d" % n: b"x" * (5000 if n % 103 == 0 else 80) for n in range(1200)}
+        self.right("batch", given=oracle.lines(("put", b"t", key, value) for key, value in rows.items()))
+        self.right("compact")
+        self.right("put", "other", "k", "elsewhere")
+        for start, end, limit in (("k0029", "k1100", 0), ("k0029", "k1100", 210),
+                                  ("k0099x", "k0207", 500), ("z", "zz", 1)):
+            with self.subTest(start=start, end=end, limit=limit):
+                self.assertEqual(self.right("scan", "t", "--from", start, "--to", end, "--limit", str(limit)),
+                                 oracle.scan(rows, start.encode(), end.encode(), limit))
+        self.assertEqual(self.right("scan", "t"), oracle.scan(rows))
+        self.right("delete", "t", "k0103")
+        del rows[b"k0103"]
+        self.assertEqual(self.right("scan", "t"), oracle.scan(rows))
+        self.right("drop", "t")
+        self.assertEqual(self.right("scan", "t"), b"")
+        self.right("put", "t", "only", "new")
+        self.assertEqual(self.right("scan", "t"), b"only\tnew\n")
+
     def test_a_wrong_line_undoes_the_whole_batch(self):
         self.right("put", "t", "k", "old")
         before = self.file.read_bytes()

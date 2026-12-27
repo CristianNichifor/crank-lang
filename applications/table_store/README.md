@@ -155,3 +155,57 @@ a batch takes 1.49 to 1.54 times the instructions of C.
 
 With less memory a batch is merged in more parts, and each writes the pages on its way anew: the
 file has 57 MB after the batch with 32 MiB, 958 MB with 1 MiB, and 36 MB after `compact`.
+
+### Comparing full scans on a compacted table
+
+Use a new folder for each run. The optional `--wasm` measurements need
+the Wasmtime Python package. Linux hardware counts use `tools/icount.c`.
+The report identifies unavailable counters and still gives wall times.
+
+```sh
+python3 applications/table_store/bench/measure_scan.py outputs/scan-1m 1000000 \
+  --runs 5 --memory 32 --wasm > scan-1m.json
+```
+
+The benchmark writes the seeded batch with Crank and compacts it. Every
+reader scans that same file. Each run must leave the file unchanged and
+write exactly the sorted keys and values generated independently in Python.
+The 32 MiB option is for the batch. Both scan implementations use the
+same 256 KiB pager budget, rounded up to 17 sets of four 4 KiB frames.
+
+The C command `scan-checked` reads the checkpoint, checks each loaded
+page and its cell layout, looks up the table and walks the tree with
+an explicit cursor. Like Crank it copies each leaf, checks order between
+leaves and flushes complete lines at 64 KiB. It covers this workload only,
+with inline values and a final checkpoint. Crank also supports log replay,
+range options and values stored on separate pages. The original C `scan`
+above does less work. Neither comparison isolates compiler overhead.
+
+A Callgrind run on #374 attributed 44 million instructions to selecting
+the next key between the tree and pending changes. With no changes for
+the requested table, Crank now scans the checked leaves directly. A table
+with pending changes or a drop still uses the merged cursor.
+
+| Native reader | User instructions, millions | Wall ms |
+| --- | ---: | ---: |
+| Checked C | 219.6 | 81.5 |
+| Crank #374 | 349.6 | 88.5 |
+| Crank with direct leaf traversal | 295.8 | 86.3 |
+
+| WASI reader | Fuel, millions | Module bytes | Wall ms |
+| --- | ---: | ---: | ---: |
+| Clang Wasm #374 | 1,091.1 | 598,894 | 357.9 |
+| Clang Wasm with direct leaf traversal | 992.5 | 607,262 | 350.2 |
+| Direct Wasm #374 | 1,663.4 | 137,301 | 380.1 |
+| Direct Wasm with direct leaf traversal | 1,513.6 | 138,575 | 369.3 |
+
+These are local results on Linux x86-64 with Clang 22.1.8, Python 3.14.0
+and Wasmtime 51.0.0. The file was 35,528,704 bytes and each output was
+28,888,890 bytes. Native times include process startup. WASI times cover
+`_start` in a fresh instance, excluding compilation and instantiation.
+Times are medians of five interleaved runs after one warm-up per reader.
+The two revisions ran separately. Native instruction counts are medians of
+five separate runs. Wasmtime fuel measures guest work with a separate
+engine and must agree across two runs. Compare fuel only within the same
+engine version. The native instruction ratio to checked C fell from
+1.59 to 1.35. Both Wasm modules grew by about 1%.
