@@ -185,16 +185,43 @@ class RunTests(unittest.TestCase):
             self.assertEqual(json.loads((output / "report.json").read_text()), report)
             self.assertIn("## Failures: 0", (output / "report.md").read_text())
             self.assertEqual(list((output / "bundles").iterdir()), [])
+            records = json.loads((output / "workers" / "module-0.result.json").read_text())["records"]
+            for number in (3, 6):
+                self.assertTrue(records[number]["published_kept"])
+                self.assertIsNotNone(records[number]["module"]["fallback"])
+            self.assertEqual(records[4]["bundle"], records[2]["bundle"])
+            self.assertGreater(records[4]["module"]["reused"], 0)
             with self.assertRaisesRegex(ValueError, "absent or empty"):
                 stress.run(output)
         self.assertEqual(report["distinct_bundles"], 3)
         self.assertEqual(report["codes"], ["E101", "E108"])
         self.assertEqual(report["bundles_reused"], {"session": 0, "session+bundle": 2})
         self.assertEqual(len(report["cold_processes"]), 2)
+        for row in report["module_reuse"]:
+            self.assertGreater(row["reused"], 0)
+            self.assertEqual(sum(row["fallbacks"].values()), 2)
         for arm in (stress.FRESH, *stress.ARMS):
             self.assertEqual(report["latency_ns"][arm]["all warm"]["count"], 12)
             self.assertGreater(report["latency_ns"][arm]["cold"]["min"], 0)
             self.assertGreater(report["memory"][arm][1]["peak_kib"], 0)
+
+    def test_module_reuses_unchanged_dependencies_after_a_pinned_private_edit(self):
+        original = stress.plan(1, 1)["steps"][0]
+        changed = stress.apply(original["files"], stress.EDITS["loop-constant"][1])
+        edit = {"kind": "private", "name": "loop-constant on", "expect": "ok",
+                "code": None, "write": "keep-times",
+                "files": {"pipeline/evaluator.crk": changed["pipeline/evaluator.crk"]}}
+        steps = [original, edit]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            fresh = stress._launch(output, "fresh", stress.FRESH, steps)["records"]
+            records = stress._launch(output, "module", stress.MODULE, steps)["records"]
+        self.assertEqual(stress.check_reference(steps, fresh), [])
+        self.assertEqual(stress.check_session(stress.MODULE, steps, fresh, records), [])
+        self.assertEqual(records[0]["module"]["reused"], 0)
+        self.assertIsNone(records[1]["module"]["fallback"])
+        self.assertGreater(records[1]["module"]["checked"], 0)
+        self.assertGreater(records[1]["module"]["reused"], 0)
 
     def test_an_edit_the_session_misses_fails_the_run(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -204,7 +231,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual(found, [("result", "session", 2), ("result", "session+bundle", 2),
                                  ("bundle-reuse", "session+bundle", 2),
                                  # The missed text returns: new to this session only.
-                                 ("bundle-reuse", "session+bundle", 4)])
+                                 ("bundle-reuse", "session+bundle", 4),
+                                 ("result", "module", 2)])
         self.assertEqual(kept, 2)
 
 

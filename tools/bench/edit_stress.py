@@ -1,4 +1,4 @@
-"""Differential edit stress for ``CEmissionSession`` on the edit-reuse workload.
+"""Differential stress for the legacy and module compilers on the edit-reuse workload.
 
 A seed gives one schedule of edits: private bodies, interface changes, invalid
 programs with their recovery, unchanged requests and random token edits. The
@@ -9,11 +9,12 @@ at a time:
 
 * ``fresh`` compiles every state without a session. It is the reference.
 * ``session`` and ``session+bundle`` keep one session for the whole schedule.
-* ``cold`` starts a process for one state and makes one session request.
+* ``module`` keeps a module store and records actual module reuse and fallback.
+* ``cold`` starts a process for one state and makes one legacy session request.
 
-A request must give the reference C bundle, or the reference diagnostic. A
-failed request must leave everything the session published in place. A bundle
-may be reused exactly when the sources equal the last successful request.
+A request must give the reference C bundle or diagnostic. A failed request
+must leave the published state in place. The legacy bundle arm reuses a bundle
+exactly when the sources equal the last successful request.
 Workers never see each other's results, so a latency or memory reading holds
 one compiler only. Latency covers compile plus C emission inside a warmed
 process; it excludes process start, native compilation and linking.
@@ -44,7 +45,9 @@ from tools.bench import benchmark_edit_reuse as reuse
 
 ROOT = Path(__file__).resolve().parents[2]
 FORMAT = "crank.edit-stress.v1"
-ARMS = reuse.ARMS
+LEGACY_ARMS = reuse.ARMS
+MODULE = "module"
+ARMS = (*LEGACY_ARMS, MODULE)
 FRESH = "fresh"
 WRITE_MODES = ("in-place", "replace", "keep-times")
 # name -> (kind, ((file, old, new), ...)). Every edit is a switch: any set of
@@ -326,8 +329,15 @@ def run_worker(config):
 
     root, bundles = Path(config["tree"]), Path(config["bundles"])
     entry = root / "main.crk"
-    session = (None if config["arm"] == FRESH else
-               CEmissionSession(reuse_unchanged_bundle=ARMS[config["arm"]]))
+    arm = config["arm"]
+    session = None
+    if arm == MODULE:
+        from tools.bench.module_edit import ModuleEditSession
+        session = ModuleEditSession()
+    elif arm in LEGACY_ARMS:
+        session = CEmissionSession(reuse_unchanged_bundle=LEGACY_ARMS[arm])
+    elif arm != FRESH:
+        raise ValueError(f"Unknown edit-stress arm: {arm}")
 
     def fresh():
         # The public loader keeps the notes of a diagnostic; so does this.
@@ -341,12 +351,14 @@ def run_worker(config):
                 backend.native_entry), False
 
     def reused():
-        emission = session.emit(entry, profile="hosted")
+        emission = session.emit(entry)
         return (emission.source, emission.manifest, emission.native_header,
                 emission.native_modules, emission.native_entry), emission.bundle_reused
 
     def published():
         # Compared by identity: a failed request may not replace any of these.
+        if arm == MODULE:
+            return session.published()
         return (session._functions._entries, session._bodies, session._environment,
                 session._fragments, session._fragment_environment, session._bundle)
 
@@ -374,9 +386,12 @@ def run_worker(config):
                 record.update(outcome="error", diagnostic={
                     "code": type(error).__name__, "message": str(error)})
             record["resident_kib"] = _resident_kib()
+            if arm == MODULE:
+                record["module"] = dict(session.stats)
             if parts is None:
-                record["published_kept"] = before is None or all(
-                    old is new for old, new in zip(before, published()))
+                after = () if before is None else published()
+                record["published_kept"] = before is None or (
+                    len(before) == len(after) and all(old is new for old, new in zip(before, after)))
             else:
                 digest = _emitted_bundle_sha256(*parts)
                 record.update(outcome="ok", bundle=digest)
@@ -481,8 +496,8 @@ def check_session(arm, steps, reference, records):
             fail(*difference)
         if not actual.get("published_kept", True):
             fail("transaction", "a failed request changed the published session state")
-        may_reuse = ARMS[arm] and served == tree
-        if actual["bundle_reused"] != may_reuse:
+        may_reuse = LEGACY_ARMS.get(arm, False) and served == tree
+        if arm in LEGACY_ARMS and actual["bundle_reused"] != may_reuse:
             fail("bundle-reuse", f"bundle_reused is {actual['bundle_reused']}, "
                                  f"but the sources {'equal' if may_reuse else 'differ from'} "
                                  "the last successful request")
@@ -524,6 +539,23 @@ def _memory(workers):
             row.update(first_kib=sizes[0], last_kib=sizes[-1], resident=distribution(sizes),
                        # Growth that continues over the second half suggests a leak.
                        second_half_growth_kib=max(sizes[half:]) - max(sizes[:half] or sizes))
+        rows.append(row)
+    return rows
+
+
+def _module_reuse(workers):
+    rows = []
+    for worker in workers:
+        row = {"checked": 0, "reused": 0, "reuse_requests": 0, "fallbacks": {}}
+        for record in worker["records"]:
+            stats = record["module"]
+            if stats["fallback"] is not None:
+                reason = stats["fallback"]
+                row["fallbacks"][reason] = row["fallbacks"].get(reason, 0) + 1
+            else:
+                row["checked"] += stats["checked"]
+                row["reused"] += stats["reused"]
+                row["reuse_requests"] += stats["reused"] > 0
         rows.append(row)
     return rows
 
@@ -601,7 +633,8 @@ def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_s
         "codes": sorted({record["diagnostic"]["code"] for record in reference
                          if "diagnostic" in record}),
         "bundles_reused": {arm: sum(record["bundle_reused"] for record in workers[arm][0]["records"])
-                           for arm in ARMS},
+                           for arm in LEGACY_ARMS},
+        "module_reuse": _module_reuse(workers[MODULE]),
         "not_covered": sorted({*EDITS, *INVALID} - {step["name"].split()[0] for step in planned}),
         "latency_ns": {arm: _latencies(planned, group) for arm, group in workers.items()},
         "memory": {arm: _memory(group) for arm, group in workers.items()},
@@ -638,6 +671,13 @@ def describe(report):
               "| --- | ---: | ---: | ---: |"]
     lines += [f"| {kind} | {row['ok']} | {row['fault']} | {row['error']} |"
               for kind, row in report["outcomes"].items()]
+    lines += ["", "## Module reuse", "",
+              "| Round | Checked modules | Reused modules | Requests with reuse | Fallbacks |",
+              "| ---: | ---: | ---: | ---: | --- |"]
+    for index, row in enumerate(report["module_reuse"], 1):
+        reasons = ", ".join(f"{reason} ({count})" for reason, count in sorted(row["fallbacks"].items()))
+        lines.append(f"| {index} | {row['checked']} | {row['reused']} | "
+                     f"{row['reuse_requests']} | {reasons or 'none'} |")
     lines += ["", "## Latency, ms", "", "| Arm | Kind | Requests | Min | p50 | p90 | p99 | Max |",
               "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for arm, kinds in report["latency_ns"].items():
