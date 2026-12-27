@@ -67,6 +67,7 @@ class Rounds(Watch):
         self.incremental = incremental
         self.used_incremental = False
         self.foreign_inputs = False
+        self.library_paths = {}  # driver filename -> last selected path, even across a failed lookup
         self.headers = {}  # foreign headers -> what they include, as last known
 
     stored = property(lambda self: self)  # Watch.round hands it to the command

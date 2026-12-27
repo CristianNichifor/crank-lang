@@ -1026,7 +1026,20 @@ def _library_path(path):
     return path.resolve(strict=True)
 
 
-def link_library_inputs(names, compiler):
+def _driver_library(compiler, file, watched):
+    # A missing library gives only its basename. Ask for the previous path
+    # before the lookup, so a restoration during or after the check wakes
+    # the watch. Always let the driver decide what to link.
+    if watched is not None and file in watched:
+        from crank_lang.frontend.target_files import asked
+        asked(watched[file])
+    path = Path(run([compiler, f"-print-file-name={file}"], check=True, capture_output=True,
+                    text=True, timeout=60).stdout.strip())
+    if watched is not None and path.is_absolute(): watched[file] = path
+    return path
+
+
+def link_library_inputs(names, compiler, watched=None):
     """The system library behind each --link-library NAME, as the linker driver finds it.
 
     The file is recorded with its digest, not staged: the loader reads the
@@ -1051,8 +1064,7 @@ def link_library_inputs(names, compiler):
                 raise ValueError(f"--link-library c: missing macOS SDK stub {stub}")
         if found is None:
             for file in (f"lib{name}.so", f"lib{name}.a"):
-                found = Path(run([compiler, f"-print-file-name={file}"], check=True, capture_output=True,
-                                 text=True, timeout=60).stdout.strip())
+                found = _driver_library(compiler, file, watched)
                 if found.is_absolute(): break
             else: raise ValueError(f"--link-library {name}: the linker finds no lib{name}.so or lib{name}.a")
         resolved = _library_path(found)
@@ -1096,7 +1108,7 @@ def c_input_files(libraries, target):
     return found
 
 
-def c_input_systems(libraries, compiler):
+def c_input_systems(libraries, compiler, watched=None):
     """The system libraries of the accepted libraries. The linker gets exactly the file that was looked at."""
     from crank_lang.frontend.frontend import Fault
     found = {}
@@ -1105,7 +1117,7 @@ def c_input_systems(libraries, compiler):
             wanted = f"{library.name} wants {' or '.join(item.soname) or 'libc'}"
             if item.name not in found:
                 file = f"lib{item.name}.so"
-                path = Path(run([compiler, f"-print-file-name={file}"], check=True, capture_output=True, text=True, timeout=60).stdout.strip())
+                path = _driver_library(compiler, file, watched)
                 if not path.is_absolute():
                     raise Fault("E824", f"the system has no {file} to link: {wanted}", library.token,
                                 f"Install the development package of {item.name}, for example lib{item.name}-dev on Debian and Ubuntu.")

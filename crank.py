@@ -1454,6 +1454,7 @@ def run_command(folders, words=None, stored=None):
                                      build_facts=args.release or args.build_facts, compiler_jobs=compiler_jobs,
                                      _module_store=stored.store if incremental else None,
                                      _reproduce_output=reproduce_output,
+                                     _watch_libraries=None if stored is None else stored.library_paths,
                                      _publish=None if stored is None else stored.install)
             if not quiet:  # W300 and W330 are found when the program is lowered
                 late = [line for line in render_warnings(checker, source, args.file) if line not in said]
