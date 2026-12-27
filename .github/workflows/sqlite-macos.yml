@@ -10,6 +10,10 @@ on:
       - applications/doc_site/index/**
       - applications/store_cli/**
       - tests/test_sqlite_store.py
+      - tests/sqlite_host.py
+      - tests/test_macos_c_inputs.py
+      - crank_lang/backends/c/native_build.py
+      - crank_lang/frontend/c_inputs.py
       - tests/test_doc_site_index.py
 permissions: { contents: read }
 concurrency:
@@ -34,6 +38,7 @@ jobs:
           uname -m
           clang --version
           xcrun --show-sdk-version
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
           /usr/bin/sqlite3 --version
       - name: Require native application tests
         shell: python
