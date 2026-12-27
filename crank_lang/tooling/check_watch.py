@@ -112,9 +112,11 @@ def _unfinished(states):
 class Watch:
     """check(stored) -> (status, output, errors) is one ordinary check. sleep and closed can be replaced by a test."""
 
+    files_type = Files
+
     def __init__(self, check, publish, *, sleep=time.sleep, closed=lambda: False):
         self.check, self.publish, self.sleep, self.closed = check, publish, sleep, closed
-        self.files, self.store = Files(), None
+        self.files, self.store = self.files_type(), None
 
     def stored(self, file):
         """(Checked, the store) of a program; (None, the store) when the ordinary check must answer."""
