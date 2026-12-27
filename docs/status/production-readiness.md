@@ -7,7 +7,7 @@ workflows together. The [#290 qualification record](qualification-290.md)
 covers the #290 merge tree, the reviewed exclusions and the limitations of
 each runner. The table records the workflows from that qualification. See
 [post-qualification coverage](#post-qualification-coverage-through-371) and
-[CI coverage for #372](#ci-coverage-for-372) for later changes.
+[CI coverage for #372](#ci-coverage-for-372) and [#388](#ci-coverage-for-388) for later changes.
 
 | Workflow | Acceptance check | Coverage limit |
 | --- | --- | --- |
@@ -36,6 +36,27 @@ The #290 host and backend qualification applies to its recorded tree.
 | [Connection loop](../reference/server.md) (#362) | [Server tests](../../tests/test_server.py) cover grants, deadlines, stop signals, peer reuse and load with 1,000 simultaneous clients. The nightly case exercises 5,000. | Native Linux with a launcher grant. The 10,000-connection limit is the table capacity. |
 | [Persistent HTTP service](../../applications/http_service/README.md) (#370) | [Service tests](../../tests/test_http_service.py) cover pipelined requests, buffer pressure, slow readers and acknowledged changes surviving restart. | The persistent entry point runs on native Linux. A separate in-memory entry point serves two named clients on all four backends. |
 | [Experimental HTTPS client](../reference/tls.md) (#371) | [TLS tests](../../tests/test_tls.py) use local peers to exercise certificate checks, deadlines, truncation and the example fetch. | Native Linux with system OpenSSL 3, a granted socket and explicit trust roots. |
+
+## CI coverage for #388
+
+[#388](https://github.com/CristianNichifor/crank-lang/pull/388) merged as
+`a18a3f989`. The pull request head `e62f17e2e` and the merge have the same
+Git tree (`36b794e341199cefacd8cdd5d5795a43ef877517`).
+
+| Check | Result and scope |
+| --- | --- |
+| [Linux compiler correctness](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757960) | Units, pass corpus and Wasmtime passed on x86-64 and AArch64. Kernel checks passed on x86-64. The x86-64 runner used Python 3.14.0, Node 24.11.1, LLVM 22.1.8 and Wasmtime 51.0.0. |
+| [Windows x86-64 PR checks](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757822) | The focused suite reported 272 passed and 19 skipped. The job also checked changed pass fixtures and Wasm C exports with Clang 20.1.8 and Wasmtime 51.0.0 bindings. |
+| [Windows ARM64](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757823) | The scoped worker probe passed with Clang 22.1.8. Coverage is limited to drain, cancellation and retirement after partial startup. |
+
+The [Linux x86-64 unit job](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757960/job/161190725343)
+recorded both relocated-install tests as passing in
+[its unit log](https://github.com/CristianNichifor/crank-lang/actions/runs/52128757960/artifacts/17983953931)
+while the artifact is retained. The [workspace test](../../tests/test_local_install.py)
+runs the moved launcher from `PATH` outside the checkout with `PYTHONPATH`
+unset. It builds and runs two native members, changes an imported file
+without changing its length and restores the original file. The first
+executable prints 1, 3 and 1 across those builds. The second prints 2 each time.
 
 ## CI coverage for #372
 
