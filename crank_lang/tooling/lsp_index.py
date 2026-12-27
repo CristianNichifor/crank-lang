@@ -17,11 +17,11 @@ import os
 from types import SimpleNamespace
 
 from crank_lang.frontend.error_handlers import _TEXT_NAMING_KINDS, TEXT_INTRINSICS, _values_found, text_declaration, text_function
-from crank_lang.frontend.frontend import Fault, Node
+from crank_lang.frontend.frontend import Fault, Node, clone_ast
 from crank_lang.incremental.module_store import ModuleStore
 from crank_lang.incremental.module_unit import ModuleUnit, WholeProgram
 from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex
-from crank_lang.tooling.lsp_store import NeedsWhole
+from crank_lang.tooling.lsp_store import BufferStore, NeedsWhole
 
 
 def _outside(node):
@@ -157,6 +157,35 @@ class _Sink(SymbolIndex):
     def bodies(self): self.reached_bodies = True
 
 
+class _ReferenceUnit(ModuleUnit):
+    """Unopened references need the index immediately, so observe the check before lowering."""
+
+    def check(self, program, **options):
+        # Never inject program-wide error text declarations into a module that
+        # will be lowered. Such modules may still need a separate index pass.
+        sink = _Sink({str(path): text for path, text in self.store.sources.items()}, str(self.path), frozenset())
+        sink.stop = self.store.stop
+        checker, found = super().check(program, index_sink=sink, **options)
+        if not found and sink.reached_bodies:
+            # Lowering can consume the AST. Keep only independent declaration
+            # forms and resolved spans, never the checker or its function bodies.
+            forms = clone_ast(sink.forms(program))
+            del sink.nodes, sink.early
+            self.store.captured[self.path] = sink, forms, checker.program is not program, tuple(self.adopted)
+        return checker, found
+
+
+class ReferenceStore(BufferStore):
+    """Temporary index parts belong to one importer check, even across interrupted requests."""
+
+    unit_type = _ReferenceUnit
+    stop = None
+
+    def check_resident(self):
+        self.captured = {}
+        return super().check_resident()
+
+
 class _Checked:
     """The part of one check of a module, which stays as it is, and that part with the places of now."""
 
@@ -196,10 +225,9 @@ class IndexStore:
         _, held, below = self.faulty
         return held if all(store.modules.get(other) is module for other, module in zip(held.reach, below)) else None
 
-    def _check(self, store, path, module, declarations, expected, stop, below):
-        """Check a module once more, with an index. The store keeps nothing of it. below: makes the parts of the modules below."""
-        file = str(path)
-        sink = _Sink({str(held): text for held, text in store.sources.items()}, file, self.texts)
+    def _recheck(self, store, path, expected, stop):
+        """Build a missing part separately, as for an open document with a lazy index."""
+        sink = _Sink({str(held): text for held, text in store.sources.items()}, str(path), self.texts)
         sink.stop = stop
         unit = ModuleUnit(store, path, ModuleStore._parse(store, path))
         try:
@@ -208,9 +236,18 @@ class IndexStore:
         except (Fault, WholeProgram, RecursionError): raise NeedsWhole from None
         # The store said something else, or the check ended before the bodies: then the ordinary one leaves out all bodies.
         if [d.code for d in found] != expected or not sink.reached_bodies: raise NeedsWhole
-        reach = tuple(unit.adopted)
+        return sink, sink.forms(program), checker.program is not program, tuple(unit.adopted)
+
+    def _check(self, store, path, module, declarations, expected, stop, below):
+        """Obtain the part with the same checks on its dependencies in either case."""
+        file = str(path)
+        captured = store.captured.pop(path, None) if isinstance(store, ReferenceStore) else None
+        if (captured is None or store.found is not None
+                or self.texts and any(n.attrs.get("error_enum") for n in captured[1][FAULTY])):
+            captured = self._recheck(store, path, expected, stop)
+        sink, forms, generic, reach = captured
         below(reach)
-        own = Declarations(file, sink.sources[file], sink.forms(program))
+        own = Declarations(file, sink.sources[file], forms)
         declarations[file] = own
         used = {*sink.occurrences, *(target[0] for items in sink.occurrences.values() for *_, target in items if target is not None)}
         included = []
@@ -222,7 +259,7 @@ class IndexStore:
         used.update(*included)
         if not used <= declarations.keys(): raise NeedsWhole
         part = Part(sink.occurrences, sink.closures, {name: declarations[name] for name in used}, included)
-        return _Checked(module, part, own, checker.program is not program, reach)
+        return _Checked(module, part, own, generic, reach)
 
     def index(self, store, later, stop):
         """The ModuleIndex of the state that the store checked last."""

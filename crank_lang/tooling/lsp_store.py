@@ -54,10 +54,11 @@ class BufferStore(FaultStore):
 class Stores:
     """The stores of the entries under edit."""
 
-    def __init__(self, limit):
+    def __init__(self, limit, factory=BufferStore):
+        self.factory = factory
         self.limit, self.held, self.refresh = limit, {}, 0  # entry -> [store, the refresh that used it last]
 
-    def check(self, entry, buffers, make, ownership=True):
+    def check(self, entry, buffers, make, ownership=True, *, stop=None):
         """(What the store found, the store), or None: then the ordinary check must answer. make: whether to start one.
         ownership: whether faults of ownership count."""
         held = self.held.get(entry)
@@ -68,11 +69,14 @@ class Stores:
                 oldest = min(self.held, key=lambda path: self.held[path][1])
                 if self.held[oldest][1] == self.refresh: return None
                 del self.held[oldest]
-            held = self.held[entry] = [BufferStore(entry, buffers), self.refresh]
+            held = self.held[entry] = [self.factory(entry, buffers), self.refresh]
         held[1] = self.refresh
-        if held[0].crowded(): held[0] = BufferStore(entry, buffers)
-        held[0].ownership = ownership
+        if held[0].crowded(): held[0] = self.factory(entry, buffers)
+        held[0].ownership, held[0].stop = ownership, stop
         try: return held[0].check_resident(), held[0]
+        except Superseded:
+            del self.held[entry]
+            raise
         except WholeProgram: return None
         except Exception:
             # The ordinary check says what is wrong, such as a file that is not text.
