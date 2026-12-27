@@ -142,6 +142,48 @@ fn short(door: mut server.Server, clock: time.Clock) -> server.Error!void {
     print("empty list: accepted")
 }
 
+// A pending read and write belong to the expired peer, not its replacement.
+fn combined(door: mut server.Server, clock: time.Clock) -> server.Error!void {
+    let peer = try next(mut door, clock)
+    let none = server.nobody()
+    mut events = [4]server.Event { repeat none }
+    server.watch(mut door, peer, true, false)
+    let ready = try server.wait(mut door, clock, mut events, time.from_seconds(10))
+    assert(ready.count == 1 and events[0].readable)
+    server.watch(mut door, peer, true, true)
+    server.deadline(mut door, peer, time.now(clock))
+    let turn = try server.wait(mut door, clock, mut events, time.from_seconds(10))
+    assert(turn.count == 1 and events[0].expired and events[0].readable and events[0].writable)
+    let old = events[0].peer
+    server.drop(mut door, old)
+    let fresh = try next(mut door, clock)
+    assert(server.place(fresh) == server.place(old))
+    server.watch(mut door, old, true, true)
+    server.deadline(mut door, old, time.now(clock))
+    let poll = try server.wait(mut door, clock, mut events, time.from_nanos(0))
+    assert(poll.count == 0)
+    print("replacement:", (try server.write(mut door, fresh, "ok")) as i32)
+}
+
+// Leave all bytes unread and both filters enabled for the entire run.
+fn fair(door: mut server.Server, clock: time.Clock) -> server.Error!void {
+    for i in 0..3 {
+        let peer = try next(mut door, clock)
+        server.watch(mut door, peer, true, true)
+    }
+    mut events = [1]server.Event { server.nobody() }
+    mut reads = [3]i32 { repeat 0 }
+    mut writes = [3]i32 { repeat 0 }
+    for i in 0..48 {
+        let turn = try server.wait(mut door, clock, mut events, time.from_seconds(1))
+        assert(turn.count == 1)
+        let at = server.place(events[0].peer)
+        if events[0].readable { reads[at] += 1 }
+        if events[0].writable { writes[at] += 1 }
+    }
+    for i in 0..3 { print("turns:", reads[i], writes[i]) }
+}
+
 // Memory for less than the table.
 error Small { include server.Error, include mem.ArenaError }
 
@@ -155,6 +197,8 @@ fn small(system: Host) -> Small!void {
 fn asked(door: mut server.Server, clock: time.Clock, words: []u8) -> server.Error!void {
     if bytes.starts_with(words, "stale") { try stale(mut door, clock) }
     if bytes.starts_with(words, "deadlines") { try deadlines(mut door, clock) }
+    if bytes.starts_with(words, "combined") { try combined(mut door, clock) }
+    if bytes.starts_with(words, "fair") { try fair(mut door, clock) }
     if bytes.starts_with(words, "short") { try short(mut door, clock) }
 }
 
