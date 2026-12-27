@@ -75,7 +75,7 @@ class SemanticSessionProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "module"
             result = subprocess.run(
-                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/semantic_session.py"),
+                [sys.executable, "-I", "-S", str(ROOT / "crank_lang/incremental/compiler_bootstrap.py"),
                  str(ROOT / "tools/profiling/profile_semantic_session.py"), "--output-dir", str(output),
                  "--lines", "40", "--modules", "2", "--module"],
                 cwd=ROOT, capture_output=True, text=True, timeout=90)

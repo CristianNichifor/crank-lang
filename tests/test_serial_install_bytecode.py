@@ -210,7 +210,7 @@ class InstallBytecodeTests(unittest.TestCase):
             import sys
             from pathlib import Path
             from crank_lang.incremental.semantic_session import SemanticSession
-            from crank_lang.incremental import semantic_session as bootstrap
+            from crank_lang.incremental import compiler_bootstrap as bootstrap
             session = SemanticSession()
             first = session.compile(Path(__file__).parent / 'main.crk')
             session.compile(Path(__file__).parent / 'main.crk')

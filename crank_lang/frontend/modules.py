@@ -931,7 +931,7 @@ class ModuleLoader:
         in_bundled_folder = path.parent in _BUNDLED_FOLDERS
         imported = {}; constant_imports = {}; alias_imports = {}
         # Namespace name -> (module spelling, exported symbols, core-only names).
-        namespaces = {}
+        namespaces, namespace_sites = {}, {}
         for n in program.children:
             if n.kind != "import": continue
             module_name, names, namespace = parse_import(n, self.named_collections)
@@ -970,6 +970,7 @@ class ModuleLoader:
                     self.error("E293", f"Namespace {namespace} conflicts with another module symbol", n.token,
                                f'Rename it: import "{module_name}" as other_name')
                 namespaces[namespace] = (module_name, symbols, package_only, scope)
+                namespace_sites[namespace] = n.token
                 if module_name not in COMPILER_MODULES:
                     # Constants and aliases are read through the namespace under their dotted spelling.
                     for exported, found in ((self.exported_constants, constant_imports), (self.exported_aliases, alias_imports)):
@@ -1071,12 +1072,16 @@ class ModuleLoader:
         resolved_symbols = set()
         local_binders = frozenset({"bind", "param", "for"})
         shadowing = None  # the faults of check_local, once there is a first one
-        def shadows(code, message, token, hint="", name=None):
+        def shadows(code, message, token, hint="", name=None, *, namespace=None):
             """Raise the first fault of check_local with every other one of this file."""
             nonlocal shadowing
-            declared = decls.get(name)
-            if declared is None and name in mapping: declared = next((n for n in self.units if n.value == mapping[name]), None)
-            notes = () if declared is None else ((f"{name} is declared here", declared.token),)
+            if namespace is not None:
+                notes = ((f"{namespace} is imported here", namespace_sites[namespace]),)
+            else:
+                declared = decls.get(name)
+                if declared is None and name in mapping:
+                    declared = next((n for n in self.units if n.value == mapping[name]), None)
+                notes = () if declared is None else ((f"{name} is declared here", declared.token),)
             fault = Fault(code, message, token, hint, notes=notes)
             if shadowing is not None:
                 shadowing.setdefault(token.start, fault.diagnostic)
@@ -1094,7 +1099,8 @@ class ModuleLoader:
                 if node.value in namespaces and not (task_enum and node.value == "task"):
                     spelled = namespaces[node.value][0]
                     shadows("E293", f"Local name {node.value} shadows an imported namespace", node.token,
-                            f'Rename the local, or the namespace: import "{spelled}" as {spelled.split(":")[0]}_{node.value}')
+                            f'Rename the local, or the namespace: import "{spelled}" as {spelled.split(":")[0]}_{node.value}',
+                            namespace=node.value)
             if node.attrs:
                 if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
                     for binding in node.attrs["pattern"].values():

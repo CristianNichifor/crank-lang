@@ -141,8 +141,10 @@ class ModuleLoweringBenchmarkTests(unittest.TestCase):
                                 assert 'fell back: unsupported program join' in str(error), error
                             else:
                                 raise AssertionError('Fallback was accepted as a module result')
+                import sys
+                assert 'crank_lang.incremental.semantic_session' not in sys.modules
             '''))
-            bootstrap = bench.ROOT / 'crank_lang/incremental/semantic_session.py'
+            bootstrap = bench.ROOT / 'crank_lang/incremental/compiler_bootstrap.py'
             result = subprocess.run([sys.executable, '-I', '-S', str(bootstrap), str(script)],
                                     cwd=bench.ROOT, capture_output=True, text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -317,9 +317,8 @@ def _diagnostic(fault):
 
 
 def run_worker(config):
-    from crank_lang.incremental import semantic_session
-    if not semantic_session._BOOTSTRAPPED:
-        raise RuntimeError("Worker requires the strict semantic source bootstrap")
+    from crank_lang.incremental.compiler_bootstrap import require_runtime
+    require_runtime("Worker requires the strict source bootstrap")
     from crank_lang.backends.c.backend import CBackend
     from crank_lang.backends.c.emitted_c import CEmissionSession
     from crank_lang.frontend.frontend import Fault
@@ -426,7 +425,7 @@ def _launch(destination, label, arm, steps, *, only_last=False, plant_stale=None
         "only_last": only_last, "plant_stale": plant_stale, "result": str(result)}))
     started = time.perf_counter_ns()
     subprocess.run([sys.executable, "-I", "-S",
-                    str(ROOT / "crank_lang/incremental/semantic_session.py"),
+                    str(ROOT / "crank_lang/incremental/compiler_bootstrap.py"),
                     str(Path(__file__).resolve()), "--worker", str(config)], cwd=ROOT, check=True)
     elapsed = time.perf_counter_ns() - started
     config.unlink()  # The schedule already holds these sources.

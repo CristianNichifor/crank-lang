@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.bench import benchmark_scalability as scaling
 from tools.bench.benchmark_semantic_session import canonical_ir_sha256
 
-from crank_lang.incremental import semantic_session
+from crank_lang.incremental.compiler_bootstrap import CompilerDrift, require_runtime
 from crank_lang.support.compiler_profile import CompilerProfiler
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
@@ -68,9 +68,8 @@ def _write(path, value):
 
 
 def run(output_dir, *, name="small", lines=None, modules=None, module=False):
-    if not semantic_session._BOOTSTRAPPED or semantic_session._RUNTIME is None:
-        raise semantic_session.CompilerDrift("Profile driver requires strict source bootstrap")
-    semantic_session._RUNTIME.validate()
+    runtime = require_runtime("Profile driver requires strict source bootstrap")
+    runtime.validate()
     status_before = _git_status()
     destination = Path(output_dir).resolve()
     if destination.exists() and any(destination.iterdir()):
@@ -81,7 +80,6 @@ def run(output_dir, *, name="small", lines=None, modules=None, module=False):
     profile_dir.mkdir()
     receipt_dir.mkdir()
     before_pins = _pins()
-    runtime = semantic_session._RUNTIME
     runtime.validate()
     compiler = asdict(runtime.identity)
     work = destination / "work"
@@ -92,7 +90,8 @@ def run(output_dir, *, name="small", lines=None, modules=None, module=False):
         request, label, schema = session.lower, "module lowering request", MODULE_FORMAT
     else:
         # Profile the fresh-discovery path. Verified reuse skips discovery.
-        session = semantic_session.SemanticSession(max_entries=1, reuse_verified_discovery=False)
+        from crank_lang.incremental.semantic_session import SemanticSession
+        session = SemanticSession(max_entries=1, reuse_verified_discovery=False)
         request, label, schema = session.compile, "semantic session request", FORMAT
     receipts = []
     try:
@@ -132,7 +131,7 @@ def run(output_dir, *, name="small", lines=None, modules=None, module=False):
                 raise ValueError(f"{scenario}: source changed during profile")
             pins_after = _pins()
             if pins_after != before_pins:
-                raise semantic_session.CompilerDrift("Source/compiler pins changed during profile")
+                raise CompilerDrift("Source/compiler pins changed during profile")
             receipts.append({
                 "format": schema,
                 "scenario": scenario,
@@ -151,10 +150,10 @@ def run(output_dir, *, name="small", lines=None, modules=None, module=False):
         runtime.validate()
         after_pins = _pins()
         if after_pins != before_pins:
-            raise semantic_session.CompilerDrift("Source/compiler pins changed during profiling")
+            raise CompilerDrift("Source/compiler pins changed during profiling")
         status_after = _git_status()
         if status_after != status_before:
-            raise semantic_session.CompilerDrift("Git worktree changed during profiling")
+            raise CompilerDrift("Git worktree changed during profiling")
         workload_record = {"name": workload.name, "requested_lines": workload.requested_lines,
                            "actual_lines": workload.lines, "modules": workload.modules,
                            "source": str(workload.source)}

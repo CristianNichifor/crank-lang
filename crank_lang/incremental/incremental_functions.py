@@ -943,7 +943,7 @@ class FunctionReuseSession:
         return graph.stats if graph is not None else None
 
     def _validate(self, *, _check_compiler=True):
-        from crank_lang.incremental.semantic_session import CompilerDrift
+        from crank_lang.incremental.compiler_bootstrap import CompilerDrift
         try:
             self._guard._validate(_check_compiler=_check_compiler)
         except CompilerDrift:
@@ -958,7 +958,7 @@ class FunctionReuseSession:
     def _stage(self, entry, *, snapshot_mode, _allow_parser_replay=False,
                _defer_compiler_validation=False, _without_reuse=False):
         from crank_lang.frontend.distinct_types import InstanceClash
-        from crank_lang.incremental.semantic_session import CompilerDrift
+        from crank_lang.incremental.compiler_bootstrap import CompilerDrift
         from crank_lang.incremental.query_graph import query_function_dependencies
         self._validate()
         dep = self._guard._runtime.dependencies

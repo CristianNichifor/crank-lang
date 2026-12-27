@@ -90,12 +90,15 @@ class ShadowingTests(unittest.TestCase):
             diagnostics = caught.exception.diagnostics
             self.assertEqual([(d.code, d.token.line) for d in diagnostics], [("E205", 4), ("E205", 6), ("E205", 7), ("E293", 8)])
             declared = [(Path(at.file).name, at.line) for d in diagnostics for _, at in d.notes]
-            self.assertEqual(declared, [("main.crk", 3), ("main.crk", 3), ("other.crk", 2)])
+            self.assertEqual(declared, [("main.crk", 3), ("main.crk", 3), ("other.crk", 2), ("main.crk", 1)])
             places = [(d.code, d.token.line, d.token.col) for d in diagnostics]
             for options in ([], ["--cache", "on"]):
                 shown = subprocess.run([sys.executable, str(ROOT / "crank"), "check", "--json", *options, str(entry)],
                                        capture_output=True, text=True, timeout=60)
-                self.assertEqual([(i["code"], i["line"], i["column"]) for i in json.loads(shown.stdout)["issues"]], places)
+                issues = json.loads(shown.stdout)["issues"]
+                self.assertEqual([(i["code"], i["line"], i["column"]) for i in issues], places)
+                note, = issues[-1]["notes"]
+                self.assertEqual((note["file"], note["line"], note["message"]), (str(entry), 1, "text is imported here"))
             analysis = Server(io.BytesIO()).analyse(str(entry))
             self.assertEqual([(d.code, d.token.line, d.token.col) for d in analysis.grouped[str(entry)]], places)
 

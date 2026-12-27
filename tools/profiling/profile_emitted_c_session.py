@@ -4,7 +4,7 @@ This diagnostic is separate from emitted-C timing benchmarks: cProfile adds
 substantial overhead, and its reports are for attribution rather than speed
 comparisons. It checks each result against a fresh stable compile and bundle.
 With --module the C reference stays the same and program_join.verify checks the joined IR.
-Run through ``python -I -S semantic_session.py profile_emitted_c_session.py``.
+Run through ``python -I -S compiler_bootstrap.py profile_emitted_c_session.py``.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from tools.bench import benchmark_scalability as scaling
 from tools.bench.benchmark_semantic_session import (
     _emitted_bundle_sha256, canonical_ir_sha256, compile_fresh_stable,
 )
-from crank_lang.incremental import semantic_session
+from crank_lang.incremental.compiler_bootstrap import CompilerDrift, require_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
 FORMAT = "unified.emitted-c-session-profile.v1"
@@ -58,9 +58,7 @@ def _profile_rows(profile):
 
 
 def run(output_dir, *, lines=10_000, modules=40, module=False):
-    if not semantic_session._BOOTSTRAPPED or semantic_session._RUNTIME is None:
-        raise semantic_session.CompilerDrift("Profile driver requires strict source bootstrap")
-    runtime = semantic_session._RUNTIME
+    runtime = require_runtime("Profile driver requires strict source bootstrap")
     runtime.validate()
     status_before = _git_status()
     destination = Path(output_dir).resolve()
@@ -147,7 +145,7 @@ def run(output_dir, *, lines=10_000, modules=40, module=False):
         pins_after = _pins()
         status_after = _git_status()
         if pins_after != pins_before or status_after != status_before:
-            raise semantic_session.CompilerDrift("Compiler or checkout changed during profiling")
+            raise CompilerDrift("Compiler or checkout changed during profiling")
         report = {"format": schema, "phase": "profile",
                   "workload": {"name": workload.name, "requested_lines": workload.requested_lines,
                                "actual_lines": workload.lines, "modules": workload.modules},

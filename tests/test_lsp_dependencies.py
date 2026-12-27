@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from crank_lang.tooling.lsp_server import Server, uri_from_path
+from crank_lang.tooling.lsp_server import Server, read_message, uri_from_path
 
 
 class EditorDependencies(unittest.TestCase):
@@ -63,6 +63,78 @@ class EditorDependencies(unittest.TestCase):
         self.notify(self.leaf, "didClose")
         self.compare_fresh(False)
         self.assertIs(self.server.analyses[str(self.other)], unrelated)
+
+    def test_full_buffer_import_edits_publish_current_diagnostics_and_related_ranges(self):
+        self.server.related_information = True
+        main, middle, leaf = map(uri_from_path, (self.main, self.middle, self.leaf))
+        visible = {}
+
+        def receive():
+            self.server.output.seek(0)
+            for message in iter(lambda: read_message(self.server.output), None):
+                params = message["params"]
+                visible[params["uri"]] = params["diagnostics"]
+            self.server.output.seek(0)
+            self.server.output.truncate()
+
+            whole = Server(io.BytesIO(), stores=0)
+            whole.related_information = True
+            for path, text in self.server.documents.items():
+                whole.handle({"method": "textDocument/didOpen", "params": {
+                    "textDocument": {"uri": uri_from_path(path), "text": text}}})
+            whole.output.seek(0)
+            expected = {}
+            for message in iter(lambda: read_message(whole.output), None):
+                params = message["params"]
+                expected[params["uri"]] = params["diagnostics"]
+            self.assertEqual({uri: items for uri, items in visible.items() if items},
+                             {uri: items for uri, items in expected.items() if items})
+
+        self.notify(self.main)
+        self.notify(self.leaf)
+        source = ("fn helper() -> i32 { return 7 }\n"
+                  "pub fn value() -> i32 { return helper() }\n")
+        for text in (source, source.replace("return 7", "return 8")):
+            self.notify(self.leaf, "didChange", text)
+            receive()
+            self.assertEqual(visible[main], [])
+            self.assertEqual(visible[leaf], [])
+
+        self.notify(self.leaf, "didChange", "pub fn value() -> bool { return true }\n")
+        receive()
+        issue, = visible[middle]
+        self.assertEqual(issue["code"], "E103")
+
+        self.notify(self.leaf, "didChange", "pub fn value(\n")
+        receive()
+        issue, = visible[leaf]
+        self.assertEqual(issue["code"], "E002")
+        self.assertEqual(visible[middle], [])
+
+        imports = 'import "base:mem" as memory\nimport "core:option" as options\n'
+        shadowed = imports + source.replace("return 7", "let memory = 7 let options = 8 return memory")
+        for leading in ("", "// 😀\r\n\r\n"):
+            self.notify(self.leaf, "didChange", leading + shadowed)
+            receive()
+            start = leading.count("\n")
+            self.assertEqual([issue["code"] for issue in visible[leaf]], ["E293", "E293"])
+            for index, (issue, name) in enumerate(zip(visible[leaf], ("memory", "options"))):
+                note, = issue["relatedInformation"]
+                self.assertEqual(note, {
+                    "location": {"uri": leaf, "range": {
+                        "start": {"line": start + index, "character": 0},
+                        "end": {"line": start + index, "character": 6}}},
+                    "message": f"{name} is imported here",
+                })
+
+        self.notify(self.leaf, "didChange", source)
+        receive()
+        self.assertEqual(visible[leaf], [])
+        self.notify(self.leaf, "didChange", shadowed)
+        receive()
+        self.notify(self.leaf, "didClose")
+        receive()
+        self.assertEqual(visible[leaf], [])
 
     def test_open_new_unsaved_module_refreshes_missing_import(self):
         source = self.leaf.read_text()
