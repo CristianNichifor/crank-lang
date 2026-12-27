@@ -51,9 +51,12 @@ either configuration file also rechecks open entries.
 Find references and rename also scan unopened files in the workspace.
 Before reusing a scan, the server compares the source text, the named
 collection roots the importer used and the files selected for its imports.
-This catches a remapped collection, a competing target file or a redirected
-symlink even if the client missed the notification. Keep file watching
-enabled for changes to permissions and pins and to refresh open entries.
+It also checks which target variants supply the module interface and
+revalidates pinned imports against the current lock and source bytes.
+This catches a remapped collection, an incompatible target file, a changed
+line ending in a pinned module or a redirected symlink even if the client
+missed the notification. Keep file watching enabled to refresh open entries
+and detect permission changes.
 
 Open source buffers take precedence over source files on disk. For pinned
 imports the server compares the UTF-8 bytes of the buffer with the saved
