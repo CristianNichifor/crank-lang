@@ -76,11 +76,18 @@ the system libraries of a C input manifest. Explicit link options trigger
 the extra content check before publication. The manifest case covers
 replacement of the selected library with a different file stamp.
 
-This covers a selected path. A newly installed library earlier in the
-driver search order, a missing library with no path to watch, or a change
-to the toolchain itself can still require a new invocation. Shared library
-output remains outside build watch. Keep the legacy native API and its
-tool identity checks.
+If a selected library disappears, watch continues to observe its last path
+even when the driver selects a static archive instead. Restoring the shared
+library triggers a fresh lookup. The driver still chooses each link input.
+
+Watch also tracks the Clang path selected on PATH, its resolved location
+and file metadata. This catches replacement, disappearance and recovery
+without reading the compiler binary on each poll. An executable change
+that preserves all observed metadata, a change to a tool that Clang invokes,
+a previously unseen library or an earlier match in a new search directory
+can still require a new invocation. Building a shared library as the output
+remains outside build watch. Keep the legacy native API and its tool identity
+checks.
 
 ## Contract mapping
 
@@ -138,7 +145,7 @@ the body and then reverts both changes. It compares emitted C symbol names
 and the debugger's function and binding locations against a fresh build.
 The same comparison covers fallback for a cross-module deadline. Release
 builds retain the symbol names and omit the debugger map. The tests cover
-hosted Linux executables. Shared libraries remain outside build watch.
+hosted Linux executables. Shared library outputs remain outside build watch.
 
 The [Linux x86-64 unit run](https://github.com/CristianNichifor/crank-lang/actions/runs/52131080908)
 also exercised foreign bitcode replacement under ThinLTO. This option uses
