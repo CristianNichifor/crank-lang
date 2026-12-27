@@ -117,8 +117,12 @@ fn scan(comptime S: Type, input: mut S, output: ref system.Stream, errors: ref s
                 }
                 if selection.matched { counts.matched += 1 }
                 if selection.raw.len > 0 {
-                    try io.write_stream(output, selection.raw)
-                    try io.write_stream(output, "\n")
+                    // The projection is bounded by the line length. Reuse the
+                    // matching scratch to send it and its LF in one call.
+                    mut row = format.Writer { out: decoded[0..], used: 0 }
+                    try format.bytes(mut row, selection.raw)
+                    try format.byte(mut row, '\n')
+                    try io.write_stream(output, decoded[0..row.used])
                     counts.emitted += 1
                 }
             }

@@ -41,8 +41,9 @@ contain up to 65,535 bytes before its LF, counting any CR. The program
 reports malformed JSON, non-object records and overlong lines on stderr with
 one-based line numbers. It resumes at the following line. The line reader
 and string decoding each use a reusable 64 KiB buffer. JSON validation
-applies the nesting limit of `core:json`. Output is written as each matching
-record is read, and a slow consumer can delay the next read.
+applies the nesting limit of `core:json`. The output value and its newline
+reuse the decoding buffer and are passed to the stream together. A slow
+consumer can delay the next read.
 
 Exit status is 0 for a clean stream, 1 if any records were invalid, or 2 for
 a usage or I/O error. Results already written to stdout can be used after a

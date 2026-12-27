@@ -59,27 +59,43 @@ impl Target for Nothing {
     fn write(self: mut Nothing, host: ref core_host.Host, data: []u8) -> Transfer!void {}
 }
 
+fn read_chunks(comptime S: Type, host: ref core_host.Host, source: mut S, block: mut []u8,
+    consume: ref fn([]u8) -> io_chunks.ConsumeStep(Expanding)) -> Expanding!void where S: Source {
+    let result = io_chunks.read(Expanding, mut block, fn [mut source, ref host](loan) {
+            mut scratch = move loan
+            let count = Source.read(mut source, host, mut scratch.bytes) catch |why| { return io_chunks.ReadStep(Expanding).Failed(why) }
+            return io_chunks.ReadStep(Expanding).Bytes(count)
+        }, consume)
+    match result {
+        option.Option.None {}
+        option.Option.Some(why) { fail why }
+    }
+}
+
 fn compress(comptime S: Type, comptime T: Type, host: ref core_host.Host, source: mut S, target: mut T, level: usize) -> Expanding!void
 where S: Source, T: Target {
     mut heap = system_allocator()
     mut w = try writer.new(mut heap, level)
     mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
     try Target.write(mut target, host, writer.header())
-    while true {
-        let count = try Source.read(mut source, host, mut block)
-        if count == 0 { break }
-        mut at: usize = 0
-        while at < count {
-            at += writer.add(mut w, block[at..count])
-            if writer.is_full(w) {
-                writer.pack(mut w, false)
-                try Target.write(mut target, host, writer.output(w))
-            }
-        }
-    }
+    try read_chunks(host, mut source, mut block, fn [mut w, mut target, ref host](piece) {
+            compress_chunk(mut w, host, mut target, piece) catch |why| { return io_chunks.ConsumeStep(Expanding).Failed(why) }
+            return io_chunks.ConsumeStep(Expanding).More
+    })
     writer.pack(mut w, true)
     try Target.write(mut target, host, writer.output(w))
     try Target.write(mut target, host, writer.trailer(w))
+}
+
+fn compress_chunk(comptime T: Type, w: mut writer.Writer, host: ref core_host.Host, target: mut T, piece: []u8) -> Expanding!void where T: Target {
+    mut at: usize = 0
+    while at < piece.len {
+        at += writer.add(mut w, piece[at..])
+        if writer.is_full(w) {
+            writer.pack(mut w, false)
+            try Target.write(mut target, host, writer.output(w))
+        }
+    }
 }
 
 // Expands source to target. With names each member is listed under the name of the file.
@@ -89,19 +105,11 @@ where S: Source, T: Target {
     mut r = try reader.new(mut heap, wanted.limit)
     mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
     let command = wanted.command
-    let result = io_chunks.read(Expanding, mut block, fn [mut source, ref host](loan) {
-            mut scratch = move loan
-            let count = Source.read(mut source, host, mut scratch.bytes) catch |why| { return io_chunks.ReadStep(Expanding).Failed(why) }
-            return io_chunks.ReadStep(Expanding).Bytes(count)
-        }, fn [mut r, mut target, ref host, copy command, copy file](piece) {
+    try read_chunks(host, mut source, mut block, fn [mut r, mut target, ref host, copy command, copy file](piece) {
             let done = expand_chunk(mut r, host, mut target, command, file, piece) catch |why| { return io_chunks.ConsumeStep(Expanding).Failed(why) }
             if done { return io_chunks.ConsumeStep(Expanding).Done }
             return io_chunks.ConsumeStep(Expanding).More
     })
-    match result {
-        option.Option.None {}
-        option.Option.Some(why) { fail why }
-    }
 }
 
 fn expand_chunk(comptime T: Type, r: mut reader.Reader, host: ref core_host.Host, target: mut T,

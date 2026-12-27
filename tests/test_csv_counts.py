@@ -45,6 +45,12 @@ class CsvCountsTests(unittest.TestCase):
         self.assertEqual(len(data), 1024)
         self.check_backends(data + b'b', 1, b'', b'CSV field')
 
+    def test_record_cr_at_end_of_chunk_needs_lf(self):
+        data = (b'z,' + b'x' * 252 + b'\n') * 4 + b'a,b\r'
+        self.assertEqual(len(data), 1024)
+        self.check_backends(data + b'\n', 0, b'a,1\r\nz,4\r\n')
+        self.check_backends(data, 1, b'', b'expected LF after CSV record CR')
+
     def check_backends(self, data, status, expected, diagnostic=None):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):

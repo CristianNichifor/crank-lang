@@ -57,6 +57,31 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], want)
         self.assertEqual(result.stderr, f"lines=5000 matched={len(want)} emitted={len(want)} errors=0\n".encode())
 
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("prlimit"), "needs Linux prlimit")
+    def test_ten_times_more_input_under_one_address_space_limit(self):
+        # Large records, small outputs. The larger file exceeds the child's address space.
+        path = self.folder / "bounded.jsonl"
+        record = b'{"kind":"ok","id":7,"pad":"' + b"x" * 32768 + b'"}\n'
+        command = ["prlimit", "--as=25165824:25165824", "--", self.program, "kind", "ok", "id", path]
+        for rows in (100, 1000):
+            with self.subTest(rows=rows):
+                with path.open("wb") as stream:
+                    for _ in range(rows):
+                        stream.write(record)
+                result = subprocess.run(command, cwd=self.folder, capture_output=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b"7\n" * rows)
+                self.assertEqual(result.stderr, f"lines={rows} matched={rows} emitted={rows} errors=0\n".encode())
+
+    def test_maximum_record_projects_a_complete_line(self):
+        prefix = b'{"kind":"ok","id":'
+        raw = b'"' + b"x" * (65535 - len(prefix) - 3) + b'"'
+        data = prefix + raw + b"}"
+        self.assertEqual(len(data), 65535)
+        result = self.invoke("kind", "ok", "id", data=data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, raw + b"\n")
+
     def test_file_ignores_stdin(self):
         path = self.folder / "input file.jsonl"
         path.write_bytes(b'{"kind":"ok","id":"a\\nvalue"}\n')
