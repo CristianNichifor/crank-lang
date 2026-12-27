@@ -4,8 +4,8 @@ Use the same lowered-module and C caches as incremental watch. The benchmark
 compares complete entries (including tests) with the stable fresh compiler.
 Only successful module requests advance the published store.
 """
-from copy import copy
-from dataclasses import dataclass
+from copy import copy, deepcopy
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from crank_lang.backends.c.backend import CBackend
@@ -34,7 +34,7 @@ def _stage(previous, entry):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ModuleEditCompilation(CEmission):
-    """C bundle and the joined, read-only module IR used to generate it."""
+    """C bundle and the joined module IR used to generate it."""
 
     ir: ProgramIR
 
@@ -67,13 +67,13 @@ class ModuleEditSession:
         """Return the complete C bundle."""
         return self._request(entry, profile=profile, result_kind="emit")
 
-    def compile(self, entry, *, profile="hosted"):
-        """Return the complete C bundle and its read-only IR."""
-        return self._request(entry, profile=profile, result_kind="compile")
+    def compile(self, entry, *, profile="hosted", owned_ir=False):
+        """Return the complete C bundle and its IR. Request owned_ir before mutating it."""
+        return self._request(entry, profile=profile, result_kind="compile", owned_ir=owned_ir)
 
-    def lower(self, entry):
-        """Return the read-only IR without running C emission."""
-        return self._request(entry, profile=None, result_kind="lower")
+    def lower(self, entry, *, owned_ir=False):
+        """Skip C emission. The IR is read-only unless owned_ir is set."""
+        return self._request(entry, profile=None, result_kind="lower", owned_ir=owned_ir)
 
     def verify_ir(self, ir):
         """Check the supplied joined IR against the module compiler's clean-build oracle."""
@@ -81,7 +81,7 @@ class ModuleEditSession:
             raise RuntimeError("Module IR verification requires a successful module request")
         return program_join.verify(self._store, ir)
 
-    def _request(self, entry, *, profile, result_kind):
+    def _request(self, entry, *, profile, result_kind, owned_ir=False):
         self._module_succeeded = False
         self.stats = {"fallback": None, "checked": 0, "reused": 0}
         entry = Path(entry).resolve()
@@ -93,6 +93,13 @@ class ModuleEditSession:
             reason = str(error) or type(error).__name__
         else:
             if result is not None:
+                # Joined trees share nodes with retained modules. Detach before
+                # publishing so a failed copy cannot advance the session.
+                if owned_ir:
+                    if result_kind == "compile":
+                        result = replace(result, ir=deepcopy(result.ir))
+                    else:
+                        result = deepcopy(result)
                 store.keep_reached()
                 checked = len(store.rechecked)
                 self.stats.update(checked=checked, reused=len(store.modules) - checked)
