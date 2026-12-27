@@ -26,9 +26,7 @@ def _stage(previous, entry):
         setattr(store, name, getattr(previous, name).copy())
     store.keep_lowered = copy(previous.keep_lowered)
     store.keep_lowered.under = previous.keep_lowered.under.copy()
-    # The emitter lazily fills a digest slot when a function changes.
-    held = store.keep_lowered.c = copy(previous.keep_lowered.c)
-    held.digests = {key: copy(row) for key, row in held.digests.items()}
+    # Emission replaces the C cache and shares immutable digest rows.
     return store
 
 
