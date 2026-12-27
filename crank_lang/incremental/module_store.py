@@ -266,11 +266,22 @@ class ModuleStore:
         for path in known.direct:
             if path not in self.modules and path not in self.texts and not self.exists(path): return False
             self.module(path)
-        reach = tuple(dict.fromkeys(below for path in known.direct for below in (*self.modules[path].reach, path)))
-        if reach != known.reach: return False
+        # The ordered union depends only on the direct paths and their
+        # reach tuples. Rebuild it when one of those tuples changes or
+        # when reading a module without this information from disk.
+        direct_reach = tuple(self.modules[path].reach for path in known.direct)
+        if direct_reach != known.direct_reach:
+            reach = tuple(dict.fromkeys(below for path in known.direct for below in (*self.modules[path].reach, path)))
+            if reach != known.reach: return False
+            known.direct_reach = direct_reach
         # A warning in a copy of a generic function has its place in the file of that function.
         if any(self.texts[path] != text for path, text in known.warned.items()): return False
-        return all(known.reads_the_same(path, self.modules[path]) for path in reach)
+        # Even with identical reach, any transitive dependency may have
+        # been checked again and supplied different declarations.
+        for path in known.reach:
+            current = self.modules[path]
+            if known.used[path] is not current and not known.reads_the_same(path, current): return False
+        return True
 
     def _check(self, path):
         program = self.parsed.pop(path, None) or self._parse(path)

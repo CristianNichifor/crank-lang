@@ -77,6 +77,10 @@ _BY_DECLARATION = frozenset({"type_operands", "runtime_arity", "type_spellings"}
 class CheckedModule(PlainData):
     """A module without a fault."""
 
+    # The immutable reach tuples whose ordered union gave reach. A module
+    # loaded from disk or a worker establishes this on its first comparison.
+    direct_reach = None
+
     def __init__(self, path, source, spellings, targets):
         self.path, self.source = path, source   # source is a digest
         self.spellings, self.targets = spellings, targets  # its imports as written, with their tokens, and their files
@@ -202,6 +206,7 @@ class CheckedModule(PlainData):
         self.reach, self.named = tuple(unit.adopted), frozenset(unit.named)
         self.direct = tuple(dict.fromkeys(held for held in unit.asked if held != path))
         self.used = dict(unit.adopted)
+        self.direct_reach = tuple(self.used[path].reach for path in self.direct)
         self.items = {held.path: unit.taken & held.forms.keys() for held in unit.adopted.values()}
 
     def facts_of(self, name):
