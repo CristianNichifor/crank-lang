@@ -1,5 +1,8 @@
 """Small deterministic tests for the full-scan benchmark harness."""
 
+import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,7 +35,7 @@ class ScanBenchmarkTests(unittest.TestCase):
             initial = measure_scan.sha256(fixture)
             expected = folder / "expected.out"
             expected.write_bytes(b"key\tvalue\n")
-            command = [sys.executable, "-c", "print('key\\tvalue')"]
+            command = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'key\\tvalue\\n')"]
             self.assertGreater(measure_scan.run_scan(command, folder, expected, fixture, initial), 0)
             for code in ("print('wrong')", "print('key\\tvalue\\nextra')", "pass"):
                 with self.subTest(code=code), self.assertRaisesRegex(RuntimeError, "stdout"):
@@ -40,6 +43,23 @@ class ScanBenchmarkTests(unittest.TestCase):
             command[2] += "; open('fixture.db', 'wb').write(b'changed')"
             with self.assertRaisesRegex(RuntimeError, "fixture contents changed"):
                 measure_scan.run_scan(command, folder, expected, fixture, initial)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("clang"), "native Linux scan comparison")
+    def test_compacted_multi_leaf_scan_matches_the_model(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch) / "scan"
+            run = subprocess.run(
+                [sys.executable, measure_scan.__file__, folder, "4096", "--runs", "1"],
+                capture_output=True, timeout=180,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual(report["fixture_sha256"], measure_scan.sha256(folder / "fixture.db"))
+            self.assertGreater(report["fixture_bytes"], 4096 * 4)
+            self.assertEqual(set(report["results"]), {"crank", "c_checked"})
+            for result in report["results"].values():
+                self.assertEqual(len(result["wall_ns"]), 1)
+            measure_scan.verify_output(folder / "scan.out", folder / "expected.out", "scan")
 
     def test_wall_and_counter_samples_are_separate_and_alternate(self):
         calls = []

@@ -54,7 +54,7 @@ def verify_output(actual, expected, label):
 
 def run_scan(command, folder, expected, fixture, fixture_hash, counter=None):
     """Time direct child execution, or collect events in a separate invocation."""
-    output = folder / "scan.out"
+    output = folder / ("counted.out" if counter else "scan.out")
     figures = folder / "scan.events"
     invocation = [counter, figures, *command] if counter else command
     with output.open("wb") as sink:
@@ -144,7 +144,7 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("keys", nargs="?", type=positive, default=1_000_000)
     parser.add_argument("--memory", type=positive, default=32,
-                        help="Crank batch and C scan memory budget in MiB (1 to 32)")
+                        help="Crank batch memory budget in MiB (1 to 32)")
     parser.add_argument("--runs", type=positive, default=5, help="measured runs per reader")
     parser.add_argument("--wasm", action="store_true", help="also measure Wasm scan readers")
     args = parser.parse_args()
@@ -183,8 +183,8 @@ def main():
         "keys": args.keys,
         "seed": 1,
         "fixture_build": "Crank release batch, then compact",
-        "batch_and_c_scan_memory_mib": args.memory,
-        "crank_scan_memory_kib": 256,
+        "batch_memory_mib": args.memory,
+        "scan_pager_budget_kib": 256,
         "runs_per_reader": args.runs,
         "warmups_per_reader": 1,
         "fixture_bytes": fixture.stat().st_size,
