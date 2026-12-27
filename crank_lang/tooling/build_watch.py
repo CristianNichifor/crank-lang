@@ -37,6 +37,7 @@ class Rounds(Watch):
         super().__init__(check, publish, **options)
         self.incremental = incremental
         self.used_incremental = False
+        self.foreign_inputs = False
         self.headers = {}  # foreign headers -> what they include, as last known
 
     stored = property(lambda self: self)  # Watch.round hands it to the command
@@ -45,7 +46,9 @@ class Rounds(Watch):
         """The files beside the sources that this build reads. Called at the start of each round."""
         self.used_incremental = False
         self.files.any_save = False
-        for path in (*args.foreign_object, *args.foreign_bitcode, *args.foreign_header, *self._included(args.foreign_header)): asked(os.path.abspath(path))
+        inputs = (*args.foreign_object, *args.foreign_bitcode, *args.foreign_header, *self._included(args.foreign_header))
+        self.foreign_inputs = bool(inputs)
+        for path in inputs: asked(os.path.abspath(path))
         if args.profile == "freestanding": raise ValueError("--watch builds a hosted program, and crank.toml asks for the profile freestanding")
 
     def lowered(self, args, compiler_jobs):
@@ -88,7 +91,9 @@ class Rounds(Watch):
         return ir
 
     def changed_during_round(self):
-        return super().changed_during_round(read=self.used_incremental)
+        # Foreign inputs force ordinary lowering. An equal stamp can still
+        # hide a replacement between staging a link input and publication.
+        return super().changed_during_round(read=self.used_incremental or self.foreign_inputs)
 
     def _included(self, headers):
         """What the headers include, system headers left out. While Clang cannot tell, what it said last."""

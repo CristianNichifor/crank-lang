@@ -31,6 +31,21 @@ The strict worker tests exercise both launchers and verify that lowering,
 compiling and re-emitting a module can finish without importing any of the
 three legacy session implementations. Legacy benchmark arms still use them.
 
+## Publication after an interrupted request
+
+`test_module_emission_isolation.py` compares a repaired emission with a
+fresh compiler. A failed emission leaves the previous function digests
+unchanged. If a newer check starts, the earlier emission cannot publish
+its kept fragments, even when the new check fails. This covers sequential
+requests that supersede one another. It does not establish thread safety.
+
+Native watch also rereads watched inputs before publishing builds with
+foreign objects, bitcode or headers. The extra reads cover replacements
+that preserve timestamps and sizes while the linker is working. The
+Linux link regression in `test_build_watch.py` checks the prior executable
+and receipt after interruption and compares repaired output with a fresh
+build. This leaves the ordinary lowering fallback for foreign inputs in place.
+
 ## Contract mapping
 
 | Legacy evidence in `tests/` | Module evidence | Remaining coverage |

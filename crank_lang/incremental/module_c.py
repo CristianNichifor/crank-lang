@@ -52,7 +52,7 @@ class KeptC:
         # emitted_c keeps the names that a text refers to under the whole text, the runtime's included. Here they are
         # beside the fragment, valid for the C names of `named`: the text itself is held once, and packed.
         self.named, self.names = None, {}
-        self.digests = {}  # id of a kept function -> [that function, (its number, False), the walk of its content]; it holds the function, so the id is its own
+        self.digests = {}  # id of a kept function -> (that function, (its number, False), the walk of its content); it holds the function, so the id is its own
         self.emitted = ()  # (file, function) of each body that the last request emitted
 
 
@@ -85,11 +85,12 @@ class _Contents(_FunctionContents):
         """The entry of a function that a module holds now. One of a module that was lowered again keeps the number of
         the function of that name before it when their contents are equal: then one module is walked, and what read it stays."""
         before = self.named.get(function.value)
-        if before is None: return [function, (next(_SERIAL), False), _UNKNOWN]
-        if before[2] is _UNKNOWN: before[2] = _content(_declaration_content(before[0]))
+        if before is None: return function, (next(_SERIAL), False), _UNKNOWN
+        # The previous generation may still be published if this request fails.
+        previous = _content(_declaration_content(before[0])) if before[2] is _UNKNOWN else before[2]
         walk = _content(_declaration_content(function))
-        same = walk is not None and walk == before[2] or "content" in FORGET
-        return [function, before[1] if same else (next(_SERIAL), False), walk]
+        same = walk is not None and walk == previous or "content" in FORGET
+        return function, before[1] if same else (next(_SERIAL), False), walk
 
 
 # What a text reads of the program besides the functions themselves, each under (kind, name of a function):
@@ -362,6 +363,8 @@ class Emission:
 
     def __init__(self, store, ir):
         self.store, self.ir = store, ir
+        # Each check starts a new sources dictionary, even if it fails before emission.
+        self.sources = store.sources
         self.held = getattr(store.keep_lowered, "c", None)
         if self.held is None: self.held = KeptC()  # a clean emission of the joined program
         self.transaction = _EmissionTransaction()
@@ -386,7 +389,7 @@ class Emission:
             result = CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry,
                                recorder.hits, recorder.emitted)
             if verified: verify(store, result, backend.profile, ir, digests)
-            if getattr(store.keep_lowered, "c", None) is held:
+            if store.sources is self.sources and getattr(store.keep_lowered, "c", None) is held:
                 kept = KeptC()
                 texts, (kept.named, found) = recorder.texts, transaction.staged_references
                 for key, fragment in recorder.staged.items():
@@ -464,11 +467,12 @@ def verify(store, result, profile="hosted", ir=None, digests=None):
     emitted without kept text gives this bundle; and so does a clean build of the files."""
     if ir is None: ir = program_join.join(store)
     if digests is None: digests = getattr(store.keep_lowered, "c", KeptC()).digests
+    verified = {}
     for name, function in ir.functions.items():
         known = digests.get(id(function))
         if known is None or known[0] is not function or len(known) != 3: continue
         walk = _content(_declaration_content(function))
-        if known[2] is _UNKNOWN: known[2] = walk  # from here on a later verify() finds a write
+        if known[2] is _UNKNOWN: verified[id(function)] = function, known[1], walk
         elif known[2] != walk:
             raise RuntimeError(f"compiler error: the kept content of {name} in {function.token.file} is not its content: a kept function was written into")
     backend = CBackend(ir, profile=profile)
@@ -481,6 +485,8 @@ def verify(store, result, profile="hosted", ir=None, digests=None):
         if part.startswith("unit "): where = f"module {part[5:]}"
         else: where = _function_at(result, other, ir, backend) or "the program"
         raise RuntimeError(f"compiler error: the C text with kept parts is not that {how}: {where}: {part}: {detail}")
+    # Record the baseline for detecting writes only after both comparisons pass.
+    digests.update(verified)
     return result
 
 
