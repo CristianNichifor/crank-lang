@@ -12,7 +12,7 @@ error Problem { Invalid = "expected an array of signed 32-bit integers" }
 // represented an i32, the running total would fit in an i64.
 fn sum(data: []u8) -> Problem!i64 {
     if data.len > 4096 { fail Problem.Invalid }
-    let entries = json.children(data) catch |why| { fail Problem.Invalid }
+    let entries = json.children(data) catch fail Problem.Invalid
     for byte in data {
         if byte == 32 or byte == 9 or byte == 10 or byte == 13 { continue }
         if byte != '[' { fail Problem.Invalid }
@@ -20,7 +20,7 @@ fn sum(data: []u8) -> Problem!i64 {
     }
     mut total: i64 = 0
     for entry in entries {
-        let n = parse.value(i32, entry.value.raw) catch |why| { fail Problem.Invalid }
+        let n = parse.value(i32, entry.value.raw) catch fail Problem.Invalid
         total += n as i64
     }
     return total
@@ -149,17 +149,17 @@ fn serve(conn: mut net.Connection) -> Service!void {
 }
 
 fn main(system: host.Host) -> i32 {
-    mut conn = net.take(move system) catch |why| { return 77 }
+    mut conn = net.take(move system) catch return 77
     serve(mut conn) catch |why| {
         net.discard(move conn)
         return 2
     }
-    net.close(move conn) catch |why| { return 3 }
+    net.close(move conn) catch return 3
     return 0
 }
 
 fn accepted(head: []u8) -> bool {
-    let req = request(head) catch |why| { return false }
+    let req = request(head) catch return false
     return true
 }
 
