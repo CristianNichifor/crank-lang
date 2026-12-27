@@ -163,6 +163,14 @@ when reusing a single instance.
   sort declaration alone cannot distinguish the two comparator directions
   in `tests/test_module_fixture_parity.py` or detect a missing capture.
 
+Run `python3 -m tools.profiling.trace_kv_specialization` from the repository
+root to observe these inputs on fresh module checks. The JSON report pairs
+imported declarations with the arena summaries read by concrete instances.
+It also records the caller's closure body, capture modes and resolved types
+when available. Compare the baseline with an unrelated edit, reversed
+comparator, missing capture and restored source. This probe covers those two
+paths only. It does not record every input to specialization.
+
 Whole-module checking compares imported facts via `facts_of` and rechecks
 the changed caller. Keep that behavior. Before reopening per-instance reuse,
 show how a single instance records both imported facts and caller inputs,
