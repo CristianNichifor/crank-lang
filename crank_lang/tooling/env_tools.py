@@ -8,6 +8,19 @@ import sys
 from crank_lang.tooling import version_info
 
 
+def _banner_ready(stream):
+    """The version process exited, but a descendant may still hold its stdout."""
+    if sys.platform == "win32":
+        import _winapi
+        import msvcrt
+        available, _ = _winapi.PeekNamedPipe(msvcrt.get_osfhandle(stream.fileno()), 0)
+        return bool(available)
+    import selectors
+    with selectors.DefaultSelector() as selector:
+        selector.register(stream, selectors.EVENT_READ)
+        return bool(selector.select(0))
+
+
 def _version(path):
     """First nonempty line from a short version query, if available."""
     try:
@@ -20,6 +33,8 @@ def _version(path):
                     return None
             except subprocess.TimeoutExpired:
                 process.kill()
+                return None
+            if not _banner_ready(process.stdout):
                 return None
             banner = process.stdout.read1(4096).decode("utf-8", errors="replace")
     except OSError:

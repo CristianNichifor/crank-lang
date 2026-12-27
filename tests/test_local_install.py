@@ -252,6 +252,49 @@ print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in so
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b'x i32 = 3', result.stderr)
 
+    def check_member_environment(self, root, moved, env):
+        """Inspect the same workspace from the checkout and its relocated installation."""
+        tools = self.root / 'host tools'
+        tools.mkdir()
+        expected_node = {'path': None, 'version': None}
+        if os.name == 'posix':
+            node = tools / 'node'
+            node.write_text('#!/bin/sh\n[ "$1" = --version ] || exit 1\necho "test node"\n')
+            node.chmod(0o755)
+            expected_node = {'path': str(node), 'version': 'test node'}
+        member = root / 'right'
+
+        def snapshot():
+            return {p: (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                    for p in root.rglob('*')}
+
+        before = snapshot()
+        reports = []
+        for tool, source in ((install.ROOT, 'checkout'), (moved, 'install')):
+            def inspect(*args):
+                run = subprocess.run([sys.executable, tool / 'crank', *args, '--json'],
+                                     cwd=member / 'src', env=dict(env, PATH=str(tools)),
+                                     capture_output=True, timeout=30)
+                self.assertEqual(run.returncode, 0, (args, run.stderr))
+                return json.loads(run.stdout)
+
+            data = inspect('env', '--target', 'native', '--collection', 'shared=../../left')
+            # The installer archives HEAD. Uncommitted core edits may change the checkout digest.
+            version = data.pop('toolchain')
+            self.assertEqual(version, inspect('version'))
+            self.assertEqual(version['source'], source)
+            self.assertEqual(version['revision'], (moved / 'REVISION').read_text().strip())
+            self.assertEqual(snapshot(), before)
+            reports.append(data)
+        self.assertEqual(reports[0], reports[1])
+        self.assertEqual(data['manifest'], str(member / 'crank.toml'))
+        self.assertEqual(data['entry'], str(member / 'src/app.crk'))
+        self.assertEqual(data['collections'], {'project': str(member), 'shared': str(root / 'left')})
+        self.assertEqual((data['profile'], data['memory_limit']), ('bounded', 2 << 20))
+        self.assertEqual(data['sources']['memory_limit'], 'target.native')
+        self.assertEqual(data['tools']['node'], expected_node)
+        self.assertEqual(data['tools']['clang'], {'path': None, 'version': None})
+
     @unittest.skipUnless((install.ROOT / '.git').exists(), 'installer uses the current commit')
     def test_installed_workspace_uses_member_entries_and_native_limits(self):
         install.install(self.dest)
@@ -285,6 +328,7 @@ print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in so
             self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
             return result.stdout
 
+        self.check_member_environment(root, moved, env)
         workspace('check')
         self.assertEqual(workspace('run').splitlines(), ['1', '2'])
         workspace('test')
