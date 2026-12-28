@@ -2,7 +2,7 @@
 
 Status: built.
 
-- E214 applies in imported modules. A public type with `Cleanup` can hold
+- Built: E214 applies in imported modules. A public type with `Cleanup` can hold
   private C pointer fields (#335).
 - The [guide](../reference/c-interop.md#keeping-a-parent-open-until-a-child-closes)
   and [native example](../../tests/native-c-interop/handles/main.crk) use a shared
