@@ -1350,14 +1350,7 @@ class CBackend(NativeBoundsFacts):
         return f"{signature}\n{self.atomic_guard}\n{{ {atomic} }}\n#else\n{plain}\n#endif"
     def reaches_itself(self, fn):
         # GCC rejects always_inline on any call cycle, mutual recursion included.
-        functions, name = self.ir.functions, fn.value
-        seen, stack = set(), [name]
-        while stack:
-            for callee in self.linkage_facts(functions[stack.pop()])[2]:
-                if callee == name: return True
-                if callee in functions and callee not in seen:
-                    seen.add(callee); stack.append(callee)
-        return False
+        return self.cycle_member(fn.value)
     def function_shape(self, fn):
         """The IR node count of a function and the names its call nodes name.
 
@@ -1516,19 +1509,23 @@ class CBackend(NativeBoundsFacts):
     def function_callers(self):
         """Callee name -> names of the functions whose bodies call it."""
         return self.call_graph()[0]
+    @cached_property
+    def mutual_recursion(self):
+        """Share one component walk across linkage and stack-size queries."""
+        from crank_lang.semantics.arena_provenance import scc_order
+
+        # A cycle cannot pass through a root with no callers or a leaf
+        # with no callees. Keep only the edges between remaining functions.
+        callers, callees = self.call_graph()
+        candidates = callers.keys() & callees.keys()
+        graph = {name: children & candidates for name, children in callees.items() if name in candidates}
+        return frozenset(name for group in scc_order(graph, graph) if len(group) > 1 for name in group)
+
     def cycle_member(self, name):
-        """Whether `name` reaches itself through calls, as reaches_itself."""
-        cache = self.__dict__.setdefault("_cycle_member", {})
-        if name not in cache:
-            callees = self.call_graph()[1]
-            seen, stack = set(), list(callees.get(name, ()))
-            while stack and name not in seen:
-                callee = stack.pop()
-                if callee not in seen:
-                    seen.add(callee)
-                    stack.extend(callees.get(callee, ()))
-            cache[name] = name in seen
-        return cache[name]
+        """Whether a nonempty call path returns to name."""
+        callers, callees = self.call_graph()
+        if name not in callers or name not in callees: return False
+        return name in callees[name] or name in self.mutual_recursion
     SMALL_LEAF_NODES = 32
     def small_fallible_leaf(self, fn):
         """A fallible function calling no program function, with a small body."""
