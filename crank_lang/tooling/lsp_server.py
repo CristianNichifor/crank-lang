@@ -795,6 +795,7 @@ class Server:
         # One repeatedly affected unopened importer, separate from edited entries.
         from crank_lang.tooling.lsp_index import ReferenceStore
         self.reference_stores = Stores(min(1, stores), ReferenceStore, parse_cache=self.parse_cache)
+        self.navigated_import = None  # most recent cross-document references request
         self.superseded = None       # says whether the analysis under way is not needed any more
         self.uncollected = 0         # checks and analyses since the last collection of a session, see run
         self.encoding = "utf-16"
@@ -1032,12 +1033,12 @@ class Server:
             item["data"] = {"replacement": issue["replacement"]}
         return item
 
-    def _update_diagnostics(self, path, targets, *, saved=False, can_start_store=None, opening=False):
+    def _update_diagnostics(self, path, targets, *, saved=False, can_start_store=None, opening=False, first_factory=None):
         # The documentation of items is checked with the symbols of the full analysis.
         checked = None
         if not self.check_item_docs:
             make = can_start_store is not None and path not in self.stores.held and can_start_store()
-            checked = self.stores.check(path, self.documents, make, saved)
+            checked = self.stores.check(path, self.documents, make, saved, first_factory=first_factory)
         if checked is not None:
             self.count_garbage()
             later = self.analyses[path] = Later(path, *checked, self._finish, saved)
@@ -1157,6 +1158,8 @@ class Server:
                 for start, end, _, site in items:
                     if site == target and (include or (file, start, end) != target):
                         found.setdefault((file, start, end), other)
+        if scan_workspace and target[0] != path:
+            self.navigated_import = path, target[0]
         return [self._location(owner, *span) for span, owner in sorted(found.items(), key=lambda item: item[0])]
 
     def _consistent_analyses(self, analysis, declaring_file):
@@ -1201,8 +1204,7 @@ class Server:
         later = Later(path, *checked, ordinary, False)
         later.checks = self.count_garbage
         later.stop = lambda: self.superseded is not None and self.superseded()
-        try: result = later.analysis()
-        finally: checked[1].captured.clear()
+        result = later.analysis()
         if later.whole:
             stores.held.pop(path, None)
             self.scanned[path] = result
@@ -1420,7 +1422,7 @@ class Server:
         from .lsp_extract_function import function_actions
         from .lsp_imports import auto_import_actions
         from .lsp_match import match_actions
-        from .lsp_argument import argument_actions
+        from .lsp_call import call_actions
         from .lsp_trait import trait_actions
 
         only = (params.get("context") or {}).get("only")
@@ -1445,7 +1447,7 @@ class Server:
                             "edit": {"changes": {uri: [{"range": diagnostic["range"], "newText": replacement}]}}})
         actions.extend(auto_import_actions(self, params))
         actions.extend(match_actions(self, params))
-        actions.extend(argument_actions(self, params))
+        actions.extend(call_actions(self, params))
         actions.extend(trait_actions(self, params))
         return actions
 
@@ -1872,6 +1874,13 @@ class Server:
 
         typed: after an edit in a buffer, which will not be the last one, so the entries get stores."""
         self.stores.refresh += 1
+        # Only one recently navigated open importer can benefit from
+        # collecting spans during a cold check. Drop unclaimed spans before
+        # another refresh, even if a different document changed.
+        navigation, self.navigated_import = self.navigated_import, None
+        for store, _ in self.stores.held.values():
+            if hasattr(store, "captured"):
+                store.captured.clear()
         # A newly created target variant or a changed manifest can change
         # resolution without modifying any previously loaded source.
         if rediscover:
@@ -1909,7 +1918,12 @@ class Server:
                 # Completion may retain a broken document's previous index,
                 # but it must never retain a superseded imported interface.
                 self.last_good.pop(entry, None)
-                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening)
+                first_factory = None
+                if typed and navigation and navigation[0] == entry and navigation[1] in changed:
+                    from crank_lang.tooling.lsp_index import FirstEditStore
+                    first_factory = FirstEditStore
+                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening,
+                                         first_factory=first_factory)
         self._publish_targets(targets)
 
     def handle(self, message):

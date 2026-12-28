@@ -76,6 +76,13 @@ element type. A read-only slice borrows the storage without copying it.
 Keep passing the name alone when the compiler already knows the element
 type and accepts the array directly.
 
+**Propagate call error with try** inserts `try` before an unhandled call
+(E151) or a call whose result needs unwrapping (E103). For example,
+`let n: i32 = load()` becomes `let n: i32 = try load()`. The enclosing
+function must already accept the error. Choose this edit when the caller
+should receive the failure. Write a `catch` handler yourself to recover
+locally or add context.
+
 The server checks the proposed edit in memory with the open buffers.
 It withholds the fix if the check cannot finish or any errors remain.
 For example, a `let` binding is immutable, and a view used after the call
