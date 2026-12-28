@@ -9,6 +9,8 @@ import "core:io"
 import "core:path"
 import "pages:changes"
 import "pages:layout"
+import "store_cli:csv_input"
+import "store_cli:csv_output"
 import "store_cli:input"
 import "store_cli:options"
 import "store_cli:output"
@@ -26,6 +28,8 @@ import "store:tables" as all_tables
 error Failure {
     include core_host.Error,
     include failure.Error,
+    include csv_input.Error,
+    include csv_output.Error,
     include input.Error,
     include options.Error,
     include output.Error,
@@ -94,6 +98,7 @@ fn read(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options)
         options.Command.Count { table, range } { try count(host, mut heap, mut p, mut c, state, table, range, mut out) }
         options.Command.Lookup { table } { if !try lookup(host, mut heap, mut p, mut c, state, table, mut out) { status = 1 } }
         options.Command.Tables { try list(host, mut heap, mut p, mut c, state, mut out) }
+        options.Command.ExportCsv { table } { try export_csv(host, mut heap, mut p, mut c, state, table, mut out) }
         options.Command.Dump { try dump(host, mut heap, mut p, mut c, state, mut out) }
         options.Command.Check { try check(host, mut heap, mut p, c, state, mut out) }
         _ {}
@@ -187,6 +192,19 @@ fn list(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: 
     }
 }
 
+// Merge pending changes with stored keys in byte order, as dump does.
+fn export_csv(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, out: mut output.Output) -> Failure!void {
+    try changes.sort(mut c, mut space)
+    let root = try fold.table_root(mut space, mut p, state.tables, table)
+    mut s = try cursor.scan(mut space, mut p, root, c, changes.group_of(c, table), "")
+    mut value = try buffer.reserve(u8, mut space, 0)
+    while try cursor.next_key(mut s, mut p, c) {
+        buffer.truncate(mut value, 0)
+        try cursor.append_value(s, mut p, c, mut value)
+        try csv_output.row(host.stdout, mut out, cursor.scan_key(s, c), value)
+    }
+}
+
 // All tables as the lines of a batch that makes them again.
 fn dump(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, out: mut output.Output) -> Failure!void {
     try changes.sort(mut c, mut space)
@@ -241,7 +259,7 @@ fn change(host: ref core_host.Host, at: ref path.Path, asked: ref options.Option
             return try dir.publish_file(host.files, made, at, move file, dir.Publication.SyncParentIfSupported)
         }
         options.Command.Change(options.Change.Put { table: _, key: _, value: _ }) { try make(host, at) }
-        options.Command.Batch { try make(host, at) }
+        options.Command.Batch, options.Command.ImportCsv { table: _ } { try make(host, at) }
         _ {}
     }
     return try write(host, at, asked)
@@ -292,7 +310,7 @@ fn write(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options
     match borrow asked.command {
         options.Command.Change(wanted) { try add(mut c, wanted) }
         _ {
-            batch(host, mut heap, mut w, mut p, mut c) catch |why| {
+            batch(host, mut heap, mut w, mut p, mut c, asked.command) catch |why| {
                 try journal.undo(mut w, mut p)
                 fail why
             }
@@ -303,7 +321,7 @@ fn write(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options
 
 fn is_batch(asked: ref options.Options) -> bool {
     match borrow asked.command {
-        options.Command.Batch { return true }
+        options.Command.Batch, options.Command.ImportCsv { table: _ } { return true }
         _ { return false }
     }
 }
@@ -324,8 +342,19 @@ fn add(c: mut changes.Changes, wanted: ref options.Change) -> Failure!void {
 
 fn read_change(line: []u8) -> Failure!options.Change { return try options.from_line(line) }
 
-// All lines of the input are one change. The first wrong one ends it, and nothing is kept.
-fn batch(host: ref core_host.Host, space: mut Allocator, w: mut journal.Writer, p: mut pagers.Pager, c: mut changes.Changes) -> Failure!void {
+// Both input formats use one transaction, even if make_room writes pages before EOF.
+fn batch(host: ref core_host.Host, space: mut Allocator, w: mut journal.Writer, p: mut pagers.Pager, c: mut changes.Changes, command: ref options.Command) -> Failure!void {
+    match borrow command {
+        options.Command.ImportCsv { table } {
+            mut rows = try csv_input.new(mut space)
+            while try csv_input.next_or_report(mut rows, host, "table_store: ") {
+                try changes.put(mut c, table, csv_input.key(rows), csv_input.value(rows))
+                try journal.make_room(mut space, mut w, mut p, mut c)
+            }
+            return
+        }
+        _ {}
+    }
     mut lines = try input.new(mut space)
     while try input.next(mut lines, host.stdin) {
         let wanted = read_change(input.line(lines)) catch |why| {
@@ -344,7 +373,7 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
     let at = try path.parse(mut heap, asked.file)
     match borrow asked.command {
         options.Command.Change(_) { try change(host, at, asked) }
-        options.Command.Batch { try change(host, at, asked) }
+        options.Command.Batch, options.Command.ImportCsv { table: _ } { try change(host, at, asked) }
         options.Command.Compact { try change(host, at, asked) }
         _ { return try read(host, at, asked) }
     }
@@ -354,6 +383,7 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
 // 0 when all went well, 1 when a key or a table was not there, 2 when the program stopped.
 fn main(host: core_host.Host) -> Failure!i32 {
     return run(host) catch |why| {
+        if why == Failure.CsvReported { return 2 }
         try complain(host, 0, why)
         if why == Failure.NoSuchKey or why == Failure.NoSuchTable { return 1 }
         return 2

@@ -32,6 +32,16 @@ test "check takes only the file and command" {
     assert(sqlite_usage("store.db\0check\0--limit\02\0"))
 }
 
+test "import-csv requires one table" {
+    let chosen = try options.parse_sqlite(view("store.db\0import-csv\0fruit\0"))
+    match borrow chosen.command {
+        options.Command.ImportCsv { table } { assert(table == "fruit") }
+        _ { assert(false) }
+    }
+    assert(sqlite_usage("store.db\0import-csv\0"))
+    assert(sqlite_usage("store.db\0import-csv\0fruit\0other\0"))
+}
+
 test "compact and the memory flag stay specific to table_store" {
     assert(sqlite_usage("store.db\0compact\0"))
     assert(sqlite_usage("--memory\04\0store.db\0check\0"))

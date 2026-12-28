@@ -1,0 +1,69 @@
+// Exercise both portable parsers and the shared reader without linking a store.
+import "core:host"
+import "core:io"
+import "store_cli:csv_input"
+import "store_cli:options"
+
+fn rejects(args: []u8, sqlite: bool, expected: options.Error) -> bool {
+    if sqlite {
+        let parsed = options.parse_sqlite(args) catch |why| { return why == expected }
+    } else {
+        let parsed = options.parse(args) catch |why| { return why == expected }
+    }
+    return false
+}
+
+fn check_commands() -> options.Error!void {
+    let a = try options.parse(view("--memory\04\0store.db\0import-csv\0spring fruit\0"))
+    assert_equal(a.memory, 4194304)
+    assert(a.file == "store.db")
+    match borrow a.command {
+        options.Command.ImportCsv { table } { assert(table == "spring fruit") }
+        _ { assert(false) }
+    }
+    let b = try options.parse_sqlite(view("store.db\0import-csv\0spring fruit\0"))
+    match borrow b.command {
+        options.Command.ImportCsv { table } { assert(table == "spring fruit") }
+        _ { assert(false) }
+    }
+    assert(rejects("s\0import-csv\0", false, options.Error.Usage))
+    assert(rejects("s\0import-csv\0t\0extra\0", false, options.Error.Usage))
+    assert(rejects("s\0import-csv\0", true, options.Error.SqliteUsage))
+    assert(rejects("s\0import-csv\0t\0extra\0", true, options.Error.SqliteUsage))
+    assert(rejects("--memory\04\0s\0import-csv\0t\0", true, options.Error.SqliteUsage))
+    assert(rejects("s\0import-csv\0\0", false, options.Error.BadTable))
+    assert(rejects("s\0import-csv\0bad\tname\0", true, options.Error.BadTable))
+
+    // Existing batch syntax stays tab-separated. CSV is a command, not a change.
+    let old = try options.parse_sqlite(view("s\0batch\0"))
+    match borrow old.command {
+        options.Command.Batch {}
+        _ { assert(false) }
+    }
+    let change = try options.from_line(view("put\tt\tk\twith,\ttabs"))
+    match borrow change {
+        options.Change.Put { table, key, value } {
+            assert(table == "t" and key == "k" and value == "with,\ttabs")
+        }
+        _ { assert(false) }
+    }
+}
+
+fn main(system: host.Host) -> csv_input.Error!i32 {
+    try check_commands()
+    mut heap = system_allocator()
+    mut rows = try csv_input.new(mut heap)
+    while true {
+        let ready = csv_input.next(mut rows, system.stdin) catch |why| {
+            try io.write_stream(system.stdout, view(error_message(why)))
+            return 2
+        }
+        if !ready { break }
+        try io.write_stream(system.stdout, csv_input.key(rows))
+        try io.write_stream(system.stdout, "\t")
+        try io.write_stream(system.stdout, csv_input.value(rows))
+        try io.write_stream(system.stdout, "\n")
+    }
+    assert(!try csv_input.next(mut rows, system.stdin))
+    return 0
+}

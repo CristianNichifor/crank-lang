@@ -5,6 +5,8 @@ import "core:host"
 import "core:io" as streams
 import "core:path"
 import "sqlite:api"
+import "store_cli:csv_input"
+import "store_cli:csv_output"
 import "store_cli:input"
 import "store_cli:limits"
 import "store_cli:options"
@@ -14,6 +16,8 @@ pub error Error {
     include host.Error,
     include path.Error,
     include api.Error,
+    include csv_input.Error,
+    include csv_output.Error,
     include input.Error,
     include options.Error,
     include output.Error,
@@ -132,21 +136,34 @@ fn apply_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) ->
     }
 }
 
+fn apply_csv(db: ref api.Database, table: []u8, io: ref host.Host, space: mut Allocator) -> Error!void {
+    mut stmt = try api.prepare(db, view(PUT))
+    mut rows = try csv_input.new(mut space)
+    while try csv_input.next_or_report(mut rows, io, "sqlite_store: ") {
+        try put(mut stmt, table, csv_input.key(rows), csv_input.value(rows))
+        try api.reset(mut stmt)
+    }
+}
+
 fn rollback(db: ref api.Database) -> Error!void {
     if api.in_transaction(db) { try api.execute(db, "ROLLBACK") }
 }
 
-pub fn batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) -> Error!void {
+pub fn batch(db: ref api.Database, command: ref options.Command, io: ref host.Host, space: mut Allocator) -> Error!void {
     try api.execute(db, "BEGIN IMMEDIATE")
-    commit_batch(db, io, mut space) catch |why| {
+    commit_batch(db, command, io, mut space) catch |why| {
         try rollback(db)
         fail why
     }
 }
 
-fn commit_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) -> Error!void {
+fn commit_batch(db: ref api.Database, command: ref options.Command, io: ref host.Host, space: mut Allocator) -> Error!void {
     try initialize(db)
-    try apply_batch(db, io, mut space)
+    match borrow command {
+        options.Command.Batch { try apply_batch(db, io, mut space) }
+        options.Command.ImportCsv { table } { try apply_csv(db, table, io, mut space) }
+        _ { fail Error.SqliteUsage }
+    }
     try api.execute(db, "COMMIT")
 }
 
@@ -239,6 +256,22 @@ fn tables(db: ref api.Database, stream: ref host.Stream, out: mut output.Output)
     }
 }
 
+fn export_csv(db: ref api.Database, table: []u8, stream: ref host.Stream, out: mut output.Output, space: mut Allocator) -> Error!void {
+    mut stmt = try api.prepare(db, "SELECT key, value, length(key), length(value) FROM entries WHERE name = ?1 ORDER BY key")
+    try api.bind_blob(mut stmt, 1, table)
+    mut fields = try buffer.reserve(u8, mut space, limits.LONGEST_KEY)
+    while try api.step(mut stmt) {
+        // Bound the copy even when another SQLite client wrote the row.
+        if try api.column_int(stmt, 2) > limits.LONGEST_KEY as i64 { fail Error.BadKey }
+        if try api.column_int(stmt, 3) > limits.LONGEST_VALUE as i64 { fail Error.BadValue }
+        buffer.truncate(mut fields, 0)
+        try api.column_blob(stmt, 0, mut fields)
+        let split = fields.len
+        try api.column_blob(stmt, 1, mut fields)
+        try csv_output.row(stream, mut out, fields[0..split], fields[split..])
+    }
+}
+
 fn dump(db: ref api.Database, stream: ref host.Stream, out: mut output.Output) -> Error!void {
     mut stmt = try api.prepare(db, "SELECT name, key, value FROM entries ORDER BY name, key")
     while try api.step(mut stmt) {
@@ -307,6 +340,7 @@ pub fn read(db: ref api.Database, command: ref options.Command, io: ref host.Hos
         options.Command.Count { table, range } { try count(db, table, range, io.stdout, mut out) }
         options.Command.Lookup { table } { status = try lookup(db, table, mut out, io, mut space) }
         options.Command.Tables { try tables(db, io.stdout, mut out) }
+        options.Command.ExportCsv { table } { try export_csv(db, table, io.stdout, mut out, mut space) }
         options.Command.Dump { try dump(db, io.stdout, mut out) }
         options.Command.Check {
             try check(db, mut space)

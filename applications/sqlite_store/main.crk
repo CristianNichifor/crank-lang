@@ -17,9 +17,9 @@ fn run(io: ref host.Host) -> store.Error!i32 {
             try store.initialize(db)
             try store.change(db, wanted)
         }
-        options.Command.Batch {
+        options.Command.Batch, options.Command.ImportCsv { table: _ } {
             let db = try api.open(mut heap, path.as_bytes(file), true)
-            try store.batch(db, io, mut heap)
+            try store.batch(db, chosen.command, io, mut heap)
         }
         _ {
             let db = try api.open(mut heap, path.as_bytes(file), false)
@@ -31,6 +31,7 @@ fn run(io: ref host.Host) -> store.Error!i32 {
 
 fn main(io: host.Host) -> store.Error!i32 {
     return run(io) catch |why| {
+        if why == store.Error.CsvReported { return 2 }
         try store.complain(io.stderr, 0, why)
         if why == store.Error.NoSuchKey or why == store.Error.NoSuchTable { return 1 }
         return 2
