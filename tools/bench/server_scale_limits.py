@@ -1,5 +1,8 @@
 """Read-only admission checks for the dedicated Linux loopback scale runner."""
+import os
 from pathlib import Path
+import re
+import socket
 import sys
 
 from tools.bench.server_capacity import Unavailable
@@ -93,18 +96,56 @@ def ceilings(size, limits):
     ports(size, limits)
 
 
+def isolated_loopback(limits):
+    """Only a separate network namespace with exactly lo may use tranche accounting."""
+    limits["network_mode"] = "ordinary"
+    try:
+        if socket.if_nameindex() != [(1, "lo")]:
+            return False
+        # The launcher records its namespace before unshare. Reading the
+        # namespace of PID 1 can require privileges the driver has dropped.
+        current = os.readlink("/proc/self/ns/net")
+        initial = os.environ.get("CRANK_PARENT_NETNS", "")
+    except OSError as exc:
+        limits["isolation_error"] = str(exc)
+        return False
+    if not all(re.fullmatch(r"net:\[[1-9][0-9]*\]", link) for link in (current, initial)):
+        limits["isolation_error"] = "missing or invalid network namespace identity"
+        return False
+    limits.update(netns=current, parent_netns=initial)
+    if current == initial:
+        return False
+    limits["network_mode"] = "isolated-loopback"
+    return True
+
+
+def tracking(remaining, tranche, limits):
+    isolated = isolated_loopback(limits)
+    try:
+        maximum = int(read("/proc/sys/net/netfilter/nf_conntrack_max"))
+    except FileNotFoundError:
+        limits.update(conntrack_available=None, conntrack_mode="not-exposed")
+        return
+    count = int(read("/proc/sys/net/netfilter/nf_conntrack_count"))
+    if count < 0:
+        raise Unavailable("invalid connection tracking count")
+    mode = "full-stage"
+    if isolated:
+        # A zero count before the first peer provides no evidence. Check again
+        # on every tranche, including after observing an untracked loopback.
+        mode = "active" if count else "untracked-loopback" if limits.get("connected") else "probe"
+    needed = tranche if isolated else remaining
+    limits.update(conntrack_max=maximum, conntrack_count=count, conntrack_available=maximum - count,
+                  conntrack_mode=mode, conntrack_required=needed)
+    require(limits, "connection tracking slots", maximum - count, needed)
+
+
 def headroom(remaining, limits):
     allocated, _, maximum = map(int, read("/proc/sys/fs/file-nr").split())
     limits["file_handles_available"] = maximum - allocated
     require(limits, "system file handles", limits["file_handles_available"], 2 * (remaining + 200))
-    try:
-        maximum = read("/proc/sys/net/netfilter/nf_conntrack_max")
-    except FileNotFoundError:
-        limits["conntrack_available"] = None  # The kernel exposes no tracking table.
-    else:
-        count = int(read("/proc/sys/net/netfilter/nf_conntrack_count"))
-        limits.update(conntrack_max=int(maximum), conntrack_count=count, conntrack_available=int(maximum) - count)
-        require(limits, "connection tracking slots", limits["conntrack_available"], remaining)
+    tranche = min(remaining, TRANCHE)
+    tracking(remaining, tranche, limits)
 
     # Recheck before each tranche. Already open sockets are reflected in
     # MemAvailable and cgroup usage, so never charge their estimate twice.
@@ -112,7 +153,6 @@ def headroom(remaining, limits):
     line = next((line for line in values if line.startswith("MemAvailable:")), "")
     if not line.endswith(" kB"):
         raise Unavailable("missing MemAvailable in /proc/meminfo")
-    tranche = min(remaining, TRANCHE)
     required = RESERVE_BYTES + tranche * BYTES_PER_PEER
     limits.update(mem_available_bytes=int(line.split()[1]) * 1024, required_bytes=required,
                   tranche=tranche, bytes_per_peer=BYTES_PER_PEER, reserve_bytes=RESERVE_BYTES)

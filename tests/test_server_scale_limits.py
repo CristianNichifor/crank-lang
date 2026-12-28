@@ -9,6 +9,9 @@ from tools.bench import server_scale_limits as scale
 class ScaleLimits(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(sys, "platform", "linux"))
+        self.interfaces = self.enterContext(patch.object(scale.socket, "if_nameindex", return_value=[(1, "lo"), (2, "eth0")]))
+        self.enterContext(patch.dict(scale.os.environ, CRANK_PARENT_NETNS="net:[10]"))
+        self.link = self.enterContext(patch.object(scale.os, "readlink", return_value="net:[20]"))
         self.resource = Mock(RLIMIT_NOFILE=7, RLIM_INFINITY=-1)
         self.resource.getrlimit.return_value = (1024, 1048576)
         self.enterContext(patch.dict(sys.modules, resource=self.resource))
@@ -81,6 +84,62 @@ class ScaleLimits(unittest.TestCase):
         self.assertEqual((first["connected"], first["tranche"], first["blockers"]), (990000, 10000, []))
         self.assertEqual(blocked["cgroup_available_bytes"], 1200000000)
         self.assertEqual(len(blocked["blockers"]), 1)
+
+    def isolated(self):
+        self.interfaces.return_value = [(1, "lo")]
+        self.files["/proc/sys/net/netfilter/nf_conntrack_max"] = "262144"
+        self.files["/proc/sys/net/netfilter/nf_conntrack_count"] = "0"
+
+    def test_isolated_loopback_rechecks_even_after_observing_no_tracking(self):
+        self.isolated()
+        initial = self.preflight()
+        self.assertEqual(initial["network_mode"], "isolated-loopback")
+        self.assertEqual(initial["conntrack_mode"], "probe")
+        self.assertEqual(initial["conntrack_required"], 25000)
+        scale.recheck(self.stage, 25000)
+        self.files["/proc/sys/net/netfilter/nf_conntrack_count"] = "237144"
+        scale.recheck(self.stage, 237144)
+        self.files["/proc/sys/net/netfilter/nf_conntrack_count"] = "237145"
+        with self.assertRaisesRegex(scale.Unavailable, "need 25000, available 24999"):
+            scale.recheck(self.stage, 237145)
+        untracked, active, stopped = self.stage["headroom"]
+        self.assertEqual(untracked["conntrack_mode"], "untracked-loopback")
+        self.assertEqual(active["conntrack_mode"], "active")
+        self.assertEqual(stopped["conntrack_available"], 24999)
+        self.assertEqual(self.interfaces.call_count, 4)
+
+    def test_isolation_requires_both_loopback_only_and_a_distinct_namespace(self):
+        self.isolated()
+        for interfaces, current in (([(1, "lo")], 10), ([(1, "lo"), (2, "eth0")], 20), ([(2, "lo")], 20)):
+            self.interfaces.return_value = interfaces
+            self.link.return_value = f"net:[{current}]"
+            with self.subTest(interfaces=interfaces, inode=current), self.assertRaisesRegex(scale.Unavailable, "need 1000000"):
+                self.preflight()
+            self.assertEqual(self.stage["limits"]["network_mode"], "ordinary")
+            self.assertEqual(self.stage["limits"]["conntrack_mode"], "full-stage")
+
+    def test_missing_or_malformed_parent_identity_cannot_authorize_tranche_accounting(self):
+        self.isolated()
+        for parent in ("", "net:[020]", "mnt:[10]", "net:[10]junk"):
+            with self.subTest(parent=parent), patch.dict(scale.os.environ, CRANK_PARENT_NETNS=parent):
+                with self.assertRaisesRegex(scale.Unavailable, "need 1000000"):
+                    self.preflight()
+
+    def test_unverifiable_namespace_reverts_to_full_stage_accounting(self):
+        self.isolated()
+        self.preflight()
+        self.link.side_effect = PermissionError("namespace not visible")
+        with self.assertRaisesRegex(scale.Unavailable, "need 975000"):
+            scale.recheck(self.stage, 25000)
+        self.assertIn("not visible", self.stage["headroom"][0]["isolation_error"])
+
+    def test_even_the_first_tranche_must_fit_the_isolated_table(self):
+        self.isolated()
+        self.files["/proc/sys/net/netfilter/nf_conntrack_max"] = "20000"
+        with self.assertRaisesRegex(scale.Unavailable, "need 25000"):
+            self.preflight()
+        self.stage["size"] = 10000
+        self.assertEqual(self.preflight()["conntrack_required"], 10000)
 
     def test_legacy_cgroup_and_unlimited_descriptors(self):
         self.resource.getrlimit.return_value = (1024, -1)
