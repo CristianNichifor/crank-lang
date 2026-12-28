@@ -43,7 +43,8 @@ pub type Cursor {
     line_start: usize,
     fault: usize,
     stopped: bool,
-    // The last string read: its first KEY_BYTES bytes decoded, and its length in characters.
+    // A plain ASCII string starts after its quote. Zero selects decoded storage.
+    raw_start: usize,
     key: Buffer(u8),
     key_len: usize,
     key_overflow: bool,
@@ -55,7 +56,7 @@ pub fn cursor(data: []u8) -> mem.Error!Cursor {
     let key = try buffer.fill(mut heap, KEY_BYTES, 0 as u8)
     return Cursor {
         data, pos: 0, line: 1, line_start: 0, fault: NO_FAULT, stopped: false,
-        key: move key, key_len: 0, key_overflow: false, chars: 0,
+        raw_start: 0, key: move key, key_len: 0, key_overflow: false, chars: 0,
     }
 }
 
@@ -254,8 +255,36 @@ fn escape(c: mut Cursor, at: usize) -> Error!usize {
     return at + 2
 }
 
-// At the opening quote. The decoded text goes to c.key, its length in characters to c.chars.
+// The first KEY_BYTES of the last string, borrowed until the cursor changes.
+pub fn key_bytes(c: ref Cursor) -> []u8 {
+    if c.raw_start == 0 { return c.key[0..c.key_len] }
+    return c.data[c.raw_start..c.raw_start + c.key_len]
+}
+
+// Plain ASCII needs neither decoding nor a copy. A special byte hands the
+// whole string to the decoder with the cursor still at the opening quote.
 pub fn scan_string(c: mut Cursor) -> Error!void {
+    let start = c.pos + 1
+    mut pos = start
+    while pos < c.data.len {
+        let byte = c.data[pos]
+        if byte == '"' {
+            c.raw_start = start
+            c.chars = pos - start
+            c.key_overflow = c.chars > c.key.len
+            c.key_len = c.chars
+            if c.key_overflow { c.key_len = c.key.len }
+            c.pos = pos + 1
+            return
+        }
+        if byte < ' ' or byte >= 128 or byte == '\\' { break }
+        pos += 1
+    }
+    try decode_string(mut c)
+}
+
+fn decode_string(c: mut Cursor) -> Error!void {
+    c.raw_start = 0
     mut pos = c.pos + 1
     c.key_len = 0
     c.key_overflow = false

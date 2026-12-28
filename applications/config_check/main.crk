@@ -257,11 +257,12 @@ fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: 
         if c.key_overflow {
             try record(mut c, mut found, start, Problem.KeyTooLong)
         } else {
-            let fresh = try set.insert(mut seen, c.key[0..c.key_len])
+            let key = syntax.key_bytes(c)
+            let fresh = try set.insert(mut seen, key)
             if !fresh {
                 try record(mut c, mut found, start, Problem.Duplicate { start, end })
             } else {
-                match find_field(shape, c.key[0..c.key_len]) {
+                match find_field(shape, key) {
                     option.Option.Some(field) {
                         present = present | (1 as u32) << (field.index as u32)
                         spec = option.Option.Some(field)
