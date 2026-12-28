@@ -63,7 +63,8 @@ jobs:
           else
             lscpu
           fi
-      - name: Require every shared case and the Darwin queue probes
+      - name: Require every shared case and the Darwin queue and descriptor probes
+        id: contract
         shell: python
         run: |
           import sys
@@ -73,7 +74,8 @@ jobs:
 
           cases = [test_server.ServerContract]
           if sys.platform == "darwin":
-              cases.append(test_server.MacOSQueue)
+              from tests.test_server_capacity import DarwinDescriptorProbe
+              cases.extend([test_server.MacOSQueue, DarwinDescriptorProbe])
           suite = unittest.TestSuite()
           for case in cases:
               tests = unittest.defaultTestLoader.loadTestsFromTestCase(case)
@@ -99,6 +101,9 @@ jobs:
           retention-days: 30
       - name: Require repeated HTTP progress and shutdown on loopback
         id: service
+        # The HTTP trial starts a fresh process. Preserve its evidence even
+        # when the independent occupancy trial fails on the same runner.
+        if: ${{ !cancelled() && steps.contract.outcome == 'success' }}
         timeout-minutes: ${{ inputs.sustained && 6 || 4 }}
         env:
           SUSTAINED: ${{ inputs.sustained }}

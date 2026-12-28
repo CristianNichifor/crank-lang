@@ -296,6 +296,12 @@ resource use. Each stage rotates all peers in three groups. With each
 group disconnected the remaining peers must answer, and the server's
 descriptor count must drop by the size of the group. After each refill
 every peer must answer and the original descriptor count must return.
+On macOS the [descriptor probe](../../tests/support/server-fds.c)
+counts the child process's open descriptors directly. The contract
+checks this counter before the optional capacity trial. A failed
+occupancy measurement still fails the job. The independent HTTP
+trial can run after that failure and publish its own report.
+
 Inspect each `churn` record alongside the total replacements. The
 `reconnected` count tracks successful opens even during a partial refill.
 Both times start at the first replacement attempt. The `reconnect_ms`
