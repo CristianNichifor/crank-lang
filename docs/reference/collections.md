@@ -131,6 +131,18 @@ allow-c = ["shared"]        # named roots whose C inputs may be linked
 - `crank lock --check` writes nothing. It reports changes to the bundled
   compiler digest, each named root's path and tree digest, and individual files.
   It exits 1 when the lock is missing or would change and 2 when it cannot be read.
+- `crank lock --check --json` prints one `crank.lock.check` object with
+  `schema_version` 1. Its `status` is `current` (exit 0), `missing` or
+  `stale` (exit 1), or `error` (exit 2). Only `current` sets `ok` to true.
+  The `lock` field identifies the lock path when known. The `diagnostics`
+  array includes any C input review notes and advice for repairing pins.
+  Each entry in `changes` has `kind`, `root`, `path`, `locked`, `current`
+  and `message`. Fields without a value are null. The kinds are `compiler`,
+  `root_added`, `root_removed`, `root_path`, `tree`, `source`, `c_input`
+  and `layout`. For source and C input changes, `path` is relative to the
+  root. A null `locked` digest means an addition and a null `current` digest
+  means a removal. The command rejects `--json` without `--check` before
+  writing anything.
 - A digest is the SHA-256 of the bytes of a file as they are on disk. A build
   checks each file it read from a named root against the lock, with the bytes
   it parsed. No lock, a root or file missing from it, or a digest
