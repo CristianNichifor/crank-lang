@@ -140,6 +140,22 @@ A successful copy prints `copied 3` and exits with status 0. A failed
 transfer prints its first error on stderr and exits with status 2. A
 zero budget reports `deadline exceeded` and leaves the destination intact.
 
+Pass `--progress` before the millisecond budget to add one line on
+failure. For example, a disk that fills during the second block can
+produce this diagnostic.
+
+```text
+file write failed
+write, 8192 bytes in completed writes, destination unchanged
+```
+
+The phase identifies the operation that failed or noticed cancellation.
+The byte count includes only writes that returned successfully. The host
+may have accepted a prefix of the failed block too. A publication failure
+can report the entire input length while leaving the old destination
+intact. This count cannot be used as a resume offset. Success output
+and exit codes stay the same with either invocation.
+
 One sequential task uses an 8 KiB buffer. Its cancellation token covers
 both reads and writes across every block. The task checks again after
 each write, including the last short block. A blocking call can outlast

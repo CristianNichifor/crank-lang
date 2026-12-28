@@ -7,7 +7,7 @@ pub error Invalid { Arguments }
 
 // The original arguments own the paths. Keep byte offsets in the parsed
 // result so neither command needs to allocate or copy the path strings.
-pub type Options { milliseconds: u32, first: usize, split: usize }
+pub type Options { span: time.Duration, first: usize, split: usize }
 
 pub fn options(args: []u8) -> Invalid!Options {
     mut end: usize = 0
@@ -17,5 +17,5 @@ pub fn options(args: []u8) -> Invalid!Options {
     let first = end + 1
     let split = separator(args[first..args.len - 1])
     if split == 0 { fail Invalid.Arguments }
-    return Options { milliseconds: millis, first: first, split: first + split }
+    return Options { span: time.from_millis(millis as i64), first: first, split: first + split }
 }

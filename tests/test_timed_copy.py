@@ -126,30 +126,36 @@ class TimedCopyTests(unittest.TestCase):
         # STOP=full:2 accepts 4096 then 2048 bytes of the second block
         # before ENOSPC. The app must report that fault even if the
         # deadline passed inside the write and cleanup also fails.
-        for budget, stop, fail, read, staged, diagnostic in (
-                (0, 'short:99', '', 0, 0, deadline),
-                (1, 'short:99', '', 512, 0, deadline),
-                (8192, 'short:99', '', 8192, 0, deadline),
-                (8193, 'short:99', '', 8192, 8192, deadline),
-                (2 * size, 'short:99', 'WRITER', size, size, deadline),
-                (24577, 'full:2', 'SOURCE', 16384, 14336, b'file write failed'),
-                (60000, 'error:4', 'WRITER', size, size, b'file sync failed'),
-                (60000, 'short:99', 'SOURCE', size, size, closed),
-                (60000, 'short:99', 'WRITER', size, size, closed),
-                (60000, 'short:1', '', size, size, None)):
-            with self.subTest(budget=budget, stop=stop, fail=fail):
-                self.out.write_bytes(b'old')
-                env = {**os.environ, 'LD_PRELOAD': f'{clock}:{stopper}', 'STOP': stop}
-                if fail:
-                    env['PIPELINE_FAIL_' + fail + '_CLOSE'] = '1'
-                run = self.execute([program, str(budget), 'src', 'out'], env=env)
-                expected = (2, b'') if diagnostic else (0, f'copied {size}\n'.encode())
-                self.assertEqual((run.returncode, run.stdout), expected, run.stderr)
-                trace = [f'read {read}'.encode(), f'staged {staged}'.encode()]
-                self.assertEqual(run.stderr.splitlines(), trace + ([diagnostic] if diagnostic else []))
-                self.assertEqual(self.out.read_bytes(), b'old' if diagnostic else payload)
-                self.assertFalse(self.part.exists())
-                self.assertEqual(self.source.read_bytes(), payload)
+        for budget, stop, fail, read, staged, diagnostic, phase, complete in (
+                (0, 'short:99', '', 0, 0, deadline, 'before dispatch', 0),
+                (1, 'short:99', '', 512, 0, deadline, 'read', 0),
+                (8192, 'short:99', '', 8192, 0, deadline, 'write', 0),
+                (8193, 'short:99', '', 8192, 8192, deadline, 'deadline check', 8192),
+                (16385, 'short:99', '', 8704, 8192, deadline, 'read', 8192),
+                (2 * size, 'short:99', 'WRITER', size, size, deadline, 'deadline check', size),
+                (24577, 'full:2', 'SOURCE', 16384, 14336, b'file write failed', 'write', 8192),
+                (60000, 'error:4', 'WRITER', size, size, b'file sync failed', 'publication', size),
+                (60000, 'short:99', 'SOURCE', size, size, closed, 'source close', size),
+                (60000, 'short:99', 'WRITER', size, size, closed, 'publication', size),
+                (60000, 'short:1', '', size, size, None, '', size)):
+            env = {**os.environ, 'LD_PRELOAD': f'{clock}:{stopper}', 'STOP': stop}
+            if fail:
+                env['PIPELINE_FAIL_' + fail + '_CLOSE'] = '1'
+            for flags in ([], ['--progress']):
+                with self.subTest(budget=budget, stop=stop, fail=fail, flags=flags):
+                    self.out.write_bytes(b'old')
+                    run = self.execute([program, *flags, str(budget), 'src', 'out'], env=env)
+                    expected = (2, b'') if diagnostic else (0, f'copied {size}\n'.encode())
+                    self.assertEqual((run.returncode, run.stdout), expected, run.stderr)
+                    trace = [f'read {read}'.encode(), f'staged {staged}'.encode()]
+                    if diagnostic:
+                        trace.append(diagnostic)
+                        if flags:
+                            trace.append(f'{phase}, {complete} bytes in completed writes, destination unchanged'.encode())
+                    self.assertEqual(run.stderr.splitlines(), trace)
+                    self.assertEqual(self.out.read_bytes(), b'old' if diagnostic else payload)
+                    self.assertFalse(self.part.exists())
+                    self.assertEqual(self.source.read_bytes(), payload)
 
         for data in (b'', payload[:8192]):
             self.source.write_bytes(data)
@@ -161,6 +167,10 @@ class TimedCopyTests(unittest.TestCase):
 
         self.out.write_bytes(b'old')
         self.part.write_bytes(b'somebody else')
+        run = self.execute([program, '--progress', '60000', 'src', 'out'])
+        self.assertEqual((run.returncode, run.stdout), (2, b''), run.stderr)
+        self.assertEqual(run.stderr.splitlines(), [b'file already exists',
+                                                   b'open, 0 bytes in completed writes, destination unchanged'])
         for args in (['60000', 'src', 'out'], ['1', 'src', '../outside'], ['1', 'src', 'out', 'extra']):
             run = self.execute([program, *args])
             self.assertEqual((run.returncode, run.stdout), (2, b''), run.stderr)

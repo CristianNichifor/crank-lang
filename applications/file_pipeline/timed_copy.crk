@@ -1,6 +1,7 @@
 module applications.file_pipeline.timed_copy
 
 import "core:dir"
+import "core:format_digits"
 import "core:fs"
 import "core:host"
 import "core:io"
@@ -15,47 +16,53 @@ error Failure {
     Usage = "usage: timed_copy MILLISECONDS SOURCE DESTINATION",
 }
 
-// Never retry a failed write. The host can have accepted any prefix of
-// the block, so abandon the private output on the first failure.
-fn transfer(source: mut host.FileAccess, writer: mut host.FileAccess, cancel: task.Cancel) -> fs.TransferError!u64 {
+error Output { include io.Error, include format_digits.Error }
+
+enum Phase { Open, Start, Read, Write, Check, CloseSource, Publish }
+
+type Copy { completed: u64, phase: Phase }
+
+fn transfer(source: mut host.FileAccess, writer: mut host.FileAccess, job: mut Copy, cancel: task.Cancel) -> fs.TransferError!void {
     mut data = [BLOCK]u8 { repeat 0 }
-    mut count: u64 = 0
     while true {
+        job.phase = Phase.Read
         let n = try fill_cancellable(mut source, mut data, cancel)
         if n > 0 {
+            // A failed write can have accepted any prefix. Count only
+            // complete writes, and never retry the failed block.
+            job.phase = Phase.Write
             try fs.write_cancellable(mut writer, data[0..n], cancel)
-            count += n as u64
+            job.completed += n as u64
         }
         // An admitted final write may have run past the deadline.
+        job.phase = Phase.Check
         try task.check(cancel)
-        if n < BLOCK { return count }
+        if n < BLOCK { return }
     }
 }
 
-fn bounded(clock: time.Clock, span: time.Duration, source: mut host.FileAccess, writer: mut host.FileAccess) -> fs.TransferError!u64 {
-    mut count: u64 = 0
+fn bounded(clock: time.Clock, span: time.Duration, source: mut host.FileAccess, writer: mut host.FileAccess, job: mut Copy) -> fs.TransferError!void {
     try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
         time.cancel_after(group, clock, span)
         let cancel = task.cancel_token(group)
-        let pending = try spawn group, transfer(mut source, mut writer, cancel)
-        count = try task.join(move pending)
+        let pending = try spawn group, transfer(mut source, mut writer, mut job, cancel)
+        try task.join(move pending)
     }
-    return count
 }
 
 // Close the input before publishing. A transfer failure takes precedence.
-fn stage(clock: time.Clock, span: time.Duration, input: host.FileAccess, writer: mut host.FileAccess) -> fs.TransferError!u64 {
+fn stage(clock: time.Clock, span: time.Duration, input: host.FileAccess, writer: mut host.FileAccess, job: mut Copy) -> fs.TransferError!void {
     mut source = move input
-    let result = bounded(clock, span, mut source, mut writer)
+    job.phase = Phase.Start
+    let result = bounded(clock, span, mut source, mut writer, mut job)
     let closed = fs.close(move source)
-    let count = try result
+    try result
+    job.phase = Phase.CloseSource
     try closed
-    return count
 }
 
-fn run(system: ref Host) -> Failure!u64 {
+fn run(system: ref Host, args: []u8, job: mut Copy) -> Failure!void {
     mut heap = system_allocator()
-    let args = try os.args(system, mut heap)
     let opts = options(args) catch fail Failure.Usage
     let from = try path.parse(mut heap, args[opts.first..opts.split])
     let to = try path.parse(mut heap, args[opts.split + 1..args.len - 1])
@@ -67,22 +74,53 @@ fn run(system: ref Host) -> Failure!u64 {
         fs.discard(move source)
         fail why
     }
-    let span = time.from_millis(opts.milliseconds as i64)
-    let count = stage(time.monotonic(system), span, move source, mut writer) catch |why| {
+    stage(time.monotonic(system), opts.span, move source, mut writer, mut job) catch |why| {
         fs.discard(move writer)
         dir.delete_file(system.files, temporary) catch {}
         fail why
     }
+    job.phase = Phase.Publish
     try dir.publish_file(system.files, temporary, to, move writer, dir.Publication.FileOnly)
-    return count
 }
 
-fn main(system: Host) -> io.Error!i32 {
-    let count = run(ref system) catch |why| {
+fn phase_name(phase: Phase) -> str {
+    match phase {
+        Phase.Open { return "open" }
+        Phase.Start { return "before dispatch" }
+        Phase.Read { return "read" }
+        Phase.Write { return "write" }
+        Phase.Check { return "deadline check" }
+        Phase.CloseSource { return "source close" }
+        Phase.Publish { return "publication" }
+    }
+}
+
+fn progress(stream: ref host.Stream, job: ref Copy) -> Output!void {
+    mut digits = [20]u8 { repeat 0 }
+    let n = try format_digits.decimal_u64(mut digits, 0, job.completed)
+    try io.write_stream(stream, view(phase_name(job.phase)))
+    try io.write_stream(stream, ", ")
+    try io.write_stream(stream, digits[0..n])
+    try io.write_stream(stream, " bytes in completed writes, destination unchanged\n")
+}
+
+fn main(system: Host) -> Output!i32 {
+    mut heap = system_allocator()
+    let args = os.args(system, mut heap) catch |why| {
         try io.write_stream(system.stderr, view(error_message(why)))
         try io.write_stream(system.stderr, "\n")
         return 2
     }
-    print("copied", count)
+    let flag = view("--progress\x00")
+    mut start: usize = 0
+    if args.len >= flag.len and args[0..flag.len] == flag { start = flag.len }
+    mut job = Copy { completed: 0, phase: Phase.Open }
+    run(ref system, args[start..], mut job) catch |why| {
+        try io.write_stream(system.stderr, view(error_message(why)))
+        try io.write_stream(system.stderr, "\n")
+        if start > 0 and why != Failure.Usage { try progress(system.stderr, ref job) }
+        return 2
+    }
+    print("copied", job.completed)
     return 0
 }
