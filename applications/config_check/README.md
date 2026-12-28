@@ -136,6 +136,17 @@ block again. Each diagnostic remembers the byte offset and character
 column for the next report on the same line. A new line or an earlier
 offset starts the count again at the line boundary.
 
+### Comparing whitespace scans
+
+Use the [paired workflow](../../.github/workflows/paired-optimization.yml)
+to compare the same revision pair on one host. The `changing-block` input
+changes the final byte of alternating eight-byte blocks, forcing the
+scanner to classify each block. The `repeat-block` control keeps the same
+length and line count with identical blocks. Compare both inputs alongside
+the standard small, medium and large cases. Report native process times
+separately from Clang and Direct Wasm guest times. Check the paired ratios
+and their intervals before attributing a change to the scanner.
+
 ## Competitor comparison
 
 The [competitor workflow](../../.github/workflows/benchmark-competitors.yml)

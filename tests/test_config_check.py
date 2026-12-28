@@ -14,7 +14,7 @@ TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
 ENGINES = ('unified-debug', 'unified-release', 'clang-wasm', 'direct-wasm')
 APPLICATION = bench.ROOT / 'applications' / 'config_check'
 # The interpreter is slow: a few cases, each of the kinds of answer.
-INTERPRETED = ('space-changed-7', 'space-runs', 'column-reuse',
+INTERPRETED = ('space-changed-7', 'space-runs', 'space-different-7', 'column-reuse',
                'space-good-10', 'space-fault-19', 'space-eof-32', 'space-vt', 'space-high-8a-7',
                'string-mixed-64', 'string-key-256', 'string-control-7') + bench.CONFIG_INTERPRETED
 
@@ -54,6 +54,11 @@ def scanner_cases():
         yield bench.config_case(f'space-changed-{lane}', prefix + b'  ' + block * 2 + changed + block)
         swapped = block[:lane] + (b' ' if block[lane] == 10 else b'\n') + block[lane + 1:]
         yield bench.config_case(f'space-swapped-{lane}', prefix + b'  ' + block * 3 + swapped * 2 + b'?')
+        # Rotate all four kinds of whitespace independently of identical
+        # runs. Leave several words after the fault, with different LF counts.
+        varied = b'\r\n\t   \t ' + b' \r\t\r \t \r' + b'\n\n \n\t\r \n'
+        gap = b'  ' + varied * 3 + b'\r' * lane + b'\f' + varied
+        yield bench.config_case(f'space-different-{lane}', prefix + gap)
         # The last LF can be anywhere in a complete word. A later word
         # without an LF must preserve the position it established.
         yield bench.config_case(f'space-last-lf-{lane}', before + b'\n' + b' ' * (15 - lane) + b'?')
