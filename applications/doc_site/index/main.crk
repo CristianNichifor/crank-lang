@@ -19,7 +19,7 @@ error Failure {
     include path.Error,
     include metadata.Error,
     include sqlite.Error,
-    Usage = "usage: doc_site_index refresh SOURCE DATABASE | doc_site_index check SOURCE DATABASE | doc_site_index list DATABASE",
+    Usage = "usage: doc_site_index refresh SOURCE DATABASE | doc_site_index check SOURCE DATABASE | doc_site_index list DATABASE [FOLDER]",
     WrongIndex = "database is not a doc_site index of this version",
     SourceUnread = "could not read the index source",
 }
@@ -179,11 +179,27 @@ fn check_pages(host: ref core_host.Host, source: []u8, database: []u8) -> Failur
     return stale
 }
 
-fn list(host: ref core_host.Host, database: []u8) -> Failure!void {
+fn listing(db: ref sqlite.Database, folder: []u8) -> Failure!sqlite.Statement {
+    if folder.len == 0 { return try sqlite.prepare(ref db, "SELECT metadata FROM pages ORDER BY path") }
+    mut heap = system_allocator()
+    let prefix = try path.parse(mut heap, folder)
+    // BLOB keys sort by byte. The byte after '/' is '0', so these
+    // bounds select exactly the descendants in primary key order.
+    mut bound = try buffer.reserve(u8, mut heap, folder.len + 1)
+    try buffer.append(mut bound, path.as_bytes(prefix))
+    try buffer.push(mut bound, '/')
+    mut rows = try sqlite.prepare(ref db, "SELECT metadata FROM pages WHERE path >= ?1 AND path < ?2 ORDER BY path")
+    try sqlite.bind_blob(mut rows, 1, bound)
+    bound[folder.len] = '0'
+    try sqlite.bind_blob(mut rows, 2, bound)
+    return move rows
+}
+
+fn list(host: ref core_host.Host, database: []u8, folder: []u8) -> Failure!void {
     mut heap = system_allocator()
     let db = try open_database(mut heap, database, false)
     if !is_current(try index_header(ref db)) { fail Failure.WrongIndex }
-    mut rows = try sqlite.prepare(ref db, "SELECT metadata FROM pages ORDER BY path")
+    mut rows = try listing(ref db, folder)
     mut line = try buffer.reserve(u8, mut heap, 256)
     while try sqlite.step(mut rows) {
         buffer.truncate(mut line, 0)
@@ -209,8 +225,9 @@ fn run(host: ref core_host.Host, arguments: []u8) -> Failure!i32 {
             }
         }
         "list" {
-            if next != arguments.len { fail Failure.Usage }
-            try list(ref host, first)
+            let folder = bytes.until(arguments, 0, next)
+            if next != arguments.len and (folder.len == 0 or next + folder.len + 1 != arguments.len) { fail Failure.Usage }
+            try list(ref host, first, folder)
         }
         _ { fail Failure.Usage }
     }

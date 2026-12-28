@@ -22,3 +22,15 @@ A rename appears as a removal and an addition. A body edit counts even when
 the headings stay the same. The comparison uses the same file selection as
 `refresh`. It neither creates a missing database nor reparses the cached
 metadata. Use `refresh` to update the snapshot.
+
+## List pages in a folder
+
+Run `outputs/doc-site-index/program list outputs/doc-site.sqlite guides/setup`
+to list every page under `guides/setup`, including nested folders. Omit the
+folder for the whole index. Each JSON line keeps the full source-relative
+path, title and headings. Output follows path byte order.
+
+Use a source-relative folder with `/` between names, including on Windows.
+Matching is literal and case-sensitive. Empty names, a trailing slash,
+`.` and `..` are invalid. An unknown folder succeeds with no output.
+Listing reads only the stored snapshot, so the source tree can be offline.

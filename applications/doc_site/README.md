@@ -81,7 +81,8 @@ subdirectories are reported by source-relative path. A successful refresh writes
 It lists added, changed and removed pages in path order as [JSON Lines](index/README.md).
 It exits with 0 for a current index, 1 for a stale index and 2 for an error.
 
-`list` opens the database read-only and writes one JSON object per line, ordered by source-relative path. Each object
+`list DATABASE [FOLDER]` opens the database read-only and writes one JSON object per line, ordered by source-relative
+path. An optional [folder](index/README.md#list-pages-in-a-folder) restricts output to its subtree. Each object
 contains `path`, `title` and `headings`. Each heading has a `level`, `id` and `text`, in document order. The database
 stores these JSON objects in `pages.metadata` and the original source bytes in `pages.source`. Other programs can read
 the snapshot between refreshes through SQLite.

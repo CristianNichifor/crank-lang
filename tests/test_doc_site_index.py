@@ -138,6 +138,33 @@ class DocSiteIndexTests(unittest.TestCase):
         self.refresh()
         self.assert_matches({})
 
+    def test_list_folder_returns_only_descendants_in_path_order_from_the_snapshot(self):
+        pages = {name: b"# Heading" for name in (
+            "guide.md", "guide0/near.md", "guide-old/old.md", "guide/z.md",
+            "guide/ref%_/one.md", "guide/refXX/two.md", "guide/ref%_/sub/three.md",
+        )}
+        for name, content in pages.items():
+            self.write(name, content)
+        self.refresh()
+        before = self.db.read_bytes()
+        shutil.rmtree(self.source)
+        for folder in ("guide", "guide/ref%_", "Guide", "missing", "guide/z.md"):
+            with self.subTest(folder=folder):
+                result = self.run_index("list", self.db, folder)
+                expected = model({k: v for k, v in pages.items() if k.startswith(folder + "/")})
+                self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], expected)
+                self.assertEqual(result.stderr, "")
+        self.assert_matches(pages)
+        self.assertEqual(self.db.read_bytes(), before)
+
+    def test_list_rejects_malformed_folders_and_extra_arguments(self):
+        self.refresh()
+        for args in (("",), (".",), ("../docs",), ("/docs",), ("a//b",), ("docs/",), ("docs", "extra")):
+            with self.subTest(args=args):
+                result = self.run_index("list", self.db, *args, code=2)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.startswith("doc_site_index: "))
+
     def test_check_reports_byte_changes_in_path_order_without_refreshing(self):
         self.write("a.md", b"# A\nold body")
         self.write("b.md", b"# B")
