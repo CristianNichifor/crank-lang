@@ -63,11 +63,15 @@ static int client(void) {
     return connect(fd, (struct sockaddr *)&here, sizeof here) ? -1 : fd;
 }
 
+/* A completed connect does not guarantee that the nonblocking listener
+   has queued this peer. Wait for the same incoming event as the service. */
 static int failed_change(int have, int want, int filter, int action) {
     int fd = client();
     CHECK(fd >= 0);
+    CHECK(ask(4, 1, 1000) == (1LL << 32));
     uni_i64 peer = ask(5, 0, 0);
-    CHECK(peer >= 0 && ask(9, peer, have) == 0);
+    CHECK(peer >= 0);
+    CHECK(ask(9, peer, have) == 0);
     CHECK(write(fd, "x", 1) == 1);  /* Both directions are ready. */
     fail_filter = filter;
     fail_action = action;
@@ -108,6 +112,7 @@ int main(void) {
 
     int fd = client();
     CHECK(fd >= 0);
+    CHECK(ask(4, 1, 1000) == (1LL << 32));
     shortage = 1;
     CHECK(ask(5, 0, 0) == -3 && !shortage);
     /* Pin the retry far enough ahead to test the relative wait without

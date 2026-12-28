@@ -83,13 +83,14 @@ jobs:
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           sys.exit(int(not result.wasSuccessful() or bool(result.skipped)))
       - name: Measure loopback capacity
+        id: capacity
         if: github.event_name == 'workflow_dispatch' && inputs.capacity
         timeout-minutes: 24
         run: |
           mkdir -p "$RUNNER_TEMP/capacity"
           python -m tools.bench.server_capacity --sizes 1000 5000 10000 --output "$RUNNER_TEMP/capacity/report.json"
       - name: Keep completed stages and host limits
-        if: always() && github.event_name == 'workflow_dispatch' && inputs.capacity
+        if: always() && (steps.capacity.outcome == 'success' || steps.capacity.outcome == 'failure')
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: capacity-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
