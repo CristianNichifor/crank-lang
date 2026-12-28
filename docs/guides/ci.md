@@ -296,7 +296,14 @@ resource use. Each stage rotates all peers in three groups. With each
 group disconnected the remaining peers must answer, and the server's
 descriptor count must drop by the size of the group. After each refill
 every peer must answer and the original descriptor count must return.
-Inspect the individual `churn` records alongside the total replacements.
+Inspect each `churn` record alongside the total replacements. The
+`reconnected` count tracks successful opens even during a partial refill.
+Both times start at the first replacement attempt. The `reconnect_ms`
+interval ends when all replacement sockets open. The `recovery_ms`
+interval includes that time and ends when every peer has returned the
+correct reply. It appears only after the descriptor count also passes.
+Both measurements exclude descriptor probes and describe the whole
+group, including the time spent by the client driver.
 An unavailable or missing stage provides no evidence for
 that size. Even a successful run describes the tested host and workload
 only. The large occupancy sweep runs only on dispatch.
@@ -347,7 +354,13 @@ the marker from the other connection. The same shutdown check follows.
 The `backpressure` section of `crank.server-service.v2` records the
 effective receive buffer size, per-window progress and latency, marker
 observations, pause and drain times, and verified response bytes.
-Check that every expected window passed and the scenario exited cleanly.
+For each pipeline depth, `by_depth` gives the lowest batch count by a
+single peer in one second and the highest individual peer p99. The
+`worst_by_depth` summary identifies the windows that produced those
+extremes across completed windows. After shutdown a fresh process
+must read every original value, the large value, every queued marker
+and the final PUT. Check for 15 reopened items with one window or 22
+with eight windows, and verify that every expected window passed.
 The marker tests observable ordering. It cannot identify which kernel
 buffer filled or establish a production capacity limit.
 

@@ -86,6 +86,29 @@ def traffic(index, peer, start, ready):
             "batch_us": percentiles(samples) if samples else None}
 
 
+def extremes_by_depth(windows):
+    """Keep the weakest peer-second and highest individual p99 at each pipeline depth."""
+    result = {}
+    for window in windows:
+        for row in window["clients"]:
+            group = result.setdefault(str(row["depth"]), {})
+            origin = {"peer": row["peer"]}
+            if "number" in window:
+                origin["window"] = window["number"]
+            # Use only on-time completions for progress. A late batch can still
+            # contribute to its own peer's latency distribution.
+            for second, count in enumerate(row["batches_per_second"], 1):
+                minimum = group.get("min_progress")
+                if minimum is None or count < minimum["batches"]:
+                    group["min_progress"] = {**origin, "second": second, "batches": count}
+            if row["batch_us"] is not None:
+                p99 = row["batch_us"]["p99"]
+                worst = group.get("max_peer_p99_us")
+                if worst is None or p99 > worst["us"]:
+                    group["max_peer_p99_us"] = {**origin, "us": p99}
+    return result
+
+
 def sustained(peers, trial):
     start = []
     ready = threading.Barrier(len(peers), action=lambda: start.append(time.monotonic_ns()))
@@ -94,6 +117,7 @@ def sustained(peers, trial):
         rows = [future.result() for future in futures]
     trial["clients"] = rows
     trial["verified_replies"] = sum(row["verified_replies"] for row in rows)
+    trial["by_depth"] = extremes_by_depth([trial])
     # Check every connection independently. A large aggregate can hide a stalled client.
     for row in rows:
         if not all(row["batches_per_second"]):
@@ -191,9 +215,15 @@ def pressure_window(peers, slow, window):
 
 
 def backpressure(program, scenario, checkpoint):
+    with tempfile.TemporaryDirectory() as folder:
+        run_windows(program, folder, scenario, checkpoint)
+        reopen(program, folder, scenario, scenario["expected_windows"])
+
+
+def run_windows(program, folder, scenario, checkpoint):
     from tests.test_http_service import put
 
-    with tempfile.TemporaryDirectory() as folder, service(program, folder, CLIENTS + 1) as (child, connections):
+    with service(program, folder, CLIENTS + 1) as (child, connections):
         *peers, slow = connections
         slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 128 * 1024)
         scenario["receive_buffer_bytes"] = slow.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
@@ -210,6 +240,9 @@ def backpressure(program, scenario, checkpoint):
                 window["status"] = "failed"
                 raise
             window["status"] = "passed"
+            # Checkpoint only completed windows here. A later failure retains
+            # its own client evidence without overwriting the completed summary.
+            scenario["worst_by_depth"] = extremes_by_depth(scenario["windows"])
             checkpoint()
             print(f"pressure window {number}: {window['verified_replies']} active replies, "
                   f"{window['drained_get_bytes']} bytes drained", flush=True)
@@ -225,16 +258,24 @@ def exercise(program, trial):
                 exchange(peer, put(str(i), value(i)), oracle.answer(201, CREATED))
             sustained(peers, trial)
             stop(child, peers, trial)
-        # Reopen the same directory in a fresh service. Verify every committed
-        # value, including the one acknowledged during shutdown.
-        with service(program, folder, 1, "--clients", "1") as (child, (peer,)):
-            for i in range(CLIENTS):
-                exchange(peer, GET % i, oracle.answer(200, value(i)))
-            exchange(peer, b"GET /items/last HTTP/1.1\r\nHost: here\r\n\r\n", oracle.answer(200, BODY))
-            peer.shutdown(socket.SHUT_WR)
-            eof(peer)
-            clean_exit(child)
-        trial["reopened_items"] = CLIENTS + 1
+        reopen(program, folder, trial)
+
+
+def reopen(program, folder, report, windows=0):
+    """Check all acknowledged values in a new process after orderly shutdown."""
+    expected = [(str(i), value(i)) for i in range(CLIENTS)]
+    expected.append(("last", BODY))
+    if windows:
+        expected.append(("large", SLOW_BODY))
+        expected.extend((f"tail-{i}", str(i).encode()) for i in range(1, windows + 1))
+    with service(program, folder, 1, "--clients", "1") as (child, (peer,)):
+        for name, body in expected:
+            request = b"GET /items/%s HTTP/1.1\r\nHost: here\r\n\r\n" % name.encode()
+            exchange(peer, request, oracle.answer(200, body))
+        peer.shutdown(socket.SHUT_WR)
+        eof(peer)
+        clean_exit(child)
+    report["reopened_items"] = len(expected)
 
 
 def main(argv=None):

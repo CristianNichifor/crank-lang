@@ -192,6 +192,30 @@ class CapacityChurn(unittest.TestCase):
         for peer in self.original:
             peer.close.assert_called_once_with()
 
+    def test_recovery_times_cover_reconnect_and_validated_replies_for_each_wave(self):
+        ticks = [1_000_000, 2_500_000, 3_750_000, 6_000_000, 8_000_000, 9_000_000,
+                 10_000_000, 10_123_456, 11_654_321]
+        with patch.object(capacity.time, "monotonic_ns", side_effect=ticks):
+            self.churn()
+        self.assertEqual([(wave["reconnected"], wave["reconnect_ms"], wave["recovery_ms"])
+                          for wave in self.stage["churn"]], [(2, 1.5, 2.75), (2, 2, 3), (1, 0.123, 1.654)])
+
+    def test_invalid_timing_cannot_qualify_a_wave(self):
+        for ticks in ([10, 9], [10, 12, 11]):
+            with self.subTest(ticks=ticks), patch.object(capacity.time, "monotonic_ns", side_effect=ticks):
+                self.count.side_effect = [11, 9]
+                with self.assertRaisesRegex(AssertionError, "clock regressed"):
+                    self.churn()
+                self.assertNotIn("recovery_ms", self.stage["churn"][0])
+                self.assertEqual(self.stage["replaced"], 0)
+
+    def test_missing_reply_preserves_reconnect_time_without_claiming_recovery(self):
+        self.echo.side_effect = [None, TimeoutError("no response")]
+        with self.assertRaises(TimeoutError):
+            self.churn()
+        self.assertIn("reconnect_ms", self.stage["churn"][0])
+        self.assertNotIn("recovery_ms", self.stage["churn"][0])
+
     def test_unreleased_slots_prevent_refill(self):
         self.count.side_effect = [11, 10]
         with self.assertRaisesRegex(AssertionError, "slots not released"):
@@ -204,6 +228,8 @@ class CapacityChurn(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "round 2"):
             self.churn()
         self.assertEqual(self.stage["replaced"], 2)
+        self.assertIn("recovery_ms", self.stage["churn"][0])
+        self.assertNotIn("recovery_ms", self.stage["churn"][1])
 
     def test_partial_refill_closes_original_and_replacement_clients(self):
         import tests
@@ -220,6 +246,9 @@ class CapacityChurn(unittest.TestCase):
         for peer in [*self.original, self.new[0]]:
             peer.close.assert_called()
         self.assertEqual(self.stage["replaced"], 0)
+        self.assertEqual(self.stage["churn"][0]["reconnected"], 1)
+        self.assertNotIn("reconnect_ms", self.stage["churn"][0])
+        self.assertNotIn("recovery_ms", self.stage["churn"][0])
         self.assertNotIn("occupied", self.stage["churn"][0])
 
 
