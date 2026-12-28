@@ -16,15 +16,12 @@ WORKFLOW = '.github/workflows/paired-optimization.yml'
 HARNESS = (WORKFLOW, 'tools/bench/optimization_trials.py', 'tests/test_optimization_trials.py')
 ARMS = ('base', 'candidate')
 NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/backend.py')
-DIGIT_PATHS = ('benchmarks/programs/sort/main.crk', 'examples/expression-evaluator.crk')
+SORT_PATHS = ('benchmarks/programs/sort/main.crk', 'core/parse.crk')
+DIGIT_PATHS = ('examples/expression-evaluator.crk', 'benchmarks/programs/group-by/main.crk')
 KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applications/kv/store.crk')
 SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk')
-GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan')
+GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan', 'sort')
 SCOPES = ('all', *('+'.join(parts) for n in range(1, len(GROUPS)) for parts in combinations(GROUPS, n)))
-OTHER_SIZES = {'sort': ('small', 'medium'), 'expressions': ('small', 'medium'),
-               'config-check': ('small', 'medium'), 'nbody': ('small', 'medium'), 'kv': ('small', 'medium'),
-               'split-once': ('small', 'medium'), 'word-count': ('small', 'medium'),
-               'log-summary': ('small', 'medium')}
 BATCH_STOPPED = b'kv: the batch stopped there; what came before that line is kept\n'
 KV_ERRORS = {
     'missing': b''.join(b'kv: line %d: no such key\n' % line for line in (2, 3, 5)),
@@ -38,18 +35,27 @@ I32_FAILURES = {
     'wide-product': b'65536*65536',
     'negative-wide-product': b'-65536*65536',
 }
+SORT_FAILURES = {
+    'negative-zero': b'-0\n', 'ten-signed': b'+123456789\n',
+    'four-below-zero': b'000/\n', 'four-above-nine': b'000:\n',
+    'four-high': b'1\n12\xb34\n0\n', 'eight-high': b'1234567\xb8\n',
+    'nine-space': b'1234 6789\n', 'leading-zero-excess': b'00000000000\n',
+}
 HIGH_BLANKS = {f'high-{name}': value | 128 for name, value in
                [('tab', 9), ('lf', 10), ('cr', 13), ('space', 32)]}
 EDGES = {'config-check': ('duplicates', 'truncated-pair', 'changed-control', *HIGH_BLANKS, 'small', 'medium'),
          'sort': ('empty', 'one', 'bounds', 'no-final-newline', 'leading-zeros', 'blank-line', 'too-large',
-                  'too-many-digits', *INVALID_DIGITS, 'small', 'medium'),
+                  'too-many-digits', 'carriage-return', 'sign', 'space', 'letter', *INVALID_DIGITS,
+                  *SORT_FAILURES, 'small', 'medium'),
          'expressions': ('empty', 'minimum', 'literal-overflow', 'sum-overflow', 'missing-operand',
                          'add-overflow', 'mul-overflow', 'unary-overflow', *I32_FAILURES,
                          *INVALID_DIGITS, 'small', 'medium'),
          'log-summary': ('reasons', 'long-lines', 'long-name', 'wide-blanks', 'service-lanes', 'small', 'medium'),
          'word-count': ('empty', 'blank', 'tiny', 'edges', 'non-ascii', 'control', 'delete', 'vertical-tab',
                         'form-feed', 'word-boundaries', 'invalid-lane', 'invalid-tail', 'invalid-tail-15', 'small', 'medium'),
-         'group-by': ('bounds', 'missing-comma', 'long-key'),
+         'group-by': ('empty', 'tiny', 'bounds', 'no-final-newline', 'blank-line', 'missing-comma', 'extra-comma',
+                      'empty-key', 'empty-value', 'long-key', 'upper-key', 'carriage-return', 'too-large',
+                      'too-many-digits', *INVALID_DIGITS, 'small', 'medium'),
          'split-once': ('empty', 'edges', 'trailing-newline', 'short-tails', 'small', 'medium'),
          'kv': ('empty', 'no-final-newline', 'missing', 'bad-line', 'bad-key', 'longest-value', 'small', 'medium'),
          'nbody': ('zero', 'tiny', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
@@ -65,7 +71,8 @@ def scope_for(paths):
     direct = any(path.startswith('crank_lang/backends/direct_wasm/') or path in DIGIT_PATHS for path in paths)
     nbody = any(path in NBODY_PATHS for path in paths)
     affected = {'config': config, 'direct': direct, 'nbody': nbody, 'kv': any(path in KV_PATHS for path in paths),
-                'scan': any(path in SCAN_PATHS for path in paths)}
+                'scan': any(path in SCAN_PATHS for path in paths),
+                'sort': any(path in SORT_PATHS for path in paths)}
     scopes = [name for name in GROUPS if affected[name]]
     if not scopes:
         raise ValueError('no application trial matches the change')
@@ -86,6 +93,8 @@ def engines(scope):
     if scope == 'all' or 'scan' in scope:
         for name in ('word-count', 'log-summary'):
             selected[name] = ('unified-release', *programs.WASM)
+    if scope == 'all' or 'sort' in scope:
+        selected['sort'] = ('unified-release', *programs.WASM)
     return selected
 
 
@@ -110,6 +119,8 @@ def focused_cases(workload, repeats=8192):
         # input digits changes, including 0 and 9 at both valid boundaries.
         short = programs.sort_case('one-digit', [9, 0, 4, 9] * (4 * repeats))
         yield short
+        middle = b'0009\n00000\n000004\n0000009\n'
+        yield replace(short, name='four-to-seven-digits', data=middle * (4 * repeats))
         padded = b'0000000009\n0000000000\n0000000004\n0000000009\n'
         yield replace(short, name='ten-digits', data=padded * (4 * repeats))
         return
@@ -143,6 +154,13 @@ def focused_cases(workload, repeats=8192):
     elif workload == 'group-by':
         rows = [(key, n) for n, key in enumerate(hot + keys((7,)), 1)]
         yield programs.group_by_case('key-boundaries', rows * (2 * repeats))
+        # Vary only the width of the value. Keep key order, grouping, and
+        # all totals fixed across both decimal scans.
+        group = [(b'a', 9), (b'bb', 0), (b'a', 4), (b'bb', 9)]
+        short = programs.group_by_case('one-digit', group * (4 * repeats))
+        yield short
+        padded = b''.join(b'%s,%010d\n' % row for row in group)
+        yield replace(short, name='ten-digits', data=padded * (4 * repeats))
     elif workload == 'log-summary':
         lines = b''.join(b'2026-12-12T13:37:00Z INFO ' + key + b' 1 x\n' for key in hot + outside)
         yield programs.log_case('key-boundaries', lines * repeats)
@@ -172,13 +190,14 @@ def trial_cases(workload):
         cases[case.name] = replace(case, stderr=stderr)
     # Keep tail misses and invalid bytes close to complete words in the
     # untimed checks. Use both revisions' standard input sizes for timings.
-    if workload in ('sort', 'expressions'):
-        prefix = b'0\n000000009' if workload == 'sort' else b'0\n9+'
+    if workload in ('sort', 'expressions', 'group-by'):
+        prefix = {'sort': b'0\n000000009', 'expressions': b'0\n9+', 'group-by': b'b,0\na,000000009'}[workload]
+        suffix = b'\nb,1\n' if workload == 'group-by' else b'\n1\n'
         for name, byte in INVALID_DIGITS.items():
-            cases[name] = programs.Case(name, prefix + byte + b'\n1\n', b'error\n', 1, stderr=b'')
-        if workload == 'expressions':
-            for name, data in I32_FAILURES.items():
-                cases[name] = programs.Case(name, data, b'error\n', 1, stderr=b'')
+            cases[name] = programs.Case(name, prefix + byte + suffix, b'error\n', 1, stderr=b'')
+        failures = {'expressions': I32_FAILURES, 'sort': SORT_FAILURES}.get(workload, {})
+        for name, data in failures.items():
+            cases[name] = programs.Case(name, data, b'error\n', 1, stderr=b'')
     elif workload == 'split-once':
         lines = [b'x' * n + suffix for n in range(7, 24) for suffix in (b'', b'=', b'=b=')]
         cases['short-tails'] = replace(programs.split_once_case('short-tails', b'\n'.join(lines)), stderr=b'')
@@ -219,10 +238,9 @@ def trial(workload, engine, cases, dirs, tools, focused=()):
     for name in (*EDGES[workload], *focused, 'large'):
         checks[name] = {arm: programs.execute(dirs[arm], engine, cases[name], tools)[0] for arm in ARMS}
     cell = {'checks': checks, **timings(workload, engine, cases['large'], dirs, tools)}
-    sizes = (*OTHER_SIZES.get(workload, ()), *focused)
-    if sizes:
-        cell['other_sizes'] = {size: timings(workload, engine, cases[size], dirs, tools)
-                               for size in sizes}
+    # Keep large at the top level for readers of crank.optimization-trials.v1.
+    cell['other_sizes'] = {size: timings(workload, engine, cases[size], dirs, tools)
+                           for size in (*programs.SIZES, *focused) if size != 'large'}
     return cell
 
 
@@ -252,7 +270,8 @@ def summary(report):
              'Ratios below one favor the candidate. The interval resamples whole pairs on this runner. '
              'Timing alone does not determine success.', '',
              'Named inputs isolate repeated CRLF blocks, alternating last bytes, same-line diagnostics and '
-             'repeated key lookups. Sort compares the same values with one and ten digits. Expressions '
+             'repeated key lookups. Sort compares the same values with one, four to seven and ten digits. '
+             'Group-by changes the width of the values while keeping the keys and totals fixed. Expressions '
              'compare digits to blanks and exact i32 limits to interior values at the same input length. '
              'KV compares deleting and restoring keys to overwriting and restoring them at equal log sizes.', '',
              '| Program | Input | Engine | Metric | Base median ms | Candidate median ms | Median candidate/base | '
