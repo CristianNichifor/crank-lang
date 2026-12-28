@@ -1,5 +1,6 @@
 """Small independent checks on the benchmark generator and result gate."""
 import ast
+import base64
 import json
 import operator
 from pathlib import Path
@@ -81,7 +82,7 @@ class ProgramBenchmarkTests(unittest.TestCase):
     def test_application_competitor_commands(self):
         bench = benchmark_programs
         tools = {name: name for name in ('clang', 'rustc', 'go', 'zig')}
-        for name in ('log-summary', 'config-check'):
+        for name in ('log-summary', 'config-check', 'kv'):
             self.assertIn(name, bench.WORKLOADS)
             commands = bench.build_commands(name, Path('results'), tools)
             self.assertEqual(set(commands), {*bench.NATIVE, *bench.WASM, 'unified-debug', 'zig'})
@@ -93,6 +94,76 @@ class ProgramBenchmarkTests(unittest.TestCase):
                 self.assertIn(str(source), commands[key])
             self.assertIn('ReleaseSafe', commands['zig'])
             self.assertIn('overflow-checks=yes', commands['rust'])
+
+    def test_kv_runs_reset_the_store_and_check_every_file_outside_the_timer(self):
+        bench = benchmark_programs
+        case = bench.kv_case('rewrite', {b'a': b'1'}, b'set a 2\nget a\n')
+        initial = bench.kv_oracle.store({b'a': b'1'})
+        updated = initial + bench.kv_oracle.record(b'a', b'2')
+        expected = {'s.kv': bench.digest(updated)}
+        self.assertEqual(case.metadata()['expected_final_files'], expected)
+        self.assertEqual(case.metadata()['files'], {'s.kv': bench.digest(initial)})
+
+        def launch(args, *, cwd, input, **options):
+            self.assertEqual(args[-2:], ['s.kv', 'batch'])
+            self.assertEqual(input, case.data)
+            store = Path(cwd) / 's.kv'
+            self.assertEqual(store.read_bytes(), initial)
+            store.write_bytes(updated)
+            if leave_lock:
+                (Path(cwd) / 's.kv.lock').write_bytes(b'')
+            return mock.Mock(returncode=0, stdout=b'2\n', stderr=b'')
+
+        with mock.patch.object(bench.subprocess, 'run', side_effect=launch):
+            leave_lock = False
+            with mock.patch.object(bench.time, 'perf_counter_ns', side_effect=[0, 1000000, 4000000, 9000000]):
+                result, times = bench.execute(Path('out'), 'go', case, {})
+            self.assertEqual(times['process_ms'], 3)
+            self.assertEqual(result['final_files'], expected)
+            leave_lock = True
+            with self.assertRaisesRegex(ValueError, 's.kv.lock'):
+                bench.execute(Path('out'), 'go', case, {})
+
+    def test_kv_missing_store_requires_an_empty_directory(self):
+        bench = benchmark_programs
+        case = bench.kv_case('no-store', None, b'', 'list')
+        self.assertEqual(case.metadata()['expected_final_files'], {})
+        self.assertNotIn('expected_final_files', Case('other', b'', b'').metadata())
+        reply = mock.Mock(returncode=2, stdout=b'', final_files={}, process_ms=1)
+        with mock.patch.object(bench, 'run_case', return_value=reply):
+            self.assertEqual(bench.execute(Path('out'), 'zig', case, {})[0]['final_files'], {})
+            reply.final_files = {'s.kv': bench.digest(b'')}
+            with self.assertRaisesRegex(ValueError, 'final files'):
+                bench.execute(Path('out'), 'zig', case, {})
+
+    def test_kv_wasm_reports_file_effects_and_valid_consumption(self):
+        bench = benchmark_programs
+        for script, status in ((b'set a 1\nget a\n', 0), (b'get absent\n', 1), (b'set a 1\nlist\nget a\n', 2)):
+            case = bench.kv_case('batch', {}, script)
+            self.assertEqual(case.status, status)
+            files = case.metadata()['expected_final_files']
+            consumed = len(b'set a 1\nlist\n') if status == 2 else len(script)
+            invalid_counts = [-1, len(script) + 1, True, 0.5]
+            if status != 2:
+                invalid_counts.append(0)
+            metrics = {'status': status, 'stdout_base64': base64.b64encode(case.stdout).decode(),
+                       'consumed_bytes': consumed, 'guest_ms': 4}
+            for key in bench.WASM:
+                reply = mock.Mock(returncode=0, stdout=json.dumps(metrics), process_ms=5, final_files=files)
+                with self.subTest(key=key, status=status), mock.patch.object(bench, 'run_case', return_value=reply) as run:
+                    result, times = bench.execute(Path('out'), key, case, {'node': 'node'})
+                    self.assertEqual(run.call_args.args[0][-1], '--')
+                    self.assertEqual(result['consumed_bytes'], consumed)
+                    self.assertEqual(result['final_files'], files)
+                    self.assertEqual(times, {'guest_ms': 4, 'process_ms': 5})
+                    reply.final_files = {}
+                    with self.assertRaisesRegex(ValueError, 'final files'):
+                        bench.execute(Path('out'), key, case, {'node': 'node'})
+                    reply.final_files = files
+                    for invalid in invalid_counts:
+                        reply.stdout = json.dumps({**metrics, 'consumed_bytes': invalid})
+                        with self.assertRaisesRegex(ValueError, 'input not fully read'):
+                            bench.execute(Path('out'), key, case, {'node': 'node'})
 
     def test_config_diagnostics_and_wasm_consumption(self):
         bench = benchmark_programs
@@ -247,6 +318,51 @@ class CompetitorCoverageTests(unittest.TestCase):
                    for key in (*bench.NATIVE, 'unified-debug', 'zig', *bench.WASM)} for name in names
         }
 
+        # Exercise the report contract without generating million-line timing inputs.
+        cases = [bench.kv_case(name, {}, b'set a 1\nget a\n') for name in (*bench.SIZES, 'longest-value')]
+        cases.extend([bench.kv_case('list', {b'a': b'1'}, b'', 'list'),
+                      bench.kv_case('empty', {}, b''),
+                      bench.kv_case('no-final-newline', {}, b'set a 1'),
+                      bench.kv_case('missing', {}, b'get a\n'),
+                      bench.kv_case('bad-line', {}, b'set a 1\nlist\nget a\n'),
+                      bench.kv_case('bad-key', {}, b'get a\tb\n'),
+                      bench.kv_case('no-store', None, b'', 'list'),
+                      bench.kv_case('usage', None, b'', 'drop')])
+        self.report['inputs']['kv'] = {case.name: case.metadata() for case in cases}
+        self.report['workloads']['kv']['checks'] = {
+            case.name: {key: {'status': case.status, 'stdout': case.stdout.decode(),
+                              'final_files': case.metadata()['expected_final_files'], 'consumed_bytes': len(case.data)}
+                        for key in (*bench.NATIVE, 'unified-debug', 'zig', *bench.WASM)} for case in cases
+        }
+
+    def test_kv_report_requires_every_port_and_the_exact_file_outcome(self):
+        checks = self.report['workloads']['kv']['checks']
+        for name, key, change in (
+                ('medium', 'unified-release', {'stdout': 'wrong'}),
+                ('missing', 'unified-debug', {'status': 0}),
+                ('bad-line', 'rust', {'final_files': {}}),
+                ('empty', 'zig', {'final_files': {'s.kv': '0' * 64}}),
+                ('no-store', 'go', {'final_files': {'s.kv': '0' * 64}}),
+                ('list', 'c', {'final_files': None}),
+                ('missing', 'direct-wasm', {'consumed_bytes': 0}),
+                ('bad-line', 'clang-wasm', {'consumed_bytes': -1})):
+            with self.subTest(name=name, key=key), mock.patch.dict(checks[name][key], change):
+                with self.assertRaisesRegex(ValueError, f'kv/{name}/{key}'):
+                    competitor_summary.require_complete(self.report)
+        del checks['usage']['go']
+        with self.assertRaisesRegex(ValueError, 'kv/usage/go'):
+            competitor_summary.require_complete(self.report)
+
+    def test_kv_report_checks_evidence_even_when_ports_agree(self):
+        inputs = self.report['inputs']['kv']
+        for change in ({'files': {}}, {'expected_final_files': {'s.kv': 'x' * 64}}, {'args': ['s.kv', 'list']}):
+            with self.subTest(change=change), mock.patch.dict(inputs['small'], change):
+                with self.assertRaisesRegex(ValueError, 'kv/small:'):
+                    competitor_summary.require_complete(self.report)
+        del inputs['no-final-newline']
+        with self.assertRaisesRegex(ValueError, 'Missing kv oracle inputs'):
+            competitor_summary.require_complete(self.report)
+
     def test_config_reports_require_every_diagnostic_and_wasm_read(self):
         checks = self.report['workloads']['config-check']['checks']
         checks['columns']['clang-wasm']['consumed_bytes'] = 0
@@ -261,7 +377,8 @@ class CompetitorCoverageTests(unittest.TestCase):
             competitor_summary.require_complete(self.report)
 
     def test_strict_program_matrix(self):
-        self.assertEqual(len(self.report['workloads']), 10)
+        self.assertEqual(len(self.report['workloads']), 11)
+        self.assertIn('kv', competitor_summary.PR_PROGRAMS)
         competitor_summary.require_complete(self.report)
         del self.report['workloads']['binary-trees']
         del self.report['workloads']['sort']['runtime']['medium']
