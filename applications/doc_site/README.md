@@ -50,14 +50,25 @@ is not looked up; one that goes further is a fault. A link to a folder leads to 
 
 ## Persistent page index
 
-The optional `doc_site_index` command runs on native Linux and macOS on x86-64 and ARM64.
+The optional `doc_site_index` command runs on native Linux and macOS on x86-64 and ARM64
+and on native Windows x64.
 On Linux install the SQLite development package (`libsqlite3-dev` on Debian and Ubuntu).
-On macOS use Clang with the active SDK. Both hosts load the system SQLite library.
+On macOS use Clang with the active SDK. On Windows use Clang in a Visual Studio
+x64 developer shell with the Windows SDK and `dumpbin`. All three hosts load
+their system SQLite library.
 
 ```sh
 ./crank build applications/doc_site/index/main.crk --release --target native -o outputs/doc-site-index
 outputs/doc-site-index/program refresh docs outputs/doc-site.sqlite
 outputs/doc-site-index/program list outputs/doc-site.sqlite
+```
+
+In an x64 Developer Command Prompt use the same arguments with the Windows executable.
+
+```bat
+python crank build applications/doc_site/index/main.crk --release --target native -o outputs/doc-site-index
+outputs\doc-site-index\program.exe refresh docs "%CD%\outputs\doc-site.sqlite"
+outputs\doc-site-index\program.exe list "%CD%\outputs\doc-site.sqlite"
 ```
 
 `refresh` maintains one source tree per database. Give it a database file path outside the source tree. Pages use the same

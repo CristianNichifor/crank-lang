@@ -4,11 +4,11 @@ An optional native command-line store with the same keys, values, and batch form
 [table_store](../table_store/README.md). It uses SQLite for storage and shares portable
 Crank command parsing, line reading, and result formatting with table_store.
 
-Build on Linux or macOS on x86-64 or ARM64. Linux needs SQLite development
-files (`libsqlite3-dev` on Debian or Ubuntu). On macOS use Clang with the
+Build on Linux or macOS on x86-64 or ARM64, or on Windows x64.
+Linux needs SQLite development files (`libsqlite3-dev` on Debian or Ubuntu). On macOS use Clang with the
 active SDK, which supplies the SQLite link stub. The project pins the
 [SQLite wrapper and its C input manifest](../../libraries/sqlite/README.md).
-The commands below are the same on both hosts.
+Use these commands on Linux and macOS.
 
 ```sh
 ./crank build applications/sqlite_store/main.crk --release --target native -o outputs/sqlite_store
@@ -18,6 +18,18 @@ printf 'put\tfruit\tpear\t\n' | outputs/sqlite_store/program shop.db batch
 printf 'apple,"red, green"\npear,ripe\n' | outputs/sqlite_store/program shop.db import-csv fruit
 outputs/sqlite_store/program shop.db export-csv fruit > fruit.csv
 outputs/sqlite_store/program shop.db check
+```
+
+On Windows use Clang in a Visual Studio x64 Developer Command Prompt with
+the Windows SDK and `dumpbin`. The system supplies `winsqlite3.dll`. The database
+argument uses the same relative path syntax on all hosts. Use `/` between
+components, for example `data/shop.db` in an existing `data` directory.
+
+```bat
+python crank build applications/sqlite_store/main.crk --release --target native -o outputs/sqlite_store
+outputs\sqlite_store\program.exe shop.db put fruit apple green
+outputs\sqlite_store\program.exe shop.db scan fruit --from a --to b
+outputs\sqlite_store\program.exe shop.db check
 ```
 
 | Command | Result |
@@ -120,5 +132,5 @@ They verify that every database close succeeds and that SQLite's live allocation
 returns to its initialized baseline after each of 24 failed opens and open/failure/close
 cycles. The CLI suite compares deterministic batches and queries against both table_store
 and a byte-dictionary model. It also checks malformed-input rollback, a SQLite constraint
-failure, a busy writer and commit, and exercises binary import and rollback under
-AddressSanitizer and UndefinedBehaviorSanitizer.
+failure, a busy writer and a busy commit. On Linux and macOS it also exercises
+binary import and rollback under AddressSanitizer and UndefinedBehaviorSanitizer.

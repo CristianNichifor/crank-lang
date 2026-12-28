@@ -124,8 +124,11 @@ fn update(db: ref sqlite.Database, root: ref core_host.DirectoryAccess, stderr: 
 }
 
 fn open_database(space: mut Allocator, name: []u8, writable: bool) -> sqlite.Error!sqlite.Database {
-    if bytes.starts_with(name, "/") { return try sqlite.open(mut space, name, writable) }
-    // An explicit relative path also makes SQLite's special names ordinary filenames.
+    // Keep host paths intact, including Windows drive letters and UNC roots.
+    // Only SQLite's special filenames need an explicit relative prefix.
+    if name != ":memory:" and !bytes.starts_with(name, "file:") {
+        return try sqlite.open(mut space, name, writable)
+    }
     mut relative = try buffer.reserve(u8, mut space, name.len + 2)
     try buffer.append(mut relative, "./")
     try buffer.append(mut relative, name)
