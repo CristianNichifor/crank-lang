@@ -94,8 +94,13 @@ none of the options of the other modes, and leaves them as they are.
 - `--accept-from RANGE` is required, up to 8 times: an `ADDRESS/LENGTH` range of the
   family of `LOCAL`. There is no default; anyone is typed as `0.0.0.0/0` (IPv6: `::/0`). A
   peer outside every range is closed before the program sees it.
-- `--max-connections N` is required: the connections that are open at once, from 1 to 8, or
-  up to 10,000 for a program with [core:server](../../docs/reference/server.md), on Linux.
+- `--max-connections N` sets the number of open connections allowed at once.
+  Choose 1 to 8 for `core:listener`. For [core:server](../../docs/reference/server.md)
+  the table can hold up to 1,000,000 places on Linux or 10,000 on macOS.
+  The launcher needs at least N + 64 file descriptors on Linux or N + 66 on macOS.
+  It can raise its soft limit within the existing hard limit. Available memory,
+  application state per client and host resources determine how many clients can
+  actually connect and receive service.
 - `--max-per-address N` is for `core:server`: the connections of one address, or one IPv6 /64, at once.
   Required when a range goes beyond loopback.
 - Port 0 takes a free port. Once it listens the launcher prints

@@ -17,8 +17,9 @@ import time
 
 # The table of core:listener has eight places (core/listener.crk, PLACES).
 PLACES = 8
-# The table of core:server (runtime/c/c_server_runtime.h, uni_serve_most).
-SERVER_PLACES = 10000
+# Keep the requested table size in step with uni_serve_most in c_server_runtime.h.
+LINUX_SERVER_PLACES = 1_000_000
+MACOS_SERVER_PLACES = 10_000
 # What a server may hold beside its connections: the standard streams, the door, files of the program.
 SPARE_DESCRIPTORS = 64
 # Bytes that the system takes from one client before the program reads them. Left alone, Linux goes up to 6 MiB.
@@ -103,6 +104,11 @@ def bound_listener(family, address, port, server_places=0):
         listener.close()
         raise
     return listener
+
+
+def server_places():
+    """Only Linux has the larger table. Unsupported hosts still report NoBackend."""
+    return LINUX_SERVER_PLACES if sys.platform == 'linux' else MACOS_SERVER_PLACES
 
 
 def allow_descriptors(places):
@@ -314,7 +320,8 @@ def parser():
                       help=f'accept peers of this ADDRESS/LENGTH range (required, up to {RANGES}); anyone is 0.0.0.0/0')
     made.add_argument('--max-connections', type=int, metavar='N',
                       help=f'requested connection limit, 1 to {PLACES} with core:listener, '
-                      f'1 to {SERVER_PLACES} with core:server (required, subject to host limits)')
+                      f'1 to {LINUX_SERVER_PLACES} with core:server on Linux or {MACOS_SERVER_PLACES} on macOS '
+                      '(required, subject to host limits)')
     made.add_argument('--max-per-address', type=int, metavar='N', help='core:server: connections of one address at once, where an IPv6 /64 counts as one '
                       '(required when a range goes beyond loopback; behind a proxy it is the number of connections)')
     folder = made.add_mutually_exclusive_group()
@@ -343,8 +350,9 @@ def main(argv):
     args.arguments = arguments
     if args.backend != 'native':
         made.error(NATIVE_ONLY)
-    too_many = f'--listen requires --max-connections N with 1 <= N <= {PLACES} (with core:server up to {SERVER_PLACES})'
-    if args.max_connections is None or not 1 <= args.max_connections <= SERVER_PLACES:
+    maximum = server_places()
+    too_many = f'--listen requires --max-connections N with 1 <= N <= {PLACES} (with core:server up to {maximum})'
+    if args.max_connections is None or not 1 <= args.max_connections <= maximum:
         made.error(too_many)
     if args.max_per_address is not None and not 1 <= args.max_per_address <= args.max_connections:
         made.error('--max-per-address N needs 1 <= N <= the number of --max-connections')

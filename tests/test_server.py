@@ -166,8 +166,10 @@ class Launcher(unittest.TestCase):
         return done.stderr
 
     def test_counts(self):
-        for count in ("0", "10001", "-1"):
-            with self.subTest(count=count): self.assertIn("up to 10000", self.refused("--max-connections", count))
+        maximum = 1_000_000 if LINUX else 10_000
+        for count in ("0", str(maximum + 1), "-1"):
+            with self.subTest(count=count):
+                self.assertIn(f"up to {maximum})", self.refused("--max-connections", count))
         # The table of core:listener still has eight places.
         self.assertIn("1 <= N <= 8 ", self.refused("--max-connections", "9", source=ROOT / "tests/fixtures/listener/echo-one.crk"))
         self.assertIn("--stop-timeout is for core:server", self.refused("--max-connections", "2", "--stop-timeout", "3", source=ROOT / "tests/fixtures/listener/echo-one.crk"))
@@ -317,7 +319,7 @@ class Grant(unittest.TestCase):
         forged = {
             "another version": "1,{fd},8,{port},127.0.0.1,127.0.0.0/8",
             "no place": "2,{fd},0,8,{port},127.0.0.1,127.0.0.0/8",
-            "too many places": "2,{fd},10001,8,{port},127.0.0.1,127.0.0.0/8",
+            "too many places": "2,{fd},1000001,8,{port},127.0.0.1,127.0.0.0/8",
             "no place for one address": "2,{fd},8,0,{port},127.0.0.1,127.0.0.0/8",
             "more for one address than all": "2,{fd},8,9,{port},127.0.0.1,127.0.0.0/8",
             "no limit for one address": "2,{fd},8,{port},127.0.0.1,127.0.0.0/8",
