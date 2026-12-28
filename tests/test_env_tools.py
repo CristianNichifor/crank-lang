@@ -1,5 +1,6 @@
 """Host tool discovery without invoking the compiler or relying on installed tools."""
 import io
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -39,6 +40,7 @@ class EnvToolTests(unittest.TestCase):
     def test_absolute_alias_and_bounded_version_line(self):
         alias = Path("tools with spaces") / "wasm-ld"
         with (patch.object(env_tools.shutil, "which", return_value=str(alias)),
+              patch.object(env_tools, "_banner_ready", return_value=True),
               patch.object(subprocess, "Popen") as start):
             process = start.return_value.__enter__.return_value
             process.wait.return_value = 0
@@ -51,6 +53,20 @@ class EnvToolTests(unittest.TestCase):
             process.stdout = io.BytesIO(b"a" * 8000)
             self.assertEqual(env_tools._version(str(alias)), "a" * 256)
             self.assertEqual(process.stdout.tell(), 4096)
+
+    def test_inherited_pipe_never_waits_for_a_descendant(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        with os.fdopen(reader, "rb") as stream, patch.object(subprocess, "Popen") as start:
+            process = start.return_value.__enter__.return_value
+            process.wait.return_value = 0
+            process.stdout = stream
+            # Keep the writer open, as a child of a version wrapper might.
+            # An accidental blocking read must fail the test immediately.
+            with patch.object(stream, "read1", side_effect=AssertionError("empty pipe")):
+                self.assertIsNone(env_tools._version("clang"))
+            os.write(writer, b"clang wrapper 21\n")
+            self.assertEqual(env_tools._version("clang"), "clang wrapper 21")
 
     def test_version_failure_preserves_discovered_path(self):
         path = str(Path("node").absolute())

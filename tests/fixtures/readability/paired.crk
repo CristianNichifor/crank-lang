@@ -1,0 +1,18 @@
+import "core:fs"
+
+error ReadError { include fs.Error, include task.Error }
+
+fn main(system: Host) -> ReadError!void {
+    mut left = try fs.open_path(system.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(system.anywhere, "right")
+    defer fs.discard(move right)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    try task_scope tasks = task.scope(task.parallel(system), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read(mut left, mut a)
+        let second = try spawn tasks, fs.read(mut right, mut b)
+    }
+    print(a[0])
+    print(b[0])
+}

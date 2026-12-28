@@ -1,0 +1,13 @@
+import "core:parse"
+
+error Input { Invalid = "invalid quantity" }
+
+fn quantity(text: []u8) -> Input!u8 {
+    let count = parse.value(u8, text) catch |why| { fail Input.Invalid }
+    return count
+}
+
+fn main() {
+    print(quantity("42") catch 0)
+    print(quantity("256") catch 0)
+}

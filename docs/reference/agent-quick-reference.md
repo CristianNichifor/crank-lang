@@ -82,6 +82,37 @@ test "typed errors" {
 - Running out of memory is `mem.Error.OutOfMemory` of `base:mem`; every
   allocating call is fallible and needs `try`.
 
+### A handler with one exit
+
+Use `catch fail` to translate an error and `catch return` to choose an
+exit status when the cause is unused. Keep `catch |why| { ... }` when
+the diagnostic needs the cause, as in `checked` above. Keep cleanup and
+other work in the block. The editor offers **Simplify unused catch
+binding** for a single exit with an unused name and no comments.
+
+```crk test
+import "core:parse"
+
+error Input { Invalid = "invalid quantity" }
+
+fn quantity(text: []u8) -> Input!u8 {
+    let count = parse.value(u8, text) catch fail Input.Invalid
+    return count
+}
+
+fn status(text: []u8) -> i32 {
+    let count = quantity(text) catch return 2
+    if count == 0 { return 1 }
+    return 0
+}
+
+test "translate a parse failure and choose a status" {
+    assert_equal(status("7"), 0)
+    assert_equal(status("0"), 1)
+    assert_equal(status("256"), 2)
+}
+```
+
 ## Generics and `comptime`
 
 Generic data takes `comptime` type parameters in parentheses, and is applied

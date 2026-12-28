@@ -91,5 +91,15 @@ and exit status 1.
 
 Version checks can execute host programs found on `PATH`. Use a search
 path you trust. A missing tool or unavailable version leaves the
-corresponding value `null`. Tool discovery alone cannot tell you whether
-a particular program will compile or run on this host.
+corresponding value `null`. Crank waits up to one second for each version
+command to exit and reads only output already available then. Tool
+discovery alone cannot tell you whether a particular program will compile
+or run on this host.
+
+To compare a checkout with a relocated installation, run both launchers
+from the same project directory with the same `PATH` and flags, for
+example `env --target native --json`. Compare `manifest`, `entry`,
+`collections` and `sources` first. Check `toolchain.source` for `checkout`
+or `install`, then compare `toolchain.revision` and `toolchain.compiler`.
+The installation contains committed sources, so local edits to bundled
+modules can change the compiler digest even at the same revision.

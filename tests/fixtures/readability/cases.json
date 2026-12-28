@@ -1,0 +1,81 @@
+{
+  "parsing": {
+    "edit": "Shorten the unused handler to a single exit while keeping the public error mapping.",
+    "repair": "Fix the invalid handler. Map bad input to Input.Invalid without printing diagnostics.",
+    "identifier": "count",
+    "original": "catch |why| { fail Input.Invalid }",
+    "example": "catch fail Input.Invalid",
+    "broken": "catch |why| { print(error_name(why)) }",
+    "diagnostic": "E314",
+    "cases": [{"input": "42 and 256 as decimal bytes", "stdout": "42\n0\n", "status": 0}],
+    "explain": "The input slice is borrowed. Parsing has no allocator. Overflow is mapped to Invalid before main supplies zero."
+  },
+  "borrowing": {
+    "edit": "Remove the redundant explicit view at the call without copying the array.",
+    "repair": "Print the borrowed first element before changing it, then print the new value. Keep the borrow and the mutation.",
+    "identifier": "head",
+    "original": "first(view(values))\n    print(head[0])\n    values[0] = 9",
+    "example": "first(values)\n    print(head[0])\n    values[0] = 9",
+    "broken": "first(view(values))\n    values[0] = 9\n    print(head[0])",
+    "diagnostic": "E172",
+    "cases": [{"input": "[4, 5, 6], replace the first element with 9", "stdout": "4\n9\n", "status": 0}],
+    "explain": "The local array owns the bytes. Its first element can change after the returned slice's final use. No allocation or fallible call is needed."
+  },
+  "output": {
+    "edit": "Simplify the output error handler to one exit. Retain the checked write.",
+    "repair": "Make the failure path return status 3 while leaving the successful output intact.",
+    "identifier": "system",
+    "original": "catch |why| { return 3 }",
+    "example": "catch return 3",
+    "broken": "catch |why| { return false }",
+    "diagnostic": "E103",
+    "cases": [
+      {"input": "writable stdout", "stdout": "ready\n", "status": 0},
+      {"input": "stdout rejects the first write", "reject_write": true, "stdout": "", "status": 3}
+    ],
+    "explain": "The host supplies the output capability. A write can block or fail. The handler maps failure to 3 and the successful path returns 0."
+  },
+  "cleanup": {
+    "edit": "Replace the two discard sites with one deferred cleanup and propagate the original read error.",
+    "repair": "Release the read handle exactly once on success and on a failed read. Preserve the read error.",
+    "identifier": "data",
+    "original": "mut data = [1]u8 { 0 }\n    fs.read_exact(mut file, mut data) catch |why| {\n        fs.discard(move file)\n        fail why\n    }\n    fs.discard(move file)",
+    "example": "defer fs.discard(move file)\n    mut data = [1]u8 { 0 }\n    try fs.read_exact(mut file, mut data)",
+    "broken": "mut data = [1]u8 { 0 }\n    fs.read_exact(mut file, mut data) catch |why| {\n        fail why\n    }\n    fs.discard(move file)",
+    "diagnostic": "E331",
+    "cases": [
+      {"files": {"sample": "A"}, "stdout": "65\n", "status": 0},
+      {"files": {"sample": ""}, "stdout": "", "error": "input read failed"}
+    ],
+    "explain": "Opening creates one owned file. The read borrows it mutably and may block. A short read must still consume the file and propagate ReadFailed."
+  },
+  "paired": {
+    "edit": "Read the right byte at offset zero without advancing its file position. Keep the two direct spawns and implicit joins.",
+    "repair": "Give each read a distinct destination and print the bytes in left-to-right order. Keep the parallel scope.",
+    "identifier": "second",
+    "original": "fs.read(mut right, mut b)",
+    "example": "fs.read_at(mut right, mut b, 0)",
+    "broken": "fs.read(mut right, mut a)",
+    "diagnostic": "E172",
+    "cases": [
+      {"files": {"left": "B", "right": "C"}, "stdout": "66\n67\n", "status": 0},
+      {"files": {"left": "B"}, "stdout": "", "error": "no such file or directory"}
+    ],
+    "explain": "Each task borrows a different file and buffer exclusively until join. Opening the second file can fail after the first succeeds. Both successful opens have deferred cleanup. The scope may block and does not guarantee simultaneous execution."
+  },
+  "ownership": {
+    "edit": "Pass the new handle directly to consume without the intermediate binding. Keep the raw pointer private.",
+    "repair": "Fix the use after move without copying the handle or changing the library. Keep exactly one cleanup.",
+    "identifier": "item",
+    "support": ["handles.crk"],
+    "original": "let next = move item\n    consume(move next)",
+    "example": "consume(move item)",
+    "broken": "let next = move item\n    consume(move item)",
+    "diagnostic": "E160",
+    "cases": [
+      {"input": "allocation succeeds", "stdout": "8\nreleased\n", "status": 0},
+      {"input": "allocation returns null", "stdout": "", "status": 1}
+    ],
+    "explain": "The library allocates in C. A null result maps to Missing and then status 1. On success consume owns the handle and its scope releases the storage once. The caller cannot use the prior owner."
+  }
+}
