@@ -106,8 +106,8 @@ jobs:
         run: |
           node --test tools/bench/benchmark_programs_wasm.test.mjs
           zig version
-          python tools/bench/benchmark_programs.py validate --output "$RUNNER_TEMP/bench/programs"
-          python tools/bench/benchmark_programs.py measure --output "$RUNNER_TEMP/bench/programs" --samples 5
+          python tools/bench/benchmark_programs.py validate --all-workloads --output "$RUNNER_TEMP/bench/programs"
+          python tools/bench/benchmark_programs.py measure --all-workloads --output "$RUNNER_TEMP/bench/programs" --samples 5
       - name: Config arena
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         timeout-minutes: 12

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import platform
 import random
+import re
 import shutil
 import statistics
 import subprocess
@@ -1174,15 +1175,46 @@ def write_json(path, report):
     path.write_text(json.dumps(report, indent=2) + '\n')
 
 
-def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
+def kv_go_supported(go):
+    """The KV port uses os.Root.Rename, added in Go 1.25."""
+    if not go:
+        return False
+    try:
+        version = command([go, 'version'], env={**os.environ, 'GOTOOLCHAIN': 'local', 'GOWORK': 'off'},
+                          check=False, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    match = re.match(rb'go version go(\d+)\.(\d+)(?:[.\s]|$)', version.stdout)
+    return version.returncode == 0 and match is not None and tuple(map(int, match.groups())) >= (1, 25)
+
+
+def select_workloads(requested, go):
+    """Keep stdin workloads available on hosts lacking the KV filesystem or toolchain."""
+    if requested is not None and 'kv' not in requested:
+        return tuple(requested)
+    reason = None
+    if sys.platform != 'darwin' and not (sys.platform == 'linux' and Path('/proc/self/fd').is_dir()):
+        reason = 'the Wasm file host and POSIX Zig port require macOS or Linux with /proc/self/fd'
+    elif not kv_go_supported(go):
+        reason = 'the Go port requires a local Go 1.25 or newer (os.Root.Rename)'
+    if reason:
+        if requested is not None:
+            raise SystemExit(f'Cannot run kv: {reason}')
+        print(f'Skipping kv: {reason}', file=sys.stderr)
+        return tuple(name for name in WORKLOADS if name != 'kv')
+    return tuple(WORKLOADS if requested is None else requested)
+
+
+def run(phase, dest, samples, workloads=None):
+    tools = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
+    workloads = select_workloads(workloads, tools['go'])
+    for k in ('clang', 'rustc', 'go', 'node'):
+        if not tools[k]:
+            raise RuntimeError(f'{k} is required')
     # A workflow that sets PYTHONDONTWRITEBYTECODE would time the compiler compiling its own modules in every
     # `crank build`: about 0.7 s of 1.2 s. An installed compiler has its bytecode.
     from scripts.compile_bytecode import compile_bytecode
     compile_bytecode(ROOT)
-    tools = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
-    for k in ('clang', 'rustc', 'go', 'node'):
-        if not tools[k]:
-            raise RuntimeError(f'{k} is required')
     env = {**os.environ, 'GOCACHE': str(dest / 'go-cache'), 'GOTOOLCHAIN': 'local',
            'GOPROXY': 'off', 'GOWORK': 'off', 'GOFLAGS': '',
            'ZIG_GLOBAL_CACHE_DIR': str(dest / 'zig-global-cache'),
@@ -1286,7 +1318,10 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, default=ROOT / 'outputs/program-benchmarks')
     parser.add_argument('--samples', type=int, choices=range(5, 8), default=5,
                         help='rounds of the Wasm runs and of the builds; NATIVE_ROUNDS holds the native ones')
-    parser.add_argument('--workloads', nargs='+', choices=list(WORKLOADS), default=list(WORKLOADS),
-                        help='validate and measure must use the same selection')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--workloads', nargs='+', choices=list(WORKLOADS),
+                           help='validate and measure must use the same selection')
+    selection.add_argument('--all-workloads', dest='workloads', action='store_const', const=tuple(WORKLOADS),
+                           help='require all workloads, including KV on a compatible host with Go 1.25+')
     opts = parser.parse_args()
-    run(opts.phase, opts.output.resolve(), opts.samples, tuple(opts.workloads))
+    run(opts.phase, opts.output.resolve(), opts.samples, opts.workloads)

@@ -606,6 +606,11 @@ all five native implementations. PR checks require all 231 timing cells
 results fail the check.
 Blood and Goose remain unmeasured on the eleven programs. Manual summaries
 accept partial reports. Local runs omit Zig when unavailable.
+The default local selection keeps the ten stdin workloads when KV cannot
+run. KV needs macOS or Linux with `/proc/self/fd` for the Wasm file host,
+a POSIX target for Zig and Go 1.25 or newer for `os.Root.Rename`.
+Explicit `--workloads kv` and CI's `--all-workloads` fail early when a KV
+prerequisite is missing.
 
 One untimed launch per implementation and size precedes the shuffled
 rounds. The report retains the order of every timed round and the raw

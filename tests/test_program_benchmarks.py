@@ -79,6 +79,45 @@ class ProgramBenchmarkTests(unittest.TestCase):
         self.assertEqual(word_count_case('t', b'a bb a\nccc bb a').stdout,
                          b'words 6 distinct 3 max 3 squares 14\n')
 
+    def test_kv_local_go_version(self):
+        bench = benchmark_programs
+        self.assertFalse(bench.kv_go_supported(None))
+        for version, supported in [('1.24.99', False), ('1.25.0', True), ('1.27.4', True),
+                                   ('2.0', True), ('unknown', False)]:
+            reply = mock.Mock(returncode=0, stdout=f'go version go{version} linux/amd64'.encode())
+            with self.subTest(version=version), mock.patch.object(bench, 'command', return_value=reply) as probe:
+                self.assertEqual(bench.kv_go_supported('go'), supported)
+                self.assertEqual(probe.call_args.kwargs['env']['GOTOOLCHAIN'], 'local')
+        with mock.patch.object(bench, 'command', side_effect=OSError):
+            self.assertFalse(bench.kv_go_supported('go'))
+
+    def test_kv_selection_defaults_and_explicit_requests(self):
+        bench = benchmark_programs
+        all_names = tuple(bench.WORKLOADS)
+        stdin = tuple(name for name in all_names if name != 'kv')
+        for host, proc, go, problem in [('win32', False, True, 'POSIX'),
+                                        ('linux', False, True, '/proc/self/fd'),
+                                        ('linux', True, False, 'Go 1.25'),
+                                        ('linux', True, True, None),
+                                        ('darwin', False, True, None)]:
+            with (self.subTest(host=host, proc=proc, go=go),
+                  mock.patch.object(bench.sys, 'platform', host),
+                  mock.patch.object(Path, 'is_dir', return_value=proc),
+                  mock.patch.object(bench, 'kv_go_supported', return_value=go) as probe,
+                  mock.patch.object(bench.sys, 'stderr') as errors):
+                self.assertEqual(bench.select_workloads(['sort'], 'go'), ('sort',))
+                probe.assert_not_called()
+                if problem:
+                    self.assertEqual(bench.select_workloads(None, 'go'), stdin)
+                    self.assertIn('Skipping kv', str(errors.write.call_args_list))
+                    for explicit in (['kv'], all_names):
+                        with self.assertRaisesRegex(SystemExit, 'Cannot run kv: .*' + problem):
+                            bench.select_workloads(explicit, 'go')
+                else:
+                    self.assertEqual(bench.select_workloads(None, 'go'), all_names)
+                    self.assertEqual(bench.select_workloads(['kv'], 'go'), ('kv',))
+                    errors.write.assert_not_called()
+
     def test_application_competitor_commands(self):
         bench = benchmark_programs
         tools = {name: name for name in ('clang', 'rustc', 'go', 'zig')}

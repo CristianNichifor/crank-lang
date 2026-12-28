@@ -160,6 +160,12 @@ include process startup. Wasm timings cover one guest invocation in a fresh
 Node instance with filesystem operations enabled in the temporary directory.
 The debug build and interpreter supply correctness checks only.
 
+The cross-language suite requires local Go 1.25 or newer and either macOS
+or Linux with `/proc/self/fd`. The Wasm runner needs the Node filesystem
+adapter and the Zig port uses POSIX `openat`. On Windows or with older Go,
+the default program suite skips KV and reports why. Explicit `--workloads kv`
+fails before any build on unsupported hosts.
+
 ## What it may do
 
 | Guard | What it stops |
