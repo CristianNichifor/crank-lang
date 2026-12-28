@@ -259,3 +259,24 @@ entry open. Both projects released the importer store on close.
 
 The measurements do not cover process RSS, peak memory or long sessions.
 See `reference-memory.json` in the workflow artifact for every sample.
+
+## Opening a project and making the first edit in #434
+
+The [#434 replay](https://github.com/CristianNichifor/crank-lang/actions/runs/52366024240)
+timed diagnostics and navigation separately. These totals use the first
+valid edit after opening the entry and its dependency. They exclude process
+startup and include definition and reference requests at both stages.
+
+| Project | Open ms | First edit ms | Combined ms | Median later valid edit ms |
+| --- | ---: | ---: | ---: | ---: |
+| Formatter | 2,703 | 3,671 | 6,374 | 210 |
+| Build tool | 1,188 | 1,802 | 2,989 | 149 |
+| KV | 734 | 1,188 | 1,921 | 134 |
+
+Each value is rounded independently. In a separate instrumented replay,
+the formatter spent 1,552 of 1,612 ms on the first edited reference request
+checking and indexing the unopened importer. It checked 35 modules for that
+importer and only one on the next edit. Compare the combined time as well
+as each stage to spot costs that shift to opening the project. Check
+retained allocations separately. The timing samples on a shared runner
+do not establish a general latency bound.

@@ -375,6 +375,19 @@ def compare_projects(base, candidate):
             yield name, kind, *results
 
 
+def compare_startup(base, candidate):
+    """Count work moved between the open and first edit in either direction."""
+    for name, kind, before, after in compare_projects(base, candidate):
+        if kind != "valid":
+            continue
+        totals = []
+        for replay, (_, first, _) in ((base, before), (candidate, after)):
+            project = replay["projects"][name]
+            opened = project["open_ms"] + project["open_navigation_ms"]
+            totals.append((opened, first, opened + first))
+        yield name, *totals
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--samples", type=int, help="edit samples, or rounds per project with --projects")
