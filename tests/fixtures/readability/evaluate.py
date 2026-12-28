@@ -1,0 +1,195 @@
+"""Prepare anonymous human readability tasks or score consented evaluator sheets locally."""
+import argparse
+import csv
+import json
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+
+if __package__:
+    from .prepare import PAIRS, ROOT, prepare
+else:
+    from prepare import PAIRS, ROOT, prepare
+
+TASKS = [topic + "-" + mode for topic in PAIRS for mode in ("edit", "repair")]
+QUESTIONS = ("owner", "mutation", "allocation_or_blocking", "error", "view_lifetime")
+COUNTS = ("corrections", "unrelated_diagnostics", "behavior_changes", "files_changed")
+MEASURES = ("declarations", "tokens", "nesting")
+REFERENCE = ROOT.parents[2] / "docs/reference/agent-quick-reference.md"
+with (ROOT / "human.csv").open(newline="", encoding="utf-8") as template:
+    FIELDS = next(csv.reader(template))
+
+
+def read_sheet(path):
+    with path.open(newline="", encoding="utf-8-sig") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames != FIELDS:
+            raise ValueError("expected the human.csv header")
+        rows = list(reader)
+    if len(rows) != len(TASKS) or any(None in row or None in row.values() for row in rows):
+        raise ValueError("expected one complete CSV row per task")
+    if [row["task"] for row in rows] not in (TASKS, TASKS[::-1]):
+        raise ValueError("expected all tasks in forward or reverse order")
+    for field, pattern in (("revision", r"[a-f0-9]{40}"), ("anonymous_id", r"[a-f0-9]{16}"),
+                           ("variant", r"current|library")):
+        if len({r[field] for r in rows}) != 1 or not re.fullmatch(pattern, rows[0][field]):
+            raise ValueError(f"invalid or inconsistent {field}")
+    for number, row in enumerate(rows, 1):
+        if row["order"] != str(number):
+            raise ValueError("order must match task position")
+        original = PAIRS[row["task"].rsplit("-", 1)[0]]["identifier"]
+        if row["identifier"] != original and not re.fullmatch(r"trial_[a-z]+", row["identifier"]):
+            raise ValueError(f"invalid identifier for {row['task']}")
+    return rows
+
+
+def pack(destination, revision, slot, rename=None, paired=None):
+    """Alternate variants in each direction. Keep order and names fixed for paired trials."""
+    participant = secrets.token_hex(8)
+    tasks = TASKS if slot in (1, 2) else TASKS[::-1]
+    variant = "current" if slot in (1, 3) else "library"
+    if paired:
+        previous = read_sheet(paired)
+        if previous[0]["variant"] == variant or previous[0]["task"] != tasks[0]:
+            raise ValueError("pair with the other variant in the same task order")
+        participant = previous[0]["anonymous_id"]
+    rows = []
+    for order, task in enumerate(tasks, 1):
+        original = PAIRS[task.rsplit("-", 1)[0]]["identifier"]
+        identifier = rename or original
+        if paired and previous[order - 1]["identifier"] != identifier:
+            raise ValueError("use the same held-out names for both variants")
+        rows.append(dict(task=task, revision=revision, variant=variant, order=order,
+                         identifier=identifier, anonymous_id=participant))
+    destination.mkdir()
+    reader = destination / "reader"
+    reader.mkdir()
+    shutil.copyfile(REFERENCE, reader / "quick-reference.md")
+    for row in rows:
+        prepare(row["task"], reader / f"{row['order']:02}", rename)
+    with (destination / "human.csv").open("x", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def count(row, key):
+    value = row[key]
+    if not value:
+        return None
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ValueError(f"{row['task']}: expected a nonnegative integer for {key}")
+    return int(value)
+
+
+def validate(row):
+    for key in ("first_check_ok", "explanation_before_feedback"):
+        if row[key] not in ("", "yes", "no"):
+            raise ValueError(f"{row['task']}: expected yes, no or blank for {key}")
+    for key in QUESTIONS:
+        if row[key] not in ("", "correct", "incorrect", "na", "unknown"):
+            raise ValueError(f"{row['task']}: invalid grade for {key}")
+        if row[key] and row["explanation_before_feedback"] != "yes":
+            raise ValueError(f"{row['task']}: grade only explanations recorded before feedback")
+    if row["first_correct_patch"] != "none":
+        patch = count(row, "first_correct_patch")
+        if patch == 0 or (patch == 1 and row["first_check_ok"] == "no"):
+            raise ValueError(f"{row['task']}: inconsistent first correct patch")
+    for key in COUNTS:
+        count(row, key)
+    for key in MEASURES:
+        before, after = count(row, key + "_before"), count(row, key + "_after")
+        if (before is None) != (after is None):
+            raise ValueError(f"{row['task']}: record both {key} counts or neither")
+
+
+def ratio(successes, observed):
+    return {"successes": successes, "observed": observed,
+            "rate": successes / observed if observed else None}
+
+
+def summarize(rows):
+    checks = [r["first_check_ok"] for r in rows if r["first_check_ok"]]
+    outcomes = [r["first_correct_patch"] for r in rows if r["first_correct_patch"]]
+    grades = {}
+    for key in QUESTIONS:
+        values = [r[key] for r in rows]
+        correct = values.count("correct")
+        grades[key] = {**ratio(correct, correct + values.count("incorrect")),
+                       "na": values.count("na"), "unknown": values.count("unknown") + values.count("")}
+    measures = {}
+    for key in MEASURES:
+        paired = [r for r in rows if r[key + "_before"]]
+        measures[key] = {"observed": len(paired),
+                         **{side: sum(int(r[key + "_" + side]) for r in paired)
+                            for side in ("before", "after")}}
+    for key in COUNTS:
+        numbers = [int(r[key]) for r in rows if r[key]]
+        measures[key] = {"observed": len(numbers), "total": sum(numbers)}
+    return {"first_check": ratio(checks.count("yes"), len(checks)),
+            "completion": ratio(len(outcomes) - outcomes.count("none"), len(outcomes)),
+            "first_patch": ratio(outcomes.count("1"), len(outcomes)),
+            "explanations": grades, "measures": measures}
+
+
+def score(paths):
+    """Keep evaluator notes, experience, identifiers and individual grades out of the report."""
+    variants, seen, revisions = {}, {}, {}
+    for path in paths:
+        rows = read_sheet(path)
+        first = rows[0]
+        variant, revision, participant = (first[k] for k in ("variant", "revision", "anonymous_id"))
+        if (variant, participant) in seen:
+            raise ValueError("duplicate participant for one variant")
+        if revisions.setdefault(variant, revision) != revision:
+            raise ValueError("mixed revisions for one variant")
+        for row in rows:
+            validate(row)
+        order = [(r["task"], r["identifier"]) for r in rows]
+        other = "library" if variant == "current" else "current"
+        if seen.get((other, participant), order) != order:
+            raise ValueError("paired task order or identifiers differ")
+        seen[variant, participant] = order
+        # A generated but unfilled packet does not count as a participant.
+        if not any(r["first_check_ok"] or r["first_correct_patch"] or any(r[k] for k in QUESTIONS) for r in rows):
+            continue
+        group = variants.setdefault(variant, {"revision": revision, "participants": 0, "rows": []})
+        group["participants"] += 1
+        group["rows"].extend(rows)
+    for group in variants.values():
+        rows = group.pop("rows")
+        group["overall"] = summarize(rows)
+        group["tasks"] = {task: summarize([r for r in rows if r["task"] == task]) for task in TASKS}
+    return {"status": "observed" if variants else "unknown", "variants": variants}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    make = commands.add_parser("pack", help="prepare a fresh folder and blank evaluator sheet")
+    make.add_argument("destination", type=Path)
+    make.add_argument("--slot", type=int, choices=range(1, 5), required=True,
+                      help="1 current forward, 2 library forward, 3 current reverse, 4 library reverse")
+    make.add_argument("--rename", help="held-out trial_ name followed by lowercase letters")
+    make.add_argument("--paired", type=Path, help="first variant's evaluator sheet for the same participant")
+    report = commands.add_parser("score", help="summarize human sheets as JSON on stdout")
+    report.add_argument("--consented", action="store_true", required=True,
+                        help="confirm permission to aggregate every submitted sheet")
+    report.add_argument("sheets", nargs="+", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "pack":
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            if subprocess.run(["git", "diff", "--quiet", revision, "--", ".", str(REFERENCE)], cwd=ROOT).returncode:
+                raise ValueError("use a clean corpus and quick reference to pin the trial revision")
+            pack(args.destination, revision, args.slot, args.rename, args.paired)
+        else:
+            print(json.dumps(score(args.sheets), indent=2, sort_keys=True))
+    except (ValueError, OSError, csv.Error, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()
