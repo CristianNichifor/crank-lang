@@ -98,6 +98,22 @@ for (let length = 1; length <= 65; ++length) {
         data[right + i] ^= 0x80;
     }
 }
+// Overlapping views ending at a page boundary. Only one side includes
+// the leading byte, and only the other side includes the final byte.
+for (const length of [7, 8, 9, 15, 16, 17, 24, 25, 32, 33]) {
+    const left = end - length - 1;
+    const right = left + 1;
+    const n = BigInt(length);
+    data.fill(0x7f, left);
+    assert.equal(e.equal(left, right, n), 1);
+    assert.equal(e.equal(right, right, n), 1);
+    for (const i of [left, end - 1]) {
+        data[i] ^= 0x80;
+        assert.equal(e.equal(left, right, n), 0);
+        assert.equal(e.equal(right, left, n), 0);
+        data[i] ^= 0x80;
+    }
+}
 """)
 
     def test_lengths_effects_padding_and_float_semantics_fixture(self):
