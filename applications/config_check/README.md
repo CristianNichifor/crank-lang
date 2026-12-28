@@ -128,3 +128,23 @@ text and not from the Crank source. The cases and a seeded random set are in
 python3 -m unittest tests.test_config_check
 ./crank test --backend all applications/config_check/main.crk
 ```
+
+## Competitor comparison
+
+The [competitor workflow](../../.github/workflows/benchmark-competitors.yml)
+runs the [C, Rust, Go and Zig ports](../../benchmarks/programs/config-check)
+against the same [Python oracle](oracle.py) as Crank. These ports implement
+stdin with ordinary text diagnostics. File arguments, help and JSON Lines
+are separate Crank application features.
+
+Validation compares exact stdout, stderr and status for every generated
+input. Both Wasm engines must consume every byte, including the first
+byte over the 4 MiB limit. The compiled cases cover syntax and schema
+errors, Unicode, duplicate keys, depth and diagnostic limits, and 24
+seeded documents. A representative subset also runs in the interpreter.
+
+The three timed cases are valid documents with increasing whitespace.
+They measure scanning and validation with a small schema. They say
+little about writing large diagnostic reports. The separate config arena
+workload measures a different parser. See the [CI guide](../../docs/guides/ci.md#competitor-benchmarks)
+for timing and sampling details.

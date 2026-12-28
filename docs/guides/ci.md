@@ -574,9 +574,13 @@ python3 tools/bench/benchmark_competitor_ports.py --blood /path/to/blood --goose
 `benchmark-competitors.yml` also compares native Crank with C, Rust, Go
 and Zig, and Direct Wasm with Clang Wasm on one hosted x64 runner. The
 programs suite covers expressions, packets, N-body, binary trees, word
-count, JSON, sort, group-by and [log summary](../../applications/log_summary/README.md).
+count, JSON, sort, group-by, [log summary](../../applications/log_summary/README.md)
+and [config check](../../applications/config_check/README.md#competitor-comparison).
 Both jobs run on PRs touching the paths in the workflow, including the
-log-summary ports, application sources, oracle and benchmark driver.
+log-summary and config-check ports, application sources, oracles and
+benchmark driver. Config check uses the same stdin corpus as the Crank
+tests. A missing case, diagnostic mismatch or incomplete Wasm read
+fails the comparison. The interpreter checks a representative subset.
 Manual runs and pushes to `bench/**` also measure the config arena and
 Zig build times.
 
@@ -585,10 +589,10 @@ host. Native timings include process startup. Wasm guest timings exclude
 compilation and instantiation. The suite uses Clang `-O3` for C, Rust
 `opt-level=3` with overflow checks, Go's normal optimized build, Zig
 `ReleaseSafe` targeting a baseline CPU and Crank `--release`. CI requires
-all five native implementations. PR checks require all 189 timing cells
-(nine programs, three sizes and seven implementations) and the separate
+all five native implementations. PR checks require all 210 timing cells
+(ten programs, three sizes and seven implementations) and the separate
 12 native hash-mix cells. Missing or truncated results fail the check.
-Blood and Goose remain unmeasured on the nine programs. Manual summaries
+Blood and Goose remain unmeasured on the ten programs. Manual summaries
 accept partial reports. Local runs omit Zig when unavailable.
 
 One untimed launch per implementation and size precedes the shuffled
