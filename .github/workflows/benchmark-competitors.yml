@@ -14,6 +14,7 @@ on:
       - tools/bench/benchmark_competitor_ports.py
       - tests/test_competitor_ports.py
       - benchmarks/programs/hash-mix/**
+      - benchmarks/programs/split-once/**
       - benchmarks/programs/log-summary/**
       - benchmarks/programs/kv/**
       - applications/kv/**/*.crk
@@ -55,7 +56,7 @@ jobs:
           python-version: '3.14.0'
       - name: Install pinned Blood and Goose compilers
         run: bash scripts/ci_competitor_ports.sh
-      - name: Check and compare the four native ports
+      - name: Check and compare hash-mix and split-once
         run: |
           out="$RUNNER_TEMP/ports"
           mkdir -p "$out"

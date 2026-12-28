@@ -549,7 +549,8 @@ runs automatically on pull requests.
 
 The **Blood and Goose native comparison** job in
 [benchmark competitors](../../.github/workflows/benchmark-competitors.yml)
-covers [hash-mix](../../benchmarks/programs/hash-mix/main.crk) on Linux x86-64-v3.
+covers [hash-mix](../../benchmarks/programs/hash-mix/main.crk) and
+[split-once](../../benchmarks/programs/split-once/main.crk) on Linux x86-64-v3.
 It runs on manual dispatch, `bench/**` pushes and PRs to `dev` that
 change the ports, their driver, tests, installer or workflow. The
 [installer](../../scripts/ci_competitor_ports.sh) checks SHA-256 digests for
@@ -559,12 +560,18 @@ The other workloads keep their existing compiler requirements.
 
 The [driver](../../tools/bench/benchmark_competitor_ports.py) builds native
 Crank and Blood in release mode, C with Clang `-O3` and Goose with its native
-Clang build. It checks all four programs against the Python oracle for five
-valid inputs and seven errors, including exact stdout and exit status, before
-timing any of them. The 10,000, 200,000 and 2,000,000 iteration cases run
-for 41, 41 and 21 shuffled rounds. Every timed output is checked. The job
-reports process wall time including startup, paired ratios to C and file
-sizes. Its artifact contains raw samples, build commands and runner details.
+Clang build. Before timing either workload, it checks stdout and exit
+status for every implementation against the shared Python oracles.
+Hash-mix has five valid inputs and seven errors. Split-once has six binary
+stdin cases, including empty input, repeated separators, non-UTF-8 bytes
+and a final newline. The timed inputs use 10,000, 200,000 and 2,000,000
+iterations for hash-mix and 32, 2,048 and 32,768 lines for split-once.
+Small and medium inputs run for 41 shuffled rounds each, large inputs
+for 21. Every timed output is checked. The job reports process wall time
+including startup, paired ratios to C and file sizes. The artifact
+includes runner details and a separate entry under
+`workloads` in `report.json` for each set of inputs, checks, build commands,
+executables and raw samples.
 To repeat with already installed compilers, use their executable paths.
 
 ```sh
@@ -595,7 +602,8 @@ compilation and instantiation. The suite uses Clang `-O3` for C, Rust
 `ReleaseSafe` targeting a baseline CPU and Crank `--release`. CI requires
 all five native implementations. PR checks require all 231 timing cells
 (eleven programs, three sizes and seven implementations) and the separate
-12 native hash-mix cells. Missing or truncated results fail the check.
+12 native hash-mix and 12 native split-once cells. Missing or truncated
+results fail the check.
 Blood and Goose remain unmeasured on the eleven programs. Manual summaries
 accept partial reports. Local runs omit Zig when unavailable.
 

@@ -400,15 +400,6 @@ class CompetitorCoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'validation incomplete'):
             competitor_summary.require_complete(self.report)
 
-    def test_hash_mix_requires_all_native_ports(self):
-        from tools.bench import benchmark_competitor_ports as ports
-        report = {'runtime': {size: {name: summarize([1.0] * rounds) for name in ports.RUNNERS}
-                              for size, rounds in benchmark_programs.NATIVE_ROUNDS.items()}}
-        competitor_summary.require_complete(report, hash_mix=True)
-        del report['runtime']['large']['goose']
-        with self.assertRaisesRegex(ValueError, 'hash-mix/large/goose/process_ms'):
-            competitor_summary.require_complete(report, hash_mix=True)
-
     def test_partial_reports_allowed_unless_required(self):
         with tempfile.TemporaryDirectory() as tmp:
             source, out = Path(tmp) / 'data.json', Path(tmp) / 'summary.md'

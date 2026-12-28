@@ -15,8 +15,13 @@ PR_PROGRAMS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 
                'sort', 'group-by', 'log-summary', 'config-check', 'kv')
 PR_NATIVE_ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 PR_WASM_ROUNDS = 5
-HASH_MIX = ('unified-release', 'c', 'blood', 'goose')
-COVERAGE = ('The native hash-mix job covers Blood and Goose. '
+PORT_CASES = {
+    'hash-mix': {*PR_NATIVE_ROUNDS, 'tiny', 'zero', 'empty-input', 'only-newline', 'sign', 'space',
+                 'two-newlines', 'too-many-digits', 'too-large'},
+    'split-once': {*PR_NATIVE_ROUNDS, 'empty', 'edges', 'trailing-newline'},
+}
+PORT_RUNNERS = ('unified-release', 'c', 'blood', 'goose')
+COVERAGE = ('The native ports job covers Blood and Goose on hash-mix and split-once. '
             'Their results for the eleven programs and Wasm are unmeasured.')
 
 
@@ -73,20 +78,20 @@ def require_kv_checks(report):
                     raise ValueError(f'kv/{name}/{key}: invalid input consumption')
 
 
-def require_complete(report, *, hash_mix=False):
+def require_complete(report, *, native_ports=False):
     """Reject missing cells, incorrect clocks, truncated rounds and invalid timings on PRs."""
     missing = []
-    workloads = ('hash-mix',) if hash_mix else PR_PROGRAMS
-    runners = HASH_MIX if hash_mix else (*NATIVE, *WASM)
+    workloads = PORT_CASES if native_ports else PR_PROGRAMS
+    runners = PORT_RUNNERS if native_ports else (*NATIVE, *WASM)
     for name in workloads:
-        entry = report if hash_mix else report.get('workloads', {}).get(name, {})
+        entry = report.get('workloads', {}).get(name, {})
         for size, rounds in PR_NATIVE_ROUNDS.items():
             cells = entry.get('runtime', {}).get(size, {})
             for key in runners:
                 metric = 'guest_ms' if key in WASM else 'process_ms'
                 count = PR_WASM_ROUNDS if key in WASM else rounds
                 cell = cells.get(key, {})
-                timing = cell if hash_mix else cell.get(metric, {})
+                timing = cell if native_ports else cell.get(metric, {})
                 values = timing.get('samples_ms', [])
                 if (not isinstance(values, list) or len(values) != count or
                         not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in values) or
@@ -94,12 +99,26 @@ def require_complete(report, *, hash_mix=False):
                     missing.append(f'{name}/{size}/{key}/{metric}')
     if missing:
         raise ValueError(f'{len(missing)} missing or invalid measurements: ' + ', '.join(missing))
-    if not hash_mix and (report.get('native_rounds') != PR_NATIVE_ROUNDS or report.get('samples') != PR_WASM_ROUNDS
-                         or report.get('complete') is not True):
+    if native_ports:
+        for name, required in PORT_CASES.items():
+            entry = report['workloads'][name]
+            inputs = entry.get('inputs', {})
+            absent = required.difference(inputs)
+            if absent:
+                raise ValueError(f'Missing {name} oracle inputs: {sorted(absent)}')
+            for case, oracle in inputs.items():
+                for runner in PORT_RUNNERS:
+                    found = entry.get('checks', {}).get(case, {}).get(runner, {})
+                    if ('expected_status' not in oracle or 'expected_stdout' not in oracle or
+                            found.get('status') != oracle['expected_status'] or
+                            found.get('stdout') != oracle['expected_stdout']):
+                        raise ValueError(f'{name}/{case}/{runner}: missing or mismatched output')
+        return
+    if (report.get('native_rounds') != PR_NATIVE_ROUNDS or report.get('samples') != PR_WASM_ROUNDS
+            or report.get('complete') is not True):
         raise ValueError('Program validation incomplete or declared rounds do not match the PR matrix')
-    if not hash_mix:
-        require_config_checks(report)
-        require_kv_checks(report)
+    require_config_checks(report)
+    require_kv_checks(report)
 
 
 def ms(value):
