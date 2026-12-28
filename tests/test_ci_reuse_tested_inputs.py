@@ -341,7 +341,7 @@ class WorkflowTests(unittest.TestCase):
     def test_tool_versions_cover_what_bootstrap_installs(self):
         bootstrap = (ROOT / 'scripts/ci_bootstrap.sh').read_text()
         versions = (ROOT / 'scripts/ci_tool_versions.sh').read_text()
-        installed = re.search(r'apt-get install --no-install-recommends -y (.*)\n', bootstrap).group(1).split()
+        installed = re.search(r'apt-get (?:-o \S+ )*install --no-install-recommends -y (.*)\n', bootstrap).group(1).split()
         for package in installed:
             self.assertIn(package, versions)
         self.assertIn('extra-packages: valgrind', (WORKFLOWS / 'benchmark-cachegrind.yml').read_text())
