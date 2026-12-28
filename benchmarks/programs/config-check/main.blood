@@ -1,0 +1,366 @@
+// Validate the stdin document directly from bytes, including malformed UTF-8.
+namespace crank_config_check
+
+priv struct Stop {}
+priv struct Scan {
+    pos: u64,
+    line: u64,
+    start: u64,
+    count: u64,
+    out: std.bytes.Bytes,
+}
+
+priv fn peek(d: [u8], s: Scan) -> u8 {
+    if s.pos < d.len() { d[s.pos] } else { 0 }
+}
+
+priv fn space(d: [u8], mut s: Scan) {
+    while s.pos < d.len() {
+        let b = d[s.pos]
+        if b == '\n' {
+            s.line += 1
+            s.start = s.pos + 1
+        } else if b != ' ' && b != '\r' && b != '\t' {
+            return
+        }
+        s.pos += 1
+    }
+}
+
+priv fn emit(d: [u8], mut s: Scan, at: u64, message: str) {
+    let col: u64 = 1
+    for i in s.start..at {
+        if (d[i] & 192u8) != 128u8 { col += 1 }
+    }
+    s.count += 1
+    s.out.push_u64(s.line)
+    s.out.push_byte(':')
+    s.out.push_u64(col)
+    s.out.push_str(": ")
+    s.out.push_str(message)
+    s.out.push_byte('\n')
+}
+
+priv fn report(d: [u8], mut s: Scan, at: u64, message: str) fails { Stop } {
+    if s.count == 100 {
+        emit(d, mut s, at, "too many problems, giving up")
+        fail Stop {}
+    }
+    emit(d, mut s, at, message)
+}
+
+priv fn broken(d: [u8], mut s: Scan, at: u64, message: str) fails { Stop } {
+    if at == d.len() { emit(d, mut s, at, "unexpected end of input") }
+    else { emit(d, mut s, at, message) }
+    fail Stop {}
+}
+
+priv fn hex4(d: [u8], mut s: Scan, slash: u64) -> u32 fails { Stop } {
+    let code: u32 = 0
+    for _ in 0..4 {
+        let b = peek(d, s)
+        if s.pos == d.len() { broken(d, mut s, d.len(), "")? }
+        code *= 16
+        if b >= '0' && b <= '9' { code += (b - '0').to_u32() }
+        else if b >= 'a' && b <= 'f' { code += (b - 'a').to_u32() + 10 }
+        else if b >= 'A' && b <= 'F' { code += (b - 'A').to_u32() + 10 }
+        else { broken(d, mut s, slash, "invalid \\u escape")? }
+        s.pos += 1
+    }
+    code
+}
+
+priv fn escape(d: [u8], mut s: Scan, capture: bool, mut key: str) fails { Stop } {
+    let slash = s.pos
+    s.pos += 1
+    if s.pos == d.len() { broken(d, mut s, d.len(), "")? }
+    let b = d[s.pos]
+    s.pos += 1
+    let code: u32 = 0
+    if b == '"' || b == '/' || b == '\\' { code = b.to_u32() }
+    else if b == 'b' { code = 8 }
+    else if b == 'f' { code = 12 }
+    else if b == 'n' { code = 10 }
+    else if b == 'r' { code = 13 }
+    else if b == 't' { code = 9 }
+    else if b == 'u' {
+        code = hex4(d, mut s, slash)?
+        if code >= 55296 && code <= 57343 {
+            let second = s.pos
+            if code >= 56320 || second + 2 > d.len() || d[second] != '\\' || d[second + 1] != 'u' {
+                broken(d, mut s, slash, "unpaired surrogate escape")?
+            }
+            s.pos += 2
+            let low = hex4(d, mut s, second)?
+            if low < 56320 || low > 57343 { broken(d, mut s, slash, "unpaired surrogate escape")? }
+            code = 65536 + (code - 55296) * 1024 + low - 56320
+        }
+    } else { broken(d, mut s, slash, "invalid escape")? }
+    if capture && key.len() <= 256 { key.push_char(std.text.Char(code)) }
+}
+
+priv fn width(d: [u8], i: u64) -> u64 {
+    let b = d[i]
+    if b < 128 { return 1 }
+    if b < 194 || b > 244 { return 0 }
+    let n: u64 = if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+    if i + n > d.len() { return 0 }
+    let next = d[i + 1]
+    if (b == 224 && next < 160) || (b == 237 && next > 159) ||
+       (b == 240 && next < 144) || (b == 244 && next > 143) { return 0 }
+    for j in 1..n {
+        if (d[i + j] & 192u8) != 128u8 { return 0 }
+    }
+    n
+}
+
+// Retain at most one scalar beyond the decoded key limit. Values only need a count.
+priv fn quoted(d: [u8], mut s: Scan, capture: bool) -> (str, u64) fails { Stop } {
+    s.pos += 1
+    let chars: u64 = 0
+    let key = ""
+    while s.pos < d.len() {
+        let i = s.pos
+        let b = d[i]
+        if b == '"' {
+            s.pos += 1
+            return (move key, chars)
+        }
+        if b < 32 { broken(d, mut s, i, "control character in string")? }
+        if b == '\\' {
+            escape(d, mut s, capture, mut key)?
+        } else {
+            let n = width(d, i)
+            if n == 0 { broken(d, mut s, i, "invalid UTF-8")? }
+            if capture && key.len() <= 256 {
+                if n == 1 { key.push_char(std.text.Char(b.to_u32())) }
+                else { key.push(std.text.from_utf8_slice(d[i..i+n]) ?? "") }
+            }
+            s.pos += n
+        }
+        chars += 1
+    }
+    broken(d, mut s, d.len(), "")?
+    (move key, chars)
+}
+
+priv fn whole(field: str) -> bool {
+    field == "port" || field == "workers" || field == "memory" || field == "timeout"
+}
+
+priv fn wrong(d: [u8], mut s: Scan, at: u64, field: str) fails { Stop } {
+    if field.is_empty() { return }
+    let kind = if whole(field) { "an integer" }
+        else if field == "name" || field == "tag" { "a string" }
+        else if field == "debug" { "true or false" }
+        else if field == "tags" { "a list of strings" }
+        else { "an object" }
+    report(d, mut s, at, "$field must be $kind")?
+}
+
+priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn digits(d: [u8], mut s: Scan) fails { Stop } {
+    let at = s.pos
+    if !digit(peek(d, s)) { broken(d, mut s, at, "invalid number")? }
+    while digit(peek(d, s)) { s.pos += 1 }
+}
+
+priv fn number(d: [u8], mut s: Scan, field: str) fails { Stop } {
+    let at = s.pos
+    let negative = peek(d, s) == '-'
+    if negative { s.pos += 1 }
+    let start = s.pos
+    if !digit(peek(d, s)) { broken(d, mut s, start, "invalid number")? }
+    let n: u64 = 0
+    if peek(d, s) == '0' { s.pos += 1 }
+    else {
+        while digit(peek(d, s)) {
+            if n <= 1048576 { n = n * 10 + (d[s.pos] - '0').to_u64() }
+            s.pos += 1
+        }
+    }
+    let integer = true
+    if peek(d, s) == '.' {
+        integer = false
+        s.pos += 1
+        digits(d, mut s)?
+    }
+    if peek(d, s) == 'e' || peek(d, s) == 'E' {
+        integer = false
+        s.pos += 1
+        if peek(d, s) == '-' || peek(d, s) == '+' { s.pos += 1 }
+        digits(d, mut s)?
+    }
+    if !integer || !whole(field) { wrong(d, mut s, at, field)? }
+    else {
+        let low: u64 = if field == "timeout" { 0 } else { 1 }
+        let high: u64 = if field == "port" { 65535 } else if field == "workers" { 256 }
+            else if field == "memory" { 1048576 } else { 3600 }
+        if (negative && n != 0) || n < low || n > high {
+            report(d, mut s, at, "$field must be between $low and $high")?
+        }
+    }
+}
+
+priv fn known(parent: str, key: str) -> bool {
+    if parent == "limits" { return key == "memory" || key == "timeout" }
+    parent == "document" && (key == "name" || key == "port" || key == "workers" ||
+        key == "debug" || key == "tags" || key == "limits")
+}
+
+priv fn key_problem(d: [u8], mut s: Scan, at: u64, why: str) fails { Stop } {
+    let end = s.pos
+    if end - at <= 40 {
+        let ascii = true
+        for i in at..end { if d[i] >= 128 { ascii = false } }
+        if ascii {
+            let raw = std.text.from_utf8_slice(d[at..end]) ?? ""
+            report(d, mut s, at, "$why $raw")?
+            return
+        }
+    }
+    report(d, mut s, at, why)?
+}
+
+priv fn member(d: [u8], mut s: Scan, parent: str, mut seen: Vec<str>) -> str fails { Stop } {
+    let at = s.pos
+    if peek(d, s) != '"' { broken(d, mut s, at, "expected a string key")? }
+    let (key, _) = quoted(d, mut s, true)?
+    if key.len() > 256 {
+        report(d, mut s, at, "key is longer than 256 bytes")?
+        return ""
+    }
+    if seen.contains(key) {
+        key_problem(d, mut s, at, "duplicate field")?
+        return ""
+    }
+    seen.push(key.clone())
+    if !known(parent, key) {
+        key_problem(d, mut s, at, "unknown field")?
+        return ""
+    }
+    move key
+}
+
+priv fn required(d: [u8], mut s: Scan, seen: Vec<str>, key: str) fails { Stop } {
+    let at = s.pos
+    if !seen.contains(key) { report(d, mut s, at, "missing required field \"$key\"")? }
+}
+
+priv fn object(d: [u8], mut s: Scan, parent: str, depth: u64) fails { Stop } {
+    let seen: Vec<str> = []
+    s.pos += 1
+    space(d, mut s)
+    if peek(d, s) != '}' {
+        loop {
+            let field = member(d, mut s, parent, mut seen)?
+            space(d, mut s)
+            let colon = s.pos
+            if peek(d, s) != ':' { broken(d, mut s, colon, "expected ':' after the key")? }
+            s.pos += 1
+            value(d, mut s, field, depth)?
+            space(d, mut s)
+            let end = s.pos
+            if peek(d, s) == '}' { break }
+            if peek(d, s) != ',' { broken(d, mut s, end, "expected ',' or '}'")? }
+            s.pos += 1
+            space(d, mut s)
+        }
+    }
+    if parent == "document" {
+        required(d, mut s, seen, "name")?
+        required(d, mut s, seen, "port")?
+        required(d, mut s, seen, "limits")?
+    } else if parent == "limits" { required(d, mut s, seen, "memory")? }
+    s.pos += 1
+}
+
+priv fn array(d: [u8], mut s: Scan, field: str, depth: u64) fails { Stop } {
+    let at = s.pos
+    let tags = field == "tags"
+    if !tags { wrong(d, mut s, at, field)? }
+    let item = if tags { "tag" } else { "" }
+    s.pos += 1
+    space(d, mut s)
+    let count: u64 = 0
+    if peek(d, s) != ']' {
+        loop {
+            let start = s.pos
+            if tags && count == 8 { report(d, mut s, start, "tags may have at most 8 items")? }
+            value(d, mut s, item, depth)?
+            count += 1
+            space(d, mut s)
+            let end = s.pos
+            if peek(d, s) == ']' { break }
+            if peek(d, s) != ',' { broken(d, mut s, end, "expected ',' or ']'")? }
+            s.pos += 1
+            space(d, mut s)
+        }
+    }
+    s.pos += 1
+}
+
+priv fn value(d: [u8], mut s: Scan, field: str, depth: u64) fails { Stop } {
+    space(d, mut s)
+    let at = s.pos
+    let b = peek(d, s)
+    if b == '{' || b == '[' {
+        if b == '{' && field != "document" && field != "limits" { wrong(d, mut s, at, field)? }
+        if depth >= 16 { broken(d, mut s, at, "nesting is deeper than 16 levels")? }
+        if b == '{' { object(d, mut s, field, depth + 1)? }
+        else { array(d, mut s, field, depth + 1)? }
+    } else if b == '"' {
+        let (_, chars) = quoted(d, mut s, false)?
+        if field == "name" || field == "tag" {
+            let high: u64 = if field == "name" { 64 } else { 32 }
+            if chars < 1 || chars > high {
+                report(d, mut s, at, "$field must have 1 to $high characters")?
+            }
+        } else { wrong(d, mut s, at, field)? }
+    } else if digit(b) || b == '-' {
+        number(d, mut s, field)?
+    } else {
+        let word = if b == 't' { "true" } else if b == 'f' { "false" } else { "null" }
+        for i in 0..word.len() {
+            let pos = s.pos
+            if peek(d, s) != word.byte(i) { broken(d, mut s, pos, "unexpected character")? }
+            s.pos += 1
+        }
+        if field != "debug" || b == 'n' { wrong(d, mut s, at, field)? }
+    }
+}
+
+priv fn document(d: [u8], mut s: Scan) fails { Stop } {
+    value(d, mut s, "document", 0)?
+    space(d, mut s)
+    let at = s.pos
+    if at < d.len() { broken(d, mut s, at, "unexpected content after the document")? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let data = std.bytes.Bytes.with_capacity(65536)
+        loop {
+            let n = match (try std.sys.Stdio.read_in(mut data)).ok() {
+                .Some(count) => count,
+                .None => {
+                    std.sys.Stdio.eprintln("config_check: input read failed")
+                    return 2u8
+                },
+            }
+            if n == 0 { break }
+            if data.len() > 4194304 {
+                std.sys.Stdio.eprintln("config_check: input is larger than 4 MiB")
+                return 2u8
+            }
+        }
+        let s = Scan { pos: 0, line: 1, start: 0, count: 0, out: std.bytes.Bytes.new() }
+        let _ = try document(data.view_of(), mut s)
+        if !(try std.sys.Stdio.write_out(s.out.view_of())).is_ok() {
+            std.sys.Stdio.eprintln("config_check: output write failed")
+            return 2u8
+        }
+        if s.count == 0 { 0u8 } else { 1u8 }
+    }
+}
