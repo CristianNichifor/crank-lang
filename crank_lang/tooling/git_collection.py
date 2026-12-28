@@ -5,7 +5,7 @@ import re
 import subprocess
 
 from crank_lang.frontend import lockfile
-from crank_lang.tooling.add_collection import install_snapshot
+from crank_lang.tooling.add_collection import install_snapshot, preview_snapshot
 
 
 def _snapshot(url, rev, repo, stage):
@@ -63,7 +63,7 @@ def _snapshot(url, rev, repo, stage):
             stream.write(git("cat-file", "blob", oid.decode("ascii")))
 
 
-def add_git(name, url, rev, *, update=False):
+def add_git(name, url, rev, *, update=False, preview=False):
     if not re.fullmatch("[0-9a-fA-F]{40}", rev or ""):
         raise ValueError("--git requires --rev with a full 40-hex commit ID")
     rev = rev.lower()
@@ -73,5 +73,10 @@ def add_git(name, url, rev, *, update=False):
         origin = f"git+local#{rev}"
     else:
         raise ValueError("use a plain HTTPS Git URL or local directory")
-    return install_snapshot(name, "git", origin, update,
-                            lambda repo, stage: _snapshot(url, rev, repo, stage))
+
+    def snapshot(repo, stage):
+        _snapshot(url, rev, repo, stage)
+
+    if preview:
+        return preview_snapshot(name, "git", origin, update, None if url.startswith("https://") else snapshot)
+    return install_snapshot(name, "git", origin, update, snapshot)

@@ -963,7 +963,7 @@ def command_parser(only=None):
     s.add_argument("--rev", metavar="COMMIT", help="Full 40-hex commit ID for --git")
     source.add_argument("--path", metavar="DIR", help="Local directory relative to the current directory")
     s.add_argument("--update", action="store_true", help="Refresh this collection's existing pin at the same path")
-    s.add_argument("--dry-run", action="store_true", help="With --path, check the candidate and preview changes without writing")
+    s.add_argument("--dry-run", action="store_true", help="Check the candidate and preview changes without writing the project or fetching Git remotes")
     s.add_argument("--json", action="store_true", help="With --dry-run, print one JSON object with the schema crank.add.preview")
     s = sub.add_parser("lock", help="Write crank.lock: the SHA-256 of every source file under each named root", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("path", nargs="?", default=".", help="The project folder, or a source file in it (default: the current folder)")

@@ -149,22 +149,25 @@ def relative_root(root, project):
         return None
 
 
-def lock_text(project, roots, origins=None):
+def lock_text(project, roots, origins=None, *, staged=None):
     """The bytes of crank.lock for these named roots: sorted by name then path, so it is byte-stable."""
     from crank_lang.frontend.c_inputs import read_inputs
     origins = origins or {}
     lines = [HEADER, f"lock = {LOCK_FORMAT}", f"compiler = {_quote(compiler_identity())}"]
     for name, root in sorted(pinned_roots(roots).items()):
-        files = root_files(root, project)
+        # A package preview reads the staged candidate but records the
+        # destination path that will be used by the actual writer.
+        source = staged.get(name, root) if staged else root
+        files = root_files(source, project)
         lines += ["", "[[root]]", f"name = {_quote(name)}"]
         relative = relative_root(root, project)
         if relative is not None: lines.append(f"path = {_quote(relative)}")
         if origins.get(name): lines.append(f"origin = {_quote(origins[name])}")
-        brought = read_inputs(root)
+        brought = read_inputs(source)
         inputs = {} if brought is None else dict(brought.digests)
         if inputs:
             from crank_lang.backends.c.c_input_objects import replaced_in
-            replaced_in(root, brought)  # nobody pins an object that no build would link
+            replaced_in(source, brought)  # nobody pins an object that no build would link
         lines.append(f"tree = {_quote(tree_digest({**files, **inputs}))}")
         lines.append("files = [")
         lines += [f"  [{_quote(path)}, {_quote(digest)}]," for path, digest in sorted(files.items())]

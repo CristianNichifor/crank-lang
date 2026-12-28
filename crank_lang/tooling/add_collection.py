@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 import stat
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 
 from crank_lang.frontend import lockfile, modules, permissions
 
@@ -79,7 +79,7 @@ class _Edit:
                 "after": lockfile.bytes_digest(self.after)}
 
 
-def _prepare_add(name, path, update, origin):
+def _prepare_add(name, path, update, origin, *, stage=None):
     """Validate a candidate once, before choosing whether to publish it."""
     entry = Path.cwd() / "main.crk"
     project, lock, config = lockfile.lock_place(entry)
@@ -89,12 +89,25 @@ def _prepare_add(name, path, update, origin):
         raise ValueError("crank add cannot replace a symlinked manifest or lock")
     before = config.read_bytes()
     loaded = permissions.read_config(config, before)
-    roots = modules.named_collections(entry)
+    # Restoring a missing cached root must check its declared location.
+    # Substitute a stage only for that entry, keeping every other check.
+    declared = loaded[1].get("collections", {})
+    if (stage is not None and not Path(path).exists() and isinstance(declared, dict)
+            and isinstance(declared.get(name), str)
+            and (project / modules._collection_directory(name, declared[name])).resolve() == Path(path)):
+        roots = modules.named_collections(entry, flags=[f"{name}={stage}"])
+        roots[name] = Path(path)
+    else:
+        roots = modules.named_collections(entry)
     # Validate the original policy first. A dangling grant must never become active.
     package = lockfile.read_package(config, roots, loaded)
-    permissions.parse_permissions(entry, config, before)
+    permissions.parse_permissions(entry, config, before, roots=roots)
     roots_before = frozenset(roots)
-    root = modules._checked_collection_table({name: modules._collection_directory(name, path)})[name]
+    # Only snapshot previews have a stage. Their destination was checked
+    # by _snapshot_target and may not exist yet.
+    root = Path(path) if stage is not None else modules._checked_collection_table(
+        {name: modules._collection_directory(name, path)})[name]
+    source_root = stage or root
     if root == project or root in project.parents:
         raise ValueError("a dependency cannot contain the project")
     if name in roots and roots[name] != root:
@@ -117,7 +130,7 @@ def _prepare_add(name, path, update, origin):
     origins = {key: item["origin"] for key, item in old.items()}
     if origin is not None:
         origins[name] = origin
-    text = lockfile.lock_text(project, roots, origins)
+    text = lockfile.lock_text(project, roots, origins, staged={name: stage} if stage else None)
     pins = lockfile.read_lock_text(text)
     for key in sorted(set(old) | set(pins)):
         if key != name and old.get(key) != pins.get(key):
@@ -134,9 +147,9 @@ def _prepare_add(name, path, update, origin):
     if not pins[name]["files"]:
         raise ValueError(f"no Crank sources in {root}")
     for relative, digest in pins[name]["files"].items():
-        source = root / relative
+        source = source_root / relative
         raw = source.read_bytes()
-        if not source.resolve().is_relative_to(root) or lockfile.bytes_digest(raw) != digest:
+        if not source.resolve().is_relative_to(source_root) or lockfile.bytes_digest(raw) != digest:
             raise ValueError(f"unstable source or link outside {root}: {relative}")
         if (not package or name not in package.allow_unsafe) and lockfile.unsafe_word(raw.decode("utf-8")):
             raise ValueError(f"{name}:{relative} needs review under [package] allow-unsafe")
@@ -159,7 +172,10 @@ def add_command(name, path, *, update=False, origin=None):
 
 
 def _preview(name, path, update):
-    manifest, lock, old, pin = _prepare_add(name, path, update, None)
+    return _preview_report(*_prepare_add(name, path, update, None))
+
+
+def _preview_report(manifest, lock, old, pin):
     changes = []
     for field, kind in (("files", "source"), ("inputs", "c_input")):
         before, after = old[field] if old else {}, pin[field]
@@ -172,17 +188,24 @@ def _preview(name, path, update):
 
 
 def preview_command(args):
-    """Inspect local additions without fetching snapshots or staging files."""
+    """Preview project edits without publishing files or contacting Git remotes."""
     import json
     from crank_lang.frontend.frontend import Fault
     result = dict(schema="crank.add.preview", schema_version=1, name=args.name, ok=False,
                   status="error", diagnostics=[])
     try:
         if not args.dry_run: raise ValueError("--json requires --dry-run")
-        if args.path is None: raise ValueError("--dry-run requires --path")
-        if args.rev is not None: raise ValueError("--rev requires --git")
-        if args.version is not None: raise ValueError("--version requires --registry")
-        result.update(_preview(args.name, args.path, args.update), ok=True)
+        if args.rev is not None and args.git is None: raise ValueError("--rev requires --git")
+        if args.version is not None and args.registry is None: raise ValueError("--version requires --registry")
+        if args.git is not None:
+            from crank_lang.tooling.git_collection import add_git
+            report = add_git(args.name, args.git, args.rev, update=args.update, preview=True)
+        elif args.registry is not None:
+            from crank_lang.tooling.registry import add_registry
+            report = add_registry(args.name, args.registry, args.version, update=args.update, preview=True)
+        else:
+            report = _preview(args.name, args.path, args.update)
+        result.update(report, ok=True)
     except Fault as error:
         result["diagnostics"] = [f"error[{d.code}]: {d.message}" for d in error.diagnostics]
     except (OSError, ValueError) as error:
@@ -193,6 +216,8 @@ def preview_command(args):
         raise ValueError("; ".join(result["diagnostics"]))
     else:
         print(f"Dry run ({result['status']}): {args.name} {result['tree']}")
+        if "cache" in result:
+            print(lockfile.plain(f"  {result['cache']} {result['origin']}"))
         for key in ("manifest", "lock"):
             item = result[key]
             if item["changed"]:
@@ -222,7 +247,7 @@ def _check_cache(root, pin):
         raise ValueError("collection cache differs from crank.lock")
 
 
-def install_snapshot(name, kind, origin, update, snapshot):
+def _snapshot_target(name, kind, origin, update):
     entry = Path.cwd() / "main.crk"
     project, lock, config = lockfile.lock_place(entry)
     if config is None or config.is_symlink() or lock.is_symlink():
@@ -240,11 +265,46 @@ def install_snapshot(name, kind, origin, update, snapshot):
         if root.exists():
             _check_cache(root, pin)
             if pin["origin"] == origin:
-                return add_command(name, str(root), origin=origin)
+                return root, pin, "reuse"
         if pin["origin"] != origin and not update:
             raise ValueError("pass --update to change a source pin")
     elif root.exists() or update:
         raise ValueError("expected a clean location for a new source pin")
+    action = "install" if not pin else "restore" if pin["origin"] == origin else "replace"
+    return root, pin, action
+
+
+def preview_snapshot(name, kind, origin, update, snapshot):
+    """Reuse a verified cache or inspect a temporary source tree without replacing it."""
+    root, pin, action = _snapshot_target(name, kind, origin, update)
+    if action == "reuse":
+        plan = _prepare_add(name, str(root), False, origin)
+    else:
+        if snapshot is None:
+            raise ValueError("Git preview is offline. Supply a local repository or restore the exact locked HTTPS cache.")
+        scratch = Path(gettempdir()).resolve()
+        if scratch.is_relative_to(root.parent.parent):
+            raise ValueError("select a temporary directory outside the project for the preview")
+        with TemporaryDirectory(dir=scratch, prefix="crank-preview-") as tmp:
+            stage, repo = Path(tmp) / "sources", Path(tmp) / "git"
+            stage.mkdir()
+            repo.mkdir()
+            snapshot(repo, stage)
+            if action == "restore":
+                _check_cache(stage, pin)
+            plan = _prepare_add(name, str(root), update, origin, stage=stage)
+    report = _preview_report(*plan)
+    report.update(cache=action, origin=origin, previous_origin=pin["origin"] if pin else None)
+    if action != "reuse":
+        report["status"] = "changed"
+    return report
+
+
+def install_snapshot(name, kind, origin, update, snapshot):
+    root, pin, action = _snapshot_target(name, kind, origin, update)
+    if action == "reuse":
+        return add_command(name, str(root), origin=origin)
+    cache = root.parent
     cache.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=cache) as tmp:
         folder = Path(tmp)

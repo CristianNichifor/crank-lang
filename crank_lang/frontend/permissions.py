@@ -97,7 +97,7 @@ def build_tables(document):
             {key: settings("target." + key, table) for key, table in targets.items()})
 
 
-def parse_permissions(entry, config, raw=None, token=None):
+def parse_permissions(entry, config, raw=None, token=None, *, roots=None):
     """The table of config, the crank.toml that governs entry, or None without one; raw replaces the bytes on disk.
     E414 for a bad table and for a table that nothing reads, because a misspelled [permissions] would limit nothing."""
     from crank_lang.frontend.modules import COLLECTION_ROOTS, ConfigError, named_collections
@@ -140,8 +140,11 @@ def parse_permissions(entry, config, raw=None, token=None):
     if SECTION not in document: return None
     table = document[SECTION]
     if not isinstance(table, dict): bad("[permissions] must map library names to lists", at=SECTION)
-    try: roots = named_collections(entry)
-    except ValueError as error: bad(str(error), "Fix the [collections] section of crank.toml or the --collection flags.", "collections")
+    # A package preview can supply the already checked root table when
+    # a pinned collection is being restored to an absent cache directory.
+    if roots is None:
+        try: roots = named_collections(entry)
+        except ValueError as error: bad(str(error), "Fix the [collections] section of crank.toml or the --collection flags.", "collections")
     limits = []
     for library, allowed in table.items():
         if library in COLLECTION_ROOTS:
