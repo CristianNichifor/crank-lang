@@ -1964,11 +1964,20 @@ class Server:
             analysis, good = self.analyses.unfinished(entry), self.last_good.unfinished(entry)
             return (analysis is None or not paths.isdisjoint(analysis.sources)
                     or (good is not None and good is not analysis and not paths.isdisjoint(good.sources)))
+        sibling = None
+        if typed and navigation and navigation[1] in changed:
+            from functools import partial
+            from crank_lang.tooling.lsp_index import FirstEditStore, SiblingStore
+            sibling = next((store for store, _ in self.reference_stores.held.values()
+                            if Path(navigation[1]) in store.modules), None)
+
         for entry in edited:
             if entry in self.documents:
                 others = changed - {entry}
                 if others and reads(entry, others): self.last_good.pop(entry, None)
-                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening)
+                factory = partial(SiblingStore, sibling=sibling) if sibling and entry == navigation[1] else None
+                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening,
+                                         first_factory=factory)
             else:
                 targets.update(dict.fromkeys(self.published.pop(entry, ())))
         for entry in self.documents:
@@ -1980,10 +1989,6 @@ class Server:
                 self.last_good.pop(entry, None)
                 first_factory = None
                 if typed and navigation and navigation[0] == entry and navigation[1] in changed:
-                    from functools import partial
-                    from crank_lang.tooling.lsp_index import FirstEditStore
-                    sibling = next((store for store, _ in self.reference_stores.held.values()
-                                    if Path(navigation[1]) in store.modules), None)
                     if sibling is None:
                         # The edited open entry was checked first in this refresh.
                         current = self.stores.held.get(navigation[1])
