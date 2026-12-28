@@ -35,11 +35,11 @@ files = [
 [[root]]
 name = "sqlite"
 path = "../../../libraries/sqlite"
-tree = "sha256:bb206af1e58eaf982814b9bafc88adac3855bf198075ead77b46aa6337cb4250"
+tree = "sha256:f7caf2b4a97c7cfc66700ce7e21464a8cda0e34bf9ae77507da520c022dbe34b"
 files = [
   ["api.crk", "sha256:5bd26b609cda4d79a7930641740b3647124b6cf2159c353df3a1264e6541df57"],
   ["audit.crk", "sha256:8055a27ad35abec46673f220bbda83e51ce5635b8131de7835ff2cddd72da555"],
 ]
 c-inputs = [
-  ["c-inputs.toml", "sha256:841151b1ce3368dc1899f52c4ed0b72351e250bd55145c4debf04c28cccf0d46"],
+  ["c-inputs.toml", "sha256:fe6212343d793c6c5bff217b6662ff33a0c3eefa7aa2c6758abc2cbedafcea8e"],
 ]

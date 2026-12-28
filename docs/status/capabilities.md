@@ -34,7 +34,9 @@ skips. The [#420 Windows x64 probe][winsqlite] verified all 19 SQLite
 imports used by the wrapper and passed the store, error handling and
 documentation index SQL checks. The [standalone C program](../../tests/support/winsqlite3-probe.c)
 used the SDK's SQLite 3.51.1 header and loaded SQLite 3.53.4 from
-`System32\winsqlite3.dll`. Crank's Windows provider selection is unchanged.
+`System32\winsqlite3.dll`. The [Windows SQLite workflow](../../.github/workflows/sqlite-windows-probe.yml)
+also exercises the Crank applications against the selected SDK import library.
+The table records the earlier probe separately from this application check.
 E212 occurs at build time, before either Wasm engine runs.
 
 [mixed]: ../../tests/test_parallel_io.py

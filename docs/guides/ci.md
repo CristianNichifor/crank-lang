@@ -303,6 +303,19 @@ and changed pass fixtures with tests on all four engines. The
 the unit files and fixtures selected for that run. The separate Windows
 ARM64 job exercises the scoped worker team.
 
+The [Windows SQLite job](../../.github/workflows/sqlite-windows-probe.yml)
+checks the SDK and system DLL with a C probe, then builds and runs the
+Crank store and documentation index. To repeat the job in a Visual Studio
+x64 developer PowerShell with LLVM on PATH, run
+
+```powershell
+$env:VSLANG = '1033'
+python -m scripts.ci_windows_sqlite --applications --output "$env:TEMP\sqlite-probe"
+```
+
+Check `report.json` for the SDK and runtime versions and `applications.json`
+for application test results. The Unix sanitizer case runs separately.
+
 Before a pull request, push the branch as `windows/NAME`: `windows-before-pr.yml` runs
 the same focused job against the merge base with `dev`.
 

@@ -114,7 +114,7 @@ These checks can be repeated independently with the tools in the
 | --- | --- | --- |
 | Cross-feature language cases | `python3 tools/checks/feature_programs.py --family reassigned-views --seeds 0:3` | Also run `trait-collisions` and `unread-errors`. Each seed has an expected output and an expected diagnostic for one edit. |
 | Incremental compiler | `python3 -m unittest tests.test_module_c tests.test_build_watch` | Compares fresh results with edit sequences and checks failed publication and recovery. [Build on every save](../guides/compiler-guide.md#build-on-every-save) describes the Linux opt-in and report differences. |
-| SQLite | `python3 -m unittest tests.test_sqlite_store tests.test_doc_site_index` | Requires a native Linux build with SQLite development files. The [index](../../applications/doc_site/README.md#persistent-page-index) is optional. |
+| SQLite | `python3 -m unittest tests.test_sqlite_store tests.test_doc_site_index` | Use Linux with SQLite development files, macOS with the SDK stub or a Windows x64 developer shell with the [SDK import library](../../libraries/sqlite/README.md). The [index](../../applications/doc_site/README.md#persistent-page-index) is optional. |
 | Bounded reads | `./crank test tests/pass/io-chunks.crk --backend all` | Portable callbacks. Use [gzip](../../tests/test_gzip_tool.py) and [HTTPS](../../tests/test_tls.py) for real consumers. |
 | HTTP | `python3 -m unittest tests.test_server tests.test_http_service` | Shared host contract and Linux runtime tests. The scheduled job adds 5,000 idle peers. See [measurements](../design/large-servers-design.md). |
 | Editor | `python3 -m unittest tests.test_lsp_server.ProjectRecoveryTests` | Replays incomplete edits in the formatter, build tool and KV store. |

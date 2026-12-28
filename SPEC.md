@@ -3703,9 +3703,14 @@ license = "MIT"
   and requires its ELF SONAME in `soname`. On macOS the build opens
   `usr/lib/libNAME.tbd` in the active SDK selected by an absolute `SDKROOT` or
   `xcrun`. The main stub must name one dylib under `/usr/lib`. Its basename,
-  for example `libsqlite3.dylib`, must be in `soname`. One manifest may list
-  both host names. The linker receives the exact shared object or SDK stub.
-  A missing file, unreadable stub or name mismatch is **E824**. A static
+  for example `libsqlite3.dylib`, must be in `soname`. Windows x64 accepts
+  `name = "sqlite3"` with `winsqlite3.dll` in `soname`. It reads
+  `Lib/<version>/um/x64/winsqlite3.lib` under the absolute `WindowsSdkDir`,
+  using the four-part `WindowsSDKVersion` selected by Visual Studio. The build
+  uses `dumpbin` to check the x64 short imports for that DLL. One manifest
+  may list all three host names. The linker receives the exact shared object,
+  SDK stub or import library. A missing file, unavailable SDK or inspection
+  tool, unreadable stub, incompatible import or name mismatch is **E824**. A static
   archive cannot substitute for a system library. The special name `c` stands
   for libc and needs no `soname`. On macOS it selects `libSystem.tbd`.
   A system library that two libraries name is linked once and must satisfy both.
@@ -3727,15 +3732,18 @@ license = "MIT"
   before the libraries it imports, in the order of its file. System libraries come after
   all objects.
 - **Targets.** Native Linux on x86-64 and ARM64 accepts files and system libraries.
-  Native macOS on x86-64 and ARM64 accepts system libraries only. A `[[file]]`
-  entry on macOS gives E212 at the import. So does any C input on other hosts,
-  the interpreter or Wasm. On Linux a library with files but none for the target
+  Native macOS on x86-64 and ARM64 accepts system libraries only. Native Windows
+  x64 accepts only the system library `sqlite3`. A `[[file]]` on macOS or
+  Windows, or another system library on Windows, gives E212 at the import.
+  So does any C input on other hosts, the interpreter or Wasm.
+  On Linux a library with files but none for the target
   gives E824. `--emit c`, `--native-artifact static`, freestanding builds and
   compiler sessions refuse such a library.
 - **Evidence.** `module.native.json` and `build.json` record each input with its library,
   version, license and SHA-256. For system inputs the digest covers the shared
-  object on Linux or the SDK stub on macOS. The `soname` field holds the ELF
-  SONAME or the dylib basename. `crank sbom` lists every input as a component
+  object on Linux, the SDK stub on macOS or the SDK import library on Windows.
+  The `soname` field holds the ELF SONAME, dylib basename or lowercase DLL name.
+  `crank sbom` lists every input as a component
   of its own, a system library with `soname` and without a digest.
   `crank report unsafe` lists them too.
 - **Changes.** `c-inputs.toml`, also when it appears or disappears, and the files it names

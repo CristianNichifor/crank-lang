@@ -1,4 +1,4 @@
-"""Measure one runner's WinSQLite3 capability without changing Crank's link policy."""
+"""Probe WinSQLite3 and optionally require native Crank application tests on the same host."""
 import argparse
 from hashlib import sha256
 import json
@@ -150,7 +150,48 @@ def probe(out):
     return int(report["status"] != "pass")
 
 
+def application_tests():
+    """Run all three native suites except the Unix sanitizer build."""
+    import unittest
+
+    from tests.test_doc_site_index import DocSiteIndexDependencyTests, DocSiteIndexTests
+    from tests.test_sqlite_store import SqliteStoreTests
+
+    names = []
+    for case in (SqliteStoreTests, DocSiteIndexTests, DocSiteIndexDependencyTests):
+        methods = unittest.defaultTestLoader.getTestCaseNames(case)
+        if case is SqliteStoreTests:
+            methods.remove("test_native_sanitizers_on_binary_batch_and_rollback")
+        if not methods:
+            raise ValueError(f"No Windows tests for {case.__name__}")
+        names.extend(f"{case.__module__}.{case.__name__}.{method}" for method in methods)
+    return names
+
+
+def applications(out):
+    from scripts.ci_tool_tests import run
+
+    names = application_tests()
+    passed = run(names)  # A skip, including a missing SDK, fails the job.
+    status = "pass" if passed else "failed"
+    report = {"revision": os.getenv("GITHUB_SHA"), "sdk": os.getenv("WindowsSDKVersion"),
+              "status": status, "selected": names}
+    (out / "applications.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if summary := os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as file:
+            print(f"### Crank SQLite store and documentation index on Windows x64\n\n"
+                  f"Selected {len(names)} native tests. Result **{status}**. "
+                  "The Unix sanitizer build runs separately.", file=file)
+    return int(not passed)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    sys.exit(probe(parser.parse_args().output))
+    parser.add_argument("--applications", action="store_true", help="Require Crank applications after the C probe")
+    args = parser.parse_args()
+    code = probe(args.output)
+    if not code and args.applications:
+        sys.path.insert(0, str(ROOT))
+        code = applications(args.output)
+    sys.exit(code)

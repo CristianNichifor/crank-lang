@@ -3,7 +3,6 @@
 from contextlib import closing
 import csv
 import io
-import os
 from pathlib import Path
 import random
 import shutil
@@ -14,11 +13,15 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.native_build import macos_sdk
-from tests.sqlite_host import CLANG, sqlite_link_file, verify_sqlite_link
+from tests.sqlite_host import CLANG, PROGRAM, WINDOWS, sqlite_link_file, verify_sqlite_link
 
 ROOT = Path(__file__).resolve().parents[1]
 SQLITE = ROOT / "applications/sqlite_store"
 TABLE = ROOT / "applications/table_store"
+
+# Windows argv reaches Crank through UTF-16. Keep arbitrary bytes in the
+# stream tests and use valid UTF-8 for keys passed on its command line.
+LOW_KEY, HIGH_KEY = ("é".encode(), "界".encode()) if WINDOWS else (b"\x80", b"\xff")
 
 BAD_CSV = b"expected a CSV record with exactly two fields"
 BAD_KEY = b"a key is 1 to 512 bytes without control characters"
@@ -73,8 +76,10 @@ class SqliteStoreTests(unittest.TestCase):
         self.directory = Path(scratch.name)
 
     def invoke(self, name, *args, data=b""):
+        if WINDOWS:
+            args = tuple(arg.decode("utf-8") if isinstance(arg, bytes) else arg for arg in args)
         return subprocess.run(
-            [self.builds / name / "program", name + ".db", *args],
+            [self.builds / name / PROGRAM, name + ".db", *args],
             cwd=self.directory, input=data, capture_output=True, timeout=30,
         )
 
@@ -209,7 +214,7 @@ class SqliteStoreTests(unittest.TestCase):
 
         rng = random.Random(371)
         names = [b"a", b"b'--", "árbol".encode()]
-        keys = [b"a", b"aa", b"b", b"b'", b"zzz", b"\x80", b"\xff"]
+        keys = [b"a", b"aa", b"b", b"b'", b"zzz", LOW_KEY, HIGH_KEY]
         values = [b"", b"\0\xff\t", b"\t\t", b";--", b"large" * 14000]
         model = {name: {} for name in names}
         for turn in range(10):
@@ -237,8 +242,8 @@ class SqliteStoreTests(unittest.TestCase):
             tables = b"".join(b"%s\t%d\n" % (name, len(entries)) for name, entries in sorted(model.items()) if entries)
             self.agree(("tables",), tables)
             for name, entries in model.items():
-                rows = [(key, value) for key, value in sorted(entries.items()) if b"aa" <= key < b"\xff"][:3]
-                limits = ("--to", b"\xff", "--from", "aa", "--limit", "3")
+                rows = [(key, value) for key, value in sorted(entries.items()) if b"aa" <= key < HIGH_KEY][:3]
+                limits = ("--to", HIGH_KEY, "--from", "aa", "--limit", "3")
                 self.agree(("scan", name, *limits), b"".join(key + b"\t" + value + b"\n" for key, value in rows))
                 self.agree(("count", name, *limits), b"%d\n" % len(rows))
                 self.agree(("count", name, "--limit", "0"), b"0\n")
@@ -301,7 +306,7 @@ class SqliteStoreTests(unittest.TestCase):
     def test_export_csv_ranges_match_byte_order_and_scan_after_changes(self):
         rows = {b"key%03d" % i: b"value,%d" % i for i in range(500)}
         rows.update({b"a": b"", b"a,b": b'"', b"aa": b"old", b"b": b"deleted",
-                     b"\x80": b"\0\xff\t", b"\xff": b"last"})
+                     LOW_KEY: b"\0\xff\t", HIGH_KEY: b"last"})
         batch = b"".join(b"put\tt\t" + key + b"\t" + value + b"\n" for key, value in reversed(rows.items()))
         self.agree(("batch",), data=batch + b"put\tother\taa\tuntouched\n")
         # Range selection must merge pending inserts, replacements and deletes with stored leaves.
@@ -317,7 +322,7 @@ class SqliteStoreTests(unittest.TestCase):
             (b"", b"", 0), (b"", b"", (1 << 64) - 1), (b"a", b"aa", 9),
             (b"aa", b"key001", 2), (b"ab", b"ab", 1), (b"b", b"a", 10),
             (b"b", b"key001", 1), (b"key019!", b"key303", 400), (b"key097", b"key299", 12),
-            (b"\x80", b"\xff", 2), (b"\xff", b"", 1), (b"\xff!", b"", 2),
+            (LOW_KEY, HIGH_KEY, 2), (HIGH_KEY, b"", 1), (HIGH_KEY + b"!", b"", 2),
         ):
             with self.subTest(start=start, end=end, limit=limit):
                 selected = [(k, v) for k, v in ordered if k >= start and (not end or k < end)][:limit]
@@ -325,7 +330,7 @@ class SqliteStoreTests(unittest.TestCase):
                 self.agree(("export-csv", "t", *flags), csv_bytes(selected))
                 self.agree(("scan", "t", *flags), b"".join(k + b"\t" + v + b"\n" for k, v in selected))
         self.agree(("export-csv", "t", "--limit", "2"), csv_bytes(ordered[:2]))
-        self.agree(("export-csv", "t", "--from", "aa", "--from", b"\x80"), csv_bytes(ordered[-2:]))
+        self.agree(("export-csv", "t", "--from", "aa", "--from", LOW_KEY), csv_bytes(ordered[-2:]))
         self.agree(("export-csv", "missing", "--to", "z"))
 
     def test_export_csv_validates_only_selected_sqlite_rows(self):
@@ -364,10 +369,12 @@ class SqliteStoreTests(unittest.TestCase):
             value = b"x" * size
             self.agree(("batch",), data=b"put\tt\tk\t" + value + b"\n")
             for app in (SQLITE, TABLE):
-                # A read-only stdout fails writes on both Linux and macOS.
-                with self.subTest(app=app.name, size=size), open(os.devnull, "rb") as readonly:
+                # Use an ordinary file so Windows NUL cannot swallow the write.
+                sink = self.directory / "readonly"
+                sink.touch()
+                with self.subTest(app=app.name, size=size), sink.open("rb") as readonly:
                     result = subprocess.run(
-                        [self.builds / app.name / "program", app.name + ".db", "export-csv", "t"],
+                        [self.builds / app.name / PROGRAM, app.name + ".db", "export-csv", "t"],
                         cwd=self.directory, stdin=subprocess.DEVNULL, stdout=readonly, stderr=subprocess.PIPE, timeout=30,
                     )
                     self.assertEqual((result.returncode, result.stderr),
@@ -445,7 +452,7 @@ class SqliteStoreTests(unittest.TestCase):
             source.write_bytes(data)
             for app in (SQLITE, TABLE):
                 with self.subTest(app=app.name, field=field), source.open("rb") as stream:
-                    run = subprocess.run([self.builds / app.name / "program", app.name + ".db", "import-csv", "t"],
+                    run = subprocess.run([self.builds / app.name / PROGRAM, app.name + ".db", "import-csv", "t"],
                                          cwd=self.directory, stdin=stream, capture_output=True, timeout=30)
                     self.assert_csv_error(run, app, 2, field, reason)
                     saved = self.invoke(app.name, "dump")
@@ -541,6 +548,7 @@ class SqliteStoreTests(unittest.TestCase):
         checked = crank("test", SQLITE / "checks.crk", "--backend", "native", "--strict-unsafe")
         self.assertEqual(checked.returncode, 0, checked.stdout.decode() + checked.stderr.decode())
 
+    @unittest.skipIf(WINDOWS, "requires the POSIX Clang sanitizer toolchain")
     def test_native_sanitizers_on_binary_batch_and_rollback(self):
         sanitized = self.builds / "sanitized"
         sanitized.mkdir()

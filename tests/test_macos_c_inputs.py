@@ -35,9 +35,9 @@ class MacOSInputs(unittest.TestCase):
         self.enterContext(patch.object(native_build, "host_target", return_value=native_build.MACHO))
         self.sqlite = Library("sqlite", str(SQLITE), read_inputs(SQLITE), None)
 
-    def test_both_apps_pin_the_dual_host_collection(self):
+    def test_both_apps_pin_the_multi_host_collection(self):
         system, = self.sqlite.inputs.systems
-        self.assertEqual(set(system.soname), {"libsqlite3.so.0", "libsqlite3.dylib"})
+        self.assertEqual(set(system.soname), {"libsqlite3.so.0", "libsqlite3.dylib", "winsqlite3.dll"})
         for app in ("sqlite_store", "doc_site/index"):
             locked = read_lock(ROOT / "applications" / app / "crank.lock")["sqlite"]
             self.assertEqual(locked["files"]["api.crk"], bytes_digest((SQLITE / "api.crk").read_bytes()))

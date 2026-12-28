@@ -14,7 +14,7 @@ from contextlib import closing
 
 from applications.doc_site import oracle
 from crank_lang.frontend.lockfile import bytes_digest, read_lock
-from tests.sqlite_host import CLANG, NATIVE, sqlite_link_file, verify_sqlite_link
+from tests.sqlite_host import CLANG, NATIVE, PROGRAM, WINDOWS, sqlite_link_file, verify_sqlite_link
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC_SITE = ROOT / "applications/doc_site"
@@ -51,7 +51,7 @@ class DocSiteIndexTests(unittest.TestCase):
         result = crank("build", INDEX / "main.crk", "--target", "native", "--release", "-o", output)
         if result.returncode:
             raise AssertionError(result.stderr)
-        cls.program = output / "program"
+        cls.program = output / PROGRAM
         verify_sqlite_link(output, library)
 
     def setUp(self):
@@ -69,7 +69,8 @@ class DocSiteIndexTests(unittest.TestCase):
         file.write_bytes(content)
 
     def run_index(self, *args, code=0):
-        result = subprocess.run([self.program, *map(str, args)], cwd=self.folder, capture_output=True, text=True, timeout=30)
+        result = subprocess.run([self.program, *map(str, args)], cwd=self.folder, capture_output=True,
+                                encoding="utf-8", timeout=30)
         self.assertEqual(result.returncode, code, result.stderr)
         return result
 
@@ -90,18 +91,21 @@ class DocSiteIndexTests(unittest.TestCase):
                          [(path.encode(), raw) for path, raw in sorted(pages.items())])
 
     def test_refresh_matches_rebuild_after_edits_moves_and_deletions(self):
+        # Windows filenames cannot contain a double quote.
+        moved = "deep/space é.md" if WINDOWS else 'deep/quote"é.md'
         pages = {
             "a.md": b"# A *title*\n## Repeat\n## Repeat\n",
             "empty.md": b"",
             "deep/b.md": b"\xef\xbb\xbfSetext\r\n======\r\n## \xff x\0\n",
-            'deep/quote"é.md': b"> ## Quoted\n",
+            moved: b"> ## Quoted\n",
         }
         for name, content in pages.items():
             self.write(name, content)
         self.write(".hidden.md", b"# Hidden\n")
         self.write(".secret/hidden.md", b"# Hidden folder\n")
         self.write("asset.txt", b"# Asset\n")
-        (self.source / "link.md").symlink_to(self.source / "a.md")
+        if not WINDOWS:  # Symlink creation can require a privilege on Windows.
+            (self.source / "link.md").symlink_to(self.source / "a.md")
         self.refresh()
         self.assert_matches(pages)
         # Fail if the refresh attempts to overwrite any unchanged page.
@@ -119,8 +123,8 @@ class DocSiteIndexTests(unittest.TestCase):
         os.utime(self.source / "a.md", ns=(original.st_atime_ns, original.st_mtime_ns))
         (self.source / "empty.md").unlink()
         del pages["empty.md"]
-        (self.source / 'deep/quote"é.md').rename(self.source / "moved.md")
-        pages["moved.md"] = pages.pop('deep/quote"é.md')
+        (self.source / moved).rename(self.source / "moved.md")
+        pages["moved.md"] = pages.pop(moved)
         self.write("new.md", b"# New\n")
         pages["new.md"] = b"# New\n"
         self.refresh()
@@ -141,9 +145,19 @@ class DocSiteIndexTests(unittest.TestCase):
         before = self.contents()
         (self.source / "old.md").unlink()
         self.write("a.md", b"# Changed\n")
-        invalid = "z\ninvalid.md"
-        self.write(invalid, b"# Invalid path segment\n")
-        self.assertEqual(self.refresh(code=2).stderr, "doc_site_index: z?invalid.md: invalid path segment\n")
+        if WINDOWS:
+            # Control bytes are illegal in Windows filenames. A byte-range
+            # lock denies reads while leaving the source visible to the walk.
+            import msvcrt
+            invalid = "z-locked.md"
+            self.write(invalid, b"# Locked page\n")
+            with (self.source / invalid).open("r+b") as locked:
+                msvcrt.locking(locked.fileno(), msvcrt.LK_NBLCK, 1)
+                self.assertTrue(self.refresh(code=2).stderr.startswith("doc_site_index: z-locked.md: "))
+        else:
+            invalid = "z\ninvalid.md"
+            self.write(invalid, b"# Invalid path segment\n")
+            self.assertEqual(self.refresh(code=2).stderr, "doc_site_index: z?invalid.md: invalid path segment\n")
         self.assertEqual(self.contents(), before)
         (self.source / invalid).unlink()
         self.refresh()
@@ -170,7 +184,10 @@ class DocSiteIndexTests(unittest.TestCase):
 
     def test_database_argument_is_a_filesystem_path(self):
         self.write("a.md", b"# Persistent\n")
-        for name in (":memory:", "file:memory?mode=memory"):
+        names = ["relative file.sqlite", str(self.folder / "absolute é.sqlite")]
+        if not WINDOWS:  # Windows forbids colons and question marks in filenames.
+            names.extend((":memory:", "file:memory?mode=memory"))
+        for name in names:
             with self.subTest(name=name):
                 self.refresh(name)
                 self.assertTrue((self.folder / name).is_file())
@@ -205,11 +222,14 @@ class DocSiteIndexDependencyTests(unittest.TestCase):
             self.assertIn("E802", result.stderr)
             self.assertIn("sqlite:c-inputs.toml", result.stderr)
 
-    @unittest.skipUnless(NATIVE, "needs supported native Linux or macOS and clang")
+    @unittest.skipUnless(NATIVE, "needs a supported native host and Clang")
     def test_missing_sqlite_stops_the_index_build_but_not_the_site(self):
         with tempfile.TemporaryDirectory() as scratch:
             area = Path(scratch)
-            if sys.platform == "darwin":
+            if WINDOWS:
+                # Python enumerates Windows environment keys in uppercase.
+                env = {**os.environ, "WINDOWSSDKDIR": str(area)}
+            elif sys.platform == "darwin":
                 # Only the index resolution sees the empty SDK. Building the
                 # independent site still needs the actual SDK for libc.
                 env = {**os.environ, "SDKROOT": str(area)}
@@ -223,8 +243,8 @@ class DocSiteIndexDependencyTests(unittest.TestCase):
             result = crank("build", INDEX / "main.crk", "--target", "native", "-o", area / "index", env=env)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn("E824", result.stderr)
-            if sys.platform == "darwin":
-                self.assertIn("libsqlite3.tbd", result.stderr)
+            if WINDOWS or sys.platform == "darwin":
+                self.assertIn("winsqlite3.lib" if WINDOWS else "libsqlite3.tbd", result.stderr)
                 env = None
             else:
                 self.assertIn("libsqlite3.so", result.stderr)
