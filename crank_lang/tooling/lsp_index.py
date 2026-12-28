@@ -162,8 +162,11 @@ class _ReferenceUnit(ModuleUnit):
     """Unopened references need the index immediately, so observe the check before lowering."""
 
     def check(self, program, **options):
-        # Never inject program-wide error text declarations into a module that
-        # will be lowered. Such modules may still need a separate index pass.
+        # Program-wide error text declarations belong only in the index pass.
+        # Skip collecting spans that IndexStore._check would discard. Imported
+        # enums do not count here, only this unit's own declarations.
+        if self.store.may_name_errors and any(node.attrs.get("error_enum") for node in self.units):
+            return super().check(program, **options)
         sink = _Sink({str(path): text for path, text in self.store.sources.items()}, str(self.path), frozenset())
         sink.stop = self.store.stop
         checker, found = super().check(program, index_sink=sink, **options)
@@ -181,6 +184,12 @@ class ReferenceStore(BufferStore):
 
     unit_type = _ReferenceUnit
     stop = None
+
+    def _start(self):
+        super()._start()
+        # A caller anywhere in this graph can need the text functions. A
+        # spelling in a comment merely sends an enum to the separate pass.
+        self.may_name_errors = any(not self.held[path][3].isdisjoint(TEXT_INTRINSICS) for path in self.sources)
 
     def check_resident(self):
         self.captured = {}
