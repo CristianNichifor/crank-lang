@@ -4,11 +4,24 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.bench.benchmark_build_watch import Snapshot, check_parity, edit_source
+from tools.bench.benchmark_build_watch import ARMS, FORMAT, Snapshot, check_parity, compare_saves, edit_source
 from tools.bench.benchmark_scalability import generate_workload
 
 
 class BuildWatchBenchmarkTests(unittest.TestCase):
+    def test_watch_comparison_checks_workload_and_parity(self):
+        def report(delay):
+            rows = [{"edit": i, "order": list(ARMS), "fresh": {"save_to_running_ms": t},
+                     "incremental": {"save_to_running_ms": t + delay}} for i, t in enumerate([20, 70, 10])]
+            return dict(format=FORMAT, samples=rows, source_lines=150, worker_modules=3, parity_comparisons=4)
+
+        base, candidate = report(5), report(2)
+        self.assertEqual(compare_saves(base, candidate), [("fresh", 20, 20), ("incremental", 25, 22)])
+        for change in (dict(worker_modules=4), dict(source_lines=300), dict(parity_comparisons=3),
+                       dict(samples=candidate["samples"][::-1])):
+            with self.assertRaises(ValueError):
+                compare_saves(base, candidate | change)
+
     def test_edit_changes_only_one_worker_return(self):
         with tempfile.TemporaryDirectory() as directory:
             workload = generate_workload(Path(directory), lines=32, modules=2)
