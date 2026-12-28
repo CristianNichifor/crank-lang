@@ -6,7 +6,7 @@ Status: partly built.
   approved by the owner on 2026-12-25.
 - Slice 2 supports disjoint field loans. Slice 3 extends shared fields to generic records.
 - The [formatter and build tool](reference-field-applications.md) use concrete fields from slice 4.
-  Slice 5 remains deferred.
+- Not built: slice 5 remains deferred.
 
 The text below is the proposal as it was written against commit c1bf1cbe, before the compiler changed;
 section 10 says what the built slices differ in. Continues [stored views](../reference/stored-views.md) (slices 1 to 7) and
