@@ -1,0 +1,6 @@
+Package {
+    name: "crank_word_count"
+    src: "."
+    entry: "crank_word_count.main"
+    caps: [.Stdio]
+}

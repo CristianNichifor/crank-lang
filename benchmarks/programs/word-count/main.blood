@@ -1,0 +1,127 @@
+namespace crank_word_count
+
+// Keep keys in the input. All offsets and counts fit in u32 under the 64 MiB cap.
+@derive(Copy)
+priv struct Slot { start: u32, length: u32, count: u32 }
+
+@overflow(wrap)
+priv fn mix(h: u64, word: u64) -> u64 {
+    let x = (h ^ word) * 11400714819323198485u64
+    x ^ (x >> 32u64)
+}
+
+priv fn hash_word(key: [u8]) -> u64 {
+    let n = key.len
+    let h = 2611923443488327891u64 ^ n
+    let word = 0u64
+    if n >= 8u64 {
+        let reader = std.bytes.Reader.new(key)
+        while reader.remaining() > 8u64 {
+            h = mix(h, reader.u64_le().unwrap_or(0u64))
+        }
+        let tail = std.bytes.Reader.new(key[n - 8u64..n])
+        word = tail.u64_le().unwrap_or(0u64)
+    } else if n >= 4u64 {
+        let head = std.bytes.Reader.new(key)
+        let tail = std.bytes.Reader.new(key[n - 4u64..n])
+        let a = head.u32_le().unwrap_or(0u32).to_u64()
+        let b = tail.u32_le().unwrap_or(0u32).to_u64()
+        word = (b << 32u64) | a
+    } else {
+        word = (key[0u64].to_u64() << 16u64) | (key[n / 2u64].to_u64() << 8u64) | key[n - 1u64].to_u64()
+    }
+    mix(mix(h, word), 0u64)
+}
+
+priv fn empty_slots(capacity: u64) -> Vec<Slot> {
+    Vec.filled<Slot>(capacity, Slot { start: 0u32, length: 0u32, count: 0u32 })
+}
+
+priv fn grow(data: [u8], slots: Vec<Slot>) -> Vec<Slot> {
+    let capacity = slots.len() * 2u64
+    let mask = capacity - 1u64
+    let next = empty_slots(capacity)
+    for slot in slots {
+        if slot.length > 0u32 {
+            let start = slot.start.to_u64()
+            let end = start + slot.length.to_u64()
+            let at = hash_word(data[start..end]) & mask
+            while next[at].length > 0u32 { at = (at + 1u64) & mask }
+            next[at] = slot
+        }
+    }
+    move next
+}
+
+priv fn bump(data: [u8], start: u64, end: u64, mut slots: Vec<Slot>) -> u64 {
+    let key = data[start..end]
+    let mask = slots.len() - 1u64
+    let at = hash_word(key) & mask
+    while slots[at].length > 0u32 {
+        let other = slots[at].start.to_u64()
+        if slots[at].length.to_u64() == key.len && std.bytes.common_prefix_len(data[other..other + key.len], key) == key.len {
+            slots[at].count += 1u32
+            return slots[at].count.to_u64()
+        }
+        at = (at + 1u64) & mask
+    }
+    slots[at] = Slot { start: start.to_u32(), length: key.len.to_u32(), count: 1u32 }
+    1u64
+}
+
+priv fn space(byte: u8) -> bool {
+    byte == 32u8 || byte == 10u8 || byte == 9u8 || byte == 13u8
+}
+
+priv fn count_words(data: [u8]) -> Option<(u64, u64, u64, u64)> {
+    let slots = empty_slots(1024u64)
+    let words = 0u64
+    let distinct = 0u64
+    let most = 0u64
+    let squares = 0u64
+    let pos = 0u64
+    while pos < data.len {
+        while pos < data.len && space(data[pos]) { pos += 1u64 }
+        let start = pos
+        while pos < data.len && !space(data[pos]) {
+            if data[pos] < 33u8 || data[pos] > 126u8 { return .None }
+            pos += 1u64
+        }
+        if start < pos {
+            if (distinct + 1u64) * 2u64 > slots.len() { slots = grow(data, slots) }
+            let count = bump(data, start, pos, mut slots)
+            if count == 1u64 { distinct += 1u64 }
+            if count > most { most = count }
+            words += 1u64
+            squares += 2u64 * count - 1u64
+        }
+    }
+    .Some((words, distinct, most, squares))
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let result: Option<(u64, u64, u64, u64)> = match (try std.sys.Stdio.read_all_bytes(67108864u64)).ok() {
+            .Some(data) => count_words(data.view_of()),
+            .None => .None,
+        }
+        let (words, distinct, most, squares) = match result {
+            .Some(counts) => counts,
+            .None => {
+                let _ = try std.sys.Stdio.write_out("error\n")
+                return 1u8
+            },
+        }
+        let out = std.bytes.Bytes.with_capacity(128u64)
+        out.push_str("words ")
+        out.push_u64(words)
+        out.push_str(" distinct ")
+        out.push_u64(distinct)
+        out.push_str(" max ")
+        out.push_u64(most)
+        out.push_str(" squares ")
+        out.push_u64(squares)
+        out.push_byte(10u8)
+        if (try std.sys.Stdio.write_out(out.view_of())).is_ok() { 0u8 } else { 1u8 }
+    }
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "crank_sort"
+    src: "."
+    entry: "crank_sort.main"
+    caps: [.Stdio]
+}
