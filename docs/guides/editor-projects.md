@@ -53,6 +53,19 @@ can still offer unchanged names from the last analysis that parsed.
 The first hover over a function after an edit and a rename both need information
 from the whole program. A request that the editor cancels gets the error `-32800`.
 
+If E111 says a parameter requires `mut`, request a quick fix on the
+argument name. **Add mut to argument** changes a call such as `bump(count)`
+to `bump(mut count)`. Apply it only if the function should be able to
+change `count`. The fix leaves the declaration alone and only applies
+to a bare name. Fields, indexed expressions and explicit `ref` arguments
+need a manual edit.
+
+The server checks the proposed edit in memory with the open buffers.
+It withholds the fix if the check cannot finish or any errors remain.
+For example, a `let` binding is immutable, and a view used after the call
+can prevent a mutable borrow. Check the [argument modes and lifetimes](../reference/agent-quick-reference.md#parameters-ref-mut-move)
+before changing the binding or moving a view's last use.
+
 The editor reads `crank.toml` and `crank.lock` from disk. Save a manifest
 before expecting its policy to change. Configure the client to send
 `workspace/didChangeWatchedFiles` for `*.crk`, `crank.toml` and `crank.lock`,
