@@ -1,6 +1,6 @@
 # crank.lock: written by "crank lock"; do not edit
 lock = 1
-compiler = "crank sha256:a46bf0ec5f449570186a9063f216168e527f8df84772bbeb8759c303e67617b7"
+compiler = "crank sha256:82ad02ba2783b2df453c4af8b97d590ce4759fc69d68b6f3a9e8d809680d58da"
 
 [[root]]
 name = "sqlite"
