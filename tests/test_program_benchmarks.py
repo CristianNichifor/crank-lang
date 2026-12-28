@@ -3,6 +3,7 @@ import ast
 import base64
 import json
 import operator
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -353,7 +354,7 @@ class ProgramBenchmarkTests(unittest.TestCase):
         self.assertEqual(competitor_summary.paired(None, [1]), '—')
 
 
-class CompetitorCoverageTests(unittest.TestCase):
+class CompetitorReport(unittest.TestCase):
     def setUp(self):
         bench = benchmark_programs
         self.report = {'complete': True, 'native_rounds': bench.NATIVE_ROUNDS, 'samples': 5, 'workloads': {}}
@@ -391,6 +392,8 @@ class CompetitorCoverageTests(unittest.TestCase):
                         for key in (*bench.NATIVE, 'unified-debug', 'zig', *bench.WASM)} for case in cases
         }
 
+
+class CompetitorCoverageTests(CompetitorReport):
     def test_kv_report_requires_every_port_and_the_exact_file_outcome(self):
         checks = self.report['workloads']['kv']['checks']
         for name, key, change in (
@@ -495,3 +498,219 @@ class CompetitorCoverageTests(unittest.TestCase):
                 source.unlink()
                 with self.assertRaisesRegex(SystemExit, 'Missing programs report'):
                     competitor_summary.main()
+
+
+# Pin the intended workload partitions independently of the workflow and merger.
+GROUPS = {'kv': ('kv', 'expressions'), 'config': ('json', 'config-check', 'nbody'),
+          'trees': ('packets', 'binary-trees', 'sort'), 'logs': ('word-count', 'group-by', 'log-summary')}
+NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig')
+WASM = ('clang-wasm', 'direct-wasm')
+PORTS = ('unified-release', 'c', 'blood', 'goose')
+ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
+
+
+def validation_entry(inputs, runners):
+    checks = {}
+    for case, oracle in inputs.items():
+        check = {'status': oracle['expected_status'], 'stdout': oracle['expected_stdout']}
+        for key in ('stderr', 'final_files'):
+            if 'expected_' + key in oracle:
+                check[key] = oracle['expected_' + key]
+        checks[case] = {key: {**check, 'consumed_bytes': oracle['bytes']} if key in WASM else check for key in runners}
+    return {'checks': checks, 'artifacts': {key: {'bytes': 123, 'sha256': 'a' * 64} for key in runners},
+            'commands': {key: [key, 'build'] for key in runners}}
+
+
+def measured_entry(entry):
+    runtime, paired, orders = {}, {}, {}
+    for size, rounds in ROUNDS.items():
+        runtime[size] = {key: {'process_ms': summarize([2 if key == 'c' else 4] * rounds)} for key in NATIVE}
+        runtime[size].update({key: {'guest_ms': summarize([1 if key == 'clang-wasm' else 3] * 5)} for key in WASM})
+        orders[size] = {group: [list(keys if i % 2 == 0 else keys[::-1]) for i in range(count)]
+                        for group, keys, count in (('native', NATIVE, rounds), ('wasm', WASM, 5))}
+        paired[size] = {}
+        for key in (*NATIVE, *WASM):
+            if key in ('c', 'clang-wasm'):
+                continue
+            reference, metric, ratio, count = (('clang-wasm', 'guest_ms', 3, 5) if key in WASM else
+                                                ('c', 'process_ms', 2, rounds))
+            paired[size][key] = {'reference': reference, 'metric': metric, 'ratios': [ratio] * count,
+                                 'median_ratio': ratio, 'interval95': [ratio, ratio]}
+    return {**entry, 'orders': orders, 'paired': paired, 'runtime': runtime,
+            'build': {key + '_full_command': summarize([1] * 5) for key in (*NATIVE, *WASM)}}
+
+
+class CompetitorGroupTests(CompetitorReport):
+    commit = '7' * 40
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.output = self.root / 'summary.md'
+        self.inputs = self.report['inputs']
+        for name in competitor_summary.PR_PROGRAMS:
+            self.inputs.setdefault(name, {size: Case(size, b'x', b'ok').metadata() for size in ROUNDS})
+        self.interpreted = {'log-summary': {'small': {'status': 0, 'stdout': 'ok'}}}
+        self.enterContext(mock.patch.object(competitor_summary, 'oracle_inputs',
+                                            side_effect=lambda name: (self.inputs[name], self.interpreted.get(name, {}))))
+        for group, names in GROUPS.items():
+            system = {'git_head': self.commit, 'cpu': f'cpu-{group}', 'versions': {'clang': 'clang 22'}}
+            workloads = {}
+            for name in names:
+                workloads[name] = {**validation_entry(self.inputs[name], (*NATIVE, *WASM, 'unified-debug')),
+                                   'interpreter': self.interpreted.get(name, {})}
+            if 'log-summary' in names:
+                workloads['log-summary']['native_cli'] = {
+                    case: {'results': {key: {'status': status} for key in (*NATIVE, 'unified-debug')}}
+                    for case, status in (('named-file', 0), ('missing-file', 1), ('usage', 1))}
+            valid = {'complete': True, 'system': system, 'seed': 173205, 'source_sha256': {'crank.py': 'a' * 64},
+                     'inputs': {name: self.inputs[name] for name in names}, 'workloads': workloads}
+            measured = {**valid, 'native_rounds': ROUNDS, 'samples': 5, 'measurement_system': system,
+                        'workloads': {name: measured_entry(entry) for name, entry in workloads.items()}}
+            dest = self.root / group / 'programs'
+            dest.mkdir(parents=True)
+            (dest / 'validation.json').write_text(json.dumps(valid))
+            (dest / 'report.json').write_text(json.dumps(measured))
+
+        ports = {}
+        for name, cases in competitor_summary.PORT_CASES.items():
+            self.inputs[name] = inputs = {case: Case(case, b'x', b'ok').metadata() for case in cases}
+            ports[name] = {**validation_entry(inputs, PORTS), 'inputs': inputs,
+                           'runtime': {size: {key: summarize([2] * rounds) for key in PORTS} for size, rounds in ROUNDS.items()}}
+        (self.root / 'ports').mkdir()
+        (self.root / 'ports/report.json').write_text(json.dumps({'commit': self.commit, 'machine': 'x86_64', 'workloads': ports}))
+        for group in (*GROUPS, 'ports'):
+            (self.root / group / 'host.txt').write_text(f'{self.commit}\nModel name: cpu-{group}\n')
+
+    def summary(self):
+        args = ['summary', '--program-groups', str(self.root), '--require-complete',
+                '--commit', self.commit, '--output', str(self.output)]
+        with mock.patch('sys.argv', args):
+            competitor_summary.main()
+        return self.output.read_text()
+
+    def test_all_hosts_and_engines_are_represented(self):
+        summary = self.summary()
+        for group, names in GROUPS.items():
+            self.assertIn(f'cpu-{group}', summary)
+            for name in names:
+                self.assertIn(f'| {name} | large |', summary)
+        self.assertIn('cpu-ports', summary)
+        self.assertIn('## Native hash-mix', summary)
+        self.assertIn('## Native split-once', summary)
+        self.assertIn('2.000–2.000', summary)
+        self.assertIn('3.000–3.000', summary)
+
+    def test_missing_group_and_wrong_commit_block_the_summary(self):
+        for relative in ('config/programs/validation.json', 'trees/programs/report.json', 'ports/report.json'):
+            path = self.root / relative
+            content = path.read_bytes()
+            path.unlink()
+            with self.subTest(path=relative), self.assertRaises(SystemExit):
+                self.summary()
+            path.write_bytes(content)
+        (self.root / 'logs/host.txt').write_text('0' * 40 + '\n')
+        with self.assertRaises(SystemExit):
+            self.summary()
+
+    def test_duplicate_keys_and_assignments_are_rejected_before_rendering(self):
+        with mock.patch.dict(competitor_summary.PROGRAM_GROUPS, trees=(*GROUPS['trees'], 'kv')):
+            with self.assertRaisesRegex(SystemExit, 'Duplicate'):
+                self.summary()
+        report = self.root / 'kv/programs/report.json'
+        report.write_text('{"complete": true,' + report.read_text()[1:])
+        with self.assertRaisesRegex(SystemExit, 'duplicate key'):
+            self.summary()
+        self.assertIn('Incomplete competitor measurements', self.output.read_text())
+        self.assertNotIn('| kv | large |', self.output.read_text())
+
+    def test_agreeing_reports_must_still_match_the_independent_oracle(self):
+        self.interpreted['log-summary']['small']['stdout'] = 'changed'
+        with self.assertRaises(SystemExit):
+            self.summary()
+        self.interpreted['log-summary']['small']['stdout'] = 'ok'
+        self.inputs['json']['large']['sha256'] = 'b' * 64
+        with self.assertRaises(SystemExit):
+            self.summary()
+
+    def reject_change(self, path, keys, value):
+        file = self.root / path
+        original = file.read_text()
+        report = parent = json.loads(original)
+        for key in keys[:-1]:
+            parent = parent[key]
+        parent[keys[-1]] = value
+        file.write_text(json.dumps(report))
+        try:
+            with self.subTest(path=path, keys=keys, value=value), self.assertRaises(SystemExit):
+                self.summary()
+        finally:
+            file.write_text(original)
+
+    def test_duplicate_workload_drift_and_invalid_provenance(self):
+        path = 'trees/programs/report.json'
+        self.reject_change(path, ('workloads', 'kv'), {})
+        self.reject_change(path, ('measurement_system', 'git_head'), '0' * 40)
+        self.reject_change(path, ('measurement_system', 'cpu'), 'different')
+        self.reject_change(path, ('measurement_system', 'versions', 'clang'), 'changed')
+        self.reject_change(path, ('source_sha256', 'crank.py'), 'b' * 64)
+        self.reject_change('logs/programs/validation.json', ('complete',), False)
+        self.reject_change('kv/programs/validation.json', ('workloads', 'kv', 'artifacts', 'rust', 'sha256'), 'b' * 64)
+        self.reject_change('ports/report.json', ('commit',), '0' * 40)
+
+    def test_indivisible_rounds_and_retained_oracle_gates(self):
+        path = 'config/programs/report.json'
+        self.reject_change(path, ('samples',), 4)
+        self.reject_change(path, ('native_rounds', 'small'), 40)
+        key = ('workloads', 'json')
+        self.reject_change(path, (*key, 'runtime', 'large', 'zig', 'process_ms', 'samples_ms'), [4] * 20)
+        self.reject_change(path, (*key, 'orders', 'small', 'native', 0, 0), 'c')
+        self.reject_change(path, (*key, 'orders', 'medium', 'wasm', 1), ['clang-wasm'])
+        self.reject_change(path, (*key, 'paired', 'large', 'direct-wasm', 'reference'), 'c')
+        self.reject_change(path, (*key, 'paired', 'small', 'rust', 'ratios', 0), 9)
+        self.reject_change(path, (*key, 'build', 'go_full_command', 'samples_ms'), [1] * 4)
+        self.reject_change(path, ('workloads', 'config-check', 'checks', 'columns', 'clang-wasm', 'consumed_bytes'), 0)
+        self.reject_change('kv/programs/report.json', ('workloads', 'kv', 'checks', 'empty', 'go', 'final_files'), {})
+        self.reject_change('ports/report.json', ('workloads', 'split-once', 'checks', 'edges', 'blood', 'status'), 1)
+
+
+class CompetitorWorkflowTests(unittest.TestCase):
+    workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/benchmark-competitors.yml').read_text(encoding='utf-8')
+
+    def test_matrix_partitions_workloads_without_splitting_engines(self):
+        programs = self.workflow.split('\n  programs:\n')[1].split('\n  bench:\n')[0]
+        rows = re.findall(r'(?m)^ +- group: (\S+)\n +workloads: (.+)$', programs)
+        self.assertEqual(len(rows), 4)
+        matrix = {key: tuple(value.split()) for key, value in rows}
+        self.assertEqual(matrix, GROUPS)
+        self.assertEqual(matrix, competitor_summary.PROGRAM_GROUPS)
+        self.assertCountEqual([name for names in matrix.values() for name in names], benchmark_programs.WORKLOADS)
+        self.assertEqual(benchmark_programs.NATIVE_ROUNDS, ROUNDS)
+        self.assertEqual(competitor_summary.PR_NATIVE_ROUNDS, ROUNDS)
+        self.assertEqual(competitor_summary.PR_WASM_ROUNDS, 5)
+        self.assertIn('fail-fast: false', programs)
+        self.assertIn('WORKLOADS: ${{ matrix.workloads }}', programs)
+        self.assertIn('read -r -a workloads <<< "$WORKLOADS"', programs)
+        commands = re.findall(r'(?m)^ +python tools/bench/benchmark_programs.py (.+)$', programs)
+        selection = '--workloads "${workloads[@]}" --output "$out/programs"'
+        self.assertEqual(commands, [f'validate {selection}', f'measure {selection} --samples 5'])
+        self.assertIn('node --test tools/bench/benchmark_programs_wasm.test.mjs', programs)
+        self.assertIn('name: benchmark-programs-${{ matrix.group }}', programs)
+        self.assertIn('/bench/host.txt', programs)
+        self.assertIn('/bench/programs/*.json', programs)
+
+    def test_aggregate_requires_both_upstream_jobs_and_preserves_artifacts(self):
+        ports = self.workflow.split('\n  ports:\n')[1].split('\n  programs:\n')[0]
+        self.assertIn('benchmark_competitor_ports.py --output "$out" --require-complete', ports)
+        aggregate = self.workflow.split('\n  bench:\n')[1]
+        self.assertIn('needs: [ports, programs]', aggregate)
+        self.assertIn('pattern: benchmark-programs-*', aggregate)
+        self.assertNotIn('merge-multiple: true', aggregate)
+        self.assertIn('path: ${{ runner.temp }}/groups/ports', aggregate)
+        self.assertIn('ci_competitor_summary.py --commit "$GITHUB_SHA" --require-complete', aggregate)
+        self.assertIn('--program-groups "$groups"', aggregate)
+        self.assertIn('PROGRAMS_RESULT: ${{ needs.programs.result }}', aggregate)
+        self.assertIn('PORTS_RESULT: ${{ needs.ports.result }}', aggregate)
+        self.assertIn('[[ "$PROGRAMS_RESULT" == success && "$PORTS_RESULT" == success ]] || exit 1', aggregate)
+        self.assertIn('exit "$status"', aggregate)
+        self.assertIn('path: ${{ runner.temp }}/groups/', aggregate)
