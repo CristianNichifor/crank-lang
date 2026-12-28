@@ -14,7 +14,17 @@ on:
       - tools/bench/benchmark_competitor_ports.py
       - tests/test_competitor_ports.py
       - benchmarks/programs/hash-mix/**
+      - benchmarks/programs/split-once/**
       - benchmarks/programs/log-summary/**
+      - benchmarks/programs/kv/**
+      - applications/kv/**/*.crk
+      - applications/kv/oracle.py
+      - applications/kv/crank.toml
+      - applications/kv/crank.lock
+      - tests/test_kv_effects.py
+      - tests/test_kv_benchmark.py
+      - runtime/js/wasm-node-files.mjs
+      - tools/bench/benchmark_programs_wasm.test.mjs
       - benchmarks/programs/config-check/**
       - applications/config_check/*.crk
       - applications/config_check/oracle.py
@@ -46,7 +56,7 @@ jobs:
           python-version: '3.14.0'
       - name: Install pinned Blood and Goose compilers
         run: bash scripts/ci_competitor_ports.sh
-      - name: Check and compare the four native ports
+      - name: Check and compare hash-mix and split-once
         run: |
           out="$RUNNER_TEMP/ports"
           mkdir -p "$out"
@@ -66,7 +76,7 @@ jobs:
   bench:
     name: competitor benchmarks (x64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 90
     env:
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -90,13 +100,15 @@ jobs:
         run: bash scripts/ci_bootstrap.sh
       # Each benchmark step runs even if an earlier one failed, so the summary
       # reports whatever finished.
-      - name: Programs (standard workloads, log summary and config check)
+      - name: Programs (standard workloads, log summary, config check and KV)
         if: ${{ !cancelled() }}
-        timeout-minutes: 35
+        # The large KV batch issues one million commands per launch.
+        timeout-minutes: 60
         run: |
+          node --test tools/bench/benchmark_programs_wasm.test.mjs
           zig version
-          python tools/bench/benchmark_programs.py validate --output "$RUNNER_TEMP/bench/programs"
-          python tools/bench/benchmark_programs.py measure --output "$RUNNER_TEMP/bench/programs" --samples 5
+          python tools/bench/benchmark_programs.py validate --all-workloads --output "$RUNNER_TEMP/bench/programs"
+          python tools/bench/benchmark_programs.py measure --all-workloads --output "$RUNNER_TEMP/bench/programs" --samples 5
       - name: Config arena
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         timeout-minutes: 12

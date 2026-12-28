@@ -1,6 +1,6 @@
 """Report whole-process Cachegrind instruction counts for validated native ports.
 
-    python tools/bench/benchmark_programs.py validate --workloads packets word-count --output outputs/ports
+    python tools/bench/benchmark_programs.py validate --workloads packets word-count kv --output outputs/ports
     python -m tools.bench.competitor_counts outputs/ports > outputs/counts.json
 
 Requires Valgrind and a trusted local validation directory. Includes startup
@@ -23,13 +23,22 @@ from tools.bench import benchmark_programs as bp
 def count(program, case, directory):
     profile = directory / 'profile'
     profile.unlink(missing_ok=True)
-    with (directory / 'input').open('rb') as stdin:
-        result = subprocess.run(['valgrind', '--tool=cachegrind', '--cachegrind-out-file=profile', program],
-                                cwd=directory, stdin=stdin, env={**os.environ, 'GOMAXPROCS': '1'},
+    # Keep stdin and the profile outside the program's observable file set.
+    with tempfile.TemporaryDirectory(dir=directory) as folder, (directory / 'input').open('rb') as stdin:
+        work = Path(folder)
+        for name, content in case.files:
+            (work / name).write_bytes(content)
+        result = subprocess.run(['valgrind', '--tool=cachegrind', f'--cachegrind-out-file={profile}',
+                                 program, *case.args],
+                                cwd=work, stdin=stdin, env={**os.environ, 'GOMAXPROCS': '1'},
                                 capture_output=True, timeout=180)
+        if case.final_files is not None:
+            result.final_files = {path.name: bp.digest(path.read_bytes()) for path in work.iterdir()}
     if result.returncode != case.status:
         raise RuntimeError(f'{program} exited {result.returncode}: {result.stderr[-1000:]!r}')
     bp.check_outcome(case, result.returncode, result.stdout, str(program))
+    if case.final_files is not None:
+        bp.check_files(case, result, str(program))
     instructions = parse_cachegrind(profile)['instructions']
     if instructions <= 0:
         raise ValueError(f'{program}: missing instruction count')
@@ -45,8 +54,8 @@ def measure(root, manifest, size, samples):
         if name not in bp.WORKLOADS:
             raise ValueError(f'Unsupported workload: {name}')
         case = next(c for c in bp.GENERATORS[name]() if c.name == size)
-        if case.files or case.args or case.metadata() != manifest['inputs'][name][size]:
-            raise ValueError(f'{name}: expected the validated stdin-only case')
+        if case.metadata() != manifest['inputs'][name][size]:
+            raise ValueError(f'{name}: expected the validated case')
         base = root.resolve() / name
         artifacts = bp.artifact_inventory(base, keys)
         if any(artifacts[k] != entry['artifacts'][k] for k in keys):

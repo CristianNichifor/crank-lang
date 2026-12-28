@@ -1,0 +1,6 @@
+Package {
+    name: "crank_split_once"
+    src: "."
+    entry: "crank_split_once.main"
+    caps: [.Stdio]
+}

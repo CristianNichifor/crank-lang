@@ -1,17 +1,41 @@
-"""The kv workload: its cases agree with the model on the Crank release build and the C port."""
+"""Check KV answers, append history and recovery on every available native port."""
+import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.bench import benchmark_programs as bench
 
 TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
-ENGINES = ('unified-release', 'c')
+
+
+def native_engines(tools):
+    engines = ['unified-release', 'c']
+    if tools['rustc']:
+        engines.append('rust')
+    if tools['go'] and bench.kv_go_supported(tools['go']):
+        engines.append('go')
+    # Zig's file adapter uses POSIX openat and libc.
+    if tools['zig'] and os.name == 'posix':
+        engines.append('zig')
+    return engines
 
 
 class CaseTests(unittest.TestCase):
+    def test_only_compatible_go_is_selected_for_kv(self):
+        tools = dict(rustc='rustc', go=None, zig=None)
+        baseline = ['unified-release', 'c', 'rust']
+        with patch.object(bench, 'kv_go_supported', side_effect=[False, True]) as supported:
+            self.assertEqual(native_engines(tools), baseline)
+            supported.assert_not_called()
+            tools['go'] = '/local/go'
+            self.assertEqual(native_engines(tools), baseline)
+            supported.assert_called_once_with(tools['go'])
+            self.assertEqual(native_engines(tools), baseline + ['go'])
+
     def test_a_case_with_arguments_and_files_runs_in_a_folder_of_its_own(self):
         case = bench.Case('named', b'in', b'', 0, ('f', 'g'), (('f', b'one '), ('g', b'two ')))
         listing = "sys.stdout.buffer.write(('\\n'.join(sorted(os.listdir())) + '\\n').encode())"
@@ -43,45 +67,76 @@ class WorkloadTests(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         cls.folder = Path(temp.name)
         commands = bench.build_commands('kv', cls.folder, TOOLS)
-        for key in ENGINES:
+        cls.engines = native_engines(TOOLS)
+        env = dict(os.environ, GOTOOLCHAIN='local', GOWORK='off', GOFLAGS='',
+                   ZIG_GLOBAL_CACHE_DIR=str(cls.folder / 'zig-global'),
+                   ZIG_LOCAL_CACHE_DIR=str(cls.folder / 'zig-local'))
+        # Build once per port for the generated cases, repair and transcript.
+        # The separate competitor job also measures optimized Zig builds.
+        if 'zig' in cls.engines:
+            commands['zig'][commands['zig'].index('ReleaseSafe')] = 'Debug'
+        for key in cls.engines:
             (cls.folder / key).mkdir()
-            bench.command(commands[key], timeout=300)
+            bench.command(commands[key], env=env, timeout=300)
 
-    def test_every_case_on_both_programs(self):
+    def test_every_case_on_available_programs(self):
         for case in bench.kv():
-            for key in ENGINES:
+            for key in self.engines:
                 with self.subTest(case=case.name, key=key):
                     run = bench.run_case([bench.artifact(self.folder, key)], case)
                     self.assertEqual((run.returncode, run.stdout), (case.status, case.stdout), run.stderr[-400:])
+                    bench.check_files(case, run, key)
 
     def test_repair_replaces_the_file_then_retries_the_write(self):
         kept = bench.kv_oracle.store({b'old': b'1'})
-        partial = bench.kv_oracle.record(b'cut', b'off')[:-1]
-        for key in ENGINES:
+        last = bench.kv_oracle.record(b'cut', b'off')
+        expected = kept + bench.kv_oracle.record(b'new', b'2')
+        # A partial header, a complete header with a short body and zero padding.
+        for key in self.engines:
+            for tail in (last[:7], last[:-1], bytes(32)):
+                with self.subTest(key=key, tail=tail), tempfile.TemporaryDirectory() as folder:
+                    path = Path(folder) / 's.kv'
+                    path.write_bytes(kept + tail)
+                    run = bench.subprocess.run([bench.artifact(self.folder, key), path.name, 'set', 'new', '2'],
+                                               cwd=folder, input=b'', capture_output=True, timeout=60)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                     (0, b'', b'kv: dropped an unfinished write at the end of the store\n'))
+                    self.assertEqual(path.read_bytes(), expected)
+                    self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_command_transcript_and_store_after_each_step(self):
+        script = b'set a 1\nget a\nget none\ndelete a\nset b two words\nset c \ndelete none\nlist\nget b\n'
+        errors = (b'kv: line 3: no such key\nkv: line 7: no such key\n'
+                  b'kv: line 8: a line is: get KEY, set KEY VALUE or delete KEY\n'
+                  b'kv: the batch stopped there; what came before that line is kept\n')
+        usage = b'kv: usage: kv FILE get KEY | set KEY VALUE | delete KEY | list | compact | batch\n'
+        bad_key = b'kv: a key is 1 to 255 bytes of UTF-8 without spaces and control characters\n'
+        status, stdout, batch = bench.kv_oracle.effects(None, script, 'batch')
+        updated = batch + bench.kv_oracle.record(b'd', b'x')
+        removed = updated + bench.kv_oracle.record(b'c', deleted=True)
+        compact = bench.kv_oracle.store({b'b': b'two words', b'd': b'x'})
+        steps = [
+            (('batch',), status, stdout, errors, batch),
+            (('get', 'c'), 0, b'\n', b'', batch),
+            (('set', 'd', 'x'), 0, b'', b'', updated),
+            (('delete', 'c'), 0, b'', b'', removed),
+            (('get', 'q'), 1, b'', b'kv: no such key\n', removed),
+            (('compact',), 0, b'', b'', compact),
+            (('list',), 0, b'b\nd\n', b'', compact),
+            (('set', 'a b', '1'), 2, b'', bad_key, compact),
+            (('nope',), 2, b'', usage, compact),
+            ((), 2, b'', usage, compact),
+        ]
+        for key in self.engines:
             with self.subTest(key=key), tempfile.TemporaryDirectory() as folder:
                 path = Path(folder) / 's.kv'
-                path.write_bytes(kept + partial)
-                run = bench.subprocess.run([bench.artifact(self.folder, key), path.name, 'set', 'new', '2'],
-                                           cwd=folder, input=b'', capture_output=True, timeout=60)
-                self.assertEqual((run.returncode, run.stdout, run.stderr),
-                                 (0, b'', b'kv: dropped an unfinished write at the end of the store\n'))
-                self.assertEqual(path.read_bytes(), kept + bench.kv_oracle.record(b'new', b'2'))
-                self.assertEqual(list(path.parent.iterdir()), [path])
-
-    def test_both_programs_leave_the_same_store_and_say_the_same(self):
-        script = b'set a 1\nget a\nget none\ndelete a\nset b two words\nset c \ndelete none\nlist\nget b\n'
-        left = {}
-        for key in ENGINES:
-            with tempfile.TemporaryDirectory() as folder:
-                said = []
-                for words, given in ((('batch',), script), (('set', 'd', 'x'), b''), (('delete', 'c'), b''), (('get', 'q'), b''),
-                                     (('compact',), b''), (('list',), b''), (('set', 'a b', '1'), b''), (('nope',), b''), ((), b'')):
-                    run = bench.subprocess.run([bench.artifact(self.folder, key), 's.kv', *words], cwd=folder, input=given,
+                for words, status, stdout, stderr, image in steps:
+                    run = bench.subprocess.run([bench.artifact(self.folder, key), path.name, *words],
+                                               cwd=folder, input=script if words == ('batch',) else b'',
                                                capture_output=True, timeout=60)
-                    said.append((run.returncode, run.stdout, run.stderr))
-                left[key] = (said, (Path(folder) / 's.kv').read_bytes(), sorted(path.name for path in Path(folder).iterdir()))
-        self.assertEqual(left['c'], left['unified-release'])
-        self.assertEqual(left['c'][2], ['s.kv'])
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (status, stdout, stderr), words)
+                    self.assertEqual(list(path.parent.iterdir()), [path], words)
+                    self.assertEqual(path.read_bytes(), image, words)
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
 """Combine competitor benchmark reports into one Markdown summary."""
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -12,12 +13,17 @@ WASM = ('direct-wasm', 'clang-wasm')
 
 # Keep the expected PR matrix independent of the generators and of the report.
 PR_PROGRAMS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'json',
-               'sort', 'group-by', 'log-summary', 'config-check')
+               'sort', 'group-by', 'log-summary', 'config-check', 'kv')
 PR_NATIVE_ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 PR_WASM_ROUNDS = 5
-HASH_MIX = ('unified-release', 'c', 'blood', 'goose')
-COVERAGE = ('The native hash-mix job covers Blood and Goose. '
-            'Their results for the ten programs and Wasm are unmeasured.')
+PORT_CASES = {
+    'hash-mix': {*PR_NATIVE_ROUNDS, 'tiny', 'zero', 'empty-input', 'only-newline', 'sign', 'space',
+                 'two-newlines', 'too-many-digits', 'too-large'},
+    'split-once': {*PR_NATIVE_ROUNDS, 'empty', 'edges', 'trailing-newline'},
+}
+PORT_RUNNERS = ('unified-release', 'c', 'blood', 'goose')
+COVERAGE = ('The native ports job covers Blood and Goose on hash-mix and split-once. '
+            'Their results for the eleven programs and Wasm are unmeasured.')
 
 
 def require_config_checks(report):
@@ -41,20 +47,63 @@ def require_config_checks(report):
                 raise ValueError(f'config-check/{name}/{key}: incomplete input consumption')
 
 
-def require_complete(report, *, hash_mix=False):
+def valid_sha256(value):
+    return isinstance(value, str) and len(value) == 64 and set(value) <= set('0123456789abcdef')
+
+
+def valid_kv_stdout(record):
+    return (isinstance(record, dict) and set(record) == {'bytes', 'sha256'} and
+            type(record['bytes']) is int and record['bytes'] >= 0 and valid_sha256(record['sha256']) and
+            (record['bytes'] == 0) == (record['sha256'] == hashlib.sha256(b'').hexdigest()))
+
+
+def require_kv_checks(report):
+    """Require the same initial store, response and final directory for each port."""
+    inputs = report.get('inputs', {}).get('kv', {})
+    checks = report['workloads']['kv'].get('checks', {})
+    required = {*PR_NATIVE_ROUNDS, 'list', 'empty', 'no-final-newline', 'missing', 'longest-value',
+                'bad-line', 'bad-key', 'no-store', 'usage'}
+    missing = required.difference(inputs)
+    if missing:
+        raise ValueError(f'Missing kv oracle inputs: {sorted(missing)}')
+    for name, case in inputs.items():
+        verb = 'drop' if name == 'usage' else 'list' if name in ('no-store', 'list') else 'batch'
+        names = set() if name in ('no-store', 'usage') else {'s.kv'}
+        if (case.get('args') != ['s.kv', verb] or type(case.get('bytes')) is not int or case['bytes'] < 0 or
+                type(case.get('expected_status')) is not int or case['expected_status'] not in (0, 1, 2) or
+                not valid_kv_stdout(case.get('expected_stdout')) or 'expected_final_files' not in case):
+            raise ValueError(f'kv/{name}: missing oracle metadata')
+        for files in (case.get('files', {}), case['expected_final_files']):
+            if (not isinstance(files, dict) or set(files) != names or
+                    not all(valid_sha256(value) for value in files.values())):
+                raise ValueError(f'kv/{name}: invalid store fingerprints')
+        expected = (case['expected_status'], case['expected_stdout'], case['expected_final_files'])
+        for key in (*NATIVE, 'unified-debug', *WASM):
+            found = checks.get(name, {}).get(key, {})
+            if (type(found.get('status')) is not int or not valid_kv_stdout(found.get('stdout')) or
+                    (found['status'], found['stdout'], found.get('final_files')) != expected):
+                raise ValueError(f'kv/{name}/{key}: missing or mismatched response or final files')
+            if key in WASM:
+                count = found.get('consumed_bytes')
+                if (type(count) is not int or not 0 <= count <= case['bytes'] or
+                        (expected[0] != 2 and count != case['bytes'])):
+                    raise ValueError(f'kv/{name}/{key}: invalid input consumption')
+
+
+def require_complete(report, *, native_ports=False):
     """Reject missing cells, incorrect clocks, truncated rounds and invalid timings on PRs."""
     missing = []
-    workloads = ('hash-mix',) if hash_mix else PR_PROGRAMS
-    runners = HASH_MIX if hash_mix else (*NATIVE, *WASM)
+    workloads = PORT_CASES if native_ports else PR_PROGRAMS
+    runners = PORT_RUNNERS if native_ports else (*NATIVE, *WASM)
     for name in workloads:
-        entry = report if hash_mix else report.get('workloads', {}).get(name, {})
+        entry = report.get('workloads', {}).get(name, {})
         for size, rounds in PR_NATIVE_ROUNDS.items():
             cells = entry.get('runtime', {}).get(size, {})
             for key in runners:
                 metric = 'guest_ms' if key in WASM else 'process_ms'
                 count = PR_WASM_ROUNDS if key in WASM else rounds
                 cell = cells.get(key, {})
-                timing = cell if hash_mix else cell.get(metric, {})
+                timing = cell if native_ports else cell.get(metric, {})
                 values = timing.get('samples_ms', [])
                 if (not isinstance(values, list) or len(values) != count or
                         not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in values) or
@@ -62,11 +111,26 @@ def require_complete(report, *, hash_mix=False):
                     missing.append(f'{name}/{size}/{key}/{metric}')
     if missing:
         raise ValueError(f'{len(missing)} missing or invalid measurements: ' + ', '.join(missing))
-    if not hash_mix and (report.get('native_rounds') != PR_NATIVE_ROUNDS or report.get('samples') != PR_WASM_ROUNDS
-                         or report.get('complete') is not True):
+    if native_ports:
+        for name, required in PORT_CASES.items():
+            entry = report['workloads'][name]
+            inputs = entry.get('inputs', {})
+            absent = required.difference(inputs)
+            if absent:
+                raise ValueError(f'Missing {name} oracle inputs: {sorted(absent)}')
+            for case, oracle in inputs.items():
+                for runner in PORT_RUNNERS:
+                    found = entry.get('checks', {}).get(case, {}).get(runner, {})
+                    if ('expected_status' not in oracle or 'expected_stdout' not in oracle or
+                            found.get('status') != oracle['expected_status'] or
+                            found.get('stdout') != oracle['expected_stdout']):
+                        raise ValueError(f'{name}/{case}/{runner}: missing or mismatched output')
+        return
+    if (report.get('native_rounds') != PR_NATIVE_ROUNDS or report.get('samples') != PR_WASM_ROUNDS
+            or report.get('complete') is not True):
         raise ValueError('Program validation incomplete or declared rounds do not match the PR matrix')
-    if not hash_mix:
-        require_config_checks(report)
+    require_config_checks(report)
+    require_kv_checks(report)
 
 
 def ms(value):

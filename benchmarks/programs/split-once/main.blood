@@ -1,0 +1,60 @@
+// Split raw LF-delimited lines at their first '=' and fold both byte ranges.
+namespace crank_split_once
+
+@overflow(wrap)
+priv fn split_once(data: [u8]) -> (u64, u64, u64, u64, u64, u64) {
+    let matched: u64 = 0u64
+    let missing: u64 = 0u64
+    let left_bytes: u64 = 0u64
+    let right_bytes: u64 = 0u64
+    let left_sum: u64 = 0u64
+    let right_sum: u64 = 0u64
+    let start: u64 = 0u64
+    let separator: u64 = data.len
+
+    // EOF ends a line even on empty input or immediately after LF.
+    let end: u64 = data.len + 1u64
+    for i in 0u64..end {
+        if i == data.len || data[i] == 10u8 {
+            if separator == data.len {
+                missing += 1u64
+            } else {
+                let right: u64 = separator + 1u64
+                matched += 1u64
+                left_bytes += separator - start
+                right_bytes += i - right
+                for j in start..separator { left_sum += data[j].to_u64() }
+                for j in right..i { right_sum += data[j].to_u64() }
+            }
+            start = i + 1u64
+            separator = data.len
+        } else if separator == data.len && data[i] == 61u8 {
+            separator = i
+        }
+    }
+    (matched, missing, left_bytes, right_bytes, left_sum, right_sum)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let data = match (try std.sys.Stdio.read_all_bytes(18446744073709551615u64)).ok() {
+            .Some(value) => value,
+            .None => { return 1u8 },
+        }
+        let (matched, missing, left_bytes, right_bytes, left_sum, right_sum) = split_once(data.view_of())
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+        out.push_u64(matched)
+        out.push_byte(32u8)
+        out.push_u64(missing)
+        out.push_byte(32u8)
+        out.push_u64(left_bytes)
+        out.push_byte(32u8)
+        out.push_u64(right_bytes)
+        out.push_byte(32u8)
+        out.push_u64(left_sum)
+        out.push_byte(32u8)
+        out.push_u64(right_sum)
+        out.push_byte(10u8)
+        if (try std.sys.Stdio.write_out(out.view_of())).is_ok() { 0u8 } else { 1u8 }
+    }
+}
