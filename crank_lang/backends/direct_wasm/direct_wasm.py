@@ -1753,20 +1753,22 @@ class FunctionEmitter:
         # above the first hit may be false, so the lowest counts.
         code += const(low, "i64") + OP["i64.sub"] + local_get(word) + const(-1, "i64") + OP["i64.xor"] + OP["i64.and"]
         code += const(high, "i64") + OP["i64.and"] + local_tee(word)
-        code += OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
-        code += local_get(at) + local_get(word) + OP["i64.ctz"] + const(3, "i64") + OP["i64.shr_u"] + OP["i64.add"] + local_set(at)
-        code += OP["br"] + uleb(3) + OP["end"]
-        code += step(8) + local_get(at) + local_get(last) + OP["i64.le_u"] + OP["br_if"] + uleb(0)
-        code += local_get(at) + local_get(length) + OP["i64.eq"] + OP["br_if"] + uleb(2)
+        # Only a miss can advance the cursor. A hit falls out of the
+        # loop with its mask intact, so the back edge needs no negation.
+        code += OP["i64.eqz"] + OP["if"] + BLOCK_VOID
+        code += step(8) + local_get(at) + local_get(last) + OP["i64.le_u"] + OP["br_if"] + uleb(1)
+        code += local_get(at) + local_get(length) + OP["i64.eq"] + OP["br_if"] + uleb(3)
         # One to seven bytes remain. The final word overlaps only bytes we
         # already searched without a hit. It ends exactly at the slice end,
         # so a miss in that word takes the equality exit above.
-        code += local_get(last) + local_set(at) + OP["br"] + uleb(0) + OP["end"] + OP["end"]
+        code += local_get(last) + local_set(at) + OP["br"] + uleb(1) + OP["end"] + OP["end"]
+        code += local_get(at) + local_get(word) + OP["i64.ctz"] + const(3, "i64") + OP["i64.shr_u"] + OP["i64.add"] + local_set(at)
+        code += OP["else"]
         code += OP["loop"] + BLOCK_VOID
         code += local_get(at) + local_get(length) + OP["i64.lt_u"] + OP["if"] + BLOCK_VOID
-        code += address + memory_op("i32.load8_u") + local_get(byte) + OP["i32.eq"] + OP["br_if"] + uleb(2)
+        code += address + memory_op("i32.load8_u") + local_get(byte) + OP["i32.eq"] + OP["br_if"] + uleb(3)
         code += step(1) + OP["br"] + uleb(1) + OP["end"] + OP["end"]
-        code += local_get(length) + local_set(at) + OP["end"]
+        code += local_get(length) + local_set(at) + OP["end"] + OP["end"]
         return code + local_get(at)
 
     def loop_condition(self, node):
