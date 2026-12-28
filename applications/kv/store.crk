@@ -140,10 +140,7 @@ pub fn get(store: ref Store, file: mut host.FileAccess, key: []u8, out: mut Buff
     return true
 }
 
-pub fn has(store: ref Store, key: []u8) -> bool {
-    let place = map.get(store.places, key) catch { return false }
-    return true
-}
+pub fn has(store: ref Store, key: []u8) -> bool { return map.contains(store.places, key) }
 
 // Give key a value. It is in the file only after flush, and on the disk only after
 // fs.sync of end.
@@ -154,10 +151,14 @@ pub fn set(store: mut Store, tables: ref checksum.Tables, end: mut host.FileAcce
     if store.held.len >= HELD { try flush(mut store, mut end) }
 }
 
-pub fn delete(store: mut Store, tables: ref checksum.Tables, end: mut host.FileAccess, key: []u8) -> Error!void {
+// A missing key needs neither a second probe nor space for a tombstone.
+// An append failure ends the command. The caller can still flush earlier
+// complete records, then must discard the in-memory index.
+pub fn delete(store: mut Store, tables: ref checksum.Tables, end: mut host.FileAccess, key: []u8) -> Error!bool {
+    if !map.remove(mut store.places, key) { return false }
     try add(mut store, tables, key, "", true)
-    map.remove(mut store.places, key)
     if store.held.len >= HELD { try flush(mut store, mut end) }
+    return true
 }
 
 fn add(store: mut Store, tables: ref checksum.Tables, key: []u8, value: []u8, deleted: bool) -> Error!void {
@@ -173,7 +174,10 @@ pub fn flush(store: mut Store, end: mut host.FileAccess) -> Error!void {
     try fs.write(mut end, store.held)
     store.broken = false
     store.whole += store.held.len as u64
-    // On the heap: it grows with the longest record, and an arena gives no room back.
+    // Clear written records before any new allocation. If replacing an
+    // oversized buffer fails, finish must never append these bytes again.
+    buffer.truncate(mut store.held, 0)
+    if buffer.capacity(store.held) <= HELD * 2 { return }
     mut heap = system_allocator()
     store.held = try buffer.reserve(u8, mut heap, HELD * 2)
 }

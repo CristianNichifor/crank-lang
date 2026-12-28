@@ -339,6 +339,18 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.read_bytes(), MAGIC + record(b"a", b"2") + record(b"b", b"3"))
         self.assertEqual(self.store.stat().st_mode & 0o777, 0o600)
 
+    def test_flush_reuses_storage_without_replaying_old_bytes(self):
+        # Differently sized records cross both 64 KiB thresholds. The
+        # oversized value forces both buffers to release excess capacity.
+        script = bytearray()
+        for size in (32751, 32751, 19, 65536, 140000, 65519, 1, 0):
+            value = bytes([65 + size % 26]) * size
+            script += b"set k " + value + b"\nget k\ndelete k\n"
+        script += b"set k last\nget k\ndelete k\n"
+        for way in ("native", *BACKENDS):
+            with self.subTest(way):
+                self.assert_key_batch(way, bytes(script))
+
     def test_limits(self):
         # A Windows command line cannot hold 100,000 bytes. Keep the same
         # key and payload and feed that record through the batch reader.
@@ -358,6 +370,16 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.kv("native", "batch", given=b"\n".join([longest] * 35)), (
             2, "", "kv: line 28: a store has at most 64 MiB; compact it or delete some keys\n"
                    "kv: the batch stopped there; what came before that line is kept\n"))
+        # Fill the last bytes with a temporary key and its tombstone.
+        # A miss still needs no log space. Failing to append the next
+        # tombstone must leave v intact and sync what came before it.
+        left = oracle.MAX_STORE - self.store.stat().st_size
+        filler = b"." * (left - 2 * len(record(b"z")))
+        lines = b"set z " + filler + b"\ndelete z\ndelete absent\ndelete v\nget v\n"
+        self.assertEqual(self.kv("native", "batch", given=lines), (
+            2, "", "kv: line 3: no such key\nkv: line 4: a store has at most 64 MiB; compact it or delete some keys\n"
+                   "kv: the batch stopped there; what came before that line is kept\n"))
+        self.assertEqual(self.store.stat().st_size, oracle.MAX_STORE)
         self.assertEqual(self.kv("native", "compact"), (0, "", ""))
         self.assertEqual(self.store.read_bytes(), MAGIC + record(b"k" * 255, b"x" * 100_000) + record(b"v", b"x" * 1048576))
         # The output buffer can hold the longest value, once and line after line.
