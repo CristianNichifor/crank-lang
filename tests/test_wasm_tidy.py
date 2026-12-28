@@ -3,12 +3,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from crank_lang.backends.direct_wasm import direct_wasm
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.shared.wasm_binary import OP, call, const, local_get, local_set, local_tee, uleb
+from crank_lang.backends.shared.wasm_binary import Module, OP, call, const, local_get, local_set, local_tee, uleb
 from crank_lang.backends.direct_wasm.wasm_tidy import tidy
 from tools.checks.conformance import checked
 
@@ -31,6 +32,15 @@ def table(*labels):
 
 def clean(code, params=2, results=0, locals_=(), arity=lambda index: (0, 0)):
     return tidy(code, params, results, tuple(locals_), arity)
+
+
+def rejects_i32(low=-(1 << 31), high=(1 << 31) - 1, *, first=local_get(0), second=local_get(0)):
+    # The short-circuit range check in expression-evaluator.checked.
+    emitter = SimpleNamespace(backend=SimpleNamespace(audit_ir=False))
+    left = first + const(low, "i64") + OP["i64.lt_s"]
+    right = second + const(high, "i64") + OP["i64.gt_s"]
+    code = direct_wasm.FunctionEmitter.boolean_branch(emitter, SimpleNamespace(value="or"), left, right)
+    return direct_wasm._rewritten(code, 2, lambda _: (0, 1))[0]
 
 
 class RewriteTests(unittest.TestCase):
@@ -100,6 +110,44 @@ class RewriteTests(unittest.TestCase):
         for code in (b"\xad" + const(1 << 31, "i64") + OP["i64.lt_u"], b"\xac" + const(8, "i64") + OP["i64.lt_u"],
                      b"\xad" + const(8, "i64") + OP["i64.lt_s"]):
             self.same(local_get(0) + code, results=1)
+
+    def test_i32_rejection_keeps_the_first_write_and_exact_signed_bounds(self):
+        for first in (local_get(0), local_get(1) + local_tee(0)):
+            code = rejects_i32(first=first)
+            result = clean(code, results=1)[0]
+            self.assertEqual(result, first + local_get(0) + OP["i64.extend32_s"] + OP["i64.ne"])
+            self.assertLess(len(result), len(code))
+        for code in (rejects_i32(low=-(1 << 31) + 1), rejects_i32(high=1 << 31),
+                     rejects_i32(second=local_get(1)), rejects_i32(second=call(0)),
+                     rejects_i32().replace(OP["i64.lt_s"], OP["i64.lt_u"]),
+                     rejects_i32().replace(OP["i64.gt_s"], OP["i64.ge_s"]),
+                     rejects_i32().replace(OP["i32.or"], OP["i32.and"])):
+            self.same(code, results=1, arity=lambda _: (0, 1))
+
+    def test_only_signed_widening_can_sign_extend_after_wrap(self):
+        wrapped = local_get(0) + OP["i32.wrap_i64"]
+        self.assertEqual(clean(wrapped + OP["i64.extend_i32_s"], results=1)[0],
+                         local_get(0) + OP["i64.extend32_s"])
+        self.same(wrapped + OP["i64.extend_i32_u"], results=1)
+
+    @unittest.skipUnless(NODE, "Node.js is required")
+    def test_signed_narrowing_boundaries_in_wasm(self):
+        module = Module()
+        for name, result, code in (("reject", "i32", rejects_i32()),
+                                   ("extend", "i64", local_get(0) + OP["i32.wrap_i64"] + OP["i64.extend_i32_s"])):
+            index = module.declare_function(("i64",), result, name)
+            module.define_function(index, (), clean(code, params=1, results=1)[0])
+        script = """
+const assert = require("node:assert/strict");
+const moduleBytes = require("node:fs").readFileSync(0);
+const e = new WebAssembly.Instance(new WebAssembly.Module(moduleBytes)).exports;
+for (const x of [-(1n<<63n), -(1n<<32n), -2147483649n, -2147483648n, -1n, 0n,
+                 1n, 2147483647n, 2147483648n, 4294967295n, 1n<<32n, (1n<<63n)-1n]) {
+    assert.equal(e.reject(x), Number(x < -2147483648n || x > 2147483647n));
+    assert.equal(e.extend(x), BigInt.asIntN(32, x));
+}
+"""
+        subprocess.run([NODE, "-e", script], input=module.encode(), timeout=10, check=True)
 
     def test_a_local_read_right_behind_its_write_is_teed(self):
         write = call(2) + local_set(2)

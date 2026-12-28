@@ -11,6 +11,7 @@ can run is removed or moved:
   local read back directly behind its write and values pushed only to be
   dropped;
 - unsigned interval membership or exclusion on one local, combined into a single test;
+- signed i32 range checks and sign extensions of the low word of an i64;
 - writes of a local that no instruction reads.
 
 It then drops unused locals and groups the others by type, since
@@ -40,6 +41,9 @@ _ONE = (b'\x41\x01', b'\x42\x01')
 _I32_MUL, _I64_MUL = 0x6c, 0x7e
 _I32_LT_U, _I32_GT_U, _I32_LE_U, _I32_GE_U = 0x49, 0x4b, 0x4d, 0x4f
 _I32_SUB, _I32_OR = 0x6b, 0x72
+_I64_NE, _I64_LT_S, _I64_GT_S, _I64_EXTEND32_S = 0x52, 0x53, 0x55, 0xc4
+_I32_MIN_AS_I64 = const(-(1 << 31), 'i64')
+_I32_MAX_AS_I64 = const((1 << 31) - 1, 'i64')
 # i64 comparisons without a sign and what they are for i32: ne, lt, gt, le and ge.
 _INDEX_TESTS = {0x52: 0x47, 0x54: 0x49, 0x56: 0x4b, 0x58: 0x4d, 0x5a: 0x4f}
 _EQUAL_ZERO = {0x46: _I32_EQZ, 0x51: _I64_EQZ}
@@ -218,6 +222,22 @@ def _fold_interval(out, *, outside=False):
     return True
 
 
+def _fold_i32_rejection(out):
+    """Fold x < i32.min or x > i32.max after flatten_or.
+
+    An i64 fits in a signed i32 exactly when sign-extending its low word
+    reproduces the original value. Keep both reads, including any initial
+    tee, and require the precise signed bounds on the same local.
+    """
+    first, lower, lt, second, upper, gt = out[-6:]
+    if (first[0] not in (LOCAL_GET, LOCAL_TEE) or lower[2] != _I32_MIN_AS_I64
+            or lt[0] != _I64_LT_S or second[0] != LOCAL_GET or second[1] != first[1]
+            or upper[2] != _I32_MAX_AS_I64 or gt[0] != _I64_GT_S):
+        return False
+    out[-5:] = [second, _op(_I64_EXTEND32_S), _op(_I64_NE)]
+    return True
+
+
 def _fold(instructions):
     """instructions with adjacent sequences replaced by shorter ones.
     A label is an instruction of its own, so none can stand between them."""
@@ -246,8 +266,11 @@ def _fold(instructions):
             out.append(item)
             continue
         before, local, raw = out[-1]
-        if op == _I32_OR and before == _I32_GT_U and len(out) >= 6 and _fold_interval(out, outside=True):
-            continue
+        if op == _I32_OR and len(out) >= 6:
+            if before == _I32_GT_U and _fold_interval(out, outside=True):
+                continue
+            if before == _I64_GT_S and _fold_i32_rejection(out):
+                continue
         if op == _DROP:
             if before == LOCAL_GET or 0x41 <= before <= 0x44:
                 out.pop()
@@ -264,6 +287,9 @@ def _fold(instructions):
                 out[-1] = [_I32_CONST, None, const(value - (value >> 31 << 32), 'i32')]
                 continue
         elif op == _EXTEND_S or op == _EXTEND_U:
+            if before == _WRAP and op == _EXTEND_S:
+                out[-1] = _op(_I64_EXTEND32_S)
+                continue
             if before == _I32_CONST and (op == _EXTEND_S or _signed_leb(raw) >= 0):
                 out[-1] = [_I64_CONST, None, const(_signed_leb(raw), 'i64')]
                 continue
