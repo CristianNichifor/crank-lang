@@ -23,7 +23,7 @@ log/tuesday.csv:1:6: time,pump,bar
 ## Usage
 
 ```text
-search [--count] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]
+search [--count | --files-with-matches] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]
 ```
 
 | Argument | Meaning |
@@ -31,6 +31,7 @@ search [--count] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]
 | `TEXT` | bytes to look for in one line, upper and lower case apart; no pattern |
 | `FOLDER or FILE` | where to look, any path of the system, such as `../other` or `/etc/hosts`; without it the working directory |
 | `--count`, `-c` | print `file:lines` for each file with the text, not the lines |
+| `--files-with-matches`, `-l` | print each matching path once, one per line |
 | `--max-count N`, `-m N` | show or count at most the first N matching lines in each file |
 | `--name PATTERN`, `-n PATTERN` | only files whose name fits: `*` is any characters, `?` one |
 | `--` | what follows is the text, also when it starts with `-` |
@@ -39,6 +40,14 @@ Each line with the text is printed once, as `file:line:column: line`, where the 
 is the character at which the first place starts. The order is fixed: names by their
 bytes, the files of a folder before the folders in it. Hidden names, symbolic links
 and files with a NUL byte are passed over.
+
+From the sample folder, `search -l -n "*.txt" pump` prints
+`log/monday.txt` once even though two lines match. This mode reuses
+a 64 KiB input buffer, enlarged to twice the search text length for
+queries longer than 32 KiB. It keeps enough bytes between reads to
+find a match across a chunk boundary. It checks the rest of the file for NUL bytes before
+printing the path. A positive `--max-count` still yields one path per
+matching file. Use either `--files-with-matches` or `--count` in one search.
 
 For example, `search -c -m 2 pump` prints a count of 1 or 2 for each file
 that contains `pump`. The limit resets at each file. A line with several
