@@ -23,6 +23,11 @@ pub fn write_out(stream: ref host.Stream, out: mut Output) -> Error!void {
 
 pub fn end_line(stream: ref host.Stream, out: mut Output) -> Error!void {
     try buffer.push(mut out.held, '\n')
+    try end_record(stream, mut out)
+}
+
+// CSV supplies its own CRLF. Flush at a record boundary for either format.
+pub fn end_record(stream: ref host.Stream, out: mut Output) -> Error!void {
     if out.held.len >= BLOCK { try write_out(stream, mut out) }
 }
 

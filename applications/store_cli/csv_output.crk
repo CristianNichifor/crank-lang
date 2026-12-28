@@ -1,0 +1,52 @@
+module applications.store_cli.csv_output
+
+import "core:csv"
+import "core:host"
+import "store_cli:options"
+import "store_cli:output"
+
+pub error Error { include output.Error, include options.Error, include csv.Error }
+
+fn append(out: mut output.Output, key: []u8, value: []u8) -> Error!void {
+    try options.check_key(key)
+    try options.check_value(value)
+
+    // In the worst case every byte is a quote. Allow four enclosing quotes,
+    // a comma and CRLF in addition to the doubled bytes of this bounded row.
+    let start = out.held.len
+    try buffer.extend(mut out.held, 2 * (key.len + value.len) + 7, 0)
+    let middle = start + try csv.write_field(mut out.held[start..], key, false)
+    let end = middle + try csv.write_field(mut out.held[middle..], value, true)
+    buffer.truncate(mut out.held, end)
+}
+
+// The caller flushes any remaining records with output.write_out.
+pub fn row(stream: ref host.Stream, out: mut output.Output, key: []u8, value: []u8) -> Error!void {
+    try append(mut out, key, value)
+    try output.end_record(stream, mut out)
+}
+
+test "CSV rows share a buffer and preserve binary bytes" {
+    mut heap = system_allocator()
+    mut out = try output.new(mut heap)
+    try append(mut out, "\"", "\"")
+    try append(mut out, "empty", "")
+    let binary = [4]u8 { 255, 0, '\t', '\r' }
+    try append(mut out, "a,b", binary)
+    let prefix = view("\"\"\"\",\"\"\"\"\r\nempty,\r\n\"a,b\",\"")
+    assert(out.held[0..prefix.len] == prefix)
+    assert(out.held[prefix.len..prefix.len + binary.len] == view(binary))
+    assert(out.held[prefix.len + binary.len..] == "\"\r\n")
+}
+
+test "invalid values leave previously encoded records untouched" {
+    mut heap = system_allocator()
+    mut out = try output.new(mut heap)
+    try append(mut out, "k", "v")
+    append(mut out, "key", "invalid\n") catch |why| {
+        assert(why == Error.BadValue)
+        assert(view(out.held) == "k,v\r\n")
+        return
+    }
+    assert(false)
+}
