@@ -282,9 +282,12 @@ def word_count():
         separators = [b' ', b' ', b'\n', b'\t', b'\r\n', b'  ']
         cases.append(word_count_case(name, b''.join(w + rng.choice(separators) for w in picks)))
     cases += [word_count_case('empty', b''), word_count_case('blank', b' \r\n\t '),
-              word_count_case('tiny', b'a bb a\nccc bb a'), word_count_case('edges', b'!~ ~! !~')]
+              word_count_case('tiny', b'a bb a\nccc bb a'), word_count_case('edges', b'!~ ~! !~'),
+              word_count_case('word-boundaries', b'\t1234567 12345678\r\n123456789 12345678 1234567890!~abcd')]
     for name, wire in {'non-ascii': b'ok \xc3\xa9', 'control': b'a\x00b', 'delete': b'a \x7f',
-                       'vertical-tab': b'a\x0bb', 'form-feed': b'a\x0cb'}.items():
+                       'vertical-tab': b'a\x0bb', 'form-feed': b'a\x0cb',
+                       'invalid-lane': b'1234567\xffvalidword',
+                       'invalid-tail': b'12345678\x7f'}.items():
         cases.append(Case(name, wire, b'error\n', 1))
     return cases
 

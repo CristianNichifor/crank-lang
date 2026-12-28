@@ -63,11 +63,11 @@ class LogSummaryTests(unittest.TestCase):
                     self.assertIn(err, run.stderr.lower())
 
     def test_unit_tests_pass_on_every_backend(self):
-        for name in ('main.crk', 'checks.crk'):
+        for name, count in (('main.crk', 3), ('checks.crk', 4)):
             with self.subTest(file=name):
                 run = crank('test', '--backend', 'all', APPLICATION / name)
                 self.assertEqual(run.returncode, 0, run.stdout.decode() + run.stderr.decode())
-                self.assertEqual(run.stdout.count(b'3/3 tests passed'), 4)
+                self.assertEqual(run.stdout.count(f'{count}/{count} tests passed'.encode()), 4)
 
 
 if __name__ == '__main__':

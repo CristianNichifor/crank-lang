@@ -1,4 +1,5 @@
 module examples.word_count
+import "core:bytes"
 import "core:map"
 import "core:host" as core_host
 import "core:io"
@@ -20,18 +21,16 @@ fn count(data: []u8) -> Error!void {
     while pos < data.len {
         while pos < data.len and space(data[pos]) { pos += 1 }
         let start = pos
-        while pos < data.len and !space(data[pos]) {
-            if data[pos] > 126 or data[pos] < 33 { fail Error.Failed }
-            pos += 1
-        }
-        if pos > start {
-            let word = data[start..pos]
-            let seen = mut try map.get_or_add(mut counts, word, 0)
-            seen += 1
-            words += 1
-            squares += 2 * (seen as u64) - 1
-            if seen > most { most = seen }
-        }
+        if start == data.len { break }
+        pos = bytes.visible_ascii_end(data, start)
+        if pos < data.len and !space(data[pos]) { fail Error.Failed }
+        let word = data[start..pos]
+        let seen = mut try map.get_or_add(mut counts, word, 0)
+        seen += 1
+        words += 1
+        squares += 2 * (seen as u64) - 1
+        if seen > most { most = seen }
+        if pos < data.len { pos += 1 }
     }
     print("words", words, "distinct", map.len(counts), "max", most, "squares", squares)
 }

@@ -27,6 +27,10 @@ const KINDS: [12]u8 = [12]u8 { 0, 1, 2, 127, 128, 129, 254, 255, '<', '=', '>', 
 fn agree(part: []u8, set: []u8, from: usize) {
     mut end = from
     while end < part.len and !holds(set, part[end]) { end += 1 }
+    mut visible = from
+    if visible > part.len { visible = part.len }
+    while visible < part.len and part[visible] > 32 and part[visible] < 127 { visible += 1 }
+    assert_equal(bytes.visible_ascii_end(part, from), visible)
     let found = bytes.until_any(part, set, from)
     if from >= part.len { assert_equal(found.len, 0) } else { assert_equal(found, part[from..end]) }
     end = from
@@ -66,6 +70,18 @@ test "every byte is found alone and before every other" {
     mut data = [16]u8 { repeat 0 }
     for value in 0..256 {
         let byte = value as u8
+        // A byte with the high bit set can carry into the next lane.
+        // Check the first stop in each lane and after a complete word.
+        if value % OTHER_STEP == 0 {
+            for mut item in data { item = '!' }
+            for at in 0..16 {
+                data[at] = byte
+                mut want = at
+                if byte > 32 and byte < 127 { want = data.len }
+                assert_equal(bytes.visible_ascii_end(data, 0), want)
+                data[at] = '~'
+            }
+        }
         for other in 0..256 {
             if other % OTHER_STEP != 0 or other == value { continue }
             for mut item in data { item = other as u8 }

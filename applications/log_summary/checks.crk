@@ -31,6 +31,15 @@ test "a good line gives its service, level and duration" {
     assert_equal(spaced.millis, 0)
 }
 
+test "the service ends at a blank, never at an invalid byte" {
+    let line = try entry.parse_line("2026-12-12T13:37:00Z INFO abcdef!~\t7 x")
+    assert_equal(line.service, "abcdef!~")
+    assert_equal(line.millis, 7)
+    assert(reason("2026-12-12T13:37:00Z INFO abcdef!~\x7f 1 x") == "Error.BadService")
+    assert(reason("2026-12-12T13:37:00Z INFO abcdef!é 1 x") == "Error.BadService")
+    assert(reason("2026-12-12T13:37:00Z INFO abcdef!~\x00 1 x") == "Error.BadService")
+}
+
 test "a bad line names its reason" {
     assert(reason("2026-12-12 INFO api 1 x") == "Error.BadTime")
     assert(reason("2026-12-12T13:37:00") == "Error.BadTime")

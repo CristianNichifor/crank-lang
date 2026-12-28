@@ -1,5 +1,6 @@
 module applications.log_summary.entry
 
+import "core:bytes"
 import "core:parse"
 
 const NAME_LIMIT: usize = 64
@@ -68,15 +69,8 @@ fn is_error(level: []u8) -> Error!bool {
 }
 
 fn name_end(line: []u8, from: usize) -> Error!usize {
-    mut at = from
-    while at < line.len {
-        let byte = line[at]
-        if byte <= SPACE or byte > 126 {
-            if blank(byte) { break }
-            fail Error.BadService
-        }
-        at += 1
-    }
+    let at = bytes.visible_ascii_end(line, from)
+    if at < line.len and !blank(line[at]) { fail Error.BadService }
     if at == from or at - from > NAME_LIMIT { fail Error.BadService }
     return at
 }

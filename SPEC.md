@@ -739,6 +739,9 @@ declared `const uint8_t *`.
   the end. An empty set stops nowhere and holds nothing. `until_any` tests eight
   bytes at a time and its cost grows with the bytes in `set`, so a set is a few
   bytes: `bytes.until_any(text, "<>&", at)`.
+- `visible_ascii_end(data, from)` returns the first offset at or after `from`
+  outside the inclusive byte range 33 through 126 (`!` through `~`). It returns
+  `data.len` if no such byte remains or `from` is past the end.
 - `last_index_of(data, byte)` gives the last position as `Option(usize)`.
 - `less(left, right)`: whether `left` comes before `right` in the order of their
   bytes. A prefix of the other comes first.
