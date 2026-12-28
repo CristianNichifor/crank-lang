@@ -9,7 +9,7 @@ from unittest import mock
 
 from crank_lang.backends.direct_wasm import direct_wasm
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
-from crank_lang.backends.shared.wasm_binary import Module, OP, call, const, local_get, local_set, local_tee, uleb
+from crank_lang.backends.shared.wasm_binary import Module, OP, call, const, local_get, local_set, local_tee, memory_op, uleb
 from crank_lang.backends.direct_wasm.wasm_tidy import tidy
 from tools.checks.conformance import checked
 
@@ -193,6 +193,43 @@ for (const x of [-(1n<<63n), -(1n<<32n), -2147483649n, -2147483648n, -1n, 0n,
                  1n, 2147483647n, 2147483648n, 4294967295n, 1n<<32n, (1n<<63n)-1n]) {
     assert.equal(e.reject(x), Number(x < -2147483648n || x > 2147483647n));
     assert.equal(e.extend(x), BigInt.asIntN(32, x));
+}
+"""
+        subprocess.run([NODE, "-e", script], input=module.encode(), timeout=10, check=True)
+
+    def test_widened_sum_keeps_only_live_temporaries_and_preserves_memarg(self):
+        for width, align in ((8, 0), (16, 1)):
+            load = local_get(0) + memory_op(f"i32.load{width}_u", align, 500)
+            wide = local_get(0) + memory_op(f"i64.load{width}_u", align, 500)
+            extend = OP["i64.extend_i32_u"]
+            add = OP["i64.add"]
+            original = load + local_set(2) + local_get(1) + local_get(2) + extend
+            self.assertEqual(clean(original + add, results=1, locals_=("i32",)), (wide + local_get(1) + add, ()))
+            again = local_get(2) + extend + add
+            self.assertEqual(clean(original + add + again, results=1, locals_=("i32",)),
+                             (load + local_tee(2) + extend + local_get(1) + add + again, ("i32",)))
+            self.same(original + OP["i64.sub"], results=1, locals_=("i32",))
+            self.same(load + OP["i64.extend_i32_s"], results=1)
+            self.same(local_get(0) + memory_op(f"i32.load{width}_s") + extend, results=1)
+
+    @unittest.skipUnless(NODE, "Node.js is required")
+    def test_widened_sum_in_wasm_preserves_last_byte_and_trap(self):
+        module = Module()
+        module.declare_memory(1, export="memory")
+        original = (local_get(0) + memory_op("i32.load8_u", offset=1) + local_set(2)
+                    + local_get(1) + local_get(2) + OP["i64.extend_i32_u"] + OP["i64.add"])
+        for name, (code, slots) in (("before", (original, ("i32",))),
+                                    ("after", clean(original, results=1, locals_=("i32",)))):
+            index = module.declare_function(("i32", "i64"), "i64", name)
+            module.define_function(index, slots, code)
+        script = """
+const assert = require("node:assert/strict");
+const e = new WebAssembly.Instance(new WebAssembly.Module(require("node:fs").readFileSync(0))).exports;
+new Uint8Array(e.memory.buffer)[65535] = 255;
+for (const sum of [e.before, e.after]) {
+    assert.equal(sum(65534, 0n), 255n);
+    assert.equal(sum(65534, -1n), 254n);
+    assert.throws(() => sum(65535, 0n), WebAssembly.RuntimeError);
 }
 """
         subprocess.run([NODE, "-e", script], input=module.encode(), timeout=10, check=True)

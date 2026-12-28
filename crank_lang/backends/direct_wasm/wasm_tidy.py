@@ -11,6 +11,7 @@ can run is removed or moved:
   products with one, a u32 widened only to be compared with a constant, a
   local read back directly behind its write and values pushed only to be
   dropped;
+- widening byte and halfword loads and temporary locals in widened sums;
 - unsigned interval membership or exclusion on one local, combined into a single test;
 - signed i32 range checks and sign extensions of the low word of an i64;
 - writes of a local that no instruction reads.
@@ -40,6 +41,9 @@ _WRAP, _EXTEND_S, _EXTEND_U = 0xa7, 0xac, 0xad
 _ZERO = (b'\x41\x00', b'\x42\x00')
 _ONE = (b'\x41\x01', b'\x42\x01')
 _I32_MUL, _I64_MUL = 0x6c, 0x7e
+_I64_ADD = 0x7c
+# i32.load8_u and i32.load16_u to their zero-extending i64 forms.
+_WIDE_LOAD = {0x2d: 0x31, 0x2f: 0x33}
 _I32_LT_U, _I32_GT_U, _I32_LE_U, _I32_GE_U = 0x49, 0x4b, 0x4d, 0x4f
 _I32_SUB, _I32_OR = 0x6b, 0x72
 _I64_NE, _I64_LT_S, _I64_GT_S, _I64_EXTEND32_S = 0x52, 0x53, 0x55, 0xc4
@@ -282,6 +286,15 @@ def _fold(instructions):
                 continue
             if before == _I64_GT_S and _fold_i32_rejection(out):
                 continue
+        if op == _I64_ADD and before == _EXTEND_U and len(out) >= 4:
+            # set byte; get sum; get byte; extend; add. Integer addition
+            # commutes, so keep the byte on the stack and read sum last.
+            # The next pass can drop the tee if no other read needs it.
+            write, total, value = out[-4:-1]
+            if (write[0] == LOCAL_SET and total[0] == value[0] == LOCAL_GET
+                    and write[1] == value[1] and total[1] != value[1]):
+                tee = [LOCAL_TEE, write[1], bytes((LOCAL_TEE,)) + write[2][1:]]
+                out[-4:] = [tee, out[-1], total]
         if op == _DROP:
             if before == LOCAL_GET or 0x41 <= before <= 0x44:
                 out.pop()
@@ -298,6 +311,11 @@ def _fold(instructions):
                 out[-1] = [_I32_CONST, None, const(value - (value >> 31 << 32), 'i32')]
                 continue
         elif op == _EXTEND_S or op == _EXTEND_U:
+            if before in _WIDE_LOAD and op == _EXTEND_U:
+                # The address, access width, alignment and offset stay the same.
+                wide = _WIDE_LOAD[before]
+                out[-1] = [wide, None, bytes((wide,)) + raw[1:]]
+                continue
             if before == _WRAP and op == _EXTEND_S:
                 out[-1] = _op(_I64_EXTEND32_S)
                 continue
