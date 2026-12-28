@@ -86,6 +86,29 @@ def traffic(index, peer, start, ready):
             "batch_us": percentiles(samples) if samples else None}
 
 
+def extremes_by_depth(windows):
+    """Keep the weakest peer-second and highest individual p99 at each pipeline depth."""
+    result = {}
+    for window in windows:
+        for row in window["clients"]:
+            group = result.setdefault(str(row["depth"]), {})
+            origin = {"peer": row["peer"]}
+            if "number" in window:
+                origin["window"] = window["number"]
+            # Use only on-time completions for progress. A late batch can still
+            # contribute to its own peer's latency distribution.
+            for second, count in enumerate(row["batches_per_second"], 1):
+                minimum = group.get("min_progress")
+                if minimum is None or count < minimum["batches"]:
+                    group["min_progress"] = {**origin, "second": second, "batches": count}
+            if row["batch_us"] is not None:
+                p99 = row["batch_us"]["p99"]
+                worst = group.get("max_peer_p99_us")
+                if worst is None or p99 > worst["us"]:
+                    group["max_peer_p99_us"] = {**origin, "us": p99}
+    return result
+
+
 def sustained(peers, trial):
     start = []
     ready = threading.Barrier(len(peers), action=lambda: start.append(time.monotonic_ns()))
@@ -94,6 +117,7 @@ def sustained(peers, trial):
         rows = [future.result() for future in futures]
     trial["clients"] = rows
     trial["verified_replies"] = sum(row["verified_replies"] for row in rows)
+    trial["by_depth"] = extremes_by_depth([trial])
     # Check every connection independently. A large aggregate can hide a stalled client.
     for row in rows:
         if not all(row["batches_per_second"]):
@@ -210,6 +234,9 @@ def backpressure(program, scenario, checkpoint):
                 window["status"] = "failed"
                 raise
             window["status"] = "passed"
+            # Checkpoint only completed windows here. A later failure retains
+            # its own client evidence without overwriting the completed summary.
+            scenario["worst_by_depth"] = extremes_by_depth(scenario["windows"])
             checkpoint()
             print(f"pressure window {number}: {window['verified_replies']} active replies, "
                   f"{window['drained_get_bytes']} bytes drained", flush=True)

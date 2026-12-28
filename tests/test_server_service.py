@@ -46,13 +46,37 @@ class ServiceClients(unittest.TestCase):
     def test_busy_peer_cannot_compensate_for_a_stalled_peer(self):
         def traffic(index, *_):
             counts = [100, 100] if index == 0 else [99, 0]
-            return {"peer": index, "verified_replies": sum(counts), "batches_per_second": counts}
+            return {"peer": index, "depth": 1, "verified_replies": sum(counts),
+                    "batches_per_second": counts, "batch_us": {"p99": 30}}
 
         trial = {}
         with patch.object(service, "traffic", traffic), self.assertRaisesRegex(AssertionError, "peer 1"):
             service.sustained([Mock(), Mock()], trial)
         self.assertEqual(trial["verified_replies"], 299)
         self.assertEqual(len(trial["clients"]), 2)
+        self.assertEqual(trial["by_depth"]["1"]["min_progress"], {"peer": 1, "second": 2, "batches": 0})
+
+    def test_slowest_peer_and_lowest_progress_can_come_from_different_windows(self):
+        def client(peer, depth, counts, latency):
+            return {"peer": peer, "depth": depth, "batches_per_second": counts, "batch_us": {"p99": latency}}
+
+        windows = [
+            {"number": 1, "clients": [client(0, 32, [8, 3], 500), client(1, 1, [9, 6], 20),
+                                      client(2, 1, [9, 9], 90)]},
+            {"number": 2, "clients": [client(0, 32, [9, 9], 600), client(1, 1, [2, 8], 30),
+                                      client(2, 1, [9, 8], 90)]},
+        ]
+        self.assertEqual(service.extremes_by_depth(windows), {
+            "1": {"min_progress": {"window": 2, "peer": 1, "second": 1, "batches": 2},
+                  "max_peer_p99_us": {"window": 1, "peer": 2, "us": 90}},
+            "32": {"min_progress": {"window": 1, "peer": 0, "second": 2, "batches": 3},
+                   "max_peer_p99_us": {"window": 2, "peer": 0, "us": 600}},
+        })
+
+    def test_no_samples_preserves_zero_progress_without_inventing_latency(self):
+        row = {"peer": 0, "depth": 32, "batches_per_second": [0], "batch_us": None}
+        self.assertEqual(service.extremes_by_depth([{"clients": [row]}]),
+                         {"32": {"min_progress": {"peer": 0, "second": 1, "batches": 0}}})
 
     def test_stop_requires_continue_and_idle_eof_before_finishing_put(self):
         sequence = Mock()
@@ -165,7 +189,8 @@ class SlowReader(unittest.TestCase):
             self.assertIs(slow, peers[-1])
             if window["number"] == 2:
                 raise TimeoutError("stalled")
-            window.update(verified_replies=300, drained_get_bytes=100)
+            window.update(verified_replies=300, drained_get_bytes=100,
+                          clients=[{"peer": 0, "depth": 32, "batches_per_second": [9], "batch_us": {"p99": 80}}])
 
         with patch.object(service, "service", return_value=nullcontext((Mock(), peers))) as launch, \
                 patch.object(service, "exchange"), patch.object(service, "pressure_window", run), \
@@ -173,6 +198,7 @@ class SlowReader(unittest.TestCase):
             service.backpressure("program", scenario, checkpoint)
         launch.assert_called_once()
         self.assertEqual(checkpoint.call_count, 3)
+        self.assertEqual(scenario["worst_by_depth"]["32"]["max_peer_p99_us"], {"window": 1, "peer": 0, "us": 80})
         self.assertEqual([row["status"] for row in scenario["windows"]], ["passed", "failed"])
 
 
