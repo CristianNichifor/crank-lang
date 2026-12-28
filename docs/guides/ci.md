@@ -354,7 +354,13 @@ the marker from the other connection. The same shutdown check follows.
 The `backpressure` section of `crank.server-service.v2` records the
 effective receive buffer size, per-window progress and latency, marker
 observations, pause and drain times, and verified response bytes.
-Check that every expected window passed and the scenario exited cleanly.
+For each pipeline depth, `by_depth` gives the lowest batch count by a
+single peer in one second and the highest individual peer p99. The
+`worst_by_depth` summary identifies the windows that produced those
+extremes across completed windows. After shutdown a fresh process
+must read every original value, the large value, every queued marker
+and the final PUT. Check for 15 reopened items with one window or 22
+with eight windows, and verify that every expected window passed.
 The marker tests observable ordering. It cannot identify which kernel
 buffer filled or establish a production capacity limit.
 

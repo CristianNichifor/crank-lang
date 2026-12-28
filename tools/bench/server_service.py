@@ -215,9 +215,15 @@ def pressure_window(peers, slow, window):
 
 
 def backpressure(program, scenario, checkpoint):
+    with tempfile.TemporaryDirectory() as folder:
+        run_windows(program, folder, scenario, checkpoint)
+        reopen(program, folder, scenario, scenario["expected_windows"])
+
+
+def run_windows(program, folder, scenario, checkpoint):
     from tests.test_http_service import put
 
-    with tempfile.TemporaryDirectory() as folder, service(program, folder, CLIENTS + 1) as (child, connections):
+    with service(program, folder, CLIENTS + 1) as (child, connections):
         *peers, slow = connections
         slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 128 * 1024)
         scenario["receive_buffer_bytes"] = slow.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
@@ -252,16 +258,24 @@ def exercise(program, trial):
                 exchange(peer, put(str(i), value(i)), oracle.answer(201, CREATED))
             sustained(peers, trial)
             stop(child, peers, trial)
-        # Reopen the same directory in a fresh service. Verify every committed
-        # value, including the one acknowledged during shutdown.
-        with service(program, folder, 1, "--clients", "1") as (child, (peer,)):
-            for i in range(CLIENTS):
-                exchange(peer, GET % i, oracle.answer(200, value(i)))
-            exchange(peer, b"GET /items/last HTTP/1.1\r\nHost: here\r\n\r\n", oracle.answer(200, BODY))
-            peer.shutdown(socket.SHUT_WR)
-            eof(peer)
-            clean_exit(child)
-        trial["reopened_items"] = CLIENTS + 1
+        reopen(program, folder, trial)
+
+
+def reopen(program, folder, report, windows=0):
+    """Check all acknowledged values in a new process after orderly shutdown."""
+    expected = [(str(i), value(i)) for i in range(CLIENTS)]
+    expected.append(("last", BODY))
+    if windows:
+        expected.append(("large", SLOW_BODY))
+        expected.extend((f"tail-{i}", str(i).encode()) for i in range(1, windows + 1))
+    with service(program, folder, 1, "--clients", "1") as (child, (peer,)):
+        for name, body in expected:
+            request = b"GET /items/%s HTTP/1.1\r\nHost: here\r\n\r\n" % name.encode()
+            exchange(peer, request, oracle.answer(200, body))
+        peer.shutdown(socket.SHUT_WR)
+        eof(peer)
+        clean_exit(child)
+    report["reopened_items"] = len(expected)
 
 
 def main(argv=None):

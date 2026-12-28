@@ -112,6 +112,29 @@ class ServiceClients(unittest.TestCase):
         self.assertEqual(second.args[2:], (1, "--clients", "1"))
         self.assertEqual(reader.sendall.call_count, service.CLIENTS + 1)
 
+    def test_pressure_restart_checks_large_value_and_every_marker(self):
+        for wrong in (False, True):
+            with self.subTest(wrong=wrong):
+                reader = Mock()
+                child = Mock(returncode=0)
+                child.communicate.return_value = b"", b""
+                items = [service.value(i) for i in range(service.CLIENTS)]
+                items.extend([service.BODY, service.SLOW_BODY, b"1", b"1" if wrong else b"2"])
+                reader.recv.side_effect = [service.oracle.answer(200, item) for item in items] + [b""]
+                report = {"expected_windows": 2}
+                launches = nullcontext((child, [reader]))
+                with patch.object(service, "run_windows") as run, patch.object(service, "service", return_value=launches) as launch:
+                    if wrong:
+                        with self.assertRaisesRegex(AssertionError, "incorrect HTTP response"):
+                            service.backpressure("program", report, Mock())
+                        self.assertNotIn("reopened_items", report)
+                    else:
+                        service.backpressure("program", report, Mock())
+                        self.assertEqual(report["reopened_items"], service.CLIENTS + 4)
+                self.assertEqual(run.call_args.args[:2], launch.call_args.args[:2])
+                paths = [entry.args[0].split()[1] for entry in reader.sendall.call_args_list]
+                self.assertEqual(paths[-3:], [b"/items/large", b"/items/tail-1", b"/items/tail-2"])
+
     def test_stop_rejects_stray_bytes_and_child_failures(self):
         peer = Mock()
         peer.recv.return_value = b"x"
