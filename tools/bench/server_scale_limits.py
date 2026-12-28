@@ -62,12 +62,14 @@ def ports(size, limits):
         if entry:
             first, _, last = entry.partition("-")
             reserved.update(range(max(low, int(first)), min(high, int(last or first)) + 1))
-    # Leave half of each source's ephemeral range for unrelated allocations
-    # and reuse delays. Do not write sysctls or reserve any ports.
-    per_source = (high - low + 1 - len(reserved)) // 2
-    limits.update(port_range=[low, high], reserved_ports=len(reserved), ports_per_source=per_source)
+    # The final 500k connections took 143 s at half-range occupancy. Spread
+    # binds over more addresses to test whether port selection contributed.
+    usable = high - low + 1 - len(reserved)
+    per_source = usable // 4
+    limits.update(port_range=[low, high], reserved_ports=len(reserved), usable_ports=usable,
+                  ports_per_source=per_source, source_policy="quarter of usable ports to limit bind contention")
     if not per_source:
-        limits["blockers"].append("insufficient usable ephemeral ports")
+        limits["blockers"].append(f"need at least 4 usable ephemeral ports, available {usable}")
         return
     sources = (size + per_source - 1) // per_source
     limits["sources"] = sources

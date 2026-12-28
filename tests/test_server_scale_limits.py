@@ -42,8 +42,8 @@ class ScaleLimits(unittest.TestCase):
 
     def test_large_target_reserves_a_tranche_without_changing_system_limits(self):
         limits = self.preflight()
-        self.assertEqual(limits["sources"], 67)
-        self.assertEqual(limits["ports_per_source"], 15000)
+        self.assertEqual(limits["sources"], 134)
+        self.assertEqual(limits["ports_per_source"], 7500)
         self.assertEqual(limits["mem_available_bytes"], 10000000 * 1024)
         self.assertEqual(limits["cgroup_available_bytes"], 4000000000)
         self.assertEqual(limits["required_bytes"], 1024**3 + 25000 * 32768)
@@ -159,13 +159,33 @@ class ScaleLimits(unittest.TestCase):
 
     def test_ports_account_for_overlapping_reserved_ranges_and_round_up(self):
         self.files["/proc/sys/net/ipv4/ip_local_reserved_ports"] = "29990-30001,30001,59999-60010"
-        self.stage["size"] = 14999
+        self.stage["size"] = 7500
         limits = self.preflight()
         self.assertEqual((limits["reserved_ports"], limits["ports_per_source"], limits["sources"]),
-                         (3, 14998, 2))
+                         (3, 7499, 2))
+
+    def test_large_stages_use_at_most_a_quarter_of_each_source_range(self):
+        self.files["/proc/sys/net/ipv4/ip_local_port_range"] = "32768 60999"
+        for size, sources in ((500000, 71), (1000000, 142)):
+            self.stage["size"] = size
+            limits = self.preflight()
+            self.assertEqual(limits["sources"], sources)
+            self.assertIn("bind contention", limits["source_policy"])
+            busiest = (size + sources - 1) // sources
+            self.assertLessEqual(4 * busiest, limits["usable_ports"])
+
+    def test_source_ceiling_preserves_smaller_stage_without_relaxing_the_budget(self):
+        self.files["/proc/sys/net/ipv4/ip_local_port_range"] = "40000 40059"
+        smaller = {}
+        scale.preflight(500000, smaller)
+        with self.assertRaisesRegex(scale.Unavailable, "need 66667 loopback sources, maximum 65534"):
+            self.preflight()
+        self.assertEqual(smaller["limits"]["sources"], 33334)
+        self.assertEqual(smaller["limits"]["blockers"], [])
+        self.assertEqual(self.stage["limits"]["ports_per_source"], 15)
 
     def test_insufficient_port_space_stops_before_connecting(self):
-        for span in ("40000 40001", "40000 40000", "40001 40000"):
+        for span in ("40000 40002", "40000 40001", "40000 40000", "40001 40000"):
             self.files["/proc/sys/net/ipv4/ip_local_port_range"] = span
             with self.subTest(span=span), self.assertRaisesRegex(scale.Unavailable, "port|loopback"):
                 self.preflight()
