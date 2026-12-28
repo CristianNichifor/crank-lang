@@ -247,6 +247,29 @@ and binding numbers can differ. The timed rounds use the same source files and
 exclude verification. Compare checked and reused module counts alongside the
 three pairs of timings. A whole-program fallback cannot count as module reuse.
 
+For the full sequence, include the public-interface edit and its caller.
+Choose the sizes at verification time. Measure against those exact files in
+the same output directory, separate from a quick run.
+
+```sh
+python3 tools/bench/benchmark_semantic_session.py verify --module \
+  --sizes small medium large --output-dir /tmp/crank-module-full
+python3 tools/bench/benchmark_semantic_session.py measure --module \
+  --rounds 3 --output-dir /tmp/crank-module-full
+```
+
+Full measurement verifies every joined result against clean lowering after
+the timer stops. Each arm must reproduce its own verified graph fingerprint.
+The public edit changes both `worker0.crk` and `main.crk`. The module arm must
+recheck at least two modules and reuse unchanged work. The report lists
+checked and reused counts per size. Whole-worker peak memory includes
+verification and later timings can reflect its effects on memory and caches.
+Compare full rounds separately from quick rounds.
+
+The files `module-lowering-verification.json`, `module-lowering-raw.json`
+and `module-lowering-report.md` preserve the verification record, individual
+measurements and summary. Full and quick runs have distinct phase names.
+
 ### Module compiler measurements
 
 The two C benchmarks accept `--module` to compare a resident module store with

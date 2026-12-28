@@ -1,5 +1,6 @@
 """Exercise semantic-only module lowering through the strict workers."""
 from copy import deepcopy
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +21,82 @@ class ModuleLoweringBenchmarkTests(unittest.TestCase):
         with patch.object(bench, 'quick') as run:
             bench.main(['quick', '--output-dir', str(dest)])
             run.assert_called_once_with(dest)
+
+    def test_full_worker_checks_public_interface_against_clean_lowering(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(bench, 'pins', return_value={}):
+            dest = Path(directory)
+            verification = bench.prepare(dest, ['small'], 120, 2, module=True)
+            candidate = verification['module_checks']['small']
+            config = dict(mode='measure', arm='module-lower', benchmark_kind=bench.MODULE_LOWERING_KIND,
+                          scenarios=list(bench.SCENARIOS), work_dir=candidate['work_dir'],
+                          workload=candidate['workload'], reference=candidate)
+            result = bench._launch(dest, config, 'test-full-module-lowering')
+            public = result['samples'][-1]
+            self.assertEqual(public['scenario'], 'public-interface')
+            self.assertEqual(public['ir_oracle'], bench.MODULE_IR_ORACLE)
+            self.assertEqual(public['ir_sha256'], candidate['samples'][-1]['ir_sha256'])
+            self.assertEqual(public['module_counters'], {'checked': 2, 'reused': 2, 'fallback': None})
+
+    def test_full_measurement_binds_each_size_and_arm_to_its_own_preflight(self):
+        def launch(dest, config, label):
+            self.assertEqual(config['benchmark_kind'], bench.MODULE_LOWERING_KIND)
+            self.assertEqual(config['scenarios'], list(bench.SCENARIOS))
+            measured = config['mode'] == 'measure'
+            arm = config['arm']
+            workload = config['workload']
+            if measured:
+                self.assertEqual(config['reference']['arm'], arm)
+                self.assertEqual(config['reference']['workload']['name'], workload['name'])
+            sources = {path: '0' * 64 for path in ('main.crk', 'generic.crk', 'worker0.crk', 'worker1.crk')}
+            samples = []
+            for scenario, checked in zip(bench.SCENARIOS, (4, 0, 1, 2)):
+                if scenario == 'leaf-body':
+                    sources['worker0.crk'] = '1' * 64
+                if scenario == 'public-interface':
+                    sources['worker0.crk'] = sources['main.crk'] = '2' * 64
+                sample = dict(scenario=scenario, duration_ns=100 if measured else None,
+                              cache_before=None, cache_after=None, sources=sources.copy(),
+                              ir_sha256=('a' if arm == 'fresh' else 'b') * 64)
+                if arm == 'module-lower':
+                    sample.update(ir_oracle=bench.MODULE_IR_ORACLE,
+                                  module_counters=dict(checked=checked, reused=4 - checked, fallback=None))
+                samples.append(sample)
+            actual = bench.expected_workload_lines(workload['requested_lines'], workload['modules'])
+            return dict(phase='measured' if measured else 'verified', arm=arm,
+                        format=bench.MODULE_LOWERING_FORMAT, benchmark_kind=config['benchmark_kind'],
+                        compiler={}, work_dir=config['work_dir'], workload=dict(workload, actual_lines=actual),
+                        scenario_order=config['scenarios'], verification_scope='full', samples=samples,
+                        peak_rss=dict(scope=bench.RSS_SCOPE, unit='KiB', value=42))
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(bench, 'pins', return_value={}),
+              patch.object(bench, '_require_clean_checkout'),
+              patch.object(bench, '_launch', side_effect=launch),
+              patch.object(bench, 'print')):
+            dest = Path(directory)
+            bench.main(['verify', '--module', '--output-dir', directory, '--sizes', 'small', 'large',
+                        '--lines', '120', '--modules', '2'])
+            bench.main(['measure', '--module', '--output-dir', directory, '--rounds', '4'])
+            report = json.loads((dest / 'module-lowering-raw.json').read_text())
+            markdown = (dest / 'module-lowering-report.md').read_text()
+            self.assertEqual(report['phase'], 'measure-module-lowering')
+            self.assertEqual(len(report['summaries']['paired']), 8)
+            self.assertEqual(len(report['rounds']), 4)
+            self.assertIn('| large | public-interface | 2 | 2 |', markdown)
+            self.assertIn(bench.RSS_SCOPE, markdown)
+            self.assertFalse((dest / 'raw.json').exists())
+            for key, value in (('ir_sha256', 'a' * 64), ('ir_oracle', None),
+                               ('module_counters', dict(checked=1, reused=3, fallback=None))):
+                invalid = deepcopy(report)
+                invalid['rounds'][1]['workloads']['large']['module-lower']['samples'][3][key] = value
+                with self.assertRaises(ValueError):
+                    bench.summarize(invalid)
+            invalid = deepcopy(report)
+            invalid['verification']['workloads']['small']['samples'][3]['sources']['main.crk'] = '0' * 64
+            with self.assertRaisesRegex(ValueError, 'interface edit'):
+                bench.summarize(invalid)
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                bench.measure(dest, module=True)
 
     def test_small_paired_protocol_checks_fingerprints_sources_and_counts(self):
         pins = {'commit': 'test', 'sources': {'benchmark_semantic_session.py': 'test'}}
