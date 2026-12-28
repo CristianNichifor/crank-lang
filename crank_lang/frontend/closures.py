@@ -44,7 +44,7 @@ def collect_templates(checker):
     """Pristine copies of every function with a `ref fn` parameter, and of
     generic functions that pass a closure literal on."""
     checker.closure_templates = {}
-    checker.closure_count = checker.program.attrs.get("first_closure", 0)  # modules that are joined later number apart
+    checker.closure_count = 0
     functions = [n for n in checker.program.children if n.kind == "fn" and not n.attrs.get("foreign")]
     templates = {n.value for n in functions if any(is_ref_fn_param(p) for p in n.attrs["params"])}
     # A generic function whose body passes a literal on or calls a template is
@@ -575,6 +575,7 @@ def specialise_call(checker, n, expected=None):
     if any(_mentions(ty, checker.generics) for ty in mapping.values()):
         checker.fail("E233", f"A generic function cannot pass its own type parameters to {callee.value} yet", n,
                      "Call it with a concrete element type.")
+    from crank_lang.frontend.generic_data import CONTENT_NAMES, _instance_number
     checker.closure_count += 1
     number = checker.closure_count
     targets, extra_params, extra_args, kept, key, lifted_count = {}, [], [], [], [callee.value], 0
@@ -608,6 +609,12 @@ def specialise_call(checker, n, expected=None):
             if key is not None: key.append((p.value, target, tuple(shape)))
         elif arg.kind == "closure":
             key = None
+            if not lifted_count and CONTENT_NAMES[0]:
+                # A literal inside a generic declaration may be lifted in the defining
+                # unit and again by several importers. The first literal ordinal in the
+                # enclosing function identifies the call independently of check order.
+                previous = getattr(checker, "closure_literals", {}).get(checker.current.value, 0)
+                number = _instance_number(("literal", checker.current.value, previous))
             lifted, captures = _lift(checker, arg, want, number, lifted_count)
             checker.__dict__.setdefault("display_names", {})[lifted.value] = (
                 f"closure in {_display_name(checker, checker.current.value)}")
@@ -649,6 +656,10 @@ def specialise_call(checker, n, expected=None):
     if key is not None and key in specs:
         n.children = [_function_head(callee.token, specs[key], visible), *kept, *extra_args]
         return None
+    if key is not None and CONTENT_NAMES[0]:
+        # Without a literal, a named or forwarded target has one copy across
+        # callers, just as it does in the whole-program specs table.
+        number = _instance_number(("template", key))
     spec = clone_ast(template)
     spec.value = _function_name(checker, f"{callee.value}__closure{number}")
     if key is not None: specs[key] = spec.value

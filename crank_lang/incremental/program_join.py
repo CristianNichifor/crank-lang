@@ -8,8 +8,8 @@ not walk a function body. What it cannot join raises Unsupported with a reason t
 the caller compiles the program the ordinary way: lowered_program() answers None then.
 
 For modules to be joined without renaming inside bodies, a kept module is lowered with
-- copies of generic functions and types numbered by a digest of their identity (generic_data.CONTENT_NAMES),
-- bindings and closures numbered from a base of the module (liveness first=, first_closure),
+- copies of generic functions, closures and types numbered by a digest of their identity (generic_data.CONTENT_NAMES),
+- bindings numbered from a base of the module (liveness first=),
 - the place of what the compiler makes once for a program (frontend.made_token), which is in the entry,
 - the arena provenance pass on or off as the whole program has it (arena_provenance.ALWAYS).
 The last two are facts of the program that the store remembers. When one changes, every module is
