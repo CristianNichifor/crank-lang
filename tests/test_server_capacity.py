@@ -1,10 +1,11 @@
-"""Capacity driver contracts without a compiler, sockets or host limit changes."""
+"""Mocked capacity contracts and a Darwin-only Actions descriptor probe."""
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import errno
 from io import StringIO
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,12 +33,12 @@ class CapacityReports(unittest.TestCase):
         return json.loads(self.output.read_text(encoding="utf-8"))
 
     def test_defaults_keep_each_successful_size_separate(self):
-        self.stage.side_effect = lambda size: {"size": size, "status": "passed", "occupied": size}
+        self.stage.side_effect = lambda size, counter: {"size": size, "status": "passed", "occupied": size}
         self.assertEqual(self.invoke(), 0)
         data = self.report()
         self.assertEqual(data["host"], self.host)
         self.assertEqual(data["status"], "passed")
-        self.assertEqual(self.stage.call_args_list, [call(1000), call(5000), call(10000)])
+        self.assertEqual(self.stage.call_args_list, [call(1000, None), call(5000, None), call(10000, None)])
         self.assertEqual([stage["occupied"] for stage in data["stages"]], [1000, 5000, 10000])
 
     def test_host_ceiling_cannot_qualify_the_larger_size(self):
@@ -57,7 +58,7 @@ class CapacityReports(unittest.TestCase):
             {"size": 5000, "status": "failed", "reason": "missing reply"},
         ]
         self.assertEqual(self.invoke(), 1)
-        self.assertEqual(self.stage.call_args_list, [call(1000), call(5000)])
+        self.assertEqual(self.stage.call_args_list, [call(1000, None), call(5000, None)])
         data = self.report()
         self.assertEqual(data["status"], "failed")
         self.assertEqual(data["stages"][0]["occupied"], 1000)
@@ -99,13 +100,13 @@ class CapacityPreflight(unittest.TestCase):
     def test_raise_before_exercise_and_restore_after_failure(self):
         self.limits.getrlimit.side_effect = [(64, 4096), (1200, 4096)]
 
-        def fail(size, stage):
+        def fail(size, stage, counter):
             self.limits.setrlimit.assert_called_once_with(7, (1200, 4096))
             stage["occupied"] = size
             raise TimeoutError("drain timeout")
 
         self.exercise.side_effect = fail
-        result = capacity.run_stage(1000)
+        result = capacity.run_stage(1000, Mock())
         self.assertEqual(result["status"], "failed")
         self.assertIn("drain timeout", result["reason"])
         self.assertEqual(result["occupied"], 1000)
@@ -114,7 +115,7 @@ class CapacityPreflight(unittest.TestCase):
 
     def test_insufficient_hard_limit_prevents_load(self):
         self.limits.getrlimit.return_value = (256, 10199)
-        result = capacity.run_stage(10000)
+        result = capacity.run_stage(10000, Mock())
         self.assertEqual(result["status"], "unavailable")
         self.assertTrue(result["reason"])
         self.limits.setrlimit.assert_not_called()
@@ -123,7 +124,7 @@ class CapacityPreflight(unittest.TestCase):
     def test_raise_refused_with_unlimited_hard_limit_prevents_load(self):
         self.limits.getrlimit.return_value = (256, -1)
         self.limits.setrlimit.side_effect = ValueError("system ceiling")
-        result = capacity.run_stage(5000)
+        result = capacity.run_stage(5000, Mock())
         self.assertEqual(result["status"], "unavailable")
         self.assertIn("system ceiling", result["reason"])
         self.exercise.assert_not_called()
@@ -132,8 +133,8 @@ class CapacityPreflight(unittest.TestCase):
         self.limits.getrlimit.return_value = (5200, -1)
         metrics = {"occupied": 5000, "idle_cpu_ms": 0.1, "peak_rss_bytes": 2048,
                    "fairness_turns": 83, "stop_ms": 9.5, "replaced": 50}
-        self.exercise.side_effect = lambda size, stage: stage.update(metrics)
-        result = capacity.run_stage(5000)
+        self.exercise.side_effect = lambda size, stage, counter: stage.update(metrics)
+        result = capacity.run_stage(5000, Mock())
         self.assertEqual(result["status"], "passed")
         self.assertEqual({key: result[key] for key in metrics}, metrics)
         self.limits.setrlimit.assert_not_called()
@@ -168,7 +169,7 @@ class CapacityChurn(unittest.TestCase):
         self.new = [Mock() for _ in range(5)]
         self.peers = self.original.copy()
         self.stage = {}
-        self.count = self.enterContext(patch.object(capacity, "descriptor_count"))
+        self.count = Mock()
         self.count.side_effect = [11, 9, 11, 9, 11, 10, 11]
         self.client = self.enterContext(patch.object(capacity, "client", side_effect=self.new))
         self.echo = self.enterContext(patch.object(capacity, "echo_round"))
@@ -177,7 +178,7 @@ class CapacityChurn(unittest.TestCase):
         self.echo.side_effect = lambda peers, tag: self.probes.update({tag: peers.copy()})
 
     def churn(self):
-        capacity.churn(self.server, Mock(), 1234, self.peers, self.stage)
+        capacity.churn(self.server, Mock(), 1234, self.peers, self.stage, self.count)
 
     def test_rotating_waves_keep_survivors_and_verify_every_refill(self):
         self.churn()
@@ -218,7 +219,7 @@ class CapacityChurn(unittest.TestCase):
 
     def test_unreleased_slots_prevent_refill(self):
         self.count.side_effect = [11, 10]
-        with self.assertRaisesRegex(AssertionError, "slots not released"):
+        with self.assertRaisesRegex(AssertionError, "round 1 release: expected 9 descriptors, observed 10"):
             self.churn()
         self.client.assert_not_called()
         self.assertEqual(self.stage["churn"][0]["remaining_descriptors"], 10)
@@ -242,7 +243,7 @@ class CapacityChurn(unittest.TestCase):
             patch.object(capacity.time, "sleep"),
             self.assertRaises(capacity.Unavailable),
         ):
-            capacity.exercise(5, self.stage)
+            capacity.exercise(5, self.stage, self.count)
         for peer in [*self.original, self.new[0]]:
             peer.close.assert_called()
         self.assertEqual(self.stage["replaced"], 0)
@@ -253,7 +254,79 @@ class CapacityChurn(unittest.TestCase):
 
 
 class CapacityDescriptors(unittest.TestCase):
-    def test_darwin_counts_numeric_fds_only(self):
-        listing = "p123\nfcwd\nftxt\nf0\nf1\nf101"
-        with patch.object(sys, "platform", "darwin"), patch.object(capacity, "command", return_value=listing):
-            self.assertEqual(capacity.descriptor_count(Mock(pid=123)), 3)
+    def test_linux_uses_procfs_without_building(self):
+        with patch.object(sys, "platform", "linux"), patch.object(capacity, "command") as command, \
+                patch.object(os, "listdir", return_value=["0", "1", "3"]) as listing:
+            self.assertEqual(capacity.descriptor_counter(Path("."))(Mock(pid=123)), 3)
+        listing.assert_called_once_with("/proc/123/fd")
+        command.assert_not_called()
+
+    def test_darwin_builds_once_and_rejects_truncated_readings(self):
+        import ctypes
+
+        with (
+            patch.object(sys, "platform", "darwin"),
+            patch.object(capacity, "command") as command,
+            patch.object(ctypes, "CDLL") as loader,
+            patch.object(ctypes, "get_errno", return_value=errno.EOVERFLOW),
+        ):
+            native = loader.return_value.server_fd_count
+            native.side_effect = [10007, 6673, -1]
+            counter = capacity.descriptor_counter(Path("."))
+            child = Mock(pid=123)
+            self.assertEqual(counter(child), 10007)
+            self.assertEqual(counter(child), 6673)
+            with self.assertRaisesRegex(OSError, "PROC_PIDLISTFDS for pid 123") as raised:
+                counter(child)
+            self.assertEqual(raised.exception.errno, errno.EOVERFLOW)
+            self.assertEqual(native.call_args_list, [call(123)] * 3)
+            command.assert_called_once()
+            loader.assert_called_once()
+
+
+@unittest.skipUnless(sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS") == "true",
+                     "native descriptor probe requires Darwin Actions")
+class DarwinDescriptorProbe(unittest.TestCase):
+    def test_full_sparse_and_released_child_descriptor_table(self):
+        # Keep high-numbered descriptors open while freeing every third slot.
+        program = """
+import os
+print("ready", flush=True)
+input()
+fds = [os.dup(0) for _ in range(10007)]
+print(max(fds), flush=True)
+input()
+for fd in fds[::3]:
+    os.close(fd)
+print("sparse", flush=True)
+input()
+for i, fd in enumerate(fds):
+    if i % 3:
+        os.close(fd)
+print("empty", flush=True)
+input()
+"""
+        try:
+            self.enterContext(capacity.descriptors(10007, {}))
+        except capacity.Unavailable as exc:
+            self.skipTest(str(exc))
+        with tempfile.TemporaryDirectory() as folder, capacity.timeout(30):
+            count = capacity.descriptor_counter(Path(folder))
+            with subprocess.Popen([sys.executable, "-c", program], text=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                def advance():
+                    child.stdin.write("\n")
+                    child.stdin.flush()
+                    return child.stdout.readline().strip()
+
+                try:
+                    self.assertEqual(child.stdout.readline().strip(), "ready")
+                    baseline = count(child)
+                    self.assertGreater(int(advance()), 10000)
+                    self.assertEqual(count(child), baseline + 10007)
+                    self.assertEqual(advance(), "sparse")
+                    self.assertEqual(count(child), baseline + 10007 - len(range(0, 10007, 3)))
+                    self.assertEqual(advance(), "empty")
+                    self.assertEqual(count(child), baseline)
+                finally:
+                    child.kill()

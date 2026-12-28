@@ -95,7 +95,7 @@ def build():
         server._folder = folder
         try:
             server.BUILDS["capacity"] = server.compiled("lines", "-O2")
-            yield
+            yield descriptor_counter(Path(folder.name))
         finally:
             server.BUILDS.pop("capacity", None)
             server._folder = None
@@ -133,15 +133,30 @@ def echo_round(peers, tag):
             raise AssertionError(f"wrong {tag} reply for peer {index}")
 
 
-def descriptor_count(child):
+def descriptor_counter(folder):
+    """Build and load the native Darwin probe once for all stages."""
     if sys.platform == "linux":
-        return len(os.listdir(f"/proc/{child.pid}/fd"))
-    # Darwin has no procfs. Ignore cwd, executable mappings and other non-FD records.
-    listing = command("lsof", "-nP", "-p", str(child.pid), "-Ff")
-    return sum(line.startswith("f") and line[1:].isdigit() for line in listing.splitlines())
+        return lambda child: len(os.listdir(f"/proc/{child.pid}/fd"))
+
+    import ctypes
+
+    probe = folder / "server-fds.dylib"
+    command("clang", "-dynamiclib", "-Wall", "-Werror", str(ROOT / "tests/support/server-fds.c"), "-o", str(probe))
+    count = ctypes.CDLL(str(probe), use_errno=True).server_fd_count
+    count.argtypes = [ctypes.c_int]
+    count.restype = ctypes.c_int
+
+    def read(child):
+        value = count(child.pid)
+        if value < 0:
+            error = ctypes.get_errno()
+            raise OSError(error, f"PROC_PIDLISTFDS for pid {child.pid}: {os.strerror(error)}")
+        return value
+
+    return read
 
 
-def churn(server, child, port, peers, stage):
+def churn(server, child, port, peers, stage, descriptor_count):
     """Turn over every slot once in three waves, keeping the others responsive."""
     size = len(peers)
     full = descriptor_count(child)
@@ -162,7 +177,13 @@ def churn(server, child, port, peers, stage):
             record["remaining_descriptors"] = descriptor_count(child)
             return record["remaining_descriptors"] == expected
 
-        server.until(released)
+        try:
+            server.until(released)
+        except AssertionError as exc:
+            raise AssertionError(
+                f"round {offset + 1} release: expected {full - len(slots)} descriptors, "
+                f"observed {wave['remaining_descriptors']}"
+            ) from exc
         # Exclude platform-specific descriptor probes from both intervals.
         wave["reconnected"] = 0
         start = time.monotonic_ns()
@@ -181,7 +202,9 @@ def churn(server, child, port, peers, stage):
         wave["occupied"] = size
         wave["full_descriptors"] = descriptor_count(child)
         if wave["full_descriptors"] != full:
-            raise AssertionError(f"descriptor count changed after refill in round {offset + 1}")
+            raise AssertionError(
+                f"round {offset + 1} refill: expected {full} descriptors, observed {wave['full_descriptors']}"
+            )
         wave["recovery_ms"] = round((answered - start) / 1e6, 3)
         stage["replaced"] += len(slots)
 
@@ -245,7 +268,7 @@ def orderly_stop(child, peers, stage):
         raise AssertionError(f"unclean server stop, status {child.returncode}")
 
 
-def exercise(size, stage):
+def exercise(size, stage, descriptor_count):
     from tests import test_server as server
 
     with server.served("capacity", STAGE_SECONDS * 1000, 64, READ_SECONDS * 1000, places=size) as (child, port):
@@ -263,7 +286,7 @@ def exercise(size, stage):
             stage.update(idle_wall_ms=round(elapsed * 1000, 3),
                          idle_cpu_ms=round((cpu_seconds(child.pid) - before) * 1000, 3))
             echo_round(peers, "after-idle")
-            churn(server, child, port, peers, stage)
+            churn(server, child, port, peers, stage, descriptor_count)
             fair(child, peers, stage)
             orderly_stop(child, peers, stage)
         finally:
@@ -271,12 +294,12 @@ def exercise(size, stage):
                 peer.close()
 
 
-def run_stage(size):
+def run_stage(size, descriptor_count):
     stage = {"size": size}
     start = time.monotonic()
     try:
         with timeout(STAGE_SECONDS), descriptors(size, stage):
-            exercise(size, stage)
+            exercise(size, stage, descriptor_count)
     except Unavailable as exc:
         stage.update(status="unavailable", reason=str(exc))
     except Exception as exc:
@@ -309,9 +332,9 @@ def main(argv=None):
     try:
         report["host"] = host_info()
         publish(args.output, report)
-        with build():
+        with build() as descriptor_count:
             for size in args.sizes:
-                stage = run_stage(size)
+                stage = run_stage(size, descriptor_count)
                 report["stages"].append(stage)
                 publish(args.output, report)
                 print(json.dumps(stage, sort_keys=True), flush=True)
