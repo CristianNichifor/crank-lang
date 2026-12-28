@@ -1,12 +1,29 @@
-"""Generate the missing arms of a match from the checker's exhaustiveness result."""
+"""Checked edits for missing match arms and text operands."""
 
 import re
 
 from crank_lang.frontend.frontend import lex
 
 
-# A missing variant, and a match on text without its wildcard arm.
-CODES = {"E192", "E702"}
+CODES = {"E192", "E702", "E704"}
+
+
+def _text_operand(source, diagnostic):
+    """Wrap only a plain place for which the checker named a byte conversion."""
+    # Do not silently drop a move, change a borrow or rewrite a computed expression.
+    start = diagnostic.token.start
+    match = re.match(r"match\s+(\w+(?:\.\w+)*)\s*\{", source[start:])
+    if not match:
+        return None
+    place = match.group(1)
+    # Use the current compiler hint, never a replacement supplied by the editor.
+    # This also distinguishes the bundled Text (possibly aliased) from a namesake.
+    hint = re.fullmatch(r"Write match (view|\w+\.as_bytes)\(" + re.escape(place)
+                        + r"\) \{ \.\.\. \} to match its bytes\.", diagnostic.hint or "")
+    if not hint:
+        return None
+    call = hint.group(1)
+    return start + match.start(1), start + match.end(1), f"{call}({place})", f"Match bytes with {call}"
 
 
 def _insertion(source, start, facts):
@@ -76,21 +93,37 @@ def match_actions(server, params):
         if diagnostic.code not in CODES:
             continue
         current = server._diagnostic(lines, diagnostic)
-        if not any(d.get("range") == current["range"] and d.get("message") == current["message"]
+        if not any(d.get("code") == diagnostic.code and d.get("range") == current["range"]
+                   and d.get("message") == current["message"]
                    for d in requested):
             continue
         start = diagnostic.token.start
-        facts = analysis.index.incomplete_matches.get((path, start))
-        insertion = facts and _insertion(source, start, facts)
-        if not insertion:
-            continue
-        offset, text = insertion
-        edited = source[:offset] + text + source[offset:]
+        if diagnostic.code == "E704":
+            if path not in server.documents or len(analysis.grouped[path]) != 1:
+                continue
+            selection = params.get("range")
+            if selection is not None:
+                a, b = (lines.offset(selection[key], server.encoding) for key in ("start", "end"))
+                if not start <= a <= b <= diagnostic.token.end or server._range(lines, a, b) != selection:
+                    continue
+            change = _text_operand(source, diagnostic)
+            if not change:
+                continue
+            offset, end, text, title = change
+        else:
+            facts = analysis.index.incomplete_matches.get((path, start))
+            insertion = facts and _insertion(source, start, facts)
+            if not insertion:
+                continue
+            offset, text = insertion
+            end = offset
+            title = "Add missing match arms with assert(false) placeholders"
+        edited = source[:offset] + text + source[end:]
         checked = server.analyse_overlay(path, {**server.documents, path: edited})
         # The user must decide what to return or how to consume a linear payload.
         if checked is None or any(checked.grouped.values()):
             continue
-        edit = {"range": server._range(lines, offset, offset), "newText": text}
-        return [{"title": "Add missing match arms with assert(false) placeholders", "kind": "quickfix",
+        edit = {"range": server._range(lines, offset, end), "newText": text}
+        return [{"title": title, "kind": "quickfix",
                  "diagnostics": [current], "edit": {"changes": {uri: [edit]}}}]
     return []
