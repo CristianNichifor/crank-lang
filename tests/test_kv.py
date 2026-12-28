@@ -121,6 +121,9 @@ class StoreTests(unittest.TestCase):
         # Run the boundary corpus in this same all-backend probe so the
         # Windows and macOS Node runs receive the directory addon too.
         self.check_batch_keys_at_word_and_utf8_boundaries()
+        for way in BACKENDS:
+            with self.subTest(way, case="flush reuse"):
+                self.assert_key_batch(way, self.flush_script())
 
     def assert_key_batch(self, way, script, error=""):
         # The independent model checks bytes with a regex and Python UTF-8
@@ -339,7 +342,8 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.read_bytes(), MAGIC + record(b"a", b"2") + record(b"b", b"3"))
         self.assertEqual(self.store.stat().st_mode & 0o777, 0o600)
 
-    def test_flush_reuses_storage_without_replaying_old_bytes(self):
+    @staticmethod
+    def flush_script():
         # Differently sized records cross both 64 KiB thresholds. The
         # oversized value forces both buffers to release excess capacity.
         script = bytearray()
@@ -347,9 +351,10 @@ class StoreTests(unittest.TestCase):
             value = bytes([65 + size % 26]) * size
             script += b"set k " + value + b"\nget k\ndelete k\n"
         script += b"set k last\nget k\ndelete k\n"
-        for way in ("native", *BACKENDS):
-            with self.subTest(way):
-                self.assert_key_batch(way, bytes(script))
+        return bytes(script)
+
+    def test_flush_reuses_storage_without_replaying_old_bytes(self):
+        self.assert_key_batch("native", self.flush_script())
 
     def test_limits(self):
         # A Windows command line cannot hold 100,000 bytes. Keep the same
