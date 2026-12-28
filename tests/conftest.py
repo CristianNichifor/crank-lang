@@ -66,7 +66,9 @@ PLATFORM_GAPS = {
             "tests/test_dir_capabilities.py::DirCapabilityTests::test_hosts_refuse_an_unparsed_path": WINDOWS_NODE_DIR,
             "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_lands_in_the_callers_arena": WINDOWS_NODE_DIR,
             "tests/test_link_check.py::LinkCheckTests::test_every_backend_prints_the_same": WINDOWS_NODE_DIR,
+            "tests/test_timed_copy.py::TimedCopyTests::test_deadline_and_replace_on_wasm": WINDOWS_NODE_DIR,
             "tests/test_search.py::SearchTests::test_the_sample": WINDOWS_NODE_DIR,
+            "tests/test_search.py::SearchTests::test_max_count_resets_per_file_and_checks_the_binary_tail": WINDOWS_NODE_DIR,
             "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": WINDOWS_NODE_DIR,
             "tests/test_kv.py::StoreTests::test_every_command_and_the_same_bytes_on_every_backend": WINDOWS_NODE_DIR,
             "tests/test_kv.py::StoreTests::test_unit_tests_pass_on_every_backend": WINDOWS_NODE_DIR,
@@ -118,6 +120,7 @@ PLATFORM_GAPS = {
             "tests/test_search.py::SearchTests::test_a_tree_with_unreadable_and_odd_files": MACOS_NODE_DIR,
             "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": MACOS_NODE_DIR,
             "tests/test_search.py::SearchTests::test_the_sample": MACOS_NODE_DIR,
+            "tests/test_search.py::SearchTests::test_max_count_resets_per_file_and_checks_the_binary_tail": MACOS_NODE_DIR,
         }),
         # Darwin bindgen requires explicit experimental opt-in (test_bindgen_macos.py).
         "tests/test_bindgen.py::BindgenTest": "Darwin bindings require explicit experimental opt-in",

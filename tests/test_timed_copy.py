@@ -84,10 +84,16 @@ class TimedCopyTests(unittest.TestCase):
     def execute(self, command, **kwargs):
         return subprocess.run(command, cwd=self.folder, capture_output=True, timeout=120, **kwargs)
 
-    def test_deadline_and_replace_on_every_backend(self):
+    def test_deadline_and_replace_on_interpreter_and_native(self):
+        self.check_deadline_and_replace(('interpreter', 'native'))
+
+    def test_deadline_and_replace_on_wasm(self):
+        self.check_deadline_and_replace(('wasm', 'direct-wasm'))
+
+    def check_deadline_and_replace(self, backends):
         payload = b'\x00\xff\nend'
         self.source.write_bytes(payload)
-        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+        for backend in backends:
             for budget in ('0', '60000'):
                 with self.subTest(backend=backend, budget=budget):
                     self.out.write_bytes(b'old')
