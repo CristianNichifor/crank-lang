@@ -226,7 +226,19 @@ def one(pattern, text, label):
     return matches[0]
 
 
-def junit(data, cases, skipped, required):
+# Keep the unittest discovery IDs. Platform pytest reports prefix them with "tests.".
+INSTALLED_CASES = (
+    "test_local_install.LocalInstallTests.test_relocated_install",
+    "test_local_install.LocalInstallTests.test_installed_workspace_uses_member_entries_and_native_limits",
+)
+
+
+def record_install(installed, test, exclusions):
+    reasons = [item["reason"] for item in exclusions]
+    installed.append({"test": test, "status": "skipped" if reasons else "passed", "reasons": reasons})
+
+
+def junit(data, cases, skipped, required, *, installed=None):
     root = ET.fromstring(data)
     if root.tag != "testsuites" or len(root) != 1 or root[0].tag != "testsuite":
         raise ValueError("expected one pytest suite")
@@ -241,6 +253,7 @@ def junit(data, cases, skipped, required):
     skip_count = 0
     for test in tests:
         name = f"{test.attrib['classname']}.{test.attrib['name']}"
+        before = len(skipped)
         for result in test:
             if result.tag != "skipped" or len(result):
                 raise ValueError(f"{name}: unsuccessful or unknown JUnit result")
@@ -249,6 +262,10 @@ def junit(data, cases, skipped, required):
                 raise ValueError(f"{name}: missing skip reason")
             skipped.append({"test": name, "reason": reason})
             skip_count += 1
+        if installed is not None and name.startswith("tests."):
+            case = name.removeprefix("tests.")
+            if case in INSTALLED_CASES:
+                record_install(installed, case, skipped[before:])
         if name in required:
             if len(test):
                 raise ValueError(f"{name}: required test skipped")
@@ -329,7 +346,9 @@ def platform_report(directory, platform, run, job, cases, engines):
         if not name.startswith("corpus "):
             required = WINDOWS_REQUIRED if platform == "Windows" else TEAM_CASES
             shard_cases = Counter()
-            result["tests"] = junit(report.read("junit.xml"), shard_cases, result["skips"], required)
+            result["installed_tools"] = []
+            result["tests"] = junit(report.read("junit.xml"), shard_cases, result["skips"], required,
+                                    installed=result["installed_tools"])
             result["required_passes"] = sorted(shard_cases.elements())
             cases.update(shard_cases)
         if platform == "macOS" or name.startswith("corpus "):
@@ -386,8 +405,10 @@ LINUX_REQUIRED = {case.removeprefix("tests.") for case in TEAM_CASES} | {
 }
 
 
-def linux_units(inventory, cases, skips):
-    for item in inventory["outcomes"] + inventory["fixture_events"]:
+def linux_units(inventory, cases, skips, *, installed=None):
+    outcomes = inventory["outcomes"]
+    for index, item in enumerate(outcomes + inventory["fixture_events"]):
+        before = len(skips)
         name = item["id"]
         for result in [item, *item.get("subtests", [])]:
             if result["outcome"] == "ok":
@@ -398,6 +419,8 @@ def linux_units(inventory, cases, skips):
             if not isinstance(reason, str) or not reason.strip():
                 raise ValueError(f"{name}: missing exclusion reason")
             skips.append({"test": result["id"], "reason": reason, "outcome": result["outcome"]})
+        if installed is not None and index < len(outcomes) and name in INSTALLED_CASES:
+            record_install(installed, name, skips[before:])
         if name in LINUX_REQUIRED:
             cases[name] += 1
 
@@ -441,7 +464,8 @@ def linux_job(directory, target, row, checkouts, prefix, stems, machine, cases):
             if stem != "wasmtime" and receipt["shard_index"] != int(stem.split("-")[-1]):
                 raise ValueError("wrong shard index")
             if stem.startswith("units"):
-                linux_units(receipt["unit_inventory"], cases, entry["skips"])
+                linux_units(receipt["unit_inventory"], cases, entry["skips"],
+                            installed=entry.setdefault("installed_tools", []))
             (target / f"{stem}.json").write_bytes(data)
     return (commit, run_id, attempt), entry
 

@@ -1,0 +1,74 @@
+// Short reads leave their prefixes in place even when both joins fail.
+// Distinct errors expose which join wins without depending on worker timing.
+import "core:fs"
+import "core:host"
+
+error Failure { include fs.Error, include task.Error, ShortLeft = "left", ShortRight = "right" }
+
+fn header(file: mut host.FileAccess, dest: mut []u8, left: bool) -> Failure!void {
+    fs.read_exact(mut file, mut dest) catch |why| {
+        if why != fs.Error.ReadFailed { fail why }
+        if left { fail Failure.ShortLeft }
+        fail Failure.ShortRight
+    }
+}
+
+fn implicit(system: ref Host, left: mut host.FileAccess, right: mut host.FileAccess, a: mut []u8, b: mut []u8) -> Failure!void {
+    try task_scope group = task.scope(task.parallel(system), task.Policy.join_all) {
+        let first = try spawn group, header(mut left, mut a, true)
+        let second = try spawn group, header(mut right, mut b, false)
+    }
+}
+
+fn reversed(system: ref Host, left: mut host.FileAccess, right: mut host.FileAccess, a: mut []u8, b: mut []u8) -> Failure!void {
+    try task_scope group = task.scope(task.parallel(system), task.Policy.join_all) {
+        let first = try spawn group, header(mut left, mut a, true)
+        let second = try spawn group, header(mut right, mut b, false)
+        try task.join(move second)
+        try task.join(move first)
+    }
+}
+
+fn cancelled(left: mut host.FileAccess, right: mut host.FileAccess, a: mut []u8, b: mut []u8) -> Failure!void {
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        let first = try spawn group, header(mut left, mut a, true)
+        task.request_cancel(group)
+        let second = try spawn group, header(mut right, mut b, false)
+        task.join(move second) catch |why| { print(error_message(why)) }
+        try task.join(move first)
+    }
+}
+
+// A failed first read also suppresses the second under fail_fast. Here
+// the explicit join propagates cancellation before the implicit first join.
+fn fail_fast(system: ref Host, left: mut host.FileAccess, right: mut host.FileAccess, a: mut []u8, b: mut []u8) -> Failure!void {
+    try task_scope group = task.scope(task.parallel(system), task.Policy.fail_fast) {
+        let first = try spawn group, header(mut left, mut a, true)
+        let second = try spawn group, header(mut right, mut b, false)
+        try task.join(move second)
+    }
+}
+
+fn check(system: ref Host, mode: i32) -> Failure!void {
+    mut left = try fs.open_path(system.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(system.anywhere, "right")
+    defer fs.discard(move right)
+    mut a = [3]u8 { repeat 170 }
+    mut b = [3]u8 { repeat 170 }
+    match mode {
+        0 { implicit(ref system, mut left, mut right, mut a, mut b) catch |why| print(error_message(why)) }
+        1 { reversed(ref system, mut left, mut right, mut a, mut b) catch |why| print(error_message(why)) }
+        2 { cancelled(mut left, mut right, mut a, mut b) catch |why| print(error_message(why)) }
+        _ { fail_fast(ref system, mut left, mut right, mut a, mut b) catch |why| print(error_message(why)) }
+    }
+    print(a[0], a[1], a[2], b[0], b[1], b[2])
+    mut next = [1]u8 { 0 }
+    let left_count = try fs.read(mut left, mut next)
+    let right_count = try fs.read(mut right, mut next)
+    print(left_count, right_count, next[0])
+}
+
+fn main(system: Host) -> Failure!void {
+    for mode in 0..4 { try check(ref system, mode as i32) }
+}

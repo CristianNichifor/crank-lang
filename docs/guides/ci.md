@@ -248,6 +248,18 @@ drawing conclusions about coverage. This covers Linux x86-64 and AArch64,
 the two macOS shards and the full Windows x86-64 workflow. The separate
 Windows ARM64 probe and any release qualification remain outside its scope.
 
+The `installed_tools` section reports two [relocation tests](../../tests/test_local_install.py)
+separately for Linux x64, Linux arm64, macOS and Windows. Each entry lists
+the Actions job IDs and any exclusion reasons. The single-file test builds
+outside the checkout, edits the source and restores it. The workspace test
+rebuilds two members after a same-length edit to an import and its reversal.
+
+Only `passed` establishes coverage. A skipped case or subtest appears as
+`skipped` with its reasons and can coexist with `ok: true`. Record that
+limitation when publishing results. An `absent` or `duplicate` result
+fails verification. Other installation tests, including the optional Wasm
+debugger check, retain their own exclusions in the job reports.
+
 ## Native server contract
 
 [`server-contract.yml`](../../.github/workflows/server-contract.yml)
