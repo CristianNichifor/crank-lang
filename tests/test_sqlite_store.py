@@ -24,6 +24,14 @@ SCHEMA = """CREATE TABLE entries (
 ) STRICT, WITHOUT ROWID"""
 
 
+def csv_bytes(rows):
+    # Latin-1 maps each byte to one character for the standard CSV writer.
+    text = io.StringIO(newline="")
+    writer = csv.writer(text, lineterminator="\r\n")
+    writer.writerows((key.decode("latin1"), value.decode("latin1")) for key, value in rows)
+    return text.getvalue().encode("latin1")
+
+
 def crank(*args):
     return subprocess.run(
         [sys.executable, ROOT / "crank", *args], cwd=ROOT, capture_output=True, timeout=300
@@ -243,11 +251,7 @@ class SqliteStoreTests(unittest.TestCase):
         rows = [(b"key", b"value"), (b"dup", b"first"), (b"empty", b""),
                 (b'key,"quoted"', b'comma, quote " and CR\r'), (b"\x80\xff", b"\0\xff\t"),
                 (b"dup", b"last"), (b" spaced ", b"  ")]
-        # Latin-1 maps each byte to one character for the standard CSV writer.
-        text = io.StringIO(newline="")
-        writer = csv.writer(text, lineterminator="\r\n")
-        writer.writerows((key.decode("latin1"), value.decode("latin1")) for key, value in rows)
-        data = text.getvalue().removesuffix("\r\n").encode("latin1")
+        data = csv_bytes(rows).removesuffix(b"\r\n")
         self.agree(("import-csv", "t"), data=data)
         self.agree(("import-csv", "t"), data=b"")
         model = {(b"other", b"dup"): b"untouched", (b"t", b"keep"): b"old", (b"t", b"dup"): b"old"}
@@ -269,6 +273,65 @@ class SqliteStoreTests(unittest.TestCase):
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
         self.agree(("dump",), dump)
 
+    def test_export_csv_matches_python_writer_and_round_trips_between_stores(self):
+        rows = {b"\xff": b"\0\xff\t", b"key": b"value", b" spaced ": b"  ", b"empty": b"",
+                b'a,"b"': b'quotes " and commas,', b"a": b"\r", b"aa": b"ends in CR\r",
+                b"\x80": b"x" * 65535 + b',"', b"z": b"plain"}
+        # Seed via batch so an error shared with the CSV importer cannot hide a mismatch.
+        batch = b"".join(b"put\tt\t" + key + b"\t" + value + b"\n" for key, value in rows.items())
+        self.agree(("batch",), data=batch + b"put\tother\tkey\tkeep\n")
+        expected = csv_bytes(sorted(rows.items()))
+        for source, target in ((TABLE, SQLITE), (SQLITE, TABLE)):
+            with self.subTest(source=source.name):
+                result = self.invoke(source.name, "export-csv", "t")
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                self.assertEqual(result.stdout, expected)
+                copied = self.invoke(target.name, "import-csv", "copy", data=result.stdout)
+                self.assertEqual((copied.returncode, copied.stdout, copied.stderr), (0, b"", b""))
+        scan = b"".join(key + b"\t" + value + b"\n" for key, value in sorted(rows.items()))
+        self.agree(("scan", "copy"), scan)
+        self.agree(("export-csv", "other"), b"key,keep\r\n")
+        self.agree(("export-csv", "absent"))
+
+    def test_export_csv_refuses_missing_store_and_bad_arguments_without_creating_files(self):
+        for app in (SQLITE, TABLE):
+            with self.subTest(app=app.name):
+                missing = self.invoke(app.name, "export-csv", "t")
+                self.assertEqual((missing.returncode, missing.stdout), (2, b""))
+                self.assertTrue(missing.stderr.startswith(app.name.encode() + b": "), missing.stderr)
+                for args in ((), ("t", "extra"), ("t", "--limit", "2")):
+                    usage = self.invoke(app.name, "export-csv", *args)
+                    self.assertEqual((usage.returncode, usage.stdout), (2, b""))
+                    self.assertIn(b"export-csv TABLE", usage.stderr)
+                self.assertEqual(list(self.directory.iterdir()), [])
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "needs a failing output device")
+    def test_export_csv_reports_failure_during_a_flush_and_at_the_end(self):
+        for size in (1, 65536):
+            value = b"x" * size
+            self.agree(("batch",), data=b"put\tt\tk\t" + value + b"\n")
+            for app in (SQLITE, TABLE):
+                with self.subTest(app=app.name, size=size), open("/dev/full", "wb") as full:
+                    result = subprocess.run(
+                        [self.builds / app.name / "program", app.name + ".db", "export-csv", "t"],
+                        cwd=self.directory, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=30,
+                    )
+                    self.assertEqual((result.returncode, result.stderr),
+                                     (2, app.name.encode() + b": output write failed\n"))
+            self.agree(("export-csv", "t"), b"k," + value + b"\r\n")
+
+    def test_export_csv_refuses_non_importable_rows_from_external_sqlite(self):
+        with closing(sqlite3.connect(self.directory / "sqlite_store.db")) as db:
+            db.execute(SCHEMA)
+            for key, value, reason in ((b"bad\tkey", b"v", b"a key is"), (b"k", b"bad\nvalue", b"a value is")):
+                db.execute("INSERT INTO entries VALUES (?,?,?)", (b"t", key, value))
+                db.commit()
+                result = self.invoke(SQLITE.name, "export-csv", "t")
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(reason, result.stderr)
+                db.execute("DELETE FROM entries")
+                db.commit()
+
     def test_import_csv_limits_apply_to_decoded_bytes(self):
         name = "é" * 32
         key = b'"' * 512
@@ -276,6 +339,7 @@ class SqliteStoreTests(unittest.TestCase):
         # Escaped quotes make the physical field twice the stored size.
         encoded = b'"' + key * 2 + b'","' + value * 2 + b'"'
         self.agree(("import-csv", name), data=encoded)
+        self.agree(("export-csv", name), encoded + b"\r\n")
         self.agree(("get", name, key), value + b"\n")
         for bad in (b"k" * 513 + b",v", b"k," + b"v" * ((1 << 20) + 1)):
             self.agree(("import-csv", name), data=b"new,temporary\n" + bad, status=2)

@@ -79,6 +79,17 @@ class TableStoreTests(Store, unittest.TestCase):
         self.assertEqual(oracle.Reading(self.file.read_bytes()).tables, expected)
         self.assertEqual(self.right("dump"), oracle.dump(expected))
 
+    def test_export_csv_merges_compacted_rows_and_pending_changes(self):
+        self.right("batch", given=b"put\tt\ta\told\nput\tt\tb\tremove\nput\tt\td\tkept\n")
+        self.right("compact")
+        self.assertEqual(self.right("export-csv", "t"), b"a,old\r\nb,remove\r\nd,kept\r\n")
+        self.right("batch", given=b'put\tt\ta\tnew,value\ndelete\tt\tb\nput\tt\tc\t"\0\xff\n')
+        before = self.file.read_bytes()
+        self.assertEqual(self.right("export-csv", "t"), b'a,"new,value"\r\nc,"""\0\xff"\r\nd,kept\r\n')
+        self.assertEqual(self.file.read_bytes(), before)
+        self.right("drop", "t")
+        self.assertEqual(self.right("export-csv", "t"), b"")
+
     def test_bad_first_csv_import_leaves_no_rows(self):
         result = self.run_store("import-csv", "t", given=b"first,temporary\nwrong")
         self.assertEqual(result, (2, b"", "expected a CSV record with exactly two fields"))
