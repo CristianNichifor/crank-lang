@@ -18,10 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import crank  # noqa: E402
-from crank_lang.backends.c import backend  # noqa: E402
-from crank_lang.backends.c.native_build import host_target  # noqa: E402
+from crank_lang.backends.c import backend, build_facts  # noqa: E402
+from crank_lang.backends.c.native_build import digest_file, host_target  # noqa: E402
 from crank_lang.tooling.build_watch import Rounds, captured  # noqa: E402
-from tools.bench.benchmark_scalability import generate_workload  # noqa: E402
+from tools.bench.benchmark_scalability import generate_workload, mutate  # noqa: E402
 
 FORMAT = "crank.build-watch.v1"
 ARTIFACTS = ("module.c", "module.h", "module.json", "module.layouts.json")
@@ -50,10 +50,12 @@ def check_parity(fresh, incremental, expected_stdout):
 
 
 class Arm:
-    def __init__(self, entry, output, *, incremental):
+    def __init__(self, entry, output, *, incremental, facts=False):
         self.output = output
         self.executable = output / host_target().program_name
         words = ["build", "--watch", "--scalar", "-o", str(output), str(entry)]
+        if facts:
+            words.append("--build-facts")
         self.watch = Rounds(captured(crank.main, words), self.publish, incremental=incremental)
         self.incremental = incremental
 
@@ -67,7 +69,23 @@ class Arm:
         self.ran = perf_counter_ns()
         self.diagnostics = errors
 
-    def sample(self, number, edit=None):
+    def reject(self, number, changed):
+        """A stale caller must diagnose its old arity without touching the publication."""
+        before = published_digests(self.output)
+        replies = []
+        with patch.object(self.watch, "publish", lambda *args: replies.append(args)):
+            self.watch.round(number, {str(changed)})
+        [(_, _, _, status, output, errors)] = replies
+        if status != 1 or "E108" not in errors or self.watch.used_incremental:
+            raise ValueError(f"expected a fresh argument-count diagnostic, got {status}: {errors}")
+        if published_digests(self.output) != before:
+            raise ValueError("failed save changed the published artifacts or native object receipt")
+        process = subprocess.run([self.executable], capture_output=True, timeout=30)
+        if (process.returncode, process.stdout, process.stderr) != (0, self.process.stdout, b""):
+            raise ValueError("failed save lost the runnable program")
+        return status, output, errors
+
+    def sample(self, number, edit=None, *, saved=()):
         build_artifacts = backend._build_artifacts
         emissions = []
 
@@ -81,7 +99,7 @@ class Arm:
 
         with patch.object(backend, "_build_artifacts", at_c_boundary):
             start = perf_counter_ns()
-            changed = set()
+            changed = {str(path) for path in saved}
             if edit is not None:
                 file, text = edit
                 file.write_text(text, encoding="utf-8")
@@ -104,6 +122,74 @@ class Arm:
         return snapshot, stats
 
 
+def published_digests(output):
+    """Include sidecars and both receipts, excluding private object files."""
+    names = [path.name for path in output.iterdir() if path.is_file()]
+    names.append(".native-cache/build.json")
+    return {name: digest_file(output / name) for name in names}
+
+
+def checked_facts(output, source, runtime):
+    """Bind the receipt to the generated project, observed runtime reads and real outputs."""
+    names = (*ARTIFACTS, "module.ir.json", host_target().program_name, "build.json")
+    _, facts = build_facts._read_reproduction(output / name for name in names)
+    inputs = {path.name: digest_file(path) for path in source.glob("*.crk")}
+    inputs.update(("runtime:" + Path(path).name, digest_file(path)) for path in runtime)
+    if "runtime:c_runtime.h" not in inputs or inputs != facts["inputs"]:
+        changed = sorted(name for name in inputs.keys() | facts["inputs"].keys()
+                         if inputs.get(name) != facts["inputs"].get(name))
+        raise ValueError(f"build facts do not describe the current sources and runtime: {changed}")
+    return facts
+
+
+def verify_recovery(folder, work):
+    """Separate from the timed workload. A caller temporarily sees an incompatible dependency."""
+    entry = work.source
+    leaf = entry.with_name("worker0.crk")
+    original = {path: path.read_bytes() for path in (entry, leaf)}
+    arms = {name: Arm(entry, folder / "recovery" / name, incremental=(name == "incremental"), facts=True)
+            for name in ARMS}
+    evidence = {}
+
+    def pair(number, stage, expected, saved=()):
+        results = {name: arm.sample(number, saved=saved) for name, arm in arms.items()}
+        check_parity(*(results[name][0] for name in ARMS), f"{expected}\n".encode())
+        facts = {name: checked_facts(arm.output, entry.parent, arm.watch.files.runtime)
+                 for name, arm in arms.items()}
+        # Binary debug paths and IR analysis counters may differ. Their digests
+        # must match each arm's own files. Compare the portable inputs directly.
+        for field in ("inputs", "compiler_sha256", "target", "clang", "native_artifact", "optimize"):
+            if facts["fresh"][field] != facts["incremental"][field]:
+                raise ValueError(f"{stage} build facts differ in {field}")
+        evidence[stage] = {
+            "inputs": facts["fresh"]["inputs"],
+            "outputs": {name: facts[name]["outputs"] for name in ARMS},
+            "objects_reused": {name: results[name][1]["objects_reused"] for name in ARMS},
+        }
+
+    pair(1, "initial", work.expected)
+    mutate(folder, "public-interface")
+    repair = entry.read_bytes()
+    entry.write_bytes(original[entry])
+    rejected = [arm.reject(2, leaf) for arm in arms.values()]
+    if rejected[0] != rejected[1]:
+        raise ValueError("watch diagnostics or status differ for the stale caller")
+    evidence["rejected"] = {"status": rejected[0][0], "diagnostic": "E108", "publication_preserved": True}
+    entry.write_bytes(repair)
+    pair(3, "repaired", work.expected + 7, (entry,))
+    for path, data in original.items():
+        path.write_bytes(data)
+    pair(4, "reverted", work.expected, original)
+    if evidence["initial"]["inputs"] != evidence["reverted"]["inputs"]:
+        raise ValueError("reverted source and runtime receipts differ from the original")
+    for name in ARMS:
+        first = evidence["initial"]["outputs"][name]
+        last = evidence["reverted"]["outputs"][name]
+        if any(first[part] != last[part] for part in ARTIFACTS):
+            raise ValueError(f"{name} reverted C, manifest, header or layouts differ from the original")
+    return evidence
+
+
 def edit_source(original, amount):
     before = "    return total\n"
     if original.count(before) != 1:
@@ -111,7 +197,7 @@ def edit_source(original, amount):
     return original.replace(before, f"    return total + {amount}\n")
 
 
-def benchmark(folder, *, samples, lines, modules):
+def benchmark(folder, *, samples, lines, modules, recovery=False):
     work = generate_workload(folder, lines=lines, modules=modules)
     leaf = work.source.with_name("worker0.crk")
     original = leaf.read_text(encoding="utf-8")
@@ -126,8 +212,12 @@ def benchmark(folder, *, samples, lines, modules):
             measured = {name: arms[name].sample(amount + 1, edit) for name in order}
             check_parity(*(measured[name][0] for name in ARMS), f"{work.expected + amount}\n".encode())
             rows.append({"edit": amount, "order": order, **{name: measured[name][1] for name in ARMS}})
-    return {"format": FORMAT, "source_lines": work.lines, "worker_modules": modules,
-            "samples": rows, "parity_comparisons": len(rows) + 1}
+        report = {"format": FORMAT, "source_lines": work.lines, "worker_modules": modules,
+                  "samples": rows, "parity_comparisons": len(rows) + 1}
+        if recovery:
+            leaf.write_text(original, encoding="utf-8")
+            report["recovery"] = verify_recovery(folder, work)
+    return report
 
 
 def compare_saves(base, candidate):
@@ -157,16 +247,21 @@ def main():
     parser.add_argument("--lines", type=positive, default=500)
     parser.add_argument("--modules", type=positive, default=5)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--verify-recovery", action="store_true",
+                        help="also check native receipts and recovery after an interface edit outside timing")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("incremental native watch requires Linux")
     with tempfile.TemporaryDirectory(prefix="crank-watch-benchmark-") as directory:
-        report = benchmark(Path(directory), samples=args.samples, lines=args.lines, modules=args.modules)
+        report = benchmark(Path(directory), samples=args.samples, lines=args.lines, modules=args.modules,
+                           recovery=args.verify_recovery)
     if args.json is not None:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"{report['source_lines']} lines, {report['worker_modules']} workers, "
           f"{report['parity_comparisons']} matching build pairs")
+    if args.verify_recovery:
+        print("Untimed checks passed for build receipts, stale caller E108, repair and reversal")
     for arm in ARMS:
         rows = [sample[arm] for sample in report["samples"]]
         for field in ("save_to_c_ms", "save_to_published_ms", "save_to_running_ms"):
