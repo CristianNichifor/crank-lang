@@ -20,7 +20,8 @@ BAD_VALUE = b"a value is at most 1048576 bytes without a line end"
 
 def cases():
     # The fixture echoes each accepted row and, on failure, the first diagnostic.
-    yield "empty", b"", 0, b""
+    # Exercise both CLI parsers once per backend on empty stdin.
+    yield "empty input and import/export arguments", b"", 0, b""
     yield "binary", b'"\xff,","a""b\x00\t"\r\nlast,', 0, b'\xff,\ta"b\x00\t\nlast\t\n'
     yield "blank", b"\n", 2, BAD_CSV
     yield "missing value", b"a", 2, BAD_CSV

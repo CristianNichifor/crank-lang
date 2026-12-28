@@ -13,6 +13,52 @@ fn rejects(args: []u8, sqlite: bool, expected: options.Error) -> bool {
     return false
 }
 
+fn check_export(command: ref options.Command, low: []u8, high: []u8, limit: u64) {
+    match borrow command {
+        options.Command.ExportCsv { table, range } {
+            assert(table == "fruit")
+            assert(range.from == low and range.to == high)
+            assert_equal(range.limit, limit)
+        }
+        _ { assert(false) }
+    }
+}
+
+fn check_range(args: []u8, low: []u8, high: []u8, limit: u64) -> options.Error!void {
+    let a = try options.parse(args)
+    check_export(a.command, low, high, limit)
+    let b = try options.parse_sqlite(args)
+    check_export(b.command, low, high, limit)
+}
+
+fn bad_usage(args: []u8) {
+    assert(rejects(args, false, options.Error.Usage))
+    assert(rejects(args, true, options.Error.SqliteUsage))
+}
+
+fn check_exports() -> options.Error!void {
+    try check_range("s\0export-csv\0fruit\0", "", "", int.max_value(u64))
+    try check_range("s\0export-csv\0fruit\0--limit\07\0--to\0\x7f\0--from\0a,b\0", "a,b", "\x7f", 7)
+    try check_range("s\0export-csv\0fruit\0--to\0\0--limit\00\0", "", "", 0)
+    try check_range("s\0export-csv\0fruit\0--from\0a\0--from\0z\0--to\0b\0", "z", "b", int.max_value(u64))
+    let args = view("--memory\04\0s\0export-csv\0fruit\0--from\0a\0--limit\018446744073709551615\0")
+    let chosen = try options.parse(args)
+    assert_equal(chosen.memory, 4194304)
+    check_export(chosen.command, "a", "", int.max_value(u64))
+    assert(rejects(args, true, options.Error.SqliteUsage))
+
+    bad_usage("s\0export-csv\0")
+    bad_usage("s\0export-csv\0fruit\0--from\0")
+    bad_usage("s\0export-csv\0fruit\0--from\0a\0--to\0")
+    bad_usage("s\0export-csv\0fruit\0--until\0b\0")
+    bad_usage("s\0export-csv\0fruit\0--limit\0-1\0")
+    bad_usage("s\0export-csv\0fruit\0--limit\018446744073709551616\0")
+    bad_usage("s\0export-csv\0fruit\0--limit\01\0extra\0")
+    bad_usage("s\0import-csv\0fruit\0--from\0a\0")
+    assert(rejects("s\0export-csv\0\0--limit\01\0", false, options.Error.BadTable))
+    assert(rejects("s\0export-csv\0\0--limit\01\0", true, options.Error.BadTable))
+}
+
 fn check_commands() -> options.Error!void {
     let a = try options.parse(view("--memory\04\0store.db\0import-csv\0spring fruit\0"))
     assert_equal(a.memory, 4194304)
@@ -50,7 +96,7 @@ fn check_commands() -> options.Error!void {
 }
 
 fn main(system: host.Host) -> csv_input.Error!i32 {
-    try check_commands()
+    mut saw_row = false
     mut heap = system_allocator()
     mut rows = try csv_input.new(mut heap)
     while true {
@@ -59,11 +105,16 @@ fn main(system: host.Host) -> csv_input.Error!i32 {
             return 2
         }
         if !ready { break }
+        saw_row = true
         try io.write_stream(system.stdout, csv_input.key(rows))
         try io.write_stream(system.stdout, "\t")
         try io.write_stream(system.stdout, csv_input.value(rows))
         try io.write_stream(system.stdout, "\n")
     }
     assert(!try csv_input.next(mut rows, system.stdin))
+    if !saw_row {
+        try check_commands()
+        try check_exports()
+    }
     return 0
 }
