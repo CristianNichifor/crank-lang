@@ -228,7 +228,7 @@ class ProgramBenchmarkTests(unittest.TestCase):
         expected = {'bytes': len(data) + 1, 'sha256': bench.digest(data + b'\n')}
         metadata = case.metadata()
         self.assertEqual(metadata['expected_stdout'], expected)
-        reply = mock.Mock(returncode=0, stdout=case.stdout, final_files=metadata['expected_final_files'], process_ms=1)
+        reply = mock.Mock(returncode=0, stdout=case.stdout, stderr=b'', final_files=metadata['expected_final_files'], process_ms=1)
         with mock.patch.object(bench, 'run_case', return_value=reply):
             result, _ = bench.execute(Path('out'), 'go', case, {})
             self.assertEqual(result['stdout'], expected)
