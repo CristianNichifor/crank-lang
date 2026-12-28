@@ -36,7 +36,13 @@ After an edit the server checks the modules that the edit can reach and
 publishes the result. Edits that arrive faster than that are checked together,
 as the newest text. The names, types and references of a new text take longer:
 the server collects them while you pause, and a request such as hover waits for
-them. While a call is incomplete, signature help for a qualified import can
+them.
+
+Signature help highlights the current parameter of the innermost call,
+including its `mut` or `ref` mode. For example, after `fs.read_at(mut file,`
+the highlighted parameter is `into: mut []u8`. The next one is `position: u64`.
+Commas in nested calls, literals and comments do not advance the argument.
+While a call is incomplete, signature help for a qualified import can
 read its declaration from the current buffer of the imported module. Completion
 can still offer unchanged names from the last analysis that parsed.
 The first hover over a function after an edit and a rename both need information

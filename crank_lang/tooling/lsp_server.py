@@ -213,15 +213,53 @@ def spell(ty):
     return re.sub(r"(?<=\w)@(?=\w)", ".", re.sub(r"\bm\d+__", "", str(ty)))
 
 
+def _parameter_label(param):
+    prefix = "comptime " if param.attrs.get("comptime") else ""
+    mode = "mut " if param.attrs.get("mutable") else "ref " if param.attrs.get("readonly") else ""
+    return f"{prefix}{param.value}: {mode}{spell(param.attrs.get('type'))}"
+
+
 def _parameters_and_result(declaration):
-    params = ", ".join(("mut " if p.attrs.get("mutable") else "") + f"{p.value}: {spell(p.attrs.get('type'))}"
-                       for p in declaration.attrs.get("params", ()))
+    params = ", ".join(_parameter_label(p) for p in declaration.attrs.get("params", ()))
     result = declaration.attrs.get("return")
     return f"({params})" + (f" -> {spell(result)}" if result is not None and str(result) != "void" else "")
 
 
 def signature(declaration):
     return f"fn {short_name(declaration.attrs.get('display_name', declaration.value))}{_parameters_and_result(declaration)}"
+
+
+def _call_context(source, offset):
+    """Return the callee end and argument index, ignoring literal and comment punctuation."""
+    from crank_lang.frontend.frontend import lex
+
+    # Crank literals and comments end on their line. Lex only as far back as
+    # needed, so a keystroke near the end of a large file stays inexpensive.
+    depth = commas = 0
+    end = offset
+    while end > 0:
+        start = source.rfind("\n", 0, end) + 1
+        tokens, _ = lex(source[start:end])
+        for token in reversed(tokens):
+            if token.kind != "op":
+                continue
+            if token.text in (")", "]", "}"):
+                depth += 1
+            elif token.text in ("(", "[", "{"):
+                if depth == 0:
+                    if token.text != "(":
+                        return None
+                    name_end = start + token.start
+                    while name_end and source[name_end - 1].isspace():
+                        name_end -= 1
+                    return name_end, commas
+                depth -= 1
+            elif token.text == "," and depth == 0:
+                commas += 1
+            elif token.text == ";" and depth == 0:
+                return None
+        end = start - 1
+    return None
 
 
 def _outline(declaration):
@@ -1319,25 +1357,10 @@ class Server:
         """The signature of the innermost call whose argument list holds the cursor."""
         path, analysis, offset, _ = self._occurrence(params)
         source = analysis.sources.get(path) or self.text_of(path)
-        depth, commas, index = 0, 0, offset - 1
-        while index >= 0:
-            c = source[index]
-            if c in ")]}":
-                depth += 1
-            elif c in "([{":
-                if depth == 0:
-                    break
-                depth -= 1
-            elif c == "," and depth == 0:
-                commas += 1
-            elif c in ";" and depth == 0:
-                return None
-            index -= 1
-        if index < 0 or source[index] != "(":
+        context = _call_context(source, offset)
+        if context is None:
             return None
-        name_end = index
-        while name_end > 0 and source[name_end - 1] == " ":
-            name_end -= 1
+        name_end, commas = context
         found = analysis.index.at(path, name_end - 1) if name_end > 0 else None
         label = found[2] if found is not None and found[2].startswith("fn ") else None
         effects = analysis.effect_documentation(found[3]) if label is not None else None
