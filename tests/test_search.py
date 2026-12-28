@@ -82,7 +82,7 @@ class SearchTests(unittest.TestCase):
         self.assert_answer(sample, ["no such text"], 1, "", "")
         self.assert_answer(sample, ["--lines", "pump"], 2, "", USAGE)
 
-    def test_files_with_matches_preserves_order_filters_and_limits(self):
+    def check_files_with_matches_preserves_order_filters_and_limits(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "sub").mkdir()
@@ -99,7 +99,7 @@ class SearchTests(unittest.TestCase):
             self.assert_answer(root, ["-l", "-m", "0", "hit"], 1, "", "")
             self.assert_answer(root, ["-c", "-l", "hit"], 2, "", USAGE)
 
-    def test_list_handles_split_match_and_later_binary_chunk(self):
+    def check_list_handles_split_match_and_later_binary_chunk(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "crossing").write_bytes(b"x" * 65534 + b"needle")
@@ -121,6 +121,10 @@ class SearchTests(unittest.TestCase):
             self.assert_answer(root, ["hit", "-c", "-m", "2"], 0, "a:2\nz:2\nsub/a:2\n", "")
             self.assert_answer(root, ["-m", "0", "hit"], 1, "", "")
             self.assert_answer(root, ["-m", "-1", "hit"], 2, "", USAGE)
+        # Keep directory-backed Wasm cases in the probe run with the Windows
+        # and macOS Node directory adapter.
+        self.check_files_with_matches_preserves_order_filters_and_limits()
+        self.check_list_handles_split_match_and_later_binary_chunk()
 
     @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires unprivileged POSIX permission checks")
     def test_a_tree_with_unreadable_and_odd_files(self):
