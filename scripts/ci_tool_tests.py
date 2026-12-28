@@ -64,6 +64,8 @@ TESTS = (
     'test_sqlite_store.SqliteStoreTests.test_commands_match_table_store_and_a_byte_dict',
     'test_sqlite_store.SqliteStoreTests.test_import_csv_matches_python_rows_and_replays_across_stores',
     'test_sqlite_store.SqliteStoreTests.test_export_csv_matches_python_writer_and_round_trips_between_stores',
+    'test_sqlite_store.SqliteStoreTests.test_export_csv_ranges_match_byte_order_and_scan_after_changes',
+    'test_sqlite_store.SqliteStoreTests.test_export_csv_validates_only_selected_sqlite_rows',
     'test_sqlite_store.SqliteStoreTests.test_export_csv_refuses_missing_store_and_bad_arguments_without_creating_files',
     'test_sqlite_store.SqliteStoreTests.test_export_csv_reports_failure_during_a_flush_and_at_the_end',
     'test_sqlite_store.SqliteStoreTests.test_export_csv_refuses_non_importable_rows_from_external_sqlite',
