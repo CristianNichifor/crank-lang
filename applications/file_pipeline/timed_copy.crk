@@ -1,0 +1,88 @@
+module applications.file_pipeline.timed_copy
+
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:io"
+import "core:path"
+import blocks.{BLOCK, fill_cancellable}
+import timed_paths.{options}
+
+error Failure {
+    include host.Error,
+    include fs.TransferError,
+    include path.Error,
+    Usage = "usage: timed_copy MILLISECONDS SOURCE DESTINATION",
+}
+
+// Never retry a failed write. The host can have accepted any prefix of
+// the block, so abandon the private output on the first failure.
+fn transfer(source: mut host.FileAccess, writer: mut host.FileAccess, cancel: task.Cancel) -> fs.TransferError!u64 {
+    mut data = [BLOCK]u8 { repeat 0 }
+    mut count: u64 = 0
+    while true {
+        let n = try fill_cancellable(mut source, mut data, cancel)
+        if n > 0 {
+            try fs.write_cancellable(mut writer, data[0..n], cancel)
+            count += n as u64
+        }
+        // An admitted final write may have run past the deadline.
+        try task.check(cancel)
+        if n < BLOCK { return count }
+    }
+}
+
+fn bounded(clock: time.Clock, span: time.Duration, source: mut host.FileAccess, writer: mut host.FileAccess) -> fs.TransferError!u64 {
+    mut count: u64 = 0
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(group, clock, span)
+        let cancel = task.cancel_token(group)
+        let pending = try spawn group, transfer(mut source, mut writer, cancel)
+        count = try task.join(move pending)
+    }
+    return count
+}
+
+// Close the input before publishing. A transfer failure takes precedence.
+fn stage(clock: time.Clock, span: time.Duration, input: host.FileAccess, writer: mut host.FileAccess) -> fs.TransferError!u64 {
+    mut source = move input
+    let result = bounded(clock, span, mut source, mut writer)
+    let closed = fs.close(move source)
+    let count = try result
+    try closed
+    return count
+}
+
+fn run(system: ref Host) -> Failure!u64 {
+    mut heap = system_allocator()
+    let args = try os.args(system, mut heap)
+    let opts = options(args) catch fail Failure.Usage
+    let from = try path.parse(mut heap, args[opts.first..opts.split])
+    let to = try path.parse(mut heap, args[opts.split + 1..args.len - 1])
+    mut name = try clone(mut heap, path.as_bytes(to))
+    try buffer.append(mut name, ".part")
+    let temporary = try path.parse(mut heap, name)
+    let source = try dir.open_read(system.files, from)
+    mut writer = dir.create_new(system.files, temporary) catch |why| {
+        fs.discard(move source)
+        fail why
+    }
+    let span = time.from_millis(opts.milliseconds as i64)
+    let count = stage(time.monotonic(system), span, move source, mut writer) catch |why| {
+        fs.discard(move writer)
+        dir.delete_file(system.files, temporary) catch {}
+        fail why
+    }
+    try dir.publish_file(system.files, temporary, to, move writer, dir.Publication.FileOnly)
+    return count
+}
+
+fn main(system: Host) -> io.Error!i32 {
+    let count = run(ref system) catch |why| {
+        try io.write_stream(system.stderr, view(error_message(why)))
+        try io.write_stream(system.stderr, "\n")
+        return 2
+    }
+    print("copied", count)
+    return 0
+}
