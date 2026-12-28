@@ -189,6 +189,22 @@ class DivisionTests(unittest.TestCase):
             with self.subTest(times):
                 self.assertEqual(set(self.loads(times)[0]), set(range(4)))
 
+    def test_service_builds_once_without_pinning_other_classes_or_losing_duplicates(self):
+        from scripts.ci_units import divide
+        service = [f'test_http_service.ServiceTests.test_{i}' for i in range(32)]
+        service.append(service[0])
+        others = [f'test_http_service.OtherTests.test_{i}' for i in range(96)]
+        names = service + others
+        times = {'test_http_service': 88, service[1]: 50}
+        for count in (4, 48):
+            with self.subTest(count=count):
+                owner = divide(names, count, times)
+                self.assertEqual(len(owner), len(names))
+                self.assertEqual(len(set(owner[:len(service)])), 1)
+                self.assertGreater(len(set(owner[len(service):])), 1)
+                self.assertEqual(set(owner), set(range(count)))
+                self.assertEqual(owner, divide(names, count, times))
+
     def test_stale_times_are_reported_in_proportion(self):
         from scripts.ci_units import stale_times
 

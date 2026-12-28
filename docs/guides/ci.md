@@ -24,6 +24,9 @@ behind them.
   times in `scripts/unit_times.json`. A module stays on one shard, since every
   further shard builds the module's fixtures again; only one longer than a
   quarter of a shard is divided into its classes, and those into their tests.
+  `test_http_service.ServiceTests` stays together even above that threshold.
+  Its class setup builds six executables. [PR #428](https://github.com/CristianNichifor/crank-lang/actions/runs/52328201968)
+  spread its 32 tests across 22 shards per architecture, repeating that setup.
   Every job and the aggregate compute the same division from the same checkout,
   and stale or missing times make shards uneven, never incomplete.
   Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest

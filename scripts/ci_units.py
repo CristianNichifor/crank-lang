@@ -17,6 +17,9 @@ ASSUMED_SECONDS = 1.5
 # stale_times speaks up when this share of the time is in other modules than the file says. On eight runs, times of
 # the other seven were off by 0.09 to 0.13, and a table that had gone stale by 0.16 to 0.19.
 STALE_SHARE = 0.15
+# ServiceTests.setUpClass compiles six executables. Dividing its methods
+# repeated those builds on 22 of 48 shards in PR #428 on both architectures.
+SHARED_FIXTURES = frozenset({'test_http_service.ServiceTests'})
 
 
 def load_times(root=ROOT):
@@ -46,9 +49,9 @@ def costs(names, times):
 def divide(names, shard_count, times):
     """The shard of each discovered test, by time. The same names, count and times always give the same answer.
 
-    A module stays whole, since its tests share fixtures and programs that a second process would build again. One of
-    more than a quarter of a shard is divided into its classes, and such a class into its tests. The parts go, longest
-    first, to the shard with the least time so far. Wrong or missing times make the shards uneven, never incomplete.
+    Keep modules together to share fixtures. Split modules over a quarter of a shard into classes, then
+    split long classes into tests unless their setup is shared explicitly. Assign parts longest first to
+    the least loaded shard. Wrong or missing times can make shards uneven but cannot omit tests.
     """
     cost = costs(names, times)
     limit = sum(cost) / shard_count / 4
@@ -57,8 +60,8 @@ def divide(names, shard_count, times):
         groups = defaultdict(list)
         for index in indices:
             groups['.'.join(names[index].split('.')[:depth])].append(index)
-        for group in groups.values():
-            if len(group) == 1 or sum(cost[index] for index in group) <= limit:
+        for name, group in groups.items():
+            if len(group) == 1 or name in SHARED_FIXTURES or sum(cost[index] for index in group) <= limit:
                 yield group
             elif depth <= max(names[index].count('.') for index in group):
                 yield from parts(group, depth + 1)
