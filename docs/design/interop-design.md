@@ -7,7 +7,8 @@ Status: partly built.
   types, pointers and callbacks" and "Declarations from a C header". WASI preview 1 hosts for
   `core:io` and `core:fs` (W2). C exports and `--component` came from section 2.5: SPEC.md "C
   exports" and "Component exports". The [native packet report](../reference/c-interop.md#visiting-packets-during-one-c-call)
-  exercises C4 with a borrowed context and early termination on a failed checksum.
+  combines a C2 progress record with C4 callbacks. It borrows one report across
+  a series of synchronous visits and stops on a failed checksum.
 - Not built: `take` and `give` contracts, the `vendor:` packages (V1, V2), user imports with `extern
   "wasm"` (W1), C packages on Wasm (W3) and the canonical ABI for native code (W4).
 

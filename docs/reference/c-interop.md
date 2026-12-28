@@ -179,17 +179,26 @@ printf '\001\000\000\001\003\002\000\000\377\004' | ./outputs/native-c-packets/p
 
 This prints `frames 2 bytes 2 tags 1 0 1 digest 30396`.
 
-1. Crank lends the input and the address of one local report to
-   [`visit_frames`](../../examples/native-c-packets/frames.c). The C code
-   forwards the opaque context to each callback on the calling thread.
+Crank uses one 65,539-byte input buffer, enough for a tag, a two-byte
+length, the maximum 65,535-byte payload and a checksum. The report lives
+across reads. Its pointer and the frame view only cross the language
+boundary for one call at a time.
+
+1. After each read Crank lends the filled prefix and the address of the
+   report to [`visit_frames`](../../examples/native-c-packets/frames.c).
+   C forwards the opaque context to each callback on the calling thread.
    It retains neither pointer nor the callback when it returns.
 2. C checks the tag and remaining byte count before invoking `count_frame`.
    Crank borrows the complete frame with `c.slice_from` inside the callback
-   and accesses its own report through the context. No payload copy or
-   per-frame allocation is needed.
-3. On a checksum failure the callback returns status 3. C stops immediately
-   and passes it back. Only after C returns does `summarize` translate the
-   status into a Crank error. The caller prints a report only on success.
+   and updates the report only after the checksum passes. Each callback
+   uses the existing payload and allocates nothing.
+3. C returns a `Progress` record by value. Its byte count excludes any
+   incomplete frame. Crank checks the count before moving the unfinished
+   suffix to the front of the buffer. The next call resumes at that frame.
+   Asking for more data with a full buffer and no progress is an error.
+4. A checksum failure stops C immediately. Only after C returns does
+   `summarize` translate the status into a Crank error. At EOF any
+   remaining bytes mean truncation. No partial report is printed.
 
 ## Keeping a parent open until a child closes
 
