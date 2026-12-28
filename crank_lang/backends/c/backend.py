@@ -5281,7 +5281,7 @@ void crank_run_guarded(void (*test)(void)) {
         generated = all(map(_GENERATED_PREFIXES, named))
         def referenced(text): return referenced_names(text, named, generated)
         if self._function_emission_reuse is not None:
-            referenced = self._function_emission_reuse.references(named, referenced)
+            referenced = self._function_emission_reuse.references(named, referenced, runtime=runtime)
         # Host capability functions (core.host) are a few field copies and
         # masks called once per process from main; separate units would keep
         # Clang from inlining them, so every unit gets them as static inline.

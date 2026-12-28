@@ -346,7 +346,7 @@ class _EmissionTransaction:
             return None
         return self.contents
 
-    def references(self, named, scan):
+    def references(self, named, scan, *, runtime=None):
         """scan(text), without scanning a text of the last request again.
 
         The answer depends on the text and on named alone, so the kept ones

@@ -24,7 +24,8 @@ answer that the emitter keeps from one body for the next (result_bounds) brings 
 
 A function is emitted again, never guessed: REASONS counts why. Everything after the bodies (runtime parts,
 types, tables, helpers, linkage, units, manifest) is made again for every request from the texts, as
-generate() makes it for a clean build.
+generate() makes it for a clean build. The runtime can skip its reference scan only when its complete
+text and the entire C symbol mapping match the last successful request.
 """
 from collections import Counter
 import zlib
@@ -41,6 +42,7 @@ FORGET = set()       # for tests that must fail: "dependencies", "selections", "
 
 
 PACK = True
+RUNTIME_BYTES = 384 << 10  # one runtime text and its reference set per store
 PLAIN_BYTES = 1 << 20  # per store, for reused bodies that can skip compression and decompression
 _SERIAL = count(1)   # one number for each kept function object of this process
 _UNKNOWN = object()  # a content that was not walked yet
@@ -48,13 +50,15 @@ _UNKNOWN = object()  # a content that was not walked yet
 
 class KeptC:
     """What a store keeps between two requests for C text. Replaced as a whole when a request has succeeded."""
-    __slots__ = ("fragments", "environment", "named", "names", "facts", "digests", "emitted")
+    __slots__ = ("fragments", "environment", "named", "names", "facts", "digests", "emitted",
+                 "runtime", "runtime_names", "runtime_bytes")
 
     def __init__(self):
         self.fragments, self.environment, self.facts = {}, None, None
         # emitted_c keeps the names that a text refers to under the whole text, the runtime's included. Here they are
         # beside the fragment, valid for the C names of `named`: the text itself is held once.
         self.named, self.names = None, {}
+        self.runtime, self.runtime_names, self.runtime_bytes = None, None, 0
         self.digests = {}  # id of a kept function -> (that function, (its number, False), the walk of its content); it holds the function, so the id is its own
         self.emitted = ()  # (file, function) of each body that the last request emitted
 
@@ -380,15 +384,22 @@ class Emission:
         digests = contents.digests
         recorder = transaction.fragments = _Recorder(backend, held, contents)
 
-        def references(named, scan):
+        def references(named, scan, *, runtime):
+            self.runtime = runtime
+            self.runtime_hit = False
             # The first call after the bodies sees the names each used text referred to last time.
             recorder.restore()
             # A caller's key can survive a dependency change that rewrites
             # its C text. Only a fragment hit proves the text stayed equal.
             if held.named == named:
                 names = held.names
-                transaction.previous_references = named, {recorder.texts[key]: names[key]
-                                                          for key in recorder.reused if key in names}
+                known = {recorder.texts[key]: names[key] for key in recorder.reused if key in names}
+                # referenced_names reads only this text and named. Keep the raw
+                # answer so current definitions and linkage are always applied.
+                if held.runtime == runtime:
+                    known[runtime] = held.runtime_names
+                    self.runtime_hit = True
+                transaction.previous_references = named, known
             return _EmissionTransaction.references(transaction, named, scan)
 
         transaction.references = references
@@ -400,6 +411,8 @@ class Emission:
                     source, manifest = backend.generate()
                 profiler.add_counter("fragment hits", recorder.hits)
                 profiler.add_counter("bodies emitted", recorder.emitted)
+                profiler.add_counter("runtime scan hits", int(self.runtime_hit))
+                profiler.add_counter("runtime scan chars avoided", len(self.runtime) if self.runtime_hit else 0)
             result = CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry,
                                recorder.hits, recorder.emitted)
             if verified: verify(store, result, backend.profile, ir, digests)
@@ -410,6 +423,7 @@ class Emission:
                     with profiler.scope("fragment publication"):
                         self._publish(recorder)
                     profiler.add_counter("fragments published", len(recorder.staged))
+                    profiler.add_counter("runtime scan bytes kept", store.keep_lowered.c.runtime_bytes)
             return result
         finally:
             # Release the references the recorder, emitter and callback have to one another.
@@ -424,6 +438,14 @@ class Emission:
         digests = contents.digests
         kept = KeptC()
         texts, (kept.named, found) = recorder.texts, transaction.staged_references
+        # Both objects already exist in the transaction. Retain neither on
+        # overflow, charging even member strings shared with the symbol map.
+        refs = found[self.runtime]
+        size = getsizeof(self.runtime) + getsizeof(refs)
+        if size <= RUNTIME_BYTES:
+            size += sum(map(getsizeof, refs))
+            if size <= RUNTIME_BYTES:
+                kept.runtime, kept.runtime_names, kept.runtime_bytes = self.runtime, refs, size
         remaining = PLAIN_BYTES
         for key, fragment in recorder.staged.items():
             body = fragment.body
