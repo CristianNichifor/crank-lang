@@ -1,4 +1,4 @@
-name: Windows x64 SQLite capability probe
+name: SQLite applications and SDK probe on Windows x64
 on:
   workflow_dispatch:
   pull_request:
@@ -8,7 +8,17 @@ on:
       - libraries/sqlite/**
       - applications/sqlite_store/**
       - applications/doc_site/index/**
+      - applications/store_cli/**
+      - applications/table_store/**
       - scripts/ci_windows_sqlite.py
+      - scripts/ci_tool_tests.py
+      - crank_lang/backends/c/native_build.py
+      - crank_lang/frontend/c_inputs.py
+      - crank_lang/frontend/frontend.py
+      - tests/test_windows_c_inputs.py
+      - tests/sqlite_host.py
+      - tests/test_sqlite_store.py
+      - tests/test_doc_site_index.py
       - tests/support/winsqlite3-probe.c
       - tests/test_ci_windows_sqlite.py
 permissions: { contents: read }
@@ -17,16 +27,22 @@ concurrency:
   cancel-in-progress: true
 jobs:
   probe:
-    name: Probe the installed Windows SDK and SQLite (x64)
+    name: SQLite store, documentation index and SDK probe (Windows x64)
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Check probe reporting
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Check probe reporting and application selection
         run: python -m unittest -v tests.test_ci_windows_sqlite
-      - name: Inspect the selected SDK and run the standalone C probe
+      - name: Run the C probe and require both Crank applications in the same SDK shell
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -38,8 +54,8 @@ jobs:
           }
           $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
           $env:VSLANG = '1033'
-          python scripts/ci_windows_sqlite.py --output "$env:RUNNER_TEMP\sqlite-probe"
-      - name: Retain probe report and diagnostics
+          python -m scripts.ci_windows_sqlite --applications --output "$env:RUNNER_TEMP\sqlite-probe"
+      - name: Retain probe and application reports
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

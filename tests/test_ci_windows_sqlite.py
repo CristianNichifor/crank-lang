@@ -98,3 +98,23 @@ class WindowsSQLiteEvidence(unittest.TestCase):
                 self.assertIn("Standalone C", report["limitations"])
                 if problem:
                     self.assertEqual(report["reason"], str(problem))
+
+    def test_native_selection_covers_both_applications_and_missing_provider(self):
+        names = probe.application_tests()
+        self.assertIn("tests.test_sqlite_store.SqliteStoreTests.test_busy_writer_and_busy_commit_leave_no_changes", names)
+        self.assertIn("tests.test_doc_site_index.DocSiteIndexTests.test_busy_commit_rolls_back_refresh_and_allows_retry", names)
+        self.assertIn("tests.test_doc_site_index.DocSiteIndexDependencyTests."
+                      "test_missing_sqlite_stops_the_index_build_but_not_the_site", names)
+        self.assertFalse(any("test_native_sanitizers" in name for name in names))
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_application_failure_is_distinct_from_a_passing_sdk_probe(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
+            out = Path(root)
+            for passed in (True, False):
+                with patch("scripts.ci_tool_tests.run", return_value=passed) as run:
+                    self.assertEqual(probe.applications(out), int(not passed))
+                    run.assert_called_once_with(probe.application_tests())
+                report = json.loads((out / "applications.json").read_text(encoding="utf-8"))
+                self.assertEqual(report["status"], "pass" if passed else "failed")
+                self.assertEqual(report["selected"], probe.application_tests())
