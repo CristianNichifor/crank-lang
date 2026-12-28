@@ -96,7 +96,7 @@ Use [byte snapshots](guides/snapshots.md) to check program output and
 - [Type checker application](../applications/type_checker/README.md) for a small language, built like a compiler
 - [Doc site application](../applications/doc_site/README.md), a folder of Markdown to a static site with a report of dead links
 - [Table store application](../applications/table_store/README.md), ordered tables in one file, with batches that apply wholly or not at all
-- [SQLite store](../applications/sqlite_store/README.md) and [persistent documentation index](../applications/doc_site/README.md#persistent-page-index) using the optional [SQLite library](../libraries/sqlite/README.md) on native Linux
+- [SQLite store](../applications/sqlite_store/README.md) and [persistent documentation index](../applications/doc_site/README.md#persistent-page-index) using the optional [SQLite library](../libraries/sqlite/README.md) on native Linux, macOS and Windows x64
 - [Gzip application](../applications/gzip_tool/README.md), which compresses and expands files with bounded memory
 
 ## Language and library reference
