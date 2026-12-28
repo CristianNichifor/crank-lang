@@ -188,7 +188,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(coverage["reuse_requests"], 1)
         del self.records[0]["body_hits"]
         self.assertEqual(replay()[0][0]["check"], "body-counts")
-        self.records[0]["ir_verified"] = False
+        self.records[0].update(ir_verified=False, body_hits=3)
         self.records[1].update(ir_verified=True, body_hits=0, eligible_bodies_emitted=0)
         self.records[3]["published_kept"] = False
         emitted[3]["module"] = module
