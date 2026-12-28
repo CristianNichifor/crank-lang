@@ -6963,6 +6963,8 @@ class Checker(ViewTypes):
             explicit = arg.kind == "prefix" and arg.value == "mut"
             actual = arg.children[0] if explicit else arg
             if p.attrs["mutable"] != explicit:
+                if explicit and self.index_sink is not None and any(item is arg for item in source_args):
+                    self.index_sink.excess_mut(arg.token, fn, p)
                 self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg,
                           self.argument_mode_hint(fn, p, source_args, arg))
             if unbound and expected is not None and _untyped_argument(p, actual):

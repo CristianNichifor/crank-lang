@@ -426,6 +426,7 @@ class SymbolIndex:
         self.shorthand = set()       # spans of record fields written "name" for "name: name"
         self.closures = {}           # span of the fn of a closure literal -> its whole signature
         self.functions = {}          # concrete function declaration site -> checked name
+        self.removable_mut = {}      # (file, mut offset) -> resolved parameter takes a scalar or slice
         self.incomplete_matches = {}  # (file, match offset) -> anchor, enum and uncovered variants
         self._resolved = {}
         self._after_colon = {}       # resolved path -> _colon_values
@@ -440,6 +441,19 @@ class SymbolIndex:
 
     def declared(self, program): pass
     def bodies(self): pass
+
+    def excess_mut(self, token, function, param):
+        """A plain read must not consume an owner or hide an explicit ref."""
+        from crank_lang.frontend.frontend import NUMBERS, is_token
+
+        ty = param.attrs["type"]
+        scalar = (ty.name in NUMBERS or ty.name == "bool") and not is_token(ty)
+        slice_param = ty.name == "slice" and ty.elem is not None
+        eligible = (not function.attrs.get("foreign") and not function.attrs.get("base_atomic")
+                    and not param.attrs.get("readonly") and (scalar or slice_param))
+        site = self._file(token), token.start
+        # A source argument may be checked in more than one specialization.
+        self.removable_mut[site] = eligible and self.removable_mut.get(site, True)
 
     def missing_arms(self, node, declaration, missing):
         """Keep checked patterns in declaration order. Inner matches can be synthetic."""
