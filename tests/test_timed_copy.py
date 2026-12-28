@@ -31,6 +31,17 @@ CLOCK = r"""
 
 static long consumed;
 
+// Link a prepared regular file at a precise transfer boundary. Use the
+// number of bytes accepted by write, including a partial host write.
+static void signal_at(const char *variable, long count) {
+    const char *at = getenv(variable);
+    if (at && count == atol(at)) {
+        int saved = errno;
+        if (link("signal-source", "stop") && errno != EEXIST) abort();
+        errno = saved;
+    }
+}
+
 static int same(int fd, const char *path) {
     struct stat item, expected;
     return fd > 2 && !fstat(fd, &item) && !stat(path, &expected) &&
@@ -52,7 +63,19 @@ ssize_t read(int fd, void *data, size_t size) {
     ssize_t (*next)(int, void *, size_t) = dlsym(RTLD_NEXT, "read");
     if (!same(fd, "src")) return next(fd, data, size);
     ssize_t n = next(fd, data, size > 512 ? 512 : size);
-    if (n > 0) consumed += n;
+    if (n > 0) {
+        consumed += n;
+        signal_at("SIGNAL_AFTER_READ", consumed);
+    }
+    return n;
+}
+
+ssize_t write(int fd, const void *data, size_t size) {
+    ssize_t (*next)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
+    ssize_t n = next(fd, data, size);
+    if (n > 0 && getenv("SIGNAL_AFTER_WRITE") && same(fd, "out.part")) {
+        signal_at("SIGNAL_AFTER_WRITE", lseek(fd, 0, SEEK_CUR));
+    }
     return n;
 }
 
@@ -108,6 +131,18 @@ class TimedCopyTests(unittest.TestCase):
                     self.assertFalse(self.part.exists())
                     self.assertEqual(self.source.read_bytes(), payload)
 
+            marker = self.folder / 'stop'
+            marker.write_bytes(b'keep me')
+            self.out.write_bytes(b'old')
+            run = self.execute([*CRANK, 'run', '--backend', backend, APP, '--', '--progress',
+                                '--cancel-file', 'stop', '60000', 'src', 'out'])
+            self.assertEqual((run.returncode, run.stdout), (2, b''), run.stderr)
+            self.assertIn(b'task cancelled', run.stderr)
+            self.assertIn(b'cancellation file, 0 bytes in completed writes', run.stderr)
+            self.assertEqual(self.out.read_bytes(), b'old')
+            self.assertEqual(marker.read_bytes(), b'keep me')
+            self.assertFalse(self.part.exists())
+
     @unittest.skipUnless(sys.platform == 'linux' and shutil.which('clang'), 'needs clang and LD_PRELOAD')
     def test_transfer_boundaries_and_partial_effects(self):
         build = self.folder / 'build'
@@ -157,9 +192,41 @@ class TimedCopyTests(unittest.TestCase):
                     self.assertFalse(self.part.exists())
                     self.assertEqual(self.source.read_bytes(), payload)
 
+        (self.folder / 'signal-source').write_bytes(b'cancel')
+        marker = self.folder / 'stop'
+        cancelled = b'task cancelled'
+        # First stop before the first write, then after a full block,
+        # after a final short block, and at two competing failure points.
+        for operation, at, stop, budget, read, staged, why, phase, complete in (
+                ('READ', 8192, 'short:99', 60000, 8192, 0, cancelled, 'cancellation file', 0),
+                ('WRITE', 8192, 'short:99', 60000, 8192, 8192, cancelled, 'cancellation file', 8192),
+                ('WRITE', size, 'short:99', 60000, size, size, cancelled, 'cancellation file', size),
+                ('WRITE', 8192, 'short:99', 16384, 8192, 8192, deadline, 'deadline check', 8192),
+                ('WRITE', 12288, 'full:2', 60000, 16384, 14336, b'file write failed', 'write', 8192)):
+            with self.subTest(operation=operation, at=at, budget=budget, stop=stop):
+                self.out.write_bytes(b'old')
+                env = {**os.environ, 'LD_PRELOAD': f'{clock}:{stopper}', 'STOP': stop,
+                       'SIGNAL_AFTER_' + operation: str(at)}
+                run = self.execute([program, '--progress', '--cancel-file', 'stop',
+                                    str(budget), 'src', 'out'], env=env)
+                self.assertEqual((run.returncode, run.stdout), (2, b''), run.stderr)
+                self.assertEqual(run.stderr.splitlines(), [
+                    f'read {read}'.encode(), f'staged {staged}'.encode(), why,
+                    f'{phase}, {complete} bytes in completed writes, destination unchanged'.encode()])
+                self.assertEqual(self.out.read_bytes(), b'old')
+                self.assertFalse(self.part.exists())
+                self.assertEqual(marker.read_bytes(), b'cancel')
+                marker.unlink()
+
+        for bad in ('src', 'out', 'out.part', '../stop', ''):
+            run = self.execute([program, '--cancel-file', bad, '60000', 'src', 'out'])
+            self.assertEqual((run.returncode, run.stdout), (2, b''), run.stderr)
+            self.assertEqual(self.out.read_bytes(), b'old')
+            self.assertFalse(self.part.exists())
+
         for data in (b'', payload[:8192]):
             self.source.write_bytes(data)
-            run = self.execute([program, '60000', 'src', 'out'])
+            run = self.execute([program, '--cancel-file', 'stop', '60000', 'src', 'out'])
             self.assertEqual((run.returncode, run.stdout, run.stderr),
                              (0, f'copied {len(data)}\n'.encode(), b''))
             self.assertEqual(self.out.read_bytes(), data)

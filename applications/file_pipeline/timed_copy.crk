@@ -13,21 +13,56 @@ error Failure {
     include host.Error,
     include fs.TransferError,
     include path.Error,
-    Usage = "usage: timed_copy MILLISECONDS SOURCE DESTINATION",
+    Usage = "usage: timed_copy [--progress] [--cancel-file PATH] MILLISECONDS SOURCE DESTINATION",
+    SamePath = "use a separate cancellation file",
 }
 
 error Output { include io.Error, include format_digits.Error }
 
-enum Phase { Open, Start, Read, Write, Check, CloseSource, Publish }
+enum Phase { Open, Start, Read, Write, Check, Marker, CloseSource, Publish }
 
-type Copy { completed: u64, phase: Phase }
+enum Signal { Disabled, File(path.Path) }
 
-fn transfer(source: mut host.FileAccess, writer: mut host.FileAccess, job: mut Copy, cancel: task.Cancel) -> fs.TransferError!void {
+type Copy { completed: u64, phase: Phase, signal: Signal }
+
+// A copied cancellation token carries a live deadline but cannot see a
+// later request from another process. A separate file is a cooperative
+// stop signal. Only absence means continue after the lookup.
+fn check_signal(files: ref host.DirectoryAccess, signal: ref Signal, cancel: task.Cancel) -> fs.TransferError!void {
+    match borrow signal {
+        Signal.Disabled { return }
+        Signal.File(name) {
+            try task.check(cancel)
+            let marker = dir.open_read(files, name) catch |why| {
+                if why == fs.Error.NotFound {
+                    // A missing marker can still take time to look up.
+                    try task.check(cancel)
+                    return
+                }
+                fail why
+            }
+            fs.discard(move marker)
+            fail fs.TransferError.Cancelled
+        }
+    }
+}
+
+fn poll(files: ref host.DirectoryAccess, job: mut Copy, cancel: task.Cancel) -> fs.TransferError!void {
+    check_signal(files, ref job.signal, cancel) catch |why| {
+        job.phase = Phase.Marker
+        if why == fs.TransferError.DeadlineExceeded { job.phase = Phase.Check }
+        fail why
+    }
+}
+
+fn transfer(files: ref host.DirectoryAccess, source: mut host.FileAccess, writer: mut host.FileAccess, job: mut Copy, cancel: task.Cancel) -> fs.TransferError!void {
     mut data = [BLOCK]u8 { repeat 0 }
+    try poll(files, mut job, cancel)
     while true {
         job.phase = Phase.Read
         let n = try fill_cancellable(mut source, mut data, cancel)
         if n > 0 {
+            try poll(files, mut job, cancel)
             // A failed write can have accepted any prefix. Count only
             // complete writes, and never retry the failed block.
             job.phase = Phase.Write
@@ -37,44 +72,62 @@ fn transfer(source: mut host.FileAccess, writer: mut host.FileAccess, job: mut C
         // An admitted final write may have run past the deadline.
         job.phase = Phase.Check
         try task.check(cancel)
+        try poll(files, mut job, cancel)
         if n < BLOCK { return }
     }
 }
 
-fn bounded(clock: time.Clock, span: time.Duration, source: mut host.FileAccess, writer: mut host.FileAccess, job: mut Copy) -> fs.TransferError!void {
+fn bounded(files: ref host.DirectoryAccess, clock: time.Clock, span: time.Duration, source: mut host.FileAccess, writer: mut host.FileAccess, job: mut Copy) -> fs.TransferError!void {
     try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
         time.cancel_after(group, clock, span)
         let cancel = task.cancel_token(group)
-        let pending = try spawn group, transfer(mut source, mut writer, mut job, cancel)
+        let pending = try spawn group, transfer(files, mut source, mut writer, mut job, cancel)
         try task.join(move pending)
     }
 }
 
 // Close the input before publishing. A transfer failure takes precedence.
-fn stage(clock: time.Clock, span: time.Duration, input: host.FileAccess, writer: mut host.FileAccess, job: mut Copy) -> fs.TransferError!void {
+fn stage(files: ref host.DirectoryAccess, clock: time.Clock, span: time.Duration, input: host.FileAccess, writer: mut host.FileAccess, job: mut Copy) -> fs.TransferError!void {
     mut source = move input
     job.phase = Phase.Start
-    let result = bounded(clock, span, mut source, mut writer, mut job)
+    let result = bounded(files, clock, span, mut source, mut writer, mut job)
     let closed = fs.close(move source)
     try result
     job.phase = Phase.CloseSource
     try closed
 }
 
-fn run(system: ref Host, args: []u8, job: mut Copy) -> Failure!void {
+fn run(system: ref Host, raw: []u8, job: mut Copy) -> Failure!void {
     mut heap = system_allocator()
+    let flag = view("--cancel-file\x00")
+    mut start: usize = 0
+    if raw.len >= flag.len and raw[0..flag.len] == flag {
+        mut end = flag.len
+        while end < raw.len and raw[end] != 0 { end += 1 }
+        if end == flag.len or end >= raw.len { fail Failure.Usage }
+        start = end + 1
+    }
+    let args = raw[start..]
     let opts = options(args) catch fail Failure.Usage
     let from = try path.parse(mut heap, args[opts.first..opts.split])
     let to = try path.parse(mut heap, args[opts.split + 1..args.len - 1])
     mut name = try clone(mut heap, path.as_bytes(to))
     try buffer.append(mut name, ".part")
     let temporary = try path.parse(mut heap, name)
+    if start > 0 {
+        let marker = try path.parse(mut heap, raw[flag.len..start - 1])
+        let filename = path.as_bytes(marker)
+        if filename == path.as_bytes(from) or filename == path.as_bytes(to) or filename == path.as_bytes(temporary) {
+            fail Failure.SamePath
+        }
+        job.signal = Signal.File(move marker)
+    }
     let source = try dir.open_read(system.files, from)
     mut writer = dir.create_new(system.files, temporary) catch |why| {
         fs.discard(move source)
         fail why
     }
-    stage(time.monotonic(system), opts.span, move source, mut writer, mut job) catch |why| {
+    stage(system.files, time.monotonic(system), opts.span, move source, mut writer, mut job) catch |why| {
         fs.discard(move writer)
         dir.delete_file(system.files, temporary) catch {}
         fail why
@@ -90,6 +143,7 @@ fn phase_name(phase: Phase) -> str {
         Phase.Read { return "read" }
         Phase.Write { return "write" }
         Phase.Check { return "deadline check" }
+        Phase.Marker { return "cancellation file" }
         Phase.CloseSource { return "source close" }
         Phase.Publish { return "publication" }
     }
@@ -114,7 +168,7 @@ fn main(system: Host) -> Output!i32 {
     let flag = view("--progress\x00")
     mut start: usize = 0
     if args.len >= flag.len and args[0..flag.len] == flag { start = flag.len }
-    mut job = Copy { completed: 0, phase: Phase.Open }
+    mut job = Copy { completed: 0, phase: Phase.Open, signal: Signal.Disabled }
     run(ref system, args[start..], mut job) catch |why| {
         try io.write_stream(system.stderr, view(error_message(why)))
         try io.write_stream(system.stderr, "\n")

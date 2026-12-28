@@ -168,6 +168,38 @@ syncing and closing the staging file and replacing the destination can
 take additional time. Publication uses `dir.Publication.FileOnly`. It
 does not preserve old file metadata or sync the parent directory.
 
+### Stop a copy from another process
+
+Pass `--cancel-file PATH` before the millisecond budget and after
+`--progress` when using both. Choose a separate regular file under the
+working directory. Use a distinct name that cannot alias the input,
+destination or staging file. Keep its parent directory present.
+
+```sh
+mkdir -p outputs
+printf 'red' > outputs/source
+printf 'stop' > outputs/cancel
+./crank run --backend interpreter applications/file_pipeline/timed_copy.crk -- --progress --cancel-file outputs/cancel 5000 outputs/source outputs/copy
+```
+
+This reports `task cancelled` and exits with status 2. To stop an active
+copy, create the marker while the copy runs and keep it present. The
+command only opens and closes the marker. Its contents are ignored and
+the caller is responsible for removing it before another run. A missing
+marker allows the transfer to continue. Other lookup errors stop the copy.
+
+The spawned task checks before reading the first block, before each
+write and after each block, including the final short one. A marker
+observed at any of those checks cancels publication and triggers the
+same cleanup as a deadline. An earlier write failure wins, even if a
+partial write coincided with the marker appearing. At a check, an
+already expired deadline takes precedence over opening the marker.
+
+This is cooperative. A blocking read, write or marker lookup can delay
+the next check indefinitely. Use ordinary local files. A signal after
+the last check cannot stop publication. With no `--cancel-file`, there
+are no extra file lookups.
+
 ## Resume after cancellation
 
 [checkpoint.crk](checkpoint.crk) demonstrates reading a one-byte header
