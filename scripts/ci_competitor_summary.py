@@ -1,5 +1,6 @@
 """Combine competitor benchmark reports into one Markdown summary."""
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -46,6 +47,16 @@ def require_config_checks(report):
                 raise ValueError(f'config-check/{name}/{key}: incomplete input consumption')
 
 
+def valid_sha256(value):
+    return isinstance(value, str) and len(value) == 64 and set(value) <= set('0123456789abcdef')
+
+
+def valid_kv_stdout(record):
+    return (isinstance(record, dict) and set(record) == {'bytes', 'sha256'} and
+            type(record['bytes']) is int and record['bytes'] >= 0 and valid_sha256(record['sha256']) and
+            (record['bytes'] == 0) == (record['sha256'] == hashlib.sha256(b'').hexdigest()))
+
+
 def require_kv_checks(report):
     """Require the same initial store, response and final directory for each port."""
     inputs = report.get('inputs', {}).get('kv', {})
@@ -59,17 +70,18 @@ def require_kv_checks(report):
         verb = 'drop' if name == 'usage' else 'list' if name in ('no-store', 'list') else 'batch'
         names = set() if name in ('no-store', 'usage') else {'s.kv'}
         if (case.get('args') != ['s.kv', verb] or type(case.get('bytes')) is not int or case['bytes'] < 0 or
-                not {'bytes', 'expected_status', 'expected_stdout', 'expected_final_files'}.issubset(case)):
+                type(case.get('expected_status')) is not int or case['expected_status'] not in (0, 1, 2) or
+                not valid_kv_stdout(case.get('expected_stdout')) or 'expected_final_files' not in case):
             raise ValueError(f'kv/{name}: missing oracle metadata')
         for files in (case.get('files', {}), case['expected_final_files']):
             if (not isinstance(files, dict) or set(files) != names or
-                    any(not isinstance(value, str) or len(value) != 64 or
-                        set(value) - set('0123456789abcdef') for value in files.values())):
+                    not all(valid_sha256(value) for value in files.values())):
                 raise ValueError(f'kv/{name}: invalid store fingerprints')
         expected = (case['expected_status'], case['expected_stdout'], case['expected_final_files'])
         for key in (*NATIVE, 'unified-debug', *WASM):
             found = checks.get(name, {}).get(key, {})
-            if (found.get('status'), found.get('stdout'), found.get('final_files')) != expected:
+            if (type(found.get('status')) is not int or not valid_kv_stdout(found.get('stdout')) or
+                    (found['status'], found['stdout'], found.get('final_files')) != expected):
                 raise ValueError(f'kv/{name}/{key}: missing or mismatched response or final files')
             if key in WASM:
                 count = found.get('consumed_bytes')

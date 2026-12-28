@@ -163,6 +163,23 @@ class ProgramBenchmarkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 's.kv.lock'):
                 bench.execute(Path('out'), 'go', case, {})
 
+    def test_kv_stdout_is_compact_but_checked_byte_for_byte(self):
+        bench = benchmark_programs
+        data = b'x' * 8192
+        case = bench.kv_case('reply', {b'k': data}, b'get k\n')
+        expected = {'bytes': len(data) + 1, 'sha256': bench.digest(data + b'\n')}
+        metadata = case.metadata()
+        self.assertEqual(metadata['expected_stdout'], expected)
+        reply = mock.Mock(returncode=0, stdout=case.stdout, final_files=metadata['expected_final_files'], process_ms=1)
+        with mock.patch.object(bench, 'run_case', return_value=reply):
+            result, _ = bench.execute(Path('out'), 'go', case, {})
+            self.assertEqual(result['stdout'], expected)
+            self.assertLess(len(json.dumps([result, metadata])), 1024)
+            reply.stdout = data + b'!'
+            with self.assertRaisesRegex(ValueError, 'go/reply: expected'):
+                bench.execute(Path('out'), 'go', case, {})
+        self.assertEqual(Case('plain', b'', b'text').metadata()['expected_stdout'], 'text')
+
     def test_kv_missing_store_requires_an_empty_directory(self):
         bench = benchmark_programs
         case = bench.kv_case('no-store', None, b'', 'list')
@@ -369,7 +386,7 @@ class CompetitorCoverageTests(unittest.TestCase):
                       bench.kv_case('usage', None, b'', 'drop')])
         self.report['inputs']['kv'] = {case.name: case.metadata() for case in cases}
         self.report['workloads']['kv']['checks'] = {
-            case.name: {key: {'status': case.status, 'stdout': case.stdout.decode(),
+            case.name: {key: {'status': case.status, 'stdout': {'bytes': len(case.stdout), 'sha256': bench.digest(case.stdout)},
                               'final_files': case.metadata()['expected_final_files'], 'consumed_bytes': len(case.data)}
                         for key in (*bench.NATIVE, 'unified-debug', 'zig', *bench.WASM)} for case in cases
         }
@@ -390,6 +407,28 @@ class CompetitorCoverageTests(unittest.TestCase):
                     competitor_summary.require_complete(self.report)
         del checks['usage']['go']
         with self.assertRaisesRegex(ValueError, 'kv/usage/go'):
+            competitor_summary.require_complete(self.report)
+
+    def test_kv_summary_rejects_malformed_or_missing_stdout_even_if_engines_agree(self):
+        case = self.report['inputs']['kv']['small']
+        checks = self.report['workloads']['kv']['checks']['small']
+        valid = case['expected_stdout']
+        for bad in (None, '', {}, {'bytes': 2}, {'sha256': valid['sha256']},
+                    {**valid, 'bytes': True}, {**valid, 'bytes': -1}, {**valid, 'bytes': 0},
+                    {**valid, 'sha256': 'x' * 64}, {**valid, 'sha256': 'a' * 63}, {**valid, 'extra': 1}):
+            case['expected_stdout'] = bad
+            for check in checks.values():
+                check['stdout'] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'kv/small:'):
+                competitor_summary.require_complete(self.report)
+        case['expected_stdout'] = valid
+        for check in checks.values():
+            check['stdout'] = valid
+        for bad in ({**valid, 'sha256': '0' * 64}, {**valid, 'bytes': 3}, {**valid, 'bytes': 2.0}):
+            with mock.patch.dict(checks['go'], {'stdout': bad}), self.assertRaisesRegex(ValueError, 'kv/small/go'):
+                competitor_summary.require_complete(self.report)
+        del checks['go']['stdout']
+        with self.assertRaisesRegex(ValueError, 'kv/small/go'):
             competitor_summary.require_complete(self.report)
 
     def test_kv_report_checks_evidence_even_when_ports_agree(self):

@@ -79,9 +79,16 @@ class Case:
     # None skips filesystem validation. An empty tuple requires an empty directory.
     final_files: tuple | None = None
 
+    def stdout_record(self, data):
+        # The largest KV batch prints about 16 MiB per engine. Store a fingerprint
+        # only after check_outcome has compared the actual bytes with the oracle.
+        if self.final_files is not None:
+            return {'bytes': len(data), 'sha256': digest(data)}
+        return data.decode('ascii')
+
     def metadata(self):
         found = {'bytes': len(self.data), 'sha256': digest(self.data),
-                 'expected_stdout': self.stdout.decode('ascii'), 'expected_status': self.status}
+                 'expected_stdout': self.stdout_record(self.stdout), 'expected_status': self.status}
         if self.stderr is not None: found['expected_stderr'] = self.stderr.decode('ascii')
         if self.args: found['args'] = list(self.args)
         if self.files: found['files'] = {name: digest(content) for name, content in self.files}
@@ -1011,7 +1018,7 @@ def execute(dest, key, case, tools):
     else:
         status, stdout = run.returncode, run.stdout
     check_outcome(case, status, stdout, key)
-    result = {'status': status, 'stdout': stdout.decode('ascii')}
+    result = {'status': status, 'stdout': case.stdout_record(stdout)}
     if case.stderr is not None:
         if run.stderr != case.stderr:
             raise ValueError(f'{key}/{case.name}: expected stderr {case.stderr!r}, got {run.stderr[:400]!r}')
@@ -1262,7 +1269,7 @@ def run(phase, dest, samples, workloads=None):
                         args.append('--')
                     result = run_case(args, case)
                     check_outcome(case, result.returncode, result.stdout, 'interpreter')
-                    interpreter_checks[case.name] = {'status': result.returncode, 'stdout': result.stdout.decode('ascii')}
+                    interpreter_checks[case.name] = {'status': result.returncode, 'stdout': case.stdout_record(result.stdout)}
                     if case.final_files is not None:
                         interpreter_checks[case.name]['final_files'] = check_files(case, result, 'interpreter')
             report['workloads'][workload] = {'commands': commands, 'checks': checks, 'interpreter': interpreter_checks,

@@ -589,7 +589,9 @@ log-summary, config-check and KV ports, application sources, oracles and
 benchmark driver. Config check uses the same stdin corpus as the Crank
 tests. A missing case, diagnostic mismatch or incomplete Wasm read
 fails the comparison. KV compares final file digests as well as stdout
-and exit status. Each launch starts in a fresh directory. Fixture writes
+and exit status. The runner compares KV stdout byte for byte before
+recording its length and SHA-256 digest in both the validation and timing
+reports. Each launch starts in a fresh directory. Fixture writes
 and final checks happen outside the timed interval. The interpreter checks
 a representative subset.
 Manual runs and pushes to `bench/**` also measure the config arena and
