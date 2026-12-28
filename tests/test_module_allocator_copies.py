@@ -1,0 +1,88 @@
+"""Allocator effects through a closure template depend on a helper in the provider."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from crank_lang.incremental import program_join
+from crank_lang.incremental.module_store import ModuleStore
+
+PROVIDER = """pub fn apply(x: i32, f: ref fn(i32) -> i32) -> i32 {
+    return f(adjust(x)) + 1
+}
+
+pub fn adjust(x: i32) -> i32 {
+    print(x)
+    return x
+}
+"""
+ALLOCATING = PROVIDER.replace("return x", "let heap = system_allocator()\n    return x")
+CALLER = """import provider.{apply}
+
+pub fn invoke() -> i32 {
+    let factor: i32 = 10
+    return apply(4, fn [copy factor](value) { return value * factor })
+}
+"""
+MAIN = """import caller.{invoke}
+
+fn main() {
+    let heap = system_allocator()
+    print(invoke())
+}
+"""
+
+
+class ModuleAllocatorCopies(TestCase):
+    def test_check_only_keeps_effects_through_plain_scalar_calls(self):
+        with TemporaryDirectory() as folder:
+            main, caller, provider = (Path(folder) / f"{name}.crk" for name in ("main", "caller", "provider"))
+            main.write_text(MAIN)
+            caller.write_text("import provider.{adjust}\npub fn invoke() -> i32 { return adjust(4) }\n")
+            store = ModuleStore(main)
+            for constructs in (False, True, False):
+                provider.write_text(ALLOCATING if constructs else PROVIDER)
+                result = store.check_modules()
+                self.assertEqual(result.modules, list(map(str, (provider, caller, main))))
+                module = store.modules[caller]
+                invoke = next(f for name, f in module.imported.items() if module.stable(name) == "invoke")
+                self.assertEqual(invoke.memory.constructs, {"system"} if constructs else set())
+
+    def test_imported_effects_and_local_capture_against_fresh_ir(self):
+        with TemporaryDirectory() as folder:
+            main, caller, provider = (Path(folder) / f"{name}.crk" for name in ("main", "caller", "provider"))
+            # The entry keeps provenance enabled throughout. Both versions of adjust
+            # print so that key policy and host use cannot trigger invalidation.
+            main.write_text(MAIN)
+            caller.write_text(CALLER)
+            store = ModuleStore(main)
+            program_join.keep(store)
+
+            def verify(*changed, constructs=()):
+                result = program_join.check_program(store)
+                self.assertEqual(result.diagnostics, [])
+                self.assertEqual(result.modules, list(map(str, changed)))
+                module = store.modules[caller]
+                invoke = next(f for name, f in module.imported.items() if module.stable(name) == "invoke")
+                self.assertEqual(invoke.memory.constructs, frozenset(constructs))
+                program_join.verify(store)
+
+            provider.write_text(PROVIDER)
+            verify(provider, caller, main)
+            provider.write_text(PROVIDER.replace("return x", "return x + 1"))
+            verify(provider)
+            provider.write_text(ALLOCATING)
+            verify(provider, caller, main, constructs=("system",))
+
+            caller.write_text(CALLER.replace("copy factor", "ref factor"))
+            verify(caller, constructs=("system",))
+            caller.write_text(CALLER.replace("copy factor", "copy missing"))
+            failed = store.check()
+            self.assertEqual([d.code for d in failed.diagnostics], ["E235"])
+            self.assertEqual(failed.diagnostics, ModuleStore(main).check().diagnostics)
+            caller.write_text(CALLER.replace("value * factor", "value + factor"))
+            verify(caller, constructs=("system",))
+            provider.write_text(PROVIDER)
+            verify(provider, caller, main)
+            caller.write_text(CALLER)
+            verify(caller)

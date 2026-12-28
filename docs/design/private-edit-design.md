@@ -172,7 +172,14 @@ comparator, missing capture and restored source. This probe covers those two
 paths only. It does not record every input to specialization.
 
 Whole-module checking compares imported facts via `facts_of` and rechecks
-the changed caller. Keep that behavior. Before reopening per-instance reuse,
+the changed caller. That comparison includes allocation roots, allocator
+construction and unknown foreign calls. Even a function with only scalar
+parameters and a scalar result can pass those effects on to its callers.
+`tests/test_module_allocator_copies.py` changes the helper behind an imported
+closure template, changes a local capture, breaks it and repairs it. It checks
+the joined IR against fresh lowering after each successful edit.
+
+Before reopening per-instance reuse,
 show how a single instance records both imported facts and caller inputs,
 including closure bodies, targets and captures. The [three-project measurements](../reports/private-edit-c-profile.md#three-project-check-after-377)
 identify the expensive edit but do not prove that a narrower cache is valid.

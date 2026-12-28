@@ -38,6 +38,12 @@ class ImportedFunction:
     starts_program: bool = False  # drop_calls.py: whether it can reach the start of another program
 
 
+def allocator_facts(summary):
+    """Effects propagated by arena provenance through a call, including calls inside a copy."""
+    return {"allocates_from": describe({(): summary.allocates_from})[0]["roots"],
+            "constructs": sorted(summary.constructs), "unknown_foreign": summary.unknown_foreign}
+
+
 def borrow_facts(origins, summary, slabs, ids, clears, projections=(), apart=()):
     """What a caller must know about memory that the function returns, stores, releases or clears, as plain data."""
     atoms = lambda held: describe({(): held})[0]["roots"]
@@ -142,8 +148,7 @@ class ModuleFacts:
     def _function_effects(self, name):
         summary = self.provenance.summaries[name]
         return {**self._observable([name]), "key_policy": bool(allowed_calls(self.ir, [name])),
-                "allocates_from": describe({(): summary.allocates_from})[0]["roots"],
-                "constructs": sorted(summary.constructs), "unknown_foreign": summary.unknown_foreign}
+                **allocator_facts(summary)}
 
     def _observable(self, names):
         """What running these functions may do. The reasons name private functions, so they are left out."""
