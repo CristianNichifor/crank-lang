@@ -59,8 +59,8 @@ class PacketProgramTests(unittest.TestCase):
         cls.folder = Path(temp.name)
         cls.ir = checked(PROGRAM)
 
-    def compare(self, command):
-        for label, wire, status, output in vectors():
+    def compare(self, command, extra=()):
+        for label, wire, status, output in (*vectors(), *extra):
             with self.subTest(case=label, program=command[0]):
                 result = subprocess.run(command, input=wire, capture_output=True, timeout=30)
                 self.assertEqual((result.returncode, result.stdout), (status, output),
@@ -74,6 +74,30 @@ class PacketProgramTests(unittest.TestCase):
         folder = self.folder / 'native'
         build_clang(self.ir, folder, target='native', optimize=True, native_artifact='exe')
         self.compare([folder / host_target().program_name])
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang required for the native callback example')
+    def test_synchronous_frame_visitor_stops_at_first_failure(self):
+        example = ROOT / 'examples/native-c-packets'
+        obj = self.folder / 'frames.o'
+        pic = [] if sys.platform == 'win32' else ['-fPIC']
+        subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *pic,
+                        '-c', example / 'frames.c', '-o', obj], check=True, timeout=30)
+        ir = checked(example / 'main.crk')
+        # A checksum rejection from Crank must stop C before it parses another
+        # header. A later framing error must also suppress all partial output.
+        bad = bytes.fromhex('01 00 00 02')
+        extra = [
+            ('rejected then invalid', bad + bytes.fromhex('04 00 00'), 1, b'checksum mismatch\n'),
+            ('rejected then valid', bad + frame(2, b'x'), 1, b'checksum mismatch\n'),
+            ('late truncation', frame(1, b'x') * 512 + b'\x02', 1, b'truncated frame\n'),
+            valid_case('shared state', [(i % 3 + 1, bytes([i % 256])) for i in range(1025)]),
+        ]
+        for optimize in (False, True):
+            with self.subTest(optimize=optimize):
+                folder = self.folder / ('visitor-release' if optimize else 'visitor-debug')
+                build_clang(ir, folder, target='native', optimize=optimize,
+                            native_artifact='exe', foreign_objects=[obj])
+                self.compare([folder / host_target().program_name], extra)
 
     @unittest.skipUnless(shutil.which('clang') and shutil.which('node'), 'Clang and Node required')
     def test_clang_wasm(self):
