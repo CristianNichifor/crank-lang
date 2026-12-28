@@ -148,6 +148,43 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(installed, [["42"], ["46"]])  # never the program of the state between
 
     @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
+    def test_selected_runtime_header_rebuilds_without_a_source_edit(self):
+        runtime = self.folder / "runtime"
+        shutil.copytree(backend.runtime_files.ROOT, runtime)
+        header = runtime / "c_runtime.h"
+        original = header.read_bytes()
+        options = ("--scalar", "--build-facts")
+        watch = Script(self.entry, self.out, [], *options, incremental=True)
+        facts = self.out / "build.json"
+
+        def build(number, changed):
+            watch.round(number, changed)
+            report = watch.rounds[-1]
+            self.assertEqual((report.status, report.incremental), (0, True), report.errors)
+            self.assertEqual(printed(self.out), ["42"])
+            self.assertEqual(json.loads(facts.read_text())["inputs"]["runtime:c_runtime.h"], digest_file(header))
+            return (self.out / "module.c").read_bytes()
+
+        with mock.patch.object(backend.runtime_files, "ROOT", runtime):
+            initial = build(1, set())
+            header.write_bytes(original + b"\n/* changed runtime */\n")
+            changed = build(2, watch.wait())
+            self.assertEqual(watch.rounds[-1].changed, [header.name])
+            self.assertNotEqual(initial, changed)
+            self.assertIn(b"changed runtime", changed)
+            previous = facts.read_bytes()
+            header.unlink()
+            watch.round(3, watch.wait())
+            self.assertEqual(watch.rounds[-1].status, 1)
+            self.assertIn(header.name, watch.rounds[-1].errors)
+            self.assertEqual(printed(self.out), ["42"])
+            self.assertEqual(facts.read_bytes(), previous)
+            self.assertEqual((self.out / "module.c").read_bytes(), changed)
+            header.write_bytes(original)
+            self.assertEqual(build(4, watch.wait()), initial)
+        self.compare(*options)
+
+    @unittest.skipUnless(sys.platform == "linux", "the incremental compiler is experimental on Linux")
     def test_incremental_rounds_reuse_c_and_recover_from_source_and_link_errors(self):
         self.save("main.crk", MAIN + "fn spare() -> i32 { return 7 }\n")
         lib = self.folder / "lib.crk"

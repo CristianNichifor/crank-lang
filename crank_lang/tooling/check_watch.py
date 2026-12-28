@@ -93,12 +93,12 @@ class Files:
         for path, (seen, held) in self.held.items():
             if held is not None and held[0] == "file" and stamp(path) != seen: self.held[path] = UNKNOWN_STAMP, ("unknown",)
 
-    def changed(self, read=False):
-        """{path: (stamp, content)} of what is no longer as it was. With read, equal stamps are not believed."""
+    def changed(self, read=False, *, verify=()):
+        """{path: (stamp, content)} of what is no longer as it was. Reread verify paths even at equal stamps, or all paths with read."""
         found = {}
         for path, held in self.held.items():
             seen = stamp(path)
-            if seen == held[0] and (not read or seen is None): continue
+            if seen == held[0] and (seen is None or not read and path not in verify): continue
             now = seen, content(path, seen)
             if now[1] != held[1] or self.any_save and seen != held[0] and now[1][0] == "file": found[path] = now
             elif seen != held[0]: self.held[path] = now

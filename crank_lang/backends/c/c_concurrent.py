@@ -9,9 +9,7 @@ and c_runtime.h has the atomics that pooled tasks need.
 The edits apply after those of c_memory_limit.py, and each anchor must occur
 exactly once. Wasm memory is not shared, so Wasm keeps the plain code.
 """
-from pathlib import Path
-
-RUNTIME = Path(__file__).parents[3] / "runtime/c"
+from crank_lang.backends.c import runtime_files
 
 
 def replace_once(name, text, old, new):
@@ -100,7 +98,7 @@ def concurrent_arena_runtime(text, memory_limit):
     text = wasm_only(name, text, "typedef struct { unsigned char *backing;", "/* Every arena token is live")
     inline = "static inline __attribute__((always_inline, unused)) "
     text = wasm_only(name, text, inline + "uni_arena_slot *uni_arena_lookup(", "#ifndef UNI_REGION_ONLY\n#ifdef __wasm__\n",
-                     (RUNTIME / "c_arena_slots_runtime.h").read_text())
+                     runtime_files.read("c_arena_slots_runtime.h"))
     text = wasm_only(name, text, "#ifndef UNI_REGION_ONLY\n" + unused + "uni_u64 uni_arena_create(",
                      inline + "void *uni_arena_allocate(")
     if memory_limit:

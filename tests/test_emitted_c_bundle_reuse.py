@@ -333,10 +333,10 @@ class BundleReuseTests(unittest.TestCase):
     def test_backend_data_covers_every_header_the_backend_reads(self):
         import re
         from crank_lang.backends.c import emitted_c
-        names = set(re.findall(r'"runtime/c/([\w.]+\.h)"\)\.read_text',
-                               (ROOT / "crank_lang/backends/c/backend.py").read_text()))
-        names.discard('module.imports.h')  # generated beside the output, not backend data
-        self.assertTrue(names)
+        sources = (ROOT / 'crank_lang/backends/c').glob('*.py')
+        names = {name for path in sources for name in re.findall(
+            r'(?:runtime_files\.read|runtime_text)\("([\w.]+\.h)"\)', path.read_text())}
+        self.assertLessEqual({'c_runtime.h', 'c_stack_watch.h', 'c_arena_slots_runtime.h'}, names)
         self.assertLessEqual(names, {name for name, _ in emitted_c._backend_data()})
 
 
