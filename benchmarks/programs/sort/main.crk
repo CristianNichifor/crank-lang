@@ -25,26 +25,26 @@ fn parse(data: []u8, values: mut Buffer(u32)) -> Error!void {
     mut pos: usize = 0
     mut at: usize = 0
     while pos < data.len {
-        let start = pos
-        mut n: u64 = 0
-        while pos < data.len {
-            // One range test handles both bounds. Bytes below '0' wrap
-            // above nine, and only LF may terminate the current number.
-            let byte = data[pos]
-            let digit = int.wrapping_sub(byte, '0')
-            if digit > 9 {
-                if byte != 10 { fail Error.Failed }
-                break
-            }
-            if pos - start == 10 { fail Error.Failed }
+        // Require one digit before looking for LF. A one-digit piece
+        // needs no multiply and an empty piece fails here.
+        let first = int.wrapping_sub(data[pos], '0')
+        if first > 9 { fail Error.Failed }
+        mut n = first as u64
+        // The input is at most 64 MiB. The digit limit, the position
+        // one past EOF and the record count all fit in usize.
+        let limit = int.wrapping_add(pos, 10)
+        pos = int.wrapping_add(pos, 1)
+        while pos < data.len and data[pos] != '\n' {
+            let digit = int.wrapping_sub(data[pos], '0')
+            if digit > 9 or pos == limit { fail Error.Failed }
             // Ten decimal digits fit in u64, including 9999999999.
             n = int.wrapping_add(int.wrapping_mul(n, 10), digit as u64)
-            pos += 1
+            pos = int.wrapping_add(pos, 1)
         }
-        if pos == start or n > 4294967295 { fail Error.Failed }
+        if n > 4294967295 { fail Error.Failed }
         values[at] = n as u32
-        at += 1
-        pos += 1
+        at = int.wrapping_add(at, 1)
+        pos = int.wrapping_add(pos, 1)
     }
 }
 
@@ -112,4 +112,22 @@ fn main(host: Host) -> Error!i32 {
         if status != 0 { fail Error.Failed }
     }
     return 0
+}
+
+test "decimal pieces allow a final unterminated digit and reject blank or overlong pieces" {
+    mut heap = system_allocator()
+    mut values = try buffer(u32, mut heap, 5)
+    try parse("0\n9\n0000000007\n4294967295\n1", mut values)
+    assert_equal(values[0], 0)
+    assert_equal(values[1], 9)
+    assert_equal(values[2], 7)
+    assert_equal(values[3], 4294967295)
+    assert_equal(values[4], 1)
+    for line in [7]str { "\n", "1\n\n", "/\n", "0:", "1\r\n", "00000000000", "4294967296\n" } {
+        parse(view(line), mut values) catch |why| {
+            assert_equal(error_name(why), "Error.Failed")
+            continue
+        }
+        assert(false)
+    }
 }
