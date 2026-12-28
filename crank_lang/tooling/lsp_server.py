@@ -1262,6 +1262,15 @@ class Server:
             except (OSError, RuntimeError, ValueError):
                 # Leave unreadable roots and symlink loops to ordinary discovery.
                 return False
+        for match in _IMPORT_LIST.finditer(source):
+            module = match[1]
+            if module.rsplit(".", 1)[-1] != stem:
+                continue
+            try:
+                if str(resolve_import(path, module).resolve()) == declaring_file:
+                    return True
+            except (Fault, OSError, RuntimeError, ValueError):
+                return False
         return False
 
     def _workspace_analyses(self, analysis, declaring_file, name, *, references_from=None):

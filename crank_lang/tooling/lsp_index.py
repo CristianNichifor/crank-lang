@@ -268,6 +268,11 @@ class SiblingStore(BufferStore):
         self.files.extend(paths)
         self.numbers.update({path: number for number, path in enumerate(paths, 1)})
         self.modules = modules
+        # Borrow immutable source records alongside the modules. read_file
+        # still hashes current bytes, but unchanged files need no decoding
+        # or word scan. Buffer and disk newline handling must stay distinct.
+        self.held = {path: sibling.held[path] for path in shared}
+        self.from_buffers = sibling.from_buffers.intersection(shared)
         self.tasks = sibling.tasks.intersection(shared)
         if promoted is None:
             self.checked_names = sibling.checked_names
