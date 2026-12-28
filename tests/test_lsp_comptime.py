@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from crank_lang.frontend.lockfile import lock_command
 from crank_lang.tooling.lsp_server import LineIndex, Server
 
 
@@ -62,3 +63,24 @@ class ComptimeActionTests(unittest.TestCase):
         source = ("fn keep(comptime T: Type, x: T) -> T { return x }\n"
                   "fn main() { let x = 1 print(keep( i32 ,\tx )) }\n")
         self.rewrite(source, "keep( i32 ,\tx )", " i32 ,\t")
+
+    def test_selected_import_uses_unsaved_declaration(self):
+        library = self.file.with_name("library.crk")
+        library.write_text("pub fn keep(comptime T: Type, x: T) -> T { print(x) return x }\n")
+        edited = "pub fn keep(comptime T: Type, x: T) -> T { return x }\n"
+        self.server.handle({"method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": library.as_uri(), "text": edited}}})
+        source = "import library.{keep}\nfn main() { let x = 1 print(keep(i32, x)) }\n"
+        self.rewrite(source, "keep(i32, x)", "i32, ", cursor=True)
+        self.assertEqual(self.server.documents[str(library)], edited)
+
+    def test_qualified_import_keeps_alias_and_same_named_local(self):
+        root = self.file.parent
+        (root / "lib").mkdir()
+        (root / "crank.toml").write_text('[collections]\nlib = "lib"\n')
+        (root / "lib/values.crk").write_text("pub fn keep(comptime T: Type, x: T) -> T { return x }\n")
+        self.assertEqual(lock_command(root, out=lambda _: None), 0)
+        source = ('import "lib:values" as chosen\n'
+                  'fn keep(comptime T: Type, x: T) -> T { print(x) return x }\n'
+                  'fn main() { let x = 1 print(chosen.keep(i32, x), keep(i32, x)) }\n')
+        self.rewrite(source, "chosen.keep(i32, x)", "i32, ")

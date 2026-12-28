@@ -58,10 +58,10 @@ class ComptimeRefusalTests(unittest.TestCase):
         self.refused("fn inspect(comptime T: Type, x: ref T) -> T { return x }\n"
                      "fn main() { let x = 1 print(inspect(i32, ref x)) }\n", "inspect(i32,")
 
-    def test_effects_and_imported_declarations(self):
+    def test_effects_in_local_and_imported_declarations(self):
         self.refused(KEEP.replace("return x", "print(x) return x") + RUN + MAIN)
         self.refused("fn log_call() { print(1) }\n" + KEEP.replace("return x", "log_call() return x") + RUN + MAIN)
-        self.file.with_name("library.crk").write_text("pub " + KEEP)
+        self.file.with_name("library.crk").write_text("pub " + KEEP.replace("return x", "print(x) return x"))
         self.refused("import library.{keep}\n" + RUN + MAIN)
 
     def test_comments_and_multiline_arguments(self):

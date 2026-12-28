@@ -138,8 +138,13 @@ fn main() { print(run(7)) }
 7
 ```
 
-The action handles a direct call to a generic function in the same file
-from a non-generic function. Each explicit numeric or boolean type must
+The caller must be a non-generic function. The generic function can be
+local, selected with `import library.{keep}`, or called through a module
+name or alias. For example, `chosen.keep(i32, x)` becomes
+`chosen.keep(x)`. The editor checks that both calls resolve to the same
+source declaration and edits only the caller.
+
+Each explicit numeric or boolean type must
 follow directly from a named scalar argument. The call must fit on one
 line and contain no comments. The editor checks the proposed edit in
 memory and compares the specialization, argument bindings, result type
