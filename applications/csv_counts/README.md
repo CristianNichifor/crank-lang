@@ -1,7 +1,7 @@
 # Count CSV records by column
 
 Pipe a headerless CSV stream into `csv_counts`. Each output row gives a key and
-its record count, ordered by the decoded UTF-8 bytes of the key. Keys are
+its record count. The default order follows the decoded UTF-8 bytes of the key. Keys are
 case-sensitive. Empty keys count. Unless you pass `--header`, a header counts as data.
 
 ```sh
@@ -106,6 +106,28 @@ digits and represent a positive count at most 18446744073709551615. Leading
 zeros are allowed. A row with extra fields fails the width check before the
 count is parsed. The sum for each key must also fit in a `u64`.
 
+## Report the most frequent keys
+
+Use `--top N` to print up to N rows, highest count first. Ties use
+ascending decoded key bytes, including ties at the cutoff. N takes
+decimal digits from 0 through 4294967295. Leading zeros are allowed.
+The option can appear once, before or after grouping options or `--merge`.
+
+```sh
+printf 'city,id\nwest,1\neast,2\nnorth,3\nwest,4\n' |
+    outputs/csv_counts/program --header city --top 2
+```
+
+```text
+west,2
+east,1
+```
+
+For a combined ranking, keep each input report complete and use
+`--merge --top N` on their concatenation. Truncating the reports first
+can discard the eventual winner. `--top 0` checks the entire input and
+writes no rows. The same key, count and record limits apply for every N.
+
 ## Streaming limits
 
 The program reads at most 1 KiB at a time through the standard input grant.
@@ -120,6 +142,10 @@ and a duplicate flag. The map holds up to 1,024 distinct keys and a
 64-bit unsigned count per key. A repeat at
 capacity still increments its count. The sort copies at most 256 KiB of key
 bytes and one offset pair and count per distinct key.
+After counting, a positive limit of at most half the number of keys uses
+a fixed-capacity priority queue with room for N counts and 256-byte keys.
+Only its N survivors need output storage. Larger limits sort all keys
+and emit the requested prefix. No allocation scales with an oversized N.
 
 A short read preserves the parser state. At EOF the program finishes the
 last record, sorts, then writes one row at a time through the standard
