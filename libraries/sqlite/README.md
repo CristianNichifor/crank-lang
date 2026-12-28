@@ -12,7 +12,7 @@ The declared version is package metadata. The store uses SQLite strict tables.
 | Native host | Build prerequisite | File hashed in the build receipt | Runtime library |
 | --- | --- | --- | --- |
 | Linux | SQLite development files, e.g. `libsqlite3-dev` on Debian and Ubuntu | Shared object selected through `libsqlite3.so` | `libsqlite3.so.0` |
-| macOS | Active macOS SDK and Clang | SDK stub `usr/lib/libsqlite3.tbd` | `/usr/lib/libsqlite3.0.dylib` |
+| macOS | Active macOS SDK and Clang | SDK stub `usr/lib/libsqlite3.tbd` | `/usr/lib/libsqlite3.dylib` |
 
 On macOS select the SDK with `SDKROOT` or let Crank query `xcrun`. If a build reports
 E824, check the selected SDK for the stub and the expected install name. The system

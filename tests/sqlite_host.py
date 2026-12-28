@@ -35,7 +35,7 @@ def verify_sqlite_link(output, library):
     """Both receipts describe the exact Linux shared object or macOS SDK stub."""
     [entry] = json.loads((output / "build.json").read_text())["c_inputs"]
     [record] = json.loads((output / "module.native.json").read_text())["link_libraries"]
-    soname = "libsqlite3.0.dylib" if sys.platform == "darwin" else "libsqlite3.so.0"
+    soname = "libsqlite3.dylib" if sys.platform == "darwin" else "libsqlite3.so.0"
     digest = sha256(library.read_bytes()).hexdigest()
     if (entry["kind"], entry["library"], entry["name"], entry["soname"], entry["sha256"]) != (
             "system", "sqlite", "sqlite3", soname, digest):

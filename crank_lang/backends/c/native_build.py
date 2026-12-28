@@ -1187,6 +1187,7 @@ def c_input_systems(libraries, compiler, watched=None, search=()):
             wanted = f"{library.name} wants {' or '.join(item.soname) or 'libc'}"
             if item.name not in found:
                 if darwin:
+                    path = item.name
                     try:
                         if sdk_lib is None:
                             sdk_lib = macos_sdk() / "usr/lib"
@@ -1194,7 +1195,7 @@ def c_input_systems(libraries, compiler, watched=None, search=()):
                         resolved = path.resolve(strict=True)
                         data = resolved.read_bytes()
                     except (ValueError, OSError, RuntimeError) as error:
-                        raise Fault("E824", f"cannot read macOS SDK stub for {item.name}: {error}. {wanted}", library.token,
+                        raise Fault("E824", f"cannot read macOS SDK stub for {path}: {error}. {wanted}", library.token,
                                     "Check the selected macOS SDK and SDKROOT.") from None
                     soname = None if item.name == "c" else macos_stub_soname(data)
                 else:

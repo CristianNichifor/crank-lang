@@ -3703,7 +3703,7 @@ license = "MIT"
   and requires its ELF SONAME in `soname`. On macOS the build opens
   `usr/lib/libNAME.tbd` in the active SDK selected by an absolute `SDKROOT` or
   `xcrun`. The main stub must name one dylib under `/usr/lib`. Its basename,
-  for example `libsqlite3.0.dylib`, must be in `soname`. One manifest may list
+  for example `libsqlite3.dylib`, must be in `soname`. One manifest may list
   both host names. The linker receives the exact shared object or SDK stub.
   A missing file, unreadable stub or name mismatch is **E824**. A static
   archive cannot substitute for a system library. The special name `c` stands

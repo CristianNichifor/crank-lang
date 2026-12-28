@@ -19,7 +19,7 @@ SQLITE = ROOT / "libraries/sqlite"
 STUB = b"""--- !tapi-tbd
 tbd-version: 4
 targets: [ arm64-macos, x86_64-macos ]
-install-name: '/usr/lib/libsqlite3.0.dylib'
+install-name: '/usr/lib/libsqlite3.dylib'
 ...
 """
 
@@ -37,7 +37,7 @@ class MacOSInputs(unittest.TestCase):
 
     def test_both_apps_pin_the_dual_host_collection(self):
         system, = self.sqlite.inputs.systems
-        self.assertEqual(set(system.soname), {"libsqlite3.so.0", "libsqlite3.0.dylib"})
+        self.assertEqual(set(system.soname), {"libsqlite3.so.0", "libsqlite3.dylib"})
         for app in ("sqlite_store", "doc_site/index"):
             locked = read_lock(ROOT / "applications" / app / "crank.lock")["sqlite"]
             self.assertEqual(locked["files"]["api.crk"], bytes_digest((SQLITE / "api.crk").read_bytes()))
@@ -56,10 +56,10 @@ class MacOSInputs(unittest.TestCase):
         parse = native_build.macos_stub_soname
         embedded = b"--- !tapi-tbd-v3\ninstall-name: /usr/lib/libother.1.dylib\n...\n"
         self.assertEqual(parse(embedded), "libother.1.dylib")
-        self.assertEqual(parse(STUB + embedded), "libsqlite3.0.dylib")
-        names = [{"name": "/usr/lib/libsqlite3.0.dylib"}]
+        self.assertEqual(parse(STUB + embedded), "libsqlite3.dylib")
+        names = [{"name": "/usr/lib/libsqlite3.dylib"}]
         doc = {"tapi_tbd_version": 5, "main_library": {"install_names": names}}
-        self.assertEqual(parse(json.dumps(doc).encode()), "libsqlite3.0.dylib")
+        self.assertEqual(parse(json.dumps(doc).encode()), "libsqlite3.dylib")
         names.append({"name": "/usr/lib/libsqlite3.1.dylib"})
         self.assertIsNone(parse(json.dumps(doc).encode()))
 
@@ -70,7 +70,7 @@ class MacOSInputs(unittest.TestCase):
             inputs = native_build.c_input_systems([self.sqlite, other], "clang")
             query.assert_not_called()
         record, = inputs
-        self.assertEqual(record["soname"], "libsqlite3.0.dylib")
+        self.assertEqual(record["soname"], "libsqlite3.dylib")
         self.assertEqual(record["sha256"], sha256(STUB).hexdigest())
         self.assertEqual([owner["library"] for owner in record["libraries"]], ["sqlite", "second"])
         self.assertEqual(native_build.MACHO.library_options(inputs), [str(self.stub)])
@@ -79,8 +79,14 @@ class MacOSInputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed during build"):
             native_build.verify_foreign_inputs(inputs)
 
+    def test_missing_sdk_library_directory_names_the_requested_stub(self):
+        self.stub.parent.rmdir()
+        with self.assertRaises(Fault) as caught:
+            native_build.c_input_systems([self.sqlite], "clang")
+        self.assertIn("libsqlite3.tbd", caught.exception.diagnostic.message)
+
     def test_missing_and_incompatible_sdk_stubs_are_build_errors(self):
-        for data in (None, b"unreadable as a stub", STUB.replace(b".0.dylib", b".1.dylib")):
+        for data in (None, b"unreadable as a stub", STUB.replace(b".dylib", b".1.dylib")):
             with self.subTest(data=data):
                 if data is not None:
                     self.stub.write_bytes(data)
@@ -89,4 +95,4 @@ class MacOSInputs(unittest.TestCase):
                 error = caught.exception.diagnostic
                 self.assertEqual(error.code, "E824")
                 self.assertIn("libsqlite3.tbd", error.message)
-                self.assertIn("libsqlite3.0.dylib", error.message)
+                self.assertIn("libsqlite3.dylib", error.message)
