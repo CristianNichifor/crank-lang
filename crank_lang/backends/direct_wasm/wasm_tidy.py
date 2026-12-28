@@ -1,7 +1,7 @@
 """Last cleanup of a function body in a module without debug data.
 
 tidy() removes what the other passes and the emitter leave behind and never
-adds an instruction. No load, store, call, comparison of a check or trap that
+increases the instruction count. No load, store, call or trap that
 can run is removed or moved:
 - instructions behind an unconditional branch, return or unreachable, up to
   the end or else that closes their region;
@@ -10,6 +10,7 @@ can run is removed or moved:
   products with one, a u32 widened only to be compared with a constant, a
   local read back directly behind its write and values pushed only to be
   dropped;
+- two inclusive unsigned bounds on one local, combined into a single test;
 - writes of a local that no instruction reads.
 
 It then drops unused locals and groups the others by type, since
@@ -37,6 +38,7 @@ _WRAP, _EXTEND_S, _EXTEND_U = 0xa7, 0xac, 0xad
 _ZERO = (b'\x41\x00', b'\x42\x00')
 _ONE = (b'\x41\x01', b'\x42\x01')
 _I32_MUL, _I64_MUL = 0x6c, 0x7e
+_I32_LE_U, _I32_GE_U, _I32_SUB = 0x4d, 0x4f, 0x6b
 # i64 comparisons without a sign and what they are for i32: ne, lt, gt, le and ge.
 _INDEX_TESTS = {0x52: 0x47, 0x54: 0x49, 0x56: 0x4b, 0x58: 0x4d, 0x5a: 0x4f}
 _EQUAL_ZERO = {0x46: _I32_EQZ, 0x51: _I64_EQZ}
@@ -186,14 +188,37 @@ def _drop_fallthrough(instructions, results, arity):
     return instructions, freed
 
 
+def _fold_interval(out):
+    """Fold x >= lo and x <= hi immediately before its closing end.
+
+    With 0 <= lo <= hi, unsigned (x - lo) <= hi - lo also rejects x below
+    lo: the wrapped difference then exceeds hi - lo. Keep the initial read
+    or tee. Only a read of that same local may disappear in the true arm.
+    """
+    if out[-2][0] != ELSE or out[-3][0] != _I32_LE_U:
+        return False
+    first, lower, ge, branch, second, upper, le = out[-9:-2]
+    if (first[0] not in (LOCAL_GET, LOCAL_TEE) or lower[0] != _I32_CONST
+            or ge[0] != _I32_GE_U or branch[2] != b'\x04\x7f'
+            or second[0] != LOCAL_GET or second[1] != first[1] or upper[0] != _I32_CONST):
+        return False
+    low, high = _signed_leb(lower[2]), _signed_leb(upper[2])
+    if not 0 <= low <= high:
+        return False
+    out[-7:] = [_op(_I32_SUB), [_I32_CONST, None, const(high - low, 'i32')], le]
+    return True
+
+
 def _fold(instructions):
-    """instructions with adjacent pairs and triples replaced by shorter ones.
+    """instructions with adjacent sequences replaced by shorter ones.
     A label is an instruction of its own, so none can stand between them."""
     read = {item[1] for item in instructions if item[0] == LOCAL_GET}
     out, last = [], len(instructions) - 1
     for at, item in enumerate(instructions):
         op, immediate, _ = item
         if op not in _FOLDED:
+            if op == END and len(out) >= 9 and out[-1][2] == _ZERO[0] and _fold_interval(out):
+                continue
             if op == LOCAL_GET and out and out[-1][0] == LOCAL_SET and out[-1][1] == immediate:
                 out[-1] = [LOCAL_TEE, immediate, bytes((LOCAL_TEE,)) + out[-1][2][1:]]
                 continue
