@@ -152,6 +152,13 @@ The wrapper and the linked C implementation must establish the memory contract.
    its own partial state. Provider callbacks cannot reenter the instance.
    Traps have no cleanup guarantee.
 
+Two native wrappers illustrate how the release obligation depends on what C retains.
+
+| Wrapper | Who releases the storage | When C may call back | Ordinary failure |
+| --- | --- | --- | --- |
+| [SQLite `bind_blob`](../../libraries/sqlite/api.crk#L125) | The caller keeps its input. SQLite takes a separate copy allocated with `sqlite3_malloc`. | SQLite calls `sqlite_release_blob` on the same thread to free the copy during replacement, clearing or finalization. | If binding fails, SQLite still releases the copy. The wrapper must never free it again. |
+| [`registered` test wrapper](../../tests/native-c-interop/cleanup.crk#L55) | Crank owns the local array. [C](../../tests/native-c-interop/cleanup.c#L28) borrows one byte and stores the callback. | `apply_byte` calls `increment` synchronously while the registration is live. | On return or a propagated error, `defer unregister_byte()` clears both pointers before the array leaves scope. |
+
 ## Calling Crank from C and other languages
 
 `export extern "C" fn` with a body is the opposite direction. No shim is needed:
