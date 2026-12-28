@@ -111,7 +111,7 @@ fn all_refused(parts: []u8, line: bool, why: str) {
 test "wrong commands are refused" {
     let usage = error_message(commands.Error.Usage)
     all_refused("|f|f\x00|f\x00get\x00|f\x00list\x00k\x00|f\x00set\x00k\x00|f\x00set\x00k\x00v\x00w\x00|f\x00Get\x00k\x00", false, usage)
-    all_refused("|get|set k|list| get k", true, error_message(commands.Error.BadLine))
+    all_refused("|g|ge|get|getxk|set|set k|setxk v|Get k|dele|delete|list| get k", true, error_message(commands.Error.BadLine))
     all_refused("get |get a b|set  v|delete a\tb", true, error_message(commands.Error.BadKey))
     assert_equal(refusal([5]u8 { 'g', 'e', 't', ' ', 255 }, true), error_message(commands.Error.BadKey))
 }
