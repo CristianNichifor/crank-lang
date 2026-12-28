@@ -1,0 +1,122 @@
+"""Registry previews select and verify the same release as a real local add."""
+from contextlib import chdir, redirect_stdout
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from crank_lang.frontend.lockfile import bytes_digest, read_lock
+from crank_lang.tooling import registry
+
+CRANK = Path(__file__).resolve().parents[1] / "crank"
+
+
+class RegistryPreviewTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.store = self.root / "shared releases"
+        self.lib = self.root / "library"
+        self.app = self.root / "client"
+        self.app.mkdir()
+        self.lib.mkdir()
+        self.source = self.lib / "numbers.crk"
+        self.source.write_bytes(b"pub fn value() -> i32 { return 7 }\n")
+        (self.lib / "crank.toml").write_text('[package]\nname = "math"\n')
+        self.config = self.app / "crank.toml"
+        self.config.write_bytes(b"# keep formatting\r\n")
+        self.lock = self.app / "crank.lock"
+        self.cache = self.app / ".crank-registry/math"
+        self.publish("1.0.0")
+
+    def publish(self, version, license_id="MIT"):
+        with chdir(self.lib), redirect_stdout(io.StringIO()):
+            registry.publish(self.store, version, license_id)
+
+    def state(self):
+        return {p.relative_to(self.root): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+                for p in self.root.rglob("*")}
+
+    def preview(self, *args, error=None):
+        before = self.state()
+        run = subprocess.run([sys.executable, CRANK, "add", "math", "--registry", self.store,
+                              "--version", "^1.0.0", "--dry-run", "--json", *args],
+                             cwd=self.app, capture_output=True, timeout=30)
+        self.assertEqual(self.state(), before)
+        self.assertEqual((run.returncode, run.stderr), (int(error is not None), b""), run.stdout)
+        report = json.loads(run.stdout)
+        self.assertEqual((report["schema"], report["schema_version"]), ("crank.add.preview", 1))
+        self.assertEqual(report["ok"], error is None, report)
+        if error:
+            self.assertEqual(report["status"], "error")
+            self.assertIn(error, " ".join(report["diagnostics"]))
+        return report
+
+    def apply_plan(self, report, *, update=False):
+        with chdir(self.app), redirect_stdout(io.StringIO()):
+            registry.add_registry("math", self.store, "^1.0.0", update=update)
+        pin = read_lock(self.lock)["math"]
+        self.assertEqual((pin["origin"], pin["tree"]), (report["origin"], report["tree"]))
+        self.assertEqual(report["manifest"]["after"], bytes_digest(self.config.read_bytes()))
+        self.assertEqual(report["lock"]["after"], bytes_digest(self.lock.read_bytes()))
+        self.assertEqual(pin["path"], ".crank-registry/math")
+
+    def test_select_reuse_and_explicit_replacement(self):
+        plan = self.preview()
+        self.assertEqual((plan["status"], plan["cache"], plan["origin"]),
+                         ("changed", "install", "registry+1.0.0#MIT"))
+        self.assertIsNone(plan["previous_origin"])
+        self.assertFalse(self.cache.parent.exists())
+        self.apply_plan(plan)
+        self.source.write_bytes(self.source.read_bytes().replace(b"7", b"8"))
+        self.publish("1.10.0", "Apache-2.0")
+        self.publish("1.2.0")
+        self.publish("2.0.0")
+        same = self.preview()
+        self.assertEqual((same["status"], same["cache"], same["origin"]), ("current", "reuse", plan["origin"]))
+        update = self.preview("--update")
+        self.assertEqual((update["cache"], update["origin"]), ("replace", "registry+1.10.0#Apache-2.0"))
+        self.assertEqual(update["previous_origin"], plan["origin"])
+        self.assertEqual(update["previous_tree"], plan["tree"])
+        change, = update["changes"]
+        self.assertEqual(change["path"], "numbers.crk")
+        self.assertEqual(change["after"], bytes_digest(self.source.read_bytes()))
+        self.apply_plan(update, update=True)
+        self.store.rename(self.root / "offline")
+        self.assertEqual(self.preview()["cache"], "reuse")
+
+    def test_restore_checks_metadata_and_locked_tree_without_creating_cache(self):
+        self.apply_plan(self.preview())
+        shutil.rmtree(self.cache.parent)
+        plan = self.preview()
+        self.assertEqual((plan["status"], plan["cache"], plan["changes"]), ("changed", "restore", []))
+        self.assertFalse(plan["lock"]["changed"])
+        self.assertFalse(plan["manifest"]["changed"])
+        record = self.store / "math/1.0.0/package.json"
+        record.write_bytes(record.read_bytes().replace(b"MIT", b"BSD"))
+        self.preview(error="metadata")
+        # A self-consistent replacement at the same version still differs from the lock.
+        self.store.rename(self.root / "original")
+        self.source.write_bytes(b"// replaced\n")
+        self.publish("1.0.0")
+        self.preview(error="differs from crank.lock")
+
+    def test_refuses_unverified_release_and_damaged_cache(self):
+        self.apply_plan(self.preview())
+        self.publish("1.1.0")
+        (self.store / "math/1.1.0/sources/numbers.crk").write_bytes(b"// changed\n")
+        self.preview("--update", error="digest mismatch")
+        (self.cache / "numbers.crk").write_bytes(b"// local edit\n")
+        self.preview(error="differs from crank.lock")
+        self.preview("--update", error="differs from crank.lock")
+
+    def test_remote_spellings_are_refused_before_lookup_without_echoing_credentials(self):
+        for location in ("https://user:secret@example.invalid/lib", "//secret/share", r"\\secret\share"):
+            with self.subTest(location=location), patch.object(Path, "resolve", side_effect=AssertionError):
+                with self.assertRaisesRegex(ValueError, "local directory") as caught:
+                    registry.add_registry("math", location, "1.0.0", preview=True)
+                self.assertNotIn("secret", str(caught.exception))

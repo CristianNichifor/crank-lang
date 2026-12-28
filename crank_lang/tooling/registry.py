@@ -7,7 +7,7 @@ import stat
 from tempfile import TemporaryDirectory
 
 from crank_lang.frontend import lockfile, modules, permissions
-from crank_lang.tooling.add_collection import install_snapshot
+from crank_lang.tooling.add_collection import install_snapshot, preview_snapshot
 from crank_lang.tooling.versions import parse_version, satisfies, select_version
 
 
@@ -98,9 +98,15 @@ def publish(registry, version, license_id):
     return 0
 
 
-def add_registry(name, registry, constraint, *, update=False):
+def add_registry(name, registry, constraint, *, update=False, preview=False):
     if not constraint:
         raise ValueError("--registry requires --version")
+    if preview:
+        # Refuse remote spellings before resolving paths or including them
+        # in filesystem diagnostics. A registry preview never fetches.
+        raw = os.fspath(registry)
+        if not raw or raw.replace("\\", "/").startswith("//") or "://" in raw or ":" in raw[len(Path(raw).drive):]:
+            raise ValueError("--registry preview requires a local directory")
     project, lock, config = lockfile.lock_place(Path.cwd() / "main.crk")
     modules._checked_collection_table({name: project})
     if not config or config.is_symlink() or lock.is_symlink():
@@ -150,6 +156,8 @@ def add_registry(name, registry, constraint, *, update=False):
         if raw != _metadata(name, version, license_id, tree):
             raise ValueError(f"registry metadata or digest mismatch for {name} {version}")
 
+    if preview:
+        return preview_snapshot(name, "registry", origin, update, snapshot)
     result = install_snapshot(name, "registry", origin, update, snapshot)
     print(origin)
     return result
