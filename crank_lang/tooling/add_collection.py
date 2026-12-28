@@ -1,4 +1,5 @@
 """Add one local collection without refreshing unrelated pins."""
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
@@ -62,7 +63,24 @@ def _publish(config, before, after, lock, previous, pins):
                 raise
 
 
-def add_command(name, path, *, update=False, origin=None):
+@dataclass(frozen=True)
+class _Edit:
+    path: Path
+    before: bytes | None
+    after: bytes
+
+    @property
+    def changed(self):
+        return self.before != self.after
+
+    def report(self):
+        return {"path": str(self.path), "changed": self.changed,
+                "before": lockfile.bytes_digest(self.before) if self.before is not None else None,
+                "after": lockfile.bytes_digest(self.after)}
+
+
+def _prepare_add(name, path, update, origin):
+    """Validate a candidate once, before choosing whether to publish it."""
     entry = Path.cwd() / "main.crk"
     project, lock, config = lockfile.lock_place(entry)
     if config is None:
@@ -129,10 +147,60 @@ def add_command(name, path, *, update=False, origin=None):
                          f"{entry_line}{acceptance(package, name, config)}, and run crank lock")
     if previous is not None and lockfile._parse_lock(lock, previous.decode("utf-8"))[0] != lockfile.compiler_identity():
         raise ValueError("compiler pin changed, review and run crank lock first")
-    if before != after or previous != text.encode("utf-8"):
-        _publish(config, before, after, lock, previous, text.encode("utf-8"))
-    print(f"{name} {pins[name]['tree']}")
+    return _Edit(config, before, after), _Edit(lock, previous, text.encode("utf-8")), old.get(name), pins[name]
+
+
+def add_command(name, path, *, update=False, origin=None):
+    manifest, lock, _, pin = _prepare_add(name, path, update, origin)
+    if manifest.changed or lock.changed:
+        _publish(manifest.path, manifest.before, manifest.after, lock.path, lock.before, lock.after)
+    print(f"{name} {pin['tree']}")
     return 0
+
+
+def _preview(name, path, update):
+    manifest, lock, old, pin = _prepare_add(name, path, update, None)
+    changes = []
+    for field, kind in (("files", "source"), ("inputs", "c_input")):
+        before, after = old[field] if old else {}, pin[field]
+        for key in sorted(before.keys() | after.keys()):
+            if before.get(key) != after.get(key):
+                changes.append({"kind": kind, "path": key, "before": before.get(key), "after": after.get(key)})
+    return {"status": "changed" if manifest.changed or lock.changed else "current",
+            "manifest": manifest.report(), "lock": lock.report(), "changes": changes,
+            "previous_tree": old["tree"] if old else None, "tree": pin["tree"]}
+
+
+def preview_command(args):
+    """Inspect local additions without fetching snapshots or staging files."""
+    import json
+    from crank_lang.frontend.frontend import Fault
+    result = dict(schema="crank.add.preview", schema_version=1, name=args.name, ok=False,
+                  status="error", diagnostics=[])
+    try:
+        if not args.dry_run: raise ValueError("--json requires --dry-run")
+        if args.path is None: raise ValueError("--dry-run requires --path")
+        if args.rev is not None: raise ValueError("--rev requires --git")
+        if args.version is not None: raise ValueError("--version requires --registry")
+        result.update(_preview(args.name, args.path, args.update), ok=True)
+    except Fault as error:
+        result["diagnostics"] = [f"error[{d.code}]: {d.message}" for d in error.diagnostics]
+    except (OSError, ValueError) as error:
+        result["diagnostics"] = [str(error)]
+    if args.json:
+        print(json.dumps(result))
+    elif not result["ok"]:
+        raise ValueError("; ".join(result["diagnostics"]))
+    else:
+        print(f"Dry run ({result['status']}): {args.name} {result['tree']}")
+        for key in ("manifest", "lock"):
+            item = result[key]
+            if item["changed"]:
+                print(lockfile.plain(f"Would write {item['path']} ({item['after']})"))
+        for change in result["changes"]:
+            action = "add" if change["before"] is None else "remove" if change["after"] is None else "update"
+            print(lockfile.plain(f"  {action} {change['path']}"))
+    return 0 if result["ok"] else 1
 
 
 def _check_cache(root, pin):
