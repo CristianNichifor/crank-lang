@@ -9,6 +9,7 @@ on:
       - crank_lang/backends/direct_wasm/**
       - benchmarks/programs/nbody/main.crk
       - crank_lang/backends/c/backend.py
+      - applications/kv/commands.crk
 permissions: { contents: read }
 concurrency:
   group: paired-optimization-${{ github.event.pull_request.number || github.ref }}

@@ -3,7 +3,8 @@
 Import `"core:io_sink"` to send bytes to a writable `host.Stream`, an open
 `host.FileAccess` or caller-provided memory. The same generic function can
 write to all three. The caller retains the file and decides when to sync
-and close it.
+and close it. For reads from the same kinds of storage, see
+[caller-owned sources](io-source.md).
 
 ```crk test
 import "core:io_sink"

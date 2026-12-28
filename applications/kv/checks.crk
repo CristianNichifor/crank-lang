@@ -115,3 +115,24 @@ test "wrong commands are refused" {
     all_refused("get |get a b|set  v|delete a\tb", true, error_message(commands.Error.BadKey))
     assert_equal(refusal([5]u8 { 'g', 'e', 't', ' ', 255 }, true), error_message(commands.Error.BadKey))
 }
+
+test "batch keys check every byte of full words and overlapping tails" {
+    let bad = error_message(commands.Error.BadKey)
+    mut line = [17]u8 { 'g', 'e', 't', ' ', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm' }
+    for end in 7..18 {
+        for at in 4..end {
+            let saved = line[at]
+            for byte in [7]u8 { 0, 31, 32, 127, 128, 192, 255 } {
+                line[at] = byte
+                assert_equal(refusal(line[0..end], true), bad)
+            }
+            line[at] = '!'
+            assert_equal(refusal(line[0..end], true), "")
+            line[at] = '~'
+            assert_equal(refusal(line[0..end], true), "")
+            line[at] = saved
+        }
+    }
+    assert_equal(refusal("get abcéxyz", true), "")
+    assert_equal(refusal("get abcéx y", true), bad)
+}

@@ -1,6 +1,7 @@
 """Paired release builds on shared inputs from the standard program suite."""
 import argparse
 from dataclasses import replace
+from itertools import combinations
 import math
 from pathlib import Path
 import shutil
@@ -14,10 +15,20 @@ from tools.bench import benchmark_programs as programs
 WORKFLOW = '.github/workflows/paired-optimization.yml'
 ARMS = ('base', 'candidate')
 NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/backend.py')
-SCOPES = ('all', 'config', 'direct', 'nbody', 'config+direct', 'config+nbody', 'direct+nbody')
+KV_PATH = 'applications/kv/commands.crk'
+GROUPS = ('config', 'direct', 'nbody', 'kv')
+SCOPES = ('all', *('+'.join(parts) for n in range(1, len(GROUPS)) for parts in combinations(GROUPS, n)))
+OTHER_SIZES = {'nbody': ('small', 'medium'), 'kv': ('small',)}
+BATCH_STOPPED = b'kv: the batch stopped there; what came before that line is kept\n'
+KV_ERRORS = {
+    'missing': b''.join(b'kv: line %d: no such key\n' % line for line in (2, 3, 5)),
+    'bad-line': b'kv: line 3: a line is: get KEY, set KEY VALUE or delete KEY\n' + BATCH_STOPPED,
+    'bad-key': b'kv: line 1: a key is 1 to 255 bytes of UTF-8 without spaces and control characters\n' + BATCH_STOPPED,
+}
 EDGES = {'config-check': ('duplicates', 'truncated-pair'),
          'log-summary': ('reasons', 'long-lines'),
          'group-by': ('bounds', 'missing-comma'),
+         'kv': ('empty', 'no-final-newline', 'missing', 'bad-line', 'bad-key', 'small'),
          'nbody': ('zero', 'tiny', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
                    'two-newlines', 'too-many-digits', 'too-large', 'small', 'medium')}
 
@@ -30,10 +41,11 @@ def scope_for(paths):
                  for path in paths)
     direct = any(path.startswith('crank_lang/backends/direct_wasm/') for path in paths)
     nbody = any(path in NBODY_PATHS for path in paths)
-    scopes = [name for name, enabled in (('config', config), ('direct', direct), ('nbody', nbody)) if enabled]
+    affected = {'config': config, 'direct': direct, 'nbody': nbody, 'kv': KV_PATH in paths}
+    scopes = [name for name in GROUPS if affected[name]]
     if not scopes:
         raise ValueError('no application trial matches the change')
-    return 'all' if len(scopes) == 3 else '+'.join(scopes)
+    return 'all' if len(scopes) == len(GROUPS) else '+'.join(scopes)
 
 
 def engines(scope):
@@ -44,7 +56,23 @@ def engines(scope):
         selected['config-check'] = ('unified-release', *programs.WASM)
     if scope == 'all' or 'nbody' in scope:
         selected['nbody'] = ('unified-release',)
+    if scope == 'all' or 'kv' in scope:
+        selected['kv'] = ('unified-release', *programs.WASM)
     return selected
+
+
+def trial_cases(workload):
+    cases = {}
+    for case in programs.GENERATORS[workload]():
+        if case.name not in (*EDGES[workload], 'large'):
+            continue
+        stderr = case.stderr or b''
+        if workload == 'kv':
+            if not case.files or case.final_files is None or case.args != (programs.KV_STORE, 'batch'):
+                raise ValueError(f'kv/{case.name}: missing batch file contract')
+            stderr = KV_ERRORS.get(case.name, b'')
+        cases[case.name] = replace(case, stderr=stderr)
+    return cases
 
 
 def build(tree, dest, workload, engine):
@@ -66,9 +94,9 @@ def trial(workload, engine, cases, dirs, tools):
     for name in (*EDGES[workload], 'large'):
         checks[name] = {arm: programs.execute(dirs[arm], engine, cases[name], tools)[0] for arm in ARMS}
     cell = {'checks': checks, **timings(workload, engine, cases['large'], dirs, tools)}
-    if workload == 'nbody':
+    if workload in OTHER_SIZES:
         cell['other_sizes'] = {size: timings(workload, engine, cases[size], dirs, tools)
-                               for size in ('small', 'medium')}
+                               for size in OTHER_SIZES[workload]}
     return cell
 
 
@@ -159,8 +187,7 @@ def run(base, scope, output):
         with tempfile.TemporaryDirectory() as work:
             for name, keys in selected.items():
                 dirs = {arm: Path(work) / arm / name for arm in ARMS}
-                cases = {case.name: replace(case, stderr=case.stderr or b'')
-                         for case in programs.GENERATORS[name]() if case.name in (*EDGES[name], 'large')}
+                cases = trial_cases(name)
                 record = {'inputs': {key: case.metadata() for key, case in cases.items()}, 'engines': {}}
                 report['workloads'][name] = record
                 for engine in keys:

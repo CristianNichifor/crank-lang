@@ -70,6 +70,22 @@ artifact's `nbody/base` and `nbody/candidate` folders alongside the C
 reference disassembly in `nbody/c`. The separate Cachegrind workflow
 reports executed instructions on the medium input.
 
+### Paired KV command trials
+
+A change to `applications/kv/commands.crk` selects the small and large
+mixed batches (2,000 and 1,000,000 commands). The separate Cachegrind
+workflow already compares the medium native input. For each size the
+paired workflow alternates the order of the base and candidate builds
+across 20 native process-time pairs and 10 guest-time pairs for each of
+Clang Wasm and Direct Wasm.
+
+Every launch starts with the same store for that size in a fresh directory.
+Store setup and verification fall outside the clock. Each invocation checks
+status, both output streams and the final files against the common model.
+The trial also exercises missing keys, malformed commands, empty input and
+a final command without a newline. The JSON records input and file digests,
+stdout byte counts and digests, sample order and times.
+
 ## Running it
 
 In CI, `benchmark cachegrind` runs on pull requests to `dev` whose head

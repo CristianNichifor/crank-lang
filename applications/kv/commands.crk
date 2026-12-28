@@ -24,8 +24,27 @@ pub enum Command {
     Batch,
 }
 
+// All four bytes must be in '!' through '~'. For ASCII the additions
+// cannot carry between bytes. Adding 95 sets the high bit from '!' up,
+// and adding 1 sets it only for DEL.
+fn visible_ascii(word: u32) -> bool {
+    if word & 0x80808080 != 0 { return false }
+    return ((word + 0x5f5f5f5f) ^ (word + 0x01010101)) & 0x80808080 == 0x80808080
+}
+
+fn ascii_key(key: []u8) -> bool {
+    mut at: usize = 0
+    while at < key.len - 4 {
+        if !visible_ascii(load_little_endian(key, u32, at)) { return false }
+        at += 4
+    }
+    // Overlap the last word when the key ends partway through a group.
+    return visible_ascii(load_little_endian(key, u32, key.len - 4))
+}
+
 fn check_key(key: []u8) -> Error!void {
     if key.len == 0 or key.len > record.LONGEST_KEY { fail Error.BadKey }
+    if key.len >= 4 and ascii_key(key) { return }
     for byte in key { if byte <= ' ' or byte == 127 { fail Error.BadKey } }
     utf8.validate(key) catch fail Error.BadKey
 }

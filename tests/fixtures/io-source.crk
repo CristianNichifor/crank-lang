@@ -1,0 +1,59 @@
+import "core:fs"
+import "core:host"
+import "core:io"
+import "core:io_source"
+
+// One caller and one three-byte window for memory, file and standard input.
+// Send each nonempty prefix before asking the source for any more bytes.
+fn relay(comptime S: Type, input: mut S, output: ref host.Stream) -> io_source.Error!void where S: io_source.Source {
+    let before = live_allocations()
+    while true {
+        mut block = [5]u8 { repeat 42 }
+        let count = try io_source.Source.read(mut input, mut block[1..4])
+        assert(count <= 3)
+        assert_equal(block[0], 42)
+        for i in 1 + count..block.len { assert_equal(block[i], 42) }
+        assert_equal(live_allocations(), before)
+        if count == 0 { return }
+        try io.write_stream(output, block[1..1 + count])
+    }
+}
+
+fn memory(output: ref host.Stream) -> io_source.Error!void {
+    let raw = [6]u8 { 90, 0, 255, 65, 66, 67 }
+    mut source = io_source.Memory { data: raw[0..], used: 1 }
+    mut room = [1]u8 { 42 }
+    assert_equal(try io_source.Source.read(mut source, mut room[0..0]), 0)
+    assert_equal(source.used, 1)
+    try relay(mut source, output)
+    assert_equal(source.used, raw.len)
+    assert_equal(try io_source.Source.read(mut source, mut room), 0)
+    source.used = raw.len + 1
+    assert_equal(try io_source.Source.read(mut source, mut room), 0)
+    assert_equal(source.used, raw.len + 1)
+    assert_equal(room[0], 42)
+}
+
+fn denied(output: mut host.Stream, into: mut []u8) {
+    let n = io_source.Source.read(mut output, mut into) catch |why| {
+        assert_equal(why, io_source.Error.NoInputRight)
+        return
+    }
+    assert(false)
+}
+
+fn main(system: host.Host) -> io_source.Error!void {
+    mut streams = move system
+    mut room = [1]u8 { 42 }
+    denied(mut streams.stdout, mut room)
+    denied(mut streams.stdout, mut room[0..0])
+    assert_equal(room[0], 42)
+    try memory(streams.stdout)
+    mut file = try fs.open_path(streams.anywhere, "held")
+    defer fs.discard(move file)
+    relay(mut file, streams.stdout) catch |why| {
+        print(error_name(why))
+        return
+    }
+    relay(mut streams.stdin, streams.stdout) catch |why| { print(error_name(why)) }
+}
