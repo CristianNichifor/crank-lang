@@ -31,6 +31,35 @@ test "a good line gives its service, level and duration" {
     assert_equal(spaced.millis, 0)
 }
 
+test "each timestamp byte checks both its digit range and literal separators" {
+    let time = view("9999-99-99T99:99:99Z")
+    mut data = [20]u8 { repeat 0 }
+    for i in 0..time.len { data[i] = time[i] }
+    assert(reason(data) == "Error.BadLevel")
+    for i in 0..time.len {
+        // Change just the low nibble, then just the high nibble.
+        data[i] = time[i] ^ 3
+        assert(reason(data) == "Error.BadTime")
+        data[i] = time[i] ^ 128
+        assert(reason(data) == "Error.BadTime")
+        data[i] = time[i]
+    }
+}
+
+test "short and signed durations preserve decimal syntax and error priority" {
+    let short = try entry.parse_line("2026-12-12T13:37:00Z INFO api 999999999 x")
+    assert_equal(short.millis, 999999999)
+    let top = try entry.parse_line("2026-12-12T13:37:00Z DEBUG api 4294967295 x")
+    assert_equal(top.millis, 4294967295)
+    let plus = try entry.parse_line("2026-12-12T13:37:00Z WARN api +7 x")
+    assert_equal(plus.millis, 7)
+    let zero = try entry.parse_line("2026-12-12T13:37:00Z INFO api -0 x")
+    assert_equal(zero.millis, 0)
+    assert(reason("2026-12-12T13:37:00Z INFO api 123456789") == "Error.NoMessage")
+    assert(reason("2026-12-12T13:37:00Z INFO api 4294967296x") == "Error.BadCharacter")
+    assert(reason("2026-12-12T13:37:00Z INFO api -1 x") == "Error.NumberOutOfRange")
+}
+
 test "the service ends at a blank, never at an invalid byte" {
     let line = try entry.parse_line("2026-12-12T13:37:00Z INFO abcdef!~\t7 x")
     assert_equal(line.service, "abcdef!~")

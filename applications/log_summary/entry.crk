@@ -8,8 +8,6 @@ const NAME_LIMIT: usize = 64
 const TAB: u8 = 9
 const RETURN: u8 = 13
 const SPACE: u8 = 32
-const ZERO: u8 = 48
-const NINE: u8 = 57
 
 // Why a line is left out of the table.
 pub error Error {
@@ -43,18 +41,24 @@ fn field_end(line: []u8, from: usize) -> usize {
     return at
 }
 
-fn digit(byte: u8) -> bool { return byte >= ZERO and byte <= NINE }
+// A mask byte of FF requires an exact match. F0 checks the high nibble
+// against ASCII '0'. Adding six to each remaining low nibble sets bit 4
+// exactly for 10..15, with no carry between bytes.
+fn time_matches(word: u64, pattern: u64, mask: u64) -> bool {
+    let diff = word ^ pattern
+    let low = diff & 0x0f0f0f0f0f0f0f0f
+    let invalid = int.wrapping_add(low, 0x0606060606060606) & 0x1010101010101010
+    return ((diff & mask) | invalid) == 0
+}
 
 fn timestamp_end(line: []u8, from: usize) -> Error!usize {
     let rest = line[from..]
     if rest.len < 20 { fail Error.BadTime }
     if rest.len > 20 and !blank(rest[20]) { fail Error.BadTime }
-    if !(digit(rest[0]) and digit(rest[1]) and digit(rest[2]) and digit(rest[3])
-        and rest[4] == '-' and digit(rest[5]) and digit(rest[6])
-        and rest[7] == '-' and digit(rest[8]) and digit(rest[9])
-        and rest[10] == 'T' and digit(rest[11]) and digit(rest[12])
-        and rest[13] == ':' and digit(rest[14]) and digit(rest[15])
-        and rest[16] == ':' and digit(rest[17]) and digit(rest[18]) and rest[19] == 'Z') {
+    // Little-endian patterns, in order: "0000-00-", "00T00:00", ":00Z".
+    if !time_matches(load_little_endian(rest, u64, 0), 0x2d30302d30303030, 0xfff0f0fff0f0f0f0)
+    or !time_matches(load_little_endian(rest, u64, 8), 0x30303a3030543030, 0xf0f0fff0f0fff0f0)
+    or !time_matches(load_little_endian(rest, u32, 16) as u64, 0x5a30303a, 0xfff0f0ff) {
         fail Error.BadTime
     }
     return from + 20
@@ -86,9 +90,25 @@ pub fn parse_line_from(line: []u8, time: usize) -> Error!Entry {
     let service = skip_blanks(line, level_end)
     let service_end = try name_end(line, service)
     let duration = skip_blanks(line, service_end)
-    let duration_end = field_end(line, duration)
-    if duration == duration_end { fail Error.NoDuration }
-    let millis = try parse.value(u32, line[duration..duration_end])
+    if duration == line.len { fail Error.NoDuration }
+    // Up to nine decimal digits always fit in u32. Find the separator
+    // and accumulate in one pass. Delegate signs, longer numbers and
+    // malformed fields to core:parse to preserve its diagnostic order.
+    mut duration_end = duration
+    mut millis: u32 = 0
+    while duration_end < line.len {
+        let byte = line[duration_end]
+        let digit = int.wrapping_sub(byte, '0')
+        if digit > 9 or duration_end - duration == 9 {
+            if !blank(byte) {
+                duration_end = field_end(line, duration_end)
+                millis = try parse.value(u32, line[duration..duration_end])
+            }
+            break
+        }
+        millis = int.wrapping_add(int.wrapping_mul(millis, 10), digit as u32)
+        duration_end += 1
+    }
     if skip_blanks(line, duration_end) == line.len { fail Error.NoMessage }
     return Entry { service: line[service..service_end], failed, millis }
 }
