@@ -200,7 +200,17 @@ class Rounds(Watch):
             # -MG: a header that does not exist yet is named and is no error.
             rule = subprocess.run(["clang", "-x", "c", "-std=c11", "-MM", "-MG", "-MT", "native", "-"], input=text,
                                   capture_output=True, text=True, timeout=60)
-            if rule.returncode == 0: self.headers[key] = rule_prerequisites(rule.stdout, ["-"])
+            if rule.stdout.startswith("native:"):
+                paths = {Path(name) for name in rule_prerequisites(rule.stdout, ["-"])}
+                # -MG leaves missing includes as written. The flat rule does
+                # not name the including header, so watch for a repair beside
+                # each possible parent until Clang gives us the selected path.
+                folders = {path.parent for path in paths if path.is_absolute()}
+                relative = {path for path in paths if not path.is_absolute()}
+                paths.update(folder / name for folder in folders for name in relative)
+                # A preprocessing error can still produce a partial rule.
+                if rule.returncode: paths.update(self.headers.get(key, ()))
+                self.headers[key] = sorted(paths)
         except (OSError, subprocess.TimeoutExpired): pass
         return self.headers.get(key, ())
 
