@@ -5143,6 +5143,9 @@ void crank_run_guarded(void (*test)(void)) {
             if getattr(self, "uses_file_time", False):
                 header += "\n#ifndef __wasm__\n" + self.runtime_text("c_file_time_runtime.h") + "\n#endif\n"
             header += "\n" + self.runtime_text("c_files_runtime.h")
+            if any("uni_file_read_cancel(" in body for body in bodies):
+                header += "\n#if defined(__linux__) && !defined(__wasm__)\n"
+                header += "#define UNI_TOKEN_FIFO_READ 1\n" + self.runtime_text("c_cancel_file_read.h") + "\n#endif\n"
         has_pair = self.task_file_pair_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
         has_group = has_grant_group or has_fibers or (self.task_file_pair_experiment and any(

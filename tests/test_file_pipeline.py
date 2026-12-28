@@ -135,6 +135,26 @@ class FilePipelineTests(unittest.TestCase):
             subprocess.run([*CRANK, 'build', APP.with_name('timed_compare.crk'), '--target', 'native',
                             '--native-artifact', 'exe', '-o', out], check=True, capture_output=True, timeout=120)
             program = out / host_target().program_name
+            # Keep the writer open and idle, first with no data, then
+            # after a short read. Both would block forever without a live
+            # deadline. Reuse this native build and check the regular path below.
+            fifo = folder / 'pipe'
+            os.mkfifo(fifo)
+            peer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+            try:
+                (folder / 'plain').write_bytes(b'x')
+                for first, second, prefix in [('pipe', 'plain', b''), ('plain', 'pipe', b'x')]:
+                    with self.subTest(first=first):
+                        if prefix:
+                            self.assertEqual(os.write(peer, prefix), len(prefix))
+                        run = subprocess.run([program, '250', first, second], cwd=folder,
+                                             capture_output=True, timeout=10)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                         (2, b'', b'deadline exceeded, verified bytes 0\n'))
+                        with self.assertRaises(BlockingIOError):
+                            os.read(peer, 1)
+            finally:
+                os.close(peer)
             probe = compare_probe(folder)
             data = bytes(range(256)) * 70
             for name in ('left', 'right'):
