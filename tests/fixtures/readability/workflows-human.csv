@@ -1,7 +1,7 @@
-task,revision,variant,order,identifier,anonymous_id,experience,explanation_before_feedback,first_check_ok,first_correct_patch,corrections,unrelated_diagnostics,behavior_changes,owner,mutation,allocation_or_blocking,error,view_lifetime,declarations_before,declarations_after,tokens_before,tokens_after,nesting_before,nesting_after,files_changed,notes
-offset-edit,,,,,,,,,,,,,,,,,,,,,,,,,
-offset-repair,,,,,,,,,,,,,,,,,,,,,,,,,
-lookup-edit,,,,,,,,,,,,,,,,,,,,,,,,,
-lookup-repair,,,,,,,,,,,,,,,,,,,,,,,,,
-field-edit,,,,,,,,,,,,,,,,,,,,,,,,,
-field-repair,,,,,,,,,,,,,,,,,,,,,,,,,
+task,revision,variant,order,identifier,anonymous_id,experience,explanation_before_feedback,first_check_ok,first_correct_patch,corrections,unrelated_diagnostics,behavior_changes,owner,mutation,allocation_or_blocking,error,view_lifetime,declarations_before,declarations_after,tokens_before,tokens_after,nesting_before,nesting_after,files_changed,notes,outcome,elapsed_ms,checks
+offset-edit,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+offset-repair,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+lookup-edit,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+lookup-repair,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+field-edit,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+field-repair,,,,,,,,,,,,,,,,,,,,,,,,,,,,

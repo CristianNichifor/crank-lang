@@ -1,0 +1,112 @@
+"""Git package previews use the committed snapshot without publishing it."""
+from contextlib import chdir, redirect_stdout
+import io
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from crank_lang.frontend.lockfile import bytes_digest
+from crank_lang.tooling import add_collection, git_collection
+
+REMOTE = "https://example.invalid/rates"
+LOCAL = "../local repository"
+REV = "1" * 40
+NEXT = "2" * 40
+SOURCE = (Path(__file__).resolve().parents[1] / "applications/package_client/rates/shipping.crk").read_bytes()
+
+
+class GitPreviewTests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.app = Path(tmp).resolve() / "client"
+        self.app.mkdir()
+        self.enterContext(chdir(self.app))
+        self.config = self.app / "crank.toml"
+        self.config.write_bytes(b'[package]\r\nname = "client"\r\n')
+        self.lock = self.app / "crank.lock"
+        self.cached = self.app / ".crank-git/rates/shipping.crk"
+        self.snapshot = self.enterContext(patch.object(git_collection, "_snapshot", side_effect=self.materialize))
+
+    def materialize(self, url, rev, repo, stage):
+        self.assertTrue(repo.is_dir())
+        (stage / "shipping.crk").write_bytes(SOURCE if rev == REV else SOURCE + b"\n")
+
+    def state(self):
+        return {p.relative_to(self.app): p.read_bytes() if p.is_file() else None for p in self.app.rglob("*")}
+
+    def preview(self, url=LOCAL, rev=REV, update=False, error=None):
+        args = SimpleNamespace(name="rates", git=url, rev=rev, dry_run=True, json=True, version=None,
+                               registry=None, path=None, update=update)
+        before = self.state()
+        with redirect_stdout(io.StringIO()) as out, patch.object(add_collection, "_publish") as publish:
+            code = add_collection.preview_command(args)
+            publish.assert_not_called()
+        report = json.loads(out.getvalue())
+        self.assertEqual(self.state(), before)
+        self.assertEqual(code, int(error is not None), report)
+        if error:
+            self.assertIn(error, report["diagnostics"][0])
+            self.assertFalse(report["ok"])
+        return report
+
+    def install(self, url=LOCAL, rev=REV, update=False):
+        with redirect_stdout(io.StringIO()):
+            git_collection.add_git("rates", url, rev, update=update)
+
+    def test_preview_commit_and_update_match_published_bytes(self):
+        first = self.preview()
+        self.assertEqual(first["cache"], "install")
+        self.assertEqual(first["origin"], f"git+local#{REV}")
+        self.assertNotIn(LOCAL, json.dumps(first))
+        stage = self.snapshot.call_args.args[-1]
+        self.assertFalse(stage.is_relative_to(self.app))
+        self.assertFalse(stage.exists())
+        self.install()
+        self.assertEqual(first["manifest"]["after"], bytes_digest(self.config.read_bytes()))
+        self.assertEqual(first["lock"]["after"], bytes_digest(self.lock.read_bytes()))
+        self.preview(rev=NEXT, error="--update")
+        plan = self.preview(rev=NEXT, update=True)
+        self.assertEqual(plan["cache"], "replace")
+        self.assertEqual(plan["previous_origin"], first["origin"])
+        self.assertEqual(plan["previous_tree"], first["tree"])
+        self.assertEqual(plan["changes"][0]["before"], bytes_digest(self.cached.read_bytes()))
+        self.install(rev=NEXT, update=True)
+        self.assertEqual(plan["changes"][0]["after"], bytes_digest(self.cached.read_bytes()))
+        self.assertEqual(plan["lock"]["after"], bytes_digest(self.lock.read_bytes()))
+
+    def test_restore_requires_matching_source_contents_and_declared_location(self):
+        self.install()
+        with self.config.open("ab") as config:
+            config.write(b"\n[permissions]\nrates = []\n")
+        self.cached.parent.rename(self.app / "moved")
+        plan = self.preview()
+        self.assertEqual((plan["cache"], plan["status"]), ("restore", "changed"))
+        self.assertFalse(plan["lock"]["changed"])
+        self.assertEqual(plan["changes"], [])
+        self.snapshot.side_effect = lambda *a: (a[-1] / "shipping.crk").write_bytes(b"changed")
+        self.preview(error="cache differs")
+        self.snapshot.side_effect = self.materialize
+        self.config.write_bytes(self.config.read_bytes().replace(b".crank-git/rates", b"moved"))
+        self.preview(error="already names")
+
+    def test_https_is_cache_only_even_when_updating(self):
+        self.preview(REMOTE, error="offline")
+        self.snapshot.assert_not_called()
+        self.install(REMOTE)
+        self.snapshot.reset_mock()
+        result = self.preview(REMOTE)
+        self.assertEqual((result["status"], result["cache"]), ("current", "reuse"))
+        self.preview(REMOTE, NEXT, update=True, error="offline")
+        self.cached.write_bytes(b"drift")
+        self.preview(REMOTE, error="cache differs")
+        self.snapshot.assert_not_called()
+
+    def test_bad_revision_and_failed_snapshot_are_non_mutating(self):
+        self.preview(rev="HEAD", error="full 40-hex")
+        self.snapshot.assert_not_called()
+        self.snapshot.side_effect = ValueError("unavailable commit")
+        self.preview(error="unavailable commit")
+        self.assertFalse(self.snapshot.call_args.args[-1].exists())

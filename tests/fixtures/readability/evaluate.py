@@ -1,12 +1,15 @@
 """Prepare anonymous human readability tasks or score consented evaluator sheets locally."""
 import argparse
+from collections import Counter
 import csv
 import json
 from pathlib import Path
 import re
 import secrets
 import shutil
+from statistics import median
 import subprocess
+import tempfile
 
 if __package__:
     from .prepare import PAIRS, ROOT, SUITES, prepare
@@ -22,14 +25,19 @@ MEASURES = ("declarations", "tokens", "nesting")
 REFERENCE = ROOT.parents[2] / "docs/reference/agent-quick-reference.md"
 with (ROOT / "human.csv").open(newline="", encoding="utf-8") as template:
     FIELDS = next(csv.reader(template))
+RECORD = ("outcome", "elapsed_ms", "checks")
+LEGACY = FIELDS[:-len(RECORD)]
 
 
 def read_sheet(path):
     with path.open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
-        if reader.fieldnames != FIELDS:
+        if reader.fieldnames not in (FIELDS, LEGACY):
             raise ValueError("expected the human.csv header")
         rows = list(reader)
+        if reader.fieldnames == LEGACY:
+            for row in rows:
+                row.update(dict.fromkeys(RECORD, ""))
     if not rows or any(None in row or None in row.values() for row in rows):
         raise ValueError("expected one complete CSV row per task")
     names = [row["task"] for row in rows]
@@ -87,7 +95,53 @@ def count(row, key):
     return int(value)
 
 
+def assessment(row):
+    """Derive check and completion fields from the evaluator's ordered observations."""
+    outcome = row["outcome"]
+    if outcome == "skipped":
+        if row["elapsed_ms"] or row["checks"]:
+            raise ValueError("skipped tasks cannot have timings or compiler checks")
+        return {"first_check_ok": "", "first_correct_patch": ""}
+    if outcome not in ("complete", "incomplete") or not count(row, "elapsed_ms"):
+        raise ValueError("expected complete or incomplete with positive elapsed_ms")
+    checks = row["checks"].split()
+    if not checks or any(not re.fullmatch(r"ok|error|E[0-9]{3}", c) for c in checks):
+        raise ValueError("record each submitted check as ok, error or a code such as E111")
+    if outcome == "complete" and checks[-1] != "ok":
+        raise ValueError("the first correct patch must pass its compiler check")
+    return {"first_check_ok": "yes" if checks[0] == "ok" else "no",
+            "first_correct_patch": str(len(checks)) if outcome == "complete" else "none"}
+
+
+def record(path, task, outcome, elapsed_ms, checks):
+    """Fill one previously unscored task in a private, single-evaluator sheet."""
+    rows = read_sheet(path)
+    row = next((r for r in rows if r["task"] == task), None)
+    if row is None:
+        raise ValueError("unknown task for this sheet")
+    if any(row[key] for key in (*RECORD, "first_check_ok", "first_correct_patch")):
+        raise ValueError("task already recorded")
+    if any(len(check.split()) != 1 for check in checks):
+        raise ValueError("supply one result per --check")
+    row.update(outcome=outcome, elapsed_ms=elapsed_ms, checks=" ".join(checks))
+    row.update(assessment(row))
+    for entry in rows:
+        validate(entry)
+    # A failed write must leave the existing private sheet intact.
+    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+        updated = Path(temp) / "human.csv"
+        with updated.open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+        updated.chmod(0o600)
+        updated.replace(path)
+
+
 def validate(row):
+    if any(row[key] for key in RECORD):
+        if any(row[key] != value for key, value in assessment(row).items()):
+            raise ValueError(f"{row['task']}: recorded outcome and check fields disagree")
     for key in ("first_check_ok", "explanation_before_feedback"):
         if row[key] not in ("", "yes", "no"):
             raise ValueError(f"{row['task']}: expected yes, no or blank for {key}")
@@ -113,6 +167,21 @@ def ratio(successes, observed):
             "rate": successes / observed if observed else None}
 
 
+def trial_summary(rows):
+    """Aggregate only the timed protocol, never impute data for older sheets."""
+    attempts = [row for row in rows if row["outcome"] in ("complete", "incomplete")]
+    elapsed = {}
+    for result in ("complete", "incomplete"):
+        times = [int(row["elapsed_ms"]) for row in attempts if row["outcome"] == result]
+        elapsed[result] = {"observed": len(times), "median_ms": median(times) if times else None}
+    checks = Counter(check for row in attempts for check in row["checks"].split())
+    total = checks.total()
+    failed = total - checks["ok"]
+    return {"elapsed": elapsed, "skipped": sum(row["outcome"] == "skipped" for row in rows),
+            "failed_checks": {"failed": failed, "observed": total, "rate": failed / total if total else None},
+            "diagnostics": {key: n for key, n in checks.items() if key != "ok"}}
+
+
 def summarize(rows):
     checks = [r["first_check_ok"] for r in rows if r["first_check_ok"]]
     outcomes = [r["first_correct_patch"] for r in rows if r["first_correct_patch"]]
@@ -131,6 +200,8 @@ def summarize(rows):
     for key in COUNTS:
         numbers = [int(r[key]) for r in rows if r[key]]
         measures[key] = {"observed": len(numbers), "total": sum(numbers)}
+    if any(r["outcome"] for r in rows):
+        measures["trial"] = trial_summary(rows)
     return {"first_check": ratio(checks.count("yes"), len(checks)),
             "completion": ratio(len(outcomes) - outcomes.count("none"), len(outcomes)),
             "first_patch": ratio(outcomes.count("1"), len(outcomes)),
@@ -162,7 +233,7 @@ def score(paths):
             raise ValueError("paired task order or identifiers differ")
         seen[variant, participant] = order
         # A generated but unfilled packet does not count as a participant.
-        if not any(r["first_check_ok"] or r["first_correct_patch"] or any(r[k] for k in QUESTIONS) for r in rows):
+        if not any(r["outcome"] or r["first_check_ok"] or r["first_correct_patch"] or any(r[k] for k in QUESTIONS) for r in rows):
             continue
         group = variants.setdefault(variant, {"revision": revision, "participants": 0, "rows": []})
         group["participants"] += 1
@@ -185,6 +256,14 @@ def main(argv=None):
                       help="prepare a separate task suite, retaining original task numbers by default")
     make.add_argument("--rename", help="held-out trial_ name followed by lowercase letters")
     make.add_argument("--paired", type=Path, help="first variant's evaluator sheet for the same participant")
+    entry = commands.add_parser("record", help="record one observed outcome on a private evaluator sheet")
+    entry.add_argument("--consented", action="store_true", required=True,
+                       help="confirm permission to record this task")
+    entry.add_argument("sheet", type=Path)
+    entry.add_argument("task", help="task name from the generated human sheet")
+    entry.add_argument("--outcome", required=True, choices=("complete", "incomplete", "skipped"))
+    entry.add_argument("--elapsed-ms", default="", help="positive elapsed milliseconds for a checked task")
+    entry.add_argument("--check", action="append", default=[], help="one per patch in order, ok, error or E###")
     report = commands.add_parser("score", help="summarize human sheets as JSON on stdout")
     report.add_argument("--consented", action="store_true", required=True,
                         help="confirm permission to aggregate every submitted sheet")
@@ -196,6 +275,8 @@ def main(argv=None):
             if subprocess.run(["git", "diff", "--quiet", revision, "--", ".", str(REFERENCE)], cwd=ROOT).returncode:
                 raise ValueError("use a clean corpus and quick reference to pin the trial revision")
             pack(args.destination, revision, args.slot, args.rename, args.paired, args.suite)
+        elif args.command == "record":
+            record(args.sheet, args.task, args.outcome, args.elapsed_ms, args.check)
         else:
             print(json.dumps(score(args.sheets), indent=2, sort_keys=True))
     except (ValueError, OSError, csv.Error, subprocess.CalledProcessError) as error:

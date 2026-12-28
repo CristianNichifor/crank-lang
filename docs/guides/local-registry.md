@@ -49,6 +49,37 @@ range again with `--update` to select a new version. The lock pins one
 concrete version per collection. A conflicting range fails without an
 explicit update. No transitive dependency resolver is involved.
 
+## Preview the selected release
+
+From the same project, preview the initial installation or a later update.
+
+```sh
+crank add math --registry ../registry --version '^1.0.0' --dry-run
+crank add math --registry ../registry --version '^1.0.0' --update --dry-run --json
+```
+
+The [preview report](local-dependencies.md#preview-a-local-addition-or-update)
+includes the selected `origin` (for example `registry+1.0.0#MIT`) and
+`previous_origin`, which is null on the first add. The `cache` field
+describes what a real add would do.
+
+| Cache action | Meaning |
+| --- | --- |
+| `install` | Create the first snapshot for this collection. |
+| `reuse` | Keep the verified cache for the selected pin. |
+| `restore` | Recreate a missing snapshot after matching its metadata and tree to the lock. |
+| `replace` | Change the selected pin after an explicit update. |
+
+A restore reports `changed` even when the manifest and lock bytes stay
+the same. A compatible pin with a complete cache can be previewed offline
+without `--update`. Selecting a new version requires the registry directory.
+Use a local path. Preview refuses URLs and network share names. It checks
+uncached sources in temporary storage and leaves the project, registry
+and cache untouched. To apply the selection, repeat the command without
+`--dry-run` and `--json`. Crank checks the inputs again.
+
+## Keep the project available offline
+
 Keep `crank.toml`, `crank.lock` and `.crank-registry/math` together for
 offline builds. Repeating the add restores a missing cache from the
 registry and checks it against the lock. A modified cache stops updates.

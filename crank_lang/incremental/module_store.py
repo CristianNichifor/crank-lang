@@ -98,7 +98,11 @@ class ModuleStore:
         self.real, self.folders = {}, {}  # file, folder as spelled -> without links, for this request alone
         try:
             self._start()
-            self.module(self.entry)
+            # Checking can discover imports that have no source spelling:
+            # the prelude and error enums of builtins. Keep their previous
+            # text until _read_unnamed has compared the current bytes too.
+            try: self.module(self.entry)
+            finally: self.held = {path: self.held[path] for path in self.sources}
             return self.finished()
         except Fault as fault: raise WholeProgram(fault.diagnostic.code) from fault
         except RecursionError: raise WholeProgram("nesting") from None
@@ -150,7 +154,6 @@ class ModuleStore:
             pending += self._read(path, loader)
             self.number(path)
         self.check_pins()
-        self.held = {path: self.held[path] for path in self.sources}
         # Names follow from the files and the imports alone, so they stay while both do.
         read = len(self.files), [found[:3] for found in self.imports]
         self._names = self._named_from[1] if self._named_from[0] == read else None
@@ -201,18 +204,25 @@ class ModuleStore:
         try: held = self.held[path] = self.read_file(path)
         except (OSError, UnicodeError) as error: raise WholeProgram("source unreadable") from error
         self.digests[str(path)] = "sha256:" + held[0]
-        self.sources[path], self.texts[path] = held[1:3]
-        return held[1:3]
+        self.sources[path], self.texts[path] = pair = held[1:3]
+        return pair
 
     def read_file(self, path):
         """What held keeps of a file as it is now. Bytes read before need no second decoding."""
         raw = path.read_bytes()
         digest = sha256(raw).hexdigest()
         held = self.held.get(path)
-        if held is None or held[0] != digest:
-            with TextIOWrapper(BytesIO(raw)) as stream: source = stream.read()
-            held = digest, source, sha256(source.encode()).hexdigest(), frozenset(word for word in WORDS if word in source)
-        return held
+        if held is not None and held[0] == digest: return held
+        with TextIOWrapper(BytesIO(raw)) as stream:
+            source = stream.read()
+            # UTF-8 without newline translation has the same byte and
+            # source identities. Keep distinct digests for translated text.
+            unchanged = stream.encoding in ("utf-8", "UTF-8") and stream.newlines in (None, "\n")
+        if held is not None and held[1] == source:
+            # A change in line endings affects pins but not parsed text.
+            return digest, held[1], held[2], held[3]
+        text_digest = digest if unchanged else sha256(source.encode()).hexdigest()
+        return digest, source, text_digest, frozenset(word for word in WORDS if word in source)
 
     def _file(self, path):
         """path.resolve(), with one search for links per folder and request, as the object that stands for it here."""
@@ -254,13 +264,16 @@ class ModuleStore:
         self.done.add(path)
         return self.modules[path]
 
-    def _read_unnamed(self, path):
+    def _read_unnamed(self, path, loader=None):
         """A module that no import names: the prelude, or the one with the error enum of a builtin."""
         if _resolved_builtin_module_name(path) is None: raise WholeProgram("unnamed module")
-        loader = ModuleLoader()
-        loader._entry = self.entry
+        # As for explicit imports, resolve repeated spellings once in this
+        # traversal. No loader or resolution survives into another request.
+        if loader is None:
+            loader = ModuleLoader()
+            loader._entry = self.entry
         for target in self._read(path, loader):
-            if target not in self.texts: self._read_unnamed(target)
+            if target not in self.texts: self._read_unnamed(target, loader)
 
     def _current(self, known):
         return known.source == self.texts[known.path] and known.targets == self.targets[known.path][1] and self._current_below(known)

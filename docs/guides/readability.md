@@ -141,10 +141,44 @@ Read this prompt consistently before each task.
 > valid. Say when a question does not apply. Submit your first edit
 > before seeing a compiler message or a proposed solution.
 
+### Record an observed task
+
+Use one evaluator per sheet. Get permission before starting the timer.
+Use the same clock and timing rules for every session. Start when the
+participant sees the task. Record elapsed milliseconds at each submission,
+pausing during evaluator checks and agreed breaks. Stop at the first
+patch that meets the entire behavior contract, or the last submission if
+the retry budget runs out. Exclude the starter's diagnostic.
+
+Use `record` on the generated human sheet for either suite. Substitute
+the observed task name, outcome and positive elapsed milliseconds.
+Repeat `--check` once per submitted patch in order. Supply `ok` for
+a passing compiler check, the first diagnostic code such as `E111`
+for a rejection, or `error` for a rejection without a known code.
+Do not include diagnostic text. This command shape covers two submissions.
+
+```sh
+python3 "$tool" record --consented "$sheet" "$task" --outcome "$outcome" \
+  --elapsed-ms "$elapsed_ms" --check "$first_check" --check "$second_check"
+```
+
+- Use `complete` only after verifying behavior. The final check must pass.
+- Use `incomplete` after an observed unsuccessful series. A patch can
+  pass its compiler check and still produce the wrong result.
+- Use `skipped` for an explicitly skipped task. Omit timing and check flags.
+  Leave unobserved or unverified tasks blank.
+
+The command records `outcome`, `elapsed_ms` and `checks`, and fills
+`first_check_ok` and `first_correct_patch` from the series. It preserves
+explanation grades and refuses to replace an existing outcome. It never
+prompts the participant or runs a patch. Close any spreadsheet editor
+before saving. Keep the updated sheet private.
+
 ### Score the human sheet
 
 Keep the generated columns and order. The evaluator grades the explanation
-against the task contract and checks each patch. The tool aggregates
+against the task contract and checks each patch. For manual grading without
+timing data, leave all three recording columns blank. The tool aggregates
 these judgments. It does not execute submitted code.
 
 | Column | Entry |
@@ -181,6 +215,15 @@ give a null rate. A run with only blank packets gives this result.
 ```json
 {"status": "unknown", "variants": {}}
 ```
+
+Where recordings exist, `measures.trial` reports median elapsed
+milliseconds and observation counts separately for complete and incomplete
+tasks, both overall and per task. The failed-check rate counts rejected
+patches across all attempts. The diagnostic histogram counts the first
+error per rejected patch. Skips are reported separately and excluded
+from completion and timing. Earlier human sheets still contribute to
+their original measures and never supply inferred timings. A median
+based on one observation reveals that duration.
 
 The report omits IDs, experience and notes. A very small group can
 still reveal an individual's results. Review group sizes and consent

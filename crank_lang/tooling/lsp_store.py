@@ -26,6 +26,15 @@ class NeedsWhole(Exception):
         self.later = later
 
 
+def error_text_uses(tree):
+    """Program-wide error helpers named by this unmodified parse tree."""
+    from crank_lang.frontend.error_handlers import _TEXT_NAMING_KINDS, TEXT_INTRINSICS, _values_found
+
+    if any(node.value in TEXT_INTRINSICS for node in tree.children):
+        raise NeedsWhole  # a declaration shadows a helper name
+    return _values_found(tree.children, _TEXT_NAMING_KINDS, TEXT_INTRINSICS)
+
+
 class EditorParseCache(ParseCache):
     """Offer the ordinary loader's pristine syntax to the module and index passes.
 
@@ -66,6 +75,12 @@ class EditorParseCache(ParseCache):
         result = tree if self._preflighting else clone_ast(tree)
         _TASK_FORMS_PARSED[0] |= tasks
         return result
+
+    def cached_error_text_uses(self, path, text_digest):
+        # The index needs just the names. Inspect pristine syntax in place
+        # without lending the tree to a caller or copying the module again.
+        held = self._entries.get((str(path), bytes.fromhex(text_digest)))
+        return None if held is None else error_text_uses(held[0])
 
     def for_store(self, path, text_digest):
         # The store already hashed its decoded text. Its disk byte digest

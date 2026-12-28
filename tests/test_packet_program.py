@@ -75,14 +75,18 @@ class PacketProgramTests(unittest.TestCase):
         build_clang(self.ir, folder, target='native', optimize=True, native_artifact='exe')
         self.compare([folder / host_target().program_name])
 
-    @unittest.skipUnless(shutil.which('clang'), 'Clang required for the native callback example')
-    def test_synchronous_frame_visitor_stops_at_first_failure(self):
-        example = ROOT / 'examples/native-c-packets'
-        obj = self.folder / 'frames.o'
+    def build_visitor(self, source, name, optimize):
+        obj = self.folder / (name + '.o')
         pic = [] if sys.platform == 'win32' else ['-fPIC']
         subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *pic,
-                        '-c', example / 'frames.c', '-o', obj], check=True, timeout=30)
-        ir = checked(example / 'main.crk')
+                        '-c', source, '-o', obj], check=True, timeout=30)
+        ir = checked(ROOT / 'examples/native-c-packets/main.crk')
+        folder = self.folder / name
+        build_clang(ir, folder, target='native', optimize=optimize, native_artifact='exe', foreign_objects=[obj])
+        return folder / host_target().program_name
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang required for the native callback example')
+    def test_synchronous_frame_visitor_stops_at_first_failure(self):
         # A checksum rejection from Crank must stop C before it parses another
         # header. A later framing error must also suppress all partial output.
         bad = bytes.fromhex('01 00 00 02')
@@ -92,12 +96,54 @@ class PacketProgramTests(unittest.TestCase):
             ('late truncation', frame(1, b'x') * 512 + b'\x02', 1, b'truncated frame\n'),
             valid_case('shared state', [(i % 3 + 1, bytes([i % 256])) for i in range(1025)]),
         ]
+        # Each stream exceeds the 65539-byte window. On full reads the next
+        # header, payload or checksum straddles the boundary. Shorter reads
+        # are valid too and must still deliver each complete frame exactly once.
+        largest = b'\xff' * 65535
+        for split in (1, 2, 3, 4, 65535):
+            extra.append(valid_case(f'frame split after {split}', [
+                (2, largest[:-split]), (3, largest), (1, b'after'),
+            ]))
+        extra.append(valid_case('split before checksum', [(1, b''), (2, b'x' * 65532)]))
+        full = frame(3, largest)
+        extra.extend([
+            ('two full windows', full * 2 + b'\x01', 1, b'truncated frame\n'),
+            ('missing final checksum', full + full[:-1], 1, b'truncated frame\n'),
+            ('late rejection', full + bad + b'\x04\0\0', 1, b'checksum mismatch\n'),
+        ])
         for optimize in (False, True):
             with self.subTest(optimize=optimize):
-                folder = self.folder / ('visitor-release' if optimize else 'visitor-debug')
-                build_clang(ir, folder, target='native', optimize=optimize,
-                            native_artifact='exe', foreign_objects=[obj])
-                self.compare([folder / host_target().program_name], extra)
+                name = 'visitor-release' if optimize else 'visitor-debug'
+                program = self.build_visitor(ROOT / 'examples/native-c-packets/frames.c', name, optimize)
+                self.compare([program], extra)
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang required for the native callback example')
+    def test_frame_visitor_refuses_inconsistent_progress(self):
+        stub = self.folder / 'stub.c'
+        stub.write_text("""
+#include <stdint.h>
+#include <stddef.h>
+struct Progress { size_t consumed; int32_t status; };
+struct Progress visit_frames(const uint8_t *wire, size_t n, void *state,
+                             int32_t (*visit)(void *, const uint8_t *, size_t)) {
+    (void)state;
+    (void)visit;
+    switch (wire[0]) {
+        case 1: return (struct Progress){0, 0};     /* success without consuming input */
+        case 2: return (struct Progress){n, 1};     /* no partial frame left */
+        case 3: return (struct Progress){n + 1, 1}; /* outside the window */
+        case 4: return (struct Progress){0, 1};     /* full window without progress */
+        default: return (struct Progress){0, 9};    /* unknown status */
+    }
+}
+""")
+        program = self.build_visitor(stub, 'visitor-stub', False)
+        for tag in range(1, 6):
+            with self.subTest(tag=tag):
+                wire = bytes([tag]) * (65539 if tag == 4 else 1)
+                result = subprocess.run([program], input=wire, capture_output=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout),
+                                 (1, b'unexpected frame visitor status\n'), result.stderr)
 
     @unittest.skipUnless(shutil.which('clang') and shutil.which('node'), 'Clang and Node required')
     def test_clang_wasm(self):

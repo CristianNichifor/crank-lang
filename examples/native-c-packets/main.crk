@@ -1,5 +1,6 @@
 // Native companion to examples/packet-report.crk. See docs/reference/c-interop.md.
 import "base:c"
+import "core:bytes"
 import "core:host"
 import "core:io"
 
@@ -18,7 +19,9 @@ extern "C" type Report {
     digest: u32,
 }
 
-extern "C" fn visit_frames(wire: []u8, state: MutPtr(c.Opaque), visit: CFn(fn(MutPtr(c.Opaque), Ptr(u8), usize) -> i32)) -> i32;
+extern "C" type Progress { consumed: usize, status: i32 }
+
+extern "C" fn visit_frames(wire: []u8, state: MutPtr(c.Opaque), visit: CFn(fn(MutPtr(c.Opaque), Ptr(u8), usize) -> i32)) -> Progress;
 
 extern "C" fn count_frame(state: MutPtr(c.Opaque), start: Ptr(u8), size: usize) -> i32 {
     unsafe {
@@ -42,13 +45,37 @@ extern "C" fn count_frame(state: MutPtr(c.Opaque), start: Ptr(u8), size: usize) 
     }
 }
 
-fn summarize(wire: []u8) -> Error!Report {
-    mut state = [1]Report { Report { frames: 0, payload_bytes: 0, by_tag: [3]usize { repeat 0 }, digest: 1 } }
+fn visit_chunk(chunk: []u8, state: mut [1]Report) -> Progress {
     unsafe {
-        let status = visit_frames(wire, c.cast(c.pointer_of(mut state), c.Opaque), c.function_of(count_frame))
-        match status {
-            0 { return state[0] }
-            1 { fail Error.TruncatedFrame }
+        return visit_frames(chunk, c.cast(c.pointer_of(mut state), c.Opaque), c.function_of(count_frame))
+    }
+}
+
+fn summarize(input: ref host.Stream, wire: mut []u8) -> Error!Report {
+    mut used: usize = 0
+    mut state = [1]Report { Report { frames: 0, payload_bytes: 0, by_tag: [3]usize { repeat 0 }, digest: 1 } }
+    while true {
+        let n = try io.read(input, mut wire[used..])
+        if n == 0 {
+            if used != 0 { fail Error.TruncatedFrame }
+            return state[0]
+        }
+        used += n
+        let progress = visit_chunk(wire[0..used], mut state)
+        match progress.status {
+            0 {
+                if progress.consumed != used { fail Error.VisitorFailed }
+                used = 0
+            }
+            1 {
+                // Keep the incomplete frame. A full buffer must fit at least one.
+                if progress.consumed >= used { fail Error.VisitorFailed }
+                if progress.consumed != 0 {
+                    bytes.copy_within(mut wire, progress.consumed, used, 0)
+                    used -= progress.consumed
+                }
+                if used == wire.len { fail Error.VisitorFailed }
+            }
             2 { fail Error.InvalidTag }
             3 { fail Error.ChecksumMismatch }
             _ { fail Error.VisitorFailed }
@@ -57,11 +84,10 @@ fn summarize(wire: []u8) -> Error!Report {
 }
 
 fn main(system: host.Host) -> Error!void {
+    // At most a tag, a two-byte length, 65535 payload bytes and a checksum.
     mut heap = system_allocator()
-    with IO = host.stdio(system) {
-        let input = try io.read_all(mut heap)
-        let report = try summarize(input)
-        print("frames", report.frames, "bytes", report.payload_bytes,
-            "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2], "digest", report.digest)
-    }
+    mut wire = buffer.fill(mut heap, 65539, 0 as u8) catch fail Error.InputTooLarge
+    let report = try summarize(system.stdin, mut wire)
+    print("frames", report.frames, "bytes", report.payload_bytes,
+        "tags", report.by_tag[0], report.by_tag[1], report.by_tag[2], "digest", report.digest)
 }

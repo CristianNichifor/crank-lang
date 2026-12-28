@@ -128,10 +128,10 @@ class AddCollectionTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), policy)
         self.assertFalse(self.lock.exists())
 
-    def test_preview_requires_local_source_and_explicit_dry_run(self):
+    def test_preview_requires_source_identity_and_explicit_dry_run(self):
         before = self.config.read_bytes()
-        for args, required in ((("--git", "missing", "--dry-run"), "--path"),
-                               (("--registry", "missing", "--dry-run"), "--path"),
+        for args, required in ((("--git", "missing", "--dry-run"), "--rev"),
+                               (("--registry", "missing", "--dry-run"), "--version"),
                                (("--path", "../../my library"), "--dry-run")):
             data = self.preview(*args, fail=True)
             self.assertEqual(data["status"], "error")

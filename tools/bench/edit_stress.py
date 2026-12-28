@@ -24,6 +24,11 @@ process; it excludes process start, native compilation and linking.
 
     python3 tools/bench/edit_stress.py --output-dir outputs/edit-stress --seed 1 --steps 80
     python3 tools/bench/edit_stress.py --output-dir outputs/again --replay outputs/edit-stress/schedule.json
+    python3 tools/bench/edit_stress.py --output-dir outputs/diamond --diamond
+
+The fixed diamond schedule includes inspectable module verification. It
+renames a public field with a same-size, same-time edit, repairs each caller
+in turn, changes the shared layout and restores the original program.
 
 The exit status is 1 when a check fails. The bundles of a mismatch are kept.
 ``--plant-stale STEP`` hides one edit from the sessions to show such a failure.
@@ -226,6 +231,59 @@ def token_edit(rng, tree):
     return {**tree, name: text[:start] + new + text[end:]}, f"{action} {name}:{line} {old!r}"
 
 
+def diamond_plan():
+    """Two sibling callers import the same record. The root sees only their scalar API."""
+    model = """pub type Sample { value: i32 }
+pub fn make_sample() -> Sample { return Sample { value: 17 } }
+"""
+    north = """import model.{Sample, make_sample}
+pub fn north_total() -> i32 {
+    let point: Sample = make_sample()
+    return point.value + 1
+}
+"""
+    south = north.replace("north_total", "south_total").replace("+ 1", "+ 2")
+    main = """import north.{north_total}
+import south.{south_total}
+import fixed.{fixed_total}
+fn main() { print(north_total() + south_total() + fixed_total()) }
+"""
+    original = {"model.crk": model, "north.crk": north, "south.crk": south, "main.crk": main,
+                "fixed.crk": "pub fn fixed_total() -> i32 { return 3 }\n"}
+    edited = model.replace("17", "19")
+    renamed = edited.replace("value", "count")
+    wider = renamed.replace("{ count: i32", "{ tag: i64, count: i32").replace("{ count: 19", "{ tag: 9, count: 19")
+    events = []
+
+    def step(kind, name, files, *, mode="replace", fault=None, same_as=None, differs_from=None):
+        event = {"kind": kind, "name": name, "files": files, "write": mode,
+                 "expect": "fault" if fault else "ok", "code": fault}
+        if fault is None:
+            event["require_module"] = True
+            event["require_reuse"] = kind != "cold"
+        if same_as is not None:
+            event["same_as"] = same_as
+        if differs_from is not None:
+            event["differs_from"] = differs_from
+        events.append(event)
+        return len(events) - 1
+
+    initial = step("cold", "diamond", original)
+    step("unchanged", "repeat", {}, same_as=initial)
+    step("private", "shared body", {"model.crk": edited},
+         mode="keep-times", differs_from=initial)
+    step("invalid", "rename public field", {"model.crk": renamed}, mode="keep-times", fault="E107")
+    step("invalid", "repair north only", {"north.crk": north.replace(".value", ".count")}, fault="E107")
+    repaired = step("recovery", "repair south", {"south.crk": south.replace(".value", ".count")})
+    expanded = step("interface", "expand record", {"model.crk": wider}, differs_from=repaired)
+    step("invalid", "remove shared dependency", {"model.crk": None}, fault="E202")
+    step("recovery", "restore shared dependency", {"model.crk": wider}, same_as=expanded)
+    step("interface", "restore narrow record", {"model.crk": renamed}, same_as=repaired)
+    restored = {name: original[name] for name in ("model.crk", "north.crk", "south.crk")}
+    step("recovery", "reverse field migration", restored, same_as=initial)
+    return {"format": FORMAT, "workload": "diamond", "seed": 0, "steps": events}
+
+
 def plan(seed, steps):
     """Every edit and every invalid program once in a random order, then a random mix."""
     if type(steps) is not int or steps < 1:
@@ -360,6 +418,8 @@ def run_worker(config):
             if session.stats["fallback"] is None:
                 session.verify_ir(emission.ir)
                 record["ir_verified"] = True
+                store, _, _ = session.published()
+                record["rechecked"] = list(store.rechecked)
                 record["body_hits"] = emission.body_hits
                 record["eligible_bodies_emitted"] = emission.eligible_bodies_emitted
         else:
@@ -473,6 +533,18 @@ def check_reference(steps, records):
             wrong = outcome != "fault" or record["diagnostic"]["code"] != step["code"]
         else:
             wrong = outcome != "ok"
+        if not wrong and outcome == "ok":
+            for key, equal in (("same_as", True), ("differs_from", False)):
+                if key not in step:
+                    continue
+                prior = step[key]
+                if (type(prior) is not int or not 0 <= prior < index or records[prior]["outcome"] != "ok"
+                        or (record["bundle"] == records[prior]["bundle"]) != equal):
+                    failure = {"check": "bundle-transition", "arm": FRESH, "step": index,
+                               "detail": f"expected {key} step {prior}"}
+                    if type(prior) is int and 0 <= prior < index:
+                        failure["prior"] = prior
+                    failures.append(failure)
         if wrong:
             check = "compiler-crash" if outcome == "error" else "schedule"
             expected = step["code"] or step["expect"]
@@ -535,6 +607,11 @@ def check_session(arm, steps, reference, records, *, bundles=None):
         difference = compare(expected, actual, bundles=bundles)
         if difference is not None:
             fail(*difference)
+        if arm in (MODULE, MODULE_COMPILE) and step.get("require_module") and actual["outcome"] == "ok":
+            if actual["module"]["fallback"] is not None:
+                fail("module-required", f"unexpected fallback: {actual['module']['fallback']}")
+            elif step.get("require_reuse") and not actual["module"]["reused"]:
+                fail("module-reuse", "warm edit reused no checked module")
         if arm == MODULE_COMPILE:
             joined = actual["outcome"] == "ok" and actual["module"]["fallback"] is None
             if actual.get("ir_verified", False) is not joined:
@@ -629,11 +706,17 @@ def _check_compile_replay(destination, planned, reference, emitted, worker):
 
 
 def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_stale=None,
-        verify_module_compile=False):
+        verify_module_compile=False, diamond=False):
     destination = Path(destination).resolve()
     if destination.exists() and any(destination.iterdir()):
         raise ValueError(f"Output directory must be absent or empty: {destination}")
-    schedule = plan(seed, steps) if replay is None else json.loads(Path(replay).read_text())
+    if diamond and replay is not None:
+        raise ValueError("Choose either --diamond or --replay")
+    if replay is not None:
+        schedule = json.loads(Path(replay).read_text())
+    else:
+        schedule = diamond_plan() if diamond else plan(seed, steps)
+    diamond = schedule.get("workload") == "diamond"
     if schedule.get("format") != FORMAT:
         raise ValueError(f"Not an edit-stress schedule: {replay}")
     destination.mkdir(parents=True, exist_ok=True)
@@ -682,12 +765,14 @@ def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_s
                           "latency_ns": record["latency_ns"], "process_ns": worker["process_ns"],
                           "peak_kib": worker["peak_kib"]})
     verification = None
-    if verify_module_compile:
+    if verify_module_compile or diamond:
         verification = _launch(destination, MODULE_COMPILE, MODULE_COMPILE, planned, plant_stale=plant_stale)
         differences, coverage = _check_compile_replay(
             destination, planned, reference, workers[MODULE][0]["records"], verification)
         failures.extend(differences)
-    failing = {failure["step"] for failure in failures if failure["check"] in ("result", "determinism")}
+    failing = {failure["step"] for failure in failures
+               if failure["check"] in ("result", "determinism", "bundle-transition")}
+    failing.update(failure["prior"] for failure in failures if "prior" in failure)
     kept = {record.get("bundle") for group in workers.values() for worker in group
             for step, record in enumerate(worker["records"]) if step in failing}
     kept.update(cold_bundles)
@@ -719,6 +804,13 @@ def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_s
         "memory": {arm: _memory(group) for arm, group in workers.items()},
         "cold_processes": cold_rows,
         "failures": [{"name": planned[failure["step"]]["name"], **failure} for failure in failures]}
+    if diamond:
+        report["workload"] = "diamond"
+        inventory = {name: hashlib.sha256(_encoded(text)).hexdigest() for name, text in planned[0]["files"].items()}
+        encoded_inventory = json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()
+        report["workload_sha256"] = hashlib.sha256(encoded_inventory).hexdigest()
+        reached = {step["name"] for step in planned}
+        report["not_covered"] = [step["name"] for step in diamond_plan()["steps"] if step["name"] not in reached]
     if verification:
         report["module_compile_verification"] = coverage
     (destination / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
@@ -739,6 +831,8 @@ def describe(report):
              f"`{report['schedule_sha256'][:12]}`.",
              f"The reference gave {report['distinct_bundles']} distinct bundles and the codes "
              f"{', '.join(report['codes']) or 'none'}.", ""]
+    if report.get("workload") == "diamond":
+        lines += ["Fixed diamond imports with a shared record, sibling repairs and layout reversal.", ""]
     if report["plant_stale"] is not None:
         lines += [f"The sessions did not see the edit of step {report['plant_stale']}: "
                   "this run must fail.", ""]
@@ -799,7 +893,10 @@ def main(argv=None):
     parser.add_argument("--steps", type=int, default=80)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--cold", type=int, default=5, help="states to compile in their own process")
-    parser.add_argument("--replay", type=Path, help="a schedule.json; it replaces --seed and --steps")
+    schedule = parser.add_mutually_exclusive_group()
+    schedule.add_argument("--replay", type=Path, help="a schedule.json; it replaces --seed and --steps")
+    schedule.add_argument("--diamond", action="store_true",
+                          help="fixed shared-record migration and reversal, including inspectable module checks")
     parser.add_argument("--verify-module-compile", action="store_true",
                         help="also check inspectable module compilation and clean lowering once per schedule")
     parser.add_argument("--plant-stale", type=int, metavar="STEP",
@@ -815,7 +912,7 @@ def main(argv=None):
                      "and --cold must not be negative")
     report = run(args.output_dir, seed=args.seed, steps=args.steps, rounds=args.rounds,
                  cold=args.cold, replay=args.replay, plant_stale=args.plant_stale,
-                 verify_module_compile=args.verify_module_compile)
+                 verify_module_compile=args.verify_module_compile, diamond=args.diamond)
     print(describe(report))
     return 1 if report["failures"] else 0
 

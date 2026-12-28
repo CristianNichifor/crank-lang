@@ -41,9 +41,9 @@ crank add math --path ../shared --update --dry-run --json
 
 The preview runs the same inventory and policy checks as a real local
 addition. It shows which files would change without staging or writing
-them. Git and registry snapshots do not support this option. Running
-the command again without the preview flags checks the actual files
-again, so intervening edits can change the result.
+them. [Git](git-dependencies.md) and [local registry](local-registry.md)
+previews can use temporary directories outside the project. Removing the
+preview flags runs the checks again, so intervening edits can change the result.
 
 For tools, `--json` requires `--dry-run`. The output is one
 `crank.add.preview` object with `schema_version` 1. Success exits 0

@@ -26,6 +26,35 @@ fetch. To adopt a different commit, supply its ID and append `--update`.
 Changed cache files stop the update. Keep local edits elsewhere and
 restore the reviewed snapshot before proceeding.
 
+## Preview a pinned commit
+
+Run the preview from the consumer directory. Add `--update` when switching
+to a different reviewed commit.
+
+```sh
+rev=$(git -C ../numbers rev-parse HEAD)
+crank add math --git ../numbers --rev "$rev" --dry-run --json
+```
+
+A matching pin with a verified cache needs neither Git nor the original
+repository. Otherwise a local preview reads committed blobs into a temporary
+directory outside the project and removes it on exit. Select a temporary
+directory outside the project if your system normally uses one inside it.
+The preview leaves the project, lock and cache untouched. It never fetches
+an HTTPS repository. An HTTPS preview requires the exact URL and commit
+already pinned and cached. A missing cache or different commit produces a
+diagnostic.
+
+The [preview report](local-dependencies.md#preview-a-local-addition-or-update)
+includes `previous_origin`, `origin` and the proposed `cache` action. A new
+dependency uses `install`, an existing verified snapshot uses `reuse`,
+a missing copy of the same pin uses `restore`, and an update to another
+commit uses `replace`. Restoring a missing cache gives `status` of `changed`
+even when the manifest and lock bytes would stay the same. Without `--json`,
+the command prints the action, origin and changed files for review.
+
+## Apply changes
+
 Use one project writer at a time. An interrupted update can require
 restoring the cache from the locked commit. Git must be installed to
 populate it. HTTPS uses Git with redirects, prompts and user configuration

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests.fixtures.readability import evaluate
 
@@ -108,6 +109,90 @@ class HumanEvaluationTests(unittest.TestCase):
             writer.writerows([rows[0], *rows[:-1]])
         with self.assertRaisesRegex(ValueError, "all tasks"):
             evaluate.score([sheet])
+
+    def test_record_timed_tasks_and_report_attempts_without_combining_outcomes(self):
+        # Synthetic command inputs check arithmetic and sheet handling only.
+        sheet = self.packet(slot=3, suite="workflows")
+        original = evaluate.read_sheet(sheet)
+        for task, outcome, ms, checks in (
+                ("offset-edit", "complete", "12", ("E111", "ok")),
+                ("lookup-edit", "complete", "23", ("ok",)),
+                ("lookup-repair", "incomplete", "31", ("error", "ok")),
+                ("field-edit", "skipped", "", ())):
+            args = ["record", "--consented", str(sheet), task, "--outcome", outcome]
+            if ms:
+                args.extend(["--elapsed-ms", ms])
+            for check in checks:
+                args.extend(["--check", check])
+            evaluate.main(args)
+        updated = evaluate.read_sheet(sheet)
+        self.assertEqual([r["task"] for r in updated], [r["task"] for r in original])
+        self.assertEqual(updated[-1]["first_correct_patch"], "2")
+        report = evaluate.score([sheet])
+        self.assertNotIn(original[0]["anonymous_id"], json.dumps(report))
+        self.assertNotIn("E111 ok", json.dumps(report))
+        group = report["variants"]["current"]
+        self.assertEqual(group["overall"]["completion"], evaluate.ratio(2, 3))
+        self.assertEqual(group["overall"]["first_patch"], evaluate.ratio(1, 3))
+        trial = group["overall"]["measures"]["trial"]
+        self.assertEqual(trial["skipped"], 1)
+        self.assertEqual(trial["elapsed"]["complete"], {"observed": 2, "median_ms": 17.5})
+        self.assertEqual(trial["elapsed"]["incomplete"], {"observed": 1, "median_ms": 31})
+        self.assertEqual(trial["diagnostics"], {"E111": 1, "error": 1})
+        self.assertEqual(trial["failed_checks"], {"failed": 2, "observed": 5, "rate": 0.4})
+        skipped = group["tasks"]["field-edit"]["measures"]["trial"]
+        self.assertIsNone(skipped["failed_checks"]["rate"])
+        self.assertIsNone(skipped["elapsed"]["complete"]["median_ms"])
+        self.assertNotIn("trial", group["tasks"]["field-repair"]["measures"])
+
+    def test_record_requires_consent_and_preserves_sheet_on_invalid_or_failed_writes(self):
+        sheet = self.packet()
+        initial = sheet.read_bytes()
+        task = "paired-edit"
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            evaluate.main(["record", str(sheet), task, "--outcome", "skipped"])
+        for outcome, ms, checks in (
+                ("skipped", "1", []), ("skipped", "", ["ok"]), ("complete", "1", ["E111"]),
+                ("complete", "1", []), ("complete", "", ["ok"]), ("incomplete", "-1", ["error"]),
+                ("complete", "0", ["ok"]), ("incomplete", "1", ["E111: private text"]),
+                ("complete", "1", ["E111 ok"]), ("incomplete", "1", ["E1"])):
+            with self.subTest(outcome=outcome, ms=ms, checks=checks), self.assertRaises(ValueError):
+                evaluate.record(sheet, task, outcome, ms, checks)
+        with self.assertRaisesRegex(ValueError, "unknown task"):
+            evaluate.record(sheet, "lookup-edit", "skipped", "", [])
+        with patch.object(Path, "replace", side_effect=OSError("busy")), self.assertRaises(OSError):
+            evaluate.record(sheet, task, "complete", "1", ["ok"])
+        self.assertEqual(sheet.read_bytes(), initial)
+        evaluate.record(sheet, task, "complete", "1", ["ok"])
+        saved = sheet.read_bytes()
+        with self.assertRaisesRegex(ValueError, "already recorded"):
+            evaluate.record(sheet, task, "skipped", "", [])
+        self.assertEqual(sheet.read_bytes(), saved)
+        rows = evaluate.read_sheet(sheet)
+        next(row for row in rows if row["task"] == task)["first_correct_patch"] = "2"
+        with sheet.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=evaluate.FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            evaluate.score([sheet])
+
+    def test_legacy_sheets_retain_their_scores_without_timings(self):
+        sheet = self.packet()
+        rows = evaluate.read_sheet(sheet)
+        rows[0].update(first_check_ok="yes", first_correct_patch="1", notes="private")
+        with sheet.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=evaluate.LEGACY, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+        overall = evaluate.score([sheet])["variants"]["current"]["overall"]
+        self.assertEqual(overall["completion"], evaluate.ratio(1, 1))
+        self.assertNotIn("trial", overall["measures"])
+        evaluate.record(sheet, rows[1]["task"], "incomplete", "3", ["E103"])
+        self.assertEqual(evaluate.read_sheet(sheet)[0]["notes"], "private")
+        overall = evaluate.score([sheet])["variants"]["current"]["overall"]
+        self.assertEqual(overall["completion"], evaluate.ratio(1, 2))
+        self.assertEqual(overall["measures"]["trial"]["elapsed"]["complete"]["observed"], 0)
 
     def test_grade_arithmetic_excludes_unknowns_and_unobserved_pairs(self):
         # Exercise only the arithmetic with isolated field values.

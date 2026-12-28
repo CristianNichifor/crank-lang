@@ -1,4 +1,6 @@
 """Git dependencies read committed blobs and rebuild without a remote."""
+from hashlib import sha256
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -48,6 +50,22 @@ class GitCollectionTests(unittest.TestCase):
 
     def add(self, *flags, fail=False):
         return self.cli("add", "math", "--git", self.repo, "--rev", self.rev, *flags, fail=fail)
+
+    def test_local_dry_run_reads_the_commit_and_preserves_a_dirty_worktree(self):
+        committed = self.source.read_bytes()
+        self.source.write_bytes(b"dirty")
+        before = self.config.read_bytes()
+        preview = json.loads(self.add("--dry-run", "--json"))
+        self.assertEqual(preview["cache"], "install")
+        self.assertEqual(preview["changes"][0]["after"], "sha256:" + sha256(committed).hexdigest())
+        self.assertFalse(self.lock.exists())
+        self.assertFalse((self.app / ".crank-git").exists())
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual(self.source.read_bytes(), b"dirty")
+        self.add()
+        self.assertEqual(preview["lock"]["after"], "sha256:" + sha256(self.lock.read_bytes()).hexdigest())
+        self.repo.rename(self.repo.with_name("gone"))
+        self.assertIn(f"reuse git+local#{self.rev}", self.add("--dry-run"))
 
     def test_committed_bytes_offline_and_restore(self):
         self.source.write_bytes(b"dirty")

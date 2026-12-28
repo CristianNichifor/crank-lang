@@ -1,9 +1,9 @@
-"""Offer checked edits to calls and explicit ownership transfers."""
+"""Offer checked edits to calls, local bindings and explicit ownership transfers."""
 
 from pathlib import Path
 
 from crank_lang.frontend.error_handlers import nodes_of
-from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.frontend import Fault, lex
 
 
 def _try_site(program, diagnostic):
@@ -23,6 +23,38 @@ def _try_site(program, diagnostic):
             head = head.children[0]
         if head.kind == "name" and head.token.kind == "id":
             return head.token.start
+    return None
+
+
+def _local_let(program, diagnostic, source, index, path):
+    """Trace the written place to its checked declaration, even under shadowing."""
+    if index is None:
+        return None
+    token = diagnostic.token
+    for node in nodes_of(program):
+        if node.kind != "assign" and not (node.kind == "prefix" and node.value == "mut"):
+            continue
+        place = node.children[0]
+        if (place.token.start, place.token.end) != (token.start, token.end):
+            continue
+        while place.kind in ("index", "member"):
+            place = place.children[0]
+        if place.kind != "name" or diagnostic.hint != f"Declare '{place.value}' with mut instead of let.":
+            return None
+        name = place.token
+        use = index.at(path, name.start)
+        if not use or use[:2] != (name.start, name.end) or not use[3] or use[3][0] != path:
+            return None
+        _, start, end = use[3]
+        if not any(n.kind == "bind" and n.value == place.value and n.attrs.get("mutable") is False
+                   and (n.token.start, n.token.end) == (start, end) for n in nodes_of(program)):
+            return None
+        # The binding token is the name. Find the keyword without touching trivia.
+        tokens, issues = lex(source[:start])
+        if issues:
+            return None
+        previous = next((t for t in reversed(tokens) if t.kind not in ("space", "nl", "comment", "eof")), None)
+        return previous if previous and previous.text == "let" else None
     return None
 
 
@@ -73,7 +105,7 @@ def call_actions(server, params):
     from .lsp_server import path_from_uri
 
     requested = [d for d in (params.get("context") or {}).get("diagnostics", ())
-                 if d.get("source") == "crank" and d.get("code") in ("E111", "E103", "E360", "E151", "E160")]
+                 if d.get("source") == "crank" and d.get("code") in ("E110", "E111", "E103", "E360", "E151", "E160")]
     if not requested:
         return []
     uri = params["textDocument"]["uri"]
@@ -87,7 +119,10 @@ def call_actions(server, params):
         return []
     diagnostic = found[0]
     remove = propagate = False
-    if diagnostic.code == "E111":
+    if diagnostic.code == "E110":
+        if not diagnostic.message.startswith("Cannot mutate immutable binding "):
+            return []
+    elif diagnostic.code == "E111":
         # Aliases and intrinsics without a named parameter also report E111.
         if not diagnostic.message.startswith("Parameter "):
             return []
@@ -131,7 +166,13 @@ def call_actions(server, params):
     # Check the original syntax, before specialization or lowering rewrites arguments.
     try:
         program = server.parse_cache.parse(Path(path), source)
-        if diagnostic.code == "E160":
+        if diagnostic.code == "E110":
+            keyword = _local_let(program, diagnostic, source, analysis.index, path)
+            if keyword is None:
+                return []
+            start, end = keyword.start, keyword.end
+            title, replacement = "Make local binding mutable", "mut"
+        elif diagnostic.code == "E160":
             if not _move_site(program, token):
                 return []
             start = end = token.start
