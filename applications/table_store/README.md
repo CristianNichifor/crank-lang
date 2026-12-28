@@ -48,7 +48,7 @@ table_store [--memory MIB] FILE COMMAND
 | `count TABLE [--from KEY] [--to KEY] [--limit N]` | how many `scan` would write |
 | `batch` | reads changes from standard input and applies all of them as one |
 | `import-csv TABLE` | applies key and value pairs from standard input as one change |
-| `export-csv TABLE` | writes key and value pairs to standard output in key byte order |
+| `export-csv TABLE [--from KEY] [--to KEY] [--limit N]` | writes the rows selected by `scan` as CSV on standard output |
 | `dump` | everything, as the input of a `batch` that makes it again |
 | `compact` | writes the file anew without what was replaced |
 | `check` | reads every page in use, and verifies checksums, order, bounds and counts |
@@ -77,12 +77,15 @@ store before reading input, so it can leave an empty store on failure.
 
 `export-csv TABLE` writes two fields per record without a header. Records end
 in CRLF. The export preserves the original bytes, including empty values.
-An absent table in an existing store produces no output and succeeds.
+As with `scan`, keys are ordered by their bytes. The range includes `--from`
+and excludes `--to`. The command streams up to `--limit` matching rows.
+A zero limit or an absent table in an existing store produces no output and succeeds.
 If a read or write fails, discard any partial output.
 
 ```sh
 outputs/table_store/program shop.db export-csv fruit > fruit.csv
 outputs/table_store/program backup.db import-csv fruit < fruit.csv
+outputs/table_store/program shop.db export-csv fruit --from apple --to pear --limit 10
 ```
 
 Status 0 indicates success. A missing key or table gives status 1 for

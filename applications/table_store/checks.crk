@@ -158,12 +158,25 @@ test "commands come from the arguments" {
     }
     let exported = try options.parse("f\x00export-csv\x00fruit\x00")
     match exported.command {
-        options.Command.ExportCsv { table } { assert(table == "fruit") }
+        options.Command.ExportCsv { table, range } {
+            assert(table == "fruit" and range.from == "" and range.to == "")
+            assert_equal(range.limit, int.max_value(u64))
+        }
+        _ { assert(false) }
+    }
+    let selected = try options.parse("f\x00export-csv\x00fruit\x00--to\x00pear\x00--limit\x000\x00--from\x00apple\x00")
+    match selected.command {
+        options.Command.ExportCsv { table, range } {
+            assert(table == "fruit" and range.from == "apple" and range.to == "pear")
+            assert_equal(range.limit, 0)
+        }
         _ { assert(false) }
     }
     let usage = error_message(options.Error.Usage)
     assert_equal(said("f\x00export-csv\x00"), usage)
     assert_equal(said("f\x00export-csv\x00fruit\x00extra\x00"), usage)
+    assert_equal(said("f\x00export-csv\x00fruit\x00--from\x00"), usage)
+    assert_equal(said("f\x00export-csv\x00fruit\x00--limit\x00-1\x00"), usage)
     assert_equal(said("f\x00export-csv\x00\x00"), error_message(options.Error.BadTable))
     assert_equal(said("f\x00import-csv\x00"), usage)
     assert_equal(said("f\x00import-csv\x00fruit\x00extra\x00"), usage)
