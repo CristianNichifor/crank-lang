@@ -922,7 +922,10 @@ def interpreted(workload, case):
 def command(args, *, data=None, env=None, check=True, timeout=120, cwd=ROOT):
     result = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True, timeout=timeout)
     if check and result.returncode:
-        raise RuntimeError(f'{args} exited {result.returncode}: {result.stderr.decode(errors="replace")}')
+        # Blood can report compiler errors on stdout. Keep both streams bounded.
+        details = ' '.join(f'{name}={data[:2048]!r}' for name, data in
+                           (('stdout', result.stdout), ('stderr', result.stderr)) if data)
+        raise RuntimeError(f'{args} exited {result.returncode}: {details}')
     return result
 
 
@@ -1032,10 +1035,10 @@ def artifact_inventory(dest, commands):
                   'sha256': digest(artifact(dest, key).read_bytes())} for key in commands}
 
 
-def check_outcome(case, status, stdout, key):
+def check_outcome(case, status, stdout, key, stderr=b''):
     if (status, stdout) != (case.status, case.stdout):
         raise ValueError(f'{key}/{case.name}: expected ({case.status}, {case.stdout[:400]!r}), '
-                         f'got ({status}, {stdout[:400]!r})')
+                         f'got ({status}, {stdout[:400]!r}), stderr={stderr[:400]!r}')
 
 
 def execute(dest, key, case, tools):
@@ -1062,7 +1065,7 @@ def execute(dest, key, case, tools):
         times.update(metrics)
     else:
         status, stdout = run.returncode, run.stdout
-    check_outcome(case, status, stdout, key)
+    check_outcome(case, status, stdout, key, run.stderr)
     result = {'status': status, 'stdout': case.stdout_record(stdout)}
     if case.stderr is not None:
         if run.stderr != case.stderr:
@@ -1075,7 +1078,21 @@ def execute(dest, key, case, tools):
     return result, times
 
 
-def validate_log_cli(dest, commands, sample):
+@contextmanager
+def validation_check(failures, location):
+    """Only validation collects independent failures. Timed runs always fail immediately."""
+    try:
+        yield
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        if failures is None:
+            raise
+        detail = str(error).removeprefix(location.partition('/')[2] + ': ')
+        message = f'{location}: {detail}'[:6000]
+        failures.append(message)
+        print(f'FAILED {message}', file=sys.stderr, flush=True)
+
+
+def validate_log_cli(dest, commands, sample, failures=None):
     """Check file selection and error exits outside the timed stdin runs."""
     path = 'service log.txt'
     cases = (
@@ -1089,19 +1106,20 @@ def validate_log_cli(dest, commands, sample):
         for key in commands:
             if key in WASM:
                 continue  # The Wasm driver supplies stdin only.
-            run = run_case([artifact(dest, key)], case, timeout=30)
-            check_outcome(case, run.returncode, run.stdout, key)
-            # Platform and language runtimes spell OS errors differently.
-            if case.name == 'missing-file':
-                valid = (run.stderr.startswith(b'log_summary: ') and
-                         bool(run.stderr.removeprefix(b'log_summary: ').strip()) and b'usage:' not in run.stderr)
-            elif case.name == 'usage':
-                valid = run.stderr.strip() == b'log_summary: usage: log_summary [FILE]'
-            else:
-                valid = not run.stderr
-            if not valid:
-                raise ValueError(f'{key}/{case.name}: unexpected stderr {run.stderr[:400]!r}')
-            results[key] = {'status': run.returncode, 'stderr': run.stderr.decode(errors='replace')}
+            with validation_check(failures, f'log-summary/{key}/{case.name}'):
+                run = run_case([artifact(dest, key)], case, timeout=30)
+                check_outcome(case, run.returncode, run.stdout, key, run.stderr)
+                # Platform and language runtimes spell OS errors differently.
+                if case.name == 'missing-file':
+                    valid = (run.stderr.startswith(b'log_summary: ') and
+                             bool(run.stderr.removeprefix(b'log_summary: ').strip()) and b'usage:' not in run.stderr)
+                elif case.name == 'usage':
+                    valid = run.stderr.strip() == b'log_summary: usage: log_summary [FILE]'
+                else:
+                    valid = not run.stderr
+                if not valid:
+                    raise ValueError(f'{key}/{case.name}: unexpected stderr {run.stderr[:400]!r}')
+                results[key] = {'status': run.returncode, 'stderr': run.stderr.decode(errors='replace')}
         checks[case.name] = {'input': case.metadata(), 'results': results}
     return checks
 
@@ -1205,8 +1223,13 @@ def build_times(workload, dest, tools, env, samples):
     return results
 
 
-def file_hashes(paths):
-    return {str(p.relative_to(ROOT)): digest(p.read_bytes()) for p in sorted(paths)}
+def file_hashes(paths, failures=None):
+    hashes = {}
+    for path in sorted(paths):
+        name = str(path.relative_to(ROOT))
+        with validation_check(failures, name):
+            hashes[name] = digest(path.read_bytes())
+    return hashes
 
 
 def system_info(tools):
@@ -1302,7 +1325,8 @@ def run(phase, dest, samples, workloads=None, *, blood=None, goose=None):
     for folder, pattern in (('core', '*.crk'), ('base', '*.crk'), ('runtime/c', '*.h'), ('runtime/js', '*.mjs')):
         sources.extend((ROOT / folder).rglob(pattern))
     sources.append(ROOT / 'tools/bench/benchmark_programs_wasm.mjs')
-    hashes = file_hashes(sources)
+    failures = [] if phase == 'validate' else None
+    hashes = file_hashes(sources, failures)
     datasets = {k: {c.name: c.metadata() for c in cases} for k, cases in inputs.items()}
     manifest = dest / 'validation.json'
     if phase == 'validate':
@@ -1312,10 +1336,17 @@ def run(phase, dest, samples, workloads=None, *, blood=None, goose=None):
         for workload, cases in inputs.items():
             base = dest / workload
             commands = build_commands(workload, base, tools)
+            artifacts = {}
             for key, args in commands.items():
-                compile_program(workload, base, key, args, env)
-            checks = {case.name: {key: execute(base, key, case, tools)[0] for key in commands}
-                      for case in cases}
+                with validation_check(failures, f'{workload}/{key}/build'):
+                    compile_program(workload, base, key, args, env)
+                    artifacts.update(artifact_inventory(base, [key]))
+            checks = {case.name: {} for case in cases}
+            # Never launch a stale executable after its replacement failed to build.
+            for case in cases:
+                for key in artifacts:
+                    with validation_check(failures, f'{workload}/{key}/{case.name}'):
+                        checks[case.name][key] = execute(base, key, case, tools)[0]
             interpreter_checks = {}
             source = source_path(workload)
             for case in cases:
@@ -1324,17 +1355,26 @@ def run(phase, dest, samples, workloads=None, *, blood=None, goose=None):
                     args = [sys.executable, ROOT / 'crank', 'run', source, '--steps', steps]
                     if case.args:
                         args.append('--')
-                    result = run_case(args, case)
-                    check_outcome(case, result.returncode, result.stdout, 'interpreter')
-                    interpreter_checks[case.name] = {'status': result.returncode, 'stdout': case.stdout_record(result.stdout)}
-                    if case.final_files is not None:
-                        interpreter_checks[case.name]['final_files'] = check_files(case, result, 'interpreter')
+                    with validation_check(failures, f'{workload}/interpreter/{case.name}'):
+                        result = run_case(args, case)
+                        check_outcome(case, result.returncode, result.stdout, 'interpreter', result.stderr)
+                        checked = {'status': result.returncode, 'stdout': case.stdout_record(result.stdout)}
+                        if case.final_files is not None:
+                            checked['final_files'] = check_files(case, result, 'interpreter')
+                        interpreter_checks[case.name] = checked
             report['workloads'][workload] = {'commands': commands, 'checks': checks, 'interpreter': interpreter_checks,
-                                             'artifacts': artifact_inventory(base, commands)}
+                                             'artifacts': artifacts}
             if workload == 'log-summary':
                 sample = next(case for case in cases if case.name == 'medium')
-                report['workloads'][workload]['native_cli'] = validate_log_cli(base, commands, sample)
-            print(f'{workload}: {len(cases)*len(commands)} compiled and {len(interpreter_checks)} interpreter checks passed', flush=True)
+                report['workloads'][workload]['native_cli'] = validate_log_cli(base, artifacts, sample, failures)
+            passed = sum(map(len, checks.values()))
+            print(f'{workload}: {passed}/{len(cases)*len(commands)} compiled and '
+                  f'{len(interpreter_checks)} interpreter checks passed', flush=True)
+            if failures:
+                report['failures'] = failures
+                write_json(manifest, report)
+        if failures:
+            raise RuntimeError(f'{len(failures)} validation failures. See {manifest}')
         report['complete'] = True
         write_json(manifest, report)
         return
