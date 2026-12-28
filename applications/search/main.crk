@@ -87,7 +87,7 @@ fn search_text(host: ref core_host.Host, output: mut Output, wanted: options.Opt
     mut lines: u64 = 0
     mut number: u64 = 1
     mut from: usize = 0
-    while true {
+    while lines < wanted.max_count {
         match find.find(text, wanted.text, from) {
             option.Option.None { break }
             option.Option.Some(at) {

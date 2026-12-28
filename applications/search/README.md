@@ -23,7 +23,7 @@ log/tuesday.csv:1:6: time,pump,bar
 ## Usage
 
 ```text
-search [--count] [--name PATTERN] TEXT [FOLDER or FILE]
+search [--count] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]
 ```
 
 | Argument | Meaning |
@@ -31,6 +31,7 @@ search [--count] [--name PATTERN] TEXT [FOLDER or FILE]
 | `TEXT` | bytes to look for in one line, upper and lower case apart; no pattern |
 | `FOLDER or FILE` | where to look, any path of the system, such as `../other` or `/etc/hosts`; without it the working directory |
 | `--count`, `-c` | print `file:lines` for each file with the text, not the lines |
+| `--max-count N`, `-m N` | show or count at most the first N matching lines in each file |
 | `--name PATTERN`, `-n PATTERN` | only files whose name fits: `*` is any characters, `?` one |
 | `--` | what follows is the text, also when it starts with `-` |
 
@@ -38,6 +39,15 @@ Each line with the text is printed once, as `file:line:column: line`, where the 
 is the character at which the first place starts. The order is fixed: names by their
 bytes, the files of a folder before the folders in it. Hidden names, symbolic links
 and files with a NUL byte are passed over.
+
+For example, `search -c -m 2 pump` prints a count of 1 or 2 for each file
+that contains `pump`. The limit resets at each file. A line with several
+matches counts once. The program still reads the whole file and skips it
+if any byte is NUL, even after the last requested match.
+
+Use decimal digits from 0 through 18446744073709551615. The last limit
+wins. With `-m 0` the search reports no matches and returns 1 unless
+there is an error.
 
 The status is 0 when the text was found, 1 when it was not, and 2 when the program
 stopped or a file or folder could not be read. That is named on standard error, as
