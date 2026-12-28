@@ -35,7 +35,7 @@ Use `--dry-run` before editing the project. The first example checks a new
 collection. The second checks an update to an existing pin.
 
 ```sh
-crank add math --path ../shared --dry-run
+crank add math --path ../shared --dry-run --diff
 crank add math --path ../shared --update --dry-run --json
 ```
 
@@ -44,6 +44,14 @@ addition. It shows which files would change without staging or writing
 them. [Git](git-dependencies.md) and [local registry](local-registry.md)
 previews can use temporary directories outside the project. Removing the
 preview flags runs the checks again, so intervening edits can change the result.
+
+Use `--dry-run --diff` to see the proposed lines in `crank.toml` and
+`crank.lock` for any of the three sources. This also shows a change of
+Git commit or registry version when the source bytes are identical.
+The terminal display escapes controls. With `--json`, the optional
+`diff` string contains the unified diff with original line endings.
+It is empty when neither project file changes. A missing cache may
+still need restoring, so check the cache action separately.
 
 For tools, `--json` requires `--dry-run`. The output is one
 `crank.add.preview` object with `schema_version` 1. Success exits 0

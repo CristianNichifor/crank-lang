@@ -964,6 +964,7 @@ def command_parser(only=None):
     source.add_argument("--path", metavar="DIR", help="Local directory relative to the current directory")
     s.add_argument("--update", action="store_true", help="Refresh this collection's existing pin at the same path")
     s.add_argument("--dry-run", action="store_true", help="Check the candidate and preview changes without writing the project or fetching Git remotes")
+    s.add_argument("--diff", action="store_true", help="With --dry-run, show proposed edits to crank.toml and crank.lock")
     s.add_argument("--json", action="store_true", help="With --dry-run, print one JSON object with the schema crank.add.preview")
     s = sub.add_parser("lock", help="Write crank.lock: the SHA-256 of every source file under each named root", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("path", nargs="?", default=".", help="The project folder, or a source file in it (default: the current folder)")
@@ -1285,7 +1286,7 @@ def run_command(folders, words=None, stored=None):
                 if args.command == "publish":
                     from crank_lang.tooling.registry import publish
                     return publish(args.registry, args.version, args.license)
-                if args.json or args.dry_run:
+                if args.json or args.dry_run or args.diff:
                     from crank_lang.tooling.add_collection import preview_command
                     return preview_command(args)
                 if args.version is not None and args.registry is None:

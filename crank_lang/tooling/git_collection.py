@@ -63,7 +63,7 @@ def _snapshot(url, rev, repo, stage):
             stream.write(git("cat-file", "blob", oid.decode("ascii")))
 
 
-def add_git(name, url, rev, *, update=False, preview=False):
+def add_git(name, url, rev, *, update=False, preview=False, diff=False):
     if not re.fullmatch("[0-9a-fA-F]{40}", rev or ""):
         raise ValueError("--git requires --rev with a full 40-hex commit ID")
     rev = rev.lower()
@@ -78,5 +78,5 @@ def add_git(name, url, rev, *, update=False, preview=False):
         _snapshot(url, rev, repo, stage)
 
     if preview:
-        return preview_snapshot(name, "git", origin, update, None if url.startswith("https://") else snapshot)
+        return preview_snapshot(name, "git", origin, update, None if url.startswith("https://") else snapshot, diff=diff)
     return install_snapshot(name, "git", origin, update, snapshot)
