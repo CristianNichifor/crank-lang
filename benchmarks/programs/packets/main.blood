@@ -1,0 +1,71 @@
+namespace crank_packets
+
+priv fn reject(message: str) -> u8 needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(message)
+    1u8
+}
+
+priv fn summarize(data: [u8]) -> u8 needs { std.sys.Stdio } {
+    let offset = 0u64
+    let frames = 0u64
+    let payload = 0u64
+    let tags: [u64; 3] = [0u64, 0u64, 0u64]
+    let digest = 1u32
+    while offset < data.len {
+        let remaining = data.len - offset
+        if remaining < 3u64 { return reject("truncated frame\n") }
+        let tag = data[offset].to_u64()
+        if tag < 1u64 || tag > 3u64 { return reject("invalid tag\n") }
+        let length = data[offset + 1u64].to_u64() + data[offset + 2u64].to_u64() * 256u64
+        if remaining < length + 4u64 { return reject("truncated frame\n") }
+
+        // The trailer contributes to the stream digest but not the frame sum.
+        let trailer = offset + 3u64 + length
+        let sum = 0u32
+        for i in offset..trailer {
+            let byte = data[i].to_u32()
+            sum += byte
+            digest = (digest * 257u32 + byte) % 65521u32
+        }
+        let checksum = data[trailer].to_u32()
+        if sum % 256u32 != checksum { return reject("checksum mismatch\n") }
+        digest = (digest * 257u32 + checksum) % 65521u32
+        frames += 1u64
+        payload += length
+        tags[tag - 1u64] += 1u64
+        offset = trailer + 1u64
+    }
+
+    let out = std.bytes.Bytes.with_capacity(96u64)
+    out.push_str("frames ")
+    out.push_u64(frames)
+    out.push_str(" bytes ")
+    out.push_u64(payload)
+    out.push_str(" tags")
+    for count in tags {
+        out.push_byte(32u8)
+        out.push_u64(count)
+    }
+    out.push_str(" digest ")
+    out.push_u64(digest.to_u64())
+    out.push_byte(10u8)
+    if (try std.sys.Stdio.write_out(out.view_of())).is_ok() { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        // Detect oversized input separately from read errors, before parsing.
+        let data = std.bytes.Bytes.with_capacity(4096u64)
+        let chunk = std.bytes.Bytes.with_capacity(16384u64)
+        loop {
+            chunk.clear()
+            let .Some(count) = (try std.sys.Stdio.read_in(mut chunk)).ok() else {
+                return reject("input read failed\n")
+            }
+            if count == 0u64 { break }
+            if count > 67108864u64 - data.len() { return reject("allocation failed\n") }
+            data.push_bytes(chunk.view_of())
+        }
+        summarize(data.view_of())
+    }
+}

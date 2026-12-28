@@ -1,0 +1,6 @@
+Package {
+    name: "crank_packets"
+    src: "."
+    entry: "crank_packets.main"
+    caps: [.Stdio]
+}
