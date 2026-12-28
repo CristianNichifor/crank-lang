@@ -47,12 +47,28 @@ table_store [--memory MIB] FILE COMMAND
 | `scan TABLE [--from KEY] [--to KEY] [--limit N]` | keys and values in the order of their bytes; `--to` is not included |
 | `count TABLE [--from KEY] [--to KEY] [--limit N]` | how many `scan` would write |
 | `batch` | reads changes from standard input and applies all of them as one |
+| `import-csv TABLE` | applies key and value pairs from standard input as one change |
 | `dump` | everything, as the input of a `batch` that makes it again |
 | `compact` | writes the file anew without what was replaced |
 | `check` | reads every page in use, and verifies checksums, order, bounds and counts |
 
 A line of a batch is `put`, `delete` or `drop`, the table, the key and the value, with a tab
 between them. The value is all that follows the third tab.
+
+`import-csv TABLE` reads CSV without a header. Each record must have exactly two
+fields, a key and a value. Quote a field containing a comma or double quote.
+Double a quote inside a quoted field. The store limits below apply after
+decoding. An empty value is allowed. A repeated key takes its last value.
+LF and CRLF end records. The last record may omit its line ending. Empty
+input makes no changes to the rows.
+
+```sh
+printf 'pear,green\napple,"red, sour"\n' | outputs/table_store/program shop.db import-csv fruit
+```
+
+A malformed record or invalid field stops the import with status 2 and leaves
+all previous rows unchanged. As with `batch`, the first import creates the
+store before reading input, so it can leave an empty store on failure.
 
 The status is 0 when all went well, 1 when a key or a table is not there, and 2 when the
 program stopped; standard error says why.
@@ -62,7 +78,7 @@ program stopped; standard error says why.
 | name of a table | 1 to 64 bytes of UTF-8 without control characters |
 | key | 1 to 512 bytes without control characters |
 | value | 1 MiB, without a line end |
-| `--memory` | 1 to 32 MiB, for pages and for the changes of a batch that wait |
+| `--memory` | 1 to 32 MiB, for pages and pending batch or CSV changes |
 
 ## What a crash can do
 
