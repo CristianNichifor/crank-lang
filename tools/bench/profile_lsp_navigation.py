@@ -16,9 +16,12 @@ After the final edit, five unchanged request pairs isolate warm lookup costs.
 The first pair remains in unchanged, followed by repeated_unchanged. Each
 median and range in unchanged_summary includes all five pairs. Notifications
 for each open are measured separately, including the number and duration of
-whole-program checks. The CLI ends by adding a missing import to the
-dependency in memory and then removing it. These requests follow the warm
-samples so their recovery work cannot warm up the earlier stages.
+whole-program checks and discovery calls. These loader timings are included
+in the totals, including any ordinary workspace analysis on the first query.
+Incremental importer discovery remains part of module setup. The CLI ends
+by adding a missing import to the dependency in memory and then removing it.
+These requests follow the warm samples so recovery work cannot warm up
+the earlier stages.
 """
 from __future__ import annotations
 
@@ -135,38 +138,44 @@ class NavigationServer(Server):
 
         return sorted(locations, key=position_key)
 
-    def notify(self, method, params):
-        """Count whole checks separately from discovery, which can still run on a hit."""
+    def _timed_handle(self, method, params):
+        """Measure whole-program discovery even when reuse skips the check."""
         self.reset_timings()
-        checks = elapsed = 0
-        check = OverlayLoader.check
+        timing = {"discoveries": 0, "discovery_ms": 0.0, "whole_checks": 0, "whole_check_ms": 0.0}
 
-        def timed(loader, *args, **kwargs):
-            nonlocal checks, elapsed
-            checks += 1
-            start = perf_counter_ns()
-            try:
-                return check(loader, *args, **kwargs)
-            finally:
-                elapsed += perf_counter_ns() - start
+        def timed(name, count, duration):
+            original = getattr(OverlayLoader, name)
 
-        with patch.object(OverlayLoader, "check", timed):
+            def measure(loader, *args, **kwargs):
+                timing[count] += 1
+                start = perf_counter_ns()
+                try:
+                    return original(loader, *args, **kwargs)
+                finally:
+                    timing[duration] += (perf_counter_ns() - start) / 1e6
+
+            return patch.object(OverlayLoader, name, measure)
+
+        with (timed("discover", "discoveries", "discovery_ms"),
+              timed("check", "whole_checks", "whole_check_ms")):
             start = perf_counter_ns()
-            self.handle({"method": method, "params": params})
+            result = self.handle({"method": method, "params": params})
             total = perf_counter_ns() - start
-        return {"total_ms": total / 1e6, "analyses": self.analysis_calls["outside_workspace"],
-                "whole_checks": checks, "whole_check_ms": elapsed / 1e6}
+        timing["total_ms"] = total / 1e6
+        timing["analyses"] = sum(self.analysis_calls.values())
+        return result, total, timing
+
+    def notify(self, method, params):
+        _, _, timing = self._timed_handle(method, params)
+        return timing
 
     def measure(self, method, params):
-        self.reset_timings()
-        start = perf_counter_ns()
-        result = self.handle({"method": method, "params": params})
-        total = perf_counter_ns() - start
+        result, total, timing = self._timed_handle(method, params)
         phases = self.phase_ns.copy()
         phases["check"] -= phases["setup"]  # check_resident includes _start
         phases["other"] = self.module_ns - sum(phases.values())
         return result, {
-            "total_ms": total / 1e6,
+            **timing,
             "analysis": {scope: {"calls": self.analysis_calls[scope], "ms": ns / 1e6}
                          for scope, ns in self.analysis_ns.items()},
             "workspace_entries": self.workspace_entry_report(),
@@ -275,12 +284,20 @@ def profile_project(workload, edited_name, anchor, repeated_edits=3, *, server_f
 
 
 def markdown(projects):
-    lines = ["| Project | Notification | Total ms | Analyses | Whole checks | Whole check ms |",
+    lines = ["Whole-program discovery and checks are included in each total. Definition runs before references.", "",
+             "| Project | Stage | Total ms | Analyses | Discoveries / ms | Whole checks / ms |",
              "| --- | --- | ---: | ---: | ---: | ---: |"]
     for name, project in projects.items():
-        for stage, timing in project["notifications"].items():
+        stages = dict(project["notifications"])
+        for request, timing in project["open"].items():
+            stages[f"first {request}"] = timing
+        for stage in ("open main", "open dependency", "first definition", "first references", "missing", "repair"):
+            if stage not in stages:
+                continue
+            timing = stages[stage]
             lines.append(f"| {name} | {stage} | {timing['total_ms']:.3f} | {timing['analyses']} | "
-                         f"{timing['whole_checks']} | {timing['whole_check_ms']:.3f} |")
+                         f"{timing['discoveries']} / {timing['discovery_ms']:.3f} | "
+                         f"{timing['whole_checks']} / {timing['whole_check_ms']:.3f} |")
     lines.extend(["",
         "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Module answers / attempts / ms | Setup / check / index ms | Modules rechecked | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",

@@ -64,6 +64,105 @@ same affected functions before and after each change. Include new helpers
 and count every changed file. A shorter edit that obscures a transfer,
 changes a failure or reduces comprehension fails the comparison.
 
+## Run a voluntary human session
+
+Agree on the purpose, what will be kept, who can see it and when to
+delete it. Ask for the participant's permission before recording anything.
+Allow skipping tasks or stopping at any time. Use a private directory
+outside the checkout. Keep names and contact details out of the sheets
+and use broad experience bands if the participant agrees. Keep the
+participant's random code available for withdrawing their sheets.
+
+The [local evaluator](../../tests/fixtures/readability/evaluate.py) makes a
+fresh directory containing a private `human.csv` sheet and a `reader`
+folder. It copies the quick reference and the twelve numbered starters.
+Give the reader **only** the `reader` folder. Preparing it records no
+responses and contacts no service.
+
+Run from a clean checkout. The sheet records its full Git revision.
+Record the compiler version, agreed resources and retry limit separately
+for the whole session. Use the same policy for each variant.
+
+```sh
+tool=tests/fixtures/readability/evaluate.py
+python3 "$tool" pack ../session-a --slot 1 --rename trial_cedar
+```
+
+For a single baseline use slots 1 and 3 alternately. For comparisons,
+repeat the following four assignments in order. The library variant
+requires its own prepared checkout with the same task contracts. The
+slot labels the checkout and determines task order. It does not rewrite
+the code into an alternative implementation.
+
+| First slot | Second slot | Task order in both |
+| --- | --- | --- |
+| 1 current | 2 library | Forward |
+| 2 library | 1 current | Forward |
+| 3 current | 4 library | Reverse |
+| 4 library | 3 current | Reverse |
+
+For the first assignment, run the second command from the library
+checkout, adjusting the paths to the private session directories.
+`--paired` reuses the random ID and checks the order and held-out names.
+
+```sh
+python3 tests/fixtures/readability/evaluate.py pack ../session-b --slot 2 \
+  --rename trial_cedar --paired ../session-a/human.csv
+```
+
+Read this prompt consistently before each task.
+
+> You can stop or skip this task. Read the starter and prompt, then
+> explain who owns the value, who can change it, where allocation or
+> blocking can occur, which error escapes and how long a view remains
+> valid. Say when a question does not apply. Submit your first edit
+> before seeing a compiler message or a proposed solution.
+
+### Score the human sheet
+
+Keep the generated columns and order. The evaluator grades the explanation
+against the task contract and checks each patch. The tool aggregates
+these judgments. It does not execute submitted code.
+
+| Column | Entry |
+| --- | --- |
+| `explanation_before_feedback` | `yes` or `no`. Leave all five grades blank unless this is `yes`. |
+| `owner`, `mutation`, `allocation_or_blocking`, `error`, `view_lifetime` | `correct`, `incorrect`, `na` for not applicable, or `unknown`. |
+| `first_check_ok` | `yes` or `no` for the first patch's compiler check. |
+| `first_correct_patch` | First patch number meeting the whole contract, starting at 1. Enter `none` for an observed unsuccessful attempt series. Leave blank for skipped tasks or unverified behavior. |
+| Corrections, unrelated diagnostics, behavior changes, changed files | Nonnegative counts. Record observed zeroes as `0`. |
+| Declaration, token and nesting counts | Record both before and after for each measure or leave both blank. |
+
+Once permission is confirmed, supply only the sheets covered by that
+permission. Remove withdrawn sheets and regenerate any local report.
+Never commit completed sheets, submissions or the report.
+
+```sh
+python3 tests/fixtures/readability/evaluate.py score --consented \
+  ../session-a/human.csv ../session-b/human.csv > ../human-results.json
+```
+
+The JSON groups participants and task results by variant and records
+the revision. Duplicate sheets for a participant and variant, conflicting
+revisions within a variant, and agent sheets are rejected. Only include
+both sheets of each pair for a paired comparison. The summaries describe
+each variant separately and do not estimate a causal effect.
+
+Each rate includes its numerator and observed denominator. A correct
+first patch and eventual completion use observed task outcomes. First
+check success uses observed first checks. Question accuracy uses only
+correct and incorrect answers. Unknown and not applicable counts are
+separate. Measures give totals and observation counts. Zero observations
+give a null rate. A run with only blank packets gives this result.
+
+```json
+{"status": "unknown", "variants": {}}
+```
+
+The report omits IDs, experience and notes. A very small group can
+still reveal an individual's results. Review group sizes and consent
+before sharing any totals.
+
 ## Check the key
 
 `python3 -m unittest tests.test_readability` checks the task inventory,

@@ -10,12 +10,27 @@ from tools.bench.profile_lsp_navigation import markdown, profile_project, verify
 
 
 class NavigationProfileTests(unittest.TestCase):
+    def test_normalizing_a_crlf_dependency_rechecks_the_importer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            (workspace / "main.crk").write_bytes(
+                b'import "project:worker"\nfn main() { print(worker.value()) }\n')
+            (workspace / "worker.crk").write_bytes(
+                b"module worker\r\n\r\npub fn value() -> i32 { return 7 }\r\n")
+            report = profile_project(workspace, "worker.crk", "worker.value(", repeated_edits=0,
+                                     unchanged_samples=1)
+        opened = report["notifications"]["open dependency"]
+        self.assertEqual(opened["discoveries"], 2)
+        self.assertEqual(opened["whole_checks"], 2)
+
     def test_profiles_open_and_moving_edits(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory).resolve()
             (workspace / "main.crk").write_text(
                 "import \"project:worker\"\nfn main() { print(worker.value()) }\n")
-            (workspace / "worker.crk").write_text("module worker\n\npub fn value() -> i32 { return 7 }\n")
+            # This trial opens a byte-identical dependency. read_text() normalizes
+            # CRLF in the editor while discovery retains the on-disk digest.
+            (workspace / "worker.crk").write_bytes(b"module worker\n\npub fn value() -> i32 { return 7 }\n")
             (workspace / "extra.crk").write_text(
                 "import \"project:worker\"\nfn extra() -> i32 { return worker.value() }\n")
             nested = workspace / "nested"
@@ -30,8 +45,11 @@ class NavigationProfileTests(unittest.TestCase):
         notices = report["notifications"]
         self.assertEqual(list(notices), ["open main", "open dependency", "missing", "repair"])
         self.assertEqual(notices["open main"]["whole_checks"], 1)
+        self.assertEqual(notices["open main"]["discoveries"], 1)
+        self.assertGreater(notices["open main"]["discovery_ms"], 0)
+        self.assertGreater(notices["open dependency"]["discoveries"], notices["open dependency"]["whole_checks"])
         for notice in notices.values():
-            self.assertGreaterEqual(notice["total_ms"], notice["whole_check_ms"])
+            self.assertGreaterEqual(notice["total_ms"], notice["whole_check_ms"] + notice["discovery_ms"])
             self.assertGreaterEqual(notice["analyses"], notice["whole_checks"])
         self.assertTrue(notices["missing"]["diagnostics"])
         self.assertEqual(notices["repair"]["diagnostics"], [])
@@ -50,6 +68,15 @@ class NavigationProfileTests(unittest.TestCase):
         self.assertNotIn(str(workspace), json.dumps(report))
         self.assertEqual(set(report["open"]["references"]["workspace_entries"]),
                          {"extra.crk", "nested/unrelated.crk"})
+        self.assertEqual(report["open"]["definition"]["discoveries"], 0)
+        first_scan = report["open"]["references"]
+        # Both candidates spell value, but only extra.crk imports worker.
+        self.assertEqual(first_scan["discoveries"], 2)
+        self.assertEqual(first_scan["whole_checks"], 1)
+        self.assertGreater(first_scan["discovery_ms"], 0)
+        self.assertGreaterEqual(first_scan["analysis"]["workspace"]["ms"],
+                                first_scan["discovery_ms"] + first_scan["whole_check_ms"])
+        self.assertEqual(report["unchanged"]["references"]["discoveries"], 0)
         self.assertEqual(len(report["repeated_valid_edits"]), 2)
         unchanged = [report["unchanged"], *report["repeated_unchanged"]]
         self.assertEqual(len(unchanged), 5)
@@ -105,6 +132,9 @@ class NavigationProfileTests(unittest.TestCase):
                 self.assertEqual(sample[request]["locations"], report["repeated_valid_edits"][-1][request]["locations"])
         table = markdown({"toy": report})
         self.assertIn("| toy | open dependency |", table)
+        self.assertIn("| toy | first definition |", table)
+        self.assertIn("| toy | first references |", table)
+        self.assertIn("Discoveries / ms", table)
         self.assertIn("| toy | Missing import | definition |", table)
         self.assertIn("| toy | Repair | references |", table)
         self.assertIn("| toy | First valid edit | references |", table)

@@ -660,6 +660,74 @@ class InProcessTests(unittest.TestCase):
             self.assertNotIn("documentation", help["signatures"][0])
             self.assertEqual(help["activeParameter"], 1)
 
+    def test_signature_help_for_incomplete_imported_read_at(self):
+        source = ('import "core:fs" as files\n'
+                  'fn main() { try files.read_at(mut file, // position follows the buffer, )\n'
+                  '    mut data, ')
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, source)
+            for index, (line, column, expected) in enumerate((
+                    (1, len("fn main() { try files.read_at("), "file: mut host.FileAccess"),
+                    (2, 4, "into: mut []u8"),
+                    (2, len("    mut data, "), "position: u64"))):
+                result = server.signature_help({"textDocument": {"uri": uri},
+                                                "position": {"line": line, "character": column}})
+                self.assertEqual(result["activeParameter"], index)
+                entry, = result["signatures"]
+                start, end = entry["parameters"][index]["label"]
+                self.assertEqual(entry["label"][start:end], expected)
+
+    def test_signature_help_ignores_nested_and_quoted_commas(self):
+        source = ('fn inner(a: str, b: ref i32) -> i32 { return b }\n'
+                  'fn outer(x: i32, y: mut i32) { y = x }\n'
+                  'fn main() { let n = 1 mut m = 0 outer(inner(",(", ref n), mut m) }')
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, source)
+            for argument, expected in (("ref n", "b: ref i32"), ("mut m)", "y: mut i32")):
+                column = source.splitlines()[2].index(argument)
+                result = server.signature_help({"textDocument": {"uri": uri},
+                                                "position": {"line": 2, "character": column}})
+                self.assertEqual(result["activeParameter"], 1)
+                entry, = result["signatures"]
+                start, end = entry["parameters"][1]["label"]
+                self.assertEqual(entry["label"][start:end], expected)
+
+    def test_signature_help_for_explicit_and_omitted_comptime(self):
+        prefix = ("fn set(comptime T: Type, value: T, target: mut T) { target = value }\n"
+                  "fn main() { mut x = 1 set(")
+        cases = [
+            ("i32, 2, mut x) }", 0, "comptime T: Type"),
+            ("i32, 2, mut x) }", len("i32, "), "value: T"),
+            ("i32, 2, mut x) }", len("i32, 2, "), "target: mut T"),
+            ("2, mut x) }", len("2, "), "target: mut T"),
+            ("x, mut x) }", 0, "value: T"),
+            ("", 0, "comptime T: Type"),
+            ("i32, ", len("i32, "), "value: T"),
+            ("2, ", len("2, "), "target: mut T"),
+        ]
+        for tail, offset, expected in cases:
+            with self.subTest(tail=tail, offset=offset), tempfile.TemporaryDirectory() as directory:
+                server, uri, _ = self.serve_text(directory, prefix + tail)
+                column = len(prefix.splitlines()[1]) + offset
+                result = server.signature_help({"textDocument": {"uri": uri},
+                                                "position": {"line": 1, "character": column}})
+                entry, = result["signatures"]
+                start, end = entry["parameters"][result["activeParameter"]]["label"]
+                self.assertEqual(entry["label"][start:end], expected)
+
+    def test_signature_help_preserves_trait_view_modes(self):
+        source = (ROOT / "tests/pass/dyn-local.crk").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, source)
+            for call, expected in (("read_twice(item)", "x: ref dyn Read"),
+                                   ("bump(dyn(Add, mut c))", "c: mut dyn Add")):
+                before = source[:source.index(call) + call.index("(") + 1]
+                position = {"line": before.count("\n"), "character": len(before.splitlines()[-1])}
+                result = server.signature_help({"textDocument": {"uri": uri}, "position": position})
+                entry, = result["signatures"]
+                start, end = entry["parameters"][0]["label"]
+                self.assertEqual(entry["label"][start:end], expected)
+
     def test_signature_help_reads_a_local_declaration_for_a_new_call(self):
         fixed = "fn sum(value: i32) -> i32 { return value }\nfn main() {}\n"
         with tempfile.TemporaryDirectory() as directory:

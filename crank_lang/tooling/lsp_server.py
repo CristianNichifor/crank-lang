@@ -213,15 +213,108 @@ def spell(ty):
     return re.sub(r"(?<=\w)@(?=\w)", ".", re.sub(r"\bm\d+__", "", str(ty)))
 
 
+def _parameter_label(param):
+    prefix = "comptime " if param.attrs.get("comptime") else ""
+    if param.attrs.get("dyn_trait"):
+        mode = "mut" if param.attrs.get("dyn_mut") else "ref"
+        return f"{param.value}: {mode} dyn {spell(param.attrs['dyn_trait'])}"
+    mode = "mut " if param.attrs.get("mutable") else "ref " if param.attrs.get("readonly") else ""
+    return f"{prefix}{param.value}: {mode}{spell(param.attrs.get('type'))}"
+
+
 def _parameters_and_result(declaration):
-    params = ", ".join(("mut " if p.attrs.get("mutable") else "") + f"{p.value}: {spell(p.attrs.get('type'))}"
-                       for p in declaration.attrs.get("params", ()))
+    params = ", ".join(_parameter_label(p) for p in declaration.attrs.get("params", ()))
     result = declaration.attrs.get("return")
     return f"({params})" + (f" -> {spell(result)}" if result is not None and str(result) != "void" else "")
 
 
 def signature(declaration):
     return f"fn {short_name(declaration.attrs.get('display_name', declaration.value))}{_parameters_and_result(declaration)}"
+
+
+def _call_context(source, offset):
+    """Return the callee end, argument list start and zero-based argument index."""
+    from crank_lang.frontend.frontend import lex
+
+    # Crank literals and comments end on their line. Lex only as far back as
+    # needed, so a keystroke near the end of a large file stays inexpensive.
+    depth = commas = 0
+    end = offset
+    while end > 0:
+        start = source.rfind("\n", 0, end) + 1
+        tokens, _ = lex(source[start:end])
+        for token in reversed(tokens):
+            if token.kind != "op":
+                continue
+            if token.text in (")", "]", "}"):
+                depth += 1
+            elif token.text in ("(", "[", "{"):
+                if depth == 0:
+                    if token.text != "(":
+                        return None
+                    name_end = start + token.start
+                    while name_end and source[name_end - 1].isspace():
+                        name_end -= 1
+                    return name_end, start + token.end, commas
+                depth -= 1
+            elif token.text == "," and depth == 0:
+                commas += 1
+            elif token.text == ";" and depth == 0:
+                return None
+        end = start - 1
+    return None
+
+
+def _omitted_comptime(source, start, label, parameters):
+    """Crank calls supply all leading comptime arguments or none (G1.1)."""
+    leading = []
+    for parameter in parameters:
+        left, right = parameter["label"]
+        if not label.startswith("comptime ", left):
+            break
+        leading.append(label[left:right])
+    if not leading:
+        return 0
+
+    from crank_lang.frontend.frontend import lex
+
+    runtime = len(parameters) - len(leading)
+    count = depth = 0
+    omitted = 0
+    new_argument = True
+    while start < len(source):
+        end = source.find("\n", start)
+        if end < 0:
+            end = len(source)
+        tokens, _ = lex(source[start:end])
+        for token in tokens:
+            if token.kind in {"space", "nl", "comment", "eof"}:
+                continue
+            if depth == 0:
+                if token.text == ")":
+                    return len(leading) if count == runtime else 0
+                if token.text in ("}", "]", ";"):
+                    return omitted
+                if token.text == ",":
+                    new_argument = True
+                    continue
+                if new_argument:
+                    # Even before ')' some arguments cannot be comptime.
+                    # An identifier alone may still name a type or a value.
+                    if count < len(leading) and (
+                            token.text in ("mut", "ref", "move") or
+                            (leading[count].endswith(": Type") and token.kind in {"number", "string"})):
+                        omitted = len(leading)
+                    count += 1
+                    new_argument = False
+                    if count > runtime:
+                        return 0
+            if token.text in ("(", "[", "{"):
+                depth += 1
+            elif token.text in (")", "]", "}"):
+                depth -= 1
+        start = end + 1
+    return omitted
 
 
 def _outline(declaration):
@@ -749,7 +842,7 @@ class Server:
         return grouped
 
     def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None, refused=None,
-                 scan_workspace=False, opening=False):
+                 scan_workspace=False, opening=False, required_source=None):
         """refused: called if a later lowering finds a fault of the permissions. Without it they are checked here."""
         self.count_garbage()
         loader = OverlayLoader(texts, self.parse_cache, item_docs=remember and self.check_item_docs, digests=digests, stop=stop)
@@ -758,6 +851,7 @@ class Server:
         index.stop = stop
         program, found = None, []
         checker = ir = open_inputs = None
+        discovery_only = False
         try:
             program = loader.discover(path)
             if opening and remember and not check_ownership and self.stores.limit:
@@ -770,10 +864,16 @@ class Server:
                         and previous.open_inputs == open_inputs and previous.sources == loader.sources):
                     return previous
             sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
-            checker, found = loader.check(program, index_sink=index)
-            if (check_ownership or loader.permissions is not None and refused is None) and not found:
-                from crank_lang.ir.ir import lower
-                ir = lower(checker)  # Ownership and permissions run on the lowered program.
+            # A spelling match alone does not make this file an importer.
+            # Discovery has read the transitive sources. Keep the ordinary
+            # path for target families, which add sibling sources below.
+            discovery_only = (scan_workspace and required_source is not None
+                              and required_source not in sources and not loader.target_files)
+            if not discovery_only:
+                checker, found = loader.check(program, index_sink=index)
+                if (check_ownership or loader.permissions is not None and refused is None) and not found:
+                    from crank_lang.ir.ir import lower
+                    ir = lower(checker)  # Ownership and permissions run on the lowered program.
         except Fault as fault:
             found = fault.diagnostics
         except RecursionError:
@@ -781,10 +881,11 @@ class Server:
                 program = None  # Decline edits when the check could not finish.
             checker = None
             found = []
-        sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
+        if program is None:  # Discovery may have failed after reading some sources.
+            sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
         for files in loader.target_files.values():  # E299 can stand in a file for another target
             sources.update({str(Path(p).resolve()): text for p, text in files.items()})
-        if program is not None:
+        if program is not None and not discovery_only:
             self._index_declarations(program, index)
             self._index_imports(program, index)
         doc_issues = ()
@@ -808,6 +909,9 @@ class Server:
                               for selected, others in loader.target_files.items()
                               for file, source in others.items()}
                 pin_inputs = tuple(loader.imports), interfaces
+        if discovery_only:
+            # Keep the resolution proof, without retaining an unchecked tree.
+            program = None
         return Analysis(sources, program, index, self._by_file(path, found), checker=checker if ir is None else None,
                         ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None,
                         collections=collections, resolution=resolution, pin_inputs=pin_inputs, open_inputs=open_inputs)
@@ -1201,12 +1305,16 @@ class Server:
                         found.append((path, current_analysis))
                     continue
                 cached = None
-            if (cached is None or cached.program is None
+            # Failed discovery has no resolution. A discovery-only entry
+            # can exclude absent files but cannot answer for a file it read.
+            if (cached is None or cached.resolution is None
+                    or (cached.program is None and declaring_file in cached.sources)
                     or not same_collections(path, cached.collections)
                     or any(current(dep) != old for dep, old in cached.sources.items())
                     or not same_imports(cached)
                     or not pins_hold(path, cached)):
-                cached = self.scanned[path] = self._analyse(path, self.documents, remember=False, scan_workspace=True)
+                cached = self.scanned[path] = self._analyse(
+                    path, self.documents, remember=False, scan_workspace=True, required_source=declaring_file)
             if cached.program is not None and cached.sources.get(declaring_file) == text:
                 found.append((path, cached))
         return found
@@ -1319,25 +1427,10 @@ class Server:
         """The signature of the innermost call whose argument list holds the cursor."""
         path, analysis, offset, _ = self._occurrence(params)
         source = analysis.sources.get(path) or self.text_of(path)
-        depth, commas, index = 0, 0, offset - 1
-        while index >= 0:
-            c = source[index]
-            if c in ")]}":
-                depth += 1
-            elif c in "([{":
-                if depth == 0:
-                    break
-                depth -= 1
-            elif c == "," and depth == 0:
-                commas += 1
-            elif c in ";" and depth == 0:
-                return None
-            index -= 1
-        if index < 0 or source[index] != "(":
+        context = _call_context(source, offset)
+        if context is None:
             return None
-        name_end = index
-        while name_end > 0 and source[name_end - 1] == " ":
-            name_end -= 1
+        name_end, args_start, commas = context
         found = analysis.index.at(path, name_end - 1) if name_end > 0 else None
         label = found[2] if found is not None and found[2].startswith("fn ") else None
         effects = analysis.effect_documentation(found[3]) if label is not None else None
@@ -1359,11 +1452,12 @@ class Server:
                 start = position + 2
                 if c == ")":
                     break
+        active = commas + _omitted_comptime(source, args_start, label, parameters)
         entry = {"label": label, "parameters": parameters}
         if effects is not None:
             entry["documentation"] = {"kind": "plaintext", "value": effects}
         return {"signatures": [entry],
-                "activeSignature": 0, "activeParameter": min(commas, max(len(parameters) - 1, 0))}
+                "activeSignature": 0, "activeParameter": min(active, max(len(parameters) - 1, 0))}
 
     def _incomplete_signature(self, path, source, name_end):
         callee = _CALLEE.search(source, 0, name_end)

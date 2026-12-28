@@ -5,6 +5,8 @@ on:
     branches: [dev]
     paths:
       - .github/workflows/watch-editor-evidence.yml
+      - crank_lang/frontend/modules.py
+      - crank_lang/incremental/module_store.py
       - crank_lang/tooling/lsp_index.py
       - crank_lang/tooling/lsp_store.py
       - crank_lang/tooling/lsp_server.py
@@ -91,6 +93,7 @@ jobs:
       - name: Profile editor navigation separately from the timing comparison
         shell: bash
         run: |
+          echo '### Open, first queries and importer analysis' >> "$GITHUB_STEP_SUMMARY"
           python tools/bench/profile_lsp_navigation.py --output "$RUNNER_TEMP/measurements/navigation.json" \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare navigation locations and workspace analysis on the base revision

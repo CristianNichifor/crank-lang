@@ -6429,9 +6429,12 @@ class Checker(ViewTypes):
             if not getattr(self, "escaping_probe", False):
                 self.fail("E231", "closure_in is only available while checking escaping closures", n)
             return closures_escaping.check_creation(self, n)
+        source_args = None
         if (callee.kind == "name" and callee.value in getattr(self, "closure_templates", ())
                 and not any(callee.value in scope for scope in self.scopes)):
             from crank_lang.frontend import closures
+            # Specialization replaces ref fn arguments with synthetic captures.
+            source_args = n.children[1:]
             template = self.closure_templates[callee.value]
             # A ref fn is never a scalar, even if specialization removes it.
             # Shared constructors check the literal's captures after specialization.
@@ -6902,6 +6905,7 @@ class Checker(ViewTypes):
             self.index_sink.reference(n.children[0].token, name, fn, None)
         if fn.attrs.get("dyn_return") and not n.attrs.get("dyn_local"):
             self.fail("E171", "Bind a borrowed trait result to an annotated ref dyn local", n)
+        if source_args is None: source_args = args
         if fn.attrs.get("instance_checked"):
             from crank_lang.frontend.traits import instance_call
             name, fn, args = instance_call(self, n, fn, args)
@@ -6960,7 +6964,7 @@ class Checker(ViewTypes):
             actual = arg.children[0] if explicit else arg
             if p.attrs["mutable"] != explicit:
                 self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg,
-                          "Every atomic operation takes the cell by ref; drop the mut." if fn.attrs.get("base_atomic") and explicit else "")
+                          self.argument_mode_hint(fn, p, source_args, arg))
             if unbound and expected is not None and _untyped_argument(p, actual):
                 self.infer_result(fn, expected, mapping, unbound, sources, n)
                 expected = None
@@ -7151,6 +7155,20 @@ class Checker(ViewTypes):
         self.expect_type(Ty("slice", Ty("u8")), self.expr(place), place)
         self.mutable(place)
         return Ty("i32")
+    @staticmethod
+    def argument_mode_hint(fn, param, args, arg):
+        if fn.attrs.get("base_atomic") and not param.attrs["mutable"]:
+            return "Every atomic operation takes the cell by ref; drop the mut."
+        # Inference may visit literals last. Report the position in the source call.
+        position = next((i for i, item in enumerate(args, 1) if item is arg), None)
+        if position is None: return ""
+        target = f"Argument {position} corresponds to parameter {param.value}."
+        if param.attrs["mutable"]:
+            return f"{target} Pass a writable place with mut."
+        if param.attrs.get("readonly"):
+            return f"{target} Use ref for this read-only borrow."
+        return f"{target} Remove mut from this argument."
+
     def function_display(self, name):
         return re.sub(r"\bm\d+__", "", name)
     def type_display(self, ty):
