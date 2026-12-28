@@ -595,3 +595,114 @@ export fn array_at(data: []u8, index: usize) -> Error!option.Option(Value) {
     let raw = data[selected.start..selected.end]
     return option.Option(Value).Some(Value { kind: try classify(raw[0]), raw })
 }
+
+/// Check a UTF-8 JSON Pointer in string form, including every escape.
+/// An empty pointer names the document itself.
+export fn validate_pointer(path: []u8) -> Error!void {
+    try utf8.validate(path)
+    if path.len == 0 { return }
+    mut at = try expect(path, 0, '/')
+    while at < path.len {
+        let byte = path[at]
+        at += 1
+        if byte == '~' {
+            if at == path.len or (path[at] != '0' and path[at] != '1') { fail Error.InvalidSyntax }
+            at += 1
+        }
+    }
+}
+
+// The complete pointer was validated before walking. Decode each escape
+// once, so "~01" denotes the two bytes "~1" rather than a slash.
+fn token_byte(token: []u8, at: mut usize, byte: u8) -> bool {
+    if at == token.len { return false }
+    let next = token[at]
+    at += 1
+    if next != '~' { return next == byte }
+    let code = token[at]
+    at += 1
+    if code == '0' { return byte == '~' }
+    return byte == '/'
+}
+
+// As in lookup, check the whole key for malformed UTF-16 on a mismatch.
+fn pointer_key(raw: []u8, token: []u8) -> Error!bool {
+    mut at: usize = 1
+    mut used: usize = 0
+    mut same = true
+    while at < raw.len - 1 {
+        let byte = raw[at]
+        at += 1
+        if byte == 92 {
+            mut bytes = [4]u8 { repeat 0 }
+            let size = try escape_bytes(raw, mut at, mut bytes)
+            for i in 0..size {
+                if !token_byte(token, mut used, bytes[i]) { same = false }
+            }
+        } else if !token_byte(token, mut used, byte) { same = false }
+    }
+    return same and used == token.len
+}
+
+// No index can reach the byte length of its array. Use that as a miss
+// sentinel and bound the conversion even for arbitrarily long digit runs.
+fn pointer_index(token: []u8, limit: usize) -> usize {
+    if token.len == 0 or (token.len > 1 and token[0] == '0') { return limit }
+    mut index: usize = 0
+    for byte in token {
+        if !digit(byte) { return limit }
+        let number = (byte - '0') as usize
+        if index > limit / 10 or (index == limit / 10 and number > limit % 10) { return limit }
+        index = index * 10 + number
+    }
+    return index
+}
+
+// Scan only the siblings preceding a match. The complete spelling was
+// validated once, so descent never has to rescan a selected subtree.
+fn pointer_step(raw: []u8, start: usize, token: []u8) -> Error!usize {
+    let object = raw[start] == '{'
+    mut remaining: usize = 0
+    if !object {
+        if raw[start] != '[' { return raw.len }
+        remaining = pointer_index(token, raw.len)
+        if remaining == raw.len { return raw.len }
+    }
+    mut at = skip(raw, start + 1)
+    while raw[at] != '}' and raw[at] != ']' {
+        if object {
+            let end = try string_end(raw, at)
+            let found = try pointer_key(raw[at..end], token)
+            at = skip(raw, skip(raw, end) + 1)
+            if found { return at }
+        } else {
+            if remaining == 0 { return at }
+            remaining -= 1
+        }
+        at = skip(raw, try value_end(raw, at, 63))
+        if raw[at] != ',' { break }
+        at = skip(raw, at + 1)
+    }
+    return raw.len
+}
+
+/// Borrow a nested JSON value by pointer without allocating. The first
+/// decoded object key wins. An unresolved path yields None, including
+/// noncanonical or out-of-range array indices. A JSON null yields Some.
+export fn pointer(data: []u8, path: []u8) -> Error!option.Option(Value) {
+    let root = try parse(data)
+    try validate_pointer(path)
+    if path.len == 0 { return option.Option(Value).Some(root) }
+    let raw = root.raw
+    mut start: usize = 0
+    mut at: usize = 0
+    while at < path.len {
+        at += 1
+        let first = at
+        while at < path.len and path[at] != '/' { at += 1 }
+        start = try pointer_step(raw, start, path[first..at])
+        if start == raw.len { return option.Option(Value).None }
+    }
+    let end = try value_end(raw, start, 63)
+    return option.Option(Value).Some(Value { kind: try classify(raw[start]), raw: raw[start..end] })
+}

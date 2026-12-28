@@ -4751,6 +4751,19 @@ magnitude falls short.
   fail with `InvalidSyntax`. Unpaired surrogates in keys examined up to
   the first match fail with `InvalidUtf8`. No key-sized scratch space is
   required.
+- `validate_pointer(path: []u8) -> json.Error!void` checks the UTF-8 string
+  form of a JSON Pointer. The empty path selects the root. Each token begins
+  with `/` and may be empty. Inside a token `~0` means `~` and `~1` means
+  `/`. Invalid UTF-8 fails with `InvalidUtf8`. A missing initial slash or
+  any other use of `~` fails with `InvalidSyntax`.
+- `pointer(data: []u8, path: []u8) -> json.Error!option.Option(json.Value)`
+  checks the complete document, then the complete pointer, then descends.
+  Each object step follows the decoded key rules of `lookup`. Array steps
+  use zero-based decimal indices without signs or leading zeros except
+  `0` itself. Missing keys, invalid or absent indices and steps through
+  scalars yield `None`. A selected value, including null, yields `Some`
+  with its original spelling borrowed from `data`. See
+  [JSON Pointer examples](docs/reference/json-children.md#selecting-a-nested-value).
 - `decode_string(data, mut out)` validates one JSON string and returns the
   count of decoded UTF-8 bytes written. Escaped surrogate pairs combine into
   a single scalar. Unpaired surrogates fail with `InvalidUtf8`, non-strings
