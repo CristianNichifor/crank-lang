@@ -61,6 +61,43 @@ class TableStoreTests(Store, unittest.TestCase):
             "table_store: nothing of the batch was kept"]))
         self.assertEqual(self.file.read_bytes(), before)
 
+    def test_csv_crlf_and_escaped_quote_cross_read_boundaries(self):
+        # A regular stdin file keeps the 64 KiB reads independent of pipe scheduling.
+        block = 65536
+        first = b"a" * (block - 5)
+        second = b"b" * (block - 7)
+        rows = b"one," + first + b'\r\ntwo,"' + second + b'""!"\nthree,'
+        self.assertEqual(rows[block - 1:block + 1], b"\r\n")
+        self.assertEqual(rows[2 * block - 1:2 * block + 1], b'""')
+        source = self.root / "rows.csv"
+        source.write_bytes(rows)
+        with source.open("rb") as stream:
+            run = subprocess.run(self.command("native", ["t.db", "import-csv", "t"]), cwd=self.root,
+                                 stdin=stream, capture_output=True, timeout=30)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
+        expected = {b"t": {b"one": first, b"two": second + b'"!', b"three": b""}}
+        self.assertEqual(oracle.Reading(self.file.read_bytes()).tables, expected)
+        self.assertEqual(self.right("dump"), oracle.dump(expected))
+
+    def test_bad_first_csv_import_leaves_no_rows(self):
+        result = self.run_store("import-csv", "t", given=b"first,temporary\nwrong")
+        self.assertEqual(result, (2, b"", "expected a CSV record with exactly two fields"))
+        if self.file.exists():
+            self.assertEqual(self.right("dump"), b"")
+        self.right("import-csv", "t", given=b"second,kept")
+        self.assertEqual(self.right("dump"), b"put\tt\tsecond\tkept\n")
+
+    def test_late_csv_failure_undoes_flushed_pages_and_releases_lock(self):
+        self.right("put", "t", "keep", "before")
+        before = self.file.read_bytes()
+        many = b"keep,after\n" + b"".join(b"key%d,%s\n" % (n, b"v" * 500) for n in range(4000))
+        result = self.run_store("import-csv", "t", given=many + b'last,"unfinished', options=("--memory", "1"))
+        self.assertEqual(result, (2, b"", "expected a CSV record with exactly two fields"))
+        self.assertTrue(self.file.read_bytes() == before)
+        self.assertEqual(self.right("dump"), b"put\tt\tkeep\tbefore\n")
+        self.right("import-csv", "t", given=b"keep,retry")
+        self.assertEqual(self.right("get", "t", "keep"), b"retry\n")
+
     def test_one_writer_at_a_time(self):
         self.right("put", "t", "k", "v")
         (self.root / "t.db.lock").touch()

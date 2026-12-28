@@ -1,6 +1,8 @@
 """The optional SQLite CLI against table_store, a byte-dict model and SQLite failures."""
 
 from contextlib import closing
+import csv
+import io
 from pathlib import Path
 import random
 import shutil
@@ -235,6 +237,88 @@ class SqliteStoreTests(unittest.TestCase):
                         self.agree(("get", name, key), entries[key] + b"\n")
                     else:
                         self.agree(("get", name, key), status=1)
+
+    def test_import_csv_matches_python_rows_and_replays_across_stores(self):
+        self.agree(("batch",), data=b"put\tt\tkeep\told\nput\tt\tdup\told\nput\tother\tdup\tuntouched\n")
+        rows = [(b"key", b"value"), (b"dup", b"first"), (b"empty", b""),
+                (b'key,"quoted"', b'comma, quote " and CR\r'), (b"\x80\xff", b"\0\xff\t"),
+                (b"dup", b"last"), (b" spaced ", b"  ")]
+        # Latin-1 maps each byte to one character for the standard CSV writer.
+        text = io.StringIO(newline="")
+        writer = csv.writer(text, lineterminator="\r\n")
+        writer.writerows((key.decode("latin1"), value.decode("latin1")) for key, value in rows)
+        data = text.getvalue().removesuffix("\r\n").encode("latin1")
+        self.agree(("import-csv", "t"), data=data)
+        self.agree(("import-csv", "t"), data=b"")
+        model = {(b"other", b"dup"): b"untouched", (b"t", b"keep"): b"old", (b"t", b"dup"): b"old"}
+        for key, value in rows:
+            model[b"t", key] = value
+        expected = [(name, key, value) for (name, key), value in sorted(model.items())]
+        dump = b"".join(b"put\t" + b"\t".join(row) + b"\n" for row in expected)
+        with closing(sqlite3.connect(self.directory / "sqlite_store.db")) as db:
+            self.assertEqual(db.execute("SELECT name,key,value FROM entries ORDER BY name,key").fetchall(), expected)
+        saved = {}
+        for app in (SQLITE, TABLE):
+            run = self.invoke(app.name, "dump")
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, dump, b""))
+            saved[app.name] = run.stdout
+        self.agree(("batch",), data=b"drop\tt\ndrop\tother\n")
+        self.agree(("dump",))
+        for source, target in ((SQLITE, TABLE), (TABLE, SQLITE)):
+            run = self.invoke(target.name, "batch", data=saved[source.name])
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"", b""))
+        self.agree(("dump",), dump)
+
+    def test_import_csv_limits_apply_to_decoded_bytes(self):
+        name = "é" * 32
+        key = b'"' * 512
+        value = b'"' * (1 << 20)
+        # Escaped quotes make the physical field twice the stored size.
+        encoded = b'"' + key * 2 + b'","' + value * 2 + b'"'
+        self.agree(("import-csv", name), data=encoded)
+        self.agree(("get", name, key), value + b"\n")
+        for bad in (b"k" * 513 + b",v", b"k," + b"v" * ((1 << 20) + 1)):
+            self.agree(("import-csv", name), data=b"new,temporary\n" + bad, status=2)
+            self.agree(("get", name, "new"), status=1)
+        self.agree(("get", name, key), value + b"\n")
+
+    def test_import_csv_rejects_malformed_rows_and_rolls_back(self):
+        original = b"put\tt\tkey\tbefore\n"
+        self.agree(("batch",), data=original)
+        csv_error = b"expected a CSV record with exactly two fields"
+        key_error = b"a key is 1 to 512 bytes without control characters"
+        value_error = b"a value is at most 1048576 bytes without a line end"
+        for reason, cases in (
+            (csv_error, (b"\n", b"one", b"a,b,c\n", b'a,"unfinished', b'a,"b"x', b'a,b"c', b"a,b\r")),
+            (key_error, (b",v", b"bad\0key,v", b"x\x7f,v", b'"a\tb",v')),
+            (value_error, (b'a,"b\nc"', b'a,"b\r\nc"')),
+        ):
+            for bad in cases:
+                for app in (SQLITE, TABLE):
+                    with self.subTest(app=app.name, bad=bad):
+                        run = self.invoke(app.name, "import-csv", "t", data=b"key,after\nnew,v\r\n" + bad)
+                        self.assertEqual((run.returncode, run.stdout), (2, b""))
+                        self.assertEqual(run.stderr, app.name.encode() + b": " + reason + b"\n")
+                        saved = self.invoke(app.name, "dump")
+                        self.assertEqual((saved.returncode, saved.stdout, saved.stderr), (0, original, b""))
+
+    def test_import_csv_rolls_back_sqlite_schema_and_failed_writes(self):
+        many = b"".join(b"key%d,%s\n" % (n, b"v" * 500) for n in range(2500))
+        bad = self.invoke(SQLITE.name, "import-csv", "t", data=many + b"wrong")
+        self.assertEqual((bad.returncode, bad.stdout), (2, b""))
+        with closing(sqlite3.connect(self.directory / "sqlite_store.db")) as db:
+            self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE name='entries'").fetchall(), [])
+            db.execute(SCHEMA)
+            db.execute("""
+                CREATE TRIGGER reject_csv BEFORE INSERT ON entries WHEN NEW.key = x'626164'
+                BEGIN SELECT RAISE(ABORT, 'rejected'); END
+            """)
+        bad = self.invoke(SQLITE.name, "import-csv", "t", data=b"key,first\nbad,last")
+        self.assertEqual((bad.returncode, bad.stdout), (2, b""))
+        self.assertIn(b"SQLite operation failed (code 19)", bad.stderr)
+        saved = self.invoke(SQLITE.name, "dump")
+        self.assertEqual((saved.returncode, saved.stdout, saved.stderr), (0, b"", b""))
+        self.check_store()
 
     def test_malformed_batch_leaves_no_changes(self):
         self.agree(("put", "fruit", "key", "before"))
