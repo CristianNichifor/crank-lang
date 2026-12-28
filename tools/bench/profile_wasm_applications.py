@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 from statistics import median
+from types import SimpleNamespace
 import sys
 import tempfile
 from unittest.mock import patch
@@ -21,7 +22,7 @@ from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from tools.bench import benchmark_programs as programs, wasm_budgets
 from tools.profiling import wasm_instruction_profile as profiler
 
-WORKLOADS = ('log-summary', 'group-by', 'config-check')
+WORKLOADS = ('log-summary', 'group-by', 'config-check', 'kv')
 ENGINES = ('direct-wasm', 'clang-wasm')
 PAIRS = 4
 
@@ -98,10 +99,16 @@ def call_graph(functions):
 
 
 def profile(binary, case, names=None, stack_global=0):
-    run = profiler.run_main(binary, case.data, names=names, stack_global=stack_global, timeout=180)
+    hosted = {'args': case.args, 'files': case.files, 'capture_effects': True} if case.final_files is not None else {}
+    run = profiler.run_main(binary, case.data, names=names, stack_global=stack_global, timeout=180, **hosted)
     programs.check_outcome(case, run['status'], run['stdout'], 'instrumented')
     if run['consumed'] != len(case.data):
         raise ValueError('instrumented input not fully read')
+    effects = {}
+    if hosted:
+        if run['stderr'] != case.stderr:
+            raise ValueError('instrumented stderr differs from oracle')
+        effects['final_files'] = programs.check_files(case, SimpleNamespace(final_files=run['final_files']), 'instrumented')
     rows = profiler.whole_run(run)
     ranked = [dict(index=index, name=row['name'],
                    **{key: int(count) for key, count in row.items() if key != 'name'})
@@ -109,7 +116,7 @@ def profile(binary, case, names=None, stack_global=0):
     simd = Counter()
     for function in run['functions'].values():
         simd.update(function.get('simd', {}))
-    return {'simd_opcodes': {f'0xfd {op:#x}': count for op, count in simd.items()},
+    return {**effects, 'simd_opcodes': {f'0xfd {op:#x}': count for op, count in simd.items()},
             'sha256': programs.digest(binary), 'static': wasm_budgets.static_metrics(binary),
             'dynamic': {key: int(value) for key, value in profiler.totals(rows).items()},
             'call_graph': call_graph(run['functions']),
@@ -136,11 +143,15 @@ def measure(base_modules=None):
                 if base_modules is not None:
                     result['base'] = base_profile(base_modules / workload, key, case)
                     result['instruction_delta'] = result['dynamic']['total'] - result['base']['dynamic']['total']
+                if case.final_files is not None:
+                    result['timed_final_files'] = []
                 engines[key] = result
             for i in range(PAIRS):
                 for key in ENGINES if i % 2 == 0 else reversed(ENGINES):
                     # execute verifies consumption, status, stdout and stderr.
-                    _, times = programs.execute(dest, key, case, {'node': 'node'})
+                    outcome, times = programs.execute(dest, key, case, {'node': 'node'})
+                    if case.final_files is not None:
+                        engines[key]['timed_final_files'].append(outcome['final_files'])
                     value = times['guest_ms']
                     if not math.isfinite(value) or value <= 0:
                         raise ValueError(f'{workload}/{key}: invalid guest time')
@@ -163,6 +174,19 @@ def validate_profile(result):
         raise ValueError('incomplete instruction profile')
 
 
+def validate_kv(metadata, result, matched):
+    store = programs.KV_STORE
+    expected = metadata['expected_final_files']
+    if (metadata['args'] != [store, 'batch'] or metadata['expected_status'] != 0
+            or metadata['expected_stderr'] != '' or set(metadata['files']) != {store}
+            or set(expected) != {store} or len(expected[store]) != 64
+            or metadata['files'] == expected or len(metadata['files'][store]) != 64
+            or metadata['expected_stdout']['bytes'] <= 0 or len(metadata['expected_stdout']['sha256']) != 64
+            or result['final_files'] != expected or result['timed_final_files'] != [expected] * PAIRS
+            or (matched and result['base']['final_files'] != expected)):
+        raise ValueError('missing or inconsistent KV file evidence')
+
+
 def validate(report):
     """Reject partial evidence before publishing a comparison."""
     try:
@@ -175,6 +199,8 @@ def validate(report):
                 raise ValueError(f'{workload}: missing engine or input')
             for key, result in engines.items():
                 validate_profile(result)
+                if workload == 'kv':
+                    validate_kv(row['input'], result, report['matched_base'])
                 if report['matched_base']:
                     validate_profile(result['base'])
                     delta = result['dynamic']['total'] - result['base']['dynamic']['total']
@@ -193,6 +219,7 @@ def summary(report):
     lines = ['## Large Wasm workloads', '',
              'Guest time is the median of four fresh instances. Ratios are median paired Direct / Clang times.',
              'Instruction counts are from separate instrumented runs. Helpers use Direct emitter names only.', '',
+             'KV includes file access and sync. Each run starts from the same store and checks the final directory.', '',
              '| Workload | Engine | Guest ms | Ratio | Module bytes | Executed instructions | Calls | Top function |',
              '|---|---|---:|---:|---:|---:|---:|---|']
     for workload, row in report['workloads'].items():

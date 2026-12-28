@@ -16,7 +16,8 @@ const counters=(guest,blocks,functions)=>[read(guest,'__profile_block_',Array.fr
   read(guest,'__profile_copy_bytes_',functions),read(guest,'__profile_fill_bytes_',functions)];
 if (mainMode) {
   const [, , filename, inputFile, blocksText, functionsText, more, ...words]=argv;
-  const hosted=more==='--args' ? {args:words, error(){return 0;},
+  const errors=[];
+  const hosted=more==='--args' ? {args:words, error(bytes){errors.push(Buffer.from(bytes));return 0;},
     files:(await import(new URL('./wasm-node-files.mjs', pathToFileURL(runtimePath)).href)).nodeFiles} : {};
   const input=inputFile ? readFileSync(inputFile) : Buffer.alloc(0);
   const functions=functionsText ? functionsText.split(',') : [];
@@ -34,7 +35,7 @@ if (mainMode) {
   const status=run();
   const [blocks,copy,fill]=counters(guest,Number(blocksText),functions);
   console.log(JSON.stringify({status,stdout:Buffer.concat(output).toString('base64'),consumed:offset,
-    blocks:blocks.map(String),copy_bytes:copy.map(String),fill_bytes:fill.map(String)}));
+    stderr:Buffer.concat(errors).toString('base64'),blocks:blocks.map(String),copy_bytes:copy.map(String),fill_bytes:fill.map(String)}));
 } else {
   const [filename,symbol,blocksText,functionsText,...roundsText]=argv;
   const blocks=Number(blocksText), functions=functionsText ? functionsText.split(',') : [];

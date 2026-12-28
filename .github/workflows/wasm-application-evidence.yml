@@ -9,6 +9,9 @@ on:
       - tests/test_wasm_application_profile.py
       - crank_lang/backends/**
       - core/map.crk
+      - applications/kv/*.crk
+      - applications/kv/oracle.py
+      - tools/bench/benchmark_programs_wasm.mjs
       - tools/profiling/wasm_instruction_profile.*
 permissions: { contents: read }
 concurrency:
