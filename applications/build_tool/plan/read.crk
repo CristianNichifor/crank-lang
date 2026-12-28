@@ -30,12 +30,12 @@ impl Equal for Key from fields
 
 fn key_of(word: []u8) -> option.Option(Key) {
     match word {
-        "target" { return option.Option(Key).Some(Key.Target) }
-        "needs" { return option.Option(Key).Some(Key.Needs) }
-        "inputs" { return option.Option(Key).Some(Key.Inputs) }
-        "outputs" { return option.Option(Key).Some(Key.Outputs) }
-        "run" { return option.Option(Key).Some(Key.Run) }
-        _ { return option.Option(Key).None }
+        "target" { return option.Option.Some(Key.Target) }
+        "needs" { return option.Option.Some(Key.Needs) }
+        "inputs" { return option.Option.Some(Key.Inputs) }
+        "outputs" { return option.Option.Some(Key.Outputs) }
+        "run" { return option.Option.Some(Key.Run) }
+        _ { return option.Option.None }
     }
 }
 
@@ -49,10 +49,10 @@ fn add_target(space: mut Allocator, plan: mut Plan, problems: mut Buffer(model.P
     }
     try buffer.push(mut plan.targets, model.Target {
             name: move name,
-            needs: try buffer.reserve(model.Word, mut space, 0),
-            inputs: try buffer.reserve(model.Word, mut space, 0),
-            outputs: try buffer.reserve(model.Word, mut space, 0),
-            command: try buffer.reserve(model.Word, mut space, 0),
+            needs: try buffer.reserve(mut space, 0),
+            inputs: try buffer.reserve(mut space, 0),
+            outputs: try buffer.reserve(mut space, 0),
+            command: try buffer.reserve(mut space, 0),
             repeated,
     })
 }
@@ -116,8 +116,8 @@ fn read_name(space: mut Allocator, plan: mut Plan, problems: mut Buffer(model.Pr
 
 pub fn read(space: mut Allocator, text: []u8, problems: mut Buffer(model.Problem)) -> map.Error!Plan {
     mut plan = Plan {
-        targets: try buffer.reserve(model.Target, mut space, 16),
-        names: try map.new(usize, mut space, 16),
+        targets: try buffer.reserve(mut space, 16),
+        names: try map.new(mut space, 16),
     }
     mut number: u64 = 0
     let lines = bytes.split(text, '\n')
