@@ -112,7 +112,7 @@ class HeldFilter:
             confirm = encode_borrowed_writer(resume_flush=True)
             self.drain = linker.instantiate(store, component.Component(engine, confirm))
 
-    def _confirm_cancelled_prefix(self, destination, deadline):
+    def _confirm_cancelled_prefix(self, destination, deadline, consumed, accepted):
         # The file owner will be dropped on return. Wait for its outstanding
         # flush without repeating the write or borrowing the signalled token.
         while True:
@@ -122,7 +122,7 @@ class HeldFilter:
             check = _call(self.store, self.drain, 'run', remaining, b'', destination)
             if check.status != 'would-block':
                 return 'cancelled' if check.status == 'complete' else check.status
-            sleep(0.001)
+            yield Progress(consumed, accepted, 'would-block')
 
     def steps(self, source, destination, limit, timeout_ms, *, frames=1, cancel=None):
         """Yield cumulative progress on backpressure and once on termination.
@@ -200,7 +200,8 @@ class HeldFilter:
                     if sent.status != 'complete':
                         status = sent.status
                         if status == 'cancelled' and offset and self.drain is not None:
-                            status = self._confirm_cancelled_prefix(destination, deadline)
+                            status = yield from self._confirm_cancelled_prefix(
+                                destination, deadline, consumed, accepted)
                         yield Progress(consumed, accepted, status)
                         return
                     break

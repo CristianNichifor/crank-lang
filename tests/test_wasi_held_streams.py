@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from crank_lang.tooling.wasm_held_streams import HeldFilter, Progress, _STDIO, _call, build_filter
@@ -22,6 +23,36 @@ ROOT = FILTER.parents[2]
 CLI = [sys.executable, str(ROOT / 'crank'), 'run-wasi-filter']
 GRANTS = ['--allow-stdin', '--allow-stdout']
 ERROR_TYPE = 80
+
+
+class FileDrainTests(unittest.TestCase):
+    def test_cancelled_file_flush_yields_without_replaying_or_extending_the_deadline(self):
+        # A partial write blocks, then cancellation arrives while retrying the suffix.
+        # Let the caller advance time between attempts to confirm the prefix.
+        adapter = HeldFilter.__new__(HeldFilter)
+        adapter.store, adapter.reader, adapter.writer, adapter.drain = range(4)
+        adapter.cancellable = True
+        adapter.wait_output = None
+        for end, expected in [('complete', 'cancelled'), ('last-operation-failed', 'last-operation-failed'),
+                              ('expired', 'deadline')]:
+            replies = [SimpleNamespace(status='complete', data=b'abcd'), b'ABCD',
+                       SimpleNamespace(accepted=2, status='would-block'),
+                       SimpleNamespace(accepted=0, status='cancelled'),
+                       SimpleNamespace(status='would-block'), SimpleNamespace(status=end)]
+            module = 'crank_lang.tooling.wasm_held_streams'
+            with self.subTest(end=end), patch(module + '.monotonic_ns', return_value=0) as clock, \
+                    patch(module + '._call', side_effect=replies) as call, patch(module + '.sleep') as sleep:
+                steps = adapter.steps('source', 'target', 4, 10, frames=2, cancel='stop')
+                self.assertEqual(next(steps), Progress(4, 2, 'would-block'))
+                clock.return_value = 4_000_000
+                self.assertEqual(next(steps), Progress(4, 2, 'would-block'))
+                self.assertEqual(call.call_args.args, (0, 3, 'run', 6_000_000, b'', 'target'))
+                clock.return_value = 10_000_000 if end == 'expired' else 9_000_000
+                self.assertEqual(list(steps), [Progress(4, 2, expected)])
+                self.assertEqual(call.call_count, 5 if end == 'expired' else 6)
+                if end != 'expired':
+                    self.assertEqual(call.call_args.args, (0, 3, 'run', 1_000_000, b'', 'target'))
+                sleep.assert_not_called()
 
 
 class FilterContractTests(unittest.TestCase):
@@ -274,6 +305,16 @@ class HeldStreamTests(unittest.TestCase):
                 self.assertEqual(operations, [('read', 4), ('write', b'ABCD'[:size]), 'flush'])
                 self.assertEqual(drops, [5, 3, 5, 4, 5, 4, 5, 4])
                 self.assertEqual(timers, sorted(timers, reverse=True))
+
+    def test_cancelled_file_steps_resume_flush_without_a_second_write(self):
+        with self.controlled_provider([b'abcd'], [2, 0, 0, 1], cancel_at=3, drain_on_cancel=True) as provider:
+            adapter, reader, writer, cancel, operations, drops, _ = provider
+            steps = adapter.steps(reader, writer, 4, 5000, frames=2, cancel=cancel)
+            self.assertEqual(next(steps), Progress(4, 2, 'would-block'))
+            self.assertEqual(drops, [5, 3, 5, 4, 5, 4])
+            self.assertEqual(list(steps), [Progress(4, 2, 'cancelled')])
+            self.assertEqual(operations, [('read', 4), ('write', b'AB'), 'flush'])
+            self.assertEqual(drops, [5, 3, 5, 4, 5, 4, 5, 4])
 
     def test_file_cancellation_drain_honors_the_original_deadline(self):
         with self.controlled_provider([b'abcd'], [4], cancel_at=3, deadline_at=4,
