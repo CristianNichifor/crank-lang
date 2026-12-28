@@ -9,6 +9,7 @@ import "core:host" as core_host
 import "core:io"
 import "core:io_chunks"
 import "core:io_sink"
+import "core:io_source"
 import "core:number"
 import "core:option"
 import "core:path"
@@ -33,23 +34,18 @@ const PIECE: usize = 65536
 
 // Where bytes come from and go to: a file, or a stream of the host.
 error Packing { include mem.Error, include io_sink.Error }
-error Expanding { include Packing, include damages.Damage }
+error Expanding { include Packing, include io_source.Error, include damages.Damage }
 
-trait Source { fn read(self: mut Self, into: mut []u8) -> Expanding!usize }
-
-impl Source for core_host.Stream {
-    fn read(self: mut core_host.Stream, into: mut []u8) -> Expanding!usize { return try io.read(self, mut into) }
-}
-
-impl Source for core_host.FileAccess {
-    fn read(self: mut core_host.FileAccess, into: mut []u8) -> Expanding!usize { return try fs.read(mut self, mut into) }
+// Propagate read errors into the same error set as the codec before building a ReadStep.
+fn read_piece(comptime S: Type, source: mut S, into: mut []u8) -> Expanding!usize where S: io_source.Source {
+    return try io_source.Source.read(mut source, mut into)
 }
 
 fn read_chunks(comptime S: Type, source: mut S, block: mut []u8,
-    consume: ref fn([]u8) -> io_chunks.ConsumeStep(Expanding)) -> Expanding!void where S: Source {
+    consume: ref fn([]u8) -> io_chunks.ConsumeStep(Expanding)) -> Expanding!void where S: io_source.Source {
     let result = io_chunks.read(Expanding, mut block, fn [mut source](loan) {
             mut scratch = move loan
-            let count = Source.read(mut source, mut scratch.bytes) catch |why| { return io_chunks.ReadStep.Failed(why) }
+            let count = read_piece(mut source, mut scratch.bytes) catch |why| { return io_chunks.ReadStep.Failed(why) }
             return io_chunks.ReadStep.Bytes(count)
         }, consume)
     match result {
@@ -59,7 +55,7 @@ fn read_chunks(comptime S: Type, source: mut S, block: mut []u8,
 }
 
 fn compress(comptime S: Type, comptime T: Type, source: mut S, target: mut T, level: usize) -> Expanding!void
-where S: Source, T: io_sink.Sink {
+where S: io_source.Source, T: io_sink.Sink {
     mut heap = system_allocator()
     mut w = try writer.new(mut heap, level)
     mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
@@ -86,7 +82,7 @@ fn compress_chunk(comptime T: Type, w: mut writer.Writer, target: mut T, piece: 
 
 // Always verify the member. Expand writes its bytes, list writes a summary and test writes nothing.
 fn expand(comptime S: Type, comptime T: Type, source: mut S, target: mut T, wanted: options.Options, file: []u8) -> Expanding!void
-where S: Source, T: io_sink.Sink {
+where S: io_source.Source, T: io_sink.Sink {
     mut heap = system_allocator()
     mut r = try reader.new(mut heap, wanted.limit)
     mut block = try buffer.fill(mut heap, PIECE, 0 as u8)
@@ -203,7 +199,7 @@ where T: io_sink.Sink {
 
 fn from_source(comptime S: Type, comptime T: Type, errors: ref core_host.Stream, source: mut S, target: mut T,
     wanted: options.Options, from: []u8) -> Failure!i32
-where S: Source, T: io_sink.Sink {
+where S: io_source.Source, T: io_sink.Sink {
     if wanted.command == options.Command.Compress {
         return try status(errors, from, compress(mut source, mut target, wanted.level))
     }

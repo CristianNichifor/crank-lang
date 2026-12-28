@@ -53,8 +53,9 @@ be lost on power failure. Standard output may already contain the bytes before a
 - The time of a file, its rights and its owner are not kept.
 - Dictionaries, the zlib format (RFC 1950) and methods other than deflate are not there.
 
-Compression and expansion each reuse a 64 KiB input buffer through
-`core:io_chunks`. Each output chunk goes through `core:io_sink.write_all`
+Compression and expansion read files or standard input through
+`core:io_source.Source`. Both reuse a 64 KiB buffer with `core:io_chunks`.
+Each output chunk goes through `core:io_sink.write_all`
 to a borrowed file or standard output. The tool still owns the file and
 syncs and closes it before renaming it. A write failure stops the codec
 immediately, so a later damaged member cannot replace the I/O diagnostic.
