@@ -85,7 +85,11 @@ class Files:
         path = str(path)
         if path in self.held: return
         seen, known = stamp(path), self.before.get(path)
-        self.held[path] = known if known is not None and known[0] == seen else (seen, content(path, seen))
+        self.held[path] = known if known is not None and known[0] == seen else (seen, self.observe(path, seen))
+
+    def observe(self, path, seen):
+        """First observation only. Validation and polling always use content directly."""
+        return content(path, seen)
 
     def doubt(self):
         """Take each file for changed that was written since it was noted, also when it holds again what it held:
