@@ -2,7 +2,7 @@
 
 The cases are those of section 8 of the design. A case that needs a waiting client or a full table
 never sleeps for it: it asks the service, or waits for what the kernel reports."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import re
@@ -555,6 +555,49 @@ class ServerContract(unittest.TestCase):
                         reset(first)
                     self.assertEqual(answer(later), b"later")
                 stopped(self, child, timeout=WAKE_TIMEOUT)
+
+
+@unittest.skipUnless(LINUX and shutil.which("clang"), "needs Linux loopback aliases and /proc")
+class LinuxQuota(unittest.TestCase):
+    def test_only_the_departing_address_can_refill_its_quota(self):
+        # Five live clients and a spare place. An excess connection must be
+        # rejected by the address limit, never queued behind a full table.
+        with served("lines", 60000, places=6, each=2) as (child, port):
+            def dial(address):
+                return socket.create_connection((LOCAL, port), timeout=WAKE_TIMEOUT, source_address=(address, 0))
+
+            def refused(address):
+                with dial(address) as extra:
+                    try:
+                        extra.sendall(b"excess\n")
+                        self.assertEqual(extra.recv(1), b"")
+                    except ConnectionError:
+                        pass
+
+            with ExitStack() as stack:
+                def admit(address):
+                    peer = stack.enter_context(dial(address))
+                    self.assertEqual(ask(peer, b"who"), address.encode())
+                    return peer
+
+                other = admit(LOCAL)
+                addresses = ("127.0.0.2", "127.0.0.3")
+                peers = {address: [admit(address), admit(address)] for address in addresses}
+                for turn in range(8):
+                    leaving, full = addresses if turn % 2 == 0 else addresses[::-1]
+                    # Exercise both decrementing a count and removing its last entry.
+                    released = 1 if turn % 4 < 2 else 2
+                    for _ in range(released): peers[leaving].pop(0).close()
+                    until(lambda: descriptors(child) == EMPTY + 5 - released)
+                    refused(full)
+                    for _ in range(released): peers[leaving].append(admit(leaving))
+                    refused(leaving)
+                    for number, peer in enumerate([other, *peers[full], *peers[leaving]]):
+                        tag = b"%d-%d" % (turn, number)
+                        self.assertEqual(ask(peer, tag), tag)
+                    until(lambda: descriptors(child) == EMPTY + 5)
+            until(lambda: descriptors(child) == EMPTY)
+            stopped(self, child)
 
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang"), "needs macOS and Clang")

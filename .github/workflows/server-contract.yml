@@ -80,6 +80,8 @@ jobs:
           from tests import test_server
 
           cases = [test_server.ServerContract]
+          if sys.platform == "linux":
+              cases.append(test_server.LinuxQuota)
           if sys.platform == "darwin":
               from tests.test_server_capacity import DarwinDescriptorProbe
               cases.extend([test_server.MacOSQueue, DarwinDescriptorProbe])
