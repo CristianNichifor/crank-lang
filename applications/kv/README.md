@@ -142,6 +142,24 @@ mkdir run && cp OUT/kv/files/s.kv run && cd run
 ../icount count.txt ../OUT/kv/unified-release/program s.kv batch < ../OUT/kv/input > /dev/null
 ```
 
+## Competitor comparison
+
+The [program benchmarks](../../tools/bench/benchmark_programs.py) run the
+Crank native debug and release builds, C, Rust, Go, Zig and both Crank Wasm
+backends against the same twelve cases. Each run has its own working
+directory with the same initial store bytes or an absent store. The
+[Python model](oracle.py) computes the expected exit status, standard output
+and final store. The runner compares the entire directory by filename and
+SHA-256, including the records committed before a malformed batch line.
+A stray lock file fails the check. A rejected batch may stop reading early.
+
+Only the three mixed batches are timed. They start with 200, 10,000 and
+100,000 keys and issue 2,000, 100,000 and 1,000,000 commands respectively.
+Fixture setup and final verification are outside the clock. Native timings
+include process startup. Wasm timings cover one guest invocation in a fresh
+Node instance with filesystem operations enabled in the temporary directory.
+The debug build and interpreter supply correctness checks only.
+
 ## What it may do
 
 | Guard | What it stops |

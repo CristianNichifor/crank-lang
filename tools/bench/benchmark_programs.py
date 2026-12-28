@@ -37,10 +37,8 @@ STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'wor
 # Library workloads: count-gated (bench_changed.py) against a C port only; no
 # Rust, Go or Zig port, so the competitor run leaves them out.
 LIBRARY = {'identifier-intern': 'identifier-intern', 'split-once': 'split-once'}
-# KV has a C port only. Both other applications have the full competitor set.
 APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check', 'kv': 'kv'}
-WORKLOADS = {**SOURCES, **STANDARD, 'log-summary': APPLICATIONS['log-summary'],
-             'config-check': APPLICATIONS['config-check']}
+WORKLOADS = {**SOURCES, **STANDARD, **APPLICATIONS}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
 PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random', 'split-once', 'random-fill', 'reading-queue'}
@@ -77,12 +75,17 @@ class Case:
     # None leaves platform-dependent diagnostics outside the case contract.
     stderr: bytes | None = None
 
+    # None skips filesystem validation. An empty tuple requires an empty directory.
+    final_files: tuple | None = None
+
     def metadata(self):
         found = {'bytes': len(self.data), 'sha256': digest(self.data),
                  'expected_stdout': self.stdout.decode('ascii'), 'expected_status': self.status}
         if self.stderr is not None: found['expected_stderr'] = self.stderr.decode('ascii')
         if self.args: found['args'] = list(self.args)
         if self.files: found['files'] = {name: digest(content) for name, content in self.files}
+        if self.final_files is not None:
+            found['expected_final_files'] = {name: digest(content) for name, content in self.final_files}
         return found
 
 
@@ -791,11 +794,11 @@ def kv_value(rng):
 
 def kv_case(name, held, script, verb='batch'):
     """The store of held before the command, and what the model answers."""
-    files = ((KV_STORE, kv_oracle.store(held)),)
-    if verb == 'list':
-        return Case(name, b'', b''.join(key + b'\n' for key in sorted(held)), 0, (KV_STORE, verb), files)
-    status, stdout = kv_oracle.batch(dict(held), script)
-    return Case(name, script, stdout, status, (KV_STORE, verb), files)
+    initial = None if held is None else kv_oracle.store(held)
+    status, stdout, final = kv_oracle.effects(initial, script, verb)
+    return Case(name, script, stdout, status, (KV_STORE, verb),
+                () if initial is None else ((KV_STORE, initial),),
+                final_files=() if final is None else ((KV_STORE, final),))
 
 
 def kv_script(rng, held, lines):
@@ -832,10 +835,10 @@ def kv():
               kv_case('no-final-newline', {}, b'set a 1\nset b two words\nget a\nget b'),
               kv_case('missing', {b'a': b'1'}, b'get a\nget b\ndelete b\ndelete a\nget a\nset a  2 \nget a\n'),
               kv_case('longest-value', {b'v': b'x' * 1048576}, b'get v\nset w 1\nget v\nget w\n'),
-              Case('bad-line', b'set a 1\nget a\nlist\nget a\n', b'1\n', 2, (KV_STORE, 'batch'), ((KV_STORE, kv_oracle.MAGIC),)),
-              Case('bad-key', b'get a\tb\n', b'', 2, (KV_STORE, 'batch'), ((KV_STORE, kv_oracle.MAGIC),)),
-              Case('no-store', b'', b'', 2, (KV_STORE, 'list')),
-              Case('usage', b'', b'', 2, (KV_STORE, 'drop'))]
+              kv_case('bad-line', {}, b'set a 1\nget a\nlist\nget a\n'),
+              kv_case('bad-key', {}, b'get a\tb\n'),
+              kv_case('no-store', None, b'', 'list'),
+              kv_case('usage', None, b'', 'drop')]
     return cases
 
 
@@ -895,6 +898,8 @@ CONFIG_INTERPRETED = ('empty', 'good', 'trailing', 'depth-over', 'escapes', 'bad
 
 
 def interpreted(workload, case):
+    if workload == 'kv':
+        return case.name not in (*SIZES, 'list', 'longest-value')
     if workload == 'config-check':
         return case.name in CONFIG_INTERPRETED
     # Standard workloads run their timed sizes only when compiled.
@@ -911,12 +916,24 @@ def command(args, *, data=None, env=None, check=True, timeout=120):
 
 def run_case(args, case, *, timeout=120):
     """One run of a program on a case; with arguments or files, in a new folder that holds the files."""
-    if not case.args and not case.files:
+    if not case.args and not case.files and case.final_files is None:
         return command(args, data=case.data, check=False, timeout=timeout)
     with tempfile.TemporaryDirectory() as folder:
         for name, content in case.files:
             (Path(folder) / name).write_bytes(content)
-        return subprocess.run([*args, *case.args], cwd=folder, input=case.data, capture_output=True, timeout=timeout)
+        start = time.perf_counter_ns()
+        run = subprocess.run([*args, *case.args], cwd=folder, input=case.data, capture_output=True, timeout=timeout)
+        run.process_ms = (time.perf_counter_ns() - start) / 1e6
+        if case.final_files is not None:
+            run.final_files = {path.name: digest(path.read_bytes()) for path in Path(folder).iterdir()}
+        return run
+
+
+def check_files(case, run, key):
+    expected = {name: digest(content) for name, content in case.final_files}
+    if run.final_files != expected:
+        raise ValueError(f'{key}/{case.name}: expected final files {expected}, got {run.final_files}')
+    return run.final_files
 
 
 def frontend(source):
@@ -945,7 +962,7 @@ def build_commands(workload, dest, tools):
                         'overflow-checks=yes', str(port / 'main.rs'), '-o', str(artifact(dest, 'rust'))]
     commands['go'] = [tools['go'], 'build', '-trimpath', '-o', str(artifact(dest, 'go')), str(port / 'main.go')]
     if tools['zig']:
-        libc = ['-lc'] if workload == 'expressions' else []
+        libc = ['-lc'] if workload in ('expressions', 'kv') else []
         # Zig tunes for the build host by default; baseline keeps it on the
         # portable x86-64 target the C, Rust, Go and Crank builds use.
         commands['zig'] = [tools['zig'], 'build-exe', '-O', 'ReleaseSafe', '-mcpu', 'baseline', *libc,
@@ -964,7 +981,7 @@ def artifact_inventory(dest, commands):
 
 def check_outcome(case, status, stdout, key):
     if (status, stdout) != (case.status, case.stdout):
-        raise ValueError(f'{key}/{case.name}: expected ({case.status}, {case.stdout!r}), '
+        raise ValueError(f'{key}/{case.name}: expected ({case.status}, {case.stdout[:400]!r}), '
                          f'got ({status}, {stdout[:400]!r})')
 
 
@@ -974,11 +991,11 @@ def execute(dest, key, case, tools):
     args = ([tools['node'], *NODE_FLAGS, ROOT / 'tools/bench/benchmark_programs_wasm.mjs', path]
             if is_wasm else [path])
     if is_wasm and (case.args or case.files):
-        raise ValueError(f'{key}/{case.name}: the Wasm driver gives a program no arguments and no files')
+        args.append('--')
     start = time.perf_counter_ns()
-    run = run_case(args, case, timeout=30)
+    run = run_case(args, case, timeout=120 if case.final_files is not None else 30)
     elapsed = (time.perf_counter_ns() - start) / 1e6
-    times = {'process_ms': elapsed}
+    times = {'process_ms': run.process_ms if case.final_files is not None else elapsed}
     if is_wasm:
         if run.returncode:
             raise RuntimeError(f'{key}/{case.name} driver error: {run.stderr.decode(errors="replace")}')
@@ -986,7 +1003,8 @@ def execute(dest, key, case, tools):
         status = metrics.pop('status')
         stdout = base64.b64decode(metrics.pop('stdout_base64'), validate=True)
         consumed = metrics.pop('consumed_bytes')
-        if consumed != len(case.data):
+        stopped = case.final_files is not None and case.status == 2
+        if type(consumed) is not int or not 0 <= consumed <= len(case.data) or (not stopped and consumed != len(case.data)):
             raise ValueError(f'{key}/{case.name}: input not fully read')
         times.update(metrics)
     else:
@@ -997,8 +1015,10 @@ def execute(dest, key, case, tools):
         if run.stderr != case.stderr:
             raise ValueError(f'{key}/{case.name}: expected stderr {case.stderr!r}, got {run.stderr[:400]!r}')
         result['stderr'] = run.stderr.decode('ascii')
-        if is_wasm:
-            result['consumed_bytes'] = consumed
+    if case.final_files is not None:
+        result['final_files'] = check_files(case, run, key)
+    if is_wasm and (case.stderr is not None or case.final_files is not None):
+        result['consumed_bytes'] = consumed
     return result, times
 
 
@@ -1172,10 +1192,11 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
     sources = [source_path(k) for k in workloads]
     for name in set(workloads).intersection(APPLICATIONS):
         app = source_path(name).parent
-        sources.extend(path for path in app.glob('*.crk') if path.name != 'main.crk')
+        sources.extend(path for path in app.rglob('*.crk') if path != source_path(name))
         sources.append(app / 'oracle.py')
-        if (app / 'crank.toml').exists():
-            sources.append(app / 'crank.toml')
+        for file in ('crank.toml', 'crank.lock'):
+            if (app / file).exists():
+                sources.append(app / file)
     sources += [ROOT / 'benchmarks/programs' / k / ('main.' + ext)
                 for k in workloads for ext in ('c', 'rs', 'go')]
     if tools['zig']:
@@ -1203,11 +1224,15 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
             source = source_path(workload)
             for case in cases:
                 if interpreted(workload, case):
-                    steps = {'log-summary': '2000000', 'config-check': '20000000'}.get(workload, '200000')
-                    result = command([sys.executable, ROOT / 'crank', 'run', source, '--steps', steps],
-                                     data=case.data, check=False)
+                    steps = {'log-summary': '2000000', 'config-check': '20000000', 'kv': '20000000'}.get(workload, '200000')
+                    args = [sys.executable, ROOT / 'crank', 'run', source, '--steps', steps]
+                    if case.args:
+                        args.append('--')
+                    result = run_case(args, case)
                     check_outcome(case, result.returncode, result.stdout, 'interpreter')
                     interpreter_checks[case.name] = {'status': result.returncode, 'stdout': result.stdout.decode('ascii')}
+                    if case.final_files is not None:
+                        interpreter_checks[case.name]['final_files'] = check_files(case, result, 'interpreter')
             report['workloads'][workload] = {'commands': commands, 'checks': checks, 'interpreter': interpreter_checks,
                                              'artifacts': artifact_inventory(base, commands)}
             if workload == 'log-summary':
@@ -1232,6 +1257,7 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
     report['samples'] = samples
     report['native_rounds'] = NATIVE_ROUNDS
     report['methodology'] = {
+        'files': 'Fresh working directory per launch. Initial files restored before timing, final file digests checked afterwards.',
         'cache_state': 'Validation precedes measurement. OS cache uncontrolled. Go and Zig use persistent per-output build caches. No cache eviction.',
         'native': 'Fresh process per invocation; same input pipe and captured stdout/status. Includes startup, reading, computation, formatting, exit.',
         'wasm': 'Fresh Node process, module and instance. Input preloaded before compilation. Guest time includes synchronous host byte copies and formatting. First guest invocation on each instance.',

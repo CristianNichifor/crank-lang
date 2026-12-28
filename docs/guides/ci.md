@@ -574,13 +574,17 @@ python3 tools/bench/benchmark_competitor_ports.py --blood /path/to/blood --goose
 `benchmark-competitors.yml` also compares native Crank with C, Rust, Go
 and Zig, and Direct Wasm with Clang Wasm on one hosted x64 runner. The
 programs suite covers expressions, packets, N-body, binary trees, word
-count, JSON, sort, group-by, [log summary](../../applications/log_summary/README.md)
-and [config check](../../applications/config_check/README.md#competitor-comparison).
+count, JSON, sort, group-by, [log summary](../../applications/log_summary/README.md),
+[config check](../../applications/config_check/README.md#competitor-comparison)
+and the [key-value store](../../applications/kv/README.md#competitor-comparison).
 Both jobs run on PRs touching the paths in the workflow, including the
-log-summary and config-check ports, application sources, oracles and
+log-summary, config-check and KV ports, application sources, oracles and
 benchmark driver. Config check uses the same stdin corpus as the Crank
 tests. A missing case, diagnostic mismatch or incomplete Wasm read
-fails the comparison. The interpreter checks a representative subset.
+fails the comparison. KV compares final file digests as well as stdout
+and exit status. Each launch starts in a fresh directory. Fixture writes
+and final checks happen outside the timed interval. The interpreter checks
+a representative subset.
 Manual runs and pushes to `bench/**` also measure the config arena and
 Zig build times.
 
@@ -589,10 +593,10 @@ host. Native timings include process startup. Wasm guest timings exclude
 compilation and instantiation. The suite uses Clang `-O3` for C, Rust
 `opt-level=3` with overflow checks, Go's normal optimized build, Zig
 `ReleaseSafe` targeting a baseline CPU and Crank `--release`. CI requires
-all five native implementations. PR checks require all 210 timing cells
-(ten programs, three sizes and seven implementations) and the separate
+all five native implementations. PR checks require all 231 timing cells
+(eleven programs, three sizes and seven implementations) and the separate
 12 native hash-mix cells. Missing or truncated results fail the check.
-Blood and Goose remain unmeasured on the ten programs. Manual summaries
+Blood and Goose remain unmeasured on the eleven programs. Manual summaries
 accept partial reports. Local runs omit Zig when unavailable.
 
 One untimed launch per implementation and size precedes the shuffled

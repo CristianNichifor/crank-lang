@@ -15,6 +15,15 @@ on:
       - tests/test_competitor_ports.py
       - benchmarks/programs/hash-mix/**
       - benchmarks/programs/log-summary/**
+      - benchmarks/programs/kv/**
+      - applications/kv/**/*.crk
+      - applications/kv/oracle.py
+      - applications/kv/crank.toml
+      - applications/kv/crank.lock
+      - tests/test_kv_effects.py
+      - tests/test_kv_benchmark.py
+      - runtime/js/wasm-node-files.mjs
+      - tools/bench/benchmark_programs_wasm.test.mjs
       - benchmarks/programs/config-check/**
       - applications/config_check/*.crk
       - applications/config_check/oracle.py
@@ -90,10 +99,11 @@ jobs:
         run: bash scripts/ci_bootstrap.sh
       # Each benchmark step runs even if an earlier one failed, so the summary
       # reports whatever finished.
-      - name: Programs (standard workloads, log summary and config check)
+      - name: Programs (standard workloads, log summary, config check and KV)
         if: ${{ !cancelled() }}
         timeout-minutes: 35
         run: |
+          node --test tools/bench/benchmark_programs_wasm.test.mjs
           zig version
           python tools/bench/benchmark_programs.py validate --output "$RUNNER_TEMP/bench/programs"
           python tools/bench/benchmark_programs.py measure --output "$RUNNER_TEMP/bench/programs" --samples 5
