@@ -196,6 +196,27 @@ class GenericInferenceTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(code(source), expected)
 
+    def test_conflicting_bindings_name_the_actual_sources(self):
+        pair = 'type Pair(comptime A:Type, comptime B:Type){ a:A, b:B }\n'
+        for source, subject, values in [
+            ('fn g(comptime T:Type, x:Pair(T,T)){}\n'
+             'fn f(){ g(Pair(i32,u8){a:1,b:2}) }',
+             'Argument x of g', ('Pair(i32, u8)', 'T would have to be both i32 and u8')),
+            ('fn g(comptime T:Type, x:T)->Pair(T,T){return Pair(T,T){a:x,b:x}}\n'
+             'fn f(){ let v:Pair(i32,u8)=g(1) }',
+             'The expected result of g', ('Pair(i32, u8)', 'T would have to be both i32 and u8')),
+            ('fn g(comptime T:Type, comptime U:Type, x:T, y:U)->Pair(T,U){return Pair(T,U){a:x,b:y}}\n'
+             'fn f(){ let a:i64=1 let v:Pair(i32,u8)=g(a,1) }',
+             'Argument x and the expected result of g', ('T = i64', 'T = i32')),
+        ]:
+            with self.subTest(subject=subject):
+                _, _, _, diagnostics = compile_source(pair + source)
+                conflict, = diagnostics
+                self.assertEqual(conflict.code, 'E361')
+                self.assertTrue(conflict.message.startswith(subject), conflict.message)
+                for value in values:
+                    self.assertIn(value, conflict.hint)
+
     def test_rules(self):
         box = 'type Box(comptime U:Type) { value:U }\n'
         for source, want in [

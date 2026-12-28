@@ -230,6 +230,11 @@ def one(pattern, text, label):
 INSTALLED_CASES = (
     "test_local_install.LocalInstallTests.test_relocated_install",
     "test_local_install.LocalInstallTests.test_installed_workspace_uses_member_entries_and_native_limits",
+    "test_local_install.LocalInstallTests.test_relocated_explanations_name_installed_pages",
+    "test_local_install.LocalInstallTests.test_installed_migration_walkthrough",
+    "test_package_client.PackageClientTests.test_registry_update_survives_relocation_without_the_registry",
+    "test_package_client.PackageClientTests.test_local_rebuild_and_review",
+    "test_package_client.PackageClientTests.test_installed_check_tracks_import_repair_with_a_locked_package",
 )
 
 

@@ -76,6 +76,12 @@ class EditorParseCache(ParseCache):
 class BufferStore(FaultStore):
     """A FaultStore that reads the open buffers before the disk, as the loader of the server does."""
 
+    captured = None  # optional spans from the latest module checks
+
+    def clear_capture(self):
+        if self.captured is not None:
+            self.captured.clear()
+
     def __init__(self, entry, buffers):
         super().__init__(entry)
         self.buffers, self.from_buffers = buffers, set()
@@ -108,7 +114,12 @@ class Stores:
         self.factory = factory
         self.limit, self.held, self.refresh = limit, {}, 0  # entry -> [store, the refresh that used it last]
 
-    def check(self, entry, buffers, make, ownership=True, *, stop=None):
+    def begin_refresh(self):
+        self.refresh += 1
+        for store, _ in self.held.values():
+            store.clear_capture()
+
+    def check(self, entry, buffers, make, ownership=True, *, stop=None, first_factory=None):
         """(What the store found, the store), or None: then the ordinary check must answer. make: whether to start one.
         ownership: whether faults of ownership count."""
         held = self.held.get(entry)
@@ -119,7 +130,7 @@ class Stores:
                 oldest = min(self.held, key=lambda path: self.held[path][1])
                 if self.held[oldest][1] == self.refresh: return None
                 del self.held[oldest]
-            held = self.held[entry] = [self.factory(entry, buffers), self.refresh]
+            held = self.held[entry] = [(first_factory or self.factory)(entry, buffers), self.refresh]
         held[1] = self.refresh
         if held[0].crowded(): held[0] = self.factory(entry, buffers)
         held[0].parse_cache = self.parse_cache
@@ -168,7 +179,10 @@ class Later:
         if self.store.turn != self.turn: raise NeedsWhole
         self.checks()
         if self.store.index is None: self.store.index = IndexStore()
-        return ModuleAnalysis(self, self.store.index.index(self.store, self, self.stop))
+        try:
+            return ModuleAnalysis(self, self.store.index.index(self.store, self, self.stop))
+        finally:
+            self.store.clear_capture()
 
     def complete(self):
         """The ordinary analysis."""

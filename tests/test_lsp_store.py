@@ -251,8 +251,8 @@ class StoreTests(unittest.TestCase):
         editor = Editor(self.folder)
         editor.step("open", "middle")
         real = Stores.check
-        def blind(stores, entry, buffers, make, ownership):
-            found, store = real(stores, entry, {**buffers, entry: MIDDLE}, True)
+        def blind(stores, entry, buffers, make, ownership, *, first_factory=None):
+            found, store = real(stores, entry, {**buffers, entry: MIDDLE}, True, first_factory=first_factory)
             store.sources[Path(entry)] = buffers[entry]
             return found, store
         with patch.object(Stores, "check", blind):

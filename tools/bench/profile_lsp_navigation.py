@@ -17,7 +17,8 @@ The first pair remains in unchanged, followed by repeated_unchanged. Each
 median and range in unchanged_summary includes all five pairs. Notifications
 for each open and moving edit are measured separately, including the number
 and duration of whole-program checks and discovery calls. On servers that
-report syntax reuse, counts cover module and index checks only. The totals
+report syntax reuse, counts cover module and index checks only. Index
+rechecks count extra module passes needed to recover resolved spans. The totals
 include loader timings and ordinary workspace analysis on the first query.
 Incremental importer discovery remains part of module setup. The CLI ends
 by adding a missing import to the dependency in memory and then removing it.
@@ -144,8 +145,8 @@ class NavigationServer(Server):
         self.reset_timings()
         timing = {"discoveries": 0, "discovery_ms": 0.0, "whole_checks": 0, "whole_check_ms": 0.0}
 
-        def timed(name, count, duration):
-            original = getattr(OverlayLoader, name)
+        def timed(name, count, duration, cls=OverlayLoader):
+            original = getattr(cls, name)
 
             def measure(loader, *args, **kwargs):
                 timing[count] += 1
@@ -155,12 +156,14 @@ class NavigationServer(Server):
                 finally:
                     timing[duration] += (perf_counter_ns() - start) / 1e6
 
-            return patch.object(OverlayLoader, name, measure)
+            return patch.object(cls, name, measure)
 
         # This driver also runs unmodified against the base checkout.
         cache = self.parse_cache
         counts = {key: getattr(cache, key) for key in ("store_hits", "store_misses") if hasattr(cache, key)}
-        with (timed("discover", "discoveries", "discovery_ms"),
+        timing.update(index_rechecks=0, index_recheck_ms=0.0)
+        with (timed("_recheck", "index_rechecks", "index_recheck_ms", IndexStore),
+              timed("discover", "discoveries", "discovery_ms"),
               timed("check", "whole_checks", "whole_check_ms")):
             start = perf_counter_ns()
             result = self.handle({"method": method, "params": params})
@@ -305,8 +308,8 @@ def markdown(projects):
                          f"{timing['discoveries']} / {timing['discovery_ms']:.3f} | "
                          f"{timing['whole_checks']} / {timing['whole_check_ms']:.3f} |")
     lines.extend(["", "Moving edits including both navigation requests. Syntax counts cover module and index checks.", "",
-                  "| Project | Edit | Notification ms | Definition ms | References ms | Combined ms | Syntax hits / misses |",
-                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
+                  "| Project | Edit | Notification ms | Definition ms | References ms | Combined ms | Syntax hits / misses | Index rechecks / ms |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
     for name, project in projects.items():
         edits = [project["first_valid_edit"], *project["repeated_valid_edits"]]
         for number, (notice, edit) in enumerate(zip(project["edit_notifications"], edits, strict=True), 1):
@@ -317,7 +320,9 @@ def markdown(projects):
             counts = "—"
             if all(reuse):
                 counts = " / ".join(str(sum(row[key] for row in reuse)) for key in ("store_hits", "store_misses"))
-            lines.append(f"| {name} | {number} | {cells} | {sum(times):.3f} | {counts} |")
+            calls = sum(row["index_rechecks"] for row in requests)
+            elapsed = sum(row["index_recheck_ms"] for row in requests)
+            lines.append(f"| {name} | {number} | {cells} | {sum(times):.3f} | {counts} | {calls} / {elapsed:.3f} |")
     lines.extend(["",
         "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Module answers / attempts / ms | Setup / check / index ms | Modules rechecked | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",

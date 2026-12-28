@@ -116,10 +116,12 @@ class PackageClientTests(unittest.TestCase):
             cost.write_text(header + body)
             compare()
             self.assertEqual(cli(app, 'run'), '500')
+            self.assert_native_quote(app, cli, b'500')
             body = body.replace('1000', '1001')
             cost.write_text(header + body)
             compare()
             self.assertEqual(cli(app, 'run'), '625')
+            self.assert_native_quote(app, cli, b'625')
 
             cost.write_text(header + 'import extra.{fee}\n' + body.replace('cents(order)', 'cents(order) + fee()'))
             failed = compare(1)
@@ -130,11 +132,22 @@ class PackageClientTests(unittest.TestCase):
             self.assertIn(f'{cost}:2:1: error[E202]', diagnostic)
             self.assertIn('extra.crk', diagnostic)
 
+            # A broken import must leave the previous successful native
+            # publication usable while the user repairs the dependency.
+            exe = app / 'bin' / ('program.exe' if os.name == 'nt' else 'program')
+            previous = exe.read_bytes()
+            cli(app, 'build', '--target', 'native', '--native-artifact', 'exe', '-o', 'bin', error='E202')
+            self.assertEqual(exe.read_bytes(), previous)
+            self.assertEqual(subprocess.check_output([exe], cwd=app, env=env, timeout=30).strip(), b'625')
+
             (app / 'extra.crk').write_text('pub fn fee() -> u64 { return 5 }\n')
             repaired = compare()
             self.assertEqual((repaired['diagnostics'], repaired['issues']), ([], []))
             self.assertEqual(cli(app, 'run'), '630')
+            self.assert_native_quote(app, cli, b'630')
             cli(app, 'lock', '--check')
+            for path, data in receipts.items():
+                self.assertEqual(path.read_bytes(), data, path)
 
     def test_local_rebuild_and_review(self):
         with self.installed_client() as (workspace, app, cli):

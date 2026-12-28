@@ -80,16 +80,31 @@ jobs:
                     f"{valid['first_ms']} | {valid['later']['median_ms']} | "
                     f"{navigation['first_ms']} | {navigation['later']['median_ms']} |")
           PY
-      - name: Replay editor requests with the base compiler
+      - name: Replay saves and editor requests with the base compiler
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
           # Use the same measurement code with each checkout's own server and projects.
-          cp tools/bench/benchmark_lsp.py "$RUNNER_TEMP/base/tools/bench/benchmark_lsp.py"
+          cp tools/bench/{benchmark_lsp,benchmark_build_watch}.py "$RUNNER_TEMP/base/tools/bench/"
           cd "$RUNNER_TEMP/base"
-          python tools/bench/benchmark_lsp.py --projects --samples 5 --output "$RUNNER_TEMP/measurements/editor-base.json"
+          out="$RUNNER_TEMP/measurements"
+          python tools/bench/benchmark_build_watch.py --samples 5 --lines 150 --modules 3 \
+            --json "$out/watch-base.json" | tee "$out/watch-base.txt"
+          python - <<'PYTHON' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          from pathlib import Path
+          from tools.bench.benchmark_build_watch import compare_saves
+          folder = Path(os.environ["RUNNER_TEMP"]) / "measurements"
+          base, candidate = [json.loads((folder / f"watch{suffix}.json").read_text()) for suffix in ("-base", "")]
+          print("### Save to running process on the same host, excluding polling and settling")
+          print("| Compiler | Base median ms | Candidate median ms |")
+          print("| --- | ---: | ---: |")
+          for arm, before, after in compare_saves(base, candidate):
+              print(f"| {arm} | {before:.2f} | {after:.2f} |")
+          PYTHON
+          python tools/bench/benchmark_lsp.py --projects --samples 5 --output "$out/editor-base.json"
       - name: Profile editor navigation separately from the timing comparison
         shell: bash
         run: |

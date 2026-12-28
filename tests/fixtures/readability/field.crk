@@ -1,0 +1,18 @@
+import "core:bytes"
+import "core:fs"
+import "core:option"
+
+fn width(line: []u8) -> i32 {
+    match bytes.index_of(line, '=') {
+        option.Option.Some(at) { return (line.len - at - 1) as i32 }
+        option.Option.None { return -1 }
+    }
+}
+
+fn main(system: Host) -> fs.Error!void {
+    mut file = try fs.open_path(system.anywhere, "setting")
+    defer fs.discard(move file)
+    mut data = [32]u8 { repeat 0 }
+    let used = try fs.read_up_to(mut file, mut data)
+    print(width(data[0..used]))
+}

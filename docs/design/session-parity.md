@@ -40,6 +40,32 @@ compiler requests. A hosted C comparison cannot establish equivalent native
 artifacts, diagnostics or build time. Keep these tests and the independent
 comparison arms until the corresponding contracts can be retired.
 
+## Replaying both module emission contracts
+
+Use an existing stress schedule to verify inspectable compilation on the
+same edits as artifact-only emission. This example includes the scheduled
+private and public edits, faults, repairs and reversals.
+
+```sh
+python3 tools/bench/edit_stress.py --output-dir outputs/module-stress \
+  --seed 1 --steps 80 --verify-module-compile
+```
+
+The extra worker calls `ModuleEditSession.compile` once per state and checks
+each joined IR against a clean lowering. Its complete ordered C bundle or
+diagnostic must match the fresh worker. On successful requests, the modules
+checked and reused and the fallback reason must also match the first
+artifact-only replay. A failed or fallback request must leave the published
+module state intact. The verifier reports successful whole-program fallbacks
+separately from checked IR, and records eligible C body emissions and hits.
+
+The extra replay runs once regardless of the number of timing rounds. Its
+verification work is excluded from latency and memory comparisons. Inspect
+`workers/module-compile.result.json` for individual results. Mismatches name
+the first differing bundle component and keep the affected bundles in
+`bundles/`. Use `--replay outputs/module-stress/schedule.json` with a new
+output directory to reproduce the same edits.
+
 ## C emission shared by both implementations
 
 `crank_lang/backends/c/emission_fragments.py` owns the C bundle type, content

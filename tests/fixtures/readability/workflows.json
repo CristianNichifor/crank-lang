@@ -1,0 +1,108 @@
+{
+  "offset": {
+    "edit": "Read two bytes at absolute offset 2 with fs.read_exact_at, then read the first byte sequentially from the same handle. Keep output and errors unchanged. Do not reread the entire header.",
+    "repair": "Fix the positional read without reopening or seeking. Both reads must be exact. Preserve the file cursor during the first read and keep the error and cleanup behavior.",
+    "identifier": "file",
+    "original": "mut header = [4]u8 { repeat 0 }\n    try fs.read_exact(mut file, mut header)\n    print(header[2], header[3], header[0])",
+    "example": "mut pair = [2]u8 { repeat 0 }\n    try fs.read_exact_at(mut file, mut pair, 2)\n    mut first = [1]u8 { 0 }\n    try fs.read_exact(mut file, mut first)\n    print(pair[0], pair[1], first[0])",
+    "broken": "mut pair = [2]u8 { repeat 0 }\n    try fs.read_exact_at(file, mut pair, 2)\n    mut first = [1]u8 { 0 }\n    try fs.read_exact(mut file, mut first)\n    print(pair[0], pair[1], first[0])",
+    "diagnostic": "E111",
+    "cases": [
+      {
+        "files": {
+          "packet": "ABCD"
+        },
+        "stdout": "67 68 65\n",
+        "status": 0
+      },
+      {
+        "files": {
+          "packet": "z!01suffix"
+        },
+        "stdout": "48 49 122\n",
+        "status": 0
+      },
+      {
+        "files": {
+          "packet": "ABC"
+        },
+        "stdout": "",
+        "error": "input read failed"
+      },
+      {
+        "files": {},
+        "stdout": "",
+        "error": "no such file or directory"
+      }
+    ],
+    "explain": "One file belongs to main and is discarded on all exits. Both blocking reads borrow it and their destinations exclusively. The offset read leaves the cursor at zero. Short input fails before printing."
+  },
+  "lookup": {
+    "edit": "Use map.get_or_add to update each total through one mutable entry. New keys start at zero. Keep the two distinct keys and propagate allocation failures.",
+    "repair": "Fix the update through the map entry. Retain one call to map.get_or_add and accumulate in place for both new and existing keys.",
+    "identifier": "counts",
+    "original": "if map.contains(counts, name) {\n        let old: u32 = try map.get(counts, name)\n        try map.set(mut counts, name, old + amount)\n    } else {\n        try map.add(mut counts, name, amount)\n    }",
+    "example": "let total = mut try map.get_or_add(mut counts, name, 0)\n    total += amount",
+    "broken": "let total = try map.get_or_add(mut counts, name, 0)\n    total += amount",
+    "diagnostic": "E110",
+    "cases": [
+      {
+        "stdout": "7 2 2\n",
+        "status": 0
+      }
+    ],
+    "explain": "The map owns storage from the explicit allocator. Insertion may grow it and fail. A mutable borrow lets the function update the stored value until its last use. The key input is borrowed only for the call."
+  },
+  "field": {
+    "edit": "Use bytes.split_once to measure the value after the first equals sign without copying. Distinguish an empty value (0) from an absent delimiter (-1). Keep the 32-byte input bound.",
+    "repair": "Fix the access to the borrowed value in the Some arm. Preserve all bytes after the first equals sign and return -1 if there is no delimiter. Do not allocate.",
+    "identifier": "line",
+    "original": "match bytes.index_of(line, '=') {\n        option.Option.Some(at) { return (line.len - at - 1) as i32 }\n        option.Option.None { return -1 }\n    }",
+    "example": "match bytes.split_once(line, '=') {\n        option.Option.Some(parts) { return parts.right.len as i32 }\n        option.Option.None { return -1 }\n    }",
+    "broken": "match bytes.split_once(line, '=') {\n        option.Option.Some(parts) { return parts.value.len as i32 }\n        option.Option.None { return -1 }\n    }",
+    "diagnostic": "E107",
+    "cases": [
+      {
+        "files": {
+          "setting": "k=v=w"
+        },
+        "stdout": "3\n",
+        "status": 0
+      },
+      {
+        "files": {
+          "setting": "k="
+        },
+        "stdout": "0\n",
+        "status": 0
+      },
+      {
+        "files": {
+          "setting": ""
+        },
+        "stdout": "-1\n",
+        "status": 0
+      },
+      {
+        "files": {
+          "setting": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx=v"
+        },
+        "stdout": "-1\n",
+        "status": 0
+      },
+      {
+        "files": {
+          "setting": "=é"
+        },
+        "stdout": "2\n",
+        "status": 0
+      },
+      {
+        "files": {},
+        "stdout": "",
+        "error": "no such file or directory"
+      }
+    ],
+    "explain": "The file read can block. Its error propagates and deferred discard consumes the handle. Only the initialized prefix is borrowed. Both parts borrow that input and the length is a byte count."
+  }
+}

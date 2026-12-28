@@ -1,0 +1,19 @@
+import "core:map"
+
+fn add(counts: mut map.Map(u32), name: []u8, amount: u32) -> map.Error!void {
+    if map.contains(counts, name) {
+        let old: u32 = try map.get(counts, name)
+        try map.set(mut counts, name, old + amount)
+    } else {
+        try map.add(mut counts, name, amount)
+    }
+}
+
+fn main() -> map.Error!void {
+    mut heap = system_allocator()
+    mut totals = try map.new(u32, mut heap, 1)
+    try add(mut totals, "blue", 4)
+    try add(mut totals, "red", 2)
+    try add(mut totals, "blue", 3)
+    print(try map.get(totals, "blue"), try map.get(totals, "red"), map.len(totals))
+}

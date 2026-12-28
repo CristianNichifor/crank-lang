@@ -76,6 +76,13 @@ element type. A read-only slice borrows the storage without copying it.
 Keep passing the name alone when the compiler already knows the element
 type and accepts the array directly.
 
+**Propagate call error with try** inserts `try` before an unhandled call
+(E151) or a call whose result needs unwrapping (E103). For example,
+`let n: i32 = load()` becomes `let n: i32 = try load()`. The enclosing
+function must already accept the error. Choose this edit when the caller
+should receive the failure. Write a `catch` handler yourself to recover
+locally or add context.
+
 The server checks the proposed edit in memory with the open buffers.
 It withholds the fix if the check cannot finish or any errors remain.
 For example, a `let` binding is immutable, and a view used after the call
@@ -103,6 +110,12 @@ project. Each module check and navigation index receives its own copy for
 the same path and source text. The server still resolves imports and
 checks the bytes of pinned files. If the text changes or the syntax has
 left the cache, it parses the current text.
+
+If you use Find References on an imported name and then edit its
+declaration, the server can collect locations while checking the open
+importer for the first time after the edit. Only the most recently
+queried importer is eligible. The server discards unused locations on
+the next refresh. Later edits collect locations on demand.
 
 After an edit to an open declaration, Find References can reuse checked
 modules for one unopened importer. It rechecks the importer against the

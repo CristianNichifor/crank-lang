@@ -130,6 +130,20 @@ def benchmark(folder, *, samples, lines, modules):
             "samples": rows, "parity_comparisons": len(rows) + 1}
 
 
+def compare_saves(base, candidate):
+    """Report separate medians only for matching, parity-checked edit sequences."""
+    def schedule(report):
+        rows = report["samples"]
+        if not rows or report["format"] != FORMAT or report["parity_comparisons"] != len(rows) + 1:
+            raise ValueError("incomplete watch comparison")
+        return report["source_lines"], report["worker_modules"], [(r["edit"], r["order"]) for r in rows]
+
+    if schedule(base) != schedule(candidate):
+        raise ValueError("watch workloads differ")
+    return [(arm, *(median(row[arm]["save_to_running_ms"] for row in report["samples"])
+                    for report in (base, candidate))) for arm in ARMS]
+
+
 def positive(text):
     number = int(text)
     if number < 1:

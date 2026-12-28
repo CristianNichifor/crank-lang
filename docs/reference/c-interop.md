@@ -159,6 +159,38 @@ Two native wrappers illustrate how the release obligation depends on what C reta
 | [SQLite `bind_blob`](../../libraries/sqlite/api.crk#L125) | The caller keeps its input. SQLite takes a separate copy allocated with `sqlite3_malloc`. | SQLite calls `sqlite_release_blob` on the same thread to free the copy during replacement, clearing or finalization. | If binding fails, SQLite still releases the copy. The wrapper must never free it again. |
 | [`registered` test wrapper](../../tests/native-c-interop/cleanup.crk#L55) | Crank owns the local array. [C](../../tests/native-c-interop/cleanup.c#L28) borrows one byte and stores the callback. | `apply_byte` calls `increment` synchronously while the registration is live. | On return or a propagated error, `defer unregister_byte()` clears both pointers before the array leaves scope. |
 
+## Visiting packets during one C call
+
+The [native packet report](../../examples/native-c-packets/main.crk) accepts
+the same binary input and produces the same output as the
+[portable program](../../examples/packet-report.crk). Use it when a C
+library already walks the input and the caller wants a Crank calculation
+for each record.
+
+```sh
+mkdir -p outputs/native-c-packets-inputs
+clang -std=c11 -fPIC -c examples/native-c-packets/frames.c \
+  -o outputs/native-c-packets-inputs/frames.o
+./crank build examples/native-c-packets/main.crk --target native \
+  --foreign-object outputs/native-c-packets-inputs/frames.o \
+  -o outputs/native-c-packets
+printf '\001\000\000\001\003\002\000\000\377\004' | ./outputs/native-c-packets/program
+```
+
+This prints `frames 2 bytes 2 tags 1 0 1 digest 30396`.
+
+1. Crank lends the input and the address of one local report to
+   [`visit_frames`](../../examples/native-c-packets/frames.c). The C code
+   forwards the opaque context to each callback on the calling thread.
+   It retains neither pointer nor the callback when it returns.
+2. C checks the tag and remaining byte count before invoking `count_frame`.
+   Crank borrows the complete frame with `c.slice_from` inside the callback
+   and accesses its own report through the context. No payload copy or
+   per-frame allocation is needed.
+3. On a checksum failure the callback returns status 3. C stops immediately
+   and passes it back. Only after C returns does `summarize` translate the
+   status into a Crank error. The caller prints a report only on success.
+
 ## Keeping a parent open until a child closes
 
 The [archive writer](../../tests/native-c-interop/handles/writer.crk) wraps a

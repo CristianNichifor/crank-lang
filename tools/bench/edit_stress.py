@@ -11,6 +11,9 @@ at a time:
 * ``session`` and ``session+bundle`` keep one session for the whole schedule.
 * ``module`` keeps a module store and records actual module reuse and fallback.
 * ``cold`` starts a process for one state and makes one legacy session request.
+* ``--verify-module-compile`` also replays the schedule once with the inspectable
+  module compiler and verifies joined IR against clean lowering. This separate
+  worker contributes no timing or memory samples to the comparison.
 
 A request must give the reference C bundle or diagnostic. A failed request
 must leave the published state in place. The legacy bundle arm reuses a bundle
@@ -47,6 +50,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FORMAT = "crank.edit-stress.v1"
 LEGACY_ARMS = reuse.ARMS
 MODULE = "module"
+MODULE_COMPILE = "module-compile"
 ARMS = (*LEGACY_ARMS, MODULE)
 FRESH = "fresh"
 WRITE_MODES = ("in-place", "replace", "keep-times")
@@ -329,7 +333,8 @@ def run_worker(config):
     entry = root / "main.crk"
     arm = config["arm"]
     session = None
-    if arm == MODULE:
+    module = arm in (MODULE, MODULE_COMPILE)
+    if module:
         from tools.bench.module_edit import ModuleEditSession
         session = ModuleEditSession()
     elif arm in LEGACY_ARMS:
@@ -350,13 +355,21 @@ def run_worker(config):
                 backend.native_entry), False
 
     def reused():
-        emission = session.emit(entry)
+        if arm == MODULE_COMPILE:
+            emission = session.compile(entry)
+            if session.stats["fallback"] is None:
+                session.verify_ir(emission.ir)
+                record["ir_verified"] = True
+                record["body_hits"] = emission.body_hits
+                record["eligible_bodies_emitted"] = emission.eligible_bodies_emitted
+        else:
+            emission = session.emit(entry)
         return (emission.source, emission.manifest, emission.native_header,
                 emission.native_modules, emission.native_entry), emission.bundle_reused
 
     def published():
         # Compared by identity: a failed request may not replace any of these.
-        if arm == MODULE:
+        if module:
             return session.published()
         return (session._functions._entries, session._bodies, session._environment,
                 session._fragments, session._fragment_environment, session._bundle)
@@ -384,14 +397,19 @@ def run_worker(config):
                 record["latency_ns"] = time.perf_counter_ns() - started
                 record.update(outcome="error", diagnostic={
                     "code": type(error).__name__, "message": str(error)})
-            record["resident_kib"] = _resident_kib()
-            if arm == MODULE:
+            if arm == MODULE_COMPILE:
+                # The verifier can run a second compiler per request.
+                del record["latency_ns"]
+            else:
+                record["resident_kib"] = _resident_kib()
+            if module:
                 record["module"] = dict(session.stats)
-            if parts is None:
+            if parts is None or (module and session.stats["fallback"] is not None):
                 after = () if before is None else published()
                 record["published_kept"] = before is None or (
                     len(before) == len(after) and all(old is new for old, new in zip(before, after)))
-            else:
+                del after
+            if parts is not None:
                 digest = _emitted_bundle_sha256(*parts)
                 record.update(outcome="ok", bundle=digest)
                 saved = bundles / f"{digest}.json.gz"
@@ -408,8 +426,10 @@ def run_worker(config):
     finally:
         if session is not None:
             session.close()
-    return {"arm": config["arm"], "records": records,
-            "peak_kib": _worker_peak_rss("whole worker process")["value"]}
+    result = {"arm": arm, "records": records}
+    if arm != MODULE_COMPILE:
+        result["peak_kib"] = _worker_peak_rss("whole worker process")["value"]
+    return result
 
 
 def _launch(destination, label, arm, steps, *, only_last=False, plant_stale=None):
@@ -461,10 +481,32 @@ def check_reference(steps, records):
     return failures
 
 
-def compare(expected, actual):
+def _bundle_difference(bundles, expected, actual):
+    """Name the first differing ordered bundle component without loading compiler modules."""
+    def read(digest):
+        with gzip.open(bundles / f"{digest}.json.gz", "rt", encoding="utf-8") as stream:
+            return json.load(stream)
+
+    names = ("source", "manifest", "native header", "native modules", "native entry")
+    for name, left, right in zip(names, read(expected), read(actual), strict=True):
+        if isinstance(left, dict):
+            if list(left) != list(right):
+                return f"{name} keys or order"
+            for key in left:
+                if left[key] != right[key]:
+                    return f"{name} [{key}]"
+        elif left != right:
+            return name
+    return "bundle serialization"
+
+
+def compare(expected, actual, *, bundles=None):
     """(check, detail) of the first difference between two results, or None."""
     if expected["outcome"] != actual["outcome"] or expected.get("bundle") != actual.get("bundle"):
-        return "result", f"expected {_summary(expected)}, got {_summary(actual)}"
+        detail = f"expected {_summary(expected)}, got {_summary(actual)}"
+        if bundles is not None and expected["outcome"] == actual["outcome"] == "ok":
+            detail += ", first difference in " + _bundle_difference(bundles, expected["bundle"], actual["bundle"])
+        return "result", detail
     if expected["outcome"] == "ok":
         return None
     left, right = dict(expected["diagnostic"]), dict(actual["diagnostic"])
@@ -477,7 +519,7 @@ def compare(expected, actual):
     return None
 
 
-def check_session(arm, steps, reference, records):
+def check_session(arm, steps, reference, records, *, bundles=None):
     """Compare one arm with the reference, step by step."""
     failures, tree, served = [], {}, None
 
@@ -490,11 +532,18 @@ def check_session(arm, steps, reference, records):
                 tree.pop(name)
             else:
                 tree[name] = text
-        difference = compare(expected, actual)
+        difference = compare(expected, actual, bundles=bundles)
         if difference is not None:
             fail(*difference)
+        if arm == MODULE_COMPILE:
+            joined = actual["outcome"] == "ok" and actual["module"]["fallback"] is None
+            if actual.get("ir_verified", False) is not joined:
+                fail("joined-ir", "clean lowering check missing or claimed for a non-module result")
+            if joined and any(type(actual.get(field)) is not int or actual[field] < 0
+                              for field in ("body_hits", "eligible_bodies_emitted")):
+                fail("body-counts", "missing or invalid verified emission counters")
         if not actual.get("published_kept", True):
-            fail("transaction", "a failed request changed the published session state")
+            fail("transaction", "a failed or fallback request changed the published session state")
         may_reuse = LEGACY_ARMS.get(arm, False) and served == tree
         if arm in LEGACY_ARMS and actual["bundle_reused"] != may_reuse:
             fail("bundle-reuse", f"bundle_reused is {actual['bundle_reused']}, "
@@ -559,7 +608,28 @@ def _module_reuse(workers):
     return rows
 
 
-def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_stale=None):
+def _check_compile_replay(destination, planned, reference, emitted, worker):
+    records = worker["records"]
+    failures = check_session(MODULE_COMPILE, planned, reference, records, bundles=destination / "bundles")
+    for index, (artifact, compiled) in enumerate(zip(emitted, records, strict=True)):
+        if artifact["outcome"] != "ok" or compiled["outcome"] != "ok":
+            continue  # Both are compared independently with the fresh result.
+        if artifact["module"] != compiled["module"]:
+            failures.append({"check": "module-coverage", "arm": MODULE_COMPILE, "step": index,
+                             "detail": f"emit {artifact['module']} and compile {compiled['module']} disagree"})
+    coverage = _module_reuse([worker])[0]
+    verified = [row for row in records if row.get("ir_verified") is True and row["outcome"] == "ok"
+                and row["module"]["fallback"] is None]
+    coverage["verified_ir"] = len(verified)
+    for counter in ("body_hits", "eligible_bodies_emitted"):
+        coverage[counter] = sum(row[counter] for row in verified if type(row.get(counter)) is int and row[counter] >= 0)
+    coverage["fallback_bundles"] = sum(row["outcome"] == "ok" and row["module"]["fallback"] is not None
+                                       for row in records)
+    return failures, coverage
+
+
+def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_stale=None,
+        verify_module_compile=False):
     destination = Path(destination).resolve()
     if destination.exists() and any(destination.iterdir()):
         raise ValueError(f"Output directory must be absent or empty: {destination}")
@@ -588,31 +658,41 @@ def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_s
         else:
             # Hash seeds differ between processes, so this also checks determinism.
             for number, (one, two) in enumerate(zip(reference, workers[FRESH][-1]["records"], strict=True)):
-                difference = compare(one, two)
+                difference = compare(one, two, bundles=destination / "bundles")
                 if difference is not None:
                     failures.append({"check": "determinism", "arm": FRESH, "step": number,
                                      "detail": difference[1]})
         for arm in ARMS:
             failures += [{**failure, "round": index} for failure in check_session(
-                arm, planned, reference, workers[arm][-1]["records"])]
+                arm, planned, reference, workers[arm][-1]["records"], bundles=destination / "bundles")]
     # Evenly spaced states, each compiled by the first request of its own process.
     count = min(cold, len(planned))
     samples = sorted({len(planned) * (2 * n + 1) // (2 * count) for n in range(count)}) if count else []
-    cold_rows = []
+    cold_rows, cold_bundles = [], set()
     for number in samples:
         worker = _launch(destination, f"cold-{number}", "session+bundle", planned[:number + 1],
                          only_last=True)
         record = worker["records"][0]
-        difference = compare(reference[number], record)
+        difference = compare(reference[number], record, bundles=destination / "bundles")
         if difference is not None:
+            cold_bundles.add(record.get("bundle"))
             failures.append({"check": difference[0], "arm": "cold", "step": number,
                              "detail": difference[1]})
         cold_rows.append({"step": number, "outcome": record["outcome"],
                           "latency_ns": record["latency_ns"], "process_ns": worker["process_ns"],
                           "peak_kib": worker["peak_kib"]})
+    verification = None
+    if verify_module_compile:
+        verification = _launch(destination, MODULE_COMPILE, MODULE_COMPILE, planned, plant_stale=plant_stale)
+        differences, coverage = _check_compile_replay(
+            destination, planned, reference, workers[MODULE][0]["records"], verification)
+        failures.extend(differences)
     failing = {failure["step"] for failure in failures if failure["check"] in ("result", "determinism")}
     kept = {record.get("bundle") for group in workers.values() for worker in group
             for step, record in enumerate(worker["records"]) if step in failing}
+    kept.update(cold_bundles)
+    if verification:
+        kept.update(verification["records"][step].get("bundle") for step in failing)
     for path in (destination / "bundles").iterdir():
         if path.name.split(".")[0] not in kept:
             path.unlink()
@@ -639,6 +719,8 @@ def run(destination, *, seed=1, steps=80, rounds=1, cold=5, replay=None, plant_s
         "memory": {arm: _memory(group) for arm, group in workers.items()},
         "cold_processes": cold_rows,
         "failures": [{"name": planned[failure["step"]]["name"], **failure} for failure in failures]}
+    if verification:
+        report["module_compile_verification"] = coverage
     (destination / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     (destination / "report.md").write_text(describe(report))
     return report
@@ -677,6 +759,15 @@ def describe(report):
         reasons = ", ".join(f"{reason} ({count})" for reason, count in sorted(row["fallbacks"].items()))
         lines.append(f"| {index} | {row['checked']} | {row['reused']} | "
                      f"{row['reuse_requests']} | {reasons or 'none'} |")
+    if "module_compile_verification" in report:
+        coverage = report["module_compile_verification"]
+        lines += ["", "## Inspectable module compilation", "",
+                  f"One separate replay checked {coverage['verified_ir']} joined IR results against clean lowering. "
+                  f"{coverage['fallback_bundles']} successful bundles used whole-program fallback. "
+                  f"{coverage['reuse_requests']} requests reused checked modules. "
+                  f"The verified requests reused {coverage['body_hits']} C bodies and "
+                  f"emitted {coverage['eligible_bodies_emitted']} eligible bodies. "
+                  "Timing and memory tables exclude this replay."]
     lines += ["", "## Latency, ms", "", "| Arm | Kind | Requests | Min | p50 | p90 | p99 | Max |",
               "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for arm, kinds in report["latency_ns"].items():
@@ -709,6 +800,8 @@ def main(argv=None):
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--cold", type=int, default=5, help="states to compile in their own process")
     parser.add_argument("--replay", type=Path, help="a schedule.json; it replaces --seed and --steps")
+    parser.add_argument("--verify-module-compile", action="store_true",
+                        help="also check inspectable module compilation and clean lowering once per schedule")
     parser.add_argument("--plant-stale", type=int, metavar="STEP",
                         help="hide the edit of one step from the sessions")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
@@ -721,7 +814,8 @@ def main(argv=None):
         parser.error("--output-dir is required, --steps and --rounds must be positive "
                      "and --cold must not be negative")
     report = run(args.output_dir, seed=args.seed, steps=args.steps, rounds=args.rounds,
-                 cold=args.cold, replay=args.replay, plant_stale=args.plant_stale)
+                 cold=args.cold, replay=args.replay, plant_stale=args.plant_stale,
+                 verify_module_compile=args.verify_module_compile)
     print(describe(report))
     return 1 if report["failures"] else 0
 

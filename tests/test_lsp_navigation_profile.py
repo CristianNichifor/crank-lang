@@ -81,7 +81,14 @@ class NavigationProfileTests(unittest.TestCase):
         first_edit, *later = report["edit_notifications"]
         self.assertEqual(len(later), 2)
         self.assertGreater(first_edit["parse_reuse"]["store_hits"], 0)
-        self.assertGreater(report["first_valid_edit"]["definition"]["parse_reuse"]["store_hits"], 0)
+        # The already navigated open importer can provide definition spans
+        # directly from its first check. The edited module still indexes lazily.
+        definition = report["first_valid_edit"]["definition"]
+        self.assertEqual(definition["parse_reuse"]["store_hits"], 0)
+        self.assertEqual(definition["index_rechecks"], 0)
+        self.assertEqual(definition["whole_checks"], 0)
+        self.assertGreater(report["first_valid_edit"]["references"]["index_rechecks"], 0)
+        self.assertGreater(report["first_valid_edit"]["references"]["index_recheck_ms"], 0)
         self.assertGreater(report["first_valid_edit"]["references"]["parse_reuse"]["store_hits"], 0)
         self.assertGreater(later[0]["parse_reuse"]["store_misses"], 0)
         unchanged = [report["unchanged"], *report["repeated_unchanged"]]
@@ -138,6 +145,7 @@ class NavigationProfileTests(unittest.TestCase):
                 self.assertEqual(sample[request]["locations"], report["repeated_valid_edits"][-1][request]["locations"])
         table = markdown({"toy": report})
         self.assertIn("Syntax hits / misses", table)
+        self.assertIn("Index rechecks / ms", table)
         self.assertIn(f"| toy | 1 | {first_edit['total_ms']:.3f} |", table)
         self.assertIn("| toy | open dependency |", table)
         self.assertIn("| toy | first definition |", table)

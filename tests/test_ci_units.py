@@ -1,4 +1,5 @@
 """Subprocess contracts for the structured unittest phase receipt."""
+import ast
 import json
 from pathlib import Path
 import subprocess
@@ -204,6 +205,25 @@ class DivisionTests(unittest.TestCase):
                 self.assertGreater(len(set(owner[len(service):])), 1)
                 self.assertEqual(set(owner), set(range(count)))
                 self.assertEqual(owner, divide(names, count, times))
+
+    def test_shared_build_classes_exist_and_each_uses_one_shard(self):
+        from scripts.ci_units import SHARED_FIXTURES, divide, load_times
+        # Read the method names without loading a compiler or running a fixture.
+        names = []
+        groups = {}
+        for fixture in sorted(SHARED_FIXTURES):
+            module, cls = fixture.split('.')
+            tree = ast.parse((ROOT / 'tests' / f'{module}.py').read_text(encoding='utf-8'))
+            methods = [method.name for case in tree.body if isinstance(case, ast.ClassDef) and case.name == cls
+                       for method in case.body if isinstance(method, ast.FunctionDef) and method.name.startswith('test_')]
+            self.assertGreater(len(methods), 1, fixture)
+            groups[fixture] = range(len(names), len(names) + len(methods))
+            names.extend(f'{fixture}.{method}' for method in methods)
+        names.extend(f'test_other_{i}.Other.test_case' for i in range(48))
+        owner = divide(names, 48, load_times())
+        for fixture, indices in groups.items():
+            self.assertEqual(len({owner[i] for i in indices}), 1, fixture)
+        self.assertEqual(set(owner), set(range(48)))
 
     def test_stale_times_are_reported_in_proportion(self):
         from scripts.ci_units import stale_times

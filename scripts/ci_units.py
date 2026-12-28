@@ -17,9 +17,20 @@ ASSUMED_SECONDS = 1.5
 # stale_times speaks up when this share of the time is in other modules than the file says. On eight runs, times of
 # the other seven were off by 0.09 to 0.13, and a table that had gone stale by 0.16 to 0.19.
 STALE_SHARE = 0.15
-# ServiceTests.setUpClass compiles six executables. Dividing its methods
-# repeated those builds on 22 of 48 shards in PR #428 on both architectures.
-SHARED_FIXTURES = frozenset({'test_http_service.ServiceTests'})
+# These classes compile one or more programs in setUpClass. Keep their tests
+# together so each architecture pays that cost once. The combined time still
+# counts toward shard placement. See the #428 and #429 receipts in the CI guide.
+SHARED_FIXTURES = frozenset({
+    'test_config_check.ConfigCheckTests',
+    'test_doc_site.DocSiteTests',
+    'test_gzip_tool.GzipToolTests',
+    'test_http_service.ServiceTests',
+    'test_kv.StoreTests',
+    'test_log_summary.LogSummaryTests',
+    'test_table_store.TableStoreTests',
+    'test_type_checker_application.TypeCheckerApplicationTests',
+    'test_wasi_files.WasiFileTests',
+})
 
 
 def load_times(root=ROOT):

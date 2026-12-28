@@ -1,6 +1,6 @@
 # Readability tasks for people and coding agents
 
-The [corpus](../../tests/fixtures/readability/) has six pairs. Each
+The original [corpus](../../tests/fixtures/readability/) has six pairs. Each
 `-edit` task starts with valid code. Each `-repair` task starts with a
 compiler error. The two tasks in each row share a behavior contract.
 
@@ -12,6 +12,15 @@ compiler error. The two tasks in each row share a behavior contract.
 | `cleanup` | Consume a file once, including after a short read. |
 | `paired` | Use distinct file handles and buffers until the implicit joins. |
 | `ownership` | Transfer a C handle across two files and release it once. |
+
+A separate workflow suite exercises three more pairs. Each uses a fresh
+starter and keeps its own task names and scoring sheet.
+
+| Pair | What the reader must preserve |
+| --- | --- |
+| `offset` | Read a two-byte field at offset 2, then the first byte through the unchanged cursor. Reject a short packet before printing. |
+| `lookup` | Accumulate repeated names in a map through a mutable entry and propagate insertion errors. |
+| `field` | Borrow a bounded input prefix and report the byte length after the first equals sign. Distinguish an empty field from a missing delimiter. |
 
 No trials are recorded here. Human comprehension and agent performance
 are both **unknown**. Passing fixture checks says nothing about either.
@@ -75,7 +84,7 @@ participant's random code available for withdrawing their sheets.
 
 The [local evaluator](../../tests/fixtures/readability/evaluate.py) makes a
 fresh directory containing a private `human.csv` sheet and a `reader`
-folder. It copies the quick reference and the twelve numbered starters.
+folder. It copies the quick reference and, by default, the twelve original numbered starters.
 Give the reader **only** the `reader` folder. Preparing it records no
 responses and contacts no service.
 
@@ -87,6 +96,20 @@ for the whole session. Use the same policy for each variant.
 tool=tests/fixtures/readability/evaluate.py
 python3 "$tool" pack ../session-a --slot 1 --rename trial_cedar
 ```
+
+For the six workflow tasks, prepare a separate session. The default packet
+retains its original 01–12 order. Workflow numbering starts at 01 in its own
+directory. Use the same suite for both members of a pair and score each suite
+in a separate invocation, keeping its denominators independent.
+
+```sh
+python3 "$tool" pack ../workflows-a --suite workflows --slot 1 --rename trial_lime
+```
+
+Use the blank [human](../../tests/fixtures/readability/workflows-human.csv)
+or [agent](../../tests/fixtures/readability/workflows-agent.csv) workflow
+sheet for manual recording. Keep the [workflow answer key](../../tests/fixtures/readability/workflows.json)
+out of the participant's directory.
 
 For a single baseline use slots 1 and 3 alternately. For comparisons,
 repeat the following four assignments in order. The library variant
@@ -168,7 +191,10 @@ before sharing any totals.
 `python3 -m unittest tests.test_readability` checks the task inventory,
 the first rejection code and the example edits. It exercises the five
 portable pairs through the interpreter, including a failed output write
-and temporary input files. This does not measure physical parallelism.
+and temporary input files. The workflow suite checks starters, reference
+edits and repairs with held-out identifiers against eleven cases. These
+include missing files, truncated headers, a delimiter past the read bound,
+repeated keys and a multibyte value. This does not measure physical parallelism.
 
 With Clang, the same suite builds private copies of the ownership answer
 key using the held-out name `trial_ash`. The edit passes the handle

@@ -6,7 +6,8 @@ Status: partly built.
   (C4), `c.errno` (part of C5) and `crank bindgen` (C6): SPEC.md "Native scalar C imports", "base:c
   types, pointers and callbacks" and "Declarations from a C header". WASI preview 1 hosts for
   `core:io` and `core:fs` (W2). C exports and `--component` came from section 2.5: SPEC.md "C
-  exports" and "Component exports".
+  exports" and "Component exports". The [native packet report](../reference/c-interop.md#visiting-packets-during-one-c-call)
+  exercises C4 with a borrowed context and early termination on a failed checksum.
 - Not built: `take` and `give` contracts, the `vendor:` packages (V1, V2), user imports with `extern
   "wasm"` (W1), C packages on Wasm (W3) and the canonical ABI for native code (W4).
 
