@@ -205,8 +205,11 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
     mut start: usize = 0
     while start < input.len {
         let line = bytes.until(input, '\n', start)
-        number += 1
-        let found = run_line(input[0..start + line.len], start, mut store, mut file, mut end, tables, mut output) catch |why| {
+        // Each line consumes at least one byte. Its end, the following
+        // position and the line number all fit even at the 64 MiB input limit.
+        let stop = int.wrapping_add(start, line.len)
+        number = int.wrapping_add(number, 1)
+        let found = run_line(line, input, stop, mut store, mut file, mut end, tables, mut output) catch |why| {
             try finish(mut store, mut end)
             try flush(host, mut output)
             try complain(host, number, error_message(why))
@@ -217,19 +220,19 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
             try complain(host, number, error_message(Failure.NoSuchKey))
         }
         if output.held.len >= OUTPUT_BYTES { try flush(host, mut output) }
-        start += line.len + 1
+        start = int.wrapping_add(stop, 1)
     }
     try finish(mut store, mut end)
     try flush(host, mut output)
     return missing
 }
 
-// Input ends at this line. A set value is always its suffix, even when empty.
-fn run_line(input: []u8, start: usize, store: mut stores.Store, file: mut core_host.FileAccess, end: mut core_host.FileAccess, tables: ref checksum.Tables,
+// stop is the exclusive end of line in input. A set value is the line suffix.
+fn run_line(line: []u8, input: []u8, stop: usize, store: mut stores.Store, file: mut core_host.FileAccess, end: mut core_host.FileAccess, tables: ref checksum.Tables,
     output: mut Output) -> Failure!bool {
-    match try commands.from_line(input[start..input.len]) {
+    match try commands.from_line(line) {
         commands.Command.Get { key } { return append_value_line(store, mut file, key, input, mut output) }
-        commands.Command.Set { key, value } { try stores.set(mut store, tables, mut end, key, value, (input.len - value.len) as u32) }
+        commands.Command.Set { key, value } { try stores.set(mut store, tables, mut end, key, value, (stop - value.len) as u32) }
         commands.Command.Delete { key } { return try stores.delete(mut store, tables, mut end, key) }
         _ {}
     }
@@ -316,7 +319,7 @@ test "batch gets reuse the latest input after a flush" (system: Host) {
     mut start: usize = 0
     while start < input.len {
         let line = bytes.until(input, '\n', start)
-        assert(try run_line(input[0..start + line.len], start, mut store, mut reader, mut writer, tables, mut output))
+        assert(try run_line(line, input, start + line.len, mut store, mut reader, mut writer, tables, mut output))
         try stores.flush(mut store, mut writer)
         start += line.len + 1
     }

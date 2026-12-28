@@ -126,18 +126,16 @@ fn read_whole(file: mut host.FileAccess, into: mut []u8, at: u64) -> fs.Error!vo
 // Append the value of key to out, and tell whether there is one.
 pub fn get(store: ref Store, file: mut host.FileAccess, key: []u8, input: []u8, out: mut Buffer(u8)) -> Error!bool {
     let place = map.get(store.places, key) catch { return false }
-    let skipped = record.HEADER + key.len
     let length = place.value as usize
     if place.input_at != 0 {
         let start = place.input_at as usize
         try buffer.append(mut out, input[start..start + length])
         return true
     }
-    if place.at >= store.whole {
-        let start = (place.at - store.whole) as usize + skipped
-        try buffer.append(mut out, store.held[start..start + length])
-        return true
-    }
+    // Every set in a batch records its input offset before a get can
+    // see it. The standalone set finishes and closes without a lookup.
+    // Remaining values were read by scan and are already on disk.
+    let skipped = record.HEADER + key.len
     let start = out.len
     try buffer.extend(mut out, length, 0 as u8)
     read_whole(mut file, mut out[start..out.len], place.at + skipped as u64) catch |why| {
@@ -150,7 +148,7 @@ pub fn get(store: ref Store, file: mut host.FileAccess, key: []u8, input: []u8, 
 pub fn has(store: ref Store, key: []u8) -> bool { return map.contains(store.places, key) }
 
 // Give key a value. It is in the file only after flush, and on the disk only after
-// fs.sync of end.
+// fs.sync of end. Only a standalone set may pass zero for input_at.
 pub fn set(store: mut Store, tables: ref checksum.Tables, end: mut host.FileAccess, key: []u8, value: []u8, input_at: u32) -> Error!void {
     let at = store.whole + store.held.len as u64
     try add(mut store, tables, key, value, false)
