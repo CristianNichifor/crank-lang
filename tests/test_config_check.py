@@ -14,7 +14,52 @@ TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
 ENGINES = ('unified-debug', 'unified-release', 'clang-wasm', 'direct-wasm')
 APPLICATION = bench.ROOT / 'applications' / 'config_check'
 # The interpreter is slow: a few cases, each of the kinds of answer.
-INTERPRETED = bench.CONFIG_INTERPRETED
+INTERPRETED = ('space-good-10', 'space-fault-19', 'space-eof-32', 'space-vt', 'space-high-8a-7') + bench.CONFIG_INTERPRETED
+
+
+def scanner_cases():
+    """Exercise JSON whitespace independently of the timed competitor inputs."""
+    # Run the same lengths between tokens, inside arrays and at both ends.
+    # Only LF advances the line. A tab or CR adds one column, as does each
+    # character of the multibyte string before the fault on the same line.
+    tokens = (b'', b'{', b'"name"', b':', '"é😀"'.encode(), b',', b'"port"', b':', b'80', b',',
+              b'"tags"', b':', b'[', b'"a"', b',', b'"b"', b']', b',', b'"limits"', b':',
+              b'{', b'"memory"', b':', b'1', b'}', b'}', b'')
+    prefix = b''.join(tokens[:8])
+    # Two scalar bytes precede the first eight-byte block.
+    for n in (0, 1, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 31, 32, 33, 63, 64, 65, 4097):
+        mixed = (b' \t\r\n\n \r\t' * (n // 8 + 1))[:n]
+        yield bench.config_case(f'space-good-{n}', mixed.join(tokens))
+        yield bench.config_case(f'space-eof-{n}', mixed)
+        # One schema error followed by a syntax error after another run.
+        yield bench.config_case(f'space-fault-{n}', mixed + prefix + b' ' * n + b'0,' + mixed + b'?')
+
+    # Invalid separators with enough real blanks after them to catch a
+    # scanner that skips the rest of a block after the first invalid byte.
+    for offset, (name, invalid) in enumerate((
+        ('nul', b'\0'), ('vt', b'\v'), ('ff', b'\f'), ('backspace', b'\b'),
+        ('nbsp', '\u00a0'.encode()), ('unicode', '\u2003'.encode()), ('high', b'\xff'), ('control', b'\x1f'),
+    )):
+        gap = b'\n' * 8 + b' ' * offset + invalid + b' ' * 16
+        yield bench.config_case(f'space-{name}', prefix + gap + b''.join(tokens[8:]))
+
+    for lane in range(8):
+        before = prefix + b'\t\r' + b' ' * lane
+        # The last LF can be anywhere in a complete word. A later word
+        # without an LF must preserve the position it established.
+        yield bench.config_case(f'space-last-lf-{lane}', before + b'\n' + b' ' * (15 - lane) + b'?')
+        # Each high-bit lookalike must stop the scan. The LF after the
+        # offending byte must never contribute to the diagnostic position.
+        for blank in b' \r\n\t':
+            high = blank | 0x80
+            wire = before + bytes([high]) + b'\n' * 8 + b''.join(tokens[8:])
+            yield bench.config_case(f'space-high-{high:02x}-{lane}', wire)
+
+    document = b''.join(tokens)
+    yield bench.config_case('space-lf-end', prefix + b' \n' * 32 + b'?')
+    yield bench.config_case('space-lf-column', prefix + b'\n' * 65 + b'\r\t ' + b'?')
+    yield bench.config_case('space-trailing', document + b'\r\n' * 32 + b'\t\v')
+    yield bench.config_case('space-before-cut', prefix + b'\t' * 65)
 
 
 def crank(*args, data=b''):
@@ -63,6 +108,7 @@ class ConfigCheckTests(unittest.TestCase):
             (cls.folder / key).mkdir()
             bench.command(commands[key], timeout=300)
         cls.cases = {case.name: case for case in bench.config_check() if case.name != 'large'}
+        cls.cases.update((case.name, case) for case in scanner_cases())
 
     def test_every_backend_matches_the_oracle(self):
         cases = list(self.cases.values())
@@ -149,7 +195,8 @@ class ConfigCheckTests(unittest.TestCase):
                     invalid = run(*args)
                     self.assertEqual((invalid.returncode, invalid.stdout), (2, b''))
                     self.assertTrue(invalid.stderr.startswith(b'config_check: '))
-                for name in ('escapes', 'bad-utf8-string', 'duplicates', 'wrong-types', 'columns'):
+                for name in ('escapes', 'bad-utf8-string', 'duplicates', 'wrong-types', 'columns',
+                             'space-fault-19', 'space-last-lf-0', 'space-high-a0-7'):
                     case = self.cases[name]
                     result = run(data=case.data)
                     self.assertEqual((result.returncode, result.stderr), (case.status, b''))
