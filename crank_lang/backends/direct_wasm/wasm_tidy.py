@@ -6,6 +6,7 @@ can run is removed or moved:
 - instructions behind an unconditional branch, return or unreachable, up to
   the end or else that closes their region;
 - a block no branch targets, and a branch or return to the point that follows;
+- a void if that does nothing except branch to an enclosing label;
 - adjacent constant conversions, tests against zero, additions of zero,
   products with one, a u32 widened only to be compared with a constant, a
   local read back directly behind its write and values pushed only to be
@@ -246,8 +247,18 @@ def _fold(instructions):
     for at, item in enumerate(instructions):
         op, immediate, _ = item
         if op not in _FOLDED:
-            if op == END and len(out) >= 9 and out[-1][2] == _ZERO[0] and _fold_interval(out):
-                continue
+            if op == END:
+                if len(out) >= 9 and out[-1][2] == _ZERO[0] and _fold_interval(out):
+                    continue
+                # A break or continue alone in a void if carries no values:
+                # the branch has no operands above the if's stack floor.
+                # br_if consumes the same condition and crosses one fewer
+                # label. Depth zero would target the if itself.
+                if (len(out) >= 2 and out[-1][0] == BR and out[-1][1] > 0
+                        and out[-2][2] == b'\x04\x40'):
+                    depth = out[-1][1] - 1
+                    out[-2:] = [[BR_IF, depth, bytes((BR_IF,)) + _encode_u32(depth)]]
+                    continue
             if op == LOCAL_GET and out and out[-1][0] == LOCAL_SET and out[-1][1] == immediate:
                 out[-1] = [LOCAL_TEE, immediate, bytes((LOCAL_TEE,)) + out[-1][2][1:]]
                 continue

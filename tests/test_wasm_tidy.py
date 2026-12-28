@@ -71,6 +71,54 @@ class RewriteTests(unittest.TestCase):
     def test_a_loop_keeps_its_back_edge(self):
         self.same(BLOCK + LOOP + local_get(0) + br_if(1) + call(1) + br(0) + END + END)
 
+    def test_guarded_loop_exits_keep_their_destination(self):
+        # The digit guard in group-by, and the same shape targeting a continue.
+        condition = local_get(0) + const(9, "i32") + OP["i32.gt_u"]
+        for depth in (1, 2):
+            prefix = BLOCK + LOOP + condition
+            tail = local_get(1) + br_if(1) + br(0) + END + END
+            code = prefix + IF + br(depth) + END + tail
+            self.assertEqual(clean(code)[0], prefix + br_if(depth - 1) + tail)
+        # A redundant outer block disappears first. The call stays before
+        # the branch, exactly once, and the target depth crosses a LEB boundary.
+        prefix = BLOCK + LOOP * 127 + BLOCK + call(0)
+        suffix = call(1) + END + END * 127 + END
+        result = clean(prefix + IF + br(129) + END + suffix, arity=lambda i: (0, int(i == 0)))[0]
+        self.assertEqual(result, BLOCK + LOOP * 127 + call(0) + br_if(127) + call(1) + END * 128)
+
+    def test_guarded_exit_keeps_cleanup_else_and_result_arms(self):
+        prefix = BLOCK + local_get(0)
+        suffix = call(1) + END
+        self.same(prefix + IF + call(0) + br(1) + END + suffix)
+        self.same(prefix + IF + br(1) + ELSE + call(0) + END + suffix)
+        self.same(prefix + IF_I32 + br(1) + ELSE + const(9, "i32") + END + DROP + suffix)
+        # A branch to the if's own end is a fallthrough, never an outer exit.
+        self.assertEqual(clean(local_get(0) + IF + br(0) + END)[0], local_get(0) + IF + END)
+
+    @unittest.skipUnless(NODE, "Node.js is required")
+    def test_guarded_loop_exit_in_wasm(self):
+        # On the taken edge br_if must discard the value below its condition.
+        # On fallthrough that value still feeds the addition.
+        code = (BLOCK + LOOP + local_get(0) + local_get(0) + const(9, "i32") + OP["i32.gt_u"]
+                + IF + br(2) + END + const(1, "i32") + OP["i32.add"] + local_set(0)
+                + br(0) + END + END + local_get(0))
+        result = clean(code, params=1, results=1)[0]
+        self.assertEqual(result, code.replace(IF + br(2) + END, br_if(1)))
+        module = Module()
+        for name, body in (("original", code), ("folded", result)):
+            index = module.declare_function(("i32",), "i32", name)
+            module.define_function(index, (), body)
+        script = """
+const assert = require("node:assert/strict");
+const bytes = require("node:fs").readFileSync(0);
+const e = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
+for (const n of [-1, 0, 1, 8, 9, 10, 11, 0x7fffffff]) {
+    assert.equal(e.folded(n), e.original(n));
+    assert.equal(e.folded(n), (n >>> 0) <= 9 ? 10 : n);
+}
+"""
+        subprocess.run([NODE, "-e", script], input=module.encode(), timeout=10, check=True)
+
     def test_a_branch_that_discards_operands_stays(self):
         exact = BLOCK_I32 + local_get(0) + local_get(1) + br_if(0) + br(0) + END
         self.assertEqual(clean(exact, results=1)[0], exact.replace(br(0) + END, END))
