@@ -1,0 +1,46 @@
+module core.io_source
+
+import "core:fs"
+import "core:host"
+import "core:io"
+
+pub error Error {
+    include fs.Error,
+    include io.Error,
+}
+
+pub trait Source {
+    /// Read once into caller storage and return the number of bytes written.
+    /// A short read can precede more data. For nonempty into, zero means EOF.
+    fn read(self: mut Self, into: mut []u8) -> Error!usize
+}
+
+// Keep the stream's read permission check even for an empty destination.
+impl Source for host.Stream {
+    fn read(self: mut host.Stream, into: mut []u8) -> Error!usize {
+        return try io.read(self, mut into)
+    }
+}
+
+// The caller owns the file and decides when to close it.
+impl Source for host.FileAccess {
+    fn read(self: mut host.FileAccess, into: mut []u8) -> Error!usize {
+        return try fs.read(mut self, mut into)
+    }
+}
+
+/// Borrow the input bytes. Start at used and leave any unread suffix
+/// for the next call. An offset at or beyond the end reads as EOF.
+pub type Memory { data: []u8, used: usize }
+
+impl Source for Memory {
+    fn read(self: mut Memory, into: mut []u8) -> Error!usize {
+        let start = self.used
+        if start >= self.data.len { return 0 }
+        mut count = self.data.len - start
+        if count > into.len { count = into.len }
+        for index in 0..count { into[index] = self.data[start + index] }
+        self.used = start + count
+        return count
+    }
+}
