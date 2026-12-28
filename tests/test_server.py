@@ -445,7 +445,9 @@ class ServerContract(unittest.TestCase):
                 slow.shutdown(socket.SHUT_WR)
                 self.assertEqual(slow.recv(1), b"b")
                 self.assertEqual(ask(other, b"still here"), b"still here")
-                self.assertEqual(read_all(slow), b"b" * (size - 1) + b"\ntail\n")
+                # A reset after the last byte must not count as orderly EOF.
+                remaining = b"".join(iter(lambda: slow.recv(65536), b""))
+                self.assertEqual(remaining, b"b" * (size - 1) + b"\ntail\n")
                 # Three sends on the first peer, one echo and this query.
                 self.assertGreaterEqual(turns(other) - before, 5)
             with connect(port) as next_peer:
