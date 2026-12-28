@@ -55,8 +55,7 @@ class PartialReadOrderTests(unittest.TestCase):
                               [(fn, task) for fn in ('implicit', 'reversed') for task in ('first', 'second')])
         command = [out / host_target().program_name]
         self.check_run(command)
-        if sys.platform in ('linux', 'darwin'):
-            right = self.folder / 'right'
-            right.unlink()
-            right.hardlink_to(self.folder / 'left')
-            self.check_run(command, alias=True)
+        right = self.folder / 'right'
+        right.unlink()
+        right.hardlink_to(self.folder / 'left')
+        self.check_run(command, alias=True)

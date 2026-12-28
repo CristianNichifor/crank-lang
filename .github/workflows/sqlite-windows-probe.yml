@@ -5,6 +5,9 @@ on:
     branches: [dev]
     paths:
       - .github/workflows/sqlite-windows-probe.yml
+      - libraries/sqlite/**
+      - applications/sqlite_store/**
+      - applications/doc_site/index/**
       - scripts/ci_windows_sqlite.py
       - tests/support/winsqlite3-probe.c
       - tests/test_ci_windows_sqlite.py
