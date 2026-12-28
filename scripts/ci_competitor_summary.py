@@ -9,19 +9,20 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig')
+NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
 ARENA_NATIVE = ('unified-native', 'c', 'rust', 'go', 'zig')
 WASM = ('direct-wasm', 'clang-wasm')
 
 
 # Keep the expected PR matrix independent of the generators and of the report.
 PR_PROGRAMS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'json',
-               'sort', 'group-by', 'log-summary', 'config-check', 'kv')
+               'sort', 'group-by', 'log-summary', 'config-check', 'kv', 'hash-mix', 'split-once')
 PROGRAM_GROUPS = {
     'kv': ('kv', 'expressions'),
     'config': ('json', 'config-check', 'nbody'),
     'trees': ('packets', 'binary-trees', 'sort'),
     'logs': ('word-count', 'group-by', 'log-summary'),
+    'ports': ('hash-mix', 'split-once'),
 }
 PR_NATIVE_ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 PR_WASM_ROUNDS = 5
@@ -30,9 +31,8 @@ PORT_CASES = {
                  'two-newlines', 'too-many-digits', 'too-large'},
     'split-once': {*PR_NATIVE_ROUNDS, 'empty', 'edges', 'trailing-newline'},
 }
-PORT_RUNNERS = ('unified-release', 'c', 'blood', 'goose')
-COVERAGE = ('The native ports job covers Blood and Goose on hash-mix and split-once. '
-            'Their results for the eleven programs and Wasm are unmeasured.')
+COVERAGE = ('The full comparison runs Crank, C, Rust, Go, Zig, Blood and Goose natively on 13 workloads. '
+            'The two Wasm engines run Crank only.')
 
 
 def require_config_checks(report):
@@ -106,12 +106,11 @@ def valid_timing(timing, count):
             and timing.get('median_ms') == statistics.median(values))
 
 
-def require_complete(report, *, native_ports=False, expected_programs=PR_PROGRAMS):
+def require_complete(report, *, expected_programs=PR_PROGRAMS):
     """Reject missing cells, incorrect clocks, truncated rounds and invalid timings on PRs."""
     missing = []
-    workloads = PORT_CASES if native_ports else expected_programs
-    runners = PORT_RUNNERS if native_ports else (*NATIVE, *WASM)
-    for name in workloads:
+    runners = (*NATIVE, *WASM)
+    for name in expected_programs:
         entry = report.get('workloads', {}).get(name, {})
         for size, rounds in PR_NATIVE_ROUNDS.items():
             cells = entry.get('runtime', {}).get(size, {})
@@ -119,32 +118,26 @@ def require_complete(report, *, native_ports=False, expected_programs=PR_PROGRAM
                 metric = 'guest_ms' if key in WASM else 'process_ms'
                 count = PR_WASM_ROUNDS if key in WASM else rounds
                 cell = cells.get(key, {})
-                timing = cell if native_ports else cell.get(metric, {})
+                timing = cell.get(metric, {})
                 if not valid_timing(timing, count):
                     missing.append(f'{name}/{size}/{key}/{metric}')
     if missing:
         raise ValueError(f'{len(missing)} missing or invalid measurements: ' + ', '.join(missing))
-    if native_ports:
-        for name, required in PORT_CASES.items():
-            entry = report['workloads'][name]
-            inputs = entry.get('inputs', {})
-            absent = required.difference(inputs)
-            if absent:
-                raise ValueError(f'Missing {name} oracle inputs: {sorted(absent)}')
-            for case, oracle in inputs.items():
-                for runner in PORT_RUNNERS:
-                    found = entry.get('checks', {}).get(case, {}).get(runner, {})
-                    if ('expected_status' not in oracle or 'expected_stdout' not in oracle or
-                            found.get('status') != oracle['expected_status'] or
-                            found.get('stdout') != oracle['expected_stdout']):
-                        raise ValueError(f'{name}/{case}/{runner}: missing or mismatched output')
-        return
+    exact_keys('workloads', report['workloads'], expected_programs)
+    for name, entry in report['workloads'].items():
+        exact_keys(f'{name}/runtime', entry['runtime'], PR_NATIVE_ROUNDS)
+        for size, timings in entry['runtime'].items():
+            exact_keys(f'{name}/{size}', timings, runners)
+        if name in PORT_CASES:
+            inputs = report.get('inputs', {}).get(name, {})
+            exact_keys(f'{name} oracle inputs', inputs, PORT_CASES[name])
+            check_outputs(name, entry, inputs)
     if (report.get('native_rounds') != PR_NATIVE_ROUNDS or report.get('samples') != PR_WASM_ROUNDS
             or report.get('complete') is not True):
         raise ValueError('Program validation incomplete or declared rounds do not match the PR matrix')
-    if 'config-check' in workloads:
+    if 'config-check' in expected_programs:
         require_config_checks(report)
-    if 'kv' in workloads:
+    if 'kv' in expected_programs:
         require_kv_checks(report)
 
 
@@ -166,34 +159,23 @@ def paired(samples, reference):
     return f'{middle:.2f}x [{low:.2f}–{high:.2f}]'
 
 
-def native_markdown(name, report):
-    lines = [f'## Native {name}', '',
-             f"All {len(report['checks'])} cases passed for each program. Timings include process startup.",
-             'Ratios compare each round with C. Brackets give the middle half of the ratios.', '',
-             '| Input | Program | Rounds | Median ms | Time / C | Executable bytes |',
-             '| --- | --- | ---: | ---: | ---: | ---: |']
-    for size, runs in report['runtime'].items():
-        for key, run in runs.items():
-            samples = run['samples_ms']
-            ratio = paired(samples, runs['c']['samples_ms'])
-            lines.append(f"| {size} | {key} | {len(samples)} | {run['median_ms']:.3f} | {ratio} | "
-                         f"{report['artifacts'][key]['bytes']} |")
-    return '\n'.join(lines) + '\n'
-
-
 def programs(report):
-    rounds = ', '.join(f'{count} {size}' for size, count in report['native_rounds'].items())
-    lines = ['## Programs (benchmark_programs.py)', '',
-             f'Native: process wall ms (startup included), rounds: {rounds}. '
-             f'Wasm: guest ms in a fresh Node instance (startup, compile and instantiate excluded), {report["samples"]} rounds. '
-             'Each group uses its own clock. Each ratio is the median of the paired rounds. '
+    rounds = ', '.join(f'{count} rounds for {size}' for size, count in report['native_rounds'].items())
+    lines = ['## Program timings', '',
+             f'Native process times include startup. Each workload runs {rounds}. '
+             f'Crank Wasm runs {report["samples"]} rounds in fresh Node instances. '
+             'Wasm ratios use guest time only. Each ratio is the median of paired rounds. '
              'Brackets show the middle half of individual ratios.', '']
     if 'config-check' in report['workloads']:
         count = len(report['workloads']['config-check'].get('checks', {}))
         lines += [f'Config check recorded {count} stdin cases. The timings cover whitespace scanning '
                   'and validation of a small schema. They exclude the file and JSON Lines modes.', '']
-    intervals = []
-    rows, ratio_rows, wasm_rows, build_rows = [], [], [], []
+    engines = (*NATIVE, *WASM)
+    wasm_metrics = ('process_ms', 'node_start_to_entry_ms', 'adapter_load_and_read_ms',
+                    'compile_ms', 'instantiate_ms', 'guest_ms')
+    stages = ('frontend_through_typed_ir', 'direct_binary_and_manifest_in_memory', 'direct_artifacts_from_typed_ir')
+    rows, ratio_rows, wasm_rows, intervals = [], [], [], []
+    build_rows, size_rows, stage_rows, wasm_times = [], [], [], []
     for workload, entry in report['workloads'].items():
         for size, runners in entry['runtime'].items():
             get = lambda key, metric: runners.get(key, {}).get(metric, {}).get('median_ms')
@@ -203,6 +185,9 @@ def programs(report):
                                                  for k in NATIVE if k != 'c')])
             wasm_rows.append([workload, size, *(ms(get(k, 'guest_ms')) for k in WASM),
                               paired(*(samples(k, 'guest_ms') for k in WASM))])
+            for engine in WASM:
+                if engine in runners:
+                    wasm_times.append([workload, size, engine, *(ms(get(engine, metric)) for metric in wasm_metrics)])
             if 'paired' in entry:
                 def interval(key):
                     record = entry['paired'][size].get(key)
@@ -212,18 +197,34 @@ def programs(report):
                     return f'{low:.3f}–{high:.3f}'
                 intervals.append([workload, size, *(interval(k) for k in NATIVE if k != 'c'), interval('direct-wasm')])
         build = entry['build']
-        build_rows.append([workload, *(ms(build.get(k + '_full_command', {}).get('median_ms'))
-                                       for k in ('unified-release', 'direct-wasm', 'clang-wasm', *NATIVE[1:]))])
+        build_rows.append([workload, *(ms(build.get(k + '_full_command', {}).get('median_ms')) for k in engines)])
+        artifacts = entry.get('artifacts', {})
+        size_rows.append([workload, *(str(artifacts.get(k, {}).get('bytes', '—')) for k in engines)])
+        if any(stage in build for stage in stages):
+            stage_rows.append([workload, *(ms(build.get(stage, {}).get('median_ms')) for stage in stages)])
+    lines += ['### Native process time (median ms)', '']
     lines += table(['Workload', 'Size', *NATIVE], rows)
     lines += table(['Workload', 'Size', *(f'{k} / c' for k in NATIVE if k != 'c')], ratio_rows)
+    lines += ['### Crank Wasm guest time (median ms)', '']
     lines += table(['Workload', 'Size', 'Direct Wasm guest', 'Clang Wasm guest', 'Direct/Clang'], wasm_rows)
     if intervals:
-        lines += ['## Approximate 95% bootstrap intervals for the median paired ratios', '',
+        lines += ['### Approximate 95% bootstrap intervals for the median paired ratios', '',
                   'These intervals describe the sampled rounds on this runner. '
                   'Few Wasm rounds limit precision. Repeat on a quiet host before claiming a win.', '']
         lines += table(['Workload', 'Size', *(f'{k} / c' for k in NATIVE if k != 'c'), 'Direct/Clang'], intervals)
-    lines += ['Full build command ms (warm caches):', '']
-    lines += table(['Workload', 'unified-release', 'direct-wasm', 'clang-wasm', *NATIVE[1:]], build_rows)
+    lines += ['### Full build command time (median ms, warm caches)', '',
+              'These measurements include compiler startup and may reuse cached artifacts.', '']
+    lines += table(['Workload', *engines], build_rows)
+    lines += ['### Artifact bytes', '', 'Executable and Wasm module sizes include any debug data.', '']
+    lines += table(['Workload', *engines], size_rows)
+    if stage_rows:
+        lines += ['### Crank build stages (median ms)', '']
+        lines += table(['Workload', 'Frontend through typed IR', 'Direct binary and manifest in memory',
+                        'Direct artifacts from typed IR'], stage_rows)
+    if wasm_times:
+        lines += ['### Crank Wasm process and guest measurements (median ms)', '']
+        lines += table(['Workload', 'Size', 'Engine', 'Process', 'Node startup', 'Adapter and input',
+                        'Compile', 'Instantiate', 'Guest'], wasm_times)
     return lines
 
 
@@ -234,7 +235,8 @@ def arena(raw):
         return median([s['metrics'][name] for s in raw['samples']
                        if (s['input'], s['variant'], s['mode']) == (size, key, mode) and name in s['metrics']])
     sizes = list(raw['workloads'])
-    lines = ['## Config arena (benchmark_config_arena.py)', '',
+    lines = ['## Standalone config arena', '',
+             'This separate benchmark covers five native implementations and both Crank Wasm engines.', '',
              f'{raw["rounds"]} rounds. Native: process wall ms. Wasm: guest ms, first call and fourth call '
              '(three checked warmups). Medians.', '']
     lines += table(['Input', 'Bytes', *ARENA_NATIVE],
@@ -285,34 +287,42 @@ def oracle_inputs(name):
     return inputs, interpreter
 
 
-def check_evidence(name, entry, inputs, ports):
+def check_evidence(name, entry, inputs):
     expected, interpreter = oracle_inputs(name)
-    if not ports and entry['interpreter'] != interpreter:
+    if entry['interpreter'] != interpreter:
         raise ValueError(f'{name}: missing or mismatched interpreter checks')
     if inputs != expected:
         raise ValueError(f'{name}: missing or stale oracle inputs')
-    runners = PORT_RUNNERS if ports else (*NATIVE, *WASM, 'unified-debug')
+    runners = (*NATIVE, *WASM, 'unified-debug')
     for field in ('commands', 'artifacts'):
         exact_keys(f'{name}/{field}', entry[field], runners)
     for key, artifact in entry['artifacts'].items():
         if (not entry['commands'][key] or type(artifact['bytes']) is not int or artifact['bytes'] <= 0
                 or not valid_sha256(artifact['sha256'])):
             raise ValueError(f'{name}/{key}: invalid command or artifact')
-    exact_keys(f'{name}/checks', entry['checks'], inputs)
+    if name not in PORT_CASES:
+        check_outputs(name, entry, inputs)
+
+
+def check_outputs(name, entry, inputs):
+    runners = (*NATIVE, *WASM, 'unified-debug')
+    exact_keys(f'{name}/checks', entry.get('checks'), inputs)
     for case, oracle in inputs.items():
+        if type(oracle.get('expected_status')) is not int or 'expected_stdout' not in oracle:
+            raise ValueError(f'{name}/{case}: missing oracle metadata')
         results = entry['checks'][case]
         exact_keys(f'{name}/{case}', results, runners)
         for key, result in results.items():
-            if (type(result['status']) is not int or result['status'] != oracle['expected_status']
-                    or result['stdout'] != oracle['expected_stdout']):
+            if (type(result.get('status')) is not int or result['status'] != oracle['expected_status']
+                    or result.get('stdout') != oracle['expected_stdout']):
                 raise ValueError(f'{name}/{case}/{key}: mismatched outcome')
-    exact_keys(f'{name}/runtime', entry['runtime'], PR_NATIVE_ROUNDS)
-    for size, timings in entry['runtime'].items():
-        exact_keys(f'{name}/{size}', timings, PORT_RUNNERS if ports else (*NATIVE, *WASM))
 
 
 def check_rounds(name, entry):
+    exact_keys(f'{name}/build_commands', entry['build_commands'], (*NATIVE, *WASM))
     for key in (*NATIVE, *WASM):
+        if not entry['build_commands'][key]:
+            raise ValueError(f'{name}/{key}: missing timed build command')
         sample = entry['build'][key + '_full_command']
         if not valid_timing(sample, PR_WASM_ROUNDS):
             raise ValueError(f'{name}/{key}: incomplete build timings')
@@ -347,9 +357,12 @@ def check_validation(report, validation, commit):
             valid_sha256(digest) for digest in report['source_sha256'].values()):
         raise ValueError('Missing source hashes or stale seed')
     system = report['measurement_system']
-    for field in ('cpu', 'versions', 'git_head'):
+    for field in ('cpu', 'versions', 'git_head', 'compiler_sha256'):
         if not system[field] or system[field] != report['system'][field]:
             raise ValueError(f'{field} missing or changed since validation')
+    for key in ('blood', 'goose'):
+        if not system['versions'].get(key) or not valid_sha256(system['compiler_sha256'].get(key)):
+            raise ValueError(f'{key}: missing compiler identity')
     if system['git_head'] != commit:
         raise ValueError('Stale program commit')
     exact_keys('validated workloads', validation['workloads'], report['workloads'])
@@ -367,38 +380,26 @@ def check_validation(report, validation, commit):
                 exact_keys(f'log-summary/{case}', results, (*NATIVE, 'unified-debug'))
                 if any(result['status'] != status for result in results.values()):
                     raise ValueError(f'log-summary/{case}: incorrect CLI status')
-        check_evidence(name, entry, report['inputs'][name], False)
+        check_evidence(name, entry, report['inputs'][name])
         check_rounds(name, entry)
 
 
 def program_groups(root, commit):
     """Check the disjoint union without pooling samples or system metadata across hosts."""
-    groups = (*PROGRAM_GROUPS, 'ports')
+    groups = tuple(PROGRAM_GROUPS)
     if not commit or {p.name for p in root.iterdir() if p.is_dir()} != set(groups):
         raise ValueError(f'Expected a commit and exactly these groups: {groups}')
     assigned = [name for names in PROGRAM_GROUPS.values() for name in names]
     if sorted(assigned) != sorted(PR_PROGRAMS):
         raise ValueError('Duplicate or missing program assignment')
-    lines = ['Verified 231 program timings and 24 native port timings. '
+    lines = ['Verified 351 program timings across 13 workloads, 3 sizes and 9 implementations. '
              'Compare ratios only within a host. Each host directory includes its raw reports and host.txt.', '']
+    compiler_hashes = None
     for group in groups:
         directory = root / group
         host = (directory / 'host.txt').read_text().splitlines()
         if len(host) < 2 or host[0] != commit:
             raise ValueError(f'{group}: missing or stale host information')
-        if group == 'ports':
-            report = read_report(directory / 'report.json')
-            if report['commit'] != commit or not report['machine']:
-                raise ValueError('Missing machine or stale native ports commit')
-            exact_keys(group, report['workloads'], PORT_CASES)
-            require_complete(report, native_ports=True)
-            cpu = next((line.partition(':')[2].strip() for line in host if line.startswith('Model name:')),
-                       report['machine'])
-            lines += [f'# Host {group} — {cpu}', '']
-            for name, entry in report['workloads'].items():
-                check_evidence(name, entry, entry['inputs'], True)
-                lines.append(native_markdown(name, entry))
-            continue
         report = read_report(directory / 'programs/report.json')
         workloads = PROGRAM_GROUPS[group]
         exact_keys(group, report['workloads'], workloads)
@@ -406,6 +407,9 @@ def program_groups(root, commit):
         require_complete(report, expected_programs=workloads)
         check_validation(report, read_report(directory / 'programs/validation.json'), commit)
         system = report['measurement_system']
+        if compiler_hashes is not None and compiler_hashes != system['compiler_sha256']:
+            raise ValueError(f'{group}: compiler fingerprints differ across groups')
+        compiler_hashes = system['compiler_sha256']
         lines += [f'# Host {group} — {system["cpu"]}', '',
                   'Versions: ' + '; '.join(v.splitlines()[0] for v in system['versions'].values()), '']
         lines += programs(report)
@@ -416,7 +420,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--programs', type=Path)
-    source.add_argument('--program-groups', type=Path, help='Validate four program groups and the native ports')
+    source.add_argument('--program-groups', type=Path, help='Validate all five program groups')
     parser.add_argument('--require-complete', action='store_true', help='Require the full PR measurement matrix')
     parser.add_argument('--arena', type=Path)
     parser.add_argument('--zig', type=Path)
