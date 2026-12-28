@@ -105,6 +105,8 @@ pub fn skip_space(c: mut Cursor) {
     mut pos = c.pos
     while pos < c.data.len {
         let byte = c.data[pos]
+        // A token usually starts here or after one space.
+        if byte > ' ' { break }
         if byte == '\n' {
             c.line += 1
             c.line_start = pos + 1
@@ -112,8 +114,11 @@ pub fn skip_space(c: mut Cursor) {
             break
         }
         pos += 1
-        // Most separators have zero or one blank. Try blocks once per longer run.
-        if pos - c.pos == 2 { pos = skip_blocks(mut c, pos) }
+        // Only try a full block if its last byte could be whitespace.
+        // skip_blocks checks every byte before consuming the word.
+        if pos - c.pos == 2 and c.data.len - pos >= 8 and c.data[pos + 7] <= ' ' {
+            pos = skip_blocks(mut c, pos)
+        }
     }
     c.pos = pos
 }
