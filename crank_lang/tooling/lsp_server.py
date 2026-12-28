@@ -1298,7 +1298,7 @@ class Server:
             return True
 
         stores = self.reference_stores
-        stores.refresh += 1
+        stores.begin_refresh()
         found, candidates = [], set()
         for file in _project_files(root):
             path = str(file.resolve())
@@ -1873,14 +1873,11 @@ class Server:
         """Refresh each affected open entry once, including transitive users.
 
         typed: after an edit in a buffer, which will not be the last one, so the entries get stores."""
-        self.stores.refresh += 1
+        self.stores.begin_refresh()
         # Only one recently navigated open importer can benefit from
         # collecting spans during a cold check. Drop unclaimed spans before
         # another refresh, even if a different document changed.
         navigation, self.navigated_import = self.navigated_import, None
-        for store, _ in self.stores.held.values():
-            if hasattr(store, "captured"):
-                store.captured.clear()
         # A newly created target variant or a changed manifest can change
         # resolution without modifying any previously loaded source.
         if rediscover:

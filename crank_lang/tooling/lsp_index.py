@@ -47,7 +47,9 @@ class Declarations:
             if node.token.file: places.setdefault(node.token.start, (node.kind, node.value))
         self.starts = sorted(places)
         self.keys = [places[start] for start in self.starts]
-        self.where = {key: None if self.keys.count(key) > 1 else number for number, key in enumerate(self.keys)}
+        self.where = {}
+        for number, key in enumerate(self.keys):
+            self.where[key] = None if key in self.where else number
         self.indexed, self.shown = {}, {}
         self.has_import_list = _IMPORT_LIST.search(text) is not None
 
@@ -159,7 +161,7 @@ class _Sink(SymbolIndex):
 
 
 class _ReferenceUnit(ModuleUnit):
-    """Unopened references need the index immediately, so observe the check before lowering."""
+    """Observe the module check before lowering consumes declaration bodies."""
 
     def check(self, program, **options):
         # Program-wide error text declarations belong only in the index pass.
@@ -179,7 +181,7 @@ class _ReferenceUnit(ModuleUnit):
         return checker, found
 
 
-class ReferenceStore(BufferStore):
+class _CaptureStore(BufferStore):
     """Temporary index parts belong to one importer check, even across interrupted requests."""
 
     unit_type = _ReferenceUnit
@@ -187,12 +189,33 @@ class ReferenceStore(BufferStore):
 
     def _start(self):
         super()._start()
+        if self.unit_type is not _ReferenceUnit:
+            return
         # A caller anywhere in this graph can need the text functions. A
         # spelling in a comment merely sends an enum to the separate pass.
         self.may_name_errors = any(not self.held[path][3].isdisjoint(TEXT_INTRINSICS) for path in self.sources)
 
     def check_resident(self):
         self.captured = {}
+        answer = None
+        try:
+            answer = super().check_resident()
+            return answer
+        finally:
+            if answer is None or self.found is not None:
+                self.captured.clear()
+
+
+class ReferenceStore(_CaptureStore):
+    """Unopened importers need an index on every references request."""
+
+
+class FirstEditStore(_CaptureStore):
+    """Observe only a navigated importer's first check. Later edits stay lazy."""
+
+    def check_resident(self):
+        if self.turn:
+            self.unit_type = ModuleUnit
         return super().check_resident()
 
 
@@ -251,7 +274,7 @@ class IndexStore:
     def _check(self, store, path, module, declarations, expected, stop, below):
         """Obtain the part with the same checks on its dependencies in either case."""
         file = str(path)
-        captured = store.captured.pop(path, None) if isinstance(store, ReferenceStore) else None
+        captured = store.captured.pop(path, None) if store.captured else None
         if (captured is None or store.found is not None
                 or self.texts and any(n.attrs.get("error_enum") for n in captured[1][FAULTY])):
             captured = self._recheck(store, path, expected, stop)

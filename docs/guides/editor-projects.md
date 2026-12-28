@@ -111,6 +111,12 @@ the same path and source text. The server still resolves imports and
 checks the bytes of pinned files. If the text changes or the syntax has
 left the cache, it parses the current text.
 
+If you use Find References on an imported name and then edit its
+declaration, the server can collect locations while checking the open
+importer for the first time after the edit. Only the most recently
+queried importer is eligible. The server discards unused locations on
+the next refresh. Later edits collect locations on demand.
+
 After an edit to an open declaration, Find References can reuse checked
 modules for one unopened importer. It rechecks the importer against the
 current buffers and disk files on each request. When the module index
