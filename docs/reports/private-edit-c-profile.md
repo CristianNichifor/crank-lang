@@ -254,3 +254,24 @@ measurements remain separate from the three-application replay. The
 replay checks KV, formatter and build tool against clean compilation
 on the candidate, including edit reversal and recovery after an error.
 Do not use the pre-fix build tool run as a performance baseline.
+
+## Reusing runtime and declaration scans
+
+[Paired experiment](https://github.com/CristianNichifor/crank-lang/actions/runs/52228430646)
+against `5ea38a206` on a shared x64 runner with Python 3.14.0. Two rounds
+alternated compiler order. Each used three samples with C emission enabled.
+The prototype reused identical text only under an unchanged symbol map.
+The separate profiled replay avoided 171 scans on a KV edit, 317 on the formatter
+and 272 on the build tool. Fresh answers agreed across the 240-request schedule.
+
+| Edit | Base median ms | Prototype median ms |
+| --- | ---: | ---: |
+| KV store | 167.35 | 165.76 |
+| Formatter options | 148.62 | 144.84 |
+| Build tool messages | 132.67 | 128.10 |
+
+KV retained up to 17,002,580 bytes after editing. Cold wall time rose 2.73%
+on edit-reuse and 1.68% on the build tool in the second round. Both fell in
+the first round. Instruction counters were unavailable, so these results
+cannot establish the 1% cold budget. The prototype was dropped. Keep all
+five projects in paired runs to catch regressions outside KV.
