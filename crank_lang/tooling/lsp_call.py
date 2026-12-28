@@ -1,4 +1,4 @@
-"""Offer checked edits to a call or its arguments."""
+"""Offer checked edits to calls and explicit ownership transfers."""
 
 from pathlib import Path
 
@@ -24,6 +24,22 @@ def _try_site(program, diagnostic):
         if head.kind == "name" and head.token.kind == "id":
             return head.token.start
     return None
+
+
+def _move_site(program, token):
+    """Only direct arguments, initializers and returns have a simple owner operand."""
+    for node in nodes_of(program):
+        if node.kind == "call":
+            operands = node.children[1:]
+        elif node.kind == "return" or (node.kind == "bind" and node.token.kind == "id"
+                                       and node.token.text == node.value):
+            operands = node.children
+        else:
+            continue
+        if any(arg.kind == "name" and arg.value == token.text and arg.token.start == token.start
+               and arg.token.end == token.end for arg in operands):
+            return True
+    return False
 
 
 def _argument_edit(program, diagnostic, source, analysis, path, remove):
@@ -57,7 +73,7 @@ def call_actions(server, params):
     from .lsp_server import path_from_uri
 
     requested = [d for d in (params.get("context") or {}).get("diagnostics", ())
-                 if d.get("source") == "crank" and d.get("code") in ("E111", "E103", "E360", "E151")]
+                 if d.get("source") == "crank" and d.get("code") in ("E111", "E103", "E360", "E151", "E160")]
     if not requested:
         return []
     uri = params["textDocument"]["uri"]
@@ -77,6 +93,11 @@ def call_actions(server, params):
             return []
         remove = diagnostic.message.endswith(" does not accept an explicit mut argument")
         if not remove and not diagnostic.message.endswith(" requires an explicit mut argument"):
+            return []
+    elif diagnostic.code == "E160":
+        # E160 also covers invalid transfers and subsequent uses of moved owners.
+        name = diagnostic.token.text
+        if diagnostic.message != f"Moving {name!r} requires 'move {name}'":
             return []
     elif diagnostic.code == "E151":
         if diagnostic.message != "Unhandled error union":
@@ -110,7 +131,12 @@ def call_actions(server, params):
     # Check the original syntax, before specialization or lowering rewrites arguments.
     try:
         program = server.parse_cache.parse(Path(path), source)
-        if propagate:
+        if diagnostic.code == "E160":
+            if not _move_site(program, token):
+                return []
+            start = end = token.start
+            title, replacement = "Transfer ownership with move", "move "
+        elif propagate:
             start = _try_site(program, diagnostic)
             if start is None:
                 return []

@@ -83,6 +83,13 @@ function must already accept the error. Choose this edit when the caller
 should receive the failure. Write a `catch` handler yourself to recover
 locally or add context.
 
+After saving, **Transfer ownership with move** is available when E160
+requires an explicit transfer of a named owner. For example, it changes
+`consume(items)` to `consume(move items)`. It also works on the whole
+initializer of a local or the whole value of a return. Apply it only when
+the recipient should take ownership. A later use or a pending deferred
+call that still needs the owner can prevent the transfer.
+
 The server checks the proposed edit in memory with the open buffers.
 It withholds the fix if the check cannot finish or any errors remain.
 For example, a `let` binding is immutable, and a view used after the call
