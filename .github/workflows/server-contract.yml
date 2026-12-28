@@ -25,6 +25,7 @@ on:
       - tests/test_server_hosts.py
       - tests/test_server_scale*.py
       - tools/bench/server_scale*.py
+      - scripts/ci_server_scale.sh
       - tests/test_server_capacity.py
       - tests/test_server_service.py
       - tests/test_http_service.py
@@ -139,8 +140,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/scale"
           ulimit -Sn
           ulimit -Hn
-          python -m tools.bench.server_scale --output "$RUNNER_TEMP/scale/report.json" \
-            --sizes 10000 50000 100000 250000 500000 1000000
+          bash scripts/ci_server_scale.sh
       - name: Keep staged connection results and runner limits
         if: always() && (steps.scale.outcome == 'success' || steps.scale.outcome == 'failure')
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f

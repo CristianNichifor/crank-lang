@@ -322,6 +322,12 @@ Dispatch the Linux-only sweep on a GitHub-hosted runner with the branch under te
 gh workflow run server-contract.yml --ref BRANCH -f scale=true
 ```
 
+The [launcher](../../scripts/ci_server_scale.sh) creates a disposable
+Linux network namespace with only loopback active. It sets the test
+process descriptor ceiling to 1,000,200 and drops privileges before
+running the driver. This leaves the runner's other processes and network
+settings unchanged.
+
 The [driver](../../tools/bench/server_scale.py) opens TCP connections
 to one Crank echo process over IPv4 loopback. It spreads clients across
 loopback source addresses to stay within the ephemeral port range.
