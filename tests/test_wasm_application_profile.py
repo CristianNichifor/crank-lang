@@ -1,5 +1,7 @@
 """Small synthetic Direct and Clang Wasm profiles. No compiler or Node process runs here."""
+from base64 import b64encode
 from collections import Counter
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -16,9 +18,21 @@ from tools.profiling import wasm_instruction_profile as wasm
 
 ROOT = Path(__file__).resolve().parents[1]
 CASE = programs.Case('large', b'abc\n', b'answer\n')
+KV_CASE = replace(programs.kv_case('large', {b'k': b'old'}, b'get k\nset k newer\nget k\n'), stderr=b'')
 
 
-def recorded(**updates):
+def fixture(workload):
+    return KV_CASE if workload == 'kv' else CASE
+
+
+def timed(dest, engine, case, tools):
+    result = {}
+    if case.final_files is not None:
+        result['final_files'] = case.metadata()['expected_final_files']
+    return result, {'guest_ms': 6 if engine == 'direct-wasm' else 4, 'process_ms': 100}
+
+
+def recorded(case=CASE, **updates):
     """Report a caller, a hot helper and an unexecuted function."""
     def function(name, entries, classes, callees=None, copied=0, filled=0):
         return {'name': name, 'entries': entries, 'classes': Counter(classes),
@@ -31,7 +45,10 @@ def recorded(**updates):
     }
     functions[5]['simd'] = {0x0: 2}
     functions[6]['simd'] = {0x0: 3}
-    return {'status': CASE.status, 'stdout': CASE.stdout, 'consumed': len(CASE.data),
+    if case.final_files is not None:
+        updates.setdefault('stderr', b'')
+        updates.setdefault('final_files', case.metadata()['expected_final_files'])
+    return {'status': case.status, 'stdout': case.stdout, 'consumed': len(case.data),
             'simd_model': wasm.DEFAULT_SIMD_MODEL, 'functions': functions, **updates}
 
 
@@ -45,6 +62,39 @@ class WasmApplicationProfileTests(unittest.TestCase):
             with self.subTest(changed=changed), patch.object(wasm, 'run_main', return_value=recorded(**changed)):
                 with self.assertRaises(ValueError):
                     profile.profile(b'module', CASE)
+
+    def test_kv_selection_keeps_the_oracle_and_requires_silent_stderr(self):
+        cases = [replace(CASE, name='small'), replace(KV_CASE, stderr=None)]
+        with patch.dict(programs.GENERATORS, {'kv': lambda: cases}):
+            self.assertEqual(profile.large_case('kv'), KV_CASE)
+
+    def test_file_backed_instrumentation_captures_guest_stderr_and_every_result_file(self):
+        def host(command, *, cwd, **options):
+            self.assertEqual(command[-3:], ['--args', *KV_CASE.args])
+            store = Path(cwd) / programs.KV_STORE
+            self.assertEqual(store.read_bytes(), dict(KV_CASE.files)[programs.KV_STORE])
+            store.write_bytes(dict(KV_CASE.final_files)[programs.KV_STORE])
+            (store.parent / 'extra').write_bytes(b'leftover')
+            record = {'status': 0, 'consumed': len(KV_CASE.data), 'blocks': [], 'copy_bytes': [], 'fill_bytes': [],
+                      'stdout': b64encode(KV_CASE.stdout).decode(), 'stderr': b64encode(b'warning').decode()}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(record), stderr='')
+
+        with (patch.object(wasm, 'instrument', return_value=(b'counted', [], [])),
+              patch.object(wasm, 'function_names', return_value={}),
+              patch.object(wasm.subprocess, 'run', side_effect=host)):
+            run = wasm.run_main(b'module', KV_CASE.data, args=KV_CASE.args, files=KV_CASE.files,
+                                node='node', capture_effects=True)
+        self.assertEqual((run['stdout'], run['stderr']), (KV_CASE.stdout, b'warning'))
+        self.assertEqual(run['final_files'], {**KV_CASE.metadata()['expected_final_files'],
+                                              'extra': programs.digest(b'leftover')})
+
+    def test_correct_stdout_cannot_hide_a_stale_store_or_error(self):
+        meta = KV_CASE.metadata()
+        for changed in ({'stderr': b'unexpected'}, {'final_files': meta['files']}, {'final_files': {}},
+                        {'final_files': {**meta['expected_final_files'], 'extra': programs.digest(b'extra')}}):
+            with self.subTest(changed=changed), patch.object(wasm, 'run_main', return_value=recorded(KV_CASE, **changed)):
+                with self.assertRaises(ValueError):
+                    profile.profile(b'module', KV_CASE)
 
     def test_reconciles_executed_instructions_and_bulk_bytes(self):
         names = {6: 'helper:scan'}
@@ -93,24 +143,24 @@ class WasmApplicationProfileTests(unittest.TestCase):
         def build(workload, engine, dest):
             return engine.encode(), None, 0
 
-        def execute(dest, engine, case, tools):
-            return {}, {'guest_ms': 6 if engine == 'direct-wasm' else 4, 'process_ms': 100}
+        def instrumented(binary, data, **kwargs):
+            return recorded(KV_CASE if data == KV_CASE.data else CASE)
 
-        with (patch("builtins.print"), patch.object(profile, "large_case", return_value=CASE),
+        with (patch("builtins.print"), patch.object(profile, "large_case", side_effect=fixture),
               patch.object(profile, 'build', side_effect=build),
-              patch.object(wasm, 'run_main', return_value=recorded()),
-              patch.object(programs, 'execute', side_effect=execute) as run):
+              patch.object(wasm, 'run_main', side_effect=instrumented),
+              patch.object(programs, 'execute', side_effect=timed) as run):
             report = profile.measure()
         return report, run.call_args_list
 
     def test_guest_pairs_compare_the_same_input_and_alternate_order(self):
         report, calls = self.measure()
         profile.validate(json.loads(json.dumps(report, allow_nan=False)))
-        self.assertEqual(set(report['workloads']), {'log-summary', 'group-by', 'config-check'})
+        self.assertEqual(set(report['workloads']), {'log-summary', 'group-by', 'config-check', 'kv'})
         self.assertIn('| log-summary | direct-wasm | 6.00 | 1.500 |', profile.summary(report))
         self.assertEqual(len(calls), len(profile.WORKLOADS) * 2 * profile.PAIRS)
-        for call in calls:
-            self.assertEqual(call.args[2], CASE)
+        self.assertEqual([call.args[2] for call in calls],
+                         [fixture(name) for name in profile.WORKLOADS for _ in range(2 * profile.PAIRS)])
         order = [call.args[1] for call in calls]
         for offset in range(0, len(order), 4):
             pair = order[offset:offset + 2]
@@ -130,19 +180,24 @@ class WasmApplicationProfileTests(unittest.TestCase):
             return binary, {6: 'helper:scan'}, 2
 
         def run(binary, data, **kwargs):
-            self.assertEqual(data, CASE.data)
+            case = KV_CASE if data == KV_CASE.data else CASE
+            self.assertEqual(data, case.data)
+            if case is KV_CASE:
+                self.assertEqual(kwargs['args'], case.args)
+                self.assertEqual(kwargs['files'], case.files)
+                self.assertTrue(kwargs['capture_effects'])
             self.assertEqual(kwargs['names'], {6: 'helper:scan'})
             self.assertEqual(kwargs['stack_global'], 2)
-            result = recorded()
+            result = recorded(case)
             if binary == b'base':
                 result['functions'][5]['classes']['control'] += 10
             return result
 
         with (tempfile.TemporaryDirectory() as folder, patch('builtins.print'),
-              patch.object(profile, 'large_case', return_value=CASE),
+              patch.object(profile, 'large_case', side_effect=fixture),
               patch.object(profile, 'build', side_effect=build),
               patch.object(wasm, 'run_main', side_effect=run),
-              patch.object(programs, 'execute', return_value=({}, {'guest_ms': 4}))):
+              patch.object(programs, 'execute', side_effect=timed)):
             profile.build_base(Path(folder))
             report = profile.measure(Path(folder))
         profile.validate(report)
@@ -151,12 +206,43 @@ class WasmApplicationProfileTests(unittest.TestCase):
             for engine in workload['engines'].values():
                 self.assertEqual(engine['instruction_delta'], -10)
                 self.assertEqual(engine['base']['sha256'], programs.digest(b'base'))
+        kv = report['workloads']['kv']
+        for engine in kv['engines'].values():
+            expected = KV_CASE.metadata()['expected_final_files']
+            self.assertEqual(engine['base']['final_files'], expected)
+            self.assertEqual(engine['final_files'], expected)
+            self.assertEqual(engine['timed_final_files'], [expected] * profile.PAIRS)
+            with patch.dict(engine['base'], final_files=kv['input']['files']):
+                with self.assertRaises(ValueError):
+                    profile.validate(report)
         engine['instruction_delta'] = 1
         with self.assertRaises(ValueError):
             profile.validate(report)
         del engine['base']
         with self.assertRaises(ValueError):
             profile.validate(report)
+
+    def test_kv_evidence_requires_a_changed_store_in_every_sample(self):
+        report, _ = self.measure()
+        profile.validate(report)
+        kv = report['workloads']['kv']
+        meta = kv['input']
+        self.assertEqual(meta, KV_CASE.metadata())
+        direct = kv['engines']['direct-wasm']
+        timed_files = direct['timed_final_files']
+        for target, key, wrong in (
+            (meta, 'args', [programs.KV_STORE, 'list']),
+            (meta, 'files', meta['expected_final_files']),
+            (meta, 'expected_status', 1),
+            (meta, 'expected_stderr', 'warning'),
+            (meta, 'expected_stdout', {'bytes': 0, 'sha256': programs.digest(b'')}),
+            (direct, 'final_files', {}),
+            (direct, 'timed_final_files', timed_files[:-1]),
+            (direct, 'timed_final_files', [*timed_files[:-1], meta['files']]),
+        ):
+            with self.subTest(key=key, wrong=wrong), patch.dict(target, {key: wrong}):
+                with self.assertRaises(ValueError):
+                    profile.validate(report)
 
     def test_incomplete_measurements_are_refused(self):
         report, _ = self.measure()
@@ -201,6 +287,9 @@ class WasmApplicationProfileTests(unittest.TestCase):
         self.assertIn('tests/test_wasm_application_profile.py', workflow)
         self.assertIn('tools/bench/profile_wasm_applications.py --output-dir', workflow)
         self.assertIn('crank_lang/backends/**', workflow)
+        self.assertIn('applications/kv/*.crk', workflow)
+        self.assertIn('applications/kv/oracle.py', workflow)
+        self.assertIn('tools/bench/benchmark_programs_wasm.mjs', workflow)
         self.assertIn('github.event.pull_request.base.sha', workflow)
         self.assertIn('--build-base', workflow)
         self.assertIn('--base-modules', workflow)
