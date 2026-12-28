@@ -169,7 +169,16 @@ before sharing any totals.
 the first rejection code and the example edits. It exercises the five
 portable pairs through the interpreter, including a failed output write
 and temporary input files. This does not measure physical parallelism.
-For the C pair the suite checks types and ownership only. On a native
-host with Clang, link the example with `--link-library c` and compare
-its output with the success case. Record the null-allocation path as
-unknown unless tested with a controlled failing allocator.
+
+With Clang, the same suite builds private copies of the ownership answer
+key using the held-out name `trial_ash`. The edit passes the handle
+directly. The repair keeps the intermediate owner. A [C test allocator](../../tests/fixtures/readability/allocator.c)
+replaces just the two allocation imports in each copy. Its trace checks
+the actual pointer and release count independently of the program's
+printed output. The tests cover success, a null first allocation and
+an additional early return when a second allocation fails with the first
+handle still live. The latter case is a regression test outside the trial.
+
+These native checks run only on repository fixtures. The preparation
+tool omits the allocator and the evaluator never builds participant code.
+On hosts without Clang the native tests skip and the static checks still run.
