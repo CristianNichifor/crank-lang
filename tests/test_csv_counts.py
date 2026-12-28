@@ -1,4 +1,4 @@
-"""Check the first-column CSV pipeline at stream, storage and output boundaries."""
+"""Check the CSV column pipeline at stream, storage and output boundaries."""
 from collections import Counter
 import csv
 import io
@@ -17,9 +17,10 @@ from crank_lang.backends.c.native_build import host_target
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'applications/csv_counts/main.crk'
 CRANK = [sys.executable, ROOT / 'crank']
+USAGE = b'usage: csv_counts [--fields N] [--column N] | csv_counts --merge\n'
 
 
-def reference(data, fields=None, *, merge=False):
+def reference(data, fields=None, *, column=1, merge=False):
     """Use Python's CSV codec on well-formed input, mapping each byte to one character."""
     expected = 2 if merge else fields
     counts = Counter()
@@ -32,7 +33,9 @@ def reference(data, fields=None, *, merge=False):
         if expected is not None and len(row) != expected:
             field = min(expected, len(row)) + 1
             return 1, b'', f'record {record} field {field}: expected {expected} fields, got {len(row)}\n'.encode()
-        key = row[0]
+        if column > len(row):
+            return 1, b'', f'record {record} field {column}: selected column missing\n'.encode()
+        key = row[column - 1]
         amount = 1
         if merge:
             number = row[1].encode('latin1')
@@ -89,7 +92,62 @@ class CsvCountsTests(unittest.TestCase):
         for args in (['--fields'], ['--fields', '4294967296'], ['--fields', '-1'],
                      ['--fields', '+2'], ['--fields', '2x'], ['--merge', '--fields', '2']):
             with self.subTest(args=args):
-                self.check_native(b'a,1', args, (2, b'', b'usage: csv_counts [--fields N | --merge]\n'))
+                self.check_native(b'a,1', args, (2, b'', USAGE))
+
+    def test_selected_column_against_independent_reader(self):
+        cases = [
+            (b'a,1\nb,1,c\r\n\xff,"a,\r\nb"\nz,', 2, None),
+            (b'k,"a""b",\xff\x00\n,\xc3\xa9,end\n,"",tail', 2, 0),
+            (b'a,b,\nc,d,\ne,f,""\n', 3, 3),
+            (b'first,"two\nlines",three\r\nonly', 3, None),
+            (b'first,"two\nlines",three\r\nonly', 3, 0),
+            (b'a,b\n\n', 2, 2),
+            (b'a,b,c', 4, 2),
+            (b'a,b', 3, 2),
+            (b'', 3, 2),
+            (b'\n\n', 1, None),
+            (b',' * 1023 + b'tail', 1024, None),
+            (b'a,b', 4294967295, None),
+        ]
+        for data, column, width in cases:
+            args = ['--column', str(column)]
+            if width is not None:
+                args.extend(['--fields', str(width)])
+            with self.subTest(data=data[:40], column=column, width=width):
+                self.check_native(data, args, reference(data, width, column=column))
+
+    def test_selected_key_across_chunks_with_large_skipped_fields(self):
+        # The doubled quote crosses the first 1024-byte boundary. The last
+        # row ends at EOF and has an oversized quoted field after the key.
+        data = b'x' * 1020 + b',"a""b",tail\r\n\xff,"a""b","' + b'x\r\n' * 350 + b'"'
+        self.assertEqual(data[1023:1025], b'""')
+        expected = reference(data, 0, column=2)
+        self.assertEqual(expected, (0, b'"a""b",2\r\n', b''))
+        self.check_backends(data, *expected, args=['--fields', '0', '--column', '0002'])
+
+    def test_column_capacity_and_skipped_field_validation(self):
+        key = b'x' * 256
+        args = ['--column', '2']
+        self.check_native(b'a,' + key, args, (0, key + b',1\r\n', b''))
+        for data, reason in [(b'a,' + key + b'y', b'CSV field'), (b'a,\xff', b'UTF-8'),
+                             (b'a,b,"unfinished', b'unterminated'), (b'"unfinished', b'unterminated'),
+                             (b'a"b,c', b'quote inside'), (b'a,b,tail\r', b'expected LF')]:
+            with self.subTest(reason=reason, data=data[:40]):
+                proc = subprocess.run([self.program, *args], input=b'row,ok\n' + data,
+                                      capture_output=True, timeout=30)
+                self.assertEqual((proc.returncode, proc.stdout), (1, b''))
+                self.assertIn(reason, proc.stderr)
+        # Explicit selection relaxes the scratch limit for skipped fields.
+        data = b'key,' + b'x' * 257
+        self.check_native(data, ['--column', '1'], reference(data))
+
+    def test_column_arguments_and_exclusive_merge(self):
+        for args in (['--column'], ['--column', '0'], ['--column', '4294967296'],
+                     ['--column', '+2'], ['--column', '-1'], ['--column', '2x'],
+                     ['--column', '1', '--column', '1'], ['--fields', '2', '--fields', '2'],
+                     ['--merge', '--column', '1'], ['--column', '1', '--merge']):
+            with self.subTest(args=args):
+                self.check_native(b'a,1', args, (2, b'', USAGE))
 
     def test_width_after_split_crlf_counts_records_instead_of_physical_lines(self):
         # The quoted CRLF adds a physical line. The final row has no newline.
