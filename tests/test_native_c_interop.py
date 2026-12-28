@@ -26,6 +26,7 @@ from crank_lang.frontend.modules import compile_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+HANDLES = ROOT / 'tests/native-c-interop/handles'
 CLANG = shutil.which('clang')
 WINDOWS = sys.platform == 'win32'
 FOREIGN = 'extern "C" fn foreign_value(x:i32)->i32;\n'
@@ -139,6 +140,20 @@ class ScalarCTestCase(unittest.TestCase):
 
 
 class ScalarCContractTests(ScalarCTestCase):
+    def test_child_loan_and_consuming_close_across_modules(self):
+        shutil.copy(HANDLES / 'writer.crk', self.root)
+        caller = (HANDLES / 'main.crk').read_text()
+        self.compile(caller)
+        call = 'try write(mut entry, value)'
+        self.assertEqual(caller.count(call), 1)
+        for statement, code in (
+            ('let moved = move archive', 'E715'),
+            ('try finish(move entry)', 'E160'),
+            ('let exposed = entry.raw', 'E206'),
+        ):
+            with self.subTest(statement=statement):
+                self.reject(caller.replace(call, statement + '\n    ' + call), code=code)
+
     def test_unsafe_remains_contextual_for_ordinary_identifiers(self):
         from crank_lang.interpreter.runtime import Interpreter
         ir = self.compile('fn unsafe(x:i32)->i32 {return x+1}'
@@ -346,6 +361,14 @@ class NativeScalarCTests(ScalarCTestCase):
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout), (expected, stdout), result.stderr)
         return result
+
+    def test_child_closes_once_before_parent_even_on_failed_flush(self):
+        shutil.copy(HANDLES / 'writer.crk', self.root)
+        obj = self.object((HANDLES / 'archive.c').read_text())
+        for optimize in (False, True):
+            with self.subTest(optimize=optimize):
+                self.native((HANDLES / 'main.crk').read_text(), [obj], optimize=optimize)
+                self.execute()
 
     def test_all_scalar_abis_and_void_return_in_exe_and_shared(self):
         obj = self.object('''
