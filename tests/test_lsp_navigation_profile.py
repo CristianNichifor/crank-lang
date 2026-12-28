@@ -10,12 +10,27 @@ from tools.bench.profile_lsp_navigation import markdown, profile_project, verify
 
 
 class NavigationProfileTests(unittest.TestCase):
+    def test_normalizing_a_crlf_dependency_rechecks_the_importer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory).resolve()
+            (workspace / "main.crk").write_bytes(
+                b'import "project:worker"\nfn main() { print(worker.value()) }\n')
+            (workspace / "worker.crk").write_bytes(
+                b"module worker\r\n\r\npub fn value() -> i32 { return 7 }\r\n")
+            report = profile_project(workspace, "worker.crk", "worker.value(", repeated_edits=0,
+                                     unchanged_samples=1)
+        opened = report["notifications"]["open dependency"]
+        self.assertEqual(opened["discoveries"], 2)
+        self.assertEqual(opened["whole_checks"], 2)
+
     def test_profiles_open_and_moving_edits(self):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory).resolve()
             (workspace / "main.crk").write_text(
                 "import \"project:worker\"\nfn main() { print(worker.value()) }\n")
-            (workspace / "worker.crk").write_text("module worker\n\npub fn value() -> i32 { return 7 }\n")
+            # This trial opens a byte-identical dependency. read_text() normalizes
+            # CRLF in the editor while discovery retains the on-disk digest.
+            (workspace / "worker.crk").write_bytes(b"module worker\n\npub fn value() -> i32 { return 7 }\n")
             (workspace / "extra.crk").write_text(
                 "import \"project:worker\"\nfn extra() -> i32 { return worker.value() }\n")
             nested = workspace / "nested"
