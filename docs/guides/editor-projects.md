@@ -68,6 +68,14 @@ lets the call borrow the data without copying it. The fix requires a
 bare name separated from `mut` by spaces or tabs. For a `ref` parameter,
 write `ref count` yourself.
 
+**Wrap argument in view** changes a name such as `word` to `view(word)`
+when a call expects `[]u8` and gets a `str` variable (E103). It also helps
+when a generic function expects `[]T` and cannot infer `T` from an array
+(E360). For example, `first(view(table))` lets the compiler infer the
+element type. A read-only slice borrows the storage without copying it.
+Keep passing the name alone when the compiler already knows the element
+type and accepts the array directly.
+
 The server checks the proposed edit in memory with the open buffers.
 It withholds the fix if the check cannot finish or any errors remain.
 For example, a `let` binding is immutable, and a view used after the call

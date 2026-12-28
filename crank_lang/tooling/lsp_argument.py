@@ -1,4 +1,4 @@
-"""Offer checked changes to mut on a bare call argument."""
+"""Offer checked edits to a bare call argument."""
 
 from pathlib import Path
 
@@ -6,11 +6,11 @@ from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import Fault
 
 
-def mut_actions(server, params):
+def argument_actions(server, params):
     from .lsp_server import path_from_uri
 
     requested = [d for d in (params.get("context") or {}).get("diagnostics", ())
-                 if d.get("source") == "crank" and d.get("code") == "E111"]
+                 if d.get("source") == "crank" and d.get("code") in ("E111", "E103", "E360")]
     if not requested:
         return []
     uri = params["textDocument"]["uri"]
@@ -23,15 +23,28 @@ def mut_actions(server, params):
     if analysis.sources.get(path) != source or len(found) != 1:
         return []
     diagnostic = found[0]
-    # E111 also covers aliases and intrinsics without a named parameter.
-    if diagnostic.code != "E111" or not diagnostic.message.startswith("Parameter "):
-        return []
-    remove = diagnostic.message.endswith(" does not accept an explicit mut argument")
-    if not remove and not diagnostic.message.endswith(" requires an explicit mut argument"):
+    remove = False
+    if diagnostic.code == "E111":
+        # Aliases and intrinsics without a named parameter also report E111.
+        if not diagnostic.message.startswith("Parameter "):
+            return []
+        remove = diagnostic.message.endswith(" does not accept an explicit mut argument")
+        if not remove and not diagnostic.message.endswith(" requires an explicit mut argument"):
+            return []
+    elif diagnostic.code == "E103":
+        if diagnostic.message != "Expected []u8, found str":
+            return []
+    elif diagnostic.code == "E360":
+        # Only infer a type by making a slice argument explicit. Other
+        # undetermined parameters need a type or an annotation from the user.
+        if "which does not match []" not in (diagnostic.hint or ""):
+            return []
+    else:
         return []
     lines = server.lines_of(analysis, path)
     current = server._diagnostic(lines, diagnostic, analysis)
-    if not any(d.get("range") == current["range"] and d.get("message") == current["message"]
+    if not any(d.get("code") == diagnostic.code and d.get("range") == current["range"]
+               and d.get("message") == current["message"]
                for d in requested):
         return []
     token = diagnostic.token
@@ -49,7 +62,12 @@ def mut_actions(server, params):
             return []
     except (Fault, RecursionError):
         return []
-    if remove:
+    if diagnostic.code in ("E103", "E360"):
+        if arg.kind != "name":
+            return []
+        title, end = "Wrap argument in view", token.end
+        replacement = f"view({source[token.start:end]})"
+    elif remove:
         if (arg.kind != "prefix" or arg.value != "mut" or arg.children[0].kind != "name"
                 or analysis.index is None or not analysis.index.removable_mut.get((path, token.start))):
             return []
