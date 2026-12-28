@@ -72,6 +72,16 @@ class RuntimeWatchTests(unittest.TestCase):
         self.header.write_text("repaired")
         self.assertEqual(set(watch.files.changed()), {str(self.header)})
 
+    def test_header_capture_and_poll_use_the_same_stamp_precision(self):
+        watch = Rounds(None, None)
+        stamp = check_watch.stamp
+        with mock.patch.object(check_watch, "stamp", lambda path: (seen := stamp(path)) and seen[:4]):
+            with watch.files:
+                self.assertEqual(self.emitter.runtime_text("c_runtime.h"), "one\n")
+            self.assertFalse(watch.changed_during_round())
+            self.header.write_bytes(b"two\r\n")
+            self.assertIn(str(self.header), watch.changed_during_round())
+
     def test_publication_rechecks_consumed_bytes_even_with_a_frozen_stamp(self):
         for incremental in (False, True):
             with self.subTest(incremental=incremental):

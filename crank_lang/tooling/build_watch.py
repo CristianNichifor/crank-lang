@@ -17,6 +17,7 @@ import sys
 
 from crank_lang.backends.c import runtime_files
 from crank_lang.frontend.target_files import asked
+from crank_lang.tooling import check_watch
 from crank_lang.tooling.check_watch import Files, UNKNOWN_STAMP, Watch, captured, content, output_closed, publish_text, stamp, stay
 
 
@@ -63,7 +64,7 @@ class BuildFiles(Files):
         # before or after emission can miss a temporary replacement.
         key = str(path)
         self.runtime.add(key)
-        seen = stamp(path)
+        seen = check_watch.stamp(path)
         try:
             raw = path.read_bytes()
         except OSError as error:
