@@ -1,0 +1,6 @@
+Package {
+    name: "crank_nbody"
+    src: "."
+    entry: "crank_nbody.main"
+    caps: [.Stdio]
+}
