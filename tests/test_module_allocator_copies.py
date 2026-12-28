@@ -36,7 +36,7 @@ fn main() {
 class ModuleAllocatorCopies(TestCase):
     def test_check_only_keeps_effects_through_plain_scalar_calls(self):
         with TemporaryDirectory() as folder:
-            main, caller, provider = (Path(folder) / f"{name}.crk" for name in ("main", "caller", "provider"))
+            main, caller, provider = (Path(folder).resolve() / f"{name}.crk" for name in ("main", "caller", "provider"))
             main.write_text(MAIN)
             caller.write_text("import provider.{adjust}\npub fn invoke() -> i32 { return adjust(4) }\n")
             store = ModuleStore(main)
@@ -50,7 +50,7 @@ class ModuleAllocatorCopies(TestCase):
 
     def test_imported_effects_and_local_capture_against_fresh_ir(self):
         with TemporaryDirectory() as folder:
-            main, caller, provider = (Path(folder) / f"{name}.crk" for name in ("main", "caller", "provider"))
+            main, caller, provider = (Path(folder).resolve() / f"{name}.crk" for name in ("main", "caller", "provider"))
             # The entry keeps provenance enabled throughout. Both versions of adjust
             # print so that key policy and host use cannot trigger invalidation.
             main.write_text(MAIN)
