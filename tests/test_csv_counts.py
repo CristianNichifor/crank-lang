@@ -17,17 +17,17 @@ from crank_lang.backends.c.native_build import host_target
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'applications/csv_counts/main.crk'
 CRANK = [sys.executable, ROOT / 'crank']
-USAGE = b'usage: csv_counts [--fields N] [--column N | --header NAME] [--top N] | csv_counts --merge [--top N]\n'
+USAGE = b'usage: csv_counts [--delimiter CHAR] [--fields N] [--column N | --header NAME] [--top N] | csv_counts --merge [--delimiter CHAR] [--top N]\n'
 
 
-def reference(data, fields=None, *, column=1, header=None, merge=False, top=None):
+def reference(data, fields=None, *, column=1, header=None, merge=False, top=None, delimiter=','):
     """Use Python's CSV codec on well-formed input, mapping each byte to one character."""
     if header is not None and not data:
         return 1, b'', b'record 1: expected a header row\n'
     expected = 2 if merge else fields
     counts = Counter()
     source = io.StringIO(data.decode('latin1'), newline='')
-    for record, row in enumerate(csv.reader(source, strict=True), 1):
+    for record, row in enumerate(csv.reader(source, strict=True, delimiter=delimiter), 1):
         # Crank treats a blank line as a record with one empty field.
         row = row or ['']
         if header is not None and record == 1:
@@ -104,6 +104,36 @@ class CsvCountsTests(unittest.TestCase):
                 with self.subTest(data=data, width=width):
                     args = [] if width is None else ['--fields', str(width)]
                     self.check_native(data, args, reference(data, width))
+
+    def test_delimiter_in_quoted_header_and_key_across_reads(self):
+        prefix = b'id;"city;name,full"\r\n'
+        data = prefix + b'x' * (1020 - len(prefix)) + b';"a"";,b"\r\n2;"a"";,b"'
+        self.assertEqual(data[1023:1025], b'""')
+        expected = reference(data, 0, header='city;name,full', delimiter=';')
+        self.assertEqual(expected, (0, b'"a"";,b",2\r\n', b''))
+        self.check_backends(data, *expected, steps=600000,
+                            args=['--header', 'city;name,full', '--delimiter', ';', '--fields', '0'])
+
+    def test_input_delimiter_keeps_comma_output(self):
+        cases = [
+            (b'a,b\t1\n"c\td"\t2\na,b', '\t', [], {}),
+            (b'1|x,y\n2|"a|b"\n3|', '|', ['--column', '2'], dict(column=2)),
+            (b'k,1\nk,2', ',', [], {}),
+            (b'a;b\nc', ';', ['--fields', '0'], dict(fields=0)),
+            (b'"a;b";2\na,b;4\n"a;b";3', ';', ['--merge', '--top', '1'], dict(merge=True, top=1)),
+            (b'key1"11"', '1', ['--merge'], dict(merge=True)),
+            (b'key;1,2', ';', ['--merge'], dict(merge=True)),
+            (b'id;city,name', ';', ['--header', 'city,name'], dict(header='city,name')),
+        ]
+        for data, delimiter, args, options in cases:
+            with self.subTest(data=data, delimiter=delimiter):
+                self.check_native(data, ['--delimiter', delimiter, *args],
+                                  reference(data, delimiter=delimiter, **options))
+
+    def test_invalid_delimiter_arguments(self):
+        for suffix in ([], [''], [';|'], ['é'], ['"'], ['\r'], ['\n'], ['\x7f'], [',', '--delimiter', ';']):
+            with self.subTest(suffix=suffix):
+                self.check_native(b'a,b', ['--delimiter', *suffix], (2, b'', USAGE))
 
     def test_width_at_argument_limits(self):
         for width in ('0002', '4294967295'):

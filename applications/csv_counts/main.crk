@@ -25,7 +25,7 @@ error Failure {
     include map.Error,
     include priority_queue.Error,
     include mem.PopError,
-    Usage = "usage: csv_counts [--fields N] [--column N | --header NAME] [--top N] | csv_counts --merge [--top N]",
+    Usage = "usage: csv_counts [--delimiter CHAR] [--fields N] [--column N | --header NAME] [--top N] | csv_counts --merge [--delimiter CHAR] [--top N]",
     NoHeader = "record 1: expected a header row",
     MissingHeader = "record 1: selected header missing",
     DuplicateHeader = "record 1: duplicate selected header",
@@ -43,11 +43,12 @@ type Row { start: usize, end: usize, count: u64 }
 // complete record sets it. The merge format always has a key and a count.
 type Width {
     checked: bool, merge: bool, column: u32, header: []u8,
-    ranked: bool, limit: u32,
+    ranked: bool, limit: u32, delimiter: u8,
     expected: u64, record: u64, fields: u64,
 }
 
 fn options(args: []u8) -> Failure!Width {
+    mut delimiter: u8 = 0
     mut merge = false
     mut ranked = false
     mut limit: u32 = 0
@@ -67,6 +68,12 @@ fn options(args: []u8) -> Failure!Width {
         let argument = bytes.until(args, 0, at)
         if argument.len == 0 { fail Failure.Usage }
         at += argument.len + 1
+        if flag == "--delimiter" {
+            if delimiter != 0 or argument.len != 1 { fail Failure.Usage }
+            delimiter = argument[0]
+            if delimiter != 9 and (delimiter < 32 or delimiter > 126 or delimiter == '"') { fail Failure.Usage }
+            continue
+        }
         if flag == "--header" {
             if header.len != 0 or column != 0 or argument.len > FIELD { fail Failure.Usage }
             utf8.validate(argument) catch fail Failure.Usage
@@ -98,7 +105,8 @@ fn options(args: []u8) -> Failure!Width {
         checked = true
         expected = 2
     }
-    return Width { checked, merge, column, header, ranked, limit, expected, record: 1, fields: 0 }
+    if delimiter == 0 { delimiter = ',' }
+    return Width { checked, merge, column, header, ranked, limit, delimiter, expected, record: 1, fields: 0 }
 }
 
 fn add(counts: mut map.Map(u64), key: []u8, amount: u64) -> Failure!void {
@@ -141,6 +149,23 @@ fn header_field(width: mut Width, duplicate: mut bool, field: []u8, last: bool) 
     }
 }
 
+// Swap the two bytes before decoding and undo the swap on each retained
+// field. This preserves literal commas and quoted delimiters without
+// duplicating the CSV reader's quote state across input blocks.
+fn swap_delimiter(data: mut []u8, delimiter: u8) {
+    if delimiter == ',' { return }
+    for i in 0..data.len {
+        if data[i] == delimiter { data[i] = ',' }
+        else if data[i] == ',' { data[i] = delimiter }
+    }
+}
+
+fn read_block(input: ref core_host.Stream, delimiter: u8, block: mut []u8) -> Failure!usize {
+    let n = try io.read(input, mut block)
+    swap_delimiter(mut block[0..n], delimiter)
+    return n
+}
+
 // Return bytes read beyond the first record without copying or seeking.
 // The selector consumes this suffix before requesting another block.
 type Tail { start: usize, end: usize }
@@ -149,11 +174,12 @@ fn read_header(input: ref core_host.Stream, width: mut Width, block: mut []u8, f
     mut reader = csv.new()
     mut duplicate = false
     while true {
-        let n = try io.read(input, mut block)
+        let n = try read_block(input, width.delimiter, mut block)
         if n == 0 { break }
         for i in 0..n {
             let event = try csv.feed(mut reader, block[i], mut field)
             if event.ready {
+                swap_delimiter(mut field[0..event.size], width.delimiter)
                 try header_field(mut width, mut duplicate, field[0..event.size], event.last)
                 if event.last { return Tail { start: i + 1, end: n } }
             }
@@ -161,6 +187,7 @@ fn read_header(input: ref core_host.Stream, width: mut Width, block: mut []u8, f
     }
     let final = try csv.finish(mut reader)
     if !final.ready { fail Failure.NoHeader }
+    swap_delimiter(mut field[0..final.size], width.delimiter)
     try header_field(mut width, mut duplicate, field[0..final.size], true)
     return Tail { start: 0, end: 0 }
 }
@@ -178,13 +205,17 @@ fn read_column(input: ref core_host.Stream, counts: mut map.Map(u64), width: mut
     while true {
         for i in tail.start..tail.end {
             let event = try csv.feed_column(mut selector, block[i], mut field[0..])
-            if event.ready { try accept_column(mut width, mut counts, field, event) }
+            if event.ready {
+                swap_delimiter(mut field[0..event.size], width.delimiter)
+                try accept_column(mut width, mut counts, field, event)
+            }
         }
-        let n = try io.read(input, mut block[0..])
+        let n = try read_block(input, width.delimiter, mut block[0..])
         if n == 0 { break }
         tail = Tail { start: 0, end: n }
     }
     let final = try csv.finish_column(mut selector)
+    if final.ready { swap_delimiter(mut field[0..final.size], width.delimiter) }
     try accept_column(mut width, mut counts, field, final)
 }
 
@@ -218,17 +249,21 @@ fn read_counts(input: ref core_host.Stream, counts: mut map.Map(u64), width: mut
     mut reader = csv.new()
     mut key = Key { data: [FIELD]u8 { repeat 0 }, size: 0 }
     while true {
-        let n = try io.read(input, mut block[0..])
+        let n = try read_block(input, width.delimiter, mut block[0..])
         if n == 0 { break }
         for i in 0..n {
             let event = try csv.feed(mut reader, block[i], mut field[0..])
             if event.ready {
+                swap_delimiter(mut field[0..event.size], width.delimiter)
                 try accept(mut width, mut counts, mut key, field[0..event.size], event.last)
             }
         }
     }
     let final = try csv.finish(mut reader)
-    if final.ready { try accept(mut width, mut counts, mut key, field[0..final.size], final.last) }
+    if final.ready {
+        swap_delimiter(mut field[0..final.size], width.delimiter)
+        try accept(mut width, mut counts, mut key, field[0..final.size], final.last)
+    }
 }
 
 // Two quotes per input byte, two surrounding quotes, a comma, 20 digits and CRLF.
