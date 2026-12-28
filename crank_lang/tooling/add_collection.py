@@ -278,8 +278,12 @@ def _snapshot_target(name, kind, origin, update):
     cache = project / f".crank-{kind}"
     root = cache / name
     for part in (cache, root):
-        if part.is_symlink() or (part.exists() and part.resolve() != part):
+        exists = part.exists()
+        if part.is_symlink() or (exists and part.resolve() != part):
             raise ValueError("linked cache directory")
+        # A preview stages elsewhere, so it never calls mkdir at the destination.
+        if exists and not part.is_dir():
+            raise ValueError(f"{part.relative_to(project).as_posix()} must be a directory")
     pin = lockfile.read_lock(lock).get(name) if lock.exists() else None
     if pin:
         if not (pin["origin"] or "").startswith(kind + "+") or pin["path"] != root.relative_to(project).as_posix():
