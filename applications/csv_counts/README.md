@@ -2,7 +2,7 @@
 
 Pipe a headerless CSV stream into `csv_counts`. Each output row gives a key and
 its record count, ordered by the decoded UTF-8 bytes of the key. Keys are
-case-sensitive. Empty keys count, and a header would count as data.
+case-sensitive. Empty keys count. Unless you pass `--header`, a header counts as data.
 
 ```sh
 ./crank build applications/csv_counts/main.crk --target native -o outputs/csv_counts
@@ -39,6 +39,34 @@ An empty field counts as a key. A missing column fails the record
 with a message such as `record 2 field 3: selected column missing`.
 When both checks fail, the record width diagnostic takes priority.
 
+## Choose a column by name
+
+Use `--header NAME` to look up a column in the first CSV record, then
+count values from that column in the remaining records. For example,
+the quoted heading below contains a comma.
+
+```sh
+printf 'id,"city,name"\r\n1,east\r\n2,west\r\n3,east' |
+    outputs/csv_counts/program --header 'city,name' --fields 0
+```
+
+```text
+east,2
+west,1
+```
+
+Supply a nonempty UTF-8 name of at most 256 bytes. Matching compares
+decoded bytes exactly, including case and spaces. Every heading must be
+valid UTF-8 and fit in 256 bytes. The selected name must appear exactly
+once. Other names may repeat. The decoder checks the complete header
+before reporting a missing or duplicate name.
+
+`--header` and `--column` are mutually exclusive. Either can appear
+before or after `--fields`. The width check includes the header, so
+`--fields 0` learns its width. Record numbering includes it too.
+An empty input fails because there is no header. A valid header
+without any data rows succeeds with empty output.
+
 ## Check the record width
 
 With no arguments, records can have different numbers of fields. Use
@@ -57,7 +85,7 @@ Record and field numbers start at one. The diagnostic identifies the first
 missing or extra field after the [CSV decoder](../../docs/reference/csv.md)
 finishes the record. A newline inside quotes belongs to the field. A blank
 line has one empty field and a trailing comma adds an empty field. The
-last record needs no newline. Empty input produces no output in every mode.
+last record needs no newline. Without `--header`, empty input succeeds with empty output.
 
 ## Merge earlier reports
 
@@ -84,9 +112,11 @@ The program reads at most 1 KiB at a time through the standard input grant.
 It checks the CSV grammar of every field and uses the selected field as a map key. Merge
 mode keeps a copy of the key in fixed scratch space until its count arrives.
 Width tracking requires no per-record allocation. By default each decoded field
-can occupy up to 256 bytes. With an explicit `--column`, even
-`--column 1`, only the selected field has this size limit. Other fields
-stream through the decoder without being stored. The map holds up to 1,024 distinct keys and a
+can occupy up to 256 bytes. With `--header` or an explicit `--column`, even
+`--column 1`, only the selected field in each data row has this size limit.
+Other data fields stream through the decoder without being stored.
+Header matching reuses the same field buffer and retains only a column number
+and a duplicate flag. The map holds up to 1,024 distinct keys and a
 64-bit unsigned count per key. A repeat at
 capacity still increments its count. The sort copies at most 256 KiB of key
 bytes and one offset pair and count per distinct key.
