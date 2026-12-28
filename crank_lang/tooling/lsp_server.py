@@ -1980,8 +1980,16 @@ class Server:
                 self.last_good.pop(entry, None)
                 first_factory = None
                 if typed and navigation and navigation[0] == entry and navigation[1] in changed:
+                    from functools import partial
                     from crank_lang.tooling.lsp_index import FirstEditStore
-                    first_factory = FirstEditStore
+                    sibling = next((store for store, _ in self.reference_stores.held.values()
+                                    if Path(navigation[1]) in store.modules), None)
+                    if sibling is None:
+                        # The edited open entry was checked first in this refresh.
+                        current = self.stores.held.get(navigation[1])
+                        if current and current[1] == self.stores.refresh:
+                            sibling = current[0]
+                    first_factory = partial(FirstEditStore, sibling=sibling)
                 self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening,
                                          first_factory=first_factory)
         self._publish_targets(targets)

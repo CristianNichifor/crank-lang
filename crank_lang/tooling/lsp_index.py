@@ -13,6 +13,7 @@ analysis:
 - Bodies are needed by refactorings, and the whole index by a rename: they never ask here.
 """
 from bisect import bisect_right
+from copy import copy
 import os
 from types import SimpleNamespace
 
@@ -221,6 +222,52 @@ class ReferenceStore(_CaptureStore):
 
 class FirstEditStore(_CaptureStore):
     """Observe only a navigated importer's first check. Later edits stay lazy."""
+
+    def __init__(self, entry, buffers, *, sibling=None):
+        super().__init__(entry, buffers)
+        self.sibling = sibling
+
+    def _start(self):
+        sibling, self.sibling = self.sibling, None
+        if (sibling is None or not sibling.modules_checked or len(sibling.modules) < 2
+                or self.entry.parent != sibling.entry.parent or self.entry in sibling.numbers
+                or len(sibling.files) != len(sibling.modules)):
+            return super()._start()
+
+        # Slot zero is the sibling's entry. Keep the other slot numbers
+        # and share the read-only interface trees, never the entry result.
+        # Each store advances its own dependency and index cursors.
+        paths = sibling.files[1:]
+        modules = {path: copy(sibling.modules[path]) for path in paths}
+        sound = {}
+        for path, module in modules.items():
+            if any(sibling.modules.get(dep) is not used or dep not in modules
+                   for dep, used in module.used.items()):
+                return super()._start()
+            module.used = {dep: modules[dep] for dep in module.used}
+            module.placed, module._digests, module._declarations = {}, {}, {}
+            module.files = [str(self.entry), *module.files[1:]]
+            if sibling.index is not None:
+                part = sibling.index.sound.get(str(path))
+                if part is not None and part.module is sibling.modules[path]:
+                    held = sound[str(path)] = copy(part)
+                    held.module = module
+        self.files.extend(paths)
+        self.numbers.update({path: number for number, path in enumerate(paths, 1)})
+        self.modules = modules
+        self.tasks = sibling.tasks.intersection(paths)
+        self.checked_names = sibling.checked_names
+        self.keeps_calls = sibling.keeps_calls
+        # Read all inputs, resolve imports and check pins as on every edit.
+        # ModuleStore discards modules on renamed identities, then checks
+        # source, target and transitive dependencies before each reuse.
+        super()._start()
+        if self.permissions != sibling.permissions or self.named != sibling.named:
+            self.modules.clear()
+        if self.modules and sound:
+            self.index = IndexStore()
+            self.index.sound = sound
+            self.index.texts = sibling.index.texts
 
     def check_resident(self):
         if self.turn:
