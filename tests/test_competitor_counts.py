@@ -172,7 +172,12 @@ class CompetitorCounts(unittest.TestCase):
             self.assertEqual(tuple(args[-2:]), case.args)
             self.assertEqual(stdin.read(), case.data)
             self.assertEqual({p.name: p.read_bytes() for p in cwd.iterdir()}, dict(case.files))
-            profile(args)
+            if args[0] == 'strace':
+                path = args[args.index('-o') + 1]
+                self.assertNotEqual(path.parent, cwd)
+                path.write_text('   calls syscall\n--------- --------\n   11 pread64\n   1 fsync\n--------- --------\n 12 total\n')
+            else:
+                profile(args)
             if update:
                 for name, content in case.final_files:
                     (cwd / name).write_bytes(content)
@@ -180,12 +185,23 @@ class CompetitorCounts(unittest.TestCase):
 
         with patch.object(counts.subprocess, 'run', side_effect=run) as execute:
             update = True
-            rows = counts.measure(self.root, self.manifest, 'small', 2)['kv']
+            rows = counts.measure(self.root, self.manifest, 'small', 2, trace_kv=True)['kv']
             self.assertEqual(tuple(rows), RELEASES)
-            self.assertEqual(execute.call_count, 2 * len(RELEASES))
+            self.assertEqual(execute.call_count, 3 * len(RELEASES))
+            for row in rows.values():
+                self.assertEqual(row['io_calls']['pread64'], 11)
+                self.assertEqual(row['io_calls']['fsync'], 1)
+                self.assertEqual(row['io_calls']['rename'], 0)
+            report = dict(system={}, workloads={'kv': rows}, size='small', samples=2, resource_samples=0)
+            self.assertIn('| blood | 0 | 11 |', counts.summary(report))
             update = False
             with self.assertRaisesRegex(ValueError, 'expected final files'):
-                counts.measure(self.root, self.manifest, 'small', 1)
+                counts.measure(self.root, self.manifest, 'small', 1, trace_kv=True)
+
+    def test_invalid_syscall_counts_do_not_pass_as_zero(self):
+        for text in ('', '1 fsync', '2 fsync\n1 total', '1 fsync\n1 fsync\n1 total', 'bad write', '0 total'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                counts.parse_calls(text)
 
     def test_unavailable_counts_cannot_be_confused_with_zero_or_partial_samples(self):
         launches = []

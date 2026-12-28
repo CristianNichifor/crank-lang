@@ -79,6 +79,47 @@ def count(program, case, directory, timeout=180):
     return metrics
 
 
+# Count calls separately. Timing a traced process would charge tracing overhead to the port.
+KV_CALLS = ('read', 'pread64', 'write', 'writev', 'open', 'openat', 'fsync', 'fdatasync', 'rename', 'renameat',
+            'renameat2')
+
+
+def parse_calls(text):
+    counts = dict.fromkeys(KV_CALLS, 0)
+    seen = set()
+    for line in text.splitlines():
+        fields = line.split()
+        if not fields or line.startswith('---') or fields == ['calls', 'syscall']:
+            continue
+        if len(fields) != 2 or not fields[0].isdigit() or fields[1] in seen:
+            raise ValueError(f'Invalid syscall summary row: {line}')
+        value, name = fields
+        if name not in counts and name != 'total':
+            raise ValueError(f'Unexpected syscall: {name}')
+        seen.add(name)
+        counts[name] = int(value)
+    total = counts.pop('total', None)
+    if not total or total != sum(counts.values()):
+        raise ValueError('Missing or inconsistent syscall total')
+    return counts
+
+
+def kv_calls(program, case, directory, timeout):
+    log = directory / 'calls'
+    log.unlink(missing_ok=True)
+    with staged(case, directory, program) as work, (directory / 'input').open('rb') as stdin:
+        result = subprocess.run(['strace', '-f', '-qq', '-c', '-U', 'calls,name', '-e', 'trace=' + ','.join(KV_CALLS),
+                                 '-o', log, '--', program, *case.args],
+                                cwd=work, stdin=stdin, env={**os.environ, 'LC_ALL': 'C', 'GOMAXPROCS': '1'},
+                                capture_output=True, timeout=timeout)
+        if result.returncode and result.stderr.startswith(b'strace:') and (not log.exists() or not log.stat().st_size):
+            raise Unavailable(result.stderr.decode(errors='replace')[:240])
+        bp.check_outcome(case, result.returncode, result.stdout, str(program))
+        if case.stderr is not None and result.stderr != case.stderr:
+            raise ValueError(f'{program}/{case.name}: unexpected stderr {result.stderr[:400]!r}')
+    return parse_calls(log.read_text())
+
+
 def resource_sample(program, case, directory, timeout):
     from tools.bench import competitor_resources
 
@@ -104,7 +145,7 @@ def collect(action, program, case, directory, samples, timeout):
         return [], str(error) or type(error).__name__
 
 
-def measure(root, manifest, size, samples, *, resources=False, resource_samples=3, require_seven=False, timeout=180):
+def measure(root, manifest, size, samples, *, trace_kv=False, resources=False, resource_samples=3, require_seven=False, timeout=180):
     if not manifest['complete'] or not manifest['workloads']:
         raise ValueError('Run validation to completion before measuring')
     system = manifest['system']
@@ -137,6 +178,9 @@ def measure(root, manifest, size, samples, *, resources=False, resource_samples=
                         values, reason = collect(resource_sample, program, case, work, resource_samples, timeout)
                         result = {'unavailable': reason} if reason else {'samples': values, 'medians': medians(values)}
                         row.setdefault('resources', {})[s] = result
+                    if trace_kv and name == 'kv' and s == size:
+                        calls, reason = collect(kv_calls, program, case, work, 1, timeout)
+                        row['io_calls'] = {'unavailable': reason} if reason else calls[0]
                     if s == size:
                         profiles, reason = collect(count, program, case, work, samples, timeout)
                         instructions = [p['instructions'] for p in profiles]
@@ -194,6 +238,18 @@ def summary(report):
                         lines.append(prefix + ' unavailable |' + ' — |' * (len(fields) - 1))
                     else:
                         lines.append(prefix + ''.join(f" {data['medians'][k]:,} |" for k in fields))
+    kv = report['workloads'].get('kv', {})
+    if any('io_calls' in row for row in kv.values()):
+        lines.extend(['', f"### KV batch · {report['size']} · selected I/O calls", '',
+                      'One separate strace run per release, including startup, standard streams, all threads and '
+                      'failed calls. Counts do not establish crash durability or explain elapsed time on their own.', '',
+                      '| Release | ' + ' | '.join(KV_CALLS) + ' |', '|---|' + '---:|' * len(KV_CALLS)])
+        for key, row in kv.items():
+            calls = row['io_calls']
+            if 'unavailable' in calls:
+                unavailable.append(f"kv/{key} syscall counts — {calls['unavailable']}")
+            else:
+                lines.append(f'| {key} | ' + ' | '.join(f'{calls[k]:,}' for k in KV_CALLS) + ' |')
     if unavailable:
         lines.extend(['', '### Unavailable measurements', '', *(f'- {item}' for item in unavailable)])
     return '\n'.join(lines) + '\n'
@@ -204,6 +260,7 @@ def main():
     parser.add_argument('directory', type=Path)
     parser.add_argument('--size', choices=bp.SIZES, default='medium', help='Cachegrind input size')
     parser.add_argument('--samples', type=int, choices=range(1, 10), default=3)
+    parser.add_argument('--trace-kv', action='store_true', help='Count KV I/O calls at the Cachegrind input size')
     parser.add_argument('--resources', action='store_true', help='Collect separate native wait4 samples for all sizes')
     parser.add_argument('--resource-samples', type=int, choices=range(1, 10), default=3)
     parser.add_argument('--timeout', type=int, default=180, help='Seconds per invocation')
@@ -218,7 +275,8 @@ def main():
         version = subprocess.check_output(['valgrind', '--version'], text=True, timeout=10).strip()
     except (OSError, subprocess.SubprocessError):
         version = None
-    rows = measure(args.directory, manifest, args.size, args.samples, resources=args.resources,
+    rows = measure(args.directory, manifest, args.size, args.samples, trace_kv=args.trace_kv,
+                   resources=args.resources,
                    resource_samples=args.resource_samples, require_seven=args.require_seven, timeout=args.timeout)
     sizes = bp.SIZES if args.resources else (args.size,)
     inputs = {name: {s: manifest['inputs'][name][s] for s in sizes} for name in rows}
