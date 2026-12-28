@@ -11,8 +11,7 @@ Status: partly built.
 The owner approved an experimental native macOS adapter. Keep the public
 API, launcher options and single-threaded model of [S1 and S2](large-servers-design.md#13-what-was-built-and-what-differs).
 The first question is whether applications observe the same behavior on
-both systems. A separate follow-up must measure macOS load, resource
-limits and shutdown behavior before making a capacity claim.
+both systems. The [loopback results](#capacity-follow-up) cover one workload on two runners.
 
 Use the existing stop flag and a dedicated nonblocking pipe. Budget two
 descriptors for the pipe. A queue-native wakeup would need a separate
@@ -72,11 +71,26 @@ macOS shards and Linux correctness.
 
 ## Capacity follow-up
 
-Repeat the Linux 5,000-client workload on macOS and measure idle CPU,
-memory, fairness and stop latency. Test a full 10,000-place table separately.
-If the host cannot run either case, record the limiting resource and the
-largest completed case for review. Keep S3 experimental while capacity,
-fairness or teardown remains unresolved.
+The [paired host run](https://github.com/CristianNichifor/crank-lang/actions/runs/52198768572)
+tested commit `3c82d7d4c` on 2026-12-28. The two hosts each passed all
+three stages using the local lines fixture. Peak RSS covers the child
+server. Stop time includes draining a pending reply and closing clients.
+
+| Host | Occupied | Replaced | Maximum turns to progress | Peak RSS (MiB) | Stop (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linux | 1,000 | 334 | 17 | 59.3 | 22.6 |
+| macOS | 1,000 | 334 | 17 | 33.8 | 14.9 |
+| Linux | 5,000 | 1,667 | 80 | 59.5 | 95.8 |
+| macOS | 5,000 | 1,667 | 80 | 34.7 | 50.5 |
+| Linux | 10,000 | 3,334 | 158 | 59.5 | 173.9 |
+| macOS | 10,000 | 3,334 | 158 | 35.8 | 287.0 |
+
+The descriptor soft limits were 65,536 on Linux and 10,240 on macOS.
+No CPU time increment was observable during the two-second idle intervals
+at the resolution of the host tools. Each row represents one loopback run.
+The two machines differ. These results establish occupancy and progress on
+the tested hosts only. Keep S3 experimental pending sustained application
+workloads and repeated measurements of tail latency.
 
 Windows S5, multiprocessing, channels, shared mutation, TLS and changes
 to `core:listener` need separate decisions.

@@ -315,6 +315,12 @@ declared `using IO`. `host.files` is a `DirectoryAccess` for the working directo
 files opened through `core:dir` are `FileAccess`s, which are `MustConsume`
 (`defer fs.discard(move file)` right after opening, or `try fs.close(move file)`).
 
+Use `try fs.read(mut file, mut data)` to advance the cursor or
+`try fs.read_at(mut file, mut data, offset)` to leave it in place.
+Both return a byte count and require exclusive access to the file and
+destination. The byte offset is a `u64`. To require a full buffer, use
+`fs.read_exact` or `fs.read_exact_at` with the same argument order.
+
 ```crk test
 import "core:io"
 
