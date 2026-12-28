@@ -855,20 +855,26 @@ class ServiceTests(unittest.TestCase):
     def test_clients_that_are_gone_leave_no_memory_behind(self):
         """Their places stay empty; each group alone fits into the budget."""
         body = b'"%s"' % (b"w" * 65534)
-        with self.staying(self.tight, 200) as (child, port), crowd(self, port, 1) as [small], crowd(self, port, 180) as peers:
+        with self.staying(self.tight, 200) as (child, port), crowd(self, port, 1) as [small]:
             small.sendall(GET % b"/health")
             read_answer(small)
-            before, descriptors = self.peak(child), lambda: len(list(Path(f"/proc/{child.pid}/fd").iterdir()))
-            for at in range(0, len(peers), 6):
-                group, there = peers[at:at + 6], descriptors()
-                for peer in group: peer.sendall(put("w", body)[:-1])
-                # The service has read all that they wrote.
-                until(lambda: all(unsent(peer) == 0 for peer in group))
-                small.sendall(GET % b"/health")
-                read_answer(small)
-                self.assertEqual(select.select(group, [], [], 0)[0], [])
-                for peer in group: reset(peer)
-                until(lambda: descriptors() == there - len(group))
+            baseline = descriptors(child)
+            with crowd(self, port, 180) as peers:
+                # A completed connect can still be in the listener backlog.
+                # Count releases only after the service has accepted every peer.
+                until(lambda: descriptors(child) == baseline + len(peers))
+                before = self.peak(child)
+                for at in range(0, len(peers), 6):
+                    group = peers[at:at + 6]
+                    for peer in group: peer.sendall(put("w", body)[:-1])
+                    # The service has read all that they wrote.
+                    until(lambda: all(unsent(peer) == 0 for peer in group))
+                    small.sendall(GET % b"/health")
+                    read_answer(small)
+                    self.assertEqual(select.select(group, [], [], 0)[0], [])
+                    for peer in group: reset(peer)
+                    remaining = len(peers) - at - len(group)
+                    until(lambda: descriptors(child) == baseline + remaining)
             self.assertLess(self.peak(child) - before, 4 * WAITING // 1024)
 
     def test_a_client_that_needs_too_much_memory_ends_alone(self):
