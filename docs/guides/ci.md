@@ -24,9 +24,12 @@ behind them.
   times in `scripts/unit_times.json`. A module stays on one shard, since every
   further shard builds the module's fixtures again; only one longer than a
   quarter of a shard is divided into its classes, and those into their tests.
-  `test_http_service.ServiceTests` stays together even above that threshold.
-  Its class setup builds six executables. [PR #428](https://github.com/CristianNichifor/crank-lang/actions/runs/52328201968)
-  spread its 32 tests across 22 shards per architecture, repeating that setup.
+  The classes in `SHARED_FIXTURES` stay together even above that threshold.
+  Each builds its programs once per architecture. [PR #428](https://github.com/CristianNichifor/crank-lang/actions/runs/52328201968)
+  spread the HTTP service tests across 22 shards per architecture, each building
+  six executables. [PR #429](https://github.com/CristianNichifor/crank-lang/actions/runs/52336275497)
+  ran that fixture on one shard. Each of the other eight classes now grouped
+  this way previously ran on four to eighteen shards per architecture.
   Every job and the aggregate compute the same division from the same checkout,
   and stale or missing times make shards uneven, never incomplete.
   Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest
@@ -251,17 +254,21 @@ drawing conclusions about coverage. This covers Linux x86-64 and AArch64,
 the two macOS shards and the full Windows x86-64 workflow. The separate
 Windows ARM64 probe and any release qualification remain outside its scope.
 
-The `installed_tools` section reports two [relocation tests](../../tests/test_local_install.py)
-separately for Linux x64, Linux arm64, macOS and Windows. Each entry lists
-the Actions job IDs and any exclusion reasons. The single-file test builds
-outside the checkout, edits the source and restores it. The workspace test
-rebuilds two members after a same-length edit to an import and its reversal.
+The `installed_tools` section lists job IDs and exclusion reasons per test
+on Linux x64, Linux arm64, macOS and Windows. The [installation tests](../../tests/test_local_install.py)
+exercise the relocated compiler, workspace members, diagnostic pages and
+migration walkthrough. The [package tests](../../tests/test_package_client.py)
+cover offline registry updates, local dependency changes and import repair.
+The repair test edits a native consumer, verifies that a failed build keeps
+the previous executable usable, then rebuilds and runs the repaired program.
 
-Only `passed` establishes coverage. A skipped case or subtest appears as
-`skipped` with its reasons and can coexist with `ok: true`. Record that
-limitation when publishing results. An `absent` or `duplicate` result
-fails verification. Other installation tests, including the optional Wasm
-debugger check, retain their own exclusions in the job reports.
+Check `installed_tools_complete` before claiming coverage across all four
+hosts. It requires a valid report and exactly one passing result for each
+listed test on each host. A skipped case or subtest appears as `skipped`
+with its reasons and can coexist with `ok: true`. Record that limitation
+when publishing results. An `absent` or `duplicate` result fails verification.
+Other installation tests, including the optional Wasm debugger check,
+retain their own exclusions in the job reports.
 
 ## Native server contract
 
