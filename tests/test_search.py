@@ -25,7 +25,7 @@ BACKENDS = ("clang", "direct")
 PROGRAM = "program.exe" if sys.platform == "win32" else "program"
 CALLS = {"fd_write", "fd_read", "fd_readdir", "path_open", "path_filestat_get", "fd_filestat_get", "fd_prestat_get",
          "fd_prestat_dir_name", "fd_close", "args_get", "args_sizes_get", "proc_exit"}
-USAGE = "search: usage: search [--count | --files-with-matches] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]\n"
+USAGE = "search: usage: search [--count | --files-with-matches | --quiet] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]\n"
 
 
 def crank(*arguments, cwd=ROOT):
@@ -99,6 +99,18 @@ class SearchTests(unittest.TestCase):
             self.assert_answer(root, ["-l", "-m", "0", "hit"], 1, "", "")
             self.assert_answer(root, ["-c", "-l", "hit"], 2, "", USAGE)
 
+    def check_quiet_status_and_filters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "log.txt").write_bytes(b"hit\nhit")
+            (root / "binary").write_bytes(b"hit\n\0")
+            self.assert_answer(root, ["--quiet", "hit"], 0, "", "")
+            self.assert_answer(root, ["hit", "-q", "log.txt"], 0, "", "")
+            self.assert_answer(root, ["-q", "-n", "binary", "hit"], 1, "", "")
+            self.assert_answer(root, ["-q", "absent"], 1, "", "")
+            self.assert_answer(root, ["-q", "-m", "0", "hit"], 1, "", "")
+            self.assert_answer(root, ["-l", "-q", "hit"], 2, "", USAGE)
+
     def check_list_handles_split_match_and_later_binary_chunk(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -107,6 +119,9 @@ class SearchTests(unittest.TestCase):
             (root / "binary").write_bytes(b"needle" + b"x" * 131072 + b"\0")
             (root / "partial").write_bytes(b"x" * 65534 + b"ne\nedle")
             self.assert_answer(root, ["-l", "needle"], 0, "crossing\nlater\n", "", interpreted=False)
+
+            self.assert_answer(root, ["-q", "needle", "binary"], 1, "", "", interpreted=False)
+            self.assert_answer(root, ["-q", "needle", "crossing"], 0, "", "", interpreted=False)
 
     def test_max_count_resets_per_file_and_checks_the_binary_tail(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -124,6 +139,7 @@ class SearchTests(unittest.TestCase):
         # Keep directory-backed Wasm cases in the probe run with the Windows
         # and macOS Node directory adapter.
         self.check_files_with_matches_preserves_order_filters_and_limits()
+        self.check_quiet_status_and_filters()
         self.check_list_handles_split_match_and_later_binary_chunk()
 
     @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires unprivileged POSIX permission checks")
@@ -146,6 +162,7 @@ class SearchTests(unittest.TestCase):
             closed, odd, shut = "search: closed.txt: permission denied\n", "search: na:me: invalid path\n", "search: shut: permission denied\n"
             lines = ["a.txt:2:1: text text\r\n", "a.txt:3:6: last text\n", f"deep/long:1:701: {'-' * 700}étext\n"]
             self.assert_answer(root, ["-n", "*.txt", "text"], 2, "".join(lines[:2]), closed + shut)
+            self.assert_answer(root, ["-q", "text"], 2, "", closed + odd + shut)
             self.assert_answer(root, ["-l", "text"], 2, "a.txt\ndeep/long\n", closed + odd + shut)
             self.assert_answer(root, ["-c", "text"], 2, "a.txt:2\ndeep/long:201\n", closed + odd + shut)
             self.assert_answer(root, ["--", "-- text"], 2, "".join(f"deep/long:{n}:1: -- text\n" for n in range(2, 202)),

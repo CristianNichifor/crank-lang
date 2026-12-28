@@ -128,7 +128,7 @@ type Totals { lines: u64, unread: u64 }
 fn window(wanted: options.Options) -> mem.Error!Buffer(u8) {
     mut space = system_allocator()
     mut size: usize = 0
-    if wanted.files_only {
+    if wanted.files_only or wanted.quiet {
         size = HELD_BYTES
         if wanted.text.len > size / 2 { size = 2 * wanted.text.len }
     }
@@ -162,11 +162,12 @@ fn unread(host: ref core_host.Host, output: mut Output, folder: []u8, file: []u8
 
 fn search_open(host: ref core_host.Host, output: mut Output, wanted: options.Options, folder: []u8, file: []u8,
     input: mut core_host.FileAccess, block: mut []u8) -> Failure!Totals {
-    if wanted.files_only {
+    if wanted.files_only or wanted.quiet {
         let found = has_match(mut input, wanted, mut block) catch |why| {
             return unread(host, mut output, folder, file, error_message(why))
         }
         if !found { return Totals { lines: 0, unread: 0 } }
+        if wanted.quiet { return Totals { lines: 1, unread: 0 } }
         try say_file(mut output, folder, file)
         try add(mut output, "\n")
         if output.held.len >= HELD_BYTES { try flush(host, mut output) }

@@ -23,7 +23,7 @@ log/tuesday.csv:1:6: time,pump,bar
 ## Usage
 
 ```text
-search [--count | --files-with-matches] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]
+search [--count | --files-with-matches | --quiet] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]
 ```
 
 | Argument | Meaning |
@@ -32,6 +32,7 @@ search [--count | --files-with-matches] [--max-count N] [--name PATTERN] TEXT [F
 | `FOLDER or FILE` | where to look, any path of the system, such as `../other` or `/etc/hosts`; without it the working directory |
 | `--count`, `-c` | print `file:lines` for each file with the text, not the lines |
 | `--files-with-matches`, `-l` | print each matching path once, one per line |
+| `--quiet`, `-q` | suppress standard output and report the result by exit status |
 | `--max-count N`, `-m N` | show or count at most the first N matching lines in each file |
 | `--name PATTERN`, `-n PATTERN` | only files whose name fits: `*` is any characters, `?` one |
 | `--` | what follows is the text, also when it starts with `-` |
@@ -47,7 +48,13 @@ a 64 KiB input buffer, enlarged to twice the search text length for
 queries longer than 32 KiB. It keeps enough bytes between reads to
 find a match across a chunk boundary. It checks the rest of the file for NUL bytes before
 printing the path. A positive `--max-count` still yields one path per
-matching file. Use either `--files-with-matches` or `--count` in one search.
+matching file. Choose at most one of `--files-with-matches`,
+`--count` and `--quiet`.
+
+For scripts, `search -q -n "*.txt" pump` in the sample folder exits with
+status 0 and prints nothing. Quiet mode uses the same bounded buffer as
+`-l`. It continues through the remaining files after a match so that read
+errors still appear on standard error and give status 2.
 
 For example, `search -c -m 2 pump` prints a count of 1 or 2 for each file
 that contains `pump`. The limit resets at each file. A line with several
