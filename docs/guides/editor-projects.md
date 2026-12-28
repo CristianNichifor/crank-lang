@@ -98,6 +98,12 @@ line ending in a pinned module or a redirected symlink even if the client
 missed the notification. Keep file watching enabled to refresh open entries
 and detect permission changes.
 
+On the first edit, the server can reuse syntax it parsed when opening the
+project. Each module check and navigation index receives its own copy for
+the same path and source text. The server still resolves imports and
+checks the bytes of pinned files. If the text changes or the syntax has
+left the cache, it parses the current text.
+
 After an edit to an open declaration, Find References can reuse checked
 modules for one unopened importer. It rechecks the importer against the
 current buffers and disk files on each request. When the module index

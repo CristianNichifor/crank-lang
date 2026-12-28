@@ -53,6 +53,9 @@ class Checked:
 
 class ModuleStore:
     unit_type = ModuleUnit
+    # Optional source of private syntax trees. A hit also replays the
+    # parser's task marker for this file. Imports are always resolved anew.
+    parse_cache = None
     keep_lowered = None  # program_join.Keeping: then each module keeps its lowered program, to be joined
 
     def __init__(self, entry):
@@ -231,7 +234,9 @@ class ModuleStore:
         self.tasks.discard(path)
         before, _TASK_FORMS_PARSED[0] = _TASK_FORMS_PARSED[0], False
         try:
-            program = _parse_module(path, self.sources[path])
+            program = None if self.parse_cache is None else self.parse_cache.for_store(path, self.texts[path])
+            if program is None:
+                program = _parse_module(path, self.sources[path])
             if _TASK_FORMS_PARSED[0]: self.tasks.add(path)
         finally: _TASK_FORMS_PARSED[0] = _TASK_FORMS_PARSED[0] or before
         return program

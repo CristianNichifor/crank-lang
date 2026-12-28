@@ -78,6 +78,12 @@ class NavigationProfileTests(unittest.TestCase):
                                 first_scan["discovery_ms"] + first_scan["whole_check_ms"])
         self.assertEqual(report["unchanged"]["references"]["discoveries"], 0)
         self.assertEqual(len(report["repeated_valid_edits"]), 2)
+        first_edit, *later = report["edit_notifications"]
+        self.assertEqual(len(later), 2)
+        self.assertGreater(first_edit["parse_reuse"]["store_hits"], 0)
+        self.assertGreater(report["first_valid_edit"]["definition"]["parse_reuse"]["store_hits"], 0)
+        self.assertGreater(report["first_valid_edit"]["references"]["parse_reuse"]["store_hits"], 0)
+        self.assertGreater(later[0]["parse_reuse"]["store_misses"], 0)
         unchanged = [report["unchanged"], *report["repeated_unchanged"]]
         self.assertEqual(len(unchanged), 5)
         for request, summary in report["unchanged_summary"].items():
@@ -131,6 +137,8 @@ class NavigationProfileTests(unittest.TestCase):
             for request in sample:
                 self.assertEqual(sample[request]["locations"], report["repeated_valid_edits"][-1][request]["locations"])
         table = markdown({"toy": report})
+        self.assertIn("Syntax hits / misses", table)
+        self.assertIn(f"| toy | 1 | {first_edit['total_ms']:.3f} |", table)
         self.assertIn("| toy | open dependency |", table)
         self.assertIn("| toy | first definition |", table)
         self.assertIn("| toy | first references |", table)
