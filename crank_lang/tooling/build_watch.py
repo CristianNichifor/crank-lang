@@ -84,8 +84,8 @@ class BuildFiles(Files):
         with TextIOWrapper(BytesIO(raw)) as stream:
             return stream.read()
 
-    def changed(self, read=False, *, verify=()):
-        found = super().changed(read, verify=verify)
+    def changed(self, read=False, *, verify=(), during=False):
+        found = super().changed(read, verify=verify, during=during)
         current = _compiler()
         if current != self.compiler:
             path = (current or self.compiler)[0]
@@ -161,8 +161,8 @@ class Rounds(Watch):
     def changed_during_round(self):
         # Foreign inputs force ordinary lowering. An equal stamp can still
         # hide a replacement between staging a link input and publication.
-        self.files.doubt()
-        return self.files.changed(read=self.used_incremental or self.foreign_inputs, verify=self.files.runtime)
+        return self.files.changed(read=self.used_incremental or self.foreign_inputs,
+                                  verify=self.files.runtime, during=True)
 
     def _included(self, headers):
         """What the headers include, system headers left out. While Clang cannot tell, what it said last."""

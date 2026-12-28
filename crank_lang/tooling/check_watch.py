@@ -93,11 +93,15 @@ class Files:
         for path, (seen, held) in self.held.items():
             if held is not None and held[0] == "file" and stamp(path) != seen: self.held[path] = UNKNOWN_STAMP, ("unknown",)
 
-    def changed(self, read=False, *, verify=()):
-        """{path: (stamp, content)} of what is no longer as it was. Reread verify paths even at equal stamps, or all paths with read."""
+    def changed(self, read=False, *, verify=(), during=False):
+        """Return the stamp and content of changed paths. Reread verify paths even at equal stamps, or all paths with read."""
         found = {}
         for path, held in self.held.items():
             seen = stamp(path)
+            if during and seen != held[0] and held[1] is not None and held[1][0] == "file":
+                # Native builds can check the stamp and verify the bytes in
+                # one pass. Keep the doubt across polls even on a reversal.
+                self.held[path] = held = UNKNOWN_STAMP, ("unknown",)
             if seen == held[0] and (seen is None or not read and path not in verify): continue
             now = seen, content(path, seen)
             if now[1] != held[1] or self.any_save and seen != held[0] and now[1][0] == "file": found[path] = now
@@ -127,9 +131,10 @@ class Watch:
         except WholeProgram: return None, store
         return None if found.warnings is None else found, store
 
-    def settle(self, read=False):
+    def settle(self, read=False, *, last=None):
         """Wait until the changed files stay as they are; the paths that then differ from what was checked."""
-        last, quiet = self.files.changed(read), 0
+        if last is None: last = self.files.changed(read)
+        quiet = 0
         for _ in range(SETTLES):
             if not last: break
             self.sleep(SETTLE)
@@ -150,8 +155,11 @@ class Watch:
             if not (moved := self.files.changed(read)): continue
             # Renaming crank.toml to Crank.toml changes its folder. Where case does not matter, the file
             # keeps its stamp, and only reading it shows the new name in the same answer.
-            read = read or any(seen is not None and S_ISDIR(seen[0]) for seen, _ in moved.values())
-            if found := self.settle(read): return found
+            # Reuse the triggering poll as the first observation only
+            # when it already used the read mode required for settling.
+            if not read and any(seen is not None and S_ISDIR(seen[0]) for seen, _ in moved.values()):
+                read, moved = True, None
+            if found := self.settle(read, last=moved): return found
 
     def changed_during_round(self, *, read=False):
         self.files.doubt()
