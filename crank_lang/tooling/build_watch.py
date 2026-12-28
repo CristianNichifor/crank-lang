@@ -12,6 +12,7 @@ from io import BytesIO, TextIOWrapper
 import os
 from pathlib import Path
 import shutil
+from stat import S_ISREG
 import subprocess
 import sys
 
@@ -48,6 +49,31 @@ class BuildFiles(Files):
 
     compiler = None
     runtime = ()
+    pending = None
+
+    def observe(self, path, seen):
+        # The module store will read and hash each selected source even at
+        # equal stamps. Avoid a read here when the name is already canonical.
+        # Keep the original observation for aliases and non-source inputs.
+        if (self.pending is not None and seen is not None and S_ISREG(seen[0])
+                and path.endswith(".crk") and os.path.realpath(path) == path):
+            self.pending.append(path)
+            return None
+        return super().observe(path, seen)
+
+    def finish_sources(self, digests):
+        # An unsuccessful join falls back to the ordinary compiler. Take
+        # observations before it starts, including unselected candidate files.
+        pending, self.pending = self.pending, None
+        for path in pending:
+            if path not in digests:
+                seen, _ = self.held[path]
+                self.held[path] = seen, super().observe(path, seen)
+        # Compare with what the store consumed, including when a previous
+        # round had identical stamps but different bytes.
+        for path, digest in digests.items():
+            seen, _ = self.held[path]
+            self.held[path] = seen or UNKNOWN_STAMP, ("file", path, bytes.fromhex(digest.removeprefix("sha256:")))
 
     def __enter__(self):
         self.compiler = _compiler()
@@ -137,12 +163,18 @@ class Rounds(Watch):
         store = self.store
         if store is None or store.entry != entry or store.crowded():
             store = self.store = module_c.keep(program_join.keep(ModuleStore(entry), include_tests=False))
+        self.files.pending = []
+        digests = {}
         try:
             checked = program_join.check_program(store)
             ir = program_join.lowered_program(store)
+            if ir is not None and ir.exports: ir = None
+            if ir is not None: digests = store.digests
         except (WholeProgram, OSError, UnicodeError):
             ir = None
-        if ir is None or ir.exports:
+        finally:
+            self.files.finish_sources(digests)
+        if ir is None:
             self.store = None
             return None
         store.keep_reached()
@@ -150,11 +182,6 @@ class Rounds(Watch):
         ir.source_inputs = {str(path): text for path, text in store.sources.items()}
         ir.source_byte_digests = store.digests
         ir.lock_sha256 = store.lock_sha256
-        # Compare with what the store consumed as well as asking whether a stamp changed.
-        # The store reads all source bytes even if an editor preserves timestamps and size.
-        for path, digest in store.digests.items():
-            seen, _ = self.files.held[path]
-            self.files.held[path] = seen, ("file", path, bytes.fromhex(digest.removeprefix("sha256:")))
         self.used_incremental = True
         return ir
 

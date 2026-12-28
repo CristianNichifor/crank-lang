@@ -627,6 +627,32 @@ test "columns count characters and lines count line feeds" {
     assert_equal(found[1].column, 2)
 }
 
+test "only JSON whitespace can extend a run of line feeds" {
+    // Two scalar bytes, a full word, then a different byte in the next word.
+    // Leave another complete word behind it to catch skipping past a stop.
+    for code in 0..256 {
+        let byte = code as u8
+        let at = 10 + code % 8
+        mut data = [26]u8 { repeat 10 }
+        data[at] = byte
+        mut c = try syntax.cursor(data)
+        syntax.skip_space(mut c)
+        if byte == 10 {
+            assert_equal(c.pos, 26)
+            assert_equal(c.line, 27)
+            assert_equal(c.line_start, 26)
+        } else if byte == 9 or byte == 13 or byte == 32 {
+            assert_equal(c.pos, 26)
+            assert_equal(c.line, 26)
+            assert_equal(c.line_start, 26)
+        } else {
+            assert_equal(c.pos, at)
+            assert_equal(c.line, at as u64 + 1)
+            assert_equal(c.line_start, at)
+        }
+    }
+}
+
 test "columns can repeat and move back over multibyte text" {
     mut c = try syntax.cursor("aé\t😀z")
     assert_equal(syntax.column(mut c, 8), 5)

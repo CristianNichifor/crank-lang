@@ -1,9 +1,13 @@
 """Small input and validation fixtures for the native watch benchmark."""
 from dataclasses import replace
+import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from tools.bench import benchmark_build_watch as bench
 from tools.bench.benchmark_build_watch import ARMS, FORMAT, Snapshot, check_parity, compare_saves, edit_source
 from tools.bench.benchmark_scalability import generate_workload
 
@@ -21,6 +25,67 @@ class BuildWatchBenchmarkTests(unittest.TestCase):
                        dict(samples=candidate["samples"][::-1])):
             with self.assertRaises(ValueError):
                 compare_saves(base, candidate | change)
+
+    def test_receipt_must_describe_all_real_inputs_and_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "out"
+            output.mkdir()
+            source = root / "main.crk"
+            runtime = root / "c_runtime.h"
+            source.write_bytes(b"source")
+            runtime.write_bytes(b"runtime")
+            names = (*bench.ARTIFACTS, "module.ir.json", bench.host_target().program_name)
+            for name in names:
+                (output / name).write_bytes(name.encode())
+            inputs = {"main.crk": bench.digest_file(source), "runtime:c_runtime.h": bench.digest_file(runtime)}
+            facts = dict(format=bench.build_facts.FORMAT, compiler="fixture", compiler_sha256="0" * 64,
+                         host="test", target="test", locked=False, lock_sha256=None, inputs=inputs,
+                         outputs={name: bench.digest_file(output / name) for name in names})
+            (output / "build.json").write_text(json.dumps(facts))
+            self.assertEqual(bench.checked_facts(output, root, [runtime]), facts)
+            for path in (source, runtime, output / "module.ir.json", output / names[-1]):
+                with self.subTest(path=path):
+                    saved = path.read_bytes()
+                    path.write_bytes(b"changed")
+                    with self.assertRaisesRegex(ValueError, path.name):
+                        bench.checked_facts(output, root, [runtime])
+                    path.write_bytes(saved)
+            with self.assertRaisesRegex(ValueError, "c_runtime.h"):
+                bench.checked_facts(output, root, [])
+
+    def test_rejection_checks_diagnostics_publication_and_prior_program(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            receipt = output / ".native-cache" / "build.json"
+            receipt.parent.mkdir()
+            receipt.write_bytes(b"first")
+            entry = output / "main.crk"
+            arm = bench.Arm(entry, output, incremental=True, facts=True)
+            arm.process = SimpleNamespace(returncode=0, stdout=b"ok", stderr=b"")
+
+            def reject(number, changed):
+                self.assertEqual(changed, {str(entry)})
+                arm.watch.publish(number, [], 1, 1, "", "error[E108]")
+
+            with (patch.object(arm.watch, "round", side_effect=reject),
+                  patch.object(bench.subprocess, "run", return_value=arm.process) as run):
+                self.assertEqual(arm.reject(2, entry), (1, "", "error[E108]"))
+                run.return_value = SimpleNamespace(returncode=0, stdout=b"wrong", stderr=b"")
+                with self.assertRaisesRegex(ValueError, "runnable program"):
+                    arm.reject(2, entry)
+
+            def damaged(number, changed):
+                receipt.write_bytes(b"replaced")
+                reject(number, changed)
+
+            with patch.object(arm.watch, "round", side_effect=damaged):
+                with self.assertRaisesRegex(ValueError, "object receipt"):
+                    arm.reject(2, entry)
+            with patch.object(arm.watch, "round", side_effect=lambda *args: arm.watch.publish(
+                    2, [], 1, 1, "", "error[E101]")):
+                with self.assertRaisesRegex(ValueError, "argument-count"):
+                    arm.reject(2, entry)
 
     def test_edit_changes_only_one_worker_return(self):
         with tempfile.TemporaryDirectory() as directory:

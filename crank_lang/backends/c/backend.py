@@ -5023,6 +5023,7 @@ void crank_run_guarded(void (*test)(void)) {
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
         if self.concurrent:
+            self.note_runtime("c_arena_slots_runtime.h")
             header = c_concurrent.concurrent_runtime(header, self.memory_limit is not None)
         if self.trap_hook:
             header = with_trap_hook(header)
@@ -6268,7 +6269,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # two of them link into one program.
         # Coverage probes share a translation-unit-local pointer set by the test child.
         whole = native_artifact == "static" or (optimize and native_lto == "none") or emitter.native_lines is not None
-        watch = stack_watch_source() if emitter.watch_stack and sys.platform == "linux" else None
+        watch = emitter.runtime_text("c_stack_watch.h") if emitter.watch_stack and sys.platform == "linux" else None
         if emitter.watch_stack and emitter.ir.tests and sys.platform == "darwin":
             # The isolated child installs its own hook. No signal handlers in macOS programs.
             native_common.append("-DUNI_MACOS_TEST_WATCH=1")

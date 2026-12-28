@@ -158,17 +158,28 @@ def _bisect(starts, offset):
     return low
 
 
-def name_span(source, start, name):
-    """Span of name at or after start on the same line, or None."""
-    line_end = source.find("\n", start)
-    line_end = len(source) if line_end < 0 else line_end
-    for spelling in dict.fromkeys((short_name(name), short_name(name).rsplit("__", 1)[-1])):
+def name_span(source, start, name, stop=None):
+    """Span of name at or after start on the same line, before stop."""
+    short = short_name(name)
+    if stop is None:
+        stop = len(source)
+    # A resolved identifier usually starts exactly at its token. Only
+    # search the rest of the line for declarations and generated names.
+    end = start + len(short)
+    if (short and "\n" not in short and start >= 0 and end <= stop and source.startswith(short, start)
+            and not _is_word(source, start - 1) and (end == stop or not _is_word(source, end))):
+        return start, end
+    line_end = source.find("\n", start, stop)
+    if line_end < 0:
+        line_end = stop
+    spellings = (short, short.rsplit("__", 1)[-1]) if "__" in short else (short,)
+    for spelling in spellings:
         if not spelling:
             continue
         at = source.find(spelling, start, line_end)
         while at >= 0:
             end = at + len(spelling)
-            if not _is_word(source, at - 1) and not _is_word(source, end):
+            if not _is_word(source, at - 1) and (end == stop or not _is_word(source, end)):
                 return at, end
             at = source.find(spelling, at + 1, line_end)
     return None
@@ -210,7 +221,10 @@ def spell(ty):
 
     The record behind a variant's named fields (Shape@Rect) shows as Shape.Rect.
     """
-    return re.sub(r"(?<=\w)@(?=\w)", ".", re.sub(r"\bm\d+__", "", str(ty)))
+    text = str(ty)
+    if "__" in text:
+        text = re.sub(r"\bm\d+__", "", text)
+    return re.sub(r"(?<=\w)@(?=\w)", ".", text) if "@" in text else text
 
 
 def _parameter_label(param):
@@ -429,14 +443,18 @@ class SymbolIndex:
         self.removable_mut = {}      # (file, mut offset) -> resolved parameter takes a scalar or slice
         self.incomplete_matches = {}  # (file, match offset) -> anchor, enum and uncovered variants
         self._resolved = {}
-        self._after_colon = {}       # resolved path -> _colon_values
+        self._after_colon = {}       # resolved path -> token offsets after a colon
 
     def _file(self, token):
         if token is None or not token.file:
             return None
         file = self._resolved.get(token.file)
         if file is None:
-            file = self._resolved[token.file] = str(Path(token.file).resolve())
+            # Source keys have already been resolved by discovery. Each
+            # module has its own sink, so avoid walking the same directory
+            # tree again for every declaration in an imported file.
+            file = self._resolved[token.file] = (token.file if token.file in self.sources
+                                                  else str(Path(token.file).resolve()))
         return file
 
     def declared(self, program): pass
@@ -512,7 +530,9 @@ class SymbolIndex:
             return
         file, _, end = where
         source = self.sources[file]
-        colon = end + len(source[end:]) - len(source[end:].lstrip(" \t"))
+        colon = end
+        while colon < len(source) and source[colon] in " \t":
+            colon += 1
         if not source.startswith(":", colon):
             return
         stop = colon + 1
@@ -531,7 +551,7 @@ class SymbolIndex:
         for declaration in declarations:
             spelling = short_name(declaration.attrs.get("display_name", declaration.value))
             target = self.site(declaration.token, declaration.value)
-            span = name_span(source[:stop], colon, spelling)
+            span = name_span(source, colon, spelling, stop)
             if span is not None and target is not None:
                 self.add((file, span[0], span[1]), _outline(declaration), target)
 
@@ -552,17 +572,32 @@ class SymbolIndex:
         for declaration in declarations:
             spelling = short_name(declaration.attrs.get("display_name", declaration.value))
             target = self.site(declaration.token, declaration.value)
-            span = name_span(source[:stop], arrow, spelling)
+            span = name_span(source, arrow, spelling, stop)
             if span is not None and target is not None:
                 self.add((file, span[0], span[1]), _outline(declaration), target)
 
-    def _colon_values(self, file, source):
-        """Start offsets of the tokens that follow a ":" in file."""
-        if file not in self._after_colon:
-            from crank_lang.frontend.frontend import lex
-            code = [t for t in lex(source)[0] if t.kind not in {"space", "nl", "comment"}]
-            self._after_colon[file] = {t.start for before, t in zip(code, code[1:]) if before.text == ":"}
-        return self._after_colon[file]
+    def _after_field_colon(self, file, source, start):
+        """Does a field value follow an explicit colon, ignoring trivia?"""
+        if file in self._after_colon:
+            return start in self._after_colon[file]
+        if start < 0 or start > len(source):
+            return False
+        before = start - 1
+        while before >= 0 and source[before] in " \t\r\n":
+            before -= 1
+        if before < 0:
+            return False
+        # A comment cannot precede a real token on the same line. When
+        # crossing a newline, check the last nonempty line for "//".
+        if (source.find("\n", before, start) < 0 or
+                source.find("//", source.rfind("\n", 0, before) + 1, before + 1) < 0):
+            return source[before] == ":"
+        # A previous line may end with a comment containing punctuation.
+        # Let the lexer disambiguate and share the answer for this file.
+        from crank_lang.frontend.frontend import lex
+        code = [t for t in lex(source)[0] if t.kind not in {"space", "nl", "comment"}]
+        self._after_colon[file] = {t.start for previous, t in zip(code, code[1:]) if previous.text == ":"}
+        return start in self._after_colon[file]
 
     def initializer(self, token, name, field, ty, value):
         """A field name inside a record construction starting at token: "name:", or the value token itself in the shorthand."""
@@ -570,7 +605,7 @@ class SymbolIndex:
         source = self.sources.get(file) if file else None
         if source is None:
             return
-        if value.text == name and value.start not in self._colon_values(file, source):
+        if value.text == name and not self._after_field_colon(file, source, value.start):
             where = (file, value.start, value.end)
             self.shorthand.add(where)
             self.add(where, f"{name}: {spell(ty)}", self.site(field.token, name))
@@ -1056,7 +1091,7 @@ class Server:
     def _parses(self, path):
         """Whether the buffer of path has no fault that its own text shows. The tree stays in the cache for the analysis."""
         if path not in self.documents: return True
-        try: self.parse_cache.parse(Path(path), self.documents[path])
+        try: self.parse_cache.preflight(Path(path), self.documents[path])
         except (Fault, RecursionError): return False
         return True
 

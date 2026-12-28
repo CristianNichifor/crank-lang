@@ -86,24 +86,22 @@ pub fn column(c: mut Cursor, at: usize) -> u64 {
 const LOW_SEVEN: u64 = 0x7f7f7f7f7f7f7f7f
 const HIGH_BITS: u64 = 0x8080808080808080
 
-// Mark each byte equal to the repeated pattern. Adding 127 to seven
-// bits cannot carry into a neighbour, so every marked LF is exact.
-fn equal_bytes(word: u64, pattern: u64) -> u64 {
-    let other = word ^ pattern
-    return (((other & LOW_SEVEN) + LOW_SEVEN) | other | LOW_SEVEN) ^ int.max_value(u64)
-}
-
 // Consume only full words of JSON whitespace. The scalar loop handles
 // the first mixed word and the tail without counting past a token.
 fn skip_blocks(c: mut Cursor, from: usize) -> usize {
     mut pos = from
     while c.data.len - pos >= 8 {
         let word = load_little_endian(c.data, u64, pos)
-        let feeds = equal_bytes(word, 0x0a0a0a0a0a0a0a0a)
-        let spaces = equal_bytes(word, 0x2020202020202020)
-        let tabs = equal_bytes(word, 0x0909090909090909)
-        let returns = equal_bytes(word, 0x0d0d0d0d0d0d0d0d)
-        if (feeds | spaces | tabs | returns) != HIGH_BITS { break }
+        // A seven-bit difference plus 127 sets the high bit exactly on
+        // mismatch. The sum is at most 254, so no byte carries to another.
+        // TAB (9) and CR (13) differ only in bit 2. Ignore that bit for
+        // their comparison alone, and reject non-ASCII in the final mask.
+        let ascii = word & LOW_SEVEN
+        let not_lf = int.wrapping_add(ascii ^ 0x0a0a0a0a0a0a0a0a, LOW_SEVEN)
+        let not_space = int.wrapping_add(ascii ^ 0x2020202020202020, LOW_SEVEN)
+        let not_tab_cr = int.wrapping_add((word & 0x7b7b7b7b7b7b7b7b) ^ 0x0909090909090909, LOW_SEVEN)
+        if (word | (not_lf & not_space & not_tab_cr)) & HIGH_BITS != 0 { break }
+        let feeds = (not_lf & HIGH_BITS) ^ HIGH_BITS
         // A run of identical blocks has the same line feeds in each block.
         // Match the whole word so a changed byte is always checked again.
         let start = pos

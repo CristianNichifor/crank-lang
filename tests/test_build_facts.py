@@ -107,6 +107,9 @@ class BuildIdentityTests(unittest.TestCase):
             receipts.append((output / BUILD_FACTS).read_bytes())
             facts = json.loads(receipts[-1])
             self.assertEqual(facts["emit"], "c")
+            self.assertEqual(facts["inputs"]["runtime:c_arena_slots_runtime.h"],
+                             digest_file(ROOT / "runtime/c/c_arena_slots_runtime.h"))
+            self.assertNotIn("runtime:c_stack_watch.h", facts["inputs"])
             self.assertNotIn("clang", facts)
             self.assertFalse(facts["locked"])
             self.assertEqual(facts["outputs"], {name: digest_file(output / name)
@@ -249,6 +252,12 @@ class BuildFactsTests(unittest.TestCase):
         self.assertFalse({"runtime:c_trap_report.h", "runtime:c_float_ryu.h"} & set(facts["inputs"]))
         self.assertEqual(facts["inputs"]["runtime:c_runtime.h"], digest_file(ROOT / "runtime/c/c_runtime.h"))
         self.assertEqual(facts["inputs"]["part.crk"], digest_file(output.parent / "source" / "part.crk"))
+        self.assertNotIn("runtime:c_arena_slots_runtime.h", facts["inputs"])
+        if sys.platform == "linux":
+            self.assertEqual(facts["inputs"]["runtime:c_stack_watch.h"],
+                             digest_file(ROOT / "runtime/c/c_stack_watch.h"))
+        else:
+            self.assertNotIn("runtime:c_stack_watch.h", facts["inputs"])
         self.assertEqual(facts["outputs"][PROGRAM], digest_file(output / PROGRAM))
         self.assertEqual(facts["outputs"]["module.c"], digest_file(output / "module.c"))
         expected = {"module.c", "module.h", "module.json", "module.ir.json", "module.layouts.json", PROGRAM}

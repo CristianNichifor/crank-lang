@@ -1,4 +1,6 @@
 """Offline local dependencies and transactional project edits."""
+from contextlib import chdir
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -7,7 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.tooling.add_collection import _publish
+from crank_lang.frontend.lockfile import bytes_digest
+from crank_lang.tooling.add_collection import _preview, _publish
 
 CRANK = Path(__file__).resolve().parents[1] / "crank"
 
@@ -37,6 +40,106 @@ class AddCollectionTests(unittest.TestCase):
 
     def add(self, name="math", path="../../my library", *, fail=False, update=False):
         return self.cli("add", name, "--path", path, *(["--update"] if update else []), fail=fail)
+
+    def preview(self, *args, fail=False):
+        result = subprocess.run([sys.executable, CRANK, "add", "math", "--json", *args],
+                                cwd=self.src, capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stderr), (int(fail), ""), result.stdout)
+        data = json.loads(result.stdout)
+        self.assertEqual((data["schema"], data["schema_version"]), ("crank.add.preview", 1))
+        self.assertEqual(data["ok"], not fail)
+        return data
+
+    def test_preview_matches_publication_and_repeat(self):
+        before = self.config.read_bytes()
+        args = ("--path", "../../my library", "--dry-run")
+        plan = self.preview(*args)
+        self.assertEqual(plan["status"], "changed")
+        self.assertIsNone(plan["lock"]["before"])
+        self.assertIsNone(plan["previous_tree"])
+        self.assertEqual(plan["manifest"]["before"], bytes_digest(before))
+        change, = plan["changes"]
+        self.assertEqual(change, dict(kind="source", path="numbers.crk", before=None,
+                                     after=bytes_digest(self.lib.read_bytes())))
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse(self.lock.exists())
+        self.assertIn(plan["tree"], self.add())
+        self.assertEqual(plan["manifest"]["after"], bytes_digest(self.config.read_bytes()))
+        self.assertEqual(plan["lock"]["after"], bytes_digest(self.lock.read_bytes()))
+        repeat = self.preview(*args)
+        self.assertEqual(repeat["status"], "current")
+        self.assertEqual(repeat["changes"], [])
+        self.assertEqual(repeat["previous_tree"], plan["tree"])
+        self.assertFalse(repeat["lock"]["changed"])
+        self.assertFalse(repeat["manifest"]["changed"])
+
+    def test_preview_update_preserves_every_pin(self):
+        (self.dep / "removed.crk").touch()
+        self.add()
+        old = self.config.read_bytes(), self.lock.read_bytes()
+        (self.dep / "removed.crk").unlink()
+        (self.dep / "extra.crk").touch()
+        self.lib.write_bytes(self.lib.read_bytes() + b"\n")
+        args = ("--path", "../../my library", "--dry-run")
+        self.assertIn("--update", self.preview(*args, fail=True)["diagnostics"][0])
+        plan = self.preview(*args, "--update")
+        added, modified, removed = plan["changes"]
+        self.assertEqual([x["path"] for x in plan["changes"]], ["extra.crk", "numbers.crk", "removed.crk"])
+        self.assertIsNone(added["before"])
+        self.assertIsNone(removed["after"])
+        self.assertNotEqual(modified["before"], modified["after"])
+        self.assertFalse(plan["manifest"]["changed"])
+        self.assertTrue(plan["lock"]["changed"])
+        text = self.cli("add", "math", *args, "--update")
+        for action in ("add extra.crk", "update numbers.crk", "remove removed.crk"):
+            self.assertIn(action, text)
+        self.assertEqual(old, (self.config.read_bytes(), self.lock.read_bytes()))
+        self.add(update=True)
+        self.assertEqual(plan["lock"]["after"], bytes_digest(self.lock.read_bytes()))
+
+    def test_preview_does_not_stage_and_rejects_unrelated_drift(self):
+        with chdir(self.src), patch("crank_lang.tooling.add_collection.TemporaryDirectory",
+                                    side_effect=AssertionError("unexpected staging")):
+            plan = _preview("math", str(self.dep), False)
+            self.assertTrue(plan["lock"]["changed"])
+        self.add()
+        old = self.config.read_bytes(), self.lock.read_bytes()
+        self.lib.write_bytes(self.lib.read_bytes() + b"\n")
+        other = self.root / "other"
+        other.mkdir()
+        (other / "foo.crk").touch()
+        with chdir(self.src), self.assertRaisesRegex(ValueError, "unrelated pin math"):
+            _preview("other", str(other), False)
+        self.assertEqual(old, (self.config.read_bytes(), self.lock.read_bytes()))
+
+    def test_preview_reports_only_approved_c_inputs(self):
+        manifest = self.dep / "c-inputs.toml"
+        manifest.write_bytes((CRANK.parent / "libraries/sqlite/c-inputs.toml").read_bytes())
+        args = ("--path", "../../my library", "--dry-run")
+        self.assertIn("allow-c", self.preview(*args, fail=True)["diagnostics"][0])
+        policy = b'[package]\nallow-c = ["math"]\n[collections]\nmath = "../my library"\n'
+        self.config.write_bytes(policy)
+        plan = self.preview(*args)
+        self.assertFalse(plan["manifest"]["changed"])
+        source, c_input = plan["changes"]
+        self.assertEqual(source["kind"], "source")
+        self.assertEqual(c_input, dict(kind="c_input", path="c-inputs.toml", before=None,
+                                     after=bytes_digest(manifest.read_bytes())))
+        self.assertEqual(self.config.read_bytes(), policy)
+        self.assertFalse(self.lock.exists())
+
+    def test_preview_requires_local_source_and_explicit_dry_run(self):
+        before = self.config.read_bytes()
+        for args, required in ((("--git", "missing", "--dry-run"), "--path"),
+                               (("--registry", "missing", "--dry-run"), "--path"),
+                               (("--path", "../../my library"), "--dry-run")):
+            data = self.preview(*args, fail=True)
+            self.assertEqual(data["status"], "error")
+            self.assertIn(required, data["diagnostics"][0])
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse(self.lock.exists())
+        self.assertFalse((self.app / ".crank-git").exists())
+        self.assertFalse((self.app / ".crank-registry").exists())
 
     def test_round_trip(self):
         before = self.config.read_bytes()

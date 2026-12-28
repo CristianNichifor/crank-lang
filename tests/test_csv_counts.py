@@ -17,22 +17,36 @@ from crank_lang.backends.c.native_build import host_target
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'applications/csv_counts/main.crk'
 CRANK = [sys.executable, ROOT / 'crank']
-USAGE = b'usage: csv_counts [--fields N] [--column N] | csv_counts --merge\n'
+USAGE = b'usage: csv_counts [--fields N] [--column N | --header NAME] | csv_counts --merge\n'
 
 
-def reference(data, fields=None, *, column=1, merge=False):
+def reference(data, fields=None, *, column=1, header=None, merge=False):
     """Use Python's CSV codec on well-formed input, mapping each byte to one character."""
+    if header is not None and not data:
+        return 1, b'', b'record 1: expected a header row\n'
     expected = 2 if merge else fields
     counts = Counter()
     source = io.StringIO(data.decode('latin1'), newline='')
     for record, row in enumerate(csv.reader(source, strict=True), 1):
         # Crank treats a blank line as a record with one empty field.
         row = row or ['']
+        if header is not None and record == 1:
+            try:
+                names = [name.encode('latin1').decode('utf8') for name in row]
+            except UnicodeDecodeError:
+                return 1, b'', b'invalid UTF-8\n'
         if expected == 0:
             expected = len(row)
         if expected is not None and len(row) != expected:
             field = min(expected, len(row)) + 1
             return 1, b'', f'record {record} field {field}: expected {expected} fields, got {len(row)}\n'.encode()
+        if header is not None and record == 1:
+            if header not in names:
+                return 1, b'', b'record 1: selected header missing\n'
+            if names.count(header) > 1:
+                return 1, b'', b'record 1: duplicate selected header\n'
+            column = names.index(header) + 1
+            continue
         if column > len(row):
             return 1, b'', f'record {record} field {column}: selected column missing\n'.encode()
         key = row[column - 1]
@@ -115,6 +129,65 @@ class CsvCountsTests(unittest.TestCase):
                 args.extend(['--fields', str(width)])
             with self.subTest(data=data[:40], column=column, width=width):
                 self.check_native(data, args, reference(data, width, column=column))
+
+    def test_header_against_independent_reader(self):
+        cases = [
+            (b'', 'city', 0),
+            (b'\ncity', 'city', None),
+            (b'city', 'city', None),
+            (b',city,\r\n', 'city', 3),
+            (b'City,city,City\nA,B,C\nD,B\nE,,F', 'city', None),
+            (b'city ,City\na,b', 'city', None),
+            (b'city,"city"\na,b', 'city', 0),
+            (b'city,city', 'city', 3),
+            (b'a,b,c', 'city', 2),
+            (b'city,\xff', 'city', 3),
+            (b'"a\r\nb",key\n1,"q,q"\r\n2', 'key', None),
+            (b'"a\r\nb",key\n1,"q,q"\r\n2', 'key', 0),
+            (b'"a\r\nb",key\n1,"q,q"\r\n2', 'a\r\nb', None),
+            (b'a,"b,c"\n\xff,"x""y"\n\x00,"x\r\ny"', 'b,c', 2),
+            ('e\u0301,é\nfirst,second'.encode(), 'é', 0),
+            ('é'.encode() * 128 + b',b\nvalue,ignored', 'é' * 128, None),
+        ]
+        for data, header, width in cases:
+            args = ['--header', header]
+            if width is not None:
+                args.extend(['--fields', str(width)])
+            with self.subTest(data=data[:40], header=header, width=width):
+                self.check_native(data, args, reference(data, width, header=header))
+
+    def test_header_across_chunks_then_skip_large_body_fields(self):
+        # The quoted name crosses a block and the first body row starts
+        # inside the same block that ends the header.
+        data = (b'x' * 254 + b',') * 4 + b'"ab""c"\r\n'
+        data += b'y' * 1100 + b',,,,key\n,,,,key'
+        self.assertEqual(data[1023:1025], b'""')
+        expected = reference(data, 0, header='ab"c')
+        self.assertEqual(expected, (0, b'key,2\r\n', b''))
+        self.check_backends(data, *expected, args=['--fields', '0', '--header', 'ab"c'], steps=600000)
+
+    def test_header_validation_and_no_partial_output(self):
+        for data, reason in [(b'key,' + b'x' * 257, b'CSV field'),
+                             (b'key,key,"unfinished', b'unterminated'),
+                             (b'key,other\nok,a\nnext,"unfinished', b'unterminated'),
+                             (b'key,other\nok,a\n\xff,b', b'UTF-8'),
+                             (b'key,other\nok,a\n' + b'x' * 257, b'CSV field')]:
+            with self.subTest(data=data[:40]):
+                proc = subprocess.run([self.program, '--header', 'key'], input=data,
+                                      capture_output=True, timeout=30)
+                self.assertEqual((proc.returncode, proc.stdout), (1, b''))
+                self.assertIn(reason, proc.stderr)
+
+    def test_header_arguments(self):
+        invalid = [['--header'], ['--header', ''], ['--header', 'é' * 128 + 'x'],
+                   ['--header', 'k', '--header', 'k'], ['--header', 'k', '--column', '1'],
+                   ['--column', '1', '--header', 'k'], ['--merge', '--header', 'k'],
+                   ['--header', 'k', '--merge']]
+        if sys.platform != 'win32':
+            invalid.append(['--header', b'\xff'])
+        for args in invalid:
+            with self.subTest(args=args):
+                self.check_native(b'k\na', args, (2, b'', USAGE))
 
     def test_selected_key_across_chunks_with_large_skipped_fields(self):
         # The doubled quote crosses the first 1024-byte boundary. The last

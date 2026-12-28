@@ -49,7 +49,7 @@ fn run(system: ref Host, args: []u8, confirmed: mut u64) -> Failure!bool {
         fs.discard(move left)
         fail why
     }
-    let equal = bounded(time.monotonic(system), time.from_millis(opts.milliseconds as i64), mut left, mut right, mut confirmed) catch |why| {
+    let equal = bounded(time.monotonic(system), opts.span, mut left, mut right, mut confirmed) catch |why| {
         fs.discard(move left)
         fs.discard(move right)
         fail why

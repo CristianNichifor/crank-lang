@@ -3,7 +3,7 @@
 Run the paired benchmark on Linux with the checkout's Python and Clang toolchain.
 
 ```sh
-python3 tools/bench/benchmark_build_watch.py --samples 3 --lines 150 --modules 3 --json outputs/build-watch.json
+python3 tools/bench/benchmark_build_watch.py --samples 3 --lines 150 --modules 3 --verify-recovery --json outputs/build-watch.json
 ```
 
 The benchmark uses two resident watch instances. The fresh arm checks and
@@ -30,6 +30,23 @@ and edit offset. An incremental fallback or mismatched answer fails the run.
 The timing excludes parity reads and comparisons. The typed IR sidecar
 contains compiler counters and internal identifiers, and has its own parity
 contract.
+
+## Native recovery after a public edit
+
+The candidate workflow also runs `--verify-recovery` after the timed saves.
+It starts two new watch instances with `--build-facts` and separate caches.
+A new parameter in a worker makes the unedited caller invalid. Both watches
+must report the same E108 error, retain every published file and the object
+cache receipt, and still run the previous executable. Repairing the caller
+adds seven to the expected output. Reverting both files restores the initial
+output and the original C, header, manifest and layouts.
+
+Each successful round checks `build.json` against the generated sources,
+runtime headers observed during the build and actual output files. This
+covers the separately linked Linux stack watch. The `recovery` field holds
+digests and object reuse counts. Executable and typed IR digests are checked
+against each arm's own files because debug paths and analysis counters can
+differ. The timings and the base comparison exclude these recovery rounds.
 
 ## Editor comparison on the same runner
 

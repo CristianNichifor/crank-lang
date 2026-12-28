@@ -52,7 +52,7 @@ jobs:
         shell: bash
         run: |
           python tools/bench/benchmark_build_watch.py --samples 5 --lines 150 --modules 3 \
-            --json "$RUNNER_TEMP/measurements/watch.json" | tee "$RUNNER_TEMP/measurements/watch.txt"
+            --verify-recovery --json "$RUNNER_TEMP/measurements/watch.json" | tee "$RUNNER_TEMP/measurements/watch.txt"
           echo '### Native watch' >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' "$RUNNER_TEMP/measurements/watch.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Compare editor responses to fresh analysis

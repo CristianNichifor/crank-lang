@@ -26,6 +26,8 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(trials.scope_for([path, config, direct, trials.KV_PATH, *trials.SCAN_PATHS]), 'all')
             self.assertEqual(trials.scope_for([path, config]), 'config+nbody')
             self.assertEqual(trials.scope_for([path, direct]), 'direct+nbody')
+        for path in trials.DIGIT_PATHS:
+            self.assertEqual(trials.scope_for([path]), 'direct')
         for path in trials.SCAN_PATHS:
             self.assertEqual(trials.scope_for([path]), 'scan')
             self.assertEqual(trials.scope_for([direct, path]), 'direct+scan')
@@ -42,7 +44,8 @@ class TrialTests(unittest.TestCase):
             return [(name, key) for name, keys in trials.engines(scope).items() for key in keys]
 
         self.assertEqual(cells('config'), [('config-check', key) for key in ('unified-release', *programs.WASM)])
-        self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by', 'split-once', 'word-count', 'kv')])
+        self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by',
+                                                                 'split-once', 'word-count', 'kv', 'sort', 'expressions')])
         self.assertEqual(cells('nbody'), [('nbody', 'unified-release')])
         self.assertEqual(cells('kv'), [('kv', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('scan'), [(name, key) for name in ('word-count', 'log-summary')
@@ -56,7 +59,7 @@ class TrialTests(unittest.TestCase):
         paths = workflow.split('    paths:\n', 1)[1].split('permissions:', 1)[0]
         self.assertEqual([line.strip().removeprefix('- ') for line in paths.splitlines()],
                          [*trials.HARNESS, 'applications/config_check/*.crk',
-                          'crank_lang/backends/direct_wasm/**', *trials.NBODY_PATHS, trials.KV_PATH, *trials.SCAN_PATHS])
+                          'crank_lang/backends/direct_wasm/**', *trials.DIGIT_PATHS, *trials.NBODY_PATHS, trials.KV_PATH, *trials.SCAN_PATHS])
         self.assertIn("if: steps.select.outputs.scope != 'direct'", workflow)
         self.assertNotIn('ci_bootstrap.sh', workflow)
 
@@ -95,8 +98,47 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(len(errors.stdout.splitlines()), 100)
         self.assertEqual(errors.stdout.splitlines()[0], b'1:63: unknown field "u0"')
         with patch.dict(programs.GENERATORS, {'config-check': lambda: []}):
-            control = trials.trial_cases('config-check')['changed-control']
+            cases = trials.trial_cases('config-check')
+        control = cases['changed-control']
+        for name, value in trials.HIGH_BLANKS.items():
+            self.assertEqual(cases[name].data[10], value)
+            self.assertEqual((cases[name].status, cases[name].stdout), (1, b'11:1: unexpected character\n'))
         self.assertEqual((control.status, control.stdout), (1, b'5:6: unexpected character\n'))
+
+    def test_direct_digit_trials_cover_widths_and_adjacent_invalid_bytes(self):
+        for name in ('sort', 'expressions'):
+            with self.subTest(name=name), patch.dict(programs.GENERATORS, {name: lambda: []}):
+                self.assertEqual((*trials.OTHER_SIZES[name], 'large'), programs.SIZES)
+                self.assertTrue(set(trials.OTHER_SIZES[name]) <= set(trials.EDGES[name]))
+                cases = trials.trial_cases(name)
+                for key, byte in trials.INVALID_DIGITS.items():
+                    self.assertIn(key, trials.EDGES[name])
+                    self.assertIn(byte, cases[key].data)
+                    self.assertEqual((cases[key].status, cases[key].stdout, cases[key].stderr), (1, b'error\n', b''))
+        short, padded = trials.focused_cases('sort', repeats=1)
+        self.assertEqual(short.stdout, padded.stdout)
+        self.assertEqual(set(map(len, short.data.splitlines())), {1})
+        self.assertEqual(set(map(len, padded.data.splitlines())), {10})
+        self.assertEqual(list(map(int, short.data.splitlines())), list(map(int, padded.data.splitlines())))
+        digits, spaces = trials.focused_cases('expressions', repeats=2)
+        self.assertEqual(len(digits.data), len(spaces.data))
+        for case in (digits, spaces):
+            values = [int(a) - int(b) for a, b in (line.split(b'-') for line in case.data.splitlines())]
+            self.assertEqual(values, [9, 9])
+            self.assertEqual(case.stdout, b'2 18\n')
+
+    def test_native_config_records_both_repeated_and_alternating_input_pairs(self):
+        dirs = {arm: Path(arm) for arm in trials.ARMS}
+        fixtures = [programs.config_case(key, programs.CONFIG_GOOD)
+                    for key in (*trials.EDGES['config-check'], 'large')]
+        with patch.dict(programs.GENERATORS, {'config-check': lambda: fixtures}):
+            cases = trials.trial_cases('config-check')
+        focused = {case.name: case for case in trials.focused_cases('config-check', repeats=1)}
+        with patch.object(programs, 'execute', return_value=({}, {'process_ms': 1})):
+            result = trials.trial('config-check', 'unified-release', cases | focused, dirs, {}, list(focused))
+        for key in ('repeat-block', 'changing-block'):
+            self.assertEqual(set(result['checks'][key]), set(trials.ARMS))
+            self.assertEqual(result['other_sizes'][key]['ratios'], [1.0] * 20)
 
     def test_equal_counts_and_bytes_control_for_different_key_widths(self):
         hot, control = trials.focused_cases('word-count', repeats=1)

@@ -37,6 +37,19 @@ class EditorParseCache(ParseCache):
     def __init__(self, **options):
         super().__init__(**options)
         self.store_hits = self.store_misses = 0
+        self._preflighting = False
+
+    def preflight(self, path, source):
+        """Check syntax only. No caller receives a tree it can mutate.
+
+        On a miss keep the parser's result itself. On a hit no private
+        copy is needed either. The real check always receives a clone.
+        """
+        self._preflighting = True
+        try:
+            self.parse(path, source)
+        finally:
+            self._preflighting = False
 
     def _parse(self, path, source, **options):
         before, _TASK_FORMS_PARSED[0] = _TASK_FORMS_PARSED[0], False
@@ -46,11 +59,11 @@ class EditorParseCache(ParseCache):
             _TASK_FORMS_PARSED[0] |= before
 
     def _retain(self, key, result):
-        return clone_ast(result), _TASK_FORMS_PARSED[0]
+        return (result if self._preflighting else clone_ast(result)), _TASK_FORMS_PARSED[0]
 
     def _restore(self, key, held):
         tree, tasks = held
-        result = clone_ast(tree)
+        result = tree if self._preflighting else clone_ast(tree)
         _TASK_FORMS_PARSED[0] |= tasks
         return result
 

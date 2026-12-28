@@ -59,6 +59,30 @@ or missing initial slash in a nonempty pointer is a usage error. The
 first matching key at each level wins. A missing filter skips the
 record and a missing projection leaves it matched without output.
 
+## Project several values into one array
+
+Use `jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...`
+with one to sixteen output pointers. Place the input filename or `-` before
+the output pointers. With three or four arguments, `--project` remains a
+literal field name.
+
+```sh
+printf '%s\n' '{"kind":"ok","id":7,"data":[1.00e2]}' '{"kind":"ok","id":9}' |
+    outputs/jsonl_query/program --project /kind ok - /data/0 /id /id
+```
+
+The first record prints `[1.00e2,7,7]`. The second matches but lacks
+`/data/0`, so it emits nothing. Stderr reports
+`lines=2 matched=2 emitted=1 errors=0`.
+
+Each emitted array follows the requested order and retains duplicate
+selections and original value spellings. One pointer still produces an
+array. Every pointer is checked before the input opens. All selected
+values must be present before any part of the row is written. JSON null
+counts as present. Passing `''` projects the whole record. Wrapping a
+64-level record this way exceeds the JSON nesting limit and counts as
+a record error.
+
 ## Record handling
 
 Every physical line counts, including blank lines, so a blank line is a
@@ -66,9 +90,11 @@ record error. CRLF and a final line without LF are accepted. Each line can
 contain up to 65,535 bytes before its LF, counting any CR. The program
 reports malformed JSON, non-object records and overlong lines on stderr with
 one-based line numbers. It resumes at the following line. The line reader
-and string decoding each use a reusable 64 KiB buffer. JSON validation
-applies the nesting limit of `core:json`. The output value and its newline
-reuse the decoding buffer and are passed to the stream together. A slow
+uses a reusable 64 KiB buffer. JSON validation applies the nesting limit of
+`core:json`. A second reusable buffer holds the decoded filter string, then
+the complete output row including LF. It uses 64 KiB for a single value.
+In `--project` mode it uses 64 KiB per requested column plus two bytes,
+enough even if every pointer selects the whole input object. A slow
 consumer can delay the next read.
 
 Exit status is 0 for a clean stream, 1 if any records were invalid, or 2 for
@@ -95,7 +121,6 @@ values and diagnostics. The CLI lends stdout and stderr. A test lends two
 fixed-size memory buffers instead and checks both byte sequences across an
 input refill. The caller retains the streams or storage throughout.
 
-The query holds views into the argument buffer and travels by value. For
-the projection, binding `value.raw` to a local `[]u8` before constructing
-the result lets the compiler track its source. Write the result before
-asking the reader to refill the buffer.
+The query borrows the argument buffer. Each selected value is copied
+directly from the current input line into the output buffer. The scan
+writes the staged row before asking the reader to refill.

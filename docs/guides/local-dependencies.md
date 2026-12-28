@@ -29,6 +29,34 @@ dotted keys need a manual edit first. A dependency must contain Crank
 sources. It cannot contain the project, overlap another named dependency,
 replace a built-in root or reuse a name for another directory.
 
+## Preview a local addition or update
+
+Use `--dry-run` before editing the project. The first example checks a new
+collection. The second checks an update to an existing pin.
+
+```sh
+crank add math --path ../shared --dry-run
+crank add math --path ../shared --update --dry-run --json
+```
+
+The preview runs the same inventory and policy checks as a real local
+addition. It shows which files would change without staging or writing
+them. Git and registry snapshots do not support this option. Running
+the command again without the preview flags checks the actual files
+again, so intervening edits can change the result.
+
+For tools, `--json` requires `--dry-run`. The output is one
+`crank.add.preview` object with `schema_version` 1. Success exits 0
+with `status` set to `changed` or `current`. The `manifest` and `lock`
+records each give the path, a `changed` flag and SHA-256 digests of
+the exact `before` and `after` bytes. Compare `previous_tree` with
+`tree` for the requested pin. Each entry in `changes` gives a `source`
+or `c_input` kind, its root-relative path and both digests. A missing
+value is null. A refused preview exits 1 with `ok` false, `status` set
+to `error` and a list of `diagnostics`.
+
+## Apply an update
+
 After reviewing changes in the dependency, update just its pin with
 
 ```sh

@@ -12,6 +12,7 @@ import "core:utf8"
 import "core:views"
 
 const LINE_CAPACITY: usize = 65536
+const MAX_COLUMNS: usize = 16
 
 error Failure {
     include format.Error,
@@ -19,16 +20,16 @@ error Failure {
     include io_sink.Error,
     include system.Error,
     include utf8.Error,
-    Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]\n       jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-",
+    Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]\n       jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-\n       jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...",
     CountOverflow = "line count exceeds u64",
 }
 
-type Query { pointers: bool, field: []u8, value: []u8, project: []u8, file: []u8 }
-type Selection { matched: bool, raw: []u8 }
+type Query { pointers: bool, columns: usize, field: []u8, value: []u8, project: []u8, file: []u8 }
+type Selection { matched: bool, size: usize }
 type Counts { lines: u64, matched: u64, emitted: u64, errors: u64 }
 
 fn query(arguments: []u8) -> Failure!Query {
-    mut ends = [5]usize { repeat 0 }
+    mut ends = [MAX_COLUMNS + 4]usize { repeat 0 }
     mut count: usize = 0
     for i in 0..arguments.len {
         if arguments[i] == 0 {
@@ -38,7 +39,22 @@ fn query(arguments: []u8) -> Failure!Query {
         }
     }
     if count < 3 or ends[count - 1] + 1 != arguments.len { fail Failure.Usage }
-    // A four-argument invocation can still query a field named "--pointer".
+    // Three and four arguments always denote literal fields, including
+    // "--project" and "--pointer". Both pointer modes require a source.
+    if count >= 5 and arguments[0..ends[0]] == view("--project") {
+        let field = arguments[ends[0] + 1..ends[1]]
+        let value = arguments[ends[1] + 1..ends[2]]
+        let file = arguments[ends[2] + 1..ends[3]]
+        if file.len == 0 { fail Failure.Usage }
+        json.validate_pointer(field) catch fail Failure.Usage
+        try utf8.validate(value)
+        for i in 4..count {
+            json.validate_pointer(arguments[ends[i - 1] + 1..ends[i]]) catch fail Failure.Usage
+        }
+        let project = arguments[ends[3] + 1..]
+        return Query { pointers: true, columns: count - 4, field, value, project, file }
+    }
+    if count > 5 { fail Failure.Usage }
     let pointers = count == 5
     mut base: usize = 0
     mut start: usize = 0
@@ -64,7 +80,7 @@ fn query(arguments: []u8) -> Failure!Query {
         file = arguments[rest..ends[base + 3]]
         if file.len == 0 { fail Failure.Usage }
     }
-    return Query { pointers, field, value, project, file }
+    return Query { pointers, columns: 0, field, value, project, file }
 }
 
 fn find_value(data: []u8, key: []u8, pointers: bool) -> json.Error!option.Option(json.Value) {
@@ -83,6 +99,32 @@ fn matches(data: []u8, q: Query, decoded: mut []u8) -> json.Error!bool {
     }
 }
 
+// Stage a whole row before writing. A missing token, even the last one,
+// discards the partial array. Pointers stay in the original argv buffer.
+fn project_array(data: []u8, paths: []u8, row: mut format.Writer) -> json.Error!bool {
+    mut first: usize = 0
+    mut root = false
+    for i in 0..paths.len {
+        if paths[i] != 0 { continue }
+        let path = paths[first..i]
+        match try json.pointer(data, path) {
+            option.Option.None { return false }
+            option.Option.Some(value) {
+                mut separator: u8 = ','
+                if first == 0 { separator = '[' }
+                format.byte(mut row, separator) catch fail json.Error.NoRoom
+                format.bytes(mut row, value.raw) catch fail json.Error.NoRoom
+            }
+        }
+        if path.len == 0 { root = true }
+        first = i + 1
+    }
+    format.byte(mut row, ']') catch fail json.Error.NoRoom
+    // Only the root can add a 65th nesting level inside the outer array.
+    if root { try json.parse(row.out[0..row.used]) }
+    return true
+}
+
 fn select(data: []u8, q: Query, decoded: mut []u8) -> json.Error!Selection {
     if q.pointers {
         // Pointer traversal also accepts arrays and scalars. Keep the stream
@@ -93,16 +135,18 @@ fn select(data: []u8, q: Query, decoded: mut []u8) -> json.Error!Selection {
             fail json.Error.InvalidSyntax
         }
     }
-    if try matches(data, q, mut decoded) {
+    if !try matches(data, q, mut decoded) { return Selection { matched: false, size: 0 } }
+    mut row = format.Writer { out: decoded[0..], used: 0 }
+    if q.columns > 0 {
+        if !try project_array(data, q.project, mut row) { return Selection { matched: true, size: 0 } }
+    } else {
         match try find_value(data, q.project, q.pointers) {
-            option.Option.Some(value) {
-                let raw: []u8 = value.raw
-                return Selection { matched: true, raw }
-            }
-            option.Option.None { return Selection { matched: true, raw: data[0..0] } }
+            option.Option.Some(value) { format.bytes(mut row, value.raw) catch fail json.Error.NoRoom }
+            option.Option.None { return Selection { matched: true, size: 0 } }
         }
     }
-    return Selection { matched: false, raw: data[0..0] }
+    format.byte(mut row, '\n') catch fail json.Error.NoRoom
+    return Selection { matched: true, size: row.used }
 }
 
 fn report(comptime T: Type, output: mut T, number: u64, message: str) -> Failure!void where T: io_sink.Sink {
@@ -147,13 +191,8 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
                     continue
                 }
                 if selection.matched { counts.matched += 1 }
-                if selection.raw.len > 0 {
-                    // The projection is bounded by the line length. Reuse the
-                    // matching scratch to send it and its LF in one call.
-                    mut row = format.Writer { out: decoded[0..], used: 0 }
-                    try format.bytes(mut row, selection.raw)
-                    try format.byte(mut row, '\n')
-                    try io_sink.write_all(mut output, decoded[0..row.used])
+                if selection.size > 0 {
+                    try io_sink.write_all(mut output, decoded[0..selection.size])
                     counts.emitted += 1
                 }
             }
@@ -186,7 +225,11 @@ fn run(host: mut system.Host) -> Failure!i32 {
     }
     let q = try query(arguments)
     mut reader = try lines.reader(mut heap, LINE_CAPACITY)
-    mut decoded = try buffer.fill(mut heap, LINE_CAPACITY, 0 as u8)
+    // Each column can repeat the entire 65535-byte record. Allow one
+    // separator per column, then the closing bracket and LF.
+    mut capacity = LINE_CAPACITY
+    if q.columns > 0 { capacity = q.columns * LINE_CAPACITY + 2 }
+    mut decoded = try buffer.fill(mut heap, capacity, 0 as u8)
     mut counts = Counts { lines: 0, matched: 0, emitted: 0, errors: 0 }
     if q.file.len == 0 or q.file == view("-") {
         counts = try scan(mut host.stdin, mut host.stdout, mut host.stderr, q, mut reader, mut decoded)
@@ -226,7 +269,7 @@ test "escaped names and strings match, projected JSON keeps its spelling" {
     mut decoded = [16]u8 { repeat 0 }
     let selected = try select("{\"k\\u0069nd\":\"y\\u0065s\",\"result\": [1, null] }", q, mut decoded)
     assert(selected.matched)
-    assert_equal(selected.raw, view("[1, null]"))
+    assert_equal(decoded[0..selected.size], view("[1, null]\n"))
 }
 
 test "missing projection differs from null and non-string filters do not match" {
@@ -234,9 +277,9 @@ test "missing projection differs from null and non-string filters do not match" 
     mut decoded = [16]u8 { repeat 0 }
     let absent = try select("{\"kind\":\"true\"}", q, mut decoded)
     assert(absent.matched)
-    assert_equal(absent.raw.len, 0)
+    assert_equal(absent.size, 0)
     let explicit = try select("{\"kind\":\"true\",\"result\":null}", q, mut decoded)
-    assert_equal(explicit.raw, view("null"))
+    assert_equal(decoded[0..explicit.size], view("null\n"))
     let flag = try select("{\"kind\":true,\"result\":null}", q, mut decoded)
     assert(!flag.matched)
 }
@@ -285,14 +328,14 @@ test "the same scan can send projections and diagnostics to caller storage" {
 test "pointer mode traverses escaped names, array members and raw root values" {
     let q = try query("--pointer\x00/meta/a~1b/0\x00yes\x00/rows/1/~0\x00-\x00")
     let record = view("{\"meta\":{\"a/b\":[\"y\\u0065s\"]},\"rows\":[{}, {\"~\":1.00e2}]}")
-    mut decoded = [16]u8 { repeat 0 }
+    mut decoded = [128]u8 { repeat 0 }
     let selected = try select(record, q, mut decoded)
     assert(selected.matched)
-    assert_equal(selected.raw, view("1.00e2"))
+    assert_equal(decoded[0..selected.size], view("1.00e2\n"))
     let root = try query("--pointer\x00/meta/a~1b/0\x00yes\x00\x00input\x00")
     assert_equal(root.file, view("input"))
     let entire = try select(record, root, mut decoded)
-    assert_equal(entire.raw, record)
+    assert_equal(decoded[0..entire.size - 1], record)
 }
 
 test "pointer mode requires valid paths, an explicit source and object records" {
@@ -300,7 +343,7 @@ test "pointer mode requires valid paths, an explicit source and object records" 
     assert(!literal.pointers)
     mut decoded = [16]u8 { repeat 0 }
     let value = try select("{\"--pointer\":\"yes\",\"/a\":1}", literal, mut decoded)
-    assert_equal(value.raw, view("1"))
+    assert_equal(decoded[0..value.size], view("1\n"))
     let q = try query("--pointer\x00/0\x00yes\x00\x00-\x00")
     select("[\"yes\"]", q, mut decoded) catch |why| {
         assert_equal(why, json.Error.InvalidSyntax)
@@ -315,4 +358,42 @@ test "pointer syntax fails before input is opened" {
         return
     }
     assert(false)
+}
+
+test "project emits arrays in order, even with repeated or root paths" {
+    let q = try query("--project\x00/k\x00ok\x00-\x00/a~1b/0\x00/v\x00/a~1b/0\x00\x00")
+    assert_equal(q.columns, 4)
+    assert_equal(q.file, view("-"))
+    mut decoded = [128]u8 { repeat 0 }
+    let record = view(" {\"k\":\"ok\",\"a/b\":[1.00e2],\"v\":null} ")
+    let selected = try select(record, q, mut decoded)
+    assert(selected.matched)
+    assert_equal(decoded[0..selected.size], view("[1.00e2,null,1.00e2,{\"k\":\"ok\",\"a/b\":[1.00e2],\"v\":null}]\n"))
+}
+
+test "a missing final path discards staged columns before the next record" {
+    let q = try query("--project\x00/k\x00ok\x00input\x00/a\x00/b\x00")
+    assert_equal(q.file, view("input"))
+    mut decoded = [32]u8 { repeat 0 }
+    let absent = try select("{\"k\":\"ok\",\"a\":12}", q, mut decoded)
+    assert(absent.matched and absent.size == 0)
+    let selected = try select("{\"k\":\"ok\",\"a\":3,\"b\":4}", q, mut decoded)
+    assert_equal(decoded[0..selected.size], view("[3,4]\n"))
+}
+
+fn invalid(arguments: []u8) {
+    query(arguments) catch |why| {
+        assert_equal(why, Failure.Usage)
+        return
+    }
+    assert(false)
+}
+
+test "project validates every path and requires a source, preserving literal names" {
+    let literal = try query("--project\x00yes\x00/a\x00-\x00")
+    assert(!literal.pointers)
+    invalid("--project\x00/k\x00ok\x00-\x00/a\x00/b~2\x00")
+    invalid("--project\x00/k\x00ok\x00\x00/a\x00")
+    invalid("--pointer\x00/k\x00ok\x00/a\x00-\x00/b\x00")
+    invalid("--project\x00/k\x00ok\x00-\x00/a\x00/b\x00/c\x00/d\x00/e\x00/f\x00/g\x00/h\x00/i\x00/j\x00/k\x00/l\x00/m\x00/n\x00/o\x00/p\x00/q\x00")
 }

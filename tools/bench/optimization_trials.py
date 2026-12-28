@@ -16,11 +16,13 @@ WORKFLOW = '.github/workflows/paired-optimization.yml'
 HARNESS = (WORKFLOW, 'tools/bench/optimization_trials.py', 'tests/test_optimization_trials.py')
 ARMS = ('base', 'candidate')
 NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/backend.py')
+DIGIT_PATHS = ('benchmarks/programs/sort/main.crk', 'examples/expression-evaluator.crk')
 KV_PATH = 'applications/kv/commands.crk'
 SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk')
 GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan')
 SCOPES = ('all', *('+'.join(parts) for n in range(1, len(GROUPS)) for parts in combinations(GROUPS, n)))
-OTHER_SIZES = {'config-check': ('small', 'medium'), 'nbody': ('small', 'medium'), 'kv': ('small',),
+OTHER_SIZES = {'sort': ('small', 'medium'), 'expressions': ('small', 'medium'),
+               'config-check': ('small', 'medium'), 'nbody': ('small', 'medium'), 'kv': ('small',),
                'split-once': ('small', 'medium'), 'word-count': ('small', 'medium'),
                'log-summary': ('small', 'medium')}
 BATCH_STOPPED = b'kv: the batch stopped there; what came before that line is kept\n'
@@ -29,7 +31,14 @@ KV_ERRORS = {
     'bad-line': b'kv: line 3: a line is: get KEY, set KEY VALUE or delete KEY\n' + BATCH_STOPPED,
     'bad-key': b'kv: line 1: a key is 1 to 255 bytes of UTF-8 without spaces and control characters\n' + BATCH_STOPPED,
 }
-EDGES = {'config-check': ('duplicates', 'truncated-pair', 'changed-control', 'small', 'medium'),
+INVALID_DIGITS = {'below-zero': b'/', 'above-nine': b':', 'nul-digit': b'\0', 'high-digit': b'\xff'}
+HIGH_BLANKS = {f'high-{name}': value | 128 for name, value in
+               [('tab', 9), ('lf', 10), ('cr', 13), ('space', 32)]}
+EDGES = {'config-check': ('duplicates', 'truncated-pair', 'changed-control', *HIGH_BLANKS, 'small', 'medium'),
+         'sort': ('empty', 'one', 'bounds', 'no-final-newline', 'leading-zeros', 'blank-line', 'too-large',
+                  'too-many-digits', *INVALID_DIGITS, 'small', 'medium'),
+         'expressions': ('empty', 'minimum', 'literal-overflow', 'sum-overflow', 'missing-operand',
+                         *INVALID_DIGITS, 'small', 'medium'),
          'log-summary': ('reasons', 'long-lines', 'long-name', 'wide-blanks', 'service-lanes', 'small', 'medium'),
          'word-count': ('empty', 'blank', 'tiny', 'edges', 'non-ascii', 'control', 'delete', 'vertical-tab',
                         'form-feed', 'word-boundaries', 'invalid-lane', 'invalid-tail', 'invalid-tail-15', 'small', 'medium'),
@@ -46,7 +55,7 @@ def scope_for(paths):
         return 'all'
     config = any(Path(path).parent.as_posix() == 'applications/config_check' and path.endswith('.crk')
                  for path in paths)
-    direct = any(path.startswith('crank_lang/backends/direct_wasm/') for path in paths)
+    direct = any(path.startswith('crank_lang/backends/direct_wasm/') or path in DIGIT_PATHS for path in paths)
     nbody = any(path in NBODY_PATHS for path in paths)
     affected = {'config': config, 'direct': direct, 'nbody': nbody, 'kv': KV_PATH in paths,
                 'scan': any(path in SCAN_PATHS for path in paths)}
@@ -59,7 +68,7 @@ def scope_for(paths):
 def engines(scope):
     selected = {}
     if scope == 'all' or 'direct' in scope:
-        for name in ('config-check', 'log-summary', 'group-by', 'split-once', 'word-count', 'kv'):
+        for name in ('config-check', 'log-summary', 'group-by', 'split-once', 'word-count', 'kv', 'sort', 'expressions'):
             selected[name] = ('direct-wasm',)
     if scope == 'all' or 'config' in scope:
         selected['config-check'] = ('unified-release', *programs.WASM)
@@ -88,6 +97,21 @@ def focused_cases(workload, repeats=8192):
         yield programs.config_case('repeat-block', prefix + programs.CONFIG_GOOD)
         yield programs.config_case('changing-block', alternate + programs.CONFIG_GOOD)
         yield programs.config_case('same-line-errors', document)
+        return
+    if workload == 'sort':
+        # Keep every radix pass and the digest identical. Only the number of
+        # input digits changes, including 0 and 9 at both valid boundaries.
+        short = programs.sort_case('one-digit', [9, 0, 4, 9] * (4 * repeats))
+        yield short
+        padded = b'0000000009\n0000000000\n0000000004\n0000000009\n'
+        yield replace(short, name='ten-digits', data=padded * (4 * repeats))
+        return
+    if workload == 'expressions':
+        # Equal byte count, operators and values. Substitute blanks for all
+        # but one digit per operand to exercise the parser's non-digit path.
+        for name, fill in [('ten-digits', b'0'), ('padded-digit', b' ')]:
+            line = fill * 9 + b'9-' + fill * 9 + b'0\n'
+            yield programs.Case(name, line * repeats, f'{repeats} {9 * repeats}\n'.encode())
         return
     if workload not in ('word-count', 'group-by', 'kv', 'log-summary'):
         return
@@ -129,7 +153,11 @@ def trial_cases(workload):
         cases[case.name] = replace(case, stderr=stderr)
     # Keep tail misses and invalid bytes close to complete words in the
     # untimed checks. Use both revisions' standard input sizes for timings.
-    if workload == 'split-once':
+    if workload in ('sort', 'expressions'):
+        prefix = b'0\n000000009' if workload == 'sort' else b'0\n9+'
+        for name, byte in INVALID_DIGITS.items():
+            cases[name] = programs.Case(name, prefix + byte + b'\n1\n', b'error\n', 1, stderr=b'')
+    elif workload == 'split-once':
         lines = [b'x' * n + suffix for n in range(7, 24) for suffix in (b'', b'=', b'=b=')]
         cases['short-tails'] = replace(programs.split_once_case('short-tails', b'\n'.join(lines)), stderr=b'')
     elif workload == 'word-count':
@@ -142,6 +170,11 @@ def trial_cases(workload):
         # The last byte changes from a valid blank to an illegal control.
         data = b'  ' + b'\r\n\t     ' * 3 + b'\r\n\t    \x0b' + programs.CONFIG_GOOD
         cases['changed-control'] = programs.config_case('changed-control', data)
+        for name, byte in HIGH_BLANKS.items():
+            # The second word starts with an illegal high-bit alias of a
+            # blank. Masking to seven bits alone would accept the document.
+            data = b'\n' * 10 + bytes([byte]) + b' ' * 15 + programs.CONFIG_GOOD
+            cases[name] = programs.config_case(name, data)
     return cases
 
 
@@ -197,7 +230,8 @@ def summary(report):
              'Ratios below one favor the candidate. The interval resamples whole pairs on this runner. '
              'Timing alone does not determine success.', '',
              'Named inputs isolate repeated CRLF blocks, alternating last bytes, same-line diagnostics and '
-             'repeated key lookups. The standard sizes use the original application workloads.', '',
+             'repeated key lookups. Sort compares the same values with one and ten digits. Expressions '
+             'trade leading zeros for spaces without changing input length or results.', '',
              '| Program | Input | Engine | Metric | Base median ms | Candidate median ms | Median candidate/base | '
              '95% interval | Faster pairs |', '|---|---|---|---|---:|---:|---:|---:|---:|']
     for name, result in report['workloads'].items():
