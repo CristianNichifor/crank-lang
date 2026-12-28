@@ -301,8 +301,11 @@ See the `qsort` examples in `tests/test_c_types.py`.
 
 A [named collection](../../SPEC.md#c-inputs-of-a-library) can supply system
 libraries through its pinned `c-inputs.toml` on Linux and macOS. For example,
-the [SQLite wrapper](../../libraries/sqlite/README.md) lists the Linux SONAME
-and macOS dylib basename together. Objects and archives in that manifest
+the [SQLite wrapper](../../libraries/sqlite/README.md) lists the Linux SONAME,
+macOS dylib basename and Windows DLL name together. On Windows x64, only
+the system input `sqlite3` is supported. Use an x64 Visual Studio developer
+shell to select the SDK and provide `dumpbin`. The build passes the checked
+`winsqlite3.lib` to the linker. Objects and archives in that manifest
 remain Linux-only. The explicit `--foreign-object` option below has its own
 target rules.
 

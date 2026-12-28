@@ -1002,6 +1002,35 @@ def _object_inputs(paths, expected, validate):
     return inputs
 
 
+def windows_sqlite_library():
+    """Only the SDK version selected by a Visual Studio developer shell."""
+    root = Path(os.environ.get("WindowsSdkDir", ""))
+    version = os.environ.get("WindowsSDKVersion", "").rstrip("/\\")
+    if not root.is_absolute() or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", version):
+        raise ValueError("expected absolute WindowsSdkDir and numeric WindowsSDKVersion")
+    return root / "Lib" / version / "um/x64/winsqlite3.lib"
+
+
+def _windows_sqlite_input():
+    # The import library is the link input. The system DLL may be updated
+    # independently and is not part of the build receipt.
+    path = windows_sqlite_library()
+    resolved = _library_path(path)
+    data = resolved.read_bytes()
+    dumpbin = shutil.which("dumpbin")
+    if not dumpbin:
+        raise ValueError("cannot find dumpbin in the Visual Studio developer shell")
+    headers = run([dumpbin, "/nologo", "/headers", str(resolved)], check=True,
+                  capture_output=True, timeout=60, env={**os.environ, "VSLANG": "1033"}).stdout
+    # Ordinary COFF members have a different header. Inspect the machine
+    # and DLL fields of all short imports, including mixed-provider archives.
+    machines = {x.lower() for x in re.findall(rb"^\s*machine\s*:\s*([0-9a-f]+)\b", headers, re.I | re.M)}
+    dlls = {x.lower() for x in re.findall(rb"^\s*dll name\s*:\s*(\S+)", headers, re.I | re.M)}
+    if machines != {b"8664"} or dlls != {b"winsqlite3.dll"}:
+        raise ValueError(f"{path} lacks matching x64 winsqlite3.dll import records")
+    return path, resolved, data
+
+
 def macos_sdk():
     """Find the active macOS SDK, respecting an explicit Clang sysroot."""
     root = os.environ.get("SDKROOT")
@@ -1121,7 +1150,12 @@ def c_input_target(libraries=()):
     import sys
     from crank_lang.frontend.c_inputs import TARGETS
     machine = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(platform.machine().lower())
-    # Object and archive validation is ELF-only. Darwin accepts SDK libraries alone.
+    # Manifest object and archive validation is ELF-only. A Windows
+    # collection has to name the supported system input explicitly.
+    if sys.platform == "win32" and machine == "x86_64" and libraries and all(
+            not lib.inputs.files and all(item.name == "sqlite3" for item in lib.inputs.systems)
+            for lib in libraries):
+        return "x86_64-windows"
     if sys.platform == "darwin" and machine and not any(lib.inputs.files for lib in libraries):
         return f"{machine}-macos"
     return target if sys.platform == "linux" and (target := f"{machine}-linux") in TARGETS else None
@@ -1180,13 +1214,23 @@ def c_input_systems(libraries, compiler, watched=None, search=()):
     """The system libraries of the accepted libraries. The linker gets exactly the file that was looked at."""
     from crank_lang.frontend.frontend import Fault
     found = {}
-    darwin = host_target() == MACHO
+    target = host_target()
+    darwin = target == MACHO
     sdk_lib = None
     for library in libraries:
         for item in library.inputs.systems:
             wanted = f"{library.name} wants {' or '.join(item.soname) or 'libc'}"
+            if target == COFF and (item.name != "sqlite3" or "winsqlite3.dll" not in item.soname):
+                raise Fault("E824", f"{wanted}. Windows x64 requires sqlite3 with winsqlite3.dll in soname", library.token)
             if item.name not in found:
-                if darwin:
+                if target == COFF:
+                    try:
+                        path, resolved, data = _windows_sqlite_input()
+                    except (ValueError, OSError, RuntimeError, SubprocessError) as error:
+                        raise Fault("E824", f"cannot read Windows SDK winsqlite3.lib: {error}. {wanted}", library.token,
+                                    "Use a Visual Studio x64 developer shell with the Windows SDK and dumpbin.") from None
+                    soname = "winsqlite3.dll"
+                elif darwin:
                     path = item.name
                     try:
                         if sdk_lib is None:
