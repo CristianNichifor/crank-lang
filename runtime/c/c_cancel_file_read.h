@@ -17,6 +17,9 @@
 #else
 #include <sys/eventfd.h>
 #endif
+#if defined(__linux__)
+#include <sys/ioctl.h>
+#endif
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -172,6 +175,24 @@ static inline int uni_cancel_file_input_until(const uni_cancel_read_wake *wake, 
         if (uni_cancel_read_remaining(deadline, &timeout) < 0) return UNI_CANCEL_READ_FAILED;
         if (!timeout) return UNI_CANCEL_READ_DEADLINE;
         if (capacity && !(waits[1].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+#if defined(__linux__)
+        /* A FIFO writer can reconnect between POLLHUP and read. With an
+           idle new writer a blocking read would then outlive every wake
+           and deadline. EOF at the observed hangup is valid only if no
+           bytes remain. The exclusive reader keeps queued data available.
+           Avoid changing O_NONBLOCK on the shared open file description. */
+        if (capacity && S_ISFIFO(status.st_mode) && (waits[1].revents & POLLHUP)) {
+            int queued;
+            while (ioctl(file, FIONREAD, &queued) < 0) {
+                if (errno != EINTR) return UNI_CANCEL_READ_FAILED;
+                int stopped = uni_cancel_read_check(wake, deadline);
+                if (stopped) return stopped;
+            }
+            int stopped = uni_cancel_read_check(wake, deadline);
+            if (stopped) return stopped;
+            if (queued == 0) return 0;
+        }
+#endif
         ssize_t count = at ? pread(file, into, capacity, offset) : read(file, into, capacity);
         if (count < 0 && errno == EINTR) continue;
         return count < 0 ? UNI_CANCEL_READ_FAILED : (int)count;

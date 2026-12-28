@@ -778,6 +778,18 @@ away from the pipe for the duration of the call, including through duplicated
 descriptors and from other processes. If another reader takes the available
 bytes after the readiness check, the read can block past the deadline.
 
+On Linux a FIFO writer can disconnect and a new writer can reopen the
+same FIFO before the reader acts on the hangup. The timed path checks
+the queued byte count with `FIONREAD` on hangup. A drained hangup returns
+EOF even if an idle writer has already reconnected. Queued bytes still
+take the ordinary read path. A failed queue query reports `ReadFailed`.
+An interrupted query rechecks the original deadline, as does a completed
+query before EOF or a read. No file status flags change. The
+[reconnect test](../../tests/support/cancel-fifo-reopen.c) exercises both
+the public deadline-only case and the private cancellation wake. This
+does not extend the option to arbitrary file calls or interrupt an open
+or a regular-file syscall already in progress.
+
 ```crk test no-run
 import "core:host"
 import "core:fs"

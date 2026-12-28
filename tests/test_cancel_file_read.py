@@ -397,6 +397,21 @@ int main(void) {
 
 
 class CancelFileReadTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux FIFO hangup and reconnect')
+    def test_idle_writer_reopens_after_poll(self):
+        compiler = shutil.which('clang')
+        if not compiler:
+            self.skipTest('clang unavailable')
+        source = ROOT / 'tests/support/cancel-fifo-reopen.c'
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            binary = folder / 'reopen'
+            for flags in ([], ['-DUNI_CANCEL_TEST_PIPE']):
+                with self.subTest(flags=flags):
+                    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', *flags,
+                                    '-I', HEADER.parent, source, '-o', binary], check=True, timeout=60)
+                    subprocess.run([binary], cwd=folder, check=True, timeout=10)
+
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX wake probe')
     def test_pipe_read_cancellation_and_wake_lifetime(self):
         clang = shutil.which('clang')
