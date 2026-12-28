@@ -1,0 +1,122 @@
+module applications.store_cli.csv_input
+
+import "base:mem"
+import "core:csv"
+import "core:host"
+import "core:io"
+import "store_cli:limits"
+import "store_cli:options"
+
+pub error Error {
+    include mem.Error,
+    include io.Error,
+    include options.Error,
+    BadCsv = "expected a CSV record with exactly two fields",
+}
+
+const BLOCK: usize = 65536
+
+// Keep the decoded key while reading the value, even across input blocks.
+pub type Rows {
+    private reader: csv.Reader,
+    private block: Buffer(u8),
+    private at: usize,
+    private end: usize,
+    private finished: bool,
+    private fields: Buffer(u8),
+    private key_size: usize,
+    private value_size: usize,
+}
+
+fn scratch(space: mut Allocator, size: usize) -> Error!Buffer(u8) {
+    mut data = try buffer.reserve(u8, mut space, size)
+    try buffer.extend(mut data, size, 0)
+    return move data
+}
+
+pub fn new(space: mut Allocator) -> Error!Rows {
+    return Rows {
+        reader: csv.new(),
+        block: try scratch(mut space, BLOCK),
+        at: 0,
+        end: 0,
+        finished: false,
+        fields: try scratch(mut space, limits.LONGEST_KEY + limits.LONGEST_VALUE),
+        key_size: 0,
+        value_size: 0,
+    }
+}
+
+// Both views last until the next call to next.
+pub fn key(rows: ref Rows) -> []u8 { return rows.fields[0..rows.key_size] }
+pub fn value(rows: ref Rows) -> []u8 { return rows.fields[limits.LONGEST_KEY..limits.LONGEST_KEY + rows.value_size] }
+
+fn accept(rows: mut Rows, event: csv.Event) -> Error!bool {
+    if !event.ready { return false }
+    // A validated key is never empty.
+    if rows.key_size == 0 {
+        if event.last { fail Error.BadCsv }
+        rows.key_size = event.size
+        try options.check_key(key(rows))
+        return false
+    }
+    if !event.last { fail Error.BadCsv }
+    rows.value_size = event.size
+    try options.check_value(value(rows))
+    return true
+}
+
+fn feed(rows: mut Rows, byte: u8) -> Error!bool {
+    mut start: usize = 0
+    mut end = limits.LONGEST_KEY
+    if rows.key_size > 0 {
+        start = limits.LONGEST_KEY
+        end = rows.fields.len
+    }
+    let event = csv.feed(mut rows.reader, byte, mut rows.fields[start..end]) catch |why| {
+        if why != csv.Error.FieldTooLong { fail Error.BadCsv }
+        if start == 0 { fail Error.BadKey }
+        fail Error.BadValue
+    }
+    return try accept(mut rows, event)
+}
+
+pub fn next(rows: mut Rows, input: ref host.Stream) -> Error!bool {
+    if rows.finished { return false }
+    rows.key_size = 0
+    while true {
+        if rows.at == rows.end {
+            rows.at = 0
+            rows.end = try io.read(input, mut rows.block)
+            if rows.end == 0 {
+                rows.finished = true
+                let event = csv.finish(mut rows.reader) catch fail Error.BadCsv
+                return try accept(mut rows, event)
+            }
+        }
+        let byte = rows.block[rows.at]
+        rows.at += 1
+        if try feed(mut rows, byte) { return true }
+    }
+}
+
+test "the final empty value is a field even without a newline" {
+    mut heap = system_allocator()
+    mut rows = try new(mut heap)
+    for byte in view("\"a,\"\"b\",") { assert(!try feed(mut rows, byte)) }
+    let event = try csv.finish(mut rows.reader)
+    assert(try accept(mut rows, event))
+    assert(key(rows) == "a,\"b")
+    assert_equal(value(rows).len, 0)
+}
+
+test "a second comma rejects the row before its value can be used" {
+    mut heap = system_allocator()
+    mut rows = try new(mut heap)
+    for byte in view("key,value") { assert(!try feed(mut rows, byte)) }
+    let ready = feed(mut rows, ',') catch |why| {
+        assert(why == Error.BadCsv)
+        return
+    }
+    assert(false)
+}

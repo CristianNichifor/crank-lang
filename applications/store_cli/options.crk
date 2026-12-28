@@ -8,8 +8,8 @@ import "store_cli:limits"
 // What the program is asked to do: by its arguments, or by one line of a batch.
 
 pub error Error {
-    Usage = "usage: table_store [--memory MIB] FILE get TABLE KEY | put TABLE KEY VALUE | delete TABLE KEY | drop TABLE | tables | lookup TABLE | (scan | count) TABLE [--from KEY] [--to KEY] [--limit N] | batch | dump | compact | check",
-    SqliteUsage = "usage: sqlite_store FILE get TABLE KEY | put TABLE KEY VALUE | delete TABLE KEY | drop TABLE | tables | lookup TABLE | (scan | count) TABLE [--from KEY] [--to KEY] [--limit N] | batch | dump | check",
+    Usage = "usage: table_store [--memory MIB] FILE get TABLE KEY | put TABLE KEY VALUE | delete TABLE KEY | drop TABLE | tables | lookup TABLE | (scan | count) TABLE [--from KEY] [--to KEY] [--limit N] | batch | import-csv TABLE | dump | compact | check",
+    SqliteUsage = "usage: sqlite_store FILE get TABLE KEY | put TABLE KEY VALUE | delete TABLE KEY | drop TABLE | tables | lookup TABLE | (scan | count) TABLE [--from KEY] [--to KEY] [--limit N] | batch | import-csv TABLE | dump | check",
     BadLine = "a line is put, delete or drop, then the table, the key and the value, with a tab between them",
     BadTable = "a table has a name of 1 to 64 bytes of UTF-8 without control characters",
     BadKey = "a key is 1 to 512 bytes without control characters",
@@ -26,6 +26,7 @@ pub enum Command {
     Scan { table: []u8, range: Range },
     Count { table: []u8, range: Range },
     Lookup { table: []u8 },
+    ImportCsv { table: []u8 },
     Tables,
     Batch,
     Dump,
@@ -120,6 +121,7 @@ fn command(arguments: []u8, words: ref Words, at: usize) -> Error!Command {
     if verb == "count" { return Command.Count { table, range: try range(arguments, words, at + 2) } }
     if more == 1 {
         if verb == "lookup" { return Command.Lookup { table } }
+        if verb == "import-csv" { return Command.ImportCsv { table } }
         if verb == "drop" { return Command.Change(try drop(table)) }
         fail Error.Usage
     }
