@@ -62,6 +62,7 @@ test "options come in any order" {
     assert_equal(plain.text, "--count")
     assert_equal(plain.name, "")
     assert(!plain.count)
+    assert(!plain.files_only)
     assert_equal(plain.max_count, int.max_value(u64))
     let limited = try options.parse("pump\x00-m\x0001\x00-n\x00*.txt\x00-c\x00")
     assert_equal(limited.max_count, 1 as u64)
@@ -72,6 +73,16 @@ test "options come in any order" {
     assert_equal(zero.text, "-m")
 }
 
+test "list matching paths with a name filter and per-file limit" {
+    let listed = try options.parse("pump\x00--files-with-matches\x00-n\x00*.txt\x00-m\x001\x00")
+    assert(listed.files_only)
+    assert_equal(listed.name, "*.txt")
+    assert_equal(listed.max_count, 1 as u64)
+    let literal = try options.parse("-l\x00--\x00-l\x00")
+    assert(literal.files_only)
+    assert_equal(literal.text, "-l")
+}
+
 // The message of the error that the arguments give, or "" when there is none.
 fn refusal(arguments: []u8) -> str {
     let parsed = options.parse(arguments) catch |why| { return error_message(why) }
@@ -79,8 +90,10 @@ fn refusal(arguments: []u8) -> str {
 }
 
 test "wrong arguments are refused" {
-    let usage = "usage: search [--count] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]"
+    let usage = "usage: search [--count | --files-with-matches] [--max-count N] [--name PATTERN] TEXT [FOLDER or FILE]"
     assert_equal(refusal(""), usage)
+    assert_equal(refusal("-l\x00-c\x00a\x00"), usage)
+    assert_equal(refusal("--count\x00a\x00--files-with-matches\x00"), usage)
     assert_equal(refusal("a\x00b\x00c\x00"), usage)
     assert_equal(refusal("a\x00\x00"), usage)
     assert_equal(refusal("a\x00--name\x00"), usage)

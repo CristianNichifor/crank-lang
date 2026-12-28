@@ -22,8 +22,8 @@ class TrialTests(unittest.TestCase):
         for path in trials.NBODY_PATHS:
             self.assertEqual(trials.scope_for([path]), 'nbody')
             self.assertEqual(trials.scope_for([path, config, direct]), 'config+direct+nbody')
-            self.assertEqual(trials.scope_for([path, config, direct, trials.KV_PATH]), 'config+direct+nbody+kv')
-            self.assertEqual(trials.scope_for([path, config, direct, trials.KV_PATH, *trials.SCAN_PATHS]), 'all')
+            self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS]), 'config+direct+nbody+kv')
+            self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS, *trials.SCAN_PATHS]), 'all')
             self.assertEqual(trials.scope_for([path, config]), 'config+nbody')
             self.assertEqual(trials.scope_for([path, direct]), 'direct+nbody')
         for path in trials.DIGIT_PATHS:
@@ -33,8 +33,9 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(trials.scope_for([direct, path]), 'direct+scan')
         for path in trials.HARNESS:
             self.assertEqual(trials.scope_for([path]), 'all')
-        self.assertEqual(trials.scope_for([trials.KV_PATH]), 'kv')
-        self.assertEqual(trials.scope_for([trials.KV_PATH, direct]), 'direct+kv')
+        for path in trials.KV_PATHS:
+            self.assertEqual(trials.scope_for([path]), 'kv')
+            self.assertEqual(trials.scope_for([path, direct]), 'direct+kv')
         with self.assertRaises(ValueError):
             trials.scope_for(['applications/kv/export.crk'])
         with self.assertRaises(ValueError):
@@ -59,7 +60,7 @@ class TrialTests(unittest.TestCase):
         paths = workflow.split('    paths:\n', 1)[1].split('permissions:', 1)[0]
         self.assertEqual([line.strip().removeprefix('- ') for line in paths.splitlines()],
                          [*trials.HARNESS, 'applications/config_check/*.crk',
-                          'crank_lang/backends/direct_wasm/**', *trials.DIGIT_PATHS, *trials.NBODY_PATHS, trials.KV_PATH, *trials.SCAN_PATHS])
+                          'crank_lang/backends/direct_wasm/**', *trials.DIGIT_PATHS, *trials.NBODY_PATHS, *trials.KV_PATHS, *trials.SCAN_PATHS])
         self.assertIn("if: steps.select.outputs.scope != 'direct'", workflow)
         self.assertNotIn('ci_bootstrap.sh', workflow)
 
@@ -120,12 +121,30 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(set(map(len, short.data.splitlines())), {1})
         self.assertEqual(set(map(len, padded.data.splitlines())), {10})
         self.assertEqual(list(map(int, short.data.splitlines())), list(map(int, padded.data.splitlines())))
-        digits, spaces = trials.focused_cases('expressions', repeats=2)
+        digits, spaces, *_ = trials.focused_cases('expressions', repeats=2)
         self.assertEqual(len(digits.data), len(spaces.data))
         for case in (digits, spaces):
             values = [int(a) - int(b) for a, b in (line.split(b'-') for line in case.data.splitlines())]
             self.assertEqual(values, [9, 9])
             self.assertEqual(case.stdout, b'2 18\n')
+
+    def test_expression_pairs_reach_both_i32_bounds_without_crossing_them(self):
+        _, _, limits, interior = trials.focused_cases('expressions', repeats=2)
+        self.assertEqual(len(limits.data), len(interior.data))
+        for case, peak in [(limits, 2147483647), (interior, 1000000000)]:
+            totals = []
+            running = 0
+            for line in case.data.splitlines():
+                head, _, tail = line[1:].partition(b'-')
+                running += int(line[:1] + head) - int(tail or b'0')
+                totals.append(running)
+            self.assertEqual(totals, [peak, 0, -peak - 1, -1, 0] * 2)
+            self.assertEqual(case.stdout, b'10 0\n')
+        with patch.dict(programs.GENERATORS, {'expressions': lambda: []}):
+            cases = trials.trial_cases('expressions')
+        for key in trials.I32_FAILURES:
+            self.assertIn(key, trials.EDGES['expressions'])
+            self.assertEqual((cases[key].status, cases[key].stdout, cases[key].stderr), (1, b'error\n', b''))
 
     def test_native_config_records_both_repeated_and_alternating_input_pairs(self):
         dirs = {arm: Path(arm) for arm in trials.ARMS}
@@ -151,21 +170,38 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(group.stdout, b'rows 20 groups 10 total 110 top 20 squares 40\n')
         log, = trials.focused_cases('log-summary', repeats=1)
         self.assertIn(b'malformed lines: 0', log.stdout)
-        kv, = trials.focused_cases('kv', repeats=1)
+        kv, *_ = trials.focused_cases('kv', repeats=1)
         self.assertEqual(kv.files, kv.final_files)
         self.assertEqual(kv.stdout, kv.data.replace(b'get ', b''))
         self.assertEqual(set(map(len, kv.stdout.splitlines())), {7, 8, 9, 15, 16, 17})
 
-    def test_paired_key_lookups_check_every_result_including_file_effects(self):
+    def test_kv_matched_record_sizes_keep_tombstones_in_the_oracle(self):
+        _, delete, overwrite = trials.focused_cases('kv', repeats=2)
+        self.assertEqual(delete.files, overwrite.files)
+        self.assertEqual(delete.stdout, overwrite.stdout)
+        self.assertEqual(delete.data.count(b'delete '), 24)
+        self.assertEqual(overwrite.data.count(b'set '), 48)
+        self.assertEqual((delete.status, overwrite.status), (0, 0))
+        initial = dict(delete.files)[programs.KV_STORE]
+        deleted = dict(delete.final_files)[programs.KV_STORE]
+        overwritten = dict(overwrite.final_files)[programs.KV_STORE]
+        self.assertEqual(len(deleted), len(overwritten))
+        self.assertNotEqual(deleted, overwritten)
+        self.assertTrue(deleted.startswith(initial))
+        for end in (deleted, overwritten):
+            self.assertEqual(programs.kv_oracle._read_fixture(end), programs.kv_oracle._read_fixture(initial))
+
+    def test_paired_kv_trials_reject_wrong_record_even_when_replay_matches(self):
         dirs = {arm: Path(arm) for arm in trials.ARMS}
-        case, = trials.focused_cases('kv', repeats=1)
+        _, case, overwrite = trials.focused_cases('kv', repeats=1)
         cases = dict.fromkeys((*trials.EDGES['kv'], 'large', case.name), case)
         valid = SimpleNamespace(returncode=0, stdout=case.stdout, stderr=b'', process_ms=1,
                                 final_files=case.metadata()['expected_final_files'])
-        stale = SimpleNamespace(returncode=0, stdout=case.stdout, stderr=b'', process_ms=1, final_files={})
-        # Both validation arms and the large and small pairs pass. The
-        # first targeted lookup changes the file, despite matching stdout.
-        replies = [valid] * (len(cases) * 2 + 80) + [stale]
+        stale = SimpleNamespace(returncode=0, stdout=case.stdout, stderr=b'', process_ms=1,
+                                final_files=overwrite.metadata()['expected_final_files'])
+        # Both validation arms and all standard sizes pass. The first
+        # targeted invocation writes the wrong record with matching stdout.
+        replies = [valid] * (len(cases) * 2 + len(programs.SIZES) * 40) + [stale]
         with patch.object(programs, 'run_case', side_effect=replies), self.assertRaisesRegex(ValueError, 'final files'):
             trials.trial('kv', 'unified-release', cases, dirs, {}, [case.name])
 
@@ -187,12 +223,14 @@ class TrialTests(unittest.TestCase):
         # Tiny stand-ins exercise the real file staging, status, stdout and digest checks.
         fixtures = [programs.kv_case(name, {b'a': b'1'}, script) for name, script in {
             'small': b'get a\nset b 2\ndelete a\nget b\n',
+            'medium': b'get a\ndelete a\nset a 3\nget a\n',
             'large': b'get a\nset b 2\ndelete a\nget b\nset c 3\n',
             'empty': b'',
             'no-final-newline': b'get a',
             'missing': b'get a\nget b\ndelete b\ndelete a\nget a\n',
             'bad-line': b'set b 1\nget b\nlist\nget b\n',
             'bad-key': b'get a\tb\n',
+            'longest-value': b'get a\nset b 1\nget a\nget b\n',
         }.items()]
         with patch.dict(programs.GENERATORS, {'kv': lambda: fixtures}):
             cases = trials.trial_cases('kv')
@@ -221,8 +259,8 @@ class TrialTests(unittest.TestCase):
             with self.subTest(engine=engine), patch.object(programs.subprocess, 'run', side_effect=launch):
                 cell = trials.trial('kv', engine, cases, dirs, {'node': 'node'})
                 self.assertEqual(set(cell['checks']), set(cases))
-                self.assertEqual(set(cell['other_sizes']), {'small'})
-                for size, data in [('small', cell['other_sizes']['small']), ('large', cell)]:
+                self.assertEqual(set(cell['other_sizes']), {'small', 'medium'})
+                for size, data in [*cell['other_sizes'].items(), ('large', cell)]:
                     rounds = 10 if engine in programs.WASM else 20
                     self.assertEqual(data['orders'].count(trials.ARMS), rounds // 2)
                     self.assertEqual([arm for name, arm in order if name == size],

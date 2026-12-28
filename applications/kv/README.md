@@ -113,6 +113,14 @@ and `compact` puts a new one in its place.
 | the sorted keys of `list` and `compact` | an arena of the exact size, from a count of the keys and their bytes | two blocks, gone at once |
 | the index, the records that wait for a write, the new file of `compact` | the heap | they grow, or have no honest fixed bound below 64 MiB; an arena gives no room back |
 
+Batch output and pending records each flush at 64 KiB. After a successful
+write, the program empties the buffer and reuses up to 128 KiB of capacity.
+It replaces larger buffers so an unusually long value does not determine
+the memory cost of later commands. A batch deletion checks membership
+and removes the index entry in one probe sequence. A missing key needs
+no space for a tombstone. If the record cannot be appended, the batch
+stops, writes earlier complete records and discards its index.
+
 Files end by `defer fs.discard`, because `FileAccess` is `MustConsume`. The lock ends by
 `defer` too and not by a `Cleanup` type: deleting it needs `ref DirectoryAccess`, a record could not
 hold a `ref` when this was written, and `drop` gets nothing but the value. A record may hold one now

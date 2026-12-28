@@ -20,11 +20,20 @@ error Failure {
     include io_sink.Error,
     include system.Error,
     include utf8.Error,
-    Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]\n       jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-\n       jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...",
+    Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]\n       jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-\n       jsonl_query --scalar FILTER_POINTER JSON_SCALAR OUTPUT_POINTER FILE|-\n       jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...",
     CountOverflow = "line count exceeds u64",
 }
 
-type Query { pointers: bool, columns: usize, field: []u8, value: []u8, project: []u8, file: []u8 }
+type Query {
+    pointers: bool,
+    columns: usize,
+    field: []u8,
+    kind: json.Kind,
+    quoted: bool,
+    value: []u8,
+    project: []u8,
+    file: []u8,
+}
 type Selection { matched: bool, size: usize }
 type Counts { lines: u64, matched: u64, emitted: u64, errors: u64 }
 
@@ -40,7 +49,7 @@ fn query(arguments: []u8) -> Failure!Query {
     }
     if count < 3 or ends[count - 1] + 1 != arguments.len { fail Failure.Usage }
     // Three and four arguments always denote literal fields, including
-    // "--project" and "--pointer". Both pointer modes require a source.
+    // "--scalar", "--project" and "--pointer". Pointer modes require a source.
     if count >= 5 and arguments[0..ends[0]] == view("--project") {
         let field = arguments[ends[0] + 1..ends[1]]
         let value = arguments[ends[1] + 1..ends[2]]
@@ -52,14 +61,16 @@ fn query(arguments: []u8) -> Failure!Query {
             json.validate_pointer(arguments[ends[i - 1] + 1..ends[i]]) catch fail Failure.Usage
         }
         let project = arguments[ends[3] + 1..]
-        return Query { pointers: true, columns: count - 4, field, value, project, file }
+        return Query { pointers: true, columns: count - 4, field, kind: json.Kind.String,
+            quoted: false, value, project, file }
     }
     if count > 5 { fail Failure.Usage }
     let pointers = count == 5
+    let scalar = pointers and arguments[0..ends[0]] == view("--scalar")
     mut base: usize = 0
     mut start: usize = 0
     if pointers {
-        if arguments[0..ends[0]] != view("--pointer") { fail Failure.Usage }
+        if !scalar and arguments[0..ends[0]] != view("--pointer") { fail Failure.Usage }
         base = 1
         start = ends[0] + 1
     }
@@ -73,14 +84,22 @@ fn query(arguments: []u8) -> Failure!Query {
         try utf8.validate(field)
         try utf8.validate(project)
     }
-    try utf8.validate(value)
+    if !scalar { try utf8.validate(value) }
     let rest = ends[base + 2] + 1
     mut file = arguments[rest..rest]
     if count == base + 4 {
         file = arguments[rest..ends[base + 3]]
         if file.len == 0 { fail Failure.Usage }
     }
-    return Query { pointers, columns: 0, field, value, project, file }
+    if scalar {
+        if value.len >= LINE_CAPACITY { fail Failure.Usage }
+        let expected = json.parse(value) catch fail Failure.Usage
+        if expected.kind == json.Kind.Object or expected.kind == json.Kind.Array { fail Failure.Usage }
+        let raw: []u8 = expected.raw
+        return Query { pointers, columns: 0, field, kind: expected.kind,
+            quoted: expected.kind == json.Kind.String, value: raw, project, file }
+    }
+    return Query { pointers, columns: 0, field, kind: json.Kind.String, quoted: false, value, project, file }
 }
 
 fn find_value(data: []u8, key: []u8, pointers: bool) -> json.Error!option.Option(json.Value) {
@@ -91,7 +110,8 @@ fn find_value(data: []u8, key: []u8, pointers: bool) -> json.Error!option.Option
 fn matches(data: []u8, q: Query, decoded: mut []u8) -> json.Error!bool {
     match try find_value(data, q.field, q.pointers) {
         option.Option.Some(value) {
-            if value.kind != json.Kind.String { return false }
+            if value.kind != q.kind { return false }
+            if value.kind != json.Kind.String { return value.raw == q.value }
             let size = try json.decode_string(value.raw, mut decoded)
             return decoded[0..size] == q.value
         }
@@ -224,6 +244,23 @@ fn run(host: mut system.Host) -> Failure!i32 {
         return 0
     }
     let q = try query(arguments)
+    if q.quoted {
+        mut text = try buffer.fill(mut heap, q.value.len, 0 as u8)
+        let size = json.decode_string(q.value, mut text) catch fail Failure.Usage
+        // Keep the decoded command-line string alive across the scan.
+        // Escaped NULs are ordinary bytes after argument parsing.
+        let field: []u8 = q.field
+        let project: []u8 = q.project
+        let file: []u8 = q.file
+        let value = view(text)[0..size]
+        let normalized = Query { pointers: true, columns: 0, field, kind: json.Kind.String,
+            quoted: false, value, project, file }
+        return try execute(mut host, normalized, mut heap)
+    }
+    return try execute(mut host, q, mut heap)
+}
+
+fn execute(host: mut system.Host, q: Query, heap: mut Allocator) -> Failure!i32 {
     mut reader = try lines.reader(mut heap, LINE_CAPACITY)
     // Each column can repeat the entire 65535-byte record. Allow one
     // separator per column, then the closing bracket and LF.
@@ -396,4 +433,44 @@ test "project validates every path and requires a source, preserving literal nam
     invalid("--project\x00/k\x00ok\x00\x00/a\x00")
     invalid("--pointer\x00/k\x00ok\x00/a\x00-\x00/b\x00")
     invalid("--project\x00/k\x00ok\x00-\x00/a\x00/b\x00/c\x00/d\x00/e\x00/f\x00/g\x00/h\x00/i\x00/j\x00/k\x00/l\x00/m\x00/n\x00/o\x00/p\x00/q\x00")
+}
+
+test "scalar numbers match by spelling and type without conversion" {
+    let q = try query("--scalar\x00/rows/0/n\x00 \t1.20E+99\r\n\x00/id\x00-\x00")
+    mut decoded = [16]u8 { repeat 0 }
+    let yes = try select("{\"rows\":[{\"n\":1.20E+99}],\"id\":-0}", q, mut decoded)
+    assert(yes.matched)
+    assert_equal(decoded[0..yes.size], view("-0\n"))
+    let other = try select("{\"rows\":[{\"n\":1.2e99}]}", q, mut decoded)
+    assert(!other.matched)
+    let text = try select("{\"rows\":[{\"n\":\"1.20E+99\"}]}", q, mut decoded)
+    assert(!text.matched)
+}
+
+test "scalar null and booleans differ from missing fields and strings" {
+    let absent = try query("--scalar\x00/k\x00null\x00/v\x00-\x00")
+    mut decoded = [16]u8 { repeat 0 }
+    let missing = try select("{\"v\":3}", absent, mut decoded)
+    assert(!missing.matched)
+    let present = try select("{\"k\":null}", absent, mut decoded)
+    assert(present.matched and present.size == 0)
+    let flag = try query("--scalar\x00/k\x00false\x00/v\x00-\x00")
+    let yes = try select("{\"k\":false,\"v\":null}", flag, mut decoded)
+    assert_equal(decoded[0..yes.size], view("null\n"))
+    let other = try select("{\"k\":true}", flag, mut decoded)
+    assert(!other.matched)
+    let text = try select("{\"k\":\"false\"}", flag, mut decoded)
+    assert(!text.matched)
+    let literal = try query("--scalar\x00false\x00v\x00-\x00")
+    assert(!literal.pointers)
+    let preserved = try select("{\"--scalar\":\"false\",\"v\":1}", literal, mut decoded)
+    assert_equal(decoded[0..preserved.size], view("1\n"))
+}
+
+test "scalar filters require one complete JSON scalar and valid pointers" {
+    invalid("--scalar\x00/k\x00true false\x00/id\x00-\x00")
+    invalid("--scalar\x00/k\x00[]\x00/id\x00-\x00")
+    invalid("--scalar\x00/k\x00{}\x00/id\x00-\x00")
+    invalid("--scalar\x00/k\x0001\x00/id\x00-\x00")
+    invalid("--scalar\x00/k\x00null\x00/~2\x00-\x00")
 }

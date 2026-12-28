@@ -17,12 +17,12 @@ HARNESS = (WORKFLOW, 'tools/bench/optimization_trials.py', 'tests/test_optimizat
 ARMS = ('base', 'candidate')
 NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/backend.py')
 DIGIT_PATHS = ('benchmarks/programs/sort/main.crk', 'examples/expression-evaluator.crk')
-KV_PATH = 'applications/kv/commands.crk'
+KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applications/kv/store.crk')
 SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk')
 GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan')
 SCOPES = ('all', *('+'.join(parts) for n in range(1, len(GROUPS)) for parts in combinations(GROUPS, n)))
 OTHER_SIZES = {'sort': ('small', 'medium'), 'expressions': ('small', 'medium'),
-               'config-check': ('small', 'medium'), 'nbody': ('small', 'medium'), 'kv': ('small',),
+               'config-check': ('small', 'medium'), 'nbody': ('small', 'medium'), 'kv': ('small', 'medium'),
                'split-once': ('small', 'medium'), 'word-count': ('small', 'medium'),
                'log-summary': ('small', 'medium')}
 BATCH_STOPPED = b'kv: the batch stopped there; what came before that line is kept\n'
@@ -32,19 +32,26 @@ KV_ERRORS = {
     'bad-key': b'kv: line 1: a key is 1 to 255 bytes of UTF-8 without spaces and control characters\n' + BATCH_STOPPED,
 }
 INVALID_DIGITS = {'below-zero': b'/', 'above-nine': b':', 'nul-digit': b'\0', 'high-digit': b'\xff'}
+I32_FAILURES = {
+    'sub-underflow': b'-2147483647-2+1',
+    'sum-underflow': b'-2147483647-1\n-1',
+    'wide-product': b'65536*65536',
+    'negative-wide-product': b'-65536*65536',
+}
 HIGH_BLANKS = {f'high-{name}': value | 128 for name, value in
                [('tab', 9), ('lf', 10), ('cr', 13), ('space', 32)]}
 EDGES = {'config-check': ('duplicates', 'truncated-pair', 'changed-control', *HIGH_BLANKS, 'small', 'medium'),
          'sort': ('empty', 'one', 'bounds', 'no-final-newline', 'leading-zeros', 'blank-line', 'too-large',
                   'too-many-digits', *INVALID_DIGITS, 'small', 'medium'),
          'expressions': ('empty', 'minimum', 'literal-overflow', 'sum-overflow', 'missing-operand',
+                         'add-overflow', 'mul-overflow', 'unary-overflow', *I32_FAILURES,
                          *INVALID_DIGITS, 'small', 'medium'),
          'log-summary': ('reasons', 'long-lines', 'long-name', 'wide-blanks', 'service-lanes', 'small', 'medium'),
          'word-count': ('empty', 'blank', 'tiny', 'edges', 'non-ascii', 'control', 'delete', 'vertical-tab',
                         'form-feed', 'word-boundaries', 'invalid-lane', 'invalid-tail', 'invalid-tail-15', 'small', 'medium'),
          'group-by': ('bounds', 'missing-comma', 'long-key'),
          'split-once': ('empty', 'edges', 'trailing-newline', 'short-tails', 'small', 'medium'),
-         'kv': ('empty', 'no-final-newline', 'missing', 'bad-line', 'bad-key', 'small'),
+         'kv': ('empty', 'no-final-newline', 'missing', 'bad-line', 'bad-key', 'longest-value', 'small', 'medium'),
          'nbody': ('zero', 'tiny', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
                    'two-newlines', 'too-many-digits', 'too-large', 'small', 'medium')}
 
@@ -57,7 +64,7 @@ def scope_for(paths):
                  for path in paths)
     direct = any(path.startswith('crank_lang/backends/direct_wasm/') or path in DIGIT_PATHS for path in paths)
     nbody = any(path in NBODY_PATHS for path in paths)
-    affected = {'config': config, 'direct': direct, 'nbody': nbody, 'kv': KV_PATH in paths,
+    affected = {'config': config, 'direct': direct, 'nbody': nbody, 'kv': any(path in KV_PATHS for path in paths),
                 'scan': any(path in SCAN_PATHS for path in paths)}
     scopes = [name for name in GROUPS if affected[name]]
     if not scopes:
@@ -112,6 +119,11 @@ def focused_cases(workload, repeats=8192):
         for name, fill in [('ten-digits', b'0'), ('padded-digit', b' ')]:
             line = fill * 9 + b'9-' + fill * 9 + b'0\n'
             yield programs.Case(name, line * repeats, f'{repeats} {9 * repeats}\n'.encode())
+        # Each five-line group reaches n, 0, -n-1, -1, 0. Match widths and
+        # operations while exercising both exact signed bounds in one case.
+        for name, number in [('i32-limits', 2147483647), ('i32-interior', 1000000000)]:
+            group = b'%d\n-%d\n-%d-1\n%d\n1\n' % ((number,) * 4)
+            yield programs.Case(name, group * repeats, f'{5 * repeats} 0\n'.encode())
         return
     if workload not in ('word-count', 'group-by', 'kv', 'log-summary'):
         return
@@ -138,6 +150,13 @@ def focused_cases(workload, repeats=8192):
         held = {key: key for key in hot + outside}
         script = b''.join(b'get ' + key + b'\n' for key in held)
         yield programs.kv_case('key-boundaries', held, script * repeats)
+        # Both batches restore each key before the next round and read back
+        # the same values. A tombstone and an empty overwrite occupy exactly
+        # the same log space, so both arms cross the same flush boundaries.
+        restore = b''.join(b'set ' + key + b' ' + value + b'\n' for key, value in held.items())
+        for name, operation in [('delete-restore', b'delete %s\n'), ('overwrite-restore', b'set %s \n')]:
+            changes = b''.join(operation % key for key in held)
+            yield programs.kv_case(name, held, (changes + restore) * repeats + script)
 
 
 def trial_cases(workload):
@@ -157,6 +176,9 @@ def trial_cases(workload):
         prefix = b'0\n000000009' if workload == 'sort' else b'0\n9+'
         for name, byte in INVALID_DIGITS.items():
             cases[name] = programs.Case(name, prefix + byte + b'\n1\n', b'error\n', 1, stderr=b'')
+        if workload == 'expressions':
+            for name, data in I32_FAILURES.items():
+                cases[name] = programs.Case(name, data, b'error\n', 1, stderr=b'')
     elif workload == 'split-once':
         lines = [b'x' * n + suffix for n in range(7, 24) for suffix in (b'', b'=', b'=b=')]
         cases['short-tails'] = replace(programs.split_once_case('short-tails', b'\n'.join(lines)), stderr=b'')
@@ -231,7 +253,8 @@ def summary(report):
              'Timing alone does not determine success.', '',
              'Named inputs isolate repeated CRLF blocks, alternating last bytes, same-line diagnostics and '
              'repeated key lookups. Sort compares the same values with one and ten digits. Expressions '
-             'trade leading zeros for spaces without changing input length or results.', '',
+             'compare digits to blanks and exact i32 limits to interior values at the same input length. '
+             'KV compares deleting and restoring keys to overwriting and restoring them at equal log sizes.', '',
              '| Program | Input | Engine | Metric | Base median ms | Candidate median ms | Median candidate/base | '
              '95% interval | Faster pairs |', '|---|---|---|---|---:|---:|---:|---:|---:|']
     for name, result in report['workloads'].items():

@@ -287,3 +287,82 @@ class JsonlQueryTests(unittest.TestCase):
             result = self.invoke("--project", "ok", "/x", *file, data=b'{"--project":"ok","/x":1}')
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, b"1\n", b"lines=1 matched=1 emitted=1 errors=0\n"))
+
+    def test_project_root_respects_container_depth_and_recovers(self):
+        def row(levels):
+            return b'{"k":"ok","v":' + b"[" * (levels - 1) + b"0" + b"]" * (levels - 1) + b"}"
+
+        wire = row(64) + b"\n" + row(63)
+        result = self.invoke("--project", "/k", "ok", "-", "/k", "", data=wire)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b'["ok",' + row(63) + b"]\n")
+        self.assertEqual(result.stderr.splitlines(), [
+            b"jsonl_query: line 1: JSON nesting limit exceeded",
+            b"lines=2 matched=1 emitted=1 errors=1",
+        ])
+        result = self.invoke("--project", "/k", "ok", "-", "/v", data=row(64))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"[" * 64 + b"0" + b"]" * 64 + b"\n")
+
+    def test_scalar_queries_against_tagged_json_values(self):
+        # Preserve numeric spelling and keep booleans distinct from 0 and 1.
+        def number(token):
+            return ("number", token)
+
+        def decode(token):
+            return json.loads(token, parse_int=number, parse_float=number)
+
+        tokens = ['null', 'true', 'false', '0', '-0', '1', '1.0', '1e0', '1E+0',
+                  '"1"', '"true"', '"null"', '""', '"café"', r'"caf\u00e9"',
+                  r'"a\u0000b"', r'"\ud83c\udf0d"', '[]', '{}']
+        rows = ['{"a/b":[{"~":' + token + '}],"id":' + str(i) + '}' for i, token in enumerate(tokens)]
+        rows.extend(['{"a/b":[],"id":100}', '{"a/b":[{}],"id":101}'])
+        path = self.folder / "scalar filter.jsonl"
+        path.write_bytes("\r\n".join(rows).encode())
+        for literal in tokens[:-2]:
+            with self.subTest(literal=literal):
+                ids = [i for i, token in enumerate(tokens) if decode(token) == decode(literal)]
+                result = self.invoke("--scalar", "/a~1b/0/~0", " \t" + literal + "\r\n", "/id", path,
+                                     data=b"ignored stdin\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b"".join(b"%d\n" % i for i in ids))
+                self.assertEqual(result.stderr, (
+                    f"lines={len(rows)} matched={len(ids)} emitted={len(ids)} errors=0\n"
+                ).encode())
+
+    def test_scalar_null_is_present_and_duplicate_keys_use_first_value(self):
+        wire = (b'{"k":null,"k":false,"id":1.20e+03}\n{"k":false,"k":null,"id":1}\n'
+                b'null\n{"id":2}\n{"k":null}\n{"k":null,"id":null}')
+        result = self.invoke("--scalar", "/k", "null", "/id", "-", data=wire)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"1.20e+03\nnull\n")
+        self.assertEqual(result.stderr.splitlines(), [
+            b"jsonl_query: line 3: invalid JSON syntax",
+            b"lines=6 matched=3 emitted=2 errors=1",
+        ])
+
+    def test_scalar_usage_before_io_and_literal_field_compatibility(self):
+        self.assertIn(b"jsonl_query --scalar", self.invoke("--help").stdout)
+        bad = ["", " ", "word", "1 2", "+2", "01", "True", "NaN", "[]", "{}", r'"\ud800"', "\vtrue"]
+        arguments = [("/k", literal, "/x", "missing.jsonl") for literal in bad]
+        arguments.extend([("k", "1", "/x", "missing.jsonl"), ("/k", "1", "/~2", "missing.jsonl"),
+                          ("/k", "1", "/x", ""), ("/k", "1", "/x", "-", "/y")])
+        for args in arguments:
+            with self.subTest(args=args):
+                result = self.invoke("--scalar", *args)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(b"usage: jsonl_query", result.stderr)
+        for file in ([], ["-"]):
+            result = self.invoke("--scalar", "ok", "/x", *file, data=b'{"--scalar":"ok","/x":1}')
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b"1\n", b"lines=1 matched=1 emitted=1 errors=0\n"))
+
+    @unittest.skipUnless(sys.platform == "linux", "requires support for a 64 KiB argument")
+    def test_scalar_limit_counts_surrounding_whitespace(self):
+        scalar = " " * 65534 + "1"
+        result = self.invoke("--scalar", "/k", scalar, "/id", "-", data=b'{"k":1,"id":7}')
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"7\n", b"lines=1 matched=1 emitted=1 errors=0\n"))
+        result = self.invoke("--scalar", "/k", scalar + " ", "/id", "missing.jsonl")
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        self.assertIn(b"usage: jsonl_query", result.stderr)

@@ -1,5 +1,6 @@
 module applications.csv_counts.main
 
+import "base:mem"
 import "core:bytes"
 import "core:csv"
 import "core:format"
@@ -8,6 +9,8 @@ import "core:host" as core_host
 import "core:io"
 import "core:map"
 import "core:parse"
+import "core:priority_queue"
+import "core:sort"
 import "core:sort_by"
 import "core:utf8"
 
@@ -20,7 +23,9 @@ error Failure {
     include format.Error,
     include io.Error,
     include map.Error,
-    Usage = "usage: csv_counts [--fields N] [--column N | --header NAME] | csv_counts --merge",
+    include priority_queue.Error,
+    include mem.PopError,
+    Usage = "usage: csv_counts [--fields N] [--column N | --header NAME] [--top N] | csv_counts --merge [--top N]",
     NoHeader = "record 1: expected a header row",
     MissingHeader = "record 1: selected header missing",
     DuplicateHeader = "record 1: duplicate selected header",
@@ -36,12 +41,16 @@ type Row { start: usize, end: usize, count: u64 }
 
 // Without --fields the record width can vary. With --fields 0 the first
 // complete record sets it. The merge format always has a key and a count.
-type Width { checked: bool, merge: bool, column: u32, header: []u8, expected: u64, record: u64, fields: u64 }
+type Width {
+    checked: bool, merge: bool, column: u32, header: []u8,
+    ranked: bool, limit: u32,
+    expected: u64, record: u64, fields: u64,
+}
 
 fn options(args: []u8) -> Failure!Width {
-    if args == "--merge\x00" {
-        return Width { checked: true, merge: true, column: 0, header: args[0..0], expected: 2, record: 1, fields: 0 }
-    }
+    mut merge = false
+    mut ranked = false
+    mut limit: u32 = 0
     mut column: u32 = 0
     mut expected: u64 = 0
     mut checked = false
@@ -50,6 +59,11 @@ fn options(args: []u8) -> Failure!Width {
     while at < args.len {
         let flag = bytes.until(args, 0, at)
         at += flag.len + 1
+        if flag == "--merge" {
+            if merge { fail Failure.Usage }
+            merge = true
+            continue
+        }
         let argument = bytes.until(args, 0, at)
         if argument.len == 0 { fail Failure.Usage }
         at += argument.len + 1
@@ -62,6 +76,11 @@ fn options(args: []u8) -> Failure!Width {
         if argument[0] < '0' or argument[0] > '9' { fail Failure.Usage }
         let value = parse.value(u32, argument) catch fail Failure.Usage
         match flag {
+            "--top" {
+                if ranked { fail Failure.Usage }
+                ranked = true
+                limit = value
+            }
             "--fields" {
                 if checked { fail Failure.Usage }
                 checked = true
@@ -74,7 +93,12 @@ fn options(args: []u8) -> Failure!Width {
             _ { fail Failure.Usage }
         }
     }
-    return Width { checked, merge: false, column, header, expected, record: 1, fields: 0 }
+    if merge {
+        if checked or column != 0 or header.len != 0 { fail Failure.Usage }
+        checked = true
+        expected = 2
+    }
+    return Width { checked, merge, column, header, ranked, limit, expected, record: 1, fields: 0 }
 }
 
 fn add(counts: mut map.Map(u64), key: []u8, amount: u64) -> Failure!void {
@@ -215,21 +239,76 @@ fn encode(out: mut []u8, key: []u8, count: u64) -> Failure!usize {
     return n + try csv.write_field(mut out[n..], digits[0..size], true)
 }
 
+// Keep the weakest survivor at the root. Ties discard larger keys first.
+// Compare the full u64 values directly, including counts from --merge.
+type Ranked { key: Key, count: u64 }
+
+fn ahead(name: []u8, count: u64, other: []u8, total: u64) -> bool {
+    if count != total { return count > total }
+    return bytes.less(name, other)
+}
+
+impl sort.Ordered for Ranked {
+    fn less(self: ref Self, other: ref Self) -> bool {
+        return ahead(other.key.data[0..other.key.size], other.count, self.key.data[0..self.key.size], self.count)
+    }
+}
+
+fn offer(best: mut priority_queue.Queue(Ranked), name: []u8, count: u64) -> Failure!void {
+    if priority_queue.len(best) == priority_queue.capacity(best) {
+        let weakest = ref try priority_queue.peek(best)
+        if !ahead(name, count, weakest.key.data[0..weakest.key.size], weakest.count) { return }
+        try priority_queue.pop(mut best)
+    }
+    mut key = Key { data: [FIELD]u8 { repeat 0 }, size: name.len }
+    for i in 0..name.len { key.data[i] = name[i] }
+    try priority_queue.push(mut best, Ranked { key, count })
+}
+
+fn save(rows: mut Buffer(Row), names: mut Buffer(u8), name: []u8, count: u64) -> Failure!void {
+    let start = names.len
+    try buffer.append(mut names, name)
+    try buffer.push(mut rows, Row { start, end: names.len, count })
+}
+
 fn run(input: ref core_host.Stream, output: ref core_host.Stream, width: mut Width) -> Failure!void {
     mut heap = system_allocator()
     mut counts = try map.new(u64, mut heap, GROUPS)
     if width.column == 0 and width.header.len == 0 { try read_counts(input, mut counts, mut width) }
     else { try read_column(input, mut counts, mut width) }
-    mut names = try buffer.reserve(u8, mut heap, map.len(counts) * FIELD)
-    mut rows = try buffer.reserve(Row, mut heap, map.len(counts))
-    for entry in counts {
-        let start = names.len
-        try buffer.append(mut names, map.key_of(counts, entry))
-        try buffer.push(mut rows, Row { start, end: names.len, count: entry.value })
+    let groups = map.len(counts)
+    mut limit = groups
+    if width.ranked and (width.limit as usize) < groups { limit = width.limit as usize }
+    if limit == 0 { return }
+    // Small limits need space only for the survivors. Larger requests sort
+    // directly to avoid copying nearly all keys through a second container.
+    let partial = limit <= groups / 2
+    mut room = groups
+    if partial { room = limit }
+    mut names = try buffer.reserve(u8, mut heap, room * FIELD)
+    mut rows = try buffer.reserve(Row, mut heap, room)
+    if partial {
+        mut best = try priority_queue.new(Ranked, mut heap, limit)
+        for entry in counts { try offer(mut best, map.key_of(counts, entry), entry.value) }
+        while priority_queue.len(best) > 0 {
+            let item = try priority_queue.pop(mut best)
+            try save(mut rows, mut names, item.key.data[0..item.key.size], item.count)
+        }
+    } else {
+        for entry in counts { try save(mut rows, mut names, map.key_of(counts, entry), entry.value) }
+        let ranked = width.ranked
+        sort_by.unstable(Row, mut rows, fn [ref names, copy ranked](a, b) {
+                let left = names[a.start..a.end]
+                let right = names[b.start..b.end]
+                if ranked { return ahead(left, a.count, right, b.count) }
+                return bytes.less(left, right)
+        })
     }
-    sort_by.unstable(Row, mut rows, fn [ref names](a, b) { return bytes.less(names[a.start..a.end], names[b.start..b.end]) })
     mut line = [537]u8 { repeat 0 }
-    for row in rows {
+    for i in 0..limit {
+        mut index = i
+        if partial { index = limit - 1 - i }
+        let row = rows[index]
         let length = try encode(mut line[0..], names[row.start..row.end], row.count)
         try io.write_stream(output, line[0..length])
     }
@@ -402,4 +481,35 @@ test "header width is checked before name resolution" {
         return
     }
     assert(false)
+}
+
+test "top is optional and can follow or precede merge" {
+    let normal = try options("")
+    assert(!normal.ranked)
+    let all = try options("--merge\x00--top\x004294967295\x00")
+    assert(all.ranked and all.merge)
+    assert_equal(all.limit, 4294967295)
+    let none = try options("--top\x000\x00--merge\x00")
+    assert(none.ranked and none.merge)
+    assert_equal(none.limit, 0)
+    options("--top\x000\x00--top\x001\x00") catch |why| {
+        assert_equal(error_name(why), "Failure.Usage")
+        return
+    }
+    assert(false)
+}
+
+test "top retains a late winner and the smallest key at an unsigned boundary" {
+    mut heap = system_allocator()
+    mut best = try priority_queue.new(Ranked, mut heap, 2)
+    try offer(mut best, "z", 9223372036854775808)
+    try offer(mut best, "a", 9223372036854775808)
+    try offer(mut best, "last", 18446744073709551615)
+    try offer(mut best, "b", 9223372036854775808)
+    try offer(mut best, "", 9223372036854775807)
+    assert_equal(priority_queue.len(best), 2)
+    let second = try priority_queue.pop(mut best)
+    assert_equal(second.key.data[0..second.key.size], view("a"))
+    let first = try priority_queue.pop(mut best)
+    assert_equal(first.key.data[0..first.key.size], view("last"))
 }

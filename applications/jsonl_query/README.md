@@ -59,6 +59,31 @@ or missing initial slash in a nonempty pointer is a usage error. The
 first matching key at each level wins. A missing filter skips the
 record and a missing projection leaves it matched without output.
 
+## Filter by JSON type and value
+
+Use `jsonl_query --scalar FILTER_POINTER JSON_SCALAR OUTPUT_POINTER FILE|-`
+to match a number, boolean, null or string. Both pointers use the same
+rules as `--pointer`. With three or four arguments, `--scalar` remains
+a literal field name.
+
+```sh
+printf '%s\n' '{"ok":true,"id":7}' '{"ok":"true","id":8}' |
+    outputs/jsonl_query/program --scalar /ok true /id -
+```
+
+This prints `7`. Pass `'"true"'` instead to match the string and print
+`8`. A filter of `null` selects an explicit JSON null. Missing fields never
+match. Numbers compare by exact spelling without numeric conversion, so
+`1`, `1.0` and `1e0` are distinct, as are `-0` and `0`. Strings compare
+by decoded UTF-8 bytes, including escaped characters.
+
+The command checks the filter before opening the input. Supply a single
+JSON scalar of up to 65,535 bytes, including surrounding JSON whitespace.
+Invalid JSON, arrays, objects and unpaired surrogate escapes are usage
+errors. A quoted string filter is decoded once into a buffer no larger than
+its original spelling. Numeric and literal filters borrow their argument
+bytes directly.
+
 ## Project several values into one array
 
 Use `jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...`
@@ -121,6 +146,6 @@ values and diagnostics. The CLI lends stdout and stderr. A test lends two
 fixed-size memory buffers instead and checks both byte sequences across an
 input refill. The caller retains the streams or storage throughout.
 
-The query borrows the argument buffer. Each selected value is copied
-directly from the current input line into the output buffer. The scan
-writes the staged row before asking the reader to refill.
+The query borrows the argument buffer and any decoded string filter.
+The scan copies each selected value from the current input line into the
+output buffer and writes the staged row before asking the reader to refill.

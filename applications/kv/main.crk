@@ -38,6 +38,9 @@ type Output { held: Buffer(u8) }
 fn flush(host: ref core_host.Host, output: mut Output) -> Failure!void {
     if output.held.len == 0 { return }
     try io.write_stream(host.stdout, output.held)
+    // The last value can take us just past the flush threshold.
+    buffer.truncate(mut output.held, 0)
+    if buffer.capacity(output.held) <= OUTPUT_BYTES * 2 { return }
     mut heap = system_allocator()
     output.held = try buffer.reserve(u8, mut heap, OUTPUT_BYTES)
     return
@@ -164,10 +167,11 @@ fn write_once(host: ref core_host.Host, at: ref path.Path, command: ref commands
             try finish(mut store, mut end)
         }
         commands.Command.Delete { key } {
+            // A standalone miss must be reported before opening for append.
             if !stores.has(store, key) { fail Failure.NoSuchKey }
             mut end = try dir.append(host.files, at)
             defer fs.discard(move end)
-            try stores.delete(mut store, tables, mut end, key)
+            if !try stores.delete(mut store, tables, mut end, key) { fail Failure.NoSuchKey }
             try finish(mut store, mut end)
         }
         _ {}
@@ -225,10 +229,7 @@ fn run_line(line: []u8, store: mut stores.Store, file: mut core_host.FileAccess,
     match try commands.from_line(line) {
         commands.Command.Get { key } { return append_value_line(store, mut file, key, mut output) }
         commands.Command.Set { key, value } { try stores.set(mut store, tables, mut end, key, value) }
-        commands.Command.Delete { key } {
-            if !stores.has(store, key) { return false }
-            try stores.delete(mut store, tables, mut end, key)
-        }
+        commands.Command.Delete { key } { return try stores.delete(mut store, tables, mut end, key) }
         _ {}
     }
     return true
