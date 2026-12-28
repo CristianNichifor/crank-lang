@@ -1,6 +1,6 @@
 # crank.lock: written by "crank lock"; do not edit
 lock = 1
-compiler = "crank sha256:7b0e32450a5b78d012385c005b3beb500e95b4894502fa6f1ae87af32ef901b5"
+compiler = "crank sha256:a774b020062558ae83bdca23edbe7707e90cdbe59ff3d9fb59a4d602dcdff180"
 
 [[root]]
 name = "tls"

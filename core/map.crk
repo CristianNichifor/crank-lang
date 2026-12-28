@@ -45,6 +45,9 @@ fn entry_room(keys: usize) -> usize {
     return keys
 }
 
+// Room in the index for that many keys, at least four, and in the entries for
+// four or more; more than 1048576 is "map too large".
+// The map stays in allocator for as long as it lives, also when it grows.
 /// Example:
 ///
 /// ```crk test
@@ -66,9 +69,6 @@ fn entry_room(keys: usize) -> usize {
 /// ```text
 /// 2 37 false
 /// ```
-// Room in the index for that many keys, at least four, and in the entries for
-// four or more; more than 1048576 is "map too large".
-// The map stays in allocator for as long as it lives, also when it grows.
 export fn new(comptime V: Type, allocator: mut Allocator, keys: usize) -> Error!Map(V) {
     let slots = try buffer(u64, mut allocator, try index_size(keys))
     return Map(V) {
@@ -508,8 +508,9 @@ impl(comptime V: Type) iter.Iterable for Pairs(V) {
 }
 
 test "pairs keep key and borrowed value together after removal and replacement" {
-    mut heap = system_allocator()
-    mut counts = try new(u64, mut heap, 3)
+    mut backing = [4096]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    mut counts = try new(u64, mut space, 3)
     let empty = pairs(counts)
     for pair in empty { assert(false) }
     try set(mut counts, "a", 1)
@@ -529,9 +530,10 @@ test "pairs keep key and borrowed value together after removal and replacement" 
 }
 
 test "pairs lend an owning value" {
-    mut heap = system_allocator()
-    mut blobs = try new(Buffer(u8), mut heap, 1)
-    mut data = try buffer.reserve(u8, mut heap, 4)
+    mut backing = [4096]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    mut blobs = try new(Buffer(u8), mut space, 1)
+    mut data = try buffer.reserve(u8, mut space, 4)
     try buffer.append(mut data, "milk")
     try set(mut blobs, "key", move data)
     let rows = pairs(blobs)
