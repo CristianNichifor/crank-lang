@@ -5,6 +5,7 @@ import "core:host"
 import "core:io" as streams
 import "core:path"
 import "sqlite:api"
+import "store_cli:csv_input"
 import "store_cli:input"
 import "store_cli:limits"
 import "store_cli:options"
@@ -14,6 +15,7 @@ pub error Error {
     include host.Error,
     include path.Error,
     include api.Error,
+    include csv_input.Error,
     include input.Error,
     include options.Error,
     include output.Error,
@@ -132,21 +134,34 @@ fn apply_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) ->
     }
 }
 
+fn apply_csv(db: ref api.Database, table: []u8, stream: ref host.Stream, space: mut Allocator) -> Error!void {
+    mut stmt = try api.prepare(db, view(PUT))
+    mut rows = try csv_input.new(mut space)
+    while try csv_input.next(mut rows, stream) {
+        try put(mut stmt, table, csv_input.key(rows), csv_input.value(rows))
+        try api.reset(mut stmt)
+    }
+}
+
 fn rollback(db: ref api.Database) -> Error!void {
     if api.in_transaction(db) { try api.execute(db, "ROLLBACK") }
 }
 
-pub fn batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) -> Error!void {
+pub fn batch(db: ref api.Database, command: ref options.Command, io: ref host.Host, space: mut Allocator) -> Error!void {
     try api.execute(db, "BEGIN IMMEDIATE")
-    commit_batch(db, io, mut space) catch |why| {
+    commit_batch(db, command, io, mut space) catch |why| {
         try rollback(db)
         fail why
     }
 }
 
-fn commit_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) -> Error!void {
+fn commit_batch(db: ref api.Database, command: ref options.Command, io: ref host.Host, space: mut Allocator) -> Error!void {
     try initialize(db)
-    try apply_batch(db, io, mut space)
+    match borrow command {
+        options.Command.Batch { try apply_batch(db, io, mut space) }
+        options.Command.ImportCsv { table } { try apply_csv(db, table, io.stdin, mut space) }
+        _ { fail Error.SqliteUsage }
+    }
     try api.execute(db, "COMMIT")
 }
 

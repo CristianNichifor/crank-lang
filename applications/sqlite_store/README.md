@@ -15,6 +15,7 @@ The commands below are the same on both hosts.
 outputs/sqlite_store/program shop.db put fruit apple green
 outputs/sqlite_store/program shop.db scan fruit --from a --to b
 printf 'put\tfruit\tpear\t\n' | outputs/sqlite_store/program shop.db batch
+printf 'apple,"red, green"\npear,ripe\n' | outputs/sqlite_store/program shop.db import-csv fruit
 outputs/sqlite_store/program shop.db check
 ```
 
@@ -29,6 +30,7 @@ outputs/sqlite_store/program shop.db check
 | `scan TABLE [--from KEY] [--to KEY] [--limit N]` | Write tab-separated key/value pairs in byte order, from the inclusive lower bound up to the exclusive upper bound |
 | `count TABLE [--from KEY] [--to KEY] [--limit N]` | Number of rows the scan would write |
 | `batch` | Read tab-separated `put`, `delete`, and `drop` changes and apply them in one transaction |
+| `import-csv TABLE` | Read headerless key,value records from standard input in one transaction |
 | `dump` | Write a batch that reproduces the stored data |
 | `check` | Check an existing store and print `ok` on success |
 
@@ -45,6 +47,21 @@ The table_store limits also apply here. Table names are 1 to 64 UTF-8 bytes, key
 contain up to 1 MiB of bytes other than newline. Use `batch` for a value containing a NUL
 byte. It treats all bytes after the third tab as the value. The SQLite database file and
 table_store file use different formats. Use `dump` and `batch` to move data between them.
+
+## Importing CSV
+
+Use `sqlite_store FILE import-csv TABLE` for exactly two fields per record.
+The first field is the key and the second is the value. The first record
+is data. Quote fields containing commas and double each embedded quote.
+The same key and value limits apply after decoding. An empty value is valid.
+
+Each record updates just its key in the selected table. The last occurrence
+of a repeated key wins. The command streams input through one prepared
+statement and commits only after reaching EOF. Empty input succeeds.
+Malformed input, a read failure or a SQLite error rolls back all changes,
+including creation of the schema. A new database file can remain on disk.
+Success produces no output. Failure writes a diagnostic to standard error
+and exits with status 2.
 
 ## Checking a store
 

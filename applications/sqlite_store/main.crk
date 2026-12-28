@@ -17,9 +17,9 @@ fn run(io: ref host.Host) -> store.Error!i32 {
             try store.initialize(db)
             try store.change(db, wanted)
         }
-        options.Command.Batch {
+        options.Command.Batch, options.Command.ImportCsv { table: _ } {
             let db = try api.open(mut heap, path.as_bytes(file), true)
-            try store.batch(db, io, mut heap)
+            try store.batch(db, chosen.command, io, mut heap)
         }
         _ {
             let db = try api.open(mut heap, path.as_bytes(file), false)
