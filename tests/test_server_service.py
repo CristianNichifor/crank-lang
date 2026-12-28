@@ -100,6 +100,82 @@ class ServiceClients(unittest.TestCase):
                 service.clean_exit(child)
 
 
+class SlowReader(unittest.TestCase):
+    def setUp(self):
+        self.peer = Mock()
+        self.slow = Mock()
+        self.enterContext(patch.object(service, "SLOW_REPLIES", 2))
+        self.enterContext(patch.object(service, "SLOW_BODY", b'"tiny"'))
+        self.window = {"number": 2}
+        self.missing = service.oracle.answer(404, service.oracle.said("no such item"))
+        self.present = service.oracle.answer(200, b"2")
+        self.reply = service.oracle.answer(200, service.SLOW_BODY)
+        self.created = service.oracle.answer(201, service.CREATED)
+        self.peer.recv.side_effect = [self.missing, self.missing, self.present]
+        self.slow.recv.side_effect = [b"H", self.reply, self.reply, self.created]
+        self.sustained = self.enterContext(patch.object(service, "sustained"))
+
+    def run_window(self):
+        service.pressure_window([self.peer], self.slow, self.window)
+
+    def test_tail_is_probed_on_both_sides_of_the_window_before_any_drain(self):
+        def progress(peers, window):
+            self.slow.recv.assert_called_once_with(1, service.socket.MSG_PEEK)
+            self.assertTrue(window["pending_before"])
+            self.assertNotIn("pending_after", window)
+
+        self.sustained.side_effect = progress
+        self.run_window()
+        request = self.slow.sendall.call_args.args[0]
+        self.assertEqual(request.count(b"GET /items/large "), 2)
+        self.assertLess(request.rindex(b"GET "), request.index(b"PUT /items/tail-2 "))
+        self.assertEqual(self.window["drained_replies"], 2)
+        self.assertEqual(self.window["drained_get_bytes"], len(self.reply) * 2)
+        self.assertTrue(self.window["pending_after"])
+        self.assertTrue(self.window["visible_after_drain"])
+        self.assertEqual(self.peer.sendall.call_count, 3)
+
+    def test_immediate_eof_prevents_a_false_progress_result(self):
+        self.slow.recv.side_effect = [b""]
+        with self.assertRaisesRegex(AssertionError, "slow reader"):
+            self.run_window()
+        self.sustained.assert_not_called()
+
+    def test_early_commit_or_dropped_tail_fails_the_window(self):
+        for answers in ([self.present], [self.missing, self.present], [self.missing] * 3):
+            self.slow.recv.side_effect = [b"H", self.reply, self.reply, self.created]
+            self.peer.recv.side_effect = answers
+            with self.subTest(answers=answers), self.assertRaisesRegex(AssertionError, "incorrect HTTP response"):
+                self.run_window()
+
+    def test_short_drain_preserves_the_number_of_verified_replies(self):
+        self.slow.recv.side_effect = [b"H", self.reply, b""]
+        with self.assertRaisesRegex(AssertionError, "incorrect HTTP response"):
+            self.run_window()
+        self.assertEqual(self.window["drained_replies"], 1)
+        self.assertNotIn("visible_after_drain", self.window)
+
+    def test_repeated_windows_share_connections_and_preserve_failed_window(self):
+        scenario = {"expected_windows": 3, "windows": []}
+        checkpoint = Mock()
+        peers = [Mock() for _ in range(service.CLIENTS + 1)]
+
+        def run(active, slow, window):
+            self.assertEqual(active, peers[:-1])
+            self.assertIs(slow, peers[-1])
+            if window["number"] == 2:
+                raise TimeoutError("stalled")
+            window.update(verified_replies=300, drained_get_bytes=100)
+
+        with patch.object(service, "service", return_value=nullcontext((Mock(), peers))) as launch, \
+                patch.object(service, "exchange"), patch.object(service, "pressure_window", run), \
+                redirect_stdout(StringIO()), self.assertRaises(TimeoutError):
+            service.backpressure("program", scenario, checkpoint)
+        launch.assert_called_once()
+        self.assertEqual(checkpoint.call_count, 3)
+        self.assertEqual([row["status"] for row in scenario["windows"]], ["passed", "failed"])
+
+
 class ServiceReports(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
@@ -109,6 +185,7 @@ class ServiceReports(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, GITHUB_ACTIONS="true"))
         self.enterContext(patch.object(service, "host_info", return_value={"sha": "a" * 40}))
         self.enterContext(patch.object(service, "timeout", return_value=nullcontext()))
+        self.pressure = self.enterContext(patch.object(service, "backpressure"))
         self.build = self.enterContext(patch("tests.test_http_service.compile_service"))
         self.exercise = self.enterContext(patch.object(service, "exercise", side_effect=self.success))
 
@@ -116,8 +193,8 @@ class ServiceReports(unittest.TestCase):
     def success(program, trial):
         trial.update(verified_replies=16, stop_ms=2, reopened_items=13)
 
-    def invoke(self):
-        return service.main(["--output", str(self.output)])
+    def invoke(self, *args):
+        return service.main(["--output", str(self.output), *args])
 
     def report(self):
         return json.loads(self.output.read_text(encoding="utf-8"))
@@ -133,9 +210,21 @@ class ServiceReports(unittest.TestCase):
         self.build.assert_called_once()
         data = self.report()
         self.assertEqual(data["host"]["sha"], "a" * 40)
+        self.assertEqual(data["backpressure"]["expected_windows"], 1)
+        self.pressure.assert_called_once()
         self.assertEqual(data["status"], "passed")
         self.assertEqual([row["trial"] for row in data["trials"]], [1, 2, 3])
         self.assertTrue(all(row["status"] == "passed" for row in data["trials"]))
+
+    def test_sustained_failure_keeps_ordinary_trials_but_fails_report(self):
+        self.pressure.side_effect = TimeoutError("slow reader")
+        self.assertEqual(self.invoke("--sustained"), 1)
+        data = self.report()
+        self.assertEqual(data["status"], "failed")
+        self.assertEqual(data["backpressure"]["expected_windows"], 8)
+        self.assertEqual(data["backpressure"]["status"], "failed")
+        self.assertEqual(len(data["trials"]), 3)
+        self.assertIn("slow reader", data["reason"])
 
     def test_failure_retains_the_first_trial(self):
         def exercise(program, trial):
