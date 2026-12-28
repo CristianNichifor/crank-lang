@@ -16,10 +16,10 @@ SAMPLE = ROOT / 'applications' / 'package_client'
 @unittest.skipUnless((ROOT / '.git').exists(), 'installer uses the current commit')
 class PackageClientTests(unittest.TestCase):
     @contextmanager
-    def installed_client(self):
+    def installed_client(self, *, prefix=None):
         env = os.environ.copy()
         env.pop('PYTHONPATH', None)
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
             workspace = Path(tmp).resolve()
             tool = workspace / 'toolchain'
             subprocess.run([sys.executable, ROOT / 'scripts/install.py', tool],
@@ -79,6 +79,62 @@ class PackageClientTests(unittest.TestCase):
             self.assertEqual(cli(offline, 'run'), '650')
             self.assert_native_quote(offline, cli, b'650')
             self.assertFalse(registry.exists())
+
+    def test_installed_check_tracks_import_repair_with_a_locked_package(self):
+        with self.installed_client(prefix='package client ') as (workspace, app, cli):
+            cli(app, 'add', 'rates', '--path', '../rates')
+            receipts = {app / name: (app / name).read_bytes() for name in ('crank.toml', 'crank.lock')}
+            env = os.environ.copy()
+            env.pop('PYTHONPATH', None)
+
+            def check(tool, cache, status):
+                result = subprocess.run(
+                    [sys.executable, tool / 'crank', 'check', 'main.crk', '--json', '--cache', cache],
+                    cwd=app, env=env, text=True, capture_output=True, timeout=120)
+                self.assertEqual(result.returncode, status, (tool, result.stdout, result.stderr))
+                self.assertEqual(result.stderr, '')
+                report = json.loads(result.stdout)
+                self.assertEqual(report['ok'], status == 0)
+                for path, data in receipts.items():
+                    self.assertEqual(path.read_bytes(), data, path)
+                # Cached checks omit the whole-program function list.
+                return {k: v for k, v in report.items() if k not in ('milliseconds', 'functions')}
+
+            def compare(status=0):
+                fresh = check(ROOT, 'off', status)
+                installed = check(workspace / 'toolchain', 'on', status)
+                self.assertEqual(installed, fresh)
+                return installed
+
+            (app / 'main.crk').write_text('import cost.{quote}\nfn main() { print(quote()) }\n')
+            cost = app / 'cost.crk'
+            header = 'import "rates:shipping"\n'
+            body = ('pub fn quote() -> u64 {\n'
+                    '    let order = [1]u32 { 1000 }\n'
+                    '    return shipping.cents(order)\n'
+                    '}\n')
+            cost.write_text(header + body)
+            compare()
+            self.assertEqual(cli(app, 'run'), '500')
+            body = body.replace('1000', '1001')
+            cost.write_text(header + body)
+            compare()
+            self.assertEqual(cli(app, 'run'), '625')
+
+            cost.write_text(header + 'import extra.{fee}\n' + body.replace('cents(order)', 'cents(order) + fee()'))
+            failed = compare(1)
+            issue, = failed['issues']
+            self.assertEqual((issue['code'], issue['line'], issue['column']), ('E202', 2, 1))
+            self.assertEqual((issue['start'], issue['end']), (len(header), len(header) + len('import')))
+            diagnostic, = failed['diagnostics']
+            self.assertIn(f'{cost}:2:1: error[E202]', diagnostic)
+            self.assertIn('extra.crk', diagnostic)
+
+            (app / 'extra.crk').write_text('pub fn fee() -> u64 { return 5 }\n')
+            repaired = compare()
+            self.assertEqual((repaired['diagnostics'], repaired['issues']), ([], []))
+            self.assertEqual(cli(app, 'run'), '630')
+            cli(app, 'lock', '--check')
 
     def test_local_rebuild_and_review(self):
         with self.installed_client() as (workspace, app, cli):
