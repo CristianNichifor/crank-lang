@@ -23,9 +23,20 @@ static int scripted_epoll_ctl(int queue, int how, int socket, struct epoll_event
     else if (how != EPOLL_CTL_DEL && watches_failing) { --watches_failing; errno = ENOSPC; return -1; }
     return epoll_ctl(queue, how, socket, event);
 }
+/* Interrupt one send, then fill its window on retry, regardless of TCP buffer sizes. */
+static unsigned send_errors;
+static ssize_t scripted_send(int socket, const void *data, size_t count, int flags) {
+    if (send_errors) {
+        errno = --send_errors ? EINTR : EAGAIN;
+        return -1;
+    }
+    return send(socket, data, count, flags);
+}
+#define send scripted_send
 #define accept4 scripted_accept4
 #define epoll_ctl scripted_epoll_ctl
 #include "c_server_runtime.h"
+#undef send
 #undef accept4
 #undef epoll_ctl
 
@@ -170,7 +181,16 @@ static int wide_names(void) {
         CHECK(uni_net_serve_write(wide, len, invalid[i], data, 1) == -3);
     }
     CHECK(uni_net_serve_read(0, wide, len, next, data, 1) == 1 && data[0] == 'n');
+    /* A blocked retry must return to the loop without losing the peer.
+       Switch from read to write only, then disable the writable filter. */
+    send_errors = 2;
+    CHECK(uni_net_serve_write(wide, len, next, data, 1) == -2 && !send_errors);
+    CHECK(uni_net_serve(9, wide, len, next, uni_serve_writes) == 0);
+    CHECK(uni_net_serve(4, wide, len, 1, 10000) == 1);
+    CHECK(wide[len - 2 * uni_serve_list] == next && wide[len - 2 * uni_serve_list + 1] == uni_serve_writes);
     CHECK(uni_net_serve_write(wide, len, next, data, 1) == 1 && read(clients[2], data, 1) == 1 && data[0] == 'n');
+    CHECK(uni_net_serve(9, wide, len, next, uni_serve_reads) == 0);
+    CHECK(uni_net_serve(4, wide, len, 1, 0) == 0);
 
     /* The highest turn retires this place instead of wrapping to its first peer. */
     uni_u64 *line = uni_serve_find(wide, next);
