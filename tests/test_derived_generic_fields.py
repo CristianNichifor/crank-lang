@@ -33,6 +33,27 @@ class DerivedGenericFieldsTests(unittest.TestCase):
                 self.assertIn(message, errors[0].message)
                 self.assertEqual(errors[0].token.line, line)
 
+    def test_generic_reference_fields_reject_derived_methods_before_use(self):
+        box = "type Box(comptime T: Type) { item: ref T }\n"
+        nested = """impl(comptime T: Type) Equal for Box(T) where T: Equal {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self.item == other.item }
+}
+type Outer(comptime T: Type) { nested: Box(T) }
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            entry = Path(folder) / "main.crk"
+            for trait, start in (("Equal", ""), ("Hash", "trait Hash { fn hash(self: ref Self) -> u64 }\n"),
+                                 ("sort.Ordered", 'import "core:sort"\n'),
+                                 ("format.Describe", 'import "core:format"\n')):
+                for name, body, field in (("Box", box, "item"), ("Outer", box + nested, "nested")):
+                    with self.subTest(trait=trait, record=name):
+                        impl = f"impl(comptime T: Type) {trait} for {name}(T) where T: {trait} from fields"
+                        entry.write_text(start + body + impl + "\nfn main() {}\n")
+                        errors = compile_path(entry)[2]
+                        self.assertEqual([e.code for e in errors], ["E237"])
+                        self.assertIn(f"Field {field} of {name}", errors[0].message)
+                        self.assertIn("reference", errors[0].message)
+
     def test_imported_equality_rechecks_bounds_after_edit(self):
         library = """module cells
 pub enum Cell(comptime T: Type) { Empty, Value(T) }
