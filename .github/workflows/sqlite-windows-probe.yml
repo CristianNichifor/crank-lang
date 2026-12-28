@@ -1,0 +1,46 @@
+name: Windows x64 SQLite capability probe
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/sqlite-windows-probe.yml
+      - scripts/ci_windows_sqlite.py
+      - tests/support/winsqlite3-probe.c
+      - tests/test_ci_windows_sqlite.py
+permissions: { contents: read }
+concurrency:
+  group: sqlite-windows-probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    name: Probe the installed Windows SDK and SQLite (x64)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check probe reporting
+        run: python -m unittest -v tests.test_ci_windows_sqlite
+      - name: Inspect the selected SDK and run the standalone C probe
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($vs) {
+              & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+            }
+          }
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          $env:VSLANG = '1033'
+          python scripts/ci_windows_sqlite.py --output "$env:RUNNER_TEMP\sqlite-probe"
+      - name: Retain probe report and diagnostics
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: sqlite-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sqlite-probe/
+          if-no-files-found: error
+          retention-days: 30
