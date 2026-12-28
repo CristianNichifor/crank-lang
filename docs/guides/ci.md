@@ -585,7 +585,11 @@ host. Native timings include process startup. Wasm guest timings exclude
 compilation and instantiation. The suite uses Clang `-O3` for C, Rust
 `opt-level=3` with overflow checks, Go's normal optimized build, Zig
 `ReleaseSafe` targeting a baseline CPU and Crank `--release`. CI requires
-all five native implementations. Local runs omit Zig when unavailable.
+all five native implementations. PR checks require all 189 timing cells
+(nine programs, three sizes and seven implementations) and the separate
+12 native hash-mix cells. Missing or truncated results fail the check.
+Blood and Goose remain unmeasured on the nine programs. Manual summaries
+accept partial reports. Local runs omit Zig when unavailable.
 
 One untimed launch per implementation and size precedes the shuffled
 rounds. The report retains the order of every timed round and the raw

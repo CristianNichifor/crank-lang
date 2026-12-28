@@ -1,7 +1,9 @@
 """Small independent checks on the benchmark generator and result gate."""
 import ast
+import json
 import operator
 from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
@@ -194,3 +196,66 @@ class ProgramBenchmarkTests(unittest.TestCase):
     def test_summary_reports_paired_ratios_with_their_spread(self):
         self.assertEqual(competitor_summary.paired([2, 3, 8, 5], [1, 2, 2, 5]), '1.75x [1.38–2.50]')
         self.assertEqual(competitor_summary.paired(None, [1]), '—')
+
+
+class CompetitorCoverageTests(unittest.TestCase):
+    def setUp(self):
+        bench = benchmark_programs
+        self.report = {'complete': True, 'native_rounds': bench.NATIVE_ROUNDS, 'samples': 5, 'workloads': {}}
+        for name in bench.WORKLOADS:
+            runtime = {}
+            for size, rounds in bench.NATIVE_ROUNDS.items():
+                cells = {key: {'process_ms': summarize([2.0] * rounds)} for key in (*bench.NATIVE, 'zig')}
+                cells.update({key: {'guest_ms': summarize([1.0] * 5)} for key in bench.WASM})
+                runtime[size] = cells
+            self.report['workloads'][name] = {'runtime': runtime, 'build': {}}
+
+    def test_strict_program_matrix(self):
+        self.assertEqual(len(self.report['workloads']), 9)
+        competitor_summary.require_complete(self.report)
+        del self.report['workloads']['binary-trees']
+        del self.report['workloads']['sort']['runtime']['medium']
+        cells = self.report['workloads']['log-summary']['runtime']['large']
+        del cells['zig']
+        cells['direct-wasm'] = {'process_ms': summarize([1.0] * 5)}
+        cells['rust']['process_ms']['samples_ms'].pop()
+        cells['c']['process_ms']['samples_ms'][0] = float('nan')
+        with self.assertRaises(ValueError) as caught:
+            competitor_summary.require_complete(self.report)
+        message = str(caught.exception)
+        self.assertIn('32 missing or invalid measurements', message)
+        for label in ('binary-trees/small/go', 'sort/medium/c', 'log-summary/large/zig',
+                      'log-summary/large/direct-wasm/guest_ms', 'log-summary/large/rust', 'log-summary/large/c'):
+            self.assertIn(label, message)
+
+    def test_incomplete_validation_is_rejected(self):
+        self.report['complete'] = False
+        with self.assertRaisesRegex(ValueError, 'validation incomplete'):
+            competitor_summary.require_complete(self.report)
+
+    def test_hash_mix_requires_all_native_ports(self):
+        from tools.bench import benchmark_competitor_ports as ports
+        report = {'runtime': {size: {name: summarize([1.0] * rounds) for name in ports.RUNNERS}
+                              for size, rounds in benchmark_programs.NATIVE_ROUNDS.items()}}
+        competitor_summary.require_complete(report, hash_mix=True)
+        del report['runtime']['large']['goose']
+        with self.assertRaisesRegex(ValueError, 'hash-mix/large/goose/process_ms'):
+            competitor_summary.require_complete(report, hash_mix=True)
+
+    def test_partial_reports_allowed_unless_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, out = Path(tmp) / 'data.json', Path(tmp) / 'summary.md'
+            del self.report['workloads']['sort']
+            source.write_text(json.dumps(self.report))
+            argv = ['summary', '--programs', str(source), '--output', str(out)]
+            with mock.patch('sys.argv', argv):
+                competitor_summary.main()
+            self.assertIn('Blood and Goose', out.read_text())
+            self.assertIn('unmeasured', out.read_text())
+            with mock.patch('sys.argv', argv + ['--require-complete']):
+                with self.assertRaisesRegex(SystemExit, 'sort/large/c'):
+                    competitor_summary.main()
+                self.assertIn('sort/large/c', out.read_text())
+                source.unlink()
+                with self.assertRaisesRegex(SystemExit, 'Missing programs report'):
+                    competitor_summary.main()

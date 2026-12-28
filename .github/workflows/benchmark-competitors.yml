@@ -10,6 +10,7 @@ on:
     paths:
       - .github/workflows/benchmark-competitors.yml
       - scripts/ci_competitor_ports.sh
+      - scripts/ci_competitor_summary.py
       - tools/bench/benchmark_competitor_ports.py
       - tests/test_competitor_ports.py
       - benchmarks/programs/hash-mix/**
@@ -46,8 +47,12 @@ jobs:
           out="$RUNNER_TEMP/ports"
           mkdir -p "$out"
           { git rev-parse HEAD; python --version; clang --version; uname -a; lscpu; } > "$out/host.txt"
-          python tools/bench/benchmark_competitor_ports.py --output "$out"
-          cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          extra=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then extra=(--require-complete); fi
+          status=0
+          python tools/bench/benchmark_competitor_ports.py --output "$out" "${extra[@]}" || status=$?
+          if [[ -f "$out/summary.md" ]]; then cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          exit "$status"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: native-ports-${{ github.run_id }}-${{ github.run_attempt }}
@@ -99,14 +104,16 @@ jobs:
       - name: Write summary
         if: ${{ !cancelled() }}
         run: |
-          extra=()
+          extra=(--require-complete)
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             extra=(--arena "$RUNNER_TEMP/bench/arena/raw.json" --zig "$RUNNER_TEMP/bench/zig/zig-build-times.md")
           fi
+          status=0
           python scripts/ci_competitor_summary.py --commit "$GITHUB_SHA" \
             --programs "$RUNNER_TEMP/bench/programs/report.json" "${extra[@]}" \
-            --output "$RUNNER_TEMP/bench/summary.md"
+            --output "$RUNNER_TEMP/bench/summary.md" || status=$?
           cat "$RUNNER_TEMP/bench/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Upload reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
