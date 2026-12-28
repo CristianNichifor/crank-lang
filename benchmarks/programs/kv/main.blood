@@ -1,0 +1,388 @@
+namespace crank_kv
+
+// Linux x86-64, the native competitor runner. Only filesystem primitives
+// cross the ABI. Paths are NUL-terminated before passing them to libc.
+extern service Disk {
+    fn open(@ptr path: [u8], flags: i32, mode: u32) -> i32 fails { std.os.Errno } = "open"
+    fn read(fd: i32, mut dst: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn close(fd: i32) -> i32 = "close"
+    fn sync(fd: i32) -> i32 = "fsync"
+    fn unlink(@ptr path: [u8]) -> i32 = "unlink"
+    fn rename(@ptr src: [u8], @ptr dst: [u8]) -> i32 = "rename"
+    fn chmod(fd: i32, mode: u32) -> i32 = "fchmod"
+    fn stat(fd: i32, @ptr mut data: [u8]) -> i32 = "fstat"
+}
+
+priv struct Problem { message: str }
+
+priv const MAGIC: str = "crank-kv 1\n"
+priv const BAD: str = "the store is damaged; nothing was changed"
+priv const BAD_KEY: str = "a key is 1 to 255 bytes of UTF-8 without spaces and control characters"
+priv const BAD_LINE: str = "a line is: get KEY, set KEY VALUE or delete KEY"
+priv const USAGE: str = "usage: kv FILE get KEY | set KEY VALUE | delete KEY | list | compact | batch"
+priv const MISSING: str = "no such key"
+
+@derive(Copy)
+priv struct Record { start: u64, value: u64, end: u64 }
+
+priv struct Store {
+    data: std.bytes.Bytes,
+    index: Map<Vec<u8>, Record>,
+    table: Vec<u32>,
+}
+
+priv fn table() -> Vec<u32> {
+    let rows = Vec.new<u32>()
+    for i in 0u32..256u32 {
+        let v = i
+        for bit in 0..8 {
+            v = (v >> 1) ^ (if (v & 1) == 1 { 3988292384u32 } else { 0u32 })
+        }
+        rows.push(v)
+    }
+    move rows
+}
+
+priv fn crc(data: [u8], rows: [u32]) -> u32 {
+    let v = 4294967295u32
+    for b in data { v = (v >> 8) ^ rows[((v ^ b.to_u32()) & 255).to_u64()] }
+    v ^ 4294967295u32
+}
+
+priv fn word(d: [u8], i: u64) -> u32 {
+    d[i].to_u32() | (d[i+1].to_u32() << 8) | (d[i+2].to_u32() << 16) | (d[i+3].to_u32() << 24)
+}
+
+priv fn damaged(rest: [u8]) fails { Problem } {
+    for b in rest { if b != 0 { fail Problem { message: BAD } } }
+}
+
+// A short last record or blank tail is recoverable. Other CRC failures
+// invalidate the entire store, even when reading an earlier key.
+priv fn scan(mut store: Store) -> u64 fails { Problem } {
+    let d = store.data.view_of()
+    if d.len() < 11 || std.bytes.cmp(d[..11], MAGIC) != .Equal {
+        fail Problem { message: "this file is not a store" }
+    }
+    let at: u64 = 11
+    while d.len() - at >= 16 {
+        let flags = word(d, at+4)
+        let k = (flags & 2147483647).to_u64()
+        let n = word(d, at+8).to_u64()
+        let body = at + 16
+        if k == 0 || k > 255 || n > 1048576 || crc(d[at+4..body], store.table) != word(d, at) {
+            damaged(d[at..])?
+            break
+        }
+        let end = body + k + n
+        if end > d.len() { break }
+        if crc(d[body..end], store.table) != word(d, at+12) { fail Problem { message: BAD } }
+        let key = d[body..body+k].to_vec()
+        if flags >= 2147483648u32 {
+            let _ = store.index.remove(key)
+        } else {
+            store.index.insert(move key, Record { start: at, value: body+k, end })
+        }
+        at = end
+    }
+    at
+}
+
+priv fn validate(key: [u8], value: [u8]) fails { Problem } {
+    if key.len() == 0 || key.len() > 255 { fail Problem { message: BAD_KEY } }
+    for b in key { if b <= 32 || b == 127 { fail Problem { message: BAD_KEY } } }
+    if !(try std.bytes.validate_utf8(key)).is_ok() { fail Problem { message: BAD_KEY } }
+    if value.len() > 1048576 { fail Problem { message: "a value is at most 1048576 bytes" } }
+}
+
+priv fn command(mut store: Store, mut out: std.bytes.Bytes, verb: str, key: [u8], value: [u8]) -> bool fails { Problem } {
+    validate(key, value)?
+    let name = key.to_vec()
+    if verb == "get" {
+        if store.index.lookup(name) is .Some(r) {
+            out.push_bytes(store.data.view_range(r.value, r.end))
+            out.push_byte(10)
+            return true
+        }
+        return false
+    }
+    let deleted = verb == "delete"
+    if deleted && !store.index.contains(name) { return false }
+    let start = store.data.len()
+    let end = start + 16 + key.len() + value.len()
+    if end > 67108864 { fail Problem { message: "a store has at most 64 MiB; compact it or delete some keys" } }
+    store.data.push_u32_le(0)
+    store.data.push_u32_le(key.len().to_u32() | (if deleted { 2147483648u32 } else { 0u32 }))
+    store.data.push_u32_le(value.len().to_u32())
+    store.data.push_u32_le(0)
+    store.data.push_bytes(key)
+    store.data.push_bytes(value)
+    let body_crc = crc(store.data.view_range(start+16, end), store.table)
+    store.data.put_u32_le(start+12, body_crc)
+    let head_crc = crc(store.data.view_range(start+4, start+16), store.table)
+    store.data.put_u32_le(start, head_crc)
+    if deleted {
+        let _ = store.index.remove(name)
+    } else {
+        store.index.insert(move name, Record { start, value: end-value.len(), end })
+    }
+    true
+}
+
+priv fn line(mut store: Store, mut out: std.bytes.Bytes, d: [u8]) -> bool fails { Problem } {
+    let n = d.len()
+    let sep = d.find_byte(0, n, 32)
+    if sep == n { fail Problem { message: BAD_LINE } }
+    let op = d[..sep]
+    if std.bytes.cmp(op, "get") == .Equal { return command(mut store, mut out, "get", d[sep+1..], "")? }
+    if std.bytes.cmp(op, "delete") == .Equal { return command(mut store, mut out, "delete", d[sep+1..], "")? }
+    if std.bytes.cmp(op, "set") == .Equal {
+        let split = d.find_byte(sep+1, n, 32)
+        if split < n { return command(mut store, mut out, "set", d[sep+1..split], d[split+1..])? }
+    }
+    fail Problem { message: BAD_LINE }
+}
+
+priv fn check_args(args: Vec<str>) fails { Problem } {
+    let n = args.len()
+    if n < 2 { fail Problem { message: USAGE } }
+    let op = args[1]
+    if n == 2 && (op == "batch" || op == "list" || op == "compact") { return }
+    if n == 3 && (op == "get" || op == "delete") { return validate(args[2], "")? }
+    if n == 4 && op == "set" { return validate(args[2], args[3])? }
+    fail Problem { message: USAGE }
+}
+
+priv fn directory(path: [u8]) -> str fails { Problem } {
+    let n = path.len()
+    if n > 0 && path[0] == 47 { fail Problem { message: "path escapes directory" } }
+    let start: u64 = 0
+    let invalid = "invalid path segment"
+    while start <= n {
+        let end = path.find_byte(start, n, 47)
+        let part = path[start..end]
+        if std.bytes.cmp(part, "..") == .Equal { fail Problem { message: "path escapes directory" } }
+        if end == start || std.bytes.cmp(part, ".") == .Equal { fail Problem { message: invalid } }
+        for b in part {
+            if b < 32 || b == 127 || b == 92 || b == 58 { fail Problem { message: invalid } }
+        }
+        if end == n { break }
+        start = end+1
+    }
+    if start == 0 { "." } else { std.text.from_utf8_lossy(path[..start-1]) }
+}
+
+priv fn terminated(name: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(name)
+    b.push_byte(0)
+    move b
+}
+
+priv fn cause(code: i32) -> str {
+    match code {
+        2 => "no such file or directory",
+        1 => "permission denied",
+        13 => "permission denied",
+        30 => "permission denied",
+        17 => "file already exists",
+        21 => "path is a directory",
+        20 => "path is not a directory",
+        40 => "path crosses a symbolic link",
+        _ => "file open failed",
+    }
+}
+
+// O_NOFOLLOW | O_CLOEXEC. Creation additionally uses O_WRONLY | O_CREAT | O_EXCL.
+priv fn open(path: [u8], flags: i32) -> i32 needs { Disk } {
+    try { Disk.open(path, flags | 655360, 438)? } catch { std.os.Errno { code } => -code }
+}
+
+priv fn write(fd: i32, data: [u8]) needs { std.os.Libc } fails { Problem } {
+    if !(try std.os.write_raw_all(fd, data)).is_ok() { fail Problem { message: "file write failed" } }
+}
+
+priv fn sync(fd: i32) needs { Disk } fails { Problem } {
+    if Disk.sync(fd) != 0 { fail Problem { message: "file sync failed" } }
+}
+
+priv fn replace(path: [u8], folder: str, mode: Option<u32>, data: [u8]) needs { Disk, std.os.Libc } fails { Problem } {
+    let number: u64 = 0
+    while true {
+        let spare = terminated("$folder/.crank-$number.tmp")
+        let fd = open(spare, 193)
+        if fd == -17 { number += 1; continue }
+        if fd < 0 { fail Problem { message: cause(-fd) } }
+        errdefer { let _ = Disk.unlink(spare) }
+        {
+            errdefer { let _ = Disk.close(fd) }
+            if mode is .Some(bits) {
+                if Disk.chmod(fd, bits) != 0 { fail Problem { message: "file open failed" } }
+            }
+            write(fd, data)?
+            sync(fd)?
+        }
+        if Disk.close(fd) != 0 { fail Problem { message: "file close failed" } }
+        if Disk.rename(spare, path) != 0 { fail Problem { message: "rename failed" } }
+        let parent = open(terminated(folder), 65536)
+        if parent >= 0 {
+            defer { let _ = Disk.close(parent) }
+            sync(parent)?
+        }
+        return
+    }
+}
+
+priv fn load(fd: i32, mut data: std.bytes.Bytes) -> u32 needs { Disk } fails { Problem } {
+    // struct stat on Linux x86-64 has st_mode at byte 24.
+    let info = std.bytes.Bytes.zeroed(144)
+    if Disk.stat(fd, mut info.slice_mut(0, 144)) != 0 { fail Problem { message: "file open failed" } }
+    let bits = word(info, 24)
+    if (bits & 61440) == 16384 { fail Problem { message: "path is a directory" } }
+    let buf = std.bytes.Bytes.zeroed(65536)
+    while true {
+        let n = try { Disk.read(fd, mut buf.slice_mut(0, 65536))? } catch {
+            std.os.Errno { code } => {
+                if code == 4 { continue }
+                fail Problem { message: "input read failed" }
+            },
+        }
+        if n == 0 { break }
+        data.push_bytes(buf.view_range(0, n.to_u64()))
+    }
+    bits & 4095
+}
+
+priv fn flush(fd: i32, data: std.bytes.Bytes, mut offset: u64) needs { std.os.Libc } fails { Problem } {
+    if data.len() > offset {
+        write(fd, data.view_range(offset, data.len()))?
+        offset = data.len()
+    }
+}
+
+priv fn batch(fd: i32, mut store: Store, input: [u8]) -> u8 needs { Disk, std.sys.Stdio, std.os.Libc } fails { Problem } {
+    let offset = store.data.len()
+    let out = std.bytes.Bytes.with_capacity(65536)
+    let at: u64 = 0
+    let number: u64 = 0
+    let status: u8 = 0
+    while at < input.len() {
+        let end = input.find_byte(at, input.len(), 10)
+        number += 1
+        let found = try { line(mut store, mut out, input[at..end])? } catch {
+            Problem { message } => {
+                flush(fd, store.data, mut offset)?
+                sync(fd)?
+                write(1, out)?
+                std.sys.Stdio.eprintln("kv: line $number: $message")
+                fail Problem { message: "the batch stopped there; what came before that line is kept" }
+            },
+        }
+        if !found {
+            std.sys.Stdio.eprintln("kv: line $number: no such key")
+            status = 1
+        }
+        if store.data.len() - offset >= 65536 { flush(fd, store.data, mut offset)? }
+        if out.len() >= 65536 {
+            write(1, out)?
+            out.clear()
+        }
+        at = end+1
+    }
+    flush(fd, store.data, mut offset)?
+    sync(fd)?
+    write(1, out)?
+    status
+}
+
+priv fn run(args: Vec<str>, path: [u8], folder: str, writing: bool) -> u8 needs { Disk, std.sys.Stdio, std.os.Libc } fails { Problem } {
+    let op = args[1]
+    let store = Store { data: std.bytes.Bytes.new(), index: Map.new(), table: table() }
+    let fd = open(path, 0)
+    let mode: Option<u32> = .None
+    if fd == -2 && (op == "set" || op == "batch") {
+        replace(path, folder, .None, MAGIC)?
+        store.data.push_str(MAGIC)
+    } else {
+        if fd < 0 { fail Problem { message: cause(-fd) } }
+        defer { let _ = Disk.close(fd) }
+        mode = .Some(load(fd, mut store.data)?)
+    }
+    let whole = scan(mut store)?
+    if writing && whole < store.data.len() {
+        store.data.resize(whole, 0)
+        replace(path, folder, mode, store.data)?
+        std.sys.Stdio.eprintln("kv: dropped an unfinished write at the end of the store")
+    }
+    let out = std.bytes.Bytes.new()
+    if op == "list" || op == "compact" {
+        let keys = store.index.keys()
+        keys.sort_by { a, b => a.cmp(b) }
+        if op == "compact" { out.push_str(MAGIC) }
+        for key in keys {
+            if op == "list" {
+                out.push_bytes(key)
+                out.push_byte(10)
+                if out.len() >= 65536 {
+                    write(1, out)?
+                    out.clear()
+                }
+            } else if store.index.lookup(key) is .Some(r) {
+                out.push_bytes(store.data.view_range(r.start, r.end))
+            }
+        }
+        if op == "compact" { replace(path, folder, mode, out)? } else { write(1, out)? }
+        return 0
+    }
+    if op == "get" {
+        if !command(mut store, mut out, op, args[2], "")? { fail Problem { message: MISSING } }
+        write(1, out)?
+        return 0
+    }
+    let input = std.bytes.Bytes.new()
+    if op == "batch" {
+        input = match (try std.sys.Stdio.read_all_bytes(std.u64.MAX)).ok() {
+            .Some(bytes) => move bytes,
+            .None => { fail Problem { message: "input read failed" } },
+        }
+    }
+    if op == "delete" && !store.index.contains(std.bytes.of_str(args[2])) { fail Problem { message: MISSING } }
+    // O_WRONLY | O_APPEND | O_CREAT
+    let end = open(path, 1089)
+    if end < 0 { fail Problem { message: cause(-end) } }
+    defer { let _ = Disk.close(end) }
+    if op == "batch" { return batch(end, mut store, input)? }
+    let value = if op == "set" { args[3] } else { "" }
+    let _ = command(mut store, mut out, op, args[2], value)?
+    write(end, store.data.view_range(whole, store.data.len()))?
+    sync(end)?
+    0
+}
+
+priv fn execute(args: Vec<str>) -> u8 needs { Disk, std.sys.Stdio, std.os.Libc } fails { Problem } {
+    check_args(args)?
+    let name = args[0]
+    let folder = directory(name)?
+    let path = terminated(name)
+    if args[1] == "get" || args[1] == "list" { return run(args, path, folder, false)? }
+    let lock = terminated("$name.lock")
+    let fd = open(lock, 193)
+    if fd == -17 {
+        fail Problem { message: "another kv is writing to this store, or one was stopped; delete the .lock file if none is running" }
+    }
+    if fd < 0 { fail Problem { message: cause(-fd) } }
+    let _ = Disk.close(fd)
+    defer { let _ = Disk.unlink(lock) }
+    run(args, path, folder, true)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Disk } {
+        try { execute(std.os.args())? } catch {
+            Problem { message } => {
+                std.sys.Stdio.eprintln("kv: $message")
+                if message == MISSING { 1u8 } else { 2u8 }
+            },
+        }
+    }
+}
