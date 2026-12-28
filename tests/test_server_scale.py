@@ -24,6 +24,11 @@ class ScaleTrials(unittest.TestCase):
         self.enterContext(redirect_stderr(StringIO()))
         self.enterContext(patch.object(scale, "SIZES", (2, 3, 5)))
         self.enterContext(patch.object(scale, "BATCH", 2))
+        self.clock = self.enterContext(patch.object(scale, "time"))
+        self.clock.monotonic.return_value = 0
+        self.clock.sleep.side_effect = lambda seconds: setattr(self.clock.monotonic, "return_value", seconds)
+        self.enterContext(patch.object(scale.capacity, "cpu_seconds", return_value=0))
+        self.memory = self.enterContext(patch.object(scale, "kernel_memory", return_value={"netns_tcp_inuse": 10}))
         self.enterContext(patch.object(scale.limits, "TRANCHE", 2))
         self.preflight = self.enterContext(patch.object(scale.limits, "preflight"))
         self.preflight.side_effect = lambda size, stage: stage.update(limits={"sources": 2})
@@ -76,12 +81,62 @@ class ScaleTrials(unittest.TestCase):
         self.assertEqual([c.args[1] for c in self.recheck.call_args_list], [0, 2, 3])
         self.server.served.assert_called_once_with("scale", scale.SECONDS * 1000, 256, 30_000,
                                                    places=5, local="127.0.0.1", ranges=("127.0.0.0/8",))
-        self.assertEqual(self.connect.call_args_list, [call(1234, f"127.1.0.{i % 2 + 1}") for i in range(5)])
+        self.assertEqual([c.args[:2] for c in self.connect.call_args_list],
+                         [(1234, f"127.1.0.{i % 2 + 1}") for i in range(5)])
         self.assertEqual(self.echo.call_args_list, [
             call(self.peers[:2], "2-0"), call(self.peers[:2], "3-0"), call(self.peers[2:3], "3-1"),
             call(self.peers[:2], "5-0"), call(self.peers[2:4], "5-1"), call(self.peers[4:], "5-2"),
+            call(self.peers[:2], "5:0"), call(self.peers[2:4], "5:1"), call(self.peers[4:], "5:2"),
         ])
         self.assertEqual(self.server.reset.call_count, 5)
+        self.clock.sleep.assert_called_once_with(60)
+        first, second, final = data["stages"]
+        self.assertNotIn("hold", first)
+        self.assertNotIn("hold", second)
+        self.assertEqual(final["hold"]["elapsed_ms"], 60_000)
+        self.assertEqual(final["hold"]["replies"], 5)
+        self.assertEqual(final["hold"]["server"]["descriptors"], 11)
+        self.assertEqual(final["hold"]["before_echo"], self.memory.return_value)
+        self.assertEqual(data["after_stop"], self.memory.return_value)
+
+    def test_partial_second_sweep_does_not_qualify_the_stage(self):
+        self.echo.side_effect = [None, None, None, AssertionError("wrong echo")]
+        self.assertEqual(self.invoke("--sizes", "3"), 1)
+        stage, = self.report()["stages"]
+        self.assertEqual(stage["replies"], 3)
+        self.assertEqual(stage["hold"]["replies"], 2)
+        self.assertNotIn("occupied", stage)
+        for peer in self.peers[:3]:
+            peer.close.assert_called_once()
+
+    def test_hold_requires_the_full_interval(self):
+        self.clock.sleep.side_effect = None
+        self.assertEqual(self.invoke("--sizes", "2"), 1)
+        self.assertIn("short occupancy hold", self.report()["reason"])
+        self.echo.assert_called_once()
+
+    def test_final_descriptor_loss_fails_even_with_correct_echoes(self):
+        self.snapshot.side_effect = [{"descriptors": n} for n in (8, 8, 7, 8)]
+        self.assertEqual(self.invoke("--sizes", "2"), 1)
+        stage, = self.report()["stages"]
+        self.assertEqual(stage["hold"]["server"]["descriptors"], 7)
+        self.assertNotIn("occupied", stage)
+
+    def test_tranche_measurements_separate_driver_and_server_cpu(self):
+        scale.capacity.cpu_seconds.side_effect = [2, 2.01, 3, 3.03, 4, 4.01]
+        self.memory.side_effect = [{"sample": index} for index in range(6)]
+        with patch.object(os, "times", side_effect=[Mock(user=i, system=i * 2) for i in range(4)]):
+            self.assertEqual(self.invoke("--sizes", "3"), 0)
+        data = self.report()
+        stage, = data["stages"]
+        a, b = stage["tranches"]
+        self.assertEqual([(t["from"], t["to"]) for t in (a, b)], [(0, 2), (2, 3)])
+        self.assertEqual((a["driver_user_ms"], a["driver_system_ms"]), (1000, 2000))
+        self.assertEqual((a["server_cpu_ms"], b["server_cpu_ms"]), (10, 30))
+        self.assertEqual(stage["hold"]["idle_cpu_ms"], 10)
+        readings = [data["before_start"], stage["after_connect"], stage["after_echo"],
+                    stage["hold"]["before_echo"], stage["hold"]["after_echo"], data["after_stop"]]
+        self.assertEqual([sample["sample"] for sample in readings], list(range(6)))
 
     def test_blocked_stage_preserves_lower_result_and_checks_larger_limits(self):
         def check(size, stage):
@@ -146,7 +201,24 @@ class ScaleSocket(unittest.TestCase):
                 peer = create.return_value
                 peer.connect.side_effect = OSError(code, "connect")
                 with self.assertRaises(error):
-                    scale.connect(4321, "127.1.0.2")
+                    scale.connect(4321, "127.1.0.2", {"bind_ns": 0, "connect_ns": 0})
                 peer.bind.assert_called_once_with(("127.1.0.2", 0))
                 peer.connect.assert_called_once_with(("127.0.0.1", 4321))
                 peer.close.assert_called_once()
+
+
+    def test_bind_and_connect_wall_times_are_summed_separately(self):
+        timing = {"bind_ns": 10, "connect_ns": 20}
+        with patch.object(scale.socket, "socket"), patch.object(scale.time, "monotonic_ns", side_effect=[100, 130, 180]):
+            scale.connect(4321, "127.1.0.2", timing)
+        self.assertEqual(timing, {"bind_ns": 40, "connect_ns": 70})
+
+    def test_kernel_memory_separates_host_bytes_and_namespace_socket_count(self):
+        meminfo = "MemAvailable: 100 kB\nSlab: 32 kB\nSReclaimable: 20 kB\nSUnreclaim: 12 kB"
+        sockets = "sockets: used 17\nTCP: inuse 10 orphan 0 tw 0 alloc 15 mem 3"
+        with patch.object(scale.limits, "read", side_effect=[meminfo, sockets]), \
+                patch.object(os, "sysconf", return_value=4096, create=True):
+            result = scale.kernel_memory()
+        self.assertEqual(result["netns_tcp_inuse"], 10)
+        self.assertEqual(result["host_bytes"], {"MemAvailable": 102400, "Slab": 32768, "SReclaimable": 20480,
+                                                 "SUnreclaim": 12288, "tcp_mem": 12288})

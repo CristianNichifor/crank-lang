@@ -18,6 +18,7 @@ from tools.bench import server_scale_limits as limits
 SIZES = (10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000)
 SECONDS = 1500
 BATCH = 1024
+HOLD_SECONDS = 60
 
 
 def allowed():
@@ -45,13 +46,18 @@ def build():
             server._folder = None
 
 
-def connect(port, source):
+def connect(port, source, timing):
     peer = None
     try:
         peer = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         peer.settimeout(capacity.READ_SECONDS)
+        start = time.monotonic_ns()
         peer.bind((source, 0))
+        bound = time.monotonic_ns()
         peer.connect(("127.0.0.1", port))
+        connected = time.monotonic_ns()
+        timing["bind_ns"] += bound - start
+        timing["connect_ns"] += connected - bound
         return peer
     except OSError as exc:
         if peer is not None:
@@ -74,35 +80,89 @@ def snapshot(pid):
             "descriptors": descriptors, "cpu_seconds": capacity.cpu_seconds(pid)}
 
 
-def measure(child, port, peers, sources, stage, save):
-    size = stage["size"]
+def kernel_memory():
+    """Host counters include unrelated users. Only TCP inuse is namespace-local."""
+    host = {}
+    for line in limits.read("/proc/meminfo").splitlines():
+        key, _, value = line.partition(":")
+        if key in ("MemAvailable", "Slab", "SReclaimable", "SUnreclaim"):
+            host[key] = int(value.split()[0]) * 1024
+    tcp = next(line for line in limits.read("/proc/net/sockstat").splitlines() if line.startswith("TCP:"))
+    fields = tcp.split()[1:]
+    counters = dict(zip(fields[::2], fields[1::2]))
+    host["tcp_mem"] = int(counters["mem"]) * os.sysconf("SC_PAGE_SIZE")
+    return {"host_bytes": host, "netns_tcp_inuse": int(counters["inuse"])}
+
+
+def fill(child, port, peers, sources, stage):
+    first = len(peers)
+    limits.recheck(stage, first)
+    timing = {"bind_ns": 0, "connect_ns": 0}
+    cpu = capacity.cpu_seconds(child.pid)
+    driver = os.times()
+    start = time.monotonic()
+    for index in range(first, min(stage["size"], first + limits.TRANCHE)):
+        peers.append(connect(port, sources[index % len(sources)], timing))
+        stage["connected"] = len(peers)
+    elapsed = time.monotonic() - start
+    finished = os.times()
+    stage["tranches"].append({
+        "from": first, "to": len(peers), "elapsed_ms": round(elapsed * 1000, 3),
+        "bind_ms": round(timing["bind_ns"] / 1e6, 3),
+        "connect_ms": round(timing["connect_ns"] / 1e6, 3),
+        "driver_user_ms": round((finished.user - driver.user) * 1000, 3),
+        "driver_system_ms": round((finished.system - driver.system) * 1000, 3),
+        "server_cpu_ms": round((capacity.cpu_seconds(child.pid) - cpu) * 1000, 3),
+    })
+
+
+def verify(child, peers, expected, result, separator, save):
+    size = len(peers)
     started = time.monotonic()
-    stage.update(status="running", connected=len(peers), replies=0)
-    save()
-    while len(peers) < size:
-        limits.recheck(stage, len(peers))
-        for index in range(len(peers), min(size, len(peers) + limits.TRANCHE)):
-            peers.append(connect(port, sources[index % len(sources)]))
-            stage["connected"] = len(peers)
-        save()
-    ready = time.monotonic()
-    stage["connect_ms"] = round((ready - started) * 1000, 3)
-    # Keep every descriptor open. Bound queued reply memory, including on the client.
+    # Distinct separators prevent old replies from satisfying the second sweep.
+    # Both line forms fit in 16 bytes even at the largest stage.
     for offset in range(0, size, BATCH):
         batch = peers[offset:offset + BATCH]
-        capacity.echo_round(batch, f"{size:x}-{offset // BATCH:x}")
-        stage["replies"] += len(batch)
-        if stage["replies"] % (32 * BATCH) == 0:
+        capacity.echo_round(batch, f"{size:x}{separator}{offset // BATCH:x}")
+        result["replies"] += len(batch)
+        if result["replies"] % (32 * BATCH) == 0:
             save()
-    stage["echo_ms"] = round((time.monotonic() - ready) * 1000, 3)
-    stage["server"] = snapshot(child.pid)
-    stage["driver"] = snapshot(os.getpid())
-    expected = stage["expected_server_descriptors"]
-    observed = stage["server"]["descriptors"]
+    result["echo_ms"] = round((time.monotonic() - started) * 1000, 3)
+    result["after_echo"] = kernel_memory()
+    result["server"] = snapshot(child.pid)
+    result["driver"] = snapshot(os.getpid())
+    observed = result["server"]["descriptors"]
     if observed != expected:
         raise AssertionError(f"expected {expected} server descriptors after full echo, observed {observed}")
-    if stage["driver"]["descriptors"] < size:
+    if result["driver"]["descriptors"] < size:
         raise AssertionError(f"driver descriptor count below {size} after full echo")
+
+
+def measure(child, port, peers, sources, stage, save, final):
+    size = stage["size"]
+    started = time.monotonic()
+    stage.update(status="running", connected=len(peers), replies=0, tranches=[])
+    save()
+    while len(peers) < size:
+        fill(child, port, peers, sources, stage)
+        save()
+    stage["connect_ms"] = round((time.monotonic() - started) * 1000, 3)
+    stage["after_connect"] = kernel_memory()
+    expected = stage["expected_server_descriptors"]
+    verify(child, peers, expected, stage, "-", save)
+    if final:
+        hold = stage["hold"] = {"seconds": HOLD_SECONDS, "replies": 0}
+        save()
+        cpu = capacity.cpu_seconds(child.pid)
+        start = time.monotonic()
+        time.sleep(HOLD_SECONDS)
+        elapsed = time.monotonic() - start
+        hold["elapsed_ms"] = round(elapsed * 1000, 3)
+        hold["idle_cpu_ms"] = round((capacity.cpu_seconds(child.pid) - cpu) * 1000, 3)
+        if elapsed < HOLD_SECONDS:
+            raise AssertionError("short occupancy hold")
+        hold["before_echo"] = kernel_memory()
+        verify(child, peers, expected, hold, ":", save)
     stage.update(status="passed", occupied=size)
     print(json.dumps(stage, sort_keys=True), flush=True)
     save()
@@ -114,7 +174,7 @@ def sweep(server, stages, report, save):
     if not 1 <= count <= 65534:
         raise capacity.Unavailable(f"unsupported loopback source count: {count}")
     sources = [f"127.1.{i // 256}.{i % 256}" for i in range(1, count + 1)]
-    report.update(target=target, sources=count)
+    report.update(target=target, sources=count, before_start=kernel_memory())
     with capacity.descriptors(target, report), server.served(
         "scale", SECONDS * 1000, 256, 30_000, places=target,
         local="127.0.0.1", ranges=("127.0.0.0/8",),
@@ -124,13 +184,14 @@ def sweep(server, stages, report, save):
         try:
             for stage in stages:
                 stage["expected_server_descriptors"] = server.EMPTY + stage["size"]
-                measure(child, port, peers, sources, stage, save)
+                measure(child, port, peers, sources, stage, save, final=stage["size"] == target)
             started = time.monotonic()
             child.send_signal(signal.SIGTERM)
             while peers:
                 server.reset(peers.pop())
             output, _ = child.communicate(timeout=60)
             report["stop_ms"] = round((time.monotonic() - started) * 1000, 3)
+            report["after_stop"] = kernel_memory()
             if child.returncode or output:
                 raise AssertionError(f"unclean server stop, status {child.returncode}: {output[:200]!r}")
         finally:
