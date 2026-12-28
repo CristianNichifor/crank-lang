@@ -5699,6 +5699,13 @@ descends from the `Host` token like `stdio`.
   with `deadline exceeded` once it is past. A token without a deadline
   returns before any clock read, and a program with no
   `time.cancel_after` keeps the check that only tests the state.
+- On native Linux, `io.read_cancellable` on standard input and
+  `fs.read_cancellable` on an open file also honor a live monotonic token
+  while waiting for an exclusively read pipe or FIFO. No extra build flag
+  is needed. The caller must exclude competing readers through all handles.
+  Expiry before reading reports `DeadlineExceeded` without changing the
+  destination. Readiness does not interrupt an ongoing system call.
+  Regular files and terminals may still block past the deadline.
 - With `crank build --target native --file-read-deadlines` on hosted
   Linux and macOS, a monotonic scope deadline can also end a wait for
   input on an exclusively read FIFO. The caller must exclude competing

@@ -211,14 +211,12 @@ static inline int uni_cancel_file_read(const uni_cancel_read_wake *wake, int fil
     return uni_cancel_file_read_until(wake, file, into, capacity, NULL);
 }
 
-#ifdef UNI_TOKEN_FIFO_READ
-/* fs.read_cancellable can carry its own live monotonic deadline without
-   --file-read-deadlines. Only a FIFO needs a readiness wait. Leave test
-   clocks, empty reads and ordinary files on the original input path. */
-#undef uni_file_read_cancel
-static inline int uni_file_read_cancel(uni_i32 file, uni_u8 *data, uni_u64 capacity, uni_i64 cancel) {
-    if (!capacity || cancel < 5 || !(cancel & 1))
-        return uni_file_read_some(file, data, capacity);
+#if defined(UNI_TOKEN_FIFO_READ) || defined(UNI_TOKEN_STDIN_READ)
+/* Live token deadlines need no --file-read-deadlines option. The two
+   callers keep their own ordinary read for non-FIFOs and untimed input. */
+enum { UNI_TOKEN_ORDINARY_READ = -4 };
+static inline int uni_token_fifo_read(uni_i32 file, uni_u8 *data, uni_u64 capacity, uni_i64 cancel) {
+    if (!capacity || cancel < 5 || !(cancel & 1)) return UNI_TOKEN_ORDINARY_READ;
     uni_i64 limit = cancel / 2 - 2;
     struct timespec deadline = {(time_t)(limit / 1000000000), (long)(limit % 1000000000)};
     if ((uni_i64)deadline.tv_sec != limit / 1000000000) return -1;
@@ -228,13 +226,27 @@ static inline int uni_file_read_cancel(uni_i32 file, uni_u8 *data, uni_u64 capac
         int stopped = uni_cancel_read_check(NULL, &deadline);
         if (stopped) return stopped == UNI_CANCEL_READ_DEADLINE ? -2 : -1;
     }
-    if (!S_ISFIFO(status.st_mode)) return uni_file_read_some(file, data, capacity);
+    if (!S_ISFIFO(status.st_mode)) return UNI_TOKEN_ORDINARY_READ;
     int got = uni_cancel_file_read_until(NULL, file, data,
         capacity > 0x40000000u ? 0x40000000u : (uint32_t)capacity, &deadline);
     /* The private adapter and host_file_read_cancel use different status codes. */
     if (got == UNI_CANCEL_READ_DEADLINE) return -2;
     if (got == UNI_CANCEL_READ_CANCELLED) return -3;
     return got;
+}
+#endif
+#ifdef UNI_TOKEN_FIFO_READ
+#undef uni_file_read_cancel
+static inline int uni_file_read_cancel(uni_i32 file, uni_u8 *data, uni_u64 capacity, uni_i64 cancel) {
+    int got = uni_token_fifo_read(file, data, capacity, cancel);
+    return got == UNI_TOKEN_ORDINARY_READ ? uni_file_read_some(file, data, capacity) : got;
+}
+#endif
+#ifdef UNI_TOKEN_STDIN_READ
+#undef uni_stdin_read_cancel
+static inline int uni_stdin_read_cancel(uni_u8 *data, uni_u32 capacity, uni_i64 cancel) {
+    int got = uni_token_fifo_read(STDIN_FILENO, data, capacity, cancel);
+    return got == UNI_TOKEN_ORDINARY_READ ? uni_input(data, capacity) : got;
 }
 #endif
 

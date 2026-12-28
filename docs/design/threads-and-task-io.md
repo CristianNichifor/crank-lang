@@ -770,6 +770,17 @@ A task sees only its arguments (no inheritance, concurrency-design section 3). S
 
 ### File read deadlines
 
+On native Linux, `io.read_cancellable` on standard input and
+`fs.read_cancellable` on an open file can wait for an exclusively read
+pipe or FIFO with a live monotonic token from `time.cancel_after`.
+Neither call needs a build flag. Standard input requires no file grant.
+Exclude other readers through every descriptor while waiting. The wait
+keeps the original descriptor flags, even for nonblocking input. Expiry
+before reading reports `DeadlineExceeded` and leaves the destination
+untouched. Retry with a fresh token. Queued bytes are delivered before EOF.
+Regular files and terminals keep ordinary read behavior and may block
+past the deadline. A completed read still reports its byte count.
+
 On hosted Linux, macOS or Windows, use
 `crank build --target native --file-read-deadlines` when the task has
 exclusive read access to the held input. The timed wait supports a FIFO on
