@@ -8,6 +8,8 @@ pub error Error {
     FieldTooLong = "CSV field exceeds scratch space",
     NoRoomForField = "encoded CSV field exceeds output space",
     CsvReaderFinished = "CSV reader already finished or failed",
+    InvalidCsvColumn = "CSV column numbers start at one",
+    TooManyFields = "CSV record width exceeds u64",
 }
 
 enum Phase { Start, Empty, Plain, Quoted, Closed, CR, Inactive }
@@ -36,6 +38,12 @@ fn emit(reader: mut Reader, next: Phase) -> Event {
 /// Feed one byte, preserving scratch until a field is ready. Consume its
 /// decoded prefix before feeding the next byte. Discard a failed reader.
 export fn feed(reader: mut Reader, byte: u8, scratch: mut []u8) -> Error!Event {
+    return try feed_byte(mut reader, byte, mut scratch, true)
+}
+
+// A skipped field follows exactly the same transitions. Only the decoded
+// bytes and their length are discarded, so it cannot exhaust scratch.
+fn feed_byte(reader: mut Reader, byte: u8, scratch: mut []u8, keep: bool) -> Error!Event {
     let phase = reader.phase
     reader.phase = Phase.Inactive
     if phase == Phase.Inactive { fail Error.CsvReaderFinished }
@@ -69,9 +77,11 @@ export fn feed(reader: mut Reader, byte: u8, scratch: mut []u8) -> Error!Event {
         next = Phase.Plain
     }
 
-    if reader.used == scratch.len { fail Error.FieldTooLong }
-    scratch[reader.used] = byte
-    reader.used += 1
+    if keep {
+        if reader.used == scratch.len { fail Error.FieldTooLong }
+        scratch[reader.used] = byte
+        reader.used += 1
+    }
     reader.phase = next
     return pending()
 }
@@ -86,6 +96,54 @@ export fn finish(reader: mut Reader) -> Error!Event {
     if phase == Phase.CR { fail Error.MissingLF }
     if phase == Phase.Start { return pending() }
     return emit(mut reader, Phase.Inactive)
+}
+
+pub type ColumnReader { private reader: Reader, private column: u64, private field: u64, private size: usize }
+
+/// A complete record can have a missing column or an empty field.
+/// Only a ready event reports its width and the selected prefix size.
+pub type ColumnEvent { ready: bool, found: bool, size: usize, fields: u64 }
+
+/// Choose a one-based field to retain. All fields are checked for CSV syntax.
+export fn select_column(column: u32) -> Error!ColumnReader {
+    if column == 0 { fail Error.InvalidCsvColumn }
+    return ColumnReader { reader: new(), column: column as u64, field: 1, size: 0 }
+}
+
+fn column_event(source: mut ColumnReader, event: Event) -> Error!ColumnEvent {
+    if event.ready {
+        if source.field == source.column { source.size = event.size }
+        if event.last {
+            let row = ColumnEvent { ready: true, found: source.field >= source.column, size: source.size, fields: source.field }
+            source.field = 1
+            source.size = 0
+            return row
+        }
+        if source.field == int.max_value(u64) {
+            source.reader.phase = Phase.Inactive
+            fail Error.TooManyFields
+        }
+        source.field += 1
+    }
+    return ColumnEvent { ready: false, found: false, size: 0, fields: 0 }
+}
+
+/// Retain scratch across chunks until the whole record is ready. Skipped
+/// fields do not need to fit. Consume the selected bytes before the next feed.
+export fn feed_column(source: mut ColumnReader, byte: u8, scratch: mut []u8) -> Error!ColumnEvent {
+    if source.size > scratch.len and source.reader.phase != Phase.Inactive {
+        source.reader.phase = Phase.Inactive
+        fail Error.FieldTooLong
+    }
+    let keep = source.field == source.column
+    let event = try feed_byte(mut source.reader, byte, mut scratch, keep)
+    return try column_event(mut source, event)
+}
+
+/// Complete a final record without a newline. Call once at EOF.
+export fn finish_column(source: mut ColumnReader) -> Error!ColumnEvent {
+    let event = try finish(mut source.reader)
+    return try column_event(mut source, event)
 }
 
 /// Write one field and its comma or final CRLF. On failure leave output intact.

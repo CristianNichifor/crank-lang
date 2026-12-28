@@ -1,0 +1,125 @@
+import "core:csv"
+
+fn main() -> csv.Error!void {
+    mut reader = try csv.select_column(2)
+    mut field = [2]u8 { repeat 0 }
+    for byte in view("long,ok,long") {
+        let row = try csv.feed_column(mut reader, byte, mut field)
+        assert(!row.ready)
+    }
+    let row = try csv.finish_column(mut reader)
+    assert(row.ready and row.found and row.fields == 3)
+    assert(field[0..row.size] == "ok")
+}
+
+test "only the selected column consumes space" {
+    try main()
+    mut reader = try csv.select_column(1)
+    mut field = [1]u8 { repeat 0 }
+    for byte in view(",long\n") {
+        let row = try csv.feed_column(mut reader, byte, mut field[0..0])
+        if byte == 10 { assert(row.ready and row.found and row.size == 0 and row.fields == 2) }
+    }
+    let done = try csv.finish_column(mut reader)
+    assert(!done.ready)
+    assert_equal(live_allocations(), 0)
+}
+
+fn chunk(reader: mut csv.ColumnReader, part: []u8, scratch: mut []u8, count: mut usize) -> csv.Error!void {
+    for byte in part {
+        let row = try csv.feed_column(mut reader, byte, mut scratch)
+        if !row.ready { continue }
+        if count == 0 {
+            assert(row.found and row.fields == 3)
+            assert(scratch[0..row.size] == "a,\r\n\"b")
+        } else if count == 1 {
+            assert(!row.found and row.fields == 1 and row.size == 0)
+        } else if count == 2 {
+            assert(row.found and row.fields == 2 and row.size == 0)
+        } else { assert(false) }
+        count += 1
+    }
+}
+
+test "all splits preserve quoted values and distinguish empty from missing" {
+    let source = "\"skip,\"\"me\",\"a,\r\n\"\"b\",trailing\r\n\nx,\"\"\ny,"
+    for at in 0..source.len + 1 {
+        mut reader = try csv.select_column(2)
+        mut scratch = [6]u8 { repeat 0 }
+        mut count: usize = 0
+        try chunk(mut reader, view(source)[0..at], mut scratch, mut count)
+        try chunk(mut reader, view(source)[at..source.len], mut scratch, mut count)
+        assert_equal(count, 3)
+        let final = try csv.finish_column(mut reader)
+        assert(final.ready and final.found and final.size == 0 and final.fields == 2)
+    }
+}
+
+fn read_all(source: []u8) -> csv.Error!void {
+    mut reader = try csv.select_column(2)
+    mut scratch = [1]u8 { repeat 0 }
+    for byte in source {
+        let row = try csv.feed_column(mut reader, byte, mut scratch)
+        assert(!row.ready)
+    }
+    let done = try csv.finish_column(mut reader)
+}
+
+fn bad(source: []u8, expected: csv.Error) {
+    read_all(source) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+test "a syntax error in a skipped field prevents record delivery" {
+    bad("pre\"fix,x", csv.Error.UnexpectedQuote)
+    bad("a,x,\"unclosed", csv.Error.MissingQuote)
+    bad("a,x,\"end\"x", csv.Error.AfterQuote)
+    bad("a,x,tail\r", csv.Error.MissingLF)
+    bad("a,\"xx\",tail", csv.Error.FieldTooLong)
+}
+
+test "column zero is invalid" {
+    let unused = csv.select_column(0) catch |why| {
+        assert(why == csv.Error.InvalidCsvColumn)
+        return
+    }
+    assert(false)
+}
+
+test "the maximum column can be absent, including at EOF" {
+    mut reader = try csv.select_column(int.max_value(u32))
+    mut scratch = [1]u8 { repeat 0 }
+    for byte in view("ignored,ignored") {
+        let row = try csv.feed_column(mut reader, byte, mut scratch)
+        assert(!row.ready)
+    }
+    let final = try csv.finish_column(mut reader)
+    assert(final.ready and !final.found and final.fields == 2)
+    let unused = csv.finish_column(mut reader) catch |why| {
+        assert(why == csv.Error.CsvReaderFinished)
+        return
+    }
+    assert(false)
+}
+
+test "discard a failed reader if scratch shrinks after a selected field" {
+    mut reader = try csv.select_column(1)
+    mut field = [2]u8 { repeat 0 }
+    for byte in view("ab,") {
+        let row = try csv.feed_column(mut reader, byte, mut field)
+        assert(!row.ready)
+    }
+    let unused = csv.feed_column(mut reader, 'c', mut field[0..1]) catch |why| {
+        assert(why == csv.Error.FieldTooLong)
+        let done = csv.finish_column(mut reader) catch |again| {
+            assert(again == csv.Error.CsvReaderFinished)
+            return
+        }
+        assert(false)
+        return
+    }
+    assert(false)
+}
