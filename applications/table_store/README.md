@@ -48,6 +48,7 @@ table_store [--memory MIB] FILE COMMAND
 | `count TABLE [--from KEY] [--to KEY] [--limit N]` | how many `scan` would write |
 | `batch` | reads changes from standard input and applies all of them as one |
 | `import-csv TABLE` | applies key and value pairs from standard input as one change |
+| `export-csv TABLE` | writes key and value pairs to standard output in key byte order |
 | `dump` | everything, as the input of a `batch` that makes it again |
 | `compact` | writes the file anew without what was replaced |
 | `check` | reads every page in use, and verifies checksums, order, bounds and counts |
@@ -70,8 +71,19 @@ A malformed record or invalid field stops the import with status 2 and leaves
 all previous rows unchanged. As with `batch`, the first import creates the
 store before reading input, so it can leave an empty store on failure.
 
-The status is 0 when all went well, 1 when a key or a table is not there, and 2 when the
-program stopped; standard error says why.
+`export-csv TABLE` writes two fields per record without a header. Records end
+in CRLF. The export preserves the original bytes, including empty values.
+An absent table in an existing store produces no output and succeeds.
+If a read or write fails, discard any partial output.
+
+```sh
+outputs/table_store/program shop.db export-csv fruit > fruit.csv
+outputs/table_store/program backup.db import-csv fruit < fruit.csv
+```
+
+Status 0 indicates success. A missing key or table gives status 1 for
+`get`, `delete`, `drop` and `lookup`. Other failures give status 2
+with a diagnostic on standard error.
 
 | Limit | |
 | --- | --- |

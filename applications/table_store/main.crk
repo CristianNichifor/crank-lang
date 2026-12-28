@@ -10,6 +10,7 @@ import "core:path"
 import "pages:changes"
 import "pages:layout"
 import "store_cli:csv_input"
+import "store_cli:csv_output"
 import "store_cli:input"
 import "store_cli:options"
 import "store_cli:output"
@@ -28,6 +29,7 @@ error Failure {
     include core_host.Error,
     include failure.Error,
     include csv_input.Error,
+    include csv_output.Error,
     include input.Error,
     include options.Error,
     include output.Error,
@@ -96,6 +98,7 @@ fn read(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options)
         options.Command.Count { table, range } { try count(host, mut heap, mut p, mut c, state, table, range, mut out) }
         options.Command.Lookup { table } { if !try lookup(host, mut heap, mut p, mut c, state, table, mut out) { status = 1 } }
         options.Command.Tables { try list(host, mut heap, mut p, mut c, state, mut out) }
+        options.Command.ExportCsv { table } { try export_csv(host, mut heap, mut p, mut c, state, table, mut out) }
         options.Command.Dump { try dump(host, mut heap, mut p, mut c, state, mut out) }
         options.Command.Check { try check(host, mut heap, mut p, c, state, mut out) }
         _ {}
@@ -186,6 +189,19 @@ fn list(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: 
         try buffer.append(mut out.held, name)
         try buffer.push(mut out.held, '\t')
         try output.end_count(host.stdout, mut out, keys)
+    }
+}
+
+// Merge pending changes with stored keys in byte order, as dump does.
+fn export_csv(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, out: mut output.Output) -> Failure!void {
+    try changes.sort(mut c, mut space)
+    let root = try fold.table_root(mut space, mut p, state.tables, table)
+    mut s = try cursor.scan(mut space, mut p, root, c, changes.group_of(c, table), "")
+    mut value = try buffer.reserve(u8, mut space, 0)
+    while try cursor.next_key(mut s, mut p, c) {
+        buffer.truncate(mut value, 0)
+        try cursor.append_value(s, mut p, c, mut value)
+        try csv_output.row(host.stdout, mut out, cursor.scan_key(s, c), value)
     }
 }
 

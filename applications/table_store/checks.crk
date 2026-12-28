@@ -156,7 +156,15 @@ test "commands come from the arguments" {
         options.Command.ImportCsv { table } { assert(table == "fruit") }
         _ { assert(false) }
     }
+    let exported = try options.parse("f\x00export-csv\x00fruit\x00")
+    match exported.command {
+        options.Command.ExportCsv { table } { assert(table == "fruit") }
+        _ { assert(false) }
+    }
     let usage = error_message(options.Error.Usage)
+    assert_equal(said("f\x00export-csv\x00"), usage)
+    assert_equal(said("f\x00export-csv\x00fruit\x00extra\x00"), usage)
+    assert_equal(said("f\x00export-csv\x00\x00"), error_message(options.Error.BadTable))
     assert_equal(said("f\x00import-csv\x00"), usage)
     assert_equal(said("f\x00import-csv\x00fruit\x00extra\x00"), usage)
     assert_equal(said("f\x00import-csv\x00\x00"), error_message(options.Error.BadTable))
