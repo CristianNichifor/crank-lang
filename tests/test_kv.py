@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +20,7 @@ from check_wasi import wasi_command, wasmtime_package  # noqa: E402
 from crank_lang.backends.shared.wasi_target import WASI_MODULE, wasm_imports  # noqa: E402
 from crank_lang.frontend.frontend import Fault  # noqa: E402
 from crank_lang.frontend.modules import compile_path  # noqa: E402
+from crank_lang.interpreter import os_dirs
 from crank_lang.ir.ir import lower  # noqa: E402
 from tests.program_runs import Interpreted, WasiRuns  # noqa: E402
 
@@ -327,6 +329,40 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(self.kv("native", "get", "after"), (0, "1\n", ""))
 
     @unittest.skipIf(sys.platform == "win32", "requires POSIX directory and file mode bits")
+    def test_compaction_reads_adjacent_live_records_together(self):
+        # Sorted order has a backwards jump, then a gap over two dead records.
+        middle = record(b"c", b"3") + record(b"d")
+        dead = record(b"a", b"old") + record(b"x", deleted=True)
+        last = record(b"e", b"5") + record(b"f", b"6")
+        first = record(b"a", b"1") + record(b"b", b"2")
+        original = MAGIC + middle + dead + last + first
+        self.store.write_bytes(original)
+        expected = MAGIC + first + middle + last
+        # An early EOF inside a run must leave the original log intact.
+        with patch.object(os_dirs, "read_at", side_effect=[first[:7], b""]):
+            self.assertEqual(self.kv("interpreter", "compact"), (2, "", "kv: input read failed\n"))
+        self.assertEqual(self.store.read_bytes(), original)
+        read_at = os_dirs.read_at
+        reads = []
+
+        def partial(handle, capacity, position):
+            reads.append((position, capacity))
+            # Force a retry inside a record, not on a record boundary.
+            return read_at(handle, 7 if len(reads) == 1 else capacity, position)
+
+        with patch.object(os_dirs, "read_at", partial):
+            self.assertEqual(self.kv("interpreter", "compact"), (0, "", ""))
+        self.assertEqual(self.store.read_bytes(), expected)
+        start = len(MAGIC + middle + dead + last)
+        self.assertEqual(reads, [(start, len(first)), (start + 7, len(first) - 7),
+                                 (len(MAGIC), len(middle)), (len(MAGIC + middle + dead), len(last))])
+
+        # An already compacted store takes just one positional read.
+        with patch.object(os_dirs, "read_at", wraps=read_at) as read:
+            self.assertEqual(self.kv("interpreter", "compact"), (0, "", ""))
+        self.assertEqual(self.store.read_bytes(), expected)
+        self.assertEqual([call.args[1:] for call in read.call_args_list], [(len(expected) - len(MAGIC), len(MAGIC))])
+
     def test_a_compaction_that_stops_changes_nothing(self):
         self.assertEqual(self.kv("native", "batch", given=b"set b 1\nset a 2\nset b 3\n")[0], 0)
         before = self.store.read_bytes()
