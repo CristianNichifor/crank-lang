@@ -92,7 +92,7 @@ class TableStoreTests(Store, unittest.TestCase):
 
     def test_bad_first_csv_import_leaves_no_rows(self):
         result = self.run_store("import-csv", "t", given=b"first,temporary\nwrong")
-        self.assertEqual(result, (2, b"", "expected a CSV record with exactly two fields"))
+        self.assertEqual(result, (2, b"", "record 2, field 2: expected a CSV record with exactly two fields"))
         if self.file.exists():
             self.assertEqual(self.right("dump"), b"")
         self.right("import-csv", "t", given=b"second,kept")
@@ -103,7 +103,7 @@ class TableStoreTests(Store, unittest.TestCase):
         before = self.file.read_bytes()
         many = b"keep,after\n" + b"".join(b"key%d,%s\n" % (n, b"v" * 500) for n in range(4000))
         result = self.run_store("import-csv", "t", given=many + b'last,"unfinished', options=("--memory", "1"))
-        self.assertEqual(result, (2, b"", "expected a CSV record with exactly two fields"))
+        self.assertEqual(result, (2, b"", "record 4002, field 2: expected a CSV record with exactly two fields"))
         self.assertTrue(self.file.read_bytes() == before)
         self.assertEqual(self.right("dump"), b"put\tt\tkeep\tbefore\n")
         self.right("import-csv", "t", given=b"keep,retry")
