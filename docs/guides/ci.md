@@ -296,7 +296,14 @@ resource use. Each stage rotates all peers in three groups. With each
 group disconnected the remaining peers must answer, and the server's
 descriptor count must drop by the size of the group. After each refill
 every peer must answer and the original descriptor count must return.
-Inspect the individual `churn` records alongside the total replacements.
+Inspect each `churn` record alongside the total replacements. The
+`reconnected` count tracks successful opens even during a partial refill.
+Both times start at the first replacement attempt. The `reconnect_ms`
+interval ends when all replacement sockets open. The `recovery_ms`
+interval includes that time and ends when every peer has returned the
+correct reply. It appears only after the descriptor count also passes.
+Both measurements exclude descriptor probes and describe the whole
+group, including the time spent by the client driver.
 An unavailable or missing stage provides no evidence for
 that size. Even a successful run describes the tested host and workload
 only. The large occupancy sweep runs only on dispatch.

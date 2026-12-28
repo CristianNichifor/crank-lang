@@ -163,14 +163,26 @@ def churn(server, child, port, peers, stage):
             return record["remaining_descriptors"] == expected
 
         server.until(released)
+        # Exclude platform-specific descriptor probes from both intervals.
+        wave["reconnected"] = 0
+        start = time.monotonic_ns()
         for index in slots:
             # Store each immediately so exercise() can close it on partial failure.
             peers[index] = client(port)
+            wave["reconnected"] += 1
+        connected = time.monotonic_ns()
+        if connected < start:
+            raise AssertionError("clock regressed during reconnect")
+        wave["reconnect_ms"] = round((connected - start) / 1e6, 3)
         echo_round(peers, f"refilled-{offset + 1}")
+        answered = time.monotonic_ns()
+        if answered < connected:
+            raise AssertionError("clock regressed during refill probe")
         wave["occupied"] = size
         wave["full_descriptors"] = descriptor_count(child)
         if wave["full_descriptors"] != full:
             raise AssertionError(f"descriptor count changed after refill in round {offset + 1}")
+        wave["recovery_ms"] = round((answered - start) / 1e6, 3)
         stage["replaced"] += len(slots)
 
 
