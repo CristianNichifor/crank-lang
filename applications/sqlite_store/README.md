@@ -57,6 +57,10 @@ The first field is the key and the second is the value. The first record
 is data. Quote fields containing commas and double each embedded quote.
 The same key and value limits apply after decoding. An empty value is valid.
 
+CSV input errors identify the record and field, counting from 1. A quoted
+newline stays in its record. A missing value field points to field 2 and
+an extra comma after the value points to field 3.
+
 Each record updates just its key in the selected table. The last occurrence
 of a repeated key wins. The command streams input through one prepared
 statement and commits only after reaching EOF. Empty input succeeds.

@@ -63,6 +63,10 @@ decoding. An empty value is allowed. A repeated key takes its last value.
 LF and CRLF end records. The last record may omit its line ending. Empty
 input makes no changes to the rows.
 
+CSV input errors identify the record and field, counting from 1. A quoted
+newline stays in its record. A missing value field points to field 2 and
+an extra comma after the value points to field 3.
+
 ```sh
 printf 'pear,green\napple,"red, sour"\n' | outputs/table_store/program shop.db import-csv fruit
 ```

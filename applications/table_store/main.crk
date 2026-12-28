@@ -347,7 +347,7 @@ fn batch(host: ref core_host.Host, space: mut Allocator, w: mut journal.Writer, 
     match borrow command {
         options.Command.ImportCsv { table } {
             mut rows = try csv_input.new(mut space)
-            while try csv_input.next(mut rows, host.stdin) {
+            while try csv_input.next_or_report(mut rows, host, "table_store: ") {
                 try changes.put(mut c, table, csv_input.key(rows), csv_input.value(rows))
                 try journal.make_room(mut space, mut w, mut p, mut c)
             }
@@ -383,6 +383,7 @@ fn run(host: ref core_host.Host) -> Failure!i32 {
 // 0 when all went well, 1 when a key or a table was not there, 2 when the program stopped.
 fn main(host: core_host.Host) -> Failure!i32 {
     return run(host) catch |why| {
+        if why == Failure.CsvReported { return 2 }
         try complain(host, 0, why)
         if why == Failure.NoSuchKey or why == Failure.NoSuchTable { return 1 }
         return 2

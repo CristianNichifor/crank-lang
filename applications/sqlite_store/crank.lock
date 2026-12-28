@@ -17,9 +17,9 @@ c-inputs = [
 [[root]]
 name = "store_cli"
 path = "../store_cli"
-tree = "sha256:9bf38d504ef72996016f3e3fea0b3268523769d5b4128374fe5bd4d9da75bcdd"
+tree = "sha256:63bfaf3c36231a5e3f5ffa7f8a65b3917eee0f20fdf1834b9836e73ce8fd847f"
 files = [
-  ["csv_input.crk", "sha256:27567e1dc9ca6ad698d6c059119009e2ac3b8e5e71e31f5fb9ed820c7f13a652"],
+  ["csv_input.crk", "sha256:a70c16bc8721104aa08277fa0d150648d4cb5f97c4df48bf52060640ff5c734f"],
   ["csv_output.crk", "sha256:37824ebce9dff66ea7744bb125483253a050472af7ee4b277ec63ba881839f7a"],
   ["input.crk", "sha256:27bcbad6a1d6e4ac11c29a7b2a1194acf8b9d7c611377e99dfb1c3025aec7a52"],
   ["limits.crk", "sha256:a6f147bcace6bb8bbee75d8f6d6d9527d86a7abdbd968922247dbff4f49d01dd"],

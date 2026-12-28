@@ -136,10 +136,10 @@ fn apply_batch(db: ref api.Database, io: ref host.Host, space: mut Allocator) ->
     }
 }
 
-fn apply_csv(db: ref api.Database, table: []u8, stream: ref host.Stream, space: mut Allocator) -> Error!void {
+fn apply_csv(db: ref api.Database, table: []u8, io: ref host.Host, space: mut Allocator) -> Error!void {
     mut stmt = try api.prepare(db, view(PUT))
     mut rows = try csv_input.new(mut space)
-    while try csv_input.next(mut rows, stream) {
+    while try csv_input.next_or_report(mut rows, io, "sqlite_store: ") {
         try put(mut stmt, table, csv_input.key(rows), csv_input.value(rows))
         try api.reset(mut stmt)
     }
@@ -161,7 +161,7 @@ fn commit_batch(db: ref api.Database, command: ref options.Command, io: ref host
     try initialize(db)
     match borrow command {
         options.Command.Batch { try apply_batch(db, io, mut space) }
-        options.Command.ImportCsv { table } { try apply_csv(db, table, io.stdin, mut space) }
+        options.Command.ImportCsv { table } { try apply_csv(db, table, io, mut space) }
         _ { fail Error.SqliteUsage }
     }
     try api.execute(db, "COMMIT")
