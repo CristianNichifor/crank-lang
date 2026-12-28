@@ -15,16 +15,29 @@ class NavigationProfileTests(unittest.TestCase):
             workspace = Path(directory).resolve()
             (workspace / "main.crk").write_text(
                 "import \"project:worker\"\nfn main() { print(worker.value()) }\n")
-            (workspace / "worker.crk").write_text("pub fn value() -> i32 { return 7 }\n")
+            (workspace / "worker.crk").write_text("module worker\n\npub fn value() -> i32 { return 7 }\n")
             (workspace / "extra.crk").write_text(
                 "import \"project:worker\"\nfn extra() -> i32 { return worker.value() }\n")
             nested = workspace / "nested"
             nested.mkdir()
             (nested / "unrelated.crk").write_text("fn value() -> i32 { return 11 }\n")
-            report = profile_project(workspace, "worker.crk", "worker.value(", repeated_edits=2)
+            report = profile_project(workspace, "worker.crk", "worker.value(", repeated_edits=2, recovery=True)
 
             with patch("crank_lang.tooling.lsp_index.IndexStore.index", side_effect=NeedsWhole):
                 fallback = profile_project(workspace, "worker.crk", "worker.value(", repeated_edits=0)
+
+        self.assertNotIn("repair", fallback)
+        notices = report["notifications"]
+        self.assertEqual(list(notices), ["open main", "open dependency", "missing", "repair"])
+        self.assertEqual(notices["open main"]["whole_checks"], 1)
+        for notice in notices.values():
+            self.assertGreaterEqual(notice["total_ms"], notice["whole_check_ms"])
+            self.assertGreaterEqual(notice["analyses"], notice["whole_checks"])
+        self.assertTrue(notices["missing"]["diagnostics"])
+        self.assertEqual(notices["repair"]["diagnostics"], [])
+        for request in ("definition", "references"):
+            self.assertEqual(report["missing"][request]["locations"], [])
+            self.assertEqual(report["repair"][request]["locations"], report["unchanged"][request]["locations"])
 
         first = fallback["first_valid_edit"]["references"]
         self.assertEqual(first["locations"], report["first_valid_edit"]["references"]["locations"])
@@ -91,6 +104,9 @@ class NavigationProfileTests(unittest.TestCase):
             for request in sample:
                 self.assertEqual(sample[request]["locations"], report["repeated_valid_edits"][-1][request]["locations"])
         table = markdown({"toy": report})
+        self.assertIn("| toy | open dependency |", table)
+        self.assertIn("| toy | Missing import | definition |", table)
+        self.assertIn("| toy | Repair | references |", table)
         self.assertIn("| toy | First valid edit | references |", table)
         self.assertIn("| toy | references | 5 |", table)
         self.assertIn("| toy | definition | 5 |", table)
@@ -109,4 +125,13 @@ class NavigationProfileTests(unittest.TestCase):
         baseline = json.loads(json.dumps(report))
         baseline["repeated_unchanged"][-1]["references"]["locations"].pop()
         with self.assertRaisesRegex(ValueError, "toy unchanged 5: references"):
+            verify_locations({"toy": report}, {"toy": baseline})
+
+        baseline = json.loads(json.dumps(report))
+        baseline["notifications"]["missing"]["diagnostics"].clear()
+        with self.assertRaisesRegex(ValueError, "toy missing: diagnostics"):
+            verify_locations({"toy": report}, {"toy": baseline})
+        baseline = json.loads(json.dumps(report))
+        baseline["repair"]["references"]["locations"].pop()
+        with self.assertRaisesRegex(ValueError, "toy repair: references"):
             verify_locations({"toy": report}, {"toy": baseline})

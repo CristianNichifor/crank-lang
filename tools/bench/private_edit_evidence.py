@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import json
 from pathlib import Path
 from statistics import median
@@ -132,6 +133,74 @@ def kv_evidence(report, samples, rounds):
     }, failures
 
 
+EMISSION_PHASES = ("IR join", "emitter setup", "C generation", "fragment publication")
+EMISSION_COUNTS = ("fragment hits", "bodies emitted", "fragments published")
+
+
+def emission_row(profile):
+    """Reconcile the C subtree in ns before rounding its exclusive costs for display."""
+    children = defaultdict(list)
+    for event in profile["events"]:
+        children[event["parent_id"]].append(event)
+    roots = [event for event in children[None] if event["phase"] == "C emission"]
+    if len(roots) != 1:
+        raise ValueError("Expected one top-level C emission")
+    root = roots[0]
+    phases = children[root["id"]]
+    if tuple(event["phase"] for event in phases) != EMISSION_PHASES:
+        raise ValueError("Incomplete C emission phases")
+
+    def reconcile(event):
+        subs = children[event["id"]]
+        total = event["exclusive_ns"] + sum(reconcile(child) for child in subs)
+        if event["error"] or event["exclusive_ns"] < 0 or total != event["inclusive_ns"]:
+            raise ValueError(f"Unreconciled phase {event['phase']}")
+        return total
+
+    total = reconcile(root)
+    exclusive = [event["exclusive_ns"] for event in phases]
+    nested = total - root["exclusive_ns"] - sum(exclusive)
+    counts = [profile.get("counters", {}).get(name) for name in EMISSION_COUNTS]
+    if any(type(value) is not int or value < 0 for value in counts):
+        raise ValueError("Incomplete C emission counters")
+    return [*exclusive, nested, root["exclusive_ns"], total], counts
+
+
+def describe_profiles(report):
+    """Check only the candidate breakdown. A base compiler can predate the phase scopes."""
+    if report["failures"] or not (report["emit_c"] and report["profile_passes"] and report.get("profile_bodies")):
+        raise ValueError("Expected successful C pass and body replays")
+    lines = ["## Candidate C emission", "",
+             "Exclusive milliseconds from a separate replay. Nested work and the outer scope are listed separately. "
+             "Totals use unrounded times. The final three columns count fragments or bodies.", "",
+             "| Project | Round | Edit | Direction | IR join | Setup | Generate | Publish | Nested | Outer | Total | "
+             "Hits | Emitted | Published |", "| --- | ---: | --- | --- |" + " ---: |" * 10]
+    for name, edits in private.APP_EDITS.items():
+        workers = report["projects"].get(name, {}).get("candidate", [])
+        if not workers or len(workers) != report["rounds"]:
+            raise ValueError(f"Missing candidate rounds for {name}")
+        # In addition to timed requests, check the original, edit and undo,
+        # both pass directions, a repaired edit and both body directions.
+        timed = 2 * report["samples"] * (1 + len(edits))
+        expected = timed + 1 + (2 + 3 + 2) * len(edits)
+        for turn, worker in enumerate(workers, 1):
+            if worker["answers_compared"] != expected:
+                raise ValueError(f"{name} round {turn} did not verify all {expected} answers")
+            for edit in edits:
+                profiles = worker["passes"].get(edit, [])
+                if [row["direction"] for row in profiles] != ["new", "old"]:
+                    raise ValueError(f"{name} round {turn} missing edit or undo for {edit}")
+                for direction, profile in zip(("edit", "undo"), profiles, strict=True):
+                    try:
+                        times, counts = emission_row(profile)
+                    except ValueError as error:
+                        raise ValueError(f"{name} round {turn} {edit} {direction}: {error}") from error
+                    cells = [name, str(turn), edit, direction, *(f"{value / 1e6:.3f}" for value in times),
+                             *map(str, counts)]
+                    lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
 def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -205,11 +274,16 @@ def run(output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-dir", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--output-dir", type=Path)
+    mode.add_argument("--profiles", type=Path, help="Validate and summarize a separate C profile JSON report")
     args = parser.parse_args()
-    if sys.platform != "linux":
-        parser.error("Linux is required for per-request RSS")
     try:
+        if args.profiles:
+            print(describe_profiles(json.loads(args.profiles.read_text(encoding="utf-8"))), end="")
+            return 0
+        if sys.platform != "linux":
+            parser.error("Linux is required for per-request RSS")
         evidence = run(args.output_dir.resolve())
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"private_edit_evidence: {error}", file=sys.stderr)

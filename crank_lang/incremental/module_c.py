@@ -34,6 +34,7 @@ from itertools import count
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.c.emission_fragments import CEmission, _EmissionTransaction, _FragmentRecorder, _FunctionContents, _ObservedFunctions, _content, _declaration_content
 from crank_lang.incremental import program_join
+from crank_lang.support.compiler_profile import active
 
 REASONS = Counter()  # why a function was emitted; "kept" for one that was not
 FORGET = set()       # for tests that must fail: "dependencies", "selections", "types", "facts", "content"
@@ -373,7 +374,7 @@ class Emission:
         self.transaction = _EmissionTransaction()
         self.transaction.contents = _Contents(self.held.facts, self.held, ir.functions)
 
-    def generate(self, backend, *, verified=False):
+    def generate(self, backend, *, verified=False, profiler=None):
         store, ir, held, transaction = self.store, self.ir, self.held, self.transaction
         contents = transaction.contents
         digests = contents.digests
@@ -392,33 +393,23 @@ class Emission:
 
         transaction.references = references
         try:
-            source, manifest = backend.generate()
+            if profiler is None:
+                source, manifest = backend.generate()
+            else:
+                with profiler.scope("C generation"):
+                    source, manifest = backend.generate()
+                profiler.add_counter("fragment hits", recorder.hits)
+                profiler.add_counter("bodies emitted", recorder.emitted)
             result = CEmission(source, manifest, backend.native_header, dict(backend.native_modules), backend.native_entry,
                                recorder.hits, recorder.emitted)
             if verified: verify(store, result, backend.profile, ir, digests)
             if store.sources is self.sources and getattr(store.keep_lowered, "c", None) is held:
-                kept = KeptC()
-                texts, (kept.named, found) = recorder.texts, transaction.staged_references
-                remaining = PLAIN_BYTES
-                for key, fragment in recorder.staged.items():
-                    body = fragment.body
-                    # As before, newly emitted text stays plain until first reuse.
-                    # Keep a bounded share plain thereafter. Packed bodies stay packed.
-                    if type(body.text) is str and PACK and key in recorder.reused:
-                        size = getsizeof(body.text)
-                        if size <= remaining:
-                            remaining -= size
-                        else:
-                            body = type(body)(packed(body.text), body.helpers, body.uses_process, body.uses_network)
-                            fragment = type(fragment)(body, fragment.dependencies, fragment.types, fragment.selections)
-                    kept.fragments[key] = fragment
-                    names = found.get(texts[key])
-                    if names is not None: kept.names[key] = names
-                kept.environment, kept.facts = recorder.environment, contents.staged
-                # Only functions of this program stay after an edit.
-                kept.digests = {id(function): entry for function in ir.functions.values() if (entry := digests.get(id(function))) is not None}
-                kept.emitted = tuple(recorder.emitted_functions)
-                store.keep_lowered.c = kept
+                if profiler is None:
+                    self._publish(recorder)
+                else:
+                    with profiler.scope("fragment publication"):
+                        self._publish(recorder)
+                    profiler.add_counter("fragments published", len(recorder.staged))
             return result
         finally:
             # Release the references the recorder, emitter and callback have to one another.
@@ -427,15 +418,59 @@ class Emission:
             transaction.fragments = recorder.backend = None
             vars(backend).pop("declare_shared_for", None)
 
+    def _publish(self, recorder):
+        transaction, ir = self.transaction, self.ir
+        contents = transaction.contents
+        digests = contents.digests
+        kept = KeptC()
+        texts, (kept.named, found) = recorder.texts, transaction.staged_references
+        remaining = PLAIN_BYTES
+        for key, fragment in recorder.staged.items():
+            body = fragment.body
+            # As before, newly emitted text stays plain until first reuse.
+            # Keep a bounded share plain thereafter. Packed bodies stay packed.
+            if type(body.text) is str and PACK and key in recorder.reused:
+                size = getsizeof(body.text)
+                if size <= remaining:
+                    remaining -= size
+                else:
+                    body = type(body)(packed(body.text), body.helpers, body.uses_process, body.uses_network)
+                    fragment = type(fragment)(body, fragment.dependencies, fragment.types, fragment.selections)
+            kept.fragments[key] = fragment
+            names = found.get(texts[key])
+            if names is not None: kept.names[key] = names
+        kept.environment, kept.facts = recorder.environment, contents.staged
+        # Only functions of this program stay after an edit.
+        kept.digests = {id(function): entry for function in ir.functions.values() if (entry := digests.get(id(function))) is not None}
+        kept.emitted = tuple(recorder.emitted_functions)
+        self.store.keep_lowered.c = kept
 
-def emit(store, profile="hosted", verified=False):
-    """The C bundle of the checked store, or None if its modules cannot be joined."""
-    ir = program_join.lowered_program(store)
-    if ir is None: return None
+
+def _prepare(store, ir, profile):
     emission = Emission(store, ir)
     backend = object.__new__(CBackend)
     backend._initialize(ir, profile=profile, _function_emission_reuse=emission.transaction)
-    return emission.generate(backend, verified=verified)
+    return emission, backend
+
+
+def emit(store, profile="hosted", verified=False):
+    """The C bundle of the checked store, or None if its modules cannot be joined.
+
+    Only a profiled request opens scopes. Verification and recorder bookkeeping
+    stay outside backend generation and fragment publication.
+    """
+    profiler = active()
+    if profiler is None:
+        ir = program_join.lowered_program(store)
+        if ir is None: return None
+        emission, backend = _prepare(store, ir, profile)
+    else:
+        with profiler.scope("IR join"):
+            ir = program_join.lowered_program(store)
+        if ir is None: return None
+        with profiler.scope("emitter setup"):
+            emission, backend = _prepare(store, ir, profile)
+    return emission.generate(backend, verified=verified, profiler=profiler)
 
 
 def _parts(result):

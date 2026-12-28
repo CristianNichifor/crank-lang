@@ -253,9 +253,12 @@ class ReplacedAttributes(_Folder):
                 node, before = Node(kind, token, "x", attrs=given), dict(given)
                 worker.node(node, {"T": Ty("buffer", Ty("u8"))})
                 self.assertEqual(node.attrs is given, private)
-                self.assertEqual(list(node.attrs), list(before))
+                expected = before.copy()
+                if kind == "bind":
+                    expected.update(type=Ty("buffer", Ty("u8")), resolved=Ty("buffer", Ty("u8")),
+                                    supplied_type=True)
+                self.assertEqual(list(node.attrs.items()), list(expected.items()))
                 if not private: self.assertEqual(given, before)
-                if kind == "bind": self.assertEqual(node.attrs["type"], Ty("buffer", Ty("u8")))
 
 
 class WarmSession(unittest.TestCase):

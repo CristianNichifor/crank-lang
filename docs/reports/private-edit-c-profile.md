@@ -237,3 +237,20 @@ A separate 240-request replay per worker recorded zero correctness or
 coverage failures. Module RSS ended the three cycles at 92.8, 93.3 and
 93.8 MiB and peaked at 98.7 MiB. An independent set of 18 store edits and
 reversals had a 185.7 ms median (179.9–198.1).
+
+## Whole-program parity in the build tool
+
+The [first three-application run](https://github.com/CristianNichifor/crank-lang/actions/runs/52190940865)
+found a difference in the original build tool and again after editing
+`messages.crk`. Both the PR base and the candidate lacked the
+`supplied_type` marker on the joined `core:map.get` specialization for
+`plan:graph::Maker`. A clean build saw a cleanup implementation from
+another module. The module lowering the specialization independently did
+not see it. Whether a type came from the caller must be independent of
+the other modules in scope.
+
+The paired KV profiles and the paired KV, edit-reuse and generated
+measurements remain separate from the three-application replay. The
+replay checks KV, formatter and build tool against clean compilation
+on the candidate, including edit reversal and recovery after an error.
+Do not use the pre-fix build tool run as a performance baseline.

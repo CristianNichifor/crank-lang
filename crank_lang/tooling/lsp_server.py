@@ -570,6 +570,17 @@ class OverlayLoader(ModuleLoader):
     def source_exists(self, path):
         return str(path) in self.overlay or super().source_exists(path)
 
+    def open_inputs(self):
+        """Discovery inputs for reusing a checked importer when a dependency opens."""
+        if not self.imports or self.target_files or self.c_inputs or self.item_docs is not None:
+            return None
+        # Discovery already checked pins against the original bytes. Plain
+        # files without a digest had no line endings translated on read.
+        digests = tuple((path, self.byte_digests.get(path) or bytes_digest(text.encode("utf-8")))
+                        for path, text in self.sources.items())
+        edges = tuple((source, spelling, target) for source, spelling, target, _ in self.imports)
+        return self.target, edges, digests, self.collection_table(), self.permissions, self.lock_sha256
+
     def read_source(self, path):
         if self.stop is not None and self.stop(): raise Superseded
         text = self.overlay.get(str(path))
@@ -586,7 +597,7 @@ class OverlayLoader(ModuleLoader):
 
 class Analysis:
     def __init__(self, sources, program, index, grouped, *, checker=None, ir=None, doc_issues=(),
-                 refused=None, collections=(), resolution=None, pin_inputs=None):
+                 refused=None, collections=(), resolution=None, pin_inputs=None, open_inputs=None):
         self.sources = sources        # resolved path -> analysed text
         self.program = program        # resolved module tree, or None after a fault
         self.index = index            # SymbolIndex
@@ -594,6 +605,7 @@ class Analysis:
         self.doc_issues = doc_issues  # checked-documentation diagnostics for the entry
         self.collections = collections  # resolved collection roots observed by discovery
         self.resolution = resolution    # target and import choices for workspace scan reuse
+        self.open_inputs = open_inputs
         self.pin_inputs = pin_inputs    # inputs for checking pins against current bytes
 
         self._line_indexes = {}       # built on demand for this analysis's source texts
@@ -693,8 +705,8 @@ class Server:
         self.output.write(b"Content-Length: %d\r\n\r\n" % len(data) + data)
         self.output.flush()
 
-    def analyse(self, path, *, remember=True, check_ownership=False):
-        analysis = self._analyse(path, self.documents, remember=remember, check_ownership=check_ownership)
+    def analyse(self, path, *, remember=True, check_ownership=False, opening=False):
+        analysis = self._analyse(path, self.documents, remember=remember, check_ownership=check_ownership, opening=opening)
         if remember:
             self.analyses[path] = analysis
             if analysis.loaded:
@@ -737,7 +749,7 @@ class Server:
         return grouped
 
     def _analyse(self, path, texts, *, remember=True, check_ownership=False, digests=None, stop=None, refused=None,
-                 scan_workspace=False):
+                 scan_workspace=False, opening=False):
         """refused: called if a later lowering finds a fault of the permissions. Without it they are checked here."""
         self.count_garbage()
         loader = OverlayLoader(texts, self.parse_cache, item_docs=remember and self.check_item_docs, digests=digests, stop=stop)
@@ -745,9 +757,18 @@ class Server:
         index = SymbolIndex(sources)
         index.stop = stop
         program, found = None, []
-        checker = ir = None
+        checker = ir = open_inputs = None
         try:
             program = loader.discover(path)
+            if opening and remember and not check_ownership and self.stores.limit:
+                # A buffer often opens immediately after its importer. Still
+                # rediscover the graph, including every manifest and pin.
+                # Only a successful ordinary check can supply the old index.
+                open_inputs = loader.open_inputs()
+                previous = self.analyses.unfinished(path)
+                if (open_inputs is not None and isinstance(previous, Analysis)
+                        and previous.open_inputs == open_inputs and previous.sources == loader.sources):
+                    return previous
             sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
             checker, found = loader.check(program, index_sink=index)
             if (check_ownership or loader.permissions is not None and refused is None) and not found:
@@ -770,8 +791,8 @@ class Server:
         if checker is not None and not found and loader.item_docs is not None:
             from crank_lang.tooling.item_docs import overlay_diagnostics
             doc_issues = overlay_diagnostics(path, sources[path], loader, program, checker)
-        if found or not remember:
-            checker = ir = None
+        if found or not remember or checker is None:
+            checker = ir = open_inputs = None
         index.stop = None
         resolution = pin_inputs = None
         collections = loader.collection_table()
@@ -789,7 +810,7 @@ class Server:
                 pin_inputs = tuple(loader.imports), interfaces
         return Analysis(sources, program, index, self._by_file(path, found), checker=checker if ir is None else None,
                         ir=ir, doc_issues=doc_issues, refused=refused if loader.permissions is not None else None,
-                        collections=collections, resolution=resolution, pin_inputs=pin_inputs)
+                        collections=collections, resolution=resolution, pin_inputs=pin_inputs, open_inputs=open_inputs)
 
     @staticmethod
     def _index_declarations(program, index):
@@ -887,7 +908,7 @@ class Server:
             item["data"] = {"replacement": issue["replacement"]}
         return item
 
-    def _update_diagnostics(self, path, targets, *, saved=False, can_start_store=None):
+    def _update_diagnostics(self, path, targets, *, saved=False, can_start_store=None, opening=False):
         # The documentation of items is checked with the symbols of the full analysis.
         checked = None
         if not self.check_item_docs:
@@ -901,7 +922,11 @@ class Server:
             if later.loaded: self.last_good[path] = later
             self._remember_diagnostics(path, Analysis(later.sources, None, None, later.grouped), targets)
             return
-        self._remember_diagnostics(path, self.analyse(path, check_ownership=True) if saved else self.analyse(path), targets)
+        if opening:
+            analysis = self.analyse(path, opening=True)
+        else:
+            analysis = self.analyse(path, check_ownership=True) if saved else self.analyse(path)
+        self._remember_diagnostics(path, analysis, targets)
 
     def _parses(self, path):
         """Whether the buffer of path has no fault that its own text shows. The tree stays in the cache for the analysis."""
@@ -1719,7 +1744,7 @@ class Server:
         if edited: self.last_edited = edited[-1]
         if edited: self._refresh_entries(set(edited), edited=edited, typed=True)
 
-    def _refresh_entries(self, changed, *, edited=(), rediscover=False, saved=False, typed=False):
+    def _refresh_entries(self, changed, *, edited=(), rediscover=False, saved=False, typed=False, opening=False):
         """Refresh each affected open entry once, including transitive users.
 
         typed: after an edit in a buffer, which will not be the last one, so the entries get stores."""
@@ -1751,7 +1776,7 @@ class Server:
             if entry in self.documents:
                 others = changed - {entry}
                 if others and reads(entry, others): self.last_good.pop(entry, None)
-                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store)
+                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening)
             else:
                 targets.update(dict.fromkeys(self.published.pop(entry, ())))
         for entry in self.documents:
@@ -1761,7 +1786,7 @@ class Server:
                 # Completion may retain a broken document's previous index,
                 # but it must never retain a superseded imported interface.
                 self.last_good.pop(entry, None)
-                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store)
+                self._update_diagnostics(entry, targets, saved=saved, can_start_store=start_store, opening=opening)
         self._publish_targets(targets)
 
     def handle(self, message):
@@ -1829,7 +1854,8 @@ class Server:
                 self.reference_stores.held.clear()
             # A missing import has no source dependency until its buffer opens.
             created = method == "textDocument/didOpen" and not Path(path).is_file()
-            self._refresh_entries({path}, edited=(path,), rediscover=created, saved=method == "textDocument/didSave")
+            self._refresh_entries({path}, edited=(path,), rediscover=created, saved=method == "textDocument/didSave",
+                                  opening=method == "textDocument/didOpen" and not created)
         elif method == "workspace/didChangeWatchedFiles":
             changed = set()
             rediscover = False

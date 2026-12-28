@@ -1,5 +1,6 @@
 """The benchmark of private edits, tools/bench/benchmark_private_edits.py."""
 import contextlib
+from dataclasses import replace
 import io
 import json
 from pathlib import Path
@@ -13,7 +14,8 @@ sys.path.insert(0, str(ROOT))
 
 from crank_lang.incremental import module_c
 from crank_lang.incremental.module_store import ModuleStore
-from tools.bench import benchmark_private_edits as bench
+from crank_lang.support.compiler_profile import active
+from tools.bench import benchmark_private_edits as bench, private_edit_evidence as evidence
 
 LEAF = "export fn twice(value: i32) -> i32 { return value * 2 }\nfn loud() { unsafe { print(1) } }\n"
 MAIN = "import leaf.{twice}\nfn main() { print(twice(21)) }\n"
@@ -39,7 +41,7 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
         return bench.measure({**bench.prepare("small", self.folder / "small"), "samples": 1, **options})
 
     def test_every_edit_still_fits_its_project(self):
-        for name in ("kv", "edit-reuse", "generated"):
+        for name in (*bench.APP_EDITS, "edit-reuse", "generated"):
             for edit in bench.prepare(name, self.folder / name)["edits"]:
                 with self.subTest(name, edit=edit["name"]):
                     self.assertEqual((self.folder / name).joinpath("bench" if name == "generated" else "", edit["file"]).read_text(), edit["old"])
@@ -67,11 +69,34 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
         self.assertEqual(found["failures"], [])
         self.assertEqual(len(found["requests"]["body"]["collection_ms"]), 2)
         self.assertEqual(set(found["memory"]["by_edit"]["body"]), {"new", "old"})
+        # Four timed requests, three untimed comparisons, two pass profiles and one repair.
+        self.assertEqual(found["answers_compared"], 10)
         profiles = found["passes"]["body"]
         self.assertEqual([profile["direction"] for profile in profiles], ["new", "old"])
         for profile in profiles:
             self.assertLessEqual({"checking", "specialization", "lower", "C emission"},
                                  {event["phase"] for event in profile["events"]})
+            times, counts = evidence.emission_row(profile)
+            self.assertEqual(sum(times[:-1]), times[-1])
+            self.assertGreater(counts[-1], 0)
+
+    def test_pass_profile_only_bundle_drift_fails_in_both_directions(self):
+        original = module_c.emit
+
+        def drift(store):
+            emitted = original(store)
+            if active() is None:
+                return emitted
+            # The single-file source still agrees. Only a native fragment differs.
+            return replace(emitted, native_modules={**emitted.native_modules, "unexpected": "extra"})
+
+        with patch.object(module_c, "emit", drift):
+            found = self.measure(emit_c=True, profile_passes=True)
+        self.assertEqual(found["failures"], [
+            "body: the C bundle of request pass profile body new differs from a fresh compilation",
+            "original: the C bundle of request pass profile body old differs from a fresh compilation",
+        ])
+        self.assertEqual(len(found["requests"]["body"]["ms"]), 2)
 
     def test_profiles_concrete_bodies_by_definition_and_counts_closures_once(self):
         def with_closure(folder):
@@ -153,7 +178,7 @@ class PrivateEditBenchmarkTests(unittest.TestCase):
     def test_two_trees_and_the_written_samples(self):
         printed, path = io.StringIO(), self.folder / "out/report.json"
         with patch.object(bench, "PROJECTS", {"small": small}), contextlib.redirect_stdout(printed):
-            self.assertEqual(bench.main(["--base", str(ROOT), "--samples", "1", "--rounds", "1",
+            self.assertEqual(bench.main(["--base", str(ROOT), "--projects", "small", "--samples", "1", "--rounds", "1",
                                          "--profile-bodies", "--json", str(path)]), 0, printed.getvalue())
         report = json.loads(path.read_text())
         self.assertEqual({arm: len(rows) for arm, rows in report["projects"]["small"].items()}, {"base": 1, "candidate": 1})
