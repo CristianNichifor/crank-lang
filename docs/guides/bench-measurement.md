@@ -51,6 +51,30 @@ are built from identical source, so its ratio should straddle 1. When the
 control interval is wide or off 1, the job was noisy; disregard the timing
 for that run. A timing claim worth publishing still needs a quiet machine.
 
+### Native competitor resources and Cachegrind
+
+After paired timing, each [competitor job](../../.github/workflows/benchmark-competitors.yml)
+reuses its validated binaries for Crank, C, Rust, Go, Zig, Blood and Goose.
+The [driver](../../tools/bench/competitor_counts.py) runs them serially
+with regular-file stdin and `GOMAXPROCS=1`. Each launch includes startup
+and exit. Its output, exit status and any expected final files must match
+the oracle. These samples stay outside the timing ratios.
+
+- For each size, three launches without Valgrind record Linux `wait4`
+  counters. Compare peak RSS in KiB, user and system CPU time in
+  microseconds, page faults and context switches within a host. Block I/O
+  counts include captured output and can be zero on a cache hit.
+- One Cachegrind run per medium input records instruction, cache and branch
+  events. Cache and branch results are simulations. Runtime scheduling
+  can change counts between launches.
+
+The combined artifact keeps each group's `host.txt`, raw samples in
+`native-metrics/metrics.json` and tables in `native-metrics/summary.md`.
+Read unavailable reasons before comparing implementations. A missing tool
+or a 60-second timeout can leave a metric unavailable. Incorrect output or
+a missing report fails the job. No performance threshold applies to these
+extra measurements.
+
 ### Paired native N-body trials
 
 Changes to `benchmarks/programs/nbody/main.crk` or the C backend's

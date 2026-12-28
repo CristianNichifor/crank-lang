@@ -785,6 +785,24 @@ class CompetitorWorkflowTests(unittest.TestCase):
         self.assertIn('/bench/host.txt', programs)
         self.assertIn('/bench/programs/*.json', programs)
 
+    def test_native_metrics_follow_timing_on_the_same_host(self):
+        programs, aggregate = self.workflow.split('\n  bench:\n')
+        for path in ('tools/bench/competitor_counts.py', 'tools/bench/competitor_resources.py',
+                     'crank_lang/tooling/benchmark_rss.c', 'crank_lang/tooling/benchmark_rss.py'):
+            self.assertIn('      - ' + path, programs)
+        self.assertIn('install --no-install-recommends -y valgrind', programs)
+        self.assertIn('valgrind --version', programs)
+        steps = ('benchmark_programs.py measure', "steps.paired.outcome == 'success'",
+                 'python -m tools.bench.competitor_counts "$out/programs" --output-dir "$out/native-metrics"',
+                 '--resources --require-seven --resource-samples 3 --size medium --samples 1 --timeout 60',
+                 'name: benchmark-programs-${{ matrix.group }}')
+        positions = [programs.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        for report in ('metrics.json', 'summary.md'):
+            self.assertIn('/bench/native-metrics/' + report, programs)
+            self.assertIn('-s "$metrics/' + report + '"', aggregate)
+        self.assertIn('cat "$metrics/summary.md" >> "$groups/summary.md"', aggregate)
+
     def test_aggregate_requires_every_group_and_preserves_artifacts(self):
         self.assertNotIn('python tools/bench/benchmark_competitor_ports.py', self.workflow)
         aggregate = self.workflow.split('\n  bench:\n')[1]
