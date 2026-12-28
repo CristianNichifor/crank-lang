@@ -21,7 +21,7 @@ from crank_lang.frontend.frontend import Fault, Node, clone_ast
 from crank_lang.incremental.module_store import ModuleStore
 from crank_lang.incremental.module_unit import ModuleUnit, WholeProgram
 from crank_lang.tooling.lsp_server import Analysis, Server, SymbolIndex, _IMPORT_LIST
-from crank_lang.tooling.lsp_store import BufferStore, NeedsWhole
+from crank_lang.tooling.lsp_store import BufferStore, NeedsWhole, Superseded
 
 
 def _outside(node):
@@ -158,8 +158,8 @@ class _Sink(SymbolIndex):
     def bodies(self): self.reached_bodies = True
 
 
-class _ReferenceUnit(ModuleUnit):
-    """Unopened references need the index immediately, so observe the check before lowering."""
+class _IndexUnit(ModuleUnit):
+    """Observe the module check before lowering, for a query in the same turn."""
 
     def check(self, program, **options):
         # Never inject program-wide error text declarations into a module that
@@ -176,15 +176,22 @@ class _ReferenceUnit(ModuleUnit):
         return checker, found
 
 
-class ReferenceStore(BufferStore):
-    """Temporary index parts belong to one importer check, even across interrupted requests."""
+class OpenStore(BufferStore):
+    """On the first edit the index would have to check every module again.
 
-    unit_type = _ReferenceUnit
-    stop = None
+    Collect spans while those modules are checked, but still defer assembling
+    the index. Keep later edits lazy and saves on their ordinary audit path.
+    """
 
     def check_resident(self):
-        self.captured = {}
+        self.unit_type = _IndexUnit if not self.turn and not self.ownership else ModuleUnit
         return super().check_resident()
+
+
+class ReferenceStore(BufferStore):
+    """An unopened importer needs its reference index immediately on every turn."""
+
+    unit_type = _IndexUnit
 
 
 class _Checked:
@@ -242,7 +249,7 @@ class IndexStore:
     def _check(self, store, path, module, declarations, expected, stop, below):
         """Obtain the part with the same checks on its dependencies in either case."""
         file = str(path)
-        captured = store.captured.pop(path, None) if isinstance(store, ReferenceStore) else None
+        captured = store.captured.pop(path, None)
         if (captured is None or store.found is not None
                 or self.texts and any(n.attrs.get("error_enum") for n in captured[1][FAULTY])):
             captured = self._recheck(store, path, expected, stop)
@@ -278,6 +285,8 @@ class IndexStore:
                 if str(path) not in declarations: one(path)
 
         def one(path):
+            # A captured part skips the checker and its cancellation polls.
+            if stop is not None and stop(): raise Superseded
             file, module = str(path), store.modules.get(path)
             if path == faulty: held = self._still_faulty(store, path)
             else:

@@ -777,9 +777,9 @@ class Server:
         self.published = {}          # entry path -> diagnostics by target path
         self.analyses = Analyses()   # entry path -> Analysis
         self.last_good = Analyses()  # entry path -> last Analysis that parsed
-        self.stores = Stores(stores)
+        from crank_lang.tooling.lsp_index import OpenStore, ReferenceStore
+        self.stores = Stores(stores, OpenStore)
         # One repeatedly affected unopened importer, separate from edited entries.
-        from crank_lang.tooling.lsp_index import ReferenceStore
         self.reference_stores = Stores(min(1, stores), ReferenceStore)
         self.superseded = None       # says whether the analysis under way is not needed any more
         self.uncollected = 0         # checks and analyses since the last collection of a session, see run
@@ -1187,8 +1187,7 @@ class Server:
         later = Later(path, *checked, ordinary, False)
         later.checks = self.count_garbage
         later.stop = lambda: self.superseded is not None and self.superseded()
-        try: result = later.analysis()
-        finally: checked[1].captured.clear()
+        result = later.analysis()
         if later.whole:
             stores.held.pop(path, None)
             self.scanned[path] = result

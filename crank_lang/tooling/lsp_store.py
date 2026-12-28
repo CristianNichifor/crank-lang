@@ -27,14 +27,22 @@ class NeedsWhole(Exception):
 class BufferStore(FaultStore):
     """A FaultStore that reads the open buffers before the disk, as the loader of the server does."""
 
+    stop = None
+
     def __init__(self, entry, buffers):
         super().__init__(entry)
         self.buffers, self.from_buffers = buffers, set()
+        self.captured = {}  # temporary spans for the current turn, when collected
         self.turn, self.index = 0, None  # turn: counts the checks, as a Later belongs to one of them; index: lsp_index.IndexStore
 
     def check_modules(self):
         self.turn += 1
-        return super().check_modules()
+        self.captured.clear()
+        try:
+            return super().check_modules()
+        finally:
+            if not self.modules_checked:
+                self.captured.clear()
 
     def exists(self, path): return str(path) in self.buffers or super().exists(path)
 
@@ -117,7 +125,11 @@ class Later:
         if self.store.turn != self.turn: raise NeedsWhole
         self.checks()
         if self.store.index is None: self.store.index = IndexStore()
-        return ModuleAnalysis(self, self.store.index.index(self.store, self, self.stop))
+        try:
+            return ModuleAnalysis(self, self.store.index.index(self.store, self, self.stop))
+        finally:
+            # Release any unused spans, including on fallback or interruption.
+            self.store.captured.clear()
 
     def complete(self):
         """The ordinary analysis."""
