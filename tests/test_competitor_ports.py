@@ -1,66 +1,119 @@
-"""The optional four-way native comparison checks all programs before timing."""
+"""Both port workloads use the complete program comparison and its validation gate."""
+import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from tools.bench import benchmark_competitor_ports as ports
+from tools.bench import benchmark_programs as programs
+
+
+WORKLOADS = ('hash-mix', 'split-once')
+NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
+WASM = ('clang-wasm', 'direct-wasm')
+ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
+TOOLS = {name: name for name in ('clang', 'rustc', 'go', 'zig', 'blood', 'goose', 'node')}
 
 
 class CompetitorPortsTests(unittest.TestCase):
+    def setUp(self):
+        self.dest = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch('sys.argv', ['ports', '--output', str(self.dest), '--require-complete',
+                                            '--blood', 'blood', '--goose', 'goose']))
+        self.enterContext(patch('sys.stdout', new_callable=io.StringIO))
+        self.which = self.enterContext(patch.object(ports.shutil, 'which', return_value='zig'))
+
     def test_builds_use_the_executables_checked_by_the_runner(self):
-        dest = Path('result')
-        commands = ports.build_commands(dest, 'blood', 'goose', 'hash-mix')
-        self.assertIn('crank_hash_mix.main', commands['blood'])
-        split = ports.build_commands(dest, 'blood', 'goose', 'split-once')
-        self.assertIn('crank_split_once.main', split['blood'])
-        self.assertEqual(Path(split['goose'][-1]).parent.name, 'split-once')
-        self.assertEqual(tuple(commands), ports.RUNNERS)
-        for key in ('c', 'blood', 'goose'):
-            args = commands[key]
-            self.assertEqual(args[args.index('-o') + 1], str(ports.programs.artifact(dest, key)))
-        self.assertIn('--release', commands['blood'])
+        for name in WORKLOADS:
+            dest = self.dest / name
+            commands = programs.build_commands(name, dest, TOOLS)
+            self.assertCountEqual(commands, (*NATIVE, *WASM, 'unified-debug'))
+            self.assertIn('crank_' + name.replace('-', '_') + '.main', commands['blood'])
+            self.assertIn('--release', commands['blood'])
+            for key in ('c', 'rust', 'go', 'blood', 'goose'):
+                args = commands[key]
+                self.assertEqual(args[args.index('-o') + 1], str(programs.artifact(dest, key)))
+            self.assertIn('-femit-bin=' + str(programs.artifact(dest, 'zig')), commands['zig'])
 
-    def compare_mock_ports(self, execute):
-        artifacts = {key: {'bytes': 1234} for key in ports.RUNNERS}
-        with tempfile.TemporaryDirectory() as folder, patch.object(ports.subprocess, 'run'), \
-             patch.object(ports.programs, 'hash_mix_output', return_value=b'ok'), \
-             patch.object(ports.programs, 'execute', side_effect=execute), \
-             patch.object(ports.programs, 'artifact_inventory', return_value=artifacts):
-            return ports.compare(Path(folder), 'blood', 'goose')
+    def test_missing_zig_stops_before_validation(self):
+        self.which.return_value = None
+        with patch.object(programs, 'run') as run, patch('sys.stderr', new_callable=io.StringIO):
+            with self.assertRaises(SystemExit):
+                ports.main()
+            run.assert_not_called()
 
-    def test_mismatch_in_either_workload_stops_before_timing(self):
-        for bad_case in ('empty-input', 'trailing-newline'):
-            def execute(dest, runner, case, tools):
-                if case.name == bad_case and runner == 'goose':
-                    raise ValueError('bad status')
-                return {}, {}
+    def test_validation_failure_stops_before_measurement(self):
+        with patch.object(programs, 'run', side_effect=ValueError('bad status')) as run:
+            with self.assertRaisesRegex(ValueError, 'bad status'):
+                ports.main()
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args, ('validate', self.dest, 5, WORKLOADS))
 
-            with patch.object(ports.programs, 'round_orders') as orders:
-                with self.assertRaisesRegex(ValueError, 'bad status'):
-                    self.compare_mock_ports(execute)
-                orders.assert_not_called()
-
-    def test_paired_samples_and_full_coverage(self):
+    def mock_report(self):
         def execute(dest, runner, case, tools):
-            return {'status': case.status, 'stdout': case.stdout.decode('ascii')}, {'process_ms': 2.5}
+            metrics = {'process_ms': 2.5}
+            if runner in WASM:
+                metrics.update(node_start_to_entry_ms=0.1, adapter_load_and_read_ms=0.2,
+                               compile_ms=0.3, instantiate_ms=0.4, guest_ms=1.5)
+            return {}, metrics
 
-        report = self.compare_mock_ports(execute)
-        ports.require_complete(report, native_ports=True)
+        report = {'complete': True, 'native_rounds': ROUNDS, 'samples': 5, 'workloads': {}, 'inputs': {}}
+        with (patch.object(programs, 'execute', execute), patch.object(programs, 'BOOTSTRAP', 20),
+              patch.object(programs, 'hash_mix_output', return_value=b'ok'),
+              patch.object(programs, 'frontend'), patch.object(programs, 'compile_program', return_value=3.5),
+              patch.object(programs, 'measure', return_value=programs.summarize([0.5] * 5))):
+            for name in WORKLOADS:
+                cases = programs.GENERATORS[name]()
+                report['inputs'][name] = {case.name: case.metadata() for case in cases}
+                orders = {}
+                runtime = programs.runtimes(self.dest / name, cases, TOOLS, 5, orders=orders)
+                commands = programs.build_commands(name, self.dest / name, TOOLS)
+                report['workloads'][name] = {
+                    'build_commands': {key: commands[key] for key in (*NATIVE, *WASM)},
+                    'runtime': runtime, 'orders': orders, 'paired': programs.paired_timings(name, runtime),
+                    'checks': {case.name: {key: {'status': case.status, 'stdout': case.stdout.decode('ascii')}
+                                           for key in (*NATIVE, *WASM, 'unified-debug')} for case in cases},
+                    'build': programs.build_times(name, self.dest / 'build-timing' / name, TOOLS, {}, 5),
+                    'artifacts': {key: {'bytes': 1234} for key in (*NATIVE, *WASM, 'unified-debug')},
+                }
+        return report
+
+    def test_both_ports_report_every_runner_and_metric(self):
+        report = self.mock_report()
+        (self.dest / 'report.json').write_text(json.dumps(report))
+        with patch.object(programs, 'run') as run:
+            ports.main()
+        tools = {key: str(Path(key).resolve()) for key in ('blood', 'goose')}
+        self.assertEqual(run.call_args_list, [call(phase, self.dest, 5, WORKLOADS, **tools)
+                                              for phase in ('validate', 'measure')])
+        markdown = (self.dest / 'summary.md').read_text()
         for name, count in [('hash-mix', 12), ('split-once', 6)]:
             entry = report['workloads'][name]
-            table = ports.markdown(name, entry)
-            self.assertIn(f'All {count} cases', table)
-            for key in ports.RUNNERS:
-                self.assertIn(f'| small | {key} | 41 | 2.500 | 1.00x', table)
+            self.assertEqual(len(entry['checks']), count)
+            ports.summary.check_rounds(name, entry)
+            for size in ROUNDS:
+                self.assertCountEqual(entry['runtime'][size], (*NATIVE, *WASM))
+                self.assertIn(f'| {name} | {size} |' + ' 2.50 |' * len(NATIVE), markdown)
+                self.assertIn(f'| {name} | {size} | 1.50 | 1.50 |', markdown)
+                for key in WASM:
+                    self.assertIn(f'| {name} | {size} | {key} | 2.50 | 0.10 | 0.20 | 0.30 | 0.40 | 1.50 |', markdown)
+            self.assertIn(f'| {name} | 0.50 | 0.50 | 0.50 |', markdown)
+            self.assertIn(f'| {name} |' + ' 3.50 |' * 9, markdown)
+            self.assertIn(f'| {name} |' + ' 1234 |' * 9, markdown)
+
+    def test_incomplete_oracle_and_runtime_evidence_is_rejected(self):
+        report = self.mock_report()
         split = report['workloads']['split-once']
-        del split['checks']['edges']['blood']
-        with self.assertRaisesRegex(ValueError, 'split-once/edges/blood'):
-            ports.require_complete(report, native_ports=True)
-        del split['inputs']['empty']
-        with self.assertRaisesRegex(ValueError, 'Missing split-once oracle inputs'):
-            ports.require_complete(report, native_ports=True)
-        del report['workloads']['hash-mix']['runtime']['large']['goose']
-        split['runtime']['medium']['blood']['samples_ms'].pop()
-        with self.assertRaisesRegex(ValueError, 'hash-mix/large/goose/process_ms.*split-once/medium/blood'):
-            ports.require_complete(report, native_ports=True)
+        timing = split['runtime']['medium']['blood']['process_ms']
+        with patch.dict(timing, samples_ms=timing['samples_ms'][:-1]):
+            with self.assertRaisesRegex(ValueError, 'split-once/medium/blood/process_ms'):
+                ports.summary.require_complete(report, expected_programs=WORKLOADS)
+        for mapping, key in [(split['checks']['edges'], 'blood'), (report['inputs']['split-once'], 'empty'),
+                             (split['runtime']['medium'], 'zig'),
+                             (report['workloads']['hash-mix']['runtime']['large'], 'goose')]:
+            with self.subTest(key=key), patch.dict(mapping):
+                del mapping[key]
+                with self.assertRaises(ValueError):
+                    ports.summary.require_complete(report, expected_programs=WORKLOADS)
