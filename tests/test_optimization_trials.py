@@ -42,7 +42,7 @@ class TrialTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             trials.scope_for(['applications/kv/export.crk'])
         with self.assertRaises(ValueError):
-            trials.scope_for(['applications/config_check/oracle.py', 'applications/log_summary/main.crk'])
+            trials.scope_for(['applications/config_check/oracle.py', 'applications/log_summary/checks.crk'])
 
         def cells(scope):
             return [(name, key) for name, keys in trials.engines(scope).items() for key in keys]
@@ -53,7 +53,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(cells('sort'), [('sort', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('nbody'), [('nbody', 'unified-release')])
         self.assertEqual(cells('kv'), [('kv', key) for key in ('unified-release', *programs.WASM)])
-        self.assertEqual(cells('scan'), [(name, key) for name in ('word-count', 'log-summary')
+        self.assertEqual(cells('scan'), [(name, key) for name in ('word-count', 'log-summary', 'split-once')
                                          for key in ('unified-release', *programs.WASM)])
         for scope in trials.SCOPES:
             parts = trials.GROUPS if scope == 'all' else scope.split('+')
@@ -83,16 +83,51 @@ class TrialTests(unittest.TestCase):
         for name, extra in [('log-summary', 'service-lanes'), ('word-count', 'invalid-tail-15'),
                             ('split-once', 'short-tails')]:
             with self.subTest(name=name), patch.dict(programs.GENERATORS, {name: lambda: []}):
-                case = trials.trial_cases(name)[extra]
+                cases = trials.trial_cases(name)
+                case = cases[extra]
                 self.assertIn(extra, trials.EDGES[name])
                 self.assertEqual(case.stderr, b'')
                 if name == 'split-once':
                     self.assertEqual(case.stdout.split()[:2], [b'34', b'17'])
+                    self.assertIn('wide-sums', trials.EDGES[name])
+                    self.assertEqual(cases['wide-sums'].stdout, b'2 1 770 4 196350 413\n')
                 elif name == 'word-count':
                     self.assertEqual((case.status, case.stdout), (1, b'error\n'))
                 else:
                     self.assertIn(b'\xff', case.data)
                     self.assertIn(b'malformed lines: 20', case.stdout)
+
+    def test_split_separator_positions_keep_byte_counts_and_sums(self):
+        first, last = trials.focused_cases('split-once', repeats=1)
+        self.assertEqual(len(first.data), len(last.data))
+        self.assertEqual(first.stdout, b'4 0 0 128 0 15900\n')
+        self.assertEqual(last.stdout, b'4 0 128 0 15900 0\n')
+        self.assertIn('split-once', trials.NATIVE_REFERENCES)
+        for engine in trials.engines('scan')['split-once']:
+            with patch.object(programs, 'execute', return_value=({}, {})), patch.object(trials, 'timings') as timed:
+                cases = {key: programs.Case(key, b'', b'') for key in (*trials.EDGES['split-once'], 'large')}
+                cases.update({case.name: case for case in (first, last)})
+                trials.trial('split-once', engine, cases, {arm: Path(arm) for arm in trials.ARMS}, {},
+                             [first.name, last.name])
+                self.assertCountEqual([c.args[2].name for c in timed.call_args_list],
+                                      [*programs.SIZES, 'first-byte', 'last-byte'])
+
+    def test_scan_modules_are_distinct_for_both_engines_and_revisions(self):
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work) / 'out'
+            dirs = {arm: Path(work) / arm for arm in trials.ARMS}
+            for name in ('log-summary', 'split-once'):
+                for engine in programs.WASM:
+                    for arm, directory in dirs.items():
+                        path = programs.artifact(directory, engine)
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(f'{name}-{arm}-{engine}'.encode())
+                    trials.save_scan_modules(name, engine, dirs, output)
+            for name in ('log-summary', 'split-once'):
+                for engine in programs.WASM:
+                    for arm in trials.ARMS:
+                        path = output / name / arm / f'{engine}.wasm'
+                        self.assertEqual(path.read_bytes(), f'{name}-{arm}-{engine}'.encode())
 
     def test_word_count_keeps_standard_tail_and_paired_tail_distinct(self):
         fixtures = [programs.Case('invalid-tail', b'12345678\x7f', b'error\n', 1)]
@@ -377,7 +412,7 @@ class TrialTests(unittest.TestCase):
             root = Path(work)
             tools = {'clang': 'clang', 'objdump': 'objdump'}
             case = programs.Case('large', b'10', b'ok')
-            result = trials.nbody_reference(root, root / 'out', {'large': case}, tools)
+            result = trials.native_reference('nbody', root, root / 'out', {'large': case}, tools)
             execute.assert_called_once_with(root, 'c', case, tools)
             self.assertIn('-O3', result['command'])
             self.assertEqual(command.call_args.args[0], ['objdump', '-d', programs.artifact(root, 'c')])

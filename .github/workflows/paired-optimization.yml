@@ -21,6 +21,8 @@ on:
       - core/bytes.crk
       - examples/word-count.crk
       - applications/log_summary/entry.crk
+      - applications/log_summary/main.crk
+      - benchmarks/programs/split-once/main.crk
 permissions: { contents: read }
 concurrency:
   group: paired-optimization-${{ github.event.pull_request.number || github.ref }}

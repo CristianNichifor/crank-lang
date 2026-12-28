@@ -19,7 +19,9 @@ NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/back
 SORT_PATHS = ('benchmarks/programs/sort/main.crk', 'core/parse.crk')
 DIGIT_PATHS = ('examples/expression-evaluator.crk', 'benchmarks/programs/group-by/main.crk')
 KV_PATHS = ('applications/kv/commands.crk', 'applications/kv/main.crk', 'applications/kv/store.crk')
-SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk')
+SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk',
+              'applications/log_summary/main.crk', 'benchmarks/programs/split-once/main.crk')
+NATIVE_REFERENCES = ('nbody', 'split-once')
 GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan', 'sort')
 SCOPES = ('all', *('+'.join(parts) for n in range(1, len(GROUPS)) for parts in combinations(GROUPS, n)))
 BATCH_STOPPED = b'kv: the batch stopped there; what came before that line is kept\n'
@@ -50,13 +52,14 @@ EDGES = {'config-check': ('duplicates', 'truncated-pair', 'changed-control', *HI
          'expressions': ('empty', 'minimum', 'literal-overflow', 'sum-overflow', 'missing-operand',
                          'add-overflow', 'mul-overflow', 'unary-overflow', *I32_FAILURES,
                          *INVALID_DIGITS, 'small', 'medium'),
-         'log-summary': ('reasons', 'long-lines', 'long-name', 'wide-blanks', 'service-lanes', 'small', 'medium'),
+         'log-summary': ('empty', 'blank-lines', 'one', 'no-final-newline', 'carriage-return', 'bounds', 'ties',
+                         'reasons', 'long-lines', 'long-name', 'wide-blanks', 'service-lanes', 'small', 'medium'),
          'word-count': ('empty', 'blank', 'tiny', 'edges', 'non-ascii', 'control', 'delete', 'vertical-tab',
                         'form-feed', 'word-boundaries', 'invalid-lane', 'invalid-tail', 'invalid-tail-15', 'small', 'medium'),
          'group-by': ('empty', 'tiny', 'bounds', 'no-final-newline', 'blank-line', 'missing-comma', 'extra-comma',
                       'empty-key', 'empty-value', 'long-key', 'upper-key', 'carriage-return', 'too-large',
                       'too-many-digits', *INVALID_DIGITS, 'small', 'medium'),
-         'split-once': ('empty', 'edges', 'trailing-newline', 'short-tails', 'small', 'medium'),
+         'split-once': ('empty', 'edges', 'trailing-newline', 'short-tails', 'wide-sums', 'small', 'medium'),
          'kv': ('empty', 'no-final-newline', 'missing', 'bad-line', 'bad-key', 'longest-value', 'small', 'medium'),
          'nbody': ('zero', 'tiny', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
                    'two-newlines', 'too-many-digits', 'too-large', 'small', 'medium')}
@@ -91,7 +94,7 @@ def engines(scope):
     if scope == 'all' or 'kv' in scope:
         selected['kv'] = ('unified-release', *programs.WASM)
     if scope == 'all' or 'scan' in scope:
-        for name in ('word-count', 'log-summary'):
+        for name in ('word-count', 'log-summary', 'split-once'):
             selected[name] = ('unified-release', *programs.WASM)
     if scope == 'all' or 'sort' in scope:
         selected['sort'] = ('unified-release', *programs.WASM)
@@ -135,6 +138,13 @@ def focused_cases(workload, repeats=8192):
         for name, number in [('i32-limits', 2147483647), ('i32-interior', 1000000000)]:
             group = b'%d\n-%d\n-%d-1\n%d\n1\n' % ((number,) * 4)
             yield programs.Case(name, group * repeats, f'{5 * repeats} 0\n'.encode())
+        return
+    if workload == 'split-once':
+        # Move the first separator across the same octets. Total bytes
+        # checksummed per record are identical even for binary input.
+        body = b'x' * 31 + b'\xff'
+        for name, line in [('first-byte', b'=' + body), ('last-byte', body + b'=')]:
+            yield programs.split_once_case(name, b'\n'.join([line] * (4 * repeats)))
         return
     if workload not in ('word-count', 'group-by', 'kv', 'log-summary'):
         return
@@ -201,6 +211,8 @@ def trial_cases(workload):
     elif workload == 'split-once':
         lines = [b'x' * n + suffix for n in range(7, 24) for suffix in (b'', b'=', b'=b=')]
         cases['short-tails'] = replace(programs.split_once_case('short-tails', b'\n'.join(lines)), stderr=b'')
+        data = b'\xff' * 257 + b'=a=\x00\n' + b'\xff' * 513 + b'=\xff\n'
+        cases['wide-sums'] = replace(programs.split_once_case('wide-sums', data), stderr=b'')
     elif workload == 'word-count':
         cases['invalid-tail-15'] = programs.Case('invalid-tail-15', b'abcdefghijklmno\x7f', b'error\n', 1, stderr=b'')
     elif workload == 'log-summary':
@@ -270,7 +282,8 @@ def summary(report):
              'Ratios below one favor the candidate. The interval resamples whole pairs on this runner. '
              'Timing alone does not determine success.', '',
              'Named inputs isolate repeated CRLF blocks, alternating last bytes, same-line diagnostics and '
-             'repeated key lookups. Sort compares the same values with one, four to seven and ten digits. '
+             'repeated key lookups. Split-once moves the separator between the first and last byte at fixed length. '
+             'Sort compares the same values with one, four to seven and ten digits. '
              'Group-by changes the width of the values while keeping the keys and totals fixed. Expressions '
              'compare digits to blanks and exact i32 limits to interior values at the same input length. '
              'KV compares deleting and restoring keys to overwriting and restoring them at equal log sizes.', '',
@@ -299,9 +312,17 @@ def save_native_evidence(directory, engine, output, tools):
                        stdout=assembly, check=True, timeout=60)
 
 
-def nbody_reference(directory, output, cases, tools):
+def save_scan_modules(name, engine, dirs, output):
+    if name in ('log-summary', 'split-once') and engine in programs.WASM:
+        for arm, directory in dirs.items():
+            dest = output / name / arm
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(programs.artifact(directory, engine), dest / f'{engine}.wasm')
+
+
+def native_reference(workload, directory, output, cases, tools):
     """Retain the C port as an untimed assembly reference with the standard flags."""
-    commands = programs.build_commands('nbody', directory, {**tools, 'rustc': None, 'go': None, 'zig': None})
+    commands = programs.build_commands(workload, directory, {**tools, 'rustc': None, 'go': None, 'zig': None})
     (directory / 'c').mkdir(parents=True, exist_ok=True)
     subprocess.run(commands['c'], cwd=programs.ROOT, check=True, timeout=180)
     checks = {name: programs.execute(directory, 'c', case, tools)[0] for name, case in cases.items()}
@@ -324,7 +345,7 @@ def run(base, scope, output):
             names.add('wasm-ld')
         if set(keys).intersection(programs.WASM):
             names.add('node')
-    if 'nbody' in selected:
+    if any('unified-release' in selected.get(name, ()) for name in NATIVE_REFERENCES):
         names.add('objdump')
     tools = {name: shutil.which(name) for name in sorted(names)}
     if not all(tools.values()):
@@ -348,10 +369,12 @@ def run(base, scope, output):
                 for engine in keys:
                     print(f'{name} / {engine}', flush=True)
                     builds = {arm: build(trees[arm], dirs[arm], name, engine) for arm in ARMS}
-                    if name == 'nbody':
-                        record['reference'] = nbody_reference(Path(work) / 'reference', output / name / 'c', cases, tools)
+                    save_scan_modules(name, engine, dirs, output)
+                    if engine == 'unified-release' and name in NATIVE_REFERENCES:
+                        reference = Path(work) / 'reference' / name
+                        record['reference'] = native_reference(name, reference, output / name / 'c', cases, tools)
                         for arm, directory in dirs.items():
-                            save_native_evidence(directory, engine, output / 'nbody' / arm, tools)
+                            save_native_evidence(directory, engine, output / name / arm, tools)
                     record['engines'][engine] = {'builds': builds, **trial(name, engine, cases, dirs, tools, focused)}
         report['complete'] = True
     finally:
