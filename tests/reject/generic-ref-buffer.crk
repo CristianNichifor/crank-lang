@@ -1,0 +1,10 @@
+// expect: E122
+import "base:mem"
+
+type Pick(comptime T: Type) { item: ref T }
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let all = try buffer.reserve(Pick(i32), mut heap, 2)
+    print(all.len)
+}

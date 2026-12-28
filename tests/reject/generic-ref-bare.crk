@@ -1,0 +1,8 @@
+// expect: E714
+type Pick(comptime T: Type) { item: ref T }
+
+fn main() {
+    let n: i32 = 1
+    let p = Pick(i32) { item: n }
+    print(p.item)
+}

@@ -143,7 +143,8 @@ fn main() {
                      'cannot be a type argument',
                  'fn same(comptime T: Type, x: T) -> T { return x }\nfn twice(o: ref Options) -> u64 { let p = same(Pick { item: ref o }) return 1 }\n':
                      'cannot be a type argument',
-                 'type Box(comptime T: Type) { item: ref T }\n': 'not generic'}
+                 'import "core:option"\ntype Box(comptime T: Type) { item: ref T }\n'
+                 'fn none() -> option.Option(Box(i32)) { return option.Option(Box(i32)).None }\n': 'cannot be a type argument'}
         for body, words in doors.items():
             with self.subTest(body=body):
                 imports, rest = ('import "core:option"\n', body.split('\n', 1)[1]) if body.startswith('import') else ('', body)

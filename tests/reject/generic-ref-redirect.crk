@@ -1,0 +1,10 @@
+// expect: E245
+type Pick(comptime T: Type) { item: ref T }
+
+fn main() {
+    let first: i32 = 1
+    let second: i32 = 2
+    mut p = Pick(i32) { item: ref first }
+    p.item = ref second
+    print(p.item)
+}

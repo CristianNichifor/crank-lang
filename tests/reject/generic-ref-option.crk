@@ -1,0 +1,8 @@
+// expect: E172
+import "core:option"
+
+type Pick(comptime T: Type) { item: ref T }
+
+fn none() -> option.Option(Pick(i32)) { return option.Option(Pick(i32)).None }
+
+fn main() {}

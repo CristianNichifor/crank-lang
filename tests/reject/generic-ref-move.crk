@@ -1,0 +1,16 @@
+// expect: E715
+// A copy still pins the buffer that the first record borrowed.
+import "base:mem"
+
+type Pick(comptime T: Type) { item: ref T }
+
+fn consume(data: Buffer(u8)) {}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let data = try buffer.reserve(u8, mut heap, 1)
+    let p = Pick(Buffer(u8)) { item: ref data }
+    let other = p
+    consume(move data)
+    print(other.item.len)
+}

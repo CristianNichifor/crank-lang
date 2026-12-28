@@ -1,0 +1,15 @@
+// expect: E713
+import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError }
+
+type Pick(comptime T: Type) { item: ref T }
+
+fn main() -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    let n: i32 = 1
+    let p = Pick(i32) { item: ref n }
+    let read = try closure_in(mut space, fn [copy p]() -> i32 { return p.item })
+    print(read())
+}
