@@ -1,0 +1,239 @@
+namespace crank_log_summary
+
+@derive(Copy)
+priv struct Service {
+    count: u64 = 0
+    errors: u64 = 0
+    total: u64 = 0
+    longest: u64 = 0
+}
+
+priv struct Summary {
+    services: Map<Vec<u8>, Service>
+    first: std.bytes.Bytes
+    malformed: u64 = 0
+    line: u64 = 1
+    skipping: bool = false
+}
+
+priv fn Summary.reject(mut s: Summary, why: str) {
+    if s.malformed < 5 {
+        s.first.push_str("  line ")
+        s.first.push_u64(s.line)
+        s.first.push_str(": $why\n")
+    }
+    s.malformed += 1
+}
+
+priv fn blank(b: u8) -> bool {
+    b == 32 || b == 9 || b == 13
+}
+
+priv fn skip(d: [u8], start: u64) -> u64 {
+    let i = start
+    while i < d.len() && blank(d[i]) { i += 1 }
+    i
+}
+
+priv fn field_end(d: [u8], start: u64) -> u64 {
+    let i = start
+    while i < d.len() && !blank(d[i]) { i += 1 }
+    i
+}
+
+priv fn timestamp(d: [u8]) -> bool {
+    let shape: [u8] = "0000-00-00T00:00:00Z"
+    if d.len() != shape.len() { return false }
+    for i in 0..shape.len() {
+        if shape[i] == 48 {
+            if d[i] < 48 || d[i] > 57 { return false }
+        } else if d[i] != shape[i] { return false }
+    }
+    true
+}
+
+priv fn same(a: [u8], b: [u8]) -> bool {
+    a.len() == b.len() && std.bytes.common_prefix_len(a, b) == a.len()
+}
+
+priv fn Summary.add(mut s: Summary, d: [u8]) {
+    let start = skip(d, 0)
+    if start == d.len() { return }
+    let end = field_end(d, start)
+    if !timestamp(d[start..end]) {
+        return s.reject("time is not YYYY-MM-DDTHH:MM:SSZ")
+    }
+    start = skip(d, end)
+    end = field_end(d, start)
+    let level = d[start..end]
+    let failed = same(level, "ERROR")
+    if !failed && !same(level, "INFO") && !same(level, "WARN") && !same(level, "DEBUG") {
+        return s.reject("level is not DEBUG, INFO, WARN or ERROR")
+    }
+
+    start = skip(d, end)
+    end = field_end(d, start)
+    let name = d[start..end]
+    if name.len() == 0 || name.len() > 64 {
+        return s.reject("service is not 1 to 64 printable characters")
+    }
+    for b in name {
+        if b <= 32 || b > 126 {
+            return s.reject("service is not 1 to 64 printable characters")
+        }
+    }
+
+    start = skip(d, end)
+    end = field_end(d, start)
+    if start == end { return s.reject("duration is missing") }
+    let negative = d[start] == 45
+    if negative || d[start] == 43 { start += 1 }
+    if start == end { return s.reject("duration: bad character") }
+    let ms: u64 = 0
+    for i in start..end {
+        if d[i] < 48 || d[i] > 57 { return s.reject("duration: bad character") }
+        // Keep checking characters after overflow to retain diagnostic precedence.
+        if ms <= 4294967295 { ms = ms * 10 + (d[i] - 48).to_u64() }
+    }
+    if ms > 4294967295 || (negative && ms != 0) {
+        return s.reject("duration: value out of range")
+    }
+    if skip(d, end) == d.len() { return s.reject("message is missing") }
+
+    if s.services.index_of_slice_opt(name) is .Some(idx) {
+        s.services.with_value_mut(idx) { mut v =>
+            v.count += 1
+            if failed { v.errors += 1 }
+            v.total += ms
+            if ms > v.longest { v.longest = ms }
+        }
+    } else {
+        s.services.insert(name.to_vec(), Service {
+            count: 1, errors: if failed { 1 } else { 0 }, total: ms, longest: ms
+        })
+    }
+}
+
+// A full block without LF discards just that record, even across many reads.
+priv fn Summary.consume(mut s: Summary, mut buf: std.bytes.Bytes, at: u64, eof: bool) {
+    let data = buf.view_of()
+    let scan = at
+    let start: u64 = 0
+    while scan < data.len() {
+        let lf = std.bytes.find_byte(data, scan, data.len(), 10)
+        if lf == data.len() { break }
+        if s.skipping { s.reject("line too long") } else { s.add(data[start..lf]) }
+        s.skipping = false
+        s.line += 1
+        start = lf + 1
+        scan = start
+    }
+    if eof {
+        if s.skipping { s.reject("line too long") } else { s.add(data[start..]) }
+    } else if data.len() - start == 65536 {
+        s.skipping = true
+        buf.clear()
+    } else {
+        buf.consume(start)
+    }
+}
+
+priv fn spaces(mut out: std.bytes.Bytes, width: u64, used: u64) {
+    let size = used
+    while size < width {
+        out.push_byte(32)
+        size += 1
+    }
+}
+
+priv fn column(mut out: std.bytes.Bytes, width: u64, text: str) {
+    spaces(mut out, width, text.len())
+    out.push_str(text)
+}
+
+priv fn report(s: Summary) -> std.bytes.Bytes {
+    let keys = s.services.keys_view()
+    let values = s.services.values_view()
+    let order: Vec<u64> = Vec.with_capacity(keys.len())
+    let width: u64 = 7
+    for i in 0..keys.len() {
+        order.push(i)
+        if keys[i].len() > width { width = keys[i].len() }
+    }
+    // Map iteration preserves insertion order, which breaks count ties.
+    order.sort_by { a, b =>
+        if values[a].count == values[b].count { a.cmp(b) }
+        else { values[b].count.cmp(values[a].count) }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("service")
+    spaces(mut out, width, 7)
+    column(mut out, 10, "count")
+    column(mut out, 10, "errors")
+    column(mut out, 14, "mean ms")
+    column(mut out, 12, "max ms")
+    out.push_byte(10)
+    for i in order {
+        let v = values[i]
+        let mean = (v.total * 10 + v.count / 2) / v.count
+        out.push_bytes(keys[i])
+        spaces(mut out, width, keys[i].len())
+        column(mut out, 10, "${v.count}")
+        column(mut out, 10, "${v.errors}")
+        column(mut out, 14, "${mean / 10}.${mean % 10}")
+        column(mut out, 12, "${v.longest}")
+        out.push_byte(10)
+    }
+    out.push_str("malformed lines: ${s.malformed}\n")
+    out.push_bytes(s.first)
+    out
+}
+
+priv fn run() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() > 1 {
+        std.sys.Stdio.eprintln("log_summary: usage: log_summary [FILE]")
+        return 1
+    }
+    let s = Summary { services: Map.new(), first: std.bytes.Bytes.new() }
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    if args.len() == 1 {
+        let fd = std.sys.Fs.open(args[0], .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while true {
+            let at = buf.len()
+            let n = std.sys.Fs.read_some_max(fd, mut buf, 65536 - at)?
+            s.consume(mut buf, at, n == 0)
+            if n == 0 { break }
+        }
+    } else {
+        while true {
+            let at = buf.len()
+            let n = std.sys.Stdio.read_in_max(mut buf, 65536 - at)?
+            s.consume(mut buf, at, n == 0)
+            if n == 0 { break }
+        }
+    }
+    if (try std.sys.Stdio.write_out(report(s))).is_err() {
+        std.sys.Stdio.eprintln("log_summary: output write failed")
+        return 1
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemFs } {
+        try { run()? } catch {
+            std.sys.IoError { kind, .. } => {
+                let why = match kind {
+                    .NotFound => "No such file or directory",
+                    .Denied => "Permission denied",
+                    .NotDir => "Not a directory",
+                    _ => "input read failed",
+                }
+                std.sys.Stdio.eprintln("log_summary: $why")
+                1u8
+            },
+        }
+    }
+}

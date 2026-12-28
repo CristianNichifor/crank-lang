@@ -1,0 +1,6 @@
+Package {
+    name: "crank_log_summary"
+    src: "."
+    entry: "crank_log_summary.main"
+    caps: [.Stdio, .Env, .Fs]
+}
