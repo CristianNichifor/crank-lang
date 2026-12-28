@@ -126,14 +126,26 @@ class GenericData(ViewTypes):
         return declaration
 
     def check_reference_target(self, target, node):
-        # Even without an instance a target can already be known to contain
-        # a view. A type parameter is checked again after substitution.
-        while target.name in {"buffer", "array"} and target.elem is not None:
-            target = target.elem
-        declaration = self.value_declaration(target)
-        if (target.name in {"slice", "error", "ref", "ByteBuilder", "IO"}
-                or (declaration is not None and declaration.kind == "context") or self.view_value(target)):
-            self.fail("E172", "A reference field requires a storable pointee type", node)
+        # A non-storable field can be hidden behind ordinary records or
+        # substituted enum payloads even when there is no concrete use.
+        # Walk shared shapes once. Type parameters are checked on substitution.
+        pending, seen = [target], set()
+        while pending:
+            held = pending.pop()
+            if held in seen: continue
+            seen.add(held)
+            if held.name in {"buffer", "array"} and held.elem is not None:
+                pending.append(held.elem)
+                continue
+            declaration = self.value_declaration(held)
+            if (held.name in {"slice", "error", "ref", "ByteBuilder", "IO"}
+                    or (declaration is not None and declaration.kind == "context")):
+                self.fail("E172", "A reference field requires a storable pointee type", node)
+            if declaration is None or declaration.kind not in _DATA_DECLARATIONS: continue
+            for field, part in self.value_fields(held):
+                if field.attrs.get("dyn_trait"):
+                    self.fail("E172", "A reference field requires a storable pointee type", node)
+                if part != VOID: pending.append(part)
 
     def check_argument(self, ty, parameters, node):
         if ty.name in _MACHINE_WORD_TYPES: return

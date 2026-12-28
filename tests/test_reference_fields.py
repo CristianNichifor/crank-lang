@@ -119,6 +119,19 @@ fn main() {
                         'context Log { lines: mut u64 }\nfn main() { }\n', encoding='utf-8')
         checked(path)
 
+    def test_unused_generic_references_require_storable_nested_fields(self):
+        from crank_lang.frontend.frontend import compile_source
+        for held in ('Oops!u8', 'ByteBuilder', 'u8'):
+            with self.subTest(held=held):
+                source = f"""error Oops {{ Bad }}
+type Inner {{ held: {held} }}
+enum Choice(comptime T: Type) {{ None, Some(T) }}
+type Pick(comptime T: Type) {{ item: ref Choice(Inner), other: ref T }}
+fn main() {{}}
+"""
+                diagnostics = compile_source(source)[3]
+                self.assertEqual([d.code for d in diagnostics], [] if held == 'u8' else ['E172'])
+
     def test_a_record_is_not_made_to_refer_to_itself(self):
         # The four holes of the design, and the fifth: a number that a ref parameter took by address.
         for body in ('fn tie(s: mut Slot) { s.r = ref s.box }\n',
