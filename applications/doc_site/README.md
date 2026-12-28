@@ -83,8 +83,9 @@ stores these JSON objects in `pages.metadata` and the original source bytes in `
 the snapshot between refreshes through SQLite.
 
 The index project pins the [SQLite wrapper](../../libraries/sqlite/README.md) and its C input manifest in
-`index/crank.lock`. Crank reports E824 for a missing link input or a mismatch in the ELF SONAME
-or macOS SDK install name. The site generator and its portable tests build independently of SQLite.
+`index/crank.lock`. Crank reports E824 for a missing link input or a mismatch in the ELF SONAME,
+macOS SDK install name or Windows SDK import library. The site generator and its portable
+tests build independently of SQLite.
 
 ## Markdown
 
