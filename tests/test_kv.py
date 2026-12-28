@@ -118,6 +118,10 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(self.store.read_bytes(), compacted + record(b"next", b"ok"))
                 self.assertEqual([path.name for path in self.root.iterdir()], ["s.kv"])
 
+        # Run the boundary corpus in this same all-backend probe so the
+        # Windows and macOS Node runs receive the directory addon too.
+        self.check_batch_keys_at_word_and_utf8_boundaries()
+
     def assert_key_batch(self, way, script, error=""):
         # The independent model checks bytes with a regex and Python UTF-8
         # decoding, then encodes each completed mutation including tombstones.
@@ -129,7 +133,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.read_bytes(), image)
         self.assertEqual(list(self.root.iterdir()), [self.store])
 
-    def test_batch_keys_at_word_and_utf8_boundaries(self):
+    def check_batch_keys_at_word_and_utf8_boundaries(self):
         keys = [b"!" + b"x" * (length - 2) + b"~" for length in (3, 4, 5, 7, 8, 9, 252, 253, 254, 255)]
         # A multibyte character crosses the first word, or ends at byte 255.
         for scalar in ("é", "€", "😀"):
