@@ -274,8 +274,8 @@ fn main() {}
 
         # Test-only runtime state injection: no production API exposes slot internals.
         slot = pool['slots'][old['slot']]
-        slot['generation'] = (1 << 64) - 1
-        old['generation'] = (1 << 64) - 1
+        slot['generation'] = (1 << 32) - 1
+        old['generation'] = (1 << 32) - 1
         self.assertTrue(vm.invoke(ir.functions['has'], {
             'pool': Cell(pool), 'handle': Cell(old)}))
         removed = vm.invoke(ir.functions['erase'], {
