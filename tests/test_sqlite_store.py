@@ -3,6 +3,7 @@
 from contextlib import closing
 import csv
 import io
+import os
 from pathlib import Path
 import random
 import shutil
@@ -309,16 +310,16 @@ class SqliteStoreTests(unittest.TestCase):
                     self.assertIn(b"export-csv TABLE", usage.stderr)
                 self.assertEqual(list(self.directory.iterdir()), [])
 
-    @unittest.skipUnless(Path("/dev/full").exists(), "needs a failing output device")
     def test_export_csv_reports_failure_during_a_flush_and_at_the_end(self):
         for size in (1, 65536):
             value = b"x" * size
             self.agree(("batch",), data=b"put\tt\tk\t" + value + b"\n")
             for app in (SQLITE, TABLE):
-                with self.subTest(app=app.name, size=size), open("/dev/full", "wb") as full:
+                # A read-only stdout fails writes on both Linux and macOS.
+                with self.subTest(app=app.name, size=size), open(os.devnull, "rb") as readonly:
                     result = subprocess.run(
                         [self.builds / app.name / "program", app.name + ".db", "export-csv", "t"],
-                        cwd=self.directory, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE, timeout=30,
+                        cwd=self.directory, stdin=subprocess.DEVNULL, stdout=readonly, stderr=subprocess.PIPE, timeout=30,
                     )
                     self.assertEqual((result.returncode, result.stderr),
                                      (2, app.name.encode() + b": output write failed\n"))
