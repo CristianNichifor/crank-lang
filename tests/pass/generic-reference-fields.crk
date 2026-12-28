@@ -1,0 +1,51 @@
+// Copies borrow the same owner. Both the label and the owner become
+// writable again after the last use of the copy or a derived view.
+import "base:mem"
+
+type Named(comptime T: Type) { label: []u8, value: ref T }
+type Window(comptime T: Type) { source: ref Buffer(T), at: usize }
+type Item { rank: i32 }
+
+fn named(comptime T: Type, label: []u8, value: ref T) -> Named(T) {
+    return Named(T) { label, value: ref value }
+}
+
+fn window(comptime T: Type, source: ref Buffer(T), at: usize) -> Window(T) {
+    return Window(T) { source: ref source, at }
+}
+
+fn value_at(comptime T: Type, w: ref Window(T)) -> ref T {
+    return ref w.source[w.at]
+}
+
+fn bytes_of(pair: ref Named(Buffer(u8))) -> []u8 { return pair.value[0..pair.value.len] }
+
+fn main() -> mem.Error!void {
+    mut label = [2]u8 { 'i', 'd' }
+    mut count: u64 = 12
+    let pair = named(u64, label, count)
+    let other = pair
+    assert(other.label == "id")
+    assert(other.value == 12)
+    count += 1
+    label[0] = 'a'
+
+    mut heap = system_allocator()
+    mut data = try buffer.reserve(u8, mut heap, 1)
+    try buffer.push(mut data, 'x')
+    let blob = named(label, data)
+    let held = bytes_of(blob)
+    assert(blob.label == "ad")
+    assert(held == "x")
+    try buffer.push(mut data, 'y')
+
+    mut rows = try buffer.reserve(Item, mut heap, 1)
+    try buffer.push(mut rows, Item { rank: 7 })
+    let last = window(rows, 0)
+    let selected = value_at(last)
+    assert(selected.rank == 7)
+    rows[0].rank = 8
+    let after = window(data, 1)
+    assert(value_at(after) == 'y')
+    print(count, rows[0].rank, data.len)
+}
