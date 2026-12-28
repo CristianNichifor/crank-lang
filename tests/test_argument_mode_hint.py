@@ -55,3 +55,13 @@ fn main() { mut x = 1 set(2, x) }
         self.assertEqual(diagnostic.code, "E111")
         self.assertIn("Remove mut", diagnostic.hint)
         self.assertFalse(self.diagnostics(source.replace("show(mut x)", "show(x)")))
+
+    def test_ref_fn_specialization_preserves_source_position(self):
+        source = """fn id(value: i32) -> i32 { return value }
+fn apply(f: ref fn(i32) -> i32, out: mut i32) { out = f(1) }
+fn main() { mut x = 1 apply(id, x) }
+"""
+        diagnostic, = self.diagnostics(source)
+        self.assertEqual(diagnostic.code, "E111")
+        self.assertIn("Argument 2 corresponds to parameter out.", diagnostic.hint)
+        self.assertFalse(self.diagnostics(source.replace("apply(id, x)", "apply(id, mut x)")))

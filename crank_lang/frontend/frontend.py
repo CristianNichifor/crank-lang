@@ -6429,9 +6429,12 @@ class Checker(ViewTypes):
             if not getattr(self, "escaping_probe", False):
                 self.fail("E231", "closure_in is only available while checking escaping closures", n)
             return closures_escaping.check_creation(self, n)
+        source_args = None
         if (callee.kind == "name" and callee.value in getattr(self, "closure_templates", ())
                 and not any(callee.value in scope for scope in self.scopes)):
             from crank_lang.frontend import closures
+            # Specialization replaces ref fn arguments with synthetic captures.
+            source_args = n.children[1:]
             template = self.closure_templates[callee.value]
             # A ref fn is never a scalar, even if specialization removes it.
             # Shared constructors check the literal's captures after specialization.
@@ -6902,7 +6905,7 @@ class Checker(ViewTypes):
             self.index_sink.reference(n.children[0].token, name, fn, None)
         if fn.attrs.get("dyn_return") and not n.attrs.get("dyn_local"):
             self.fail("E171", "Bind a borrowed trait result to an annotated ref dyn local", n)
-        source_args = args
+        if source_args is None: source_args = args
         if fn.attrs.get("instance_checked"):
             from crank_lang.frontend.traits import instance_call
             name, fn, args = instance_call(self, n, fn, args)
@@ -7157,7 +7160,8 @@ class Checker(ViewTypes):
         if fn.attrs.get("base_atomic") and not param.attrs["mutable"]:
             return "Every atomic operation takes the cell by ref; drop the mut."
         # Inference may visit literals last. Report the position in the source call.
-        position = next(i for i, item in enumerate(args, 1) if item is arg)
+        position = next((i for i, item in enumerate(args, 1) if item is arg), None)
+        if position is None: return ""
         target = f"Argument {position} corresponds to parameter {param.value}."
         if param.attrs["mutable"]:
             return f"{target} Pass a writable place with mut."
