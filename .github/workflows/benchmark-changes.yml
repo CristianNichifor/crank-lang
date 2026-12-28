@@ -33,7 +33,17 @@ jobs:
           package-manager-cache: false
       - name: Check Direct Wasm size and execution budgets
         if: steps.docs.outputs.docs-only != 'true'
-        run: python tools/bench/wasm_budgets.py check
+        run: |
+          python tools/bench/wasm_budgets.py measure -o "$RUNNER_TEMP/wasm-now.json"
+          python tools/bench/wasm_budgets.py check --measured "$RUNNER_TEMP/wasm-now.json"
+      - name: Retain the checked Wasm measurements
+        if: always() && steps.docs.outputs.docs-only != 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: wasm-budgets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wasm-now.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Select suites
         id: select
         if: steps.docs.outputs.docs-only != 'true'
