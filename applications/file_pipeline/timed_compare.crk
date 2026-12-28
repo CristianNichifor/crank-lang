@@ -1,0 +1,92 @@
+module applications.file_pipeline.timed_compare
+
+import "core:format_digits"
+import "core:fs"
+import "core:host"
+import "core:io"
+import "core:parse"
+import blocks.{BLOCK, close_pair, common_prefix, fill_cancellable, separator}
+
+error Failure {
+    include host.Error,
+    include fs.TransferError,
+    Usage = "usage: timed_compare MILLISECONDS LEFT RIGHT",
+}
+
+error Output { include io.Error, include format_digits.Error }
+
+// Keep the confirmed prefix separate from either cursor. Even a completed
+// left block contributes nothing until its counterpart has arrived.
+fn compare(left: mut host.FileAccess, right: mut host.FileAccess, confirmed: mut u64, cancel: task.Cancel) -> fs.TransferError!bool {
+    mut first = [BLOCK]u8 { repeat 0 }
+    mut second = [BLOCK]u8 { repeat 0 }
+    while true {
+        let n = try fill_cancellable(mut left, mut first, cancel)
+        let m = try fill_cancellable(mut right, mut second, cancel)
+        try task.check(cancel)
+        let same = common_prefix(first[0..n], second[0..m])
+        confirmed += same as u64
+        if same != n or same != m { return false }
+        if same < BLOCK { return true }
+    }
+}
+
+fn bounded(clock: time.Clock, span: time.Duration, left: mut host.FileAccess, right: mut host.FileAccess, confirmed: mut u64) -> fs.TransferError!bool {
+    mut equal = false
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(group, clock, span)
+        let cancel = task.cancel_token(group)
+        let pending = try spawn group, compare(mut left, mut right, mut confirmed, cancel)
+        equal = try task.join(move pending)
+    }
+    return equal
+}
+
+fn run(system: ref Host, args: []u8, confirmed: mut u64) -> Failure!bool {
+    mut end: usize = 0
+    while end < args.len and args[end] != 0 { end += 1 }
+    if end + 1 >= args.len { fail Failure.Usage }
+    let millis = parse.value(u32, args[0..end]) catch fail Failure.Usage
+    let paths = args[end + 1..args.len - 1]
+    let split = separator(paths)
+    if split == 0 { fail Failure.Usage }
+    mut left = try fs.open_path(system.anywhere, paths[0..split])
+    mut right = fs.open_path(system.anywhere, paths[split + 1..]) catch |why| {
+        fs.discard(move left)
+        fail why
+    }
+    let equal = bounded(time.monotonic(system), time.from_millis(millis as i64), mut left, mut right, mut confirmed) catch |why| {
+        fs.discard(move left)
+        fs.discard(move right)
+        fail why
+    }
+    try close_pair(move left, move right)
+    return equal
+}
+
+fn main(system: Host) -> Output!i32 {
+    mut heap = system_allocator()
+    let args = os.args(system, mut heap) catch |why| {
+        try io.write_stream(system.stderr, view(error_message(why)))
+        try io.write_stream(system.stderr, "\n")
+        return 2
+    }
+    mut confirmed: u64 = 0
+    let equal = run(ref system, args, mut confirmed) catch |why| {
+        try io.write_stream(system.stderr, view(error_message(why)))
+        if why == Failure.DeadlineExceeded or why == Failure.Cancelled {
+            mut digits = [20]u8 { repeat 0 }
+            let n = try format_digits.decimal_u64(mut digits, 0, confirmed)
+            try io.write_stream(system.stderr, ", verified bytes ")
+            try io.write_stream(system.stderr, digits[0..n])
+        }
+        try io.write_stream(system.stderr, "\n")
+        return 2
+    }
+    if equal {
+        print("equal")
+        return 0
+    }
+    print("different", confirmed)
+    return 1
+}
