@@ -11,8 +11,10 @@ error Error { include io.Error, include mem.Error, Failed = "error" }
 // Pieces between LF bytes; a final LF ends the last piece instead of opening one.
 fn piece_count(data: []u8) -> usize {
     mut count: usize = 0
+    // At most one LF per byte. Keep the reduction free of overflow
+    // branches so a native compiler can count several bytes at once.
     for byte in data {
-        if byte == 10 { count += 1 }
+        if byte == 10 { count = int.wrapping_add(count, 1) }
     }
     if data.len > 0 and data[data.len - 1] != 10 { count += 1 }
     return count
@@ -25,10 +27,18 @@ fn parse(data: []u8, values: mut Buffer(u32)) -> Error!void {
     while pos < data.len {
         let start = pos
         mut n: u64 = 0
-        while pos < data.len and data[pos] != 10 {
+        while pos < data.len {
+            // One range test handles both bounds. Bytes below '0' wrap
+            // above nine, and only LF may terminate the current number.
             let byte = data[pos]
-            if byte < 48 or byte > 57 or pos - start == 10 { fail Error.Failed }
-            n = n * 10 + ((byte - 48) as u64)
+            let digit = int.wrapping_sub(byte, '0')
+            if digit > 9 {
+                if byte != 10 { fail Error.Failed }
+                break
+            }
+            if pos - start == 10 { fail Error.Failed }
+            // Ten decimal digits fit in u64, including 9999999999.
+            n = int.wrapping_add(int.wrapping_mul(n, 10), digit as u64)
             pos += 1
         }
         if pos == start or n > 4294967295 { fail Error.Failed }
@@ -42,19 +52,23 @@ fn parse(data: []u8, values: mut Buffer(u32)) -> Error!void {
 // bounds check against a run-time length.
 fn radix_pass(source: []u32, target: mut Buffer(u32), shift: u32) {
     mut counts = [256]usize { repeat 0 }
+    // Each bucket count and every prefix sum is at most source.len.
+    // The scatter cursor can reach its bucket end but never pass it.
     for value in source {
-        counts[((value >> shift) & 255) as usize] += 1
+        let bucket = ((value >> shift) & 255) as usize
+        counts[bucket] = int.wrapping_add(counts[bucket], 1)
     }
     mut total: usize = 0
     for digit in 0..256 {
         let count = counts[digit]
         counts[digit] = total
-        total += count
+        total = int.wrapping_add(total, count)
     }
     for value in source {
         let bucket = ((value >> shift) & 255) as usize
-        target[counts[bucket]] = value
-        counts[bucket] += 1
+        let at = counts[bucket]
+        target[at] = value
+        counts[bucket] = int.wrapping_add(at, 1)
     }
 }
 

@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 import csv
+from fractions import Fraction
 import json
 from pathlib import Path
 import re
@@ -204,12 +205,12 @@ def summarize(rows):
         measures["trial"] = trial_summary(rows)
     return {"first_check": ratio(checks.count("yes"), len(checks)),
             "completion": ratio(len(outcomes) - outcomes.count("none"), len(outcomes)),
-            "first_patch": ratio(outcomes.count("1"), len(outcomes)),
+            "first_patch": ratio(sum(value != "none" and int(value) == 1 for value in outcomes), len(outcomes)),
             "explanations": grades, "measures": measures}
 
 
-def score(paths):
-    """Keep evaluator notes, experience, identifiers and individual grades out of the report."""
+def _collect(paths):
+    """Validate sheets and pairing before filtering any observations."""
     variants, seen, revisions = {}, {}, {}
     tasks = None
     for path in paths:
@@ -238,11 +239,79 @@ def score(paths):
         group = variants.setdefault(variant, {"revision": revision, "participants": 0, "rows": []})
         group["participants"] += 1
         group["rows"].extend(rows)
+    return tasks, variants
+
+
+def score(paths):
+    """Keep evaluator notes, experience, identifiers and individual grades out of the report."""
+    tasks, variants = _collect(paths)
     for group in variants.values():
         rows = group.pop("rows")
         group["overall"] = summarize(rows)
         group["tasks"] = {task: summarize([r for r in rows if r["task"] == task]) for task in tasks}
     return {"status": "observed" if variants else "unknown", "variants": variants}
+
+
+def _observations(row):
+    """Yield at most one observation per reader, variant, task and measure."""
+    if row["outcome"] == "skipped":
+        return
+    patch = row["first_correct_patch"]
+    if patch:
+        yield "completion", patch != "none"
+        yield "first_patch", patch != "none" and int(patch) == 1
+    if row["first_check_ok"]:
+        yield "first_check", row["first_check_ok"] == "yes"
+    for question in QUESTIONS:
+        if row[question] in ("correct", "incorrect"):
+            yield question, row[question] == "correct"
+
+
+def _ranked(entries):
+    """Lowest success first. Preserve corpus order within exact ties."""
+    result = []
+    previous = None
+    for position, (rate, task, counts) in enumerate(sorted(entries, key=lambda e: e[0]), 1):
+        if rate != previous:
+            rank = position
+            previous = rate
+        result.append({"rank": rank, "task": task, **counts})
+    return result
+
+
+def rank(paths, minimum_readers=3, paired=False):
+    """Report only task rates supported by enough distinct readers."""
+    if type(minimum_readers) is not int or minimum_readers < 2:
+        raise ValueError("minimum readers must be an integer of at least two")
+    tasks, variants = _collect(paths)
+    observations = {}
+    for variant, group in variants.items():
+        for row in group["rows"]:
+            for measure, success in _observations(row):
+                cell = observations.setdefault((variant, row["task"], measure), {})
+                cell[row["anonymous_id"]] = success
+    published, contributors = {}, set()
+    for variant, group in variants.items():
+        other = "library" if variant == "current" else "current"
+        rankings = {}
+        for measure in ("completion", "first_patch", "first_check", *QUESTIONS):
+            entries = []
+            for task in tasks:
+                cell = observations.get((variant, task, measure), {})
+                readers = cell.keys()
+                if paired:
+                    readers = readers & observations.get((other, task, measure), {}).keys()
+                if len(readers) < minimum_readers:
+                    continue
+                contributors.update(readers)
+                successes = sum(cell[key] for key in readers)
+                entries.append((Fraction(successes, len(readers)), task, ratio(successes, len(readers))))
+            if entries:
+                rankings[measure] = _ranked(entries)
+        if rankings:
+            published[variant] = {"revision": group["revision"], "rankings": rankings}
+    return {"status": "observed" if published else "insufficient", "paired": paired,
+            "minimum_readers": minimum_readers, "contributors": len(contributors), "variants": published}
 
 
 def main(argv=None):
@@ -265,9 +334,13 @@ def main(argv=None):
     entry.add_argument("--elapsed-ms", default="", help="positive elapsed milliseconds for a checked task")
     entry.add_argument("--check", action="append", default=[], help="one per patch in order, ok, error or E###")
     report = commands.add_parser("score", help="summarize human sheets as JSON on stdout")
-    report.add_argument("--consented", action="store_true", required=True,
-                        help="confirm permission to aggregate every submitted sheet")
-    report.add_argument("sheets", nargs="+", type=Path)
+    ranking = commands.add_parser("rank", help="rank tasks by observed success within each variant")
+    ranking.add_argument("--minimum-readers", type=int, default=3, help="distinct readers per rate (default 3, minimum 2)")
+    ranking.add_argument("--paired", action="store_true", help="match readers on each task and measure across variants")
+    for command in (report, ranking):
+        command.add_argument("--consented", action="store_true", required=True,
+                             help="confirm permission to aggregate every submitted sheet")
+        command.add_argument("sheets", nargs="+", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "pack":
@@ -278,7 +351,9 @@ def main(argv=None):
         elif args.command == "record":
             record(args.sheet, args.task, args.outcome, args.elapsed_ms, args.check)
         else:
-            print(json.dumps(score(args.sheets), indent=2, sort_keys=True))
+            result = (rank(args.sheets, args.minimum_readers, args.paired)
+                      if args.command == "rank" else score(args.sheets))
+            print(json.dumps(result, indent=2, sort_keys=True))
     except (ValueError, OSError, csv.Error, subprocess.CalledProcessError) as error:
         parser.error(str(error))
 

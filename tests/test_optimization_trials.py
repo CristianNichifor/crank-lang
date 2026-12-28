@@ -23,11 +23,14 @@ class TrialTests(unittest.TestCase):
             self.assertEqual(trials.scope_for([path]), 'nbody')
             self.assertEqual(trials.scope_for([path, config, direct]), 'config+direct+nbody')
             self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS]), 'config+direct+nbody+kv')
-            self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS, *trials.SCAN_PATHS]), 'all')
+            self.assertEqual(trials.scope_for([path, config, direct, *trials.KV_PATHS, *trials.SCAN_PATHS, *trials.SORT_PATHS]), 'all')
             self.assertEqual(trials.scope_for([path, config]), 'config+nbody')
             self.assertEqual(trials.scope_for([path, direct]), 'direct+nbody')
         for path in trials.DIGIT_PATHS:
             self.assertEqual(trials.scope_for([path]), 'direct')
+        for path in trials.SORT_PATHS:
+            self.assertEqual(trials.scope_for([path]), 'sort')
+            self.assertEqual(trials.scope_for([direct, path]), 'direct+sort')
         for path in trials.SCAN_PATHS:
             self.assertEqual(trials.scope_for([path]), 'scan')
             self.assertEqual(trials.scope_for([direct, path]), 'direct+scan')
@@ -47,6 +50,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(cells('config'), [('config-check', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by',
                                                                  'split-once', 'word-count', 'kv', 'sort', 'expressions')])
+        self.assertEqual(cells('sort'), [('sort', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('nbody'), [('nbody', 'unified-release')])
         self.assertEqual(cells('kv'), [('kv', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('scan'), [(name, key) for name in ('word-count', 'log-summary')
@@ -60,9 +64,20 @@ class TrialTests(unittest.TestCase):
         paths = workflow.split('    paths:\n', 1)[1].split('permissions:', 1)[0]
         self.assertEqual([line.strip().removeprefix('- ') for line in paths.splitlines()],
                          [*trials.HARNESS, 'applications/config_check/*.crk',
-                          'crank_lang/backends/direct_wasm/**', *trials.DIGIT_PATHS, *trials.NBODY_PATHS, *trials.KV_PATHS, *trials.SCAN_PATHS])
+                          'crank_lang/backends/direct_wasm/**', *trials.SORT_PATHS, *trials.DIGIT_PATHS,
+                          *trials.NBODY_PATHS, *trials.KV_PATHS, *trials.SCAN_PATHS])
         self.assertIn("if: steps.select.outputs.scope != 'direct'", workflow)
         self.assertNotIn('ci_bootstrap.sh', workflow)
+
+    def test_every_workload_checks_and_pairs_all_standard_sizes(self):
+        dirs = {arm: Path(arm) for arm in trials.ARMS}
+        for name, engines in trials.engines('all').items():
+            with self.subTest(name=name), patch.object(programs, 'execute', return_value=({}, {})), \
+                    patch.object(trials, 'timings', return_value={}) as timed:
+                cases = {key: programs.Case(key, b'', b'') for key in (*trials.EDGES[name], 'large')}
+                result = trials.trial(name, engines[0], cases, dirs, {})
+                self.assertCountEqual([call.args[2].name for call in timed.call_args_list], programs.SIZES)
+                self.assertTrue(set(programs.SIZES) <= result['checks'].keys())
 
     def test_scan_trial_boundaries_and_standard_sizes(self):
         for name, extra in [('log-summary', 'service-lanes'), ('word-count', 'invalid-tail-15'),
@@ -71,8 +86,6 @@ class TrialTests(unittest.TestCase):
                 case = trials.trial_cases(name)[extra]
                 self.assertIn(extra, trials.EDGES[name])
                 self.assertEqual(case.stderr, b'')
-                self.assertEqual((*trials.OTHER_SIZES[name], 'large'), programs.SIZES)
-                self.assertTrue(set(trials.OTHER_SIZES[name]) <= set(trials.EDGES[name]))
                 if name == 'split-once':
                     self.assertEqual(case.stdout.split()[:2], [b'34', b'17'])
                 elif name == 'word-count':
@@ -107,26 +120,56 @@ class TrialTests(unittest.TestCase):
         self.assertEqual((control.status, control.stdout), (1, b'5:6: unexpected character\n'))
 
     def test_direct_digit_trials_cover_widths_and_adjacent_invalid_bytes(self):
-        for name in ('sort', 'expressions'):
+        for name in ('sort', 'expressions', 'group-by'):
             with self.subTest(name=name), patch.dict(programs.GENERATORS, {name: lambda: []}):
-                self.assertEqual((*trials.OTHER_SIZES[name], 'large'), programs.SIZES)
-                self.assertTrue(set(trials.OTHER_SIZES[name]) <= set(trials.EDGES[name]))
                 cases = trials.trial_cases(name)
                 for key, byte in trials.INVALID_DIGITS.items():
                     self.assertIn(key, trials.EDGES[name])
                     self.assertIn(byte, cases[key].data)
                     self.assertEqual((cases[key].status, cases[key].stdout, cases[key].stderr), (1, b'error\n', b''))
-        short, padded = trials.focused_cases('sort', repeats=1)
-        self.assertEqual(short.stdout, padded.stdout)
-        self.assertEqual(set(map(len, short.data.splitlines())), {1})
-        self.assertEqual(set(map(len, padded.data.splitlines())), {10})
-        self.assertEqual(list(map(int, short.data.splitlines())), list(map(int, padded.data.splitlines())))
+        short, middle, padded = trials.focused_cases('sort', repeats=1)
+        for case, widths in [(short, {1}), (middle, {4, 5, 6, 7}), (padded, {10})]:
+            self.assertEqual(case.stdout, short.stdout)
+            self.assertEqual(set(map(len, case.data.splitlines())), widths)
+            self.assertEqual(list(map(int, case.data.splitlines())), [9, 0, 4, 9] * 4)
         digits, spaces, *_ = trials.focused_cases('expressions', repeats=2)
         self.assertEqual(len(digits.data), len(spaces.data))
         for case in (digits, spaces):
             values = [int(a) - int(b) for a, b in (line.split(b'-') for line in case.data.splitlines())]
             self.assertEqual(values, [9, 9])
             self.assertEqual(case.stdout, b'2 18\n')
+
+    def test_strict_sort_failures_are_checked_on_all_three_builds(self):
+        with patch.dict(programs.GENERATORS, {'sort': lambda: []}):
+            cases = trials.trial_cases('sort')
+        for key in trials.SORT_FAILURES:
+            self.assertIn(key, trials.EDGES['sort'])
+            self.assertEqual((cases[key].status, cases[key].stdout, cases[key].stderr), (1, b'error\n', b''))
+            self.assertTrue(any(not row.isdigit() or len(row) > 10 for row in cases[key].data.splitlines()))
+        case = cases['negative-zero']
+        for engine in trials.engines('sort')['sort']:
+            stdout = case.stdout
+            if engine in programs.WASM:
+                stdout = json.dumps({'stdout_base64': base64.b64encode(stdout).decode(), 'status': 0,
+                                     'consumed_bytes': len(case.data)}).encode()
+            reply = SimpleNamespace(returncode=0, stdout=stdout, stderr=b'')
+            with patch.object(programs, 'run_case', return_value=reply), self.assertRaisesRegex(
+                    ValueError, f'{engine}/negative-zero: expected'):
+                programs.execute(Path('base'), engine, case, {'node': 'node'})
+
+    def test_group_by_preserves_rows_and_totals_across_decimal_widths(self):
+        _, short, padded = trials.focused_cases('group-by', repeats=1)
+        for case, width in [(short, 1), (padded, 10)]:
+            rows = [line.split(b',') for line in case.data.splitlines()]
+            self.assertEqual({len(value) for _, value in rows}, {width})
+            self.assertEqual([(key, int(value)) for key, value in rows],
+                             [(b'a', 9), (b'bb', 0), (b'a', 4), (b'bb', 9)] * 4)
+            self.assertEqual(case.stdout, b'rows 16 groups 2 total 88 top 52 squares 128\n')
+        with patch.dict(programs.GENERATORS, {'group-by': lambda: []}):
+            cases = trials.trial_cases('group-by')
+        for key, byte in trials.INVALID_DIGITS.items():
+            first, bad, last = cases[key].data.split(b'\n')[:3]
+            self.assertEqual((first, bad, last), (b'b,0', b'a,000000009' + byte, b'b,1'))
 
     def test_expression_pairs_reach_both_i32_bounds_without_crossing_them(self):
         _, _, limits, interior = trials.focused_cases('expressions', repeats=2)
@@ -166,7 +209,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(hot.stdout, b'words 32 distinct 8 max 4 squares 128\n')
         self.assertEqual(set(map(len, hot.data.split())), {8, 9, 15, 16})
         self.assertEqual(set(map(len, control.data.split())), {7, 17})
-        group, = trials.focused_cases('group-by', repeats=1)
+        group, *_ = trials.focused_cases('group-by', repeats=1)
         self.assertEqual(group.stdout, b'rows 20 groups 10 total 110 top 20 squares 40\n')
         log, = trials.focused_cases('log-summary', repeats=1)
         self.assertIn(b'malformed lines: 0', log.stdout)

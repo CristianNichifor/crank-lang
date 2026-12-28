@@ -1147,6 +1147,13 @@ def needs_arena_provenance(ir):
     """
     if ir.native_providers or ir.foreign_functions:
         return True
+    # A module can pass an allocator effect through a plain scalar call.
+    # Only the provider sees the intrinsic or foreign declaration itself.
+    for imported in ir.imported.values():
+        memory = imported.memory
+        if memory.constructs or memory.allocates_from or memory.unknown_foreign:
+            return True
+
     def authority(ty):
         if ty.elem is None and not ty.args:
             return ty.name in AUTHORITY_TYPES

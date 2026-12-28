@@ -18,7 +18,7 @@ from crank_lang.semantics.affine import Affine
 from crank_lang.semantics.arena_provenance import summaries_without_allocators
 from crank_lang.semantics.drop_calls import PROGRAM_START, program_starters
 from crank_lang.semantics.host_uses import HostUses, module_calls
-from crank_lang.semantics.interface_facts import ImportedFunction, borrow_facts
+from crank_lang.semantics.interface_facts import ImportedFunction, allocator_facts, borrow_facts
 from crank_lang.semantics.module_interface import DECLARATIONS, PlainData, compiled_by_importers, digest, without_body
 
 
@@ -215,6 +215,7 @@ class CheckedModule(PlainData):
         facts, held = self.imported.get(name), {"declared": self.data(self.forms[name])}
         if facts is None: return held
         return {**held, "borrow": self.data(borrow_facts(facts.origins, facts.memory, facts.slabs, facts.ids, facts.clears, facts.projections, facts.apart)),
+                "allocator": allocator_facts(facts.memory),
                 "host": list(facts.host), "key_policy": facts.key_policy, "starts_program": facts.starts_program}
 
     def declares_the_same(self, new):

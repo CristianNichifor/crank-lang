@@ -1,0 +1,100 @@
+"""A first edit may reuse checked dependencies of a sibling importer."""
+import io
+from pathlib import Path
+import tempfile
+import unittest
+
+from crank_lang.tooling.lsp_server import Server
+
+
+class SiblingTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.main = self.root / "main.crk"
+        self.worker = self.root / "worker.crk"
+        self.checks = self.root / "checks.crk"
+        self.helper = self.root / "helper.crk"
+        self.config = self.root / "crank.toml"
+        self.config.write_text('[permissions]\nproject = ["output"]\n')
+        self.helper.write_text('pub fn number() -> i32 { return 7 }\n')
+        self.worker.write_text('import "project:helper"\npub fn value() -> i32 { return helper.number() }\n')
+        self.main.write_text('import "project:worker"\nfn main() { print(worker.value()) }\n')
+        self.checks.write_text('import "project:worker"\nfn extra() -> i32 { return worker.value() }\n')
+        self.params = {"textDocument": {"uri": self.main.as_uri()},
+                       "position": {"line": 1, "character": 26}}
+        self.server = self.open(2, self.worker.read_text())
+        self.assertEqual(len(self.server.references(self.params)), 3)
+        self.sibling = self.server.reference_stores.held[str(self.checks)][0]
+
+    def open(self, limit, text):
+        server = Server(io.BytesIO(), stores=limit)
+        for path, source in ((self.main, self.main.read_text()), (self.worker, text)):
+            server.handle({"method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": path.as_uri(), "text": source}}})
+        return server
+
+    def change(self, text):
+        self.server.handle({"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": self.worker.as_uri()}, "contentChanges": [{"text": text}]}})
+
+    def verify(self, text, *, error=False):
+        fresh = self.open(0, text)
+        self.assertEqual(self.server.published, fresh.published)
+        self.assertEqual(any(items for group in fresh.published.values() for items in group.values()), error)
+        for method in ("definition", "references"):
+            request = {"method": "textDocument/" + method, "params": self.params}
+            self.assertEqual(self.server.handle(request), fresh.handle(request))
+
+    def test_initial_dependency_checks_are_private_and_reused(self):
+        text = "\n" + self.worker.read_text()
+        self.change(text)
+        cold = self.server.stores.held[str(self.main)][0]
+        self.assertNotIn(str(self.helper), cold.rechecked)
+        self.assertIn(str(self.worker), cold.rechecked)
+        self.assertIn(str(self.main), cold.rechecked)
+        self.assertNotIn(self.checks, cold.numbers)
+        self.assertNotIn(self.main, self.sibling.numbers)
+        helper = cold.modules[self.helper]
+        self.assertIsNot(helper, self.sibling.modules[self.helper])
+        self.assertIsNot(helper.used, self.sibling.modules[self.helper].used)
+        self.assertIs(cold.index.sound[str(self.helper)].module, helper)
+        self.assertEqual(self.sibling.turn, 1)
+        self.verify(text)
+
+    def test_unannounced_disk_change_is_observed_and_repaired(self):
+        original = self.helper.read_text()
+        self.helper.write_text("pub fn number() -> bool { return true }\n")
+        text = "\n" + self.worker.read_text()
+        self.change(text)
+        self.verify(text, error=True)
+        self.helper.write_text(original)
+        self.change("\n" + text)
+        self.verify("\n" + text)
+
+    def test_changed_permissions_are_rechecked(self):
+        self.config.write_text("[permissions]\nproject = []\n")
+        text = "\n" + self.worker.read_text()
+        self.change(text)
+        self.verify(text, error=True)
+
+    def test_missing_dependency_identity_falls_back_to_cold(self):
+        text = "\n" + self.worker.read_text()
+        self.sibling.modules[self.worker].used[self.helper] = object()
+        self.change(text)
+        cold = self.server.stores.held[str(self.main)][0]
+        self.assertIn(str(self.helper), cold.rechecked)
+        self.verify(text)
+
+    def test_without_a_closed_importer_the_edited_entry_supplies_dependencies(self):
+        self.checks.unlink()
+        self.server = self.open(2, self.worker.read_text())
+        self.assertEqual(len(self.server.references(self.params)), 2)
+        self.assertFalse(self.server.reference_stores.held)
+        text = "\n" + self.worker.read_text()
+        self.change(text)
+        cold = self.server.stores.held[str(self.main)][0]
+        self.assertNotIn(str(self.helper), cold.rechecked)
+        self.assertIn(str(self.worker), cold.rechecked)
+        self.verify(text)

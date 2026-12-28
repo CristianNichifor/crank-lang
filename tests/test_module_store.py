@@ -578,6 +578,7 @@ class ModuleStoreTests(unittest.TestCase):
                     found, item = module.facts_of(name), expected[module.stable(name)]
                     whole_facts = {"declared": {key: held for key, held in item["declared"].items() if key not in {"access", "facts"}}}
                     if "borrow" in found: whole_facts |= {"borrow": item["borrow"], "host": item["effects"]["host"], "key_policy": item["effects"]["key_policy"],
+                                                              "allocator": {key: item["effects"][key] for key in ("allocates_from", "constructs", "unknown_foreign")},
                                                               "starts_program": module.stable(name) in starters}
                     with self.subTest(file.stem, item=name): self.assertEqual({**found, "host": sorted(found["host"])} if "host" in found else found, whole_facts)
                 started += len(starters)

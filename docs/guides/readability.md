@@ -229,6 +229,42 @@ The report omits IDs, experience and notes. A very small group can
 still reveal an individual's results. Review group sizes and consent
 before sharing any totals.
 
+### Rank tasks across readers
+
+Use `rank` to identify tasks worth reviewing. Choose the reader threshold
+before inspecting outcomes. Pass only consented sheets from one suite.
+Keep one anonymous ID per reader, using `pack --paired` to reuse it for
+the second variant. A copied sheet cannot count twice. The tool cannot
+recognize the same person under different IDs.
+
+```sh
+python3 tests/fixtures/readability/evaluate.py rank --consented \
+  --minimum-readers 3 ../session-a/human.csv ../session-b/human.csv \
+  ../session-c/human.csv > ../task-rankings.json
+```
+
+The report orders each variant's tasks by lowest observed success rate
+first, separately for completion, first correct patch, first compiler
+check and each explanation question. Tied rates share a rank and retain
+the corpus order. Each rate gives its numerator and denominator. A reader
+contributes at most once to each rate, regardless of retries. Skips,
+blank observations and ungraded answers never count as failures.
+
+Add `--paired` and supply both variants' sheets to compare the same
+readers on each task and measure. A reader with a completion outcome for
+both variants but a first compiler check for only one contributes to the
+paired completion rates alone for those two measures. Reader groups can
+differ across tasks. The figures describe the observed group only.
+
+The default minimum is three distinct readers per rate. The lowest
+permitted minimum is two. Rates below the threshold disappear entirely.
+If no rate qualifies, the status is `insufficient`. The `contributors`
+count covers only readers included in at least one reported rate and
+counts a reader across variants once. The ranking omits identifiers,
+notes, timings, diagnostic codes and individual grades. Keep it private.
+Small groups or comparisons between overlapping reports can still
+reveal individual outcomes.
+
 ## Check the key
 
 `python3 -m unittest tests.test_readability` checks the task inventory,
