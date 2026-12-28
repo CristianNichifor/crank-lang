@@ -53,15 +53,17 @@ jobs:
             --projects kv edit-reuse generated --collection off --emit-c --samples 3 --rounds 2 \
             --json "$out/paired.json" | tee "$out/paired.md"
           cat "$out/paired.md" >> "$GITHUB_STEP_SUMMARY"
+          python tools/bench/benchmark_private_edits.py --base "$RUNNER_TEMP/base" \
+            --projects kv --collection off --emit-c --samples 1 --rounds 1 \
+            --profile-passes --profile-bodies --json "$out/paired-profiles.json" | tee "$out/paired-profiles.md"
+          cat "$out/paired-profiles.md" >> "$GITHUB_STEP_SUMMARY"
+      # Pre-fix compilers fail build_tool IR parity. Compare all candidate
+      # workloads to fresh compilation, keeping both paired runs above.
       - name: Verify C emission profiles on three applications
         shell: bash
         run: |
           out="$RUNNER_TEMP/edits"
-          compare=()
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            compare=(--base "$RUNNER_TEMP/base")
-          fi
-          python tools/bench/benchmark_private_edits.py "${compare[@]}" \
+          python tools/bench/benchmark_private_edits.py \
             --projects kv formatter build_tool --collection off --emit-c --samples 1 --rounds 1 \
             --profile-passes --profile-bodies --json "$out/profiles.json" | tee "$out/profiles.md"
           python tools/bench/private_edit_evidence.py --profiles "$out/profiles.json" | tee "$out/emission.md"
