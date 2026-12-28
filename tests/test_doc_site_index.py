@@ -57,7 +57,8 @@ class DocSiteIndexTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.folder = Path(scratch.name)
+        # SQLite opens with NOFOLLOW. macOS may spell the temporary root via /var.
+        self.folder = Path(scratch.name).resolve(strict=True)
         self.source = self.folder / "source"
         self.source.mkdir()
         self.db = self.folder / "index.sqlite"
