@@ -80,13 +80,13 @@ pub fn next(r: mut Reader, space: mut Allocator, problems: mut Buffer(model.Prob
             try model.report(mut problems, here(r), model.What.NotText)
             r.cut = false
         }
-        return option.Option(model.Word).None
+        return option.Option.None
     }
     let place = here(r)
     if r.line[r.at] == '"' {
-        return option.Option(model.Word).Some(model.Word { place, text: try quoted(mut r, mut space, mut problems) })
+        return option.Option.Some(model.Word { place, text: try quoted(mut r, mut space, mut problems) })
     }
-    return option.Option(model.Word).Some(model.Word { place, text: try plain(mut r, mut space, mut problems) })
+    return option.Option.Some(model.Word { place, text: try plain(mut r, mut space, mut problems) })
 }
 
 // The words of a line with '|' between them.

@@ -93,9 +93,30 @@ class ReferenceCaptureTests(unittest.TestCase):
         self.checks.write_text(self.checks.read_text().replace("wrap, answer", "wrap, answer, Error")
                                + "fn message() { print(error_message(Error.Empty)) }\n")
         self.move(1)
+        captured = []
+        original = IndexStore.index
+
+        def observe(index, store, *args):
+            if isinstance(store, ReferenceStore):
+                captured.extend(store.captured)
+            return original(index, store, *args)
+
+        with patch.object(IndexStore, "index", observe), self.observe_rechecks() as rechecked:
+            self.assertEqual(self.references(self.server, 1), self.references(self.fresh, 1))
+        self.assertEqual(captured, [self.checks])
+        self.assertEqual(rechecked, [self.library])
+        params = {"textDocument": self.document, "position": {"line": 3, "character": 11}}
+        expected = self.fresh.references(params)
+        self.assertTrue(any(site["uri"] == self.checks.as_uri() for site in expected))
+        self.assertEqual(self.server.references(params), expected)
+
+    def test_error_enum_without_text_calls_keeps_its_capture(self):
+        self.source += 'pub error Error { Empty = "nothing here" }\n'
+        self.move(1)
         with self.observe_rechecks() as rechecked:
             self.assertEqual(self.references(self.server, 1), self.references(self.fresh, 1))
-        self.assertIn(self.library, rechecked)
+        self.assertEqual(rechecked, [])
+        self.assertIn(str(self.library), self.server.reference_stores.held[str(self.checks)][0].index.sound)
 
     def test_skip_unrelated_joins_and_revisit_import_lists_after_disk_edit(self):
         helper = self.root / "helper.crk"
