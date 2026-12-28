@@ -30,6 +30,13 @@ behind them.
   six executables. [PR #429](https://github.com/CristianNichifor/crank-lang/actions/runs/52336275497)
   ran that fixture on one shard. Each of the other eight classes now grouped
   this way previously ran on four to eighteen shards per architecture.
+  In [PR #440](https://github.com/CristianNichifor/crank-lang/actions/runs/52392968131),
+  three unit tests built the same corpus plans in three processes. Grouping
+  them shares the cached test names and plans while still compiling shard
+  zero again to verify repeatability. The initial combined estimate is 71
+  seconds after removing two repeated planning costs (43 and 61 seconds).
+  The hashed configuration class also builds its two native programs once
+  per architecture instead of once on each of six shards.
   Every job and the aggregate compute the same division from the same checkout,
   and stale or missing times make shards uneven, never incomplete.
   Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest

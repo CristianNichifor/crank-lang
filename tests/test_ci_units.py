@@ -208,6 +208,10 @@ class DivisionTests(unittest.TestCase):
 
     def test_shared_build_classes_exist_and_each_uses_one_shard(self):
         from scripts.ci_units import SHARED_FIXTURES, divide, load_times
+        # Both plans share a process-local cache, and each hashed configuration
+        # fixture builds both reference executables.
+        self.assertIn('test_ci_sharding.CorpusShardInventoryTests', SHARED_FIXTURES)
+        self.assertIn('test_config_hashed.HashedConfigTests', SHARED_FIXTURES)
         # Read the method names without loading a compiler or running a fixture.
         names = []
         groups = {}
