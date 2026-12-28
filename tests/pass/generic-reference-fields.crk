@@ -5,6 +5,7 @@ import "base:mem"
 type Named(comptime T: Type) { label: []u8, value: ref T }
 type Window(comptime T: Type) { source: ref Buffer(T), at: usize }
 type Item { rank: i32 }
+type Result { count: u64, rank: i32, size: usize }
 
 fn named(comptime T: Type, label: []u8, value: ref T) -> Named(T) {
     return Named(T) { label, value: ref value }
@@ -20,7 +21,7 @@ fn value_at(comptime T: Type, w: ref Window(T)) -> ref T {
 
 fn bytes_of(pair: ref Named(Buffer(u8))) -> []u8 { return pair.value[0..pair.value.len] }
 
-fn main() -> mem.Error!void {
+fn exercise() -> mem.Error!Result {
     mut label = [2]u8 { 'i', 'd' }
     mut count: u64 = 12
     let pair = named(u64, label, count)
@@ -47,5 +48,17 @@ fn main() -> mem.Error!void {
     rows[0].rank = 8
     let after = window(data, 1)
     assert(value_at(after) == 'y')
-    print(count, rows[0].rank, data.len)
+    return Result { count, rank: rows[0].rank, size: data.len }
+}
+
+test "all owners remain usable after the borrowed records and their projections expire" {
+    let result = try exercise()
+    assert_equal(result.count, 13)
+    assert_equal(result.rank, 8)
+    assert_equal(result.size, 2)
+}
+
+fn main() -> mem.Error!void {
+    let result = try exercise()
+    print(result.count, result.rank, result.size)
 }
