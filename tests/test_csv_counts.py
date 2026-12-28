@@ -123,7 +123,7 @@ class CsvCountsTests(unittest.TestCase):
         self.assertEqual(data[1023:1025], b'""')
         expected = reference(data, 0, column=2)
         self.assertEqual(expected, (0, b'"a""b",2\r\n', b''))
-        self.check_backends(data, *expected, args=['--fields', '0', '--column', '0002'])
+        self.check_backends(data, *expected, args=['--fields', '0', '--column', '0002'], steps=300000)
 
     def test_column_capacity_and_skipped_field_validation(self):
         key = b'x' * 256
@@ -202,10 +202,13 @@ class CsvCountsTests(unittest.TestCase):
         self.check_backends(data + b'\n', 0, b'a,1\r\nz,4\r\n')
         self.check_backends(data, 1, b'', b'expected LF after CSV record CR')
 
-    def check_backends(self, data, status, expected, diagnostic=None, *, args=()):
+    def check_backends(self, data, status, expected, diagnostic=None, *, args=(), steps=None):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
-                command = [*CRANK, 'run', '--backend', backend, APP]
+                command = [*CRANK, 'run', '--backend', backend]
+                if backend == 'interpreter' and steps is not None:
+                    command.extend(['--steps', str(steps)])
+                command.append(APP)
                 if args:
                     command.extend(['--', *args])
                 proc = subprocess.run(command, input=data, capture_output=True, timeout=120)
