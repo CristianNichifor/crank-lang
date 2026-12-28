@@ -11,7 +11,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.bench import benchmark_programs as programs
-from scripts.ci_competitor_summary import COVERAGE, paired, require_complete
+from scripts.ci_competitor_summary import COVERAGE, native_markdown as markdown, require_complete
 
 WORKLOADS = ('hash-mix', 'split-once')
 RUNNERS = ('unified-release', 'c', 'blood', 'goose')
@@ -60,21 +60,6 @@ def measure(dest, name, cases):
                 samples[key].append(metrics['process_ms'])
         results[case.name] = {key: programs.summarize(values) for key, values in samples.items()}
     return results
-
-
-def markdown(name, report):
-    lines = [f'## Native {name}', '',
-             f"All {len(report['checks'])} cases passed for each program. Timings include process startup.",
-             'Ratios compare each round with C. Brackets give the middle half of the ratios.', '',
-             '| Input | Program | Rounds | Median ms | Time / C | Executable bytes |',
-             '| --- | --- | ---: | ---: | ---: | ---: |']
-    for size, runs in report['runtime'].items():
-        for key, run in runs.items():
-            samples = run['samples_ms']
-            ratio = paired(samples, runs['c']['samples_ms'])
-            lines.append(f"| {size} | {key} | {len(samples)} | {run['median_ms']:.3f} | {ratio} | "
-                         f"{report['artifacts'][key]['bytes']} |")
-    return '\n'.join(lines) + '\n'
 
 
 def compare(root, blood, goose):

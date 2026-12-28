@@ -61,20 +61,34 @@ jobs:
           out="$RUNNER_TEMP/ports"
           mkdir -p "$out"
           { git rev-parse HEAD; python --version; clang --version; uname -a; lscpu; } > "$out/host.txt"
-          extra=()
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then extra=(--require-complete); fi
           status=0
-          python tools/bench/benchmark_competitor_ports.py --output "$out" "${extra[@]}" || status=$?
+          python tools/bench/benchmark_competitor_ports.py --output "$out" --require-complete || status=$?
           if [[ -f "$out/summary.md" ]]; then cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
           exit "$status"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ !cancelled() }}
         with:
-          name: native-ports-${{ github.run_id }}-${{ github.run_attempt }}
+          name: native-ports-${{ github.run_id }}
+          overwrite: true
           retention-days: 7
           path: ${{ runner.temp }}/ports/
           if-no-files-found: error
-  bench:
-    name: competitor benchmarks (x64)
+  programs:
+    name: competitor programs (${{ matrix.group }}, x64)
+    # Keep every engine, launch and timed build for one workload on one host.
+    # Groups balance elapsed build and runtime samples from the full suite.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: kv
+            workloads: kv expressions
+          - group: config
+            workloads: json config-check nbody
+          - group: trees
+            workloads: packets binary-trees sort
+          - group: logs
+            workloads: word-count group-by log-summary
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -98,48 +112,90 @@ jobs:
           key: compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
       - name: Install LLVM and pinned reference compilers
         run: bash scripts/ci_bootstrap.sh
-      # Each benchmark step runs even if an earlier one failed, so the summary
-      # reports whatever finished.
-      - name: Programs (standard workloads, log summary, config check and KV)
-        if: ${{ !cancelled() }}
-        # The large KV batch issues one million commands per launch.
+      - name: Validate and measure the group serially
         timeout-minutes: 60
+        env:
+          WORKLOADS: ${{ matrix.workloads }}
         run: |
+          out="$RUNNER_TEMP/bench"
+          mkdir -p "$out"
+          { git rev-parse HEAD; python --version; clang --version; uname -a; lscpu; } > "$out/host.txt"
+          read -r -a workloads <<< "$WORKLOADS"
           node --test tools/bench/benchmark_programs_wasm.test.mjs
           zig version
-          python tools/bench/benchmark_programs.py validate --all-workloads --output "$RUNNER_TEMP/bench/programs"
-          python tools/bench/benchmark_programs.py measure --all-workloads --output "$RUNNER_TEMP/bench/programs" --samples 5
+          python tools/bench/benchmark_programs.py validate --workloads "${workloads[@]}" --output "$out/programs"
+          python tools/bench/benchmark_programs.py measure --workloads "${workloads[@]}" --output "$out/programs" --samples 5
       - name: Config arena
-        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && matrix.group == 'config' && github.event_name != 'pull_request' }}
         timeout-minutes: 12
         run: python tools/bench/benchmark_config_arena.py measure --output-dir "$RUNNER_TEMP/bench/arena" --samples 3
       - name: Zig build times
-        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && matrix.group == 'config' && github.event_name != 'pull_request' }}
         timeout-minutes: 14
         run: python scripts/ci_zig_build_times.py --output "$RUNNER_TEMP/bench/zig" --cold-samples 1 --warm-samples 2
-      - name: Write summary
+      - name: Keep raw group reports
         if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          # Stable names let a failed-job rerun reuse successful groups from this run.
+          name: benchmark-programs-${{ matrix.group }}
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/bench/host.txt
+            ${{ runner.temp }}/bench/programs/*.json
+            ${{ runner.temp }}/bench/arena/*.json
+            ${{ runner.temp }}/bench/arena/report.md
+            ${{ runner.temp }}/bench/zig/zig-build-times.*
+  bench:
+    name: competitor benchmarks (x64)
+    needs: [ports, programs]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: benchmark-programs-*
+          path: ${{ runner.temp }}/groups
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: ${{ !cancelled() }}
+        with:
+          name: native-ports-${{ github.run_id }}
+          path: ${{ runner.temp }}/groups/ports
+      - name: Verify the full matrix and report each host separately
+        if: ${{ !cancelled() }}
+        env:
+          PROGRAMS_RESULT: ${{ needs.programs.result }}
+          PORTS_RESULT: ${{ needs.ports.result }}
         run: |
-          extra=(--require-complete)
+          groups="$RUNNER_TEMP/groups"
+          mkdir -p "$groups"
+          for path in "$groups"/benchmark-programs-*; do
+            if [[ -d "$path" ]]; then mv "$path" "$groups/${path##*/benchmark-programs-}"; fi
+          done
+          extra=()
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            extra=(--arena "$RUNNER_TEMP/bench/arena/raw.json" --zig "$RUNNER_TEMP/bench/zig/zig-build-times.md")
+            extra=(--arena "$groups/config/arena/raw.json" --zig "$groups/config/zig/zig-build-times.md")
           fi
           status=0
-          python scripts/ci_competitor_summary.py --commit "$GITHUB_SHA" \
-            --programs "$RUNNER_TEMP/bench/programs/report.json" "${extra[@]}" \
-            --output "$RUNNER_TEMP/bench/summary.md" || status=$?
-          cat "$RUNNER_TEMP/bench/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          python scripts/ci_competitor_summary.py --commit "$GITHUB_SHA" --require-complete \
+            --program-groups "$groups" "${extra[@]}" --output "$groups/summary.md" || status=$?
+          if [[ -f "$groups/summary.md" ]]; then cat "$groups/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          [[ "$PROGRAMS_RESULT" == success && "$PORTS_RESULT" == success ]] || exit 1
           exit "$status"
-      - name: Upload reports
+      - name: Upload summary and all raw reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: benchmark-competitors-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 7
-          if-no-files-found: ignore
-          path: |
-            ${{ runner.temp }}/bench/summary.md
-            ${{ runner.temp }}/bench/programs/*.json
-            ${{ runner.temp }}/bench/arena/*.json
-            ${{ runner.temp }}/bench/arena/report.md
-            ${{ runner.temp }}/bench/zig/zig-build-times.*
+          if-no-files-found: error
+          path: ${{ runner.temp }}/groups/

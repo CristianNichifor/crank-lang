@@ -5,6 +5,9 @@ import json
 import math
 from pathlib import Path
 import statistics
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig')
 ARENA_NATIVE = ('unified-native', 'c', 'rust', 'go', 'zig')
@@ -14,6 +17,12 @@ WASM = ('direct-wasm', 'clang-wasm')
 # Keep the expected PR matrix independent of the generators and of the report.
 PR_PROGRAMS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'json',
                'sort', 'group-by', 'log-summary', 'config-check', 'kv')
+PROGRAM_GROUPS = {
+    'kv': ('kv', 'expressions'),
+    'config': ('json', 'config-check', 'nbody'),
+    'trees': ('packets', 'binary-trees', 'sort'),
+    'logs': ('word-count', 'group-by', 'log-summary'),
+}
 PR_NATIVE_ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 PR_WASM_ROUNDS = 5
 PORT_CASES = {
@@ -90,10 +99,17 @@ def require_kv_checks(report):
                     raise ValueError(f'kv/{name}/{key}: invalid input consumption')
 
 
-def require_complete(report, *, native_ports=False):
+def valid_timing(timing, count):
+    values = timing.get('samples_ms', [])
+    return (isinstance(values, list) and len(values) == count
+            and all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in values)
+            and timing.get('median_ms') == statistics.median(values))
+
+
+def require_complete(report, *, native_ports=False, expected_programs=PR_PROGRAMS):
     """Reject missing cells, incorrect clocks, truncated rounds and invalid timings on PRs."""
     missing = []
-    workloads = PORT_CASES if native_ports else PR_PROGRAMS
+    workloads = PORT_CASES if native_ports else expected_programs
     runners = PORT_RUNNERS if native_ports else (*NATIVE, *WASM)
     for name in workloads:
         entry = report.get('workloads', {}).get(name, {})
@@ -104,10 +120,7 @@ def require_complete(report, *, native_ports=False):
                 count = PR_WASM_ROUNDS if key in WASM else rounds
                 cell = cells.get(key, {})
                 timing = cell if native_ports else cell.get(metric, {})
-                values = timing.get('samples_ms', [])
-                if (not isinstance(values, list) or len(values) != count or
-                        not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in values) or
-                        timing.get('median_ms') != statistics.median(values)):
+                if not valid_timing(timing, count):
                     missing.append(f'{name}/{size}/{key}/{metric}')
     if missing:
         raise ValueError(f'{len(missing)} missing or invalid measurements: ' + ', '.join(missing))
@@ -129,8 +142,10 @@ def require_complete(report, *, native_ports=False):
     if (report.get('native_rounds') != PR_NATIVE_ROUNDS or report.get('samples') != PR_WASM_ROUNDS
             or report.get('complete') is not True):
         raise ValueError('Program validation incomplete or declared rounds do not match the PR matrix')
-    require_config_checks(report)
-    require_kv_checks(report)
+    if 'config-check' in workloads:
+        require_config_checks(report)
+    if 'kv' in workloads:
+        require_kv_checks(report)
 
 
 def ms(value):
@@ -149,6 +164,21 @@ def paired(samples, reference):
     ratios = [a / b for a, b in zip(samples, reference, strict=True)]
     low, middle, high = statistics.quantiles(ratios, n=4, method='inclusive') if len(ratios) > 1 else ratios * 3
     return f'{middle:.2f}x [{low:.2f}–{high:.2f}]'
+
+
+def native_markdown(name, report):
+    lines = [f'## Native {name}', '',
+             f"All {len(report['checks'])} cases passed for each program. Timings include process startup.",
+             'Ratios compare each round with C. Brackets give the middle half of the ratios.', '',
+             '| Input | Program | Rounds | Median ms | Time / C | Executable bytes |',
+             '| --- | --- | ---: | ---: | ---: | ---: |']
+    for size, runs in report['runtime'].items():
+        for key, run in runs.items():
+            samples = run['samples_ms']
+            ratio = paired(samples, runs['c']['samples_ms'])
+            lines.append(f"| {size} | {key} | {len(samples)} | {run['median_ms']:.3f} | {ratio} | "
+                         f"{report['artifacts'][key]['bytes']} |")
+    return '\n'.join(lines) + '\n'
 
 
 def programs(report):
@@ -226,9 +256,167 @@ def arena(raw):
     return lines
 
 
+def read_report(path):
+    def unique(pairs):
+        data = {}
+        for key, value in pairs:
+            if key in data:
+                raise ValueError(f'{path}: duplicate key {key}')
+            data[key] = value
+        return data
+    return json.loads(path.read_text(), object_pairs_hook=unique)
+
+
+def exact_keys(label, mapping, keys):
+    if not isinstance(mapping, dict) or set(mapping) != set(keys):
+        raise ValueError(f'{label}: expected exactly {sorted(keys)}')
+
+
+def oracle_inputs(name):
+    # Recreate one dataset at a time, independently of the downloaded reports.
+    from tools.bench.benchmark_programs import GENERATORS, interpreted
+    inputs, interpreter = {}, {}
+    for case in GENERATORS[name]():
+        oracle = inputs[case.name] = case.metadata()
+        if name in PR_PROGRAMS and interpreted(name, case):
+            interpreter[case.name] = {'status': case.status, 'stdout': oracle['expected_stdout']}
+            if case.final_files is not None:
+                interpreter[case.name]['final_files'] = oracle['expected_final_files']
+    return inputs, interpreter
+
+
+def check_evidence(name, entry, inputs, ports):
+    expected, interpreter = oracle_inputs(name)
+    if not ports and entry['interpreter'] != interpreter:
+        raise ValueError(f'{name}: missing or mismatched interpreter checks')
+    if inputs != expected:
+        raise ValueError(f'{name}: missing or stale oracle inputs')
+    runners = PORT_RUNNERS if ports else (*NATIVE, *WASM, 'unified-debug')
+    for field in ('commands', 'artifacts'):
+        exact_keys(f'{name}/{field}', entry[field], runners)
+    for key, artifact in entry['artifacts'].items():
+        if (not entry['commands'][key] or type(artifact['bytes']) is not int or artifact['bytes'] <= 0
+                or not valid_sha256(artifact['sha256'])):
+            raise ValueError(f'{name}/{key}: invalid command or artifact')
+    exact_keys(f'{name}/checks', entry['checks'], inputs)
+    for case, oracle in inputs.items():
+        results = entry['checks'][case]
+        exact_keys(f'{name}/{case}', results, runners)
+        for key, result in results.items():
+            if (type(result['status']) is not int or result['status'] != oracle['expected_status']
+                    or result['stdout'] != oracle['expected_stdout']):
+                raise ValueError(f'{name}/{case}/{key}: mismatched outcome')
+    exact_keys(f'{name}/runtime', entry['runtime'], PR_NATIVE_ROUNDS)
+    for size, timings in entry['runtime'].items():
+        exact_keys(f'{name}/{size}', timings, PORT_RUNNERS if ports else (*NATIVE, *WASM))
+
+
+def check_rounds(name, entry):
+    for key in (*NATIVE, *WASM):
+        sample = entry['build'][key + '_full_command']
+        if not valid_timing(sample, PR_WASM_ROUNDS):
+            raise ValueError(f'{name}/{key}: incomplete build timings')
+    for size, count in PR_NATIVE_ROUNDS.items():
+        cells = entry['runtime'][size]
+        for kind, keys, rounds, metric, reference in (
+            ('native', NATIVE, count, 'process_ms', 'c'),
+            ('wasm', WASM, PR_WASM_ROUNDS, 'guest_ms', 'clang-wasm'),
+        ):
+            orders = entry['orders'][size][kind]
+            if len(orders) != rounds or any(sorted(order) != sorted(keys) for order in orders):
+                raise ValueError(f'{name}/{size}/{kind}: incomplete round orders')
+            base = cells[reference][metric]['samples_ms']
+            for key in keys:
+                if key == reference:
+                    continue
+                pair = entry['paired'][size][key]
+                samples = cells[key][metric]['samples_ms']
+                ratios = [a / b for a, b in zip(samples, base, strict=True)]
+                low, high = pair['interval95']
+                if (pair['reference'] != reference or pair['metric'] != metric or pair['ratios'] != ratios
+                        or pair['median_ratio'] != statistics.median(ratios)
+                        or not 0 < low <= high or not math.isfinite(high)):
+                    raise ValueError(f'{name}/{size}/{key}: invalid paired ratios')
+
+
+def check_validation(report, validation, commit):
+    for field in ('complete', 'inputs', 'seed', 'source_sha256', 'system'):
+        if report[field] != validation[field]:
+            raise ValueError(f'{field} changed since validation')
+    if report['seed'] != 173205 or not report['source_sha256'] or not all(
+            valid_sha256(digest) for digest in report['source_sha256'].values()):
+        raise ValueError('Missing source hashes or stale seed')
+    system = report['measurement_system']
+    for field in ('cpu', 'versions', 'git_head'):
+        if not system[field] or system[field] != report['system'][field]:
+            raise ValueError(f'{field} missing or changed since validation')
+    if system['git_head'] != commit:
+        raise ValueError('Stale program commit')
+    exact_keys('validated workloads', validation['workloads'], report['workloads'])
+    for name, entry in report['workloads'].items():
+        original = validation['workloads'][name]
+        for field in ('checks', 'commands', 'artifacts', 'interpreter'):
+            if original[field] != entry[field]:
+                raise ValueError(f'{name}/{field} changed since validation')
+        if name == 'log-summary':
+            cli = entry['native_cli']
+            if cli != original['native_cli']:
+                raise ValueError('log-summary CLI checks changed since validation')
+            for case, status in (('named-file', 0), ('missing-file', 1), ('usage', 1)):
+                results = cli[case]['results']
+                exact_keys(f'log-summary/{case}', results, (*NATIVE, 'unified-debug'))
+                if any(result['status'] != status for result in results.values()):
+                    raise ValueError(f'log-summary/{case}: incorrect CLI status')
+        check_evidence(name, entry, report['inputs'][name], False)
+        check_rounds(name, entry)
+
+
+def program_groups(root, commit):
+    """Check the disjoint union without pooling samples or system metadata across hosts."""
+    groups = (*PROGRAM_GROUPS, 'ports')
+    if not commit or {p.name for p in root.iterdir() if p.is_dir()} != set(groups):
+        raise ValueError(f'Expected a commit and exactly these groups: {groups}')
+    assigned = [name for names in PROGRAM_GROUPS.values() for name in names]
+    if sorted(assigned) != sorted(PR_PROGRAMS):
+        raise ValueError('Duplicate or missing program assignment')
+    lines = ['Verified 231 program timings and 24 native port timings. '
+             'Compare ratios only within a host. Each host directory includes its raw reports and host.txt.', '']
+    for group in groups:
+        directory = root / group
+        host = (directory / 'host.txt').read_text().splitlines()
+        if len(host) < 2 or host[0] != commit:
+            raise ValueError(f'{group}: missing or stale host information')
+        if group == 'ports':
+            report = read_report(directory / 'report.json')
+            if report['commit'] != commit or not report['machine']:
+                raise ValueError('Missing machine or stale native ports commit')
+            exact_keys(group, report['workloads'], PORT_CASES)
+            require_complete(report, native_ports=True)
+            cpu = next((line.partition(':')[2].strip() for line in host if line.startswith('Model name:')),
+                       report['machine'])
+            lines += [f'# Host {group} — {cpu}', '']
+            for name, entry in report['workloads'].items():
+                check_evidence(name, entry, entry['inputs'], True)
+                lines.append(native_markdown(name, entry))
+            continue
+        report = read_report(directory / 'programs/report.json')
+        workloads = PROGRAM_GROUPS[group]
+        exact_keys(group, report['workloads'], workloads)
+        exact_keys(f'{group}/inputs', report['inputs'], workloads)
+        require_complete(report, expected_programs=workloads)
+        check_validation(report, read_report(directory / 'programs/validation.json'), commit)
+        system = report['measurement_system']
+        lines += [f'# Host {group} — {system["cpu"]}', '',
+                  'Versions: ' + '; '.join(v.splitlines()[0] for v in system['versions'].values()), '']
+        lines += programs(report)
+    return lines
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--programs', type=Path)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--programs', type=Path)
+    source.add_argument('--program-groups', type=Path, help='Validate four program groups and the native ports')
     parser.add_argument('--require-complete', action='store_true', help='Require the full PR measurement matrix')
     parser.add_argument('--arena', type=Path)
     parser.add_argument('--zig', type=Path)
@@ -237,25 +425,29 @@ def main():
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     lines = ['# Competitor benchmarks (discardable CI run)', '',
-             f'Commit {args.commit or "unknown"} on a shared GitHub-hosted runner: timings are noisy '
+             f'Commit {args.commit or "unknown"} on shared GitHub-hosted runners: timings are noisy '
              'and only indicate direction. Raw reports are in the run artifact.', '']
     lines += [COVERAGE, '']
-    report = json.loads(args.programs.read_text()) if args.programs and args.programs.exists() else None
-    if args.require_complete:
-        try:
+    try:
+        report = read_report(args.programs) if args.programs and args.programs.exists() else None
+        if args.program_groups:
+            lines += program_groups(args.program_groups, args.commit)
+        elif args.require_complete:
             if report is None:
                 raise ValueError('Missing programs report')
             require_complete(report)
-        except ValueError as error:
-            lines += ['## Incomplete competitor measurements', '', str(error), '']
-            args.output.write_text('\n'.join(lines) + '\n')
-            raise SystemExit(str(error))
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, ArithmeticError) as error:
+        lines += ['## Incomplete competitor measurements', '', str(error), '']
+        args.output.write_text('\n'.join(lines) + '\n')
+        raise SystemExit(str(error))
     if report is not None:
         system = report.get('measurement_system', {})
         lines[2:2] = [f'Processor: **{system.get("cpu", "unknown")}**. Compare ratios only between runs on the same one.', '']
         lines += programs(report)
     elif args.programs:
         lines += [f'_{args.programs.name} missing: that step failed._', '']
+    if args.program_groups and (args.arena or args.zig):
+        lines += ['# Additional measurements on the config host', '']
     for path, render in ((args.arena, lambda p: arena(json.loads(p.read_text()))),
                          (args.zig, lambda p: p.read_text().splitlines())):
         if path is None:
