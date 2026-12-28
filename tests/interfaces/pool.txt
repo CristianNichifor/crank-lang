@@ -7,8 +7,8 @@ type Item(comptime T: Type) { slot: usize, value: T }
 type Slot { dense: usize, generation: u64, next_free: usize, occupied: bool, retired: bool }
 pub type Handle {
     private pool_id: u64,
-    private slot: usize,
-    private generation: u64
+    private slot: u32,
+    private generation: u32
 }
 pub type Pool(comptime T: Type) {
     private pool_id: u64,
