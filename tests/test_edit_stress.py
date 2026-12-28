@@ -1,5 +1,6 @@
 """The differential edit stress harness, tools/bench/edit_stress.py."""
 import copy
+import gzip
 import json
 import os
 from pathlib import Path
@@ -165,6 +166,58 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(check("any", None, fault) + check("any", None, ok), [])
         self.assertEqual(check("any", None, crash), ["compiler-crash"])
 
+    def test_coverage_separates_joined_results_from_whole_program_fallback(self):
+        module = dict(checked=1, reused=2, fallback=None)
+        fallback = dict(checked=0, reused=0, fallback="C interface")
+        for record in self.records:
+            record["module"] = fallback
+            record["published_kept"] = True
+        self.records[0].update(module=module, ir_verified=True, body_hits=3, eligible_bodies_emitted=2)
+        emitted = copy.deepcopy(self.records)
+
+        def replay():
+            return stress._check_compile_replay(Path("."), self.steps, self.reference, emitted,
+                                                {"records": self.records})
+
+        failures, coverage = replay()
+        self.assertEqual(failures, [])
+        self.assertEqual(coverage["verified_ir"], 1)
+        self.assertEqual(coverage["body_hits"], 3)
+        self.assertEqual(coverage["eligible_bodies_emitted"], 2)
+        self.assertEqual(coverage["fallback_bundles"], 2)
+        self.assertEqual(coverage["reuse_requests"], 1)
+        del self.records[0]["body_hits"]
+        self.assertEqual(replay()[0][0]["check"], "body-counts")
+        self.records[0]["ir_verified"] = False
+        self.records[1].update(ir_verified=True, body_hits=0, eligible_bodies_emitted=0)
+        self.records[3]["published_kept"] = False
+        emitted[3]["module"] = module
+        self.assertEqual([(row["check"], row["step"]) for row in replay()[0]], [
+            ("joined-ir", 0), ("joined-ir", 1), ("transaction", 3), ("module-coverage", 3)])
+
+    def test_bundle_differences_name_the_changed_component_and_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundles = Path(directory)
+            base = ["source", {"x": 1, "y": 2}, "header", {"a": "aaa", "b": "bbb"}, "entry"]
+
+            def save(digest, parts):
+                with gzip.open(bundles / f"{digest}.json.gz", "wt", encoding="utf-8") as stream:
+                    json.dump(parts, stream)
+                return {"outcome": "ok", "bundle": digest}
+
+            reference = save("before", base)
+            for index, value, detail in ((0, "new", "source"),
+                                         (1, {"y": 2, "x": 1}, "manifest keys or order"),
+                                         (2, "new", "native header"),
+                                         (3, {"a": "aaa", "b": "bad"}, "native modules [b]"),
+                                         (3, {"b": "bbb", "a": "aaa"}, "native modules keys or order"),
+                                         (4, "new", "native entry")):
+                changed = base.copy()
+                changed[index] = value
+                check, message = stress.compare(reference, save("after", changed), bundles=bundles)
+                self.assertEqual(check, "result")
+                self.assertIn("first difference in " + detail, message)
+
     def test_percentiles_are_measured_values(self):
         self.assertEqual(stress.distribution(range(1, 101)), {
             "count": 100, "min": 1, "p50": 50, "p90": 90, "p99": 99, "max": 100})
@@ -204,6 +257,33 @@ class RunTests(unittest.TestCase):
             self.assertEqual(report["latency_ns"][arm]["all warm"]["count"], 12)
             self.assertGreater(report["latency_ns"][arm]["cold"]["min"], 0)
             self.assertGreater(report["memory"][arm][1]["peak_kib"], 0)
+
+    def test_inspectable_replay_checks_repair_public_edits_and_reversal_outside_timing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            schedule = small_schedule()
+            schedule["steps"].append(step("recovery", MAIN, write="replace"))
+            source = Path(directory) / "schedule.json"
+            source.write_text(json.dumps(schedule))
+            output = Path(directory) / "out"
+            report = stress.run(output, replay=source, cold=0, verify_module_compile=True)
+            self.assertEqual(report["failures"], [])
+            coverage = report["module_compile_verification"]
+            self.assertEqual(coverage["verified_ir"], 6)
+            self.assertEqual(coverage["fallback_bundles"], 0)
+            self.assertGreater(coverage["reuse_requests"], 0)
+            self.assertNotIn(stress.MODULE_COMPILE, report["latency_ns"])
+            self.assertNotIn(stress.MODULE_COMPILE, report["memory"])
+            records = json.loads((output / "workers" / "module-compile.result.json").read_text())["records"]
+            self.assertEqual(records[0]["bundle"], records[-1]["bundle"])
+            self.assertEqual(records[4]["bundle"], records[2]["bundle"])
+            for index, row in enumerate(records):
+                self.assertNotIn("latency_ns", row)
+                if index in (3, 6):
+                    self.assertTrue(row["published_kept"])
+                    self.assertNotIn("ir_verified", row)
+                else:
+                    self.assertTrue(row["ir_verified"])
+            self.assertIn("6 joined IR results", (output / "report.md").read_text())
 
     def test_module_reuses_unchanged_dependencies_after_a_pinned_private_edit(self):
         original = stress.plan(1, 1)["steps"][0]
