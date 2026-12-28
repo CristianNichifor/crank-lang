@@ -2,7 +2,7 @@
 
 V8's baseline tier inlines no call, and a workload of a few milliseconds ends
 before the optimising tier replaces it, so the backend expands calls itself.
-The main rounds expand three kinds of callee:
+Three kinds of callee are expanded:
 
 - a leaf: at most MAX_LEAF_BYTES of code holding no call and no loop;
 - a hot loop leaf: at most MAX_HOT_LOOP_BYTES of code holding no call, expanded
@@ -11,11 +11,6 @@ The main rounds expand three kinds of callee:
 - a function with exactly one call site that no export or wrapper reaches,
   whatever its size, as long as it holds no loop. Expanding it moves code
   rather than copying it, and the function becomes unreferenced.
-
-After those rounds, a single pass can expand small hot wrappers whose
-only call is the backend's byte comparison. The helper is outside language
-code and never expanded, so the wrapper can share locals like a leaf. Run
-this last so a wrapper containing an expanded wrapper is never copied again.
 
 The callee's body replaces the call verbatim inside a block: the arguments move
 from the operand stack into locals, every return becomes a branch to the end of
@@ -34,7 +29,7 @@ its inlining budget is a tenth of the caller's size. An argument pushed by
 local.get or a constant is not copied when the callee never writes that
 parameter (see _forwarded).
 
-Leaf expansions in one caller never overlap, since a leaf holds no expandable call, so
+Leaf expansions in one caller never overlap, since a leaf holds no call, so
 they share one pool of locals per caller and value type. A single-call-site
 expansion may enclose later expansions, so it gets fresh locals.
 """
@@ -45,9 +40,6 @@ from crank_lang.backends.direct_wasm.wasm_code import (Unsupported, decode, BLOC
 MAX_LEAF_BYTES = 256
 MAX_HOT_LOOP_BYTES = 192
 MAX_ROUNDS = 64
-MAX_WRAPPER_EXPANSIONS = 8
-MAX_WRAPPER_SITES = 4
-MAX_WRAPPER_LOCALS = 32
 CONSTS = frozenset((0x41, 0x42))
 CALL_INDIRECT = 0x11
 
@@ -139,7 +131,7 @@ def _forwarded(body, arguments):
     arguments holds, per parameter, the local.get or constant instruction that
     pushed it right before the call, or None. A parameter the callee never
     writes reads the caller local itself: no expanded code writes a caller
-    local that an argument names, since leaf expansions hold no expandable call and
+    local that an argument names, since leaf expansions hold no call and
     enclosing expansions use fresh locals. A constant replaces a parameter read
     at most once, so the code does not grow."""
     forwarded = {}
@@ -225,8 +217,7 @@ def _called_in_loops(bodies):
     return called
 
 
-def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES, compact=(), debug=None,
-                 *, bytes_equal=None):
+def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES, compact=(), debug=None):
     """Expand calls in place in {function index: Function}.
 
     keep holds the functions something outside functions refers to (exports,
@@ -257,7 +248,6 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                     work.append(callee)
         return alive
 
-    wrappers = False
     for _ in range(MAX_ROUNDS):
         alive = reachable()
         sites = dict.fromkeys(alive, 0)
@@ -272,11 +262,7 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                 continue
             if index in compact and (sites[index] != 1 or index in keep):
                 continue
-            if wrappers:
-                if (not decoded.loops and decoded.calls == [bytes_equal] and decoded.size <= limit
-                        and len(decoded.types) <= MAX_WRAPPER_LOCALS and 2 <= sites[index] <= MAX_WRAPPER_SITES):
-                    chosen[index] = (decoded, "hot")
-            elif decoded.loops:
+            if decoded.loops:
                 # Hot only: see the module docstring.
                 if not decoded.calls and decoded.size <= hot_limit:
                     chosen[index] = (decoded, "hot")
@@ -284,12 +270,9 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                 chosen[index] = (decoded, False)
             elif not decoded.calls and decoded.size <= limit:
                 chosen[index] = (decoded, True)
-        if wrappers and not chosen:
-            break
         repeated = _called_in_loops([body(index) for index in alive if body(index)])
         changed = False
-        remaining = MAX_WRAPPER_EXPANSIONS
-        for index in sorted(alive) if wrappers else alive:
+        for index in alive:
             function, decoded = functions[index], body(index)
             if decoded is None or not any(callee in chosen and callee != index for callee in decoded.calls):
                 continue
@@ -314,11 +297,6 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
                     if leaf == "hot" and not (reentered or LOOP in kinds):
                         parts.append(instructions[position])
                         continue
-                    if wrappers:
-                        if not remaining:
-                            parts.append(instructions[position])
-                            continue
-                        remaining -= 1
                     site = call_sites.get(position)
                     pushed_at = position - 2 if site is not None else position
                     arguments = [None] * callee.params
@@ -361,12 +339,8 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
             function.code = b"".join([part[2] for part in parts])
             function.decoded = parts
             changed = True
-        if wrappers:
-            break
         if not changed:
-            if bytes_equal is None or bytes_equal in functions:
-                break
-            wrappers = True
+            break
     unreferenced = set(functions) - reachable()
     for index, (code, decoded) in bodies.items():
         if decoded is not None and code is functions[index].code:

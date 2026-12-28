@@ -810,7 +810,6 @@ class DirectWasmBackend:
                 name = names[index]
                 body_verify.wasm_body("Wasm function lowering", name, self.ir.functions[name], function.code,
                                       len(function.params) + len(function.locals), self.module)
-        plain = not (self.trap_reports or self.line_table or self.dwarf_slots is not None)
         if self.inline_calls:
             # Wrappers and the run entry call these; nothing else outside
             # language code does.
@@ -823,8 +822,7 @@ class DirectWasmBackend:
             keep.update(self.functions[name] for name in self.float_writer_callees())
             self.inline_names = names
             inlined, unreferenced = wasm_inline.inline_calls(
-                emitted, keep, compact=self.formatter_function_indices(), debug=self if self.line_table else None,
-                bytes_equal=self.helpers.get(("bytes_equal",)) if plain else None)
+                emitted, keep, compact=self.formatter_function_indices(), debug=self if self.line_table else None)
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         if self.audit_ir and self.inline_calls:
@@ -833,6 +831,7 @@ class DirectWasmBackend:
                     name = names[index]
                     body_verify.wasm_body("Wasm call inlining", name, self.ir.functions[name], function.code,
                                           len(function.params) + len(function.locals), self.module, dead=unreferenced)
+        plain = not (self.trap_reports or self.line_table or self.dwarf_slots is not None)
         repeated = repeated_functions({index: function for index, function in emitted.items()
                                        if index not in unreferenced}, self.module.table_functions()) if plain else ()
         for index, function in emitted.items():
