@@ -482,8 +482,8 @@ class ModuleIndex(SymbolIndex):
 
     def nodes(self): return [node for held in self._declarations.values() for node in held.nodes[self._form]]
 
-    def _named_nodes(self):
-        if self._named is None: self._named = Server._importable(self.nodes())
+    def _named_nodes(self, index):
+        if self._named is None: self._named = Server._importable(self.nodes(), index)
         return self._named
 
     def _may_list_imports(self, file):
@@ -500,7 +500,7 @@ class ModuleIndex(SymbolIndex):
             items, mixed = held[2]
             imports = SymbolIndex(self.sources)
             if self._may_list_imports(file):
-                Server._index_import_lists(file, self._named_nodes(), imports)
+                Server._index_import_lists(file, self._named_nodes, imports)
             declared = own.index(self._form).occurrences.get(file, ()) if own else ()
             included = [item for part in self._parts for item in part.included[self._form].get(file, ())]
             self._files[file] = [*items, *declared, *included, *imports.occurrences.get(file, ())], mixed
