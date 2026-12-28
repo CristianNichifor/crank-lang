@@ -15,3 +15,19 @@ class EditorSampleTests(unittest.TestCase):
         self.assertEqual(report["requests_ms"], [1500.0, 30.0, 10.0, 20.0])
         self.assertEqual(report["p95_ms"], 1500.0)
         self.assertEqual(report["later"], {"samples": 3, "median_ms": 20.0, "p95_ms": 30.0})
+
+    def test_comparison_combines_matching_rounds_before_taking_the_median(self):
+        from tools.bench.benchmark_lsp import compare_projects
+
+        project = dict(edited_file="lib.crk", parity="passed", server_exit=0, navigation={})
+        for kind in ("valid", "invalid", "repair"):
+            project[kind] = {"edits_ms": [500, 10, 20, 90]}
+            project["navigation"][kind] = {"requests_ms": [600, 80, 10, 10]}
+        report = {"rounds_per_project": 4, "projects": {"app": project}}
+        rows = list(compare_projects(report, report))
+        self.assertEqual([row[1] for row in rows], ["valid", "invalid", "repair"])
+        self.assertEqual(rows[0][2:], ((500, 1100, 90), (500, 1100, 90)))
+        for change in (dict(server_exit=1), dict(parity="failed"), dict(edited_file="other.crk"),
+                       dict(repair={"edits_ms": [1]})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                list(compare_projects(report, dict(report, projects={"app": dict(project, **change)})))

@@ -352,6 +352,29 @@ def measure_projects(samples, timeout):
     return {"format": "crank.lsp-project-replay.v1", "rounds_per_project": samples, "projects": projects}
 
 
+def compare_projects(base, candidate):
+    """Match diagnostic and navigation samples by round before taking medians."""
+    rounds = base["rounds_per_project"]
+    if (rounds < 2 or candidate["rounds_per_project"] != rounds
+            or base["projects"].keys() != candidate["projects"].keys()):
+        raise ValueError("editor comparisons need matching projects and at least two matching rounds")
+    for name, old in base["projects"].items():
+        new = candidate["projects"][name]
+        if old["edited_file"] != new["edited_file"]:
+            raise ValueError(f"{name}: mismatched edit targets")
+        for kind in ("valid", "invalid", "repair"):
+            results = []
+            for project in (old, new):
+                edits = project[kind]["edits_ms"]
+                queries = project["navigation"][kind]["requests_ms"]
+                if (project["parity"] != "passed" or project["server_exit"] != 0
+                        or len(edits) != rounds or len(queries) != rounds):
+                    raise ValueError(f"{name}: incomplete {kind} replay")
+                combined = [edit + query for edit, query in zip(edits, queries)]
+                results.append((edits[0], combined[0], statistics.median(combined[1:])))
+            yield name, kind, *results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--samples", type=int, help="edit samples, or rounds per project with --projects")

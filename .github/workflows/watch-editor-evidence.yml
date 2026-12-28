@@ -105,6 +105,19 @@ jobs:
               print(f"| {arm} | {before:.2f} | {after:.2f} |")
           PYTHON
           python tools/bench/benchmark_lsp.py --projects --samples 5 --output "$out/editor-base.json"
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          from pathlib import Path
+          from tools.bench.benchmark_lsp import compare_projects
+          folder = Path(os.environ["RUNNER_TEMP"]) / "measurements"
+          base, candidate = [json.loads((folder / f"editor{suffix}.json").read_text()) for suffix in ("-base", "")]
+          print("### Editor replay in ms (base → candidate)")
+          print("| Project | Edit | First diagnostics | First with navigation | Later median with navigation |")
+          print("| --- | --- | ---: | ---: | ---: |")
+          for name, kind, before, after in compare_projects(base, candidate):
+              cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(before, after)]
+              print(f"| {name} | {kind} | " + " | ".join(cells) + " |")
+          PY
       - name: Profile editor navigation separately from the timing comparison
         shell: bash
         run: |
