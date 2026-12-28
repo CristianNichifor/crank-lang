@@ -186,9 +186,10 @@ and every appended record, including the tombstone. Final bytes alone
 cannot establish how a port behaves during a crash.
 
 The read paths differ. Blood retains the log in memory and copies values
-from it. [Crank](store.crk) keeps offsets and pending records. It uses
-`fs.read_at` for nonempty values already in the file, including those
-flushed earlier in the batch. About half the mixed commands are reads.
+from it. In Crank at `2db3cdfcb`, `get` used `fs.read_at` for nonempty
+values already in the file, including those flushed earlier in the batch.
+[Crank](store.crk) can now reuse bytes from the batch input for values
+set earlier in that batch. About half the mixed commands are reads.
 Compare system CPU time alongside peak memory for the same input size.
 System time alone cannot identify which calls cost the most, and
 Cachegrind instruction counts exclude work inside the kernel.
