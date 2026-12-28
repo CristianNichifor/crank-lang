@@ -16,9 +16,12 @@ WORKFLOW = '.github/workflows/paired-optimization.yml'
 ARMS = ('base', 'candidate')
 NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/backend.py')
 KV_PATH = 'applications/kv/commands.crk'
-GROUPS = ('config', 'direct', 'nbody', 'kv')
+SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk')
+GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan')
 SCOPES = ('all', *('+'.join(parts) for n in range(1, len(GROUPS)) for parts in combinations(GROUPS, n)))
-OTHER_SIZES = {'nbody': ('small', 'medium'), 'kv': ('small',)}
+OTHER_SIZES = {'nbody': ('small', 'medium'), 'kv': ('small',),
+               'split-once': ('small', 'medium'), 'word-count': ('small', 'medium'),
+               'log-summary': ('small', 'medium')}
 BATCH_STOPPED = b'kv: the batch stopped there; what came before that line is kept\n'
 KV_ERRORS = {
     'missing': b''.join(b'kv: line %d: no such key\n' % line for line in (2, 3, 5)),
@@ -26,8 +29,11 @@ KV_ERRORS = {
     'bad-key': b'kv: line 1: a key is 1 to 255 bytes of UTF-8 without spaces and control characters\n' + BATCH_STOPPED,
 }
 EDGES = {'config-check': ('duplicates', 'truncated-pair'),
-         'log-summary': ('reasons', 'long-lines'),
+         'log-summary': ('reasons', 'long-lines', 'long-name', 'wide-blanks', 'service-lanes', 'small', 'medium'),
+         'word-count': ('empty', 'blank', 'tiny', 'edges', 'non-ascii', 'control', 'delete', 'vertical-tab',
+                        'form-feed', 'invalid-tail', 'small', 'medium'),
          'group-by': ('bounds', 'missing-comma'),
+         'split-once': ('empty', 'edges', 'trailing-newline', 'short-tails', 'small', 'medium'),
          'kv': ('empty', 'no-final-newline', 'missing', 'bad-line', 'bad-key', 'small'),
          'nbody': ('zero', 'tiny', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
                    'two-newlines', 'too-many-digits', 'too-large', 'small', 'medium')}
@@ -41,7 +47,8 @@ def scope_for(paths):
                  for path in paths)
     direct = any(path.startswith('crank_lang/backends/direct_wasm/') for path in paths)
     nbody = any(path in NBODY_PATHS for path in paths)
-    affected = {'config': config, 'direct': direct, 'nbody': nbody, 'kv': KV_PATH in paths}
+    affected = {'config': config, 'direct': direct, 'nbody': nbody, 'kv': KV_PATH in paths,
+                'scan': any(path in SCAN_PATHS for path in paths)}
     scopes = [name for name in GROUPS if affected[name]]
     if not scopes:
         raise ValueError('no application trial matches the change')
@@ -51,13 +58,16 @@ def scope_for(paths):
 def engines(scope):
     selected = {}
     if scope == 'all' or 'direct' in scope:
-        selected.update({name: ('direct-wasm',) for name in ('config-check', 'log-summary', 'group-by')})
+        selected.update({name: ('direct-wasm',) for name in ('config-check', 'log-summary', 'group-by', 'split-once')})
     if scope == 'all' or 'config' in scope:
         selected['config-check'] = ('unified-release', *programs.WASM)
     if scope == 'all' or 'nbody' in scope:
         selected['nbody'] = ('unified-release',)
     if scope == 'all' or 'kv' in scope:
         selected['kv'] = ('unified-release', *programs.WASM)
+    if scope == 'all' or 'scan' in scope:
+        for name in ('word-count', 'log-summary'):
+            selected[name] = ('unified-release', *programs.WASM)
     return selected
 
 
@@ -72,6 +82,17 @@ def trial_cases(workload):
                 raise ValueError(f'kv/{case.name}: missing batch file contract')
             stderr = KV_ERRORS.get(case.name, b'')
         cases[case.name] = replace(case, stderr=stderr)
+    # Keep tail misses and invalid bytes close to complete words in the
+    # untimed checks. Use both revisions' standard input sizes for timings.
+    if workload == 'split-once':
+        lines = [b'x' * n + suffix for n in range(7, 24) for suffix in (b'', b'=', b'=b=')]
+        cases['short-tails'] = replace(programs.split_once_case('short-tails', b'\n'.join(lines)), stderr=b'')
+    elif workload == 'word-count':
+        cases['invalid-tail'] = programs.Case('invalid-tail', b'abcdefghijklmno\x7f', b'error\n', 1, stderr=b'')
+    elif workload == 'log-summary':
+        lines = [b'2026-12-12T13:37:00Z INFO ' + b'x' * n + suffix + b' 1 x\n'
+                 for n in range(7, 17) for suffix in (b'', b'\x7f', b'\xff')]
+        cases['service-lanes'] = replace(programs.log_case('service-lanes', b''.join(lines)), stderr=b'')
     return cases
 
 
