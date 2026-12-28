@@ -1,4 +1,5 @@
 """Synthetic Linux limits only. No host files, sockets or limit changes."""
+from pathlib import PureWindowsPath
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -32,9 +33,14 @@ class ScaleLimits(unittest.TestCase):
         self.stage = {"size": 1_000_000}
 
     def lookup(self, path):
-        if str(path) not in self.files:
-            raise FileNotFoundError(str(path))
-        return self.files[str(path)]
+        key = path if isinstance(path, str) else path.as_posix()
+        if key not in self.files:
+            raise FileNotFoundError(key)
+        return self.files[key]
+
+    def test_linux_fixture_paths_on_a_windows_host(self):
+        path = PureWindowsPath("/sys/fs/cgroup/jobs/memory.current")
+        self.assertEqual(self.lookup(path), "2000000000")
 
     def preflight(self):
         scale.preflight(self.stage["size"], self.stage)
