@@ -20,15 +20,15 @@ fi
 runner_temp=$(realpath -- "$RUNNER_TEMP")
 ports=$(mktemp -d "$runner_temp/crank-competitor-ports.XXXXXX")
 
+# Only cache compressed releases. Each job verifies the pinned digest on
+# every use and unpacks a clean compiler directory for its workload group.
+source "$(dirname "${BASH_SOURCE[0]}")/ci_reference_archives.sh"
 install_release() {
     local tool=$1 url=$2 sha256=$3
-    local archive="$ports/$tool.tar.gz"
+    local archive="$runner_temp/competitor-port-archives/$tool-$sha256.tar.gz"
     mkdir -- "$ports/$tool"
-    curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 120 \
-        --proto '=https' --proto-redir '=https' --output "$archive" "$url"
-    printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check
+    fetch_reference_archive "$url" "$sha256" "$archive"
     tar --extract --gzip --file "$archive" --directory "$ports/$tool" --no-same-owner
-    rm -- "$archive"
 }
 
 install_release blood \

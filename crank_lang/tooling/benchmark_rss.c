@@ -72,8 +72,16 @@ int main(int argc, char **argv) {
         fprintf(result,"{\"launch_error\":%d}",launch_error);
     } else {
         int code=WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
-        fprintf(result,"{\"returncode\":%d,\"peak_rss_kib\":%ld,\"timed_out\":%s}",
-                code,usage.ru_maxrss,timed_out ? "true" : "false");
+        fprintf(result,"{\"returncode\":%d,\"peak_rss_kib\":%ld,\"timed_out\":%s,"
+                       "\"usage\":{\"user_cpu_us\":%lld,\"system_cpu_us\":%lld,"
+                       "\"voluntary_context_switches\":%ld,\"involuntary_context_switches\":%ld,"
+                       "\"minor_page_faults\":%ld,\"major_page_faults\":%ld,"
+                       "\"input_blocks\":%ld,\"output_blocks\":%ld}}",
+                code,usage.ru_maxrss,timed_out ? "true" : "false",
+                usage.ru_utime.tv_sec*1000000LL+usage.ru_utime.tv_usec,
+                usage.ru_stime.tv_sec*1000000LL+usage.ru_stime.tv_usec,
+                usage.ru_nvcsw,usage.ru_nivcsw,usage.ru_minflt,usage.ru_majflt,
+                usage.ru_inblock,usage.ru_oublock);
     }
     return fclose(result) ? 125 : 0;
 }

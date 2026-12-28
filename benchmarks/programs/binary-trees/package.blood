@@ -1,0 +1,6 @@
+Package {
+    name: "crank_binary_trees"
+    src: "."
+    entry: "crank_binary_trees.main"
+    caps: [.Stdio]
+}

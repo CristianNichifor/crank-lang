@@ -1,0 +1,6 @@
+Package {
+    name: "crank_config_check"
+    src: "."
+    entry: "crank_config_check.main"
+    caps: [.Stdio]
+}

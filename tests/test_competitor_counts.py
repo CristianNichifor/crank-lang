@@ -1,5 +1,7 @@
 """Competitor measurements must use validated inputs and binaries."""
+import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -7,93 +9,282 @@ from unittest.mock import patch
 from tools.bench import competitor_counts as counts
 
 
+RELEASES = ('unified-release', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
+WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'json',
+             'sort', 'group-by', 'log-summary', 'config-check', 'kv', 'hash-mix', 'split-once')
+EVENTS = 'Ir I1mr ILmr Dr D1mr DLmr Dw D1mw DLmw Bc Bcm Bi Bim'.split()
+RAW = dict(zip(EVENTS, (1000, 10, 5, 400, 20, 3, 200, 10, 1, 50, 7, 10, 0), strict=True))
+
+
+def option_path(args, prefix):
+    return Path(next(str(arg)[len(prefix):] for arg in args if str(arg).startswith(prefix)))
+
+
+def profile(args, raw=RAW):
+    path = option_path(args, '--cachegrind-out-file=')
+    path.write_text('events: ' + ' '.join(raw) + '\nsummary: ' + ' '.join(map(str, raw.values())) + '\n')
+
+
 class CompetitorCounts(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        self.keys = (*counts.bp.NATIVE, 'zig')
-        self.base = self.root / 'packets'
-        for key in self.keys:
-            path = counts.bp.artifact(self.base, key)
-            path.parent.mkdir(parents=True)
-            path.write_bytes(key.encode())
-        self.case = counts.bp.Case('small', b'input', b'expected')
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(counts.bp.GENERATORS))
         self.manifest = {
-            'complete': True, 'system': {'zig_available': True},
-            'inputs': {'packets': {'small': self.case.metadata()}},
-            'workloads': {'packets': {'artifacts': counts.bp.artifact_inventory(self.base, self.keys)}}}
-        generator = patch.dict(counts.bp.GENERATORS, {'packets': lambda: [self.case]})
-        generator.start()
-        self.addCleanup(generator.stop)
+            'complete': True, 'system': {'zig_available': True, 'tools': {
+                key: key for key in ('clang', 'rustc', 'go', 'node', 'zig', 'blood', 'goose')}},
+            'inputs': {}, 'workloads': {}}
+        self.case = counts.bp.Case('small', b'input', b'expected', stderr=b'')
+        self.add_workload('packets', [self.case])
+
+    def add_workload(self, name, cases):
+        counts.bp.GENERATORS[name] = lambda: cases
+        self.manifest['inputs'][name] = {case.name: case.metadata() for case in cases}
+        base = self.root / name
+        keys = (*RELEASES, 'unified-debug', 'clang-wasm', 'direct-wasm')
+        for key in keys:
+            path = counts.bp.artifact(base, key)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(f'{name}/{key}'.encode())
+        self.manifest['workloads'][name] = {'artifacts': counts.bp.artifact_inventory(base, keys)}
 
     def test_incomplete_validation_is_rejected(self):
         self.manifest['complete'] = False
         with self.assertRaisesRegex(ValueError, 'completion'):
             counts.measure(self.root, self.manifest, 'small', 1)
 
-    def test_only_validated_ports_run_when_zig_was_unavailable(self):
-        self.manifest['system']['zig_available'] = False
-        counts.bp.artifact(self.base, 'zig').unlink()
-        with patch.object(counts, 'count', return_value=42):
+    def test_only_validated_ports_run_with_an_older_manifest(self):
+        self.manifest['system'] = {'zig_available': False}
+        with patch.object(counts, 'count', side_effect=FileNotFoundError('missing')) as launch:
             rows = counts.measure(self.root, self.manifest, 'small', 1)['packets']
         self.assertEqual(tuple(rows), counts.bp.NATIVE)
+        self.assertEqual(launch.call_count, len(counts.bp.NATIVE))
+
+    def test_require_seven_rejects_missing_compiler_even_if_artifact_exists(self):
+        for key in ('zig', 'blood', 'goose'):
+            with self.subTest(key=key), patch.dict(self.manifest['system']['tools'], {key: None}), \
+                    patch.object(counts, 'count') as launch:
+                with self.assertRaises(ValueError):
+                    counts.measure(self.root, self.manifest, 'small', 1, require_seven=True)
+                launch.assert_not_called()
+
+    def test_all_thirteen_workloads_use_only_the_seven_release_programs(self):
+        for name in WORKLOADS:
+            self.add_workload(name, [counts.bp.Case('medium', name.encode(), b'expected', stderr=b'')])
+        launches = []
+
+        def run(args, *, cwd, stdin, env, timeout, **kwargs):
+            program = Path(args[-1])
+            name, key = program.parent.parent.name, program.parent.name
+            self.assertEqual(program, counts.bp.artifact(self.root / name, key))
+            self.assertEqual(stdin.read(), name.encode())
+            self.assertEqual(env['GOMAXPROCS'], '1')
+            self.assertEqual(timeout, 17)
+            self.assertIn('--cache-sim=yes', args)
+            self.assertIn('--branch-sim=yes', args)
+            self.assertNotEqual(option_path(args, '--log-file=').parent, cwd)
+            self.assertNotEqual(option_path(args, '--cachegrind-out-file=').parent, cwd)
+            launches.append((name, key))
+            profile(args)
+            return subprocess.CompletedProcess(args, 0, stdout=b'expected', stderr=b'')
+
+        with patch.object(counts.subprocess, 'run', side_effect=run):
+            rows = counts.measure(self.root, self.manifest, 'medium', 1, require_seven=True, timeout=17)
+        self.assertCountEqual(launches, [(name, key) for name in WORKLOADS for key in RELEASES])
+        self.assertCountEqual(rows, WORKLOADS)
+        for name, ports in rows.items():
+            self.assertEqual(tuple(ports), RELEASES)
+            for key, row in ports.items():
+                self.assertEqual(row['instructions'], [1000])
+                self.assertEqual(row['median'], 1000)
+                self.assertEqual(row['sha256'], counts.bp.digest(f'{name}/{key}'.encode()))
+                self.assertEqual(row['events'], [RAW])
 
     def test_samples_preserve_outliers(self):
-        with patch.object(counts, 'count', side_effect=[2, 90, 1] * len(self.keys)):
+        samples = iter([2, 90, 1] * len(RELEASES))
+
+        def run(args, **kwargs):
+            profile(args, {**RAW, 'Ir': next(samples)})
+            return subprocess.CompletedProcess(args, 0, stdout=self.case.stdout, stderr=b'')
+
+        with patch.object(counts.subprocess, 'run', side_effect=run):
             rows = counts.measure(self.root, self.manifest, 'small', 3)['packets']
-        self.assertEqual(tuple(rows), self.keys)
         for row in rows.values():
             self.assertEqual(row['instructions'], [2, 90, 1])
+            self.assertEqual([events['Ir'] for events in row['events']], row['instructions'])
             self.assertEqual(row['median'], 2)
 
     def test_changed_binary_or_input_prevents_measurement(self):
         with patch.object(counts, 'count') as measure:
-            self.manifest['inputs']['packets']['small']['bytes'] += 1
-            with self.assertRaisesRegex(ValueError, 'validated'):
-                counts.measure(self.root, self.manifest, 'small', 1)
-            self.manifest['inputs']['packets']['small'] = self.case.metadata()
-            counts.bp.artifact(self.base, 'zig').write_bytes(b'changed')
-            with self.assertRaisesRegex(ValueError, 'artifact changed'):
-                counts.measure(self.root, self.manifest, 'small', 1)
+            metadata = self.manifest['inputs']['packets']['small']
+            for field, changed in [('bytes', 12), ('sha256', 'other'), ('expected_status', 1),
+                                   ('expected_stdout', 'other'), ('expected_stderr', 'other')]:
+                with self.subTest(field=field), patch.dict(metadata, {field: changed}):
+                    with self.assertRaisesRegex(ValueError, 'validated'):
+                        counts.measure(self.root, self.manifest, 'small', 1)
+            for key in ('zig', 'blood', 'goose'):
+                path = counts.bp.artifact(self.root / 'packets', key)
+                original = path.read_bytes()
+                path.write_bytes(b'X' * len(original))
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'artifact changed'):
+                    counts.measure(self.root, self.manifest, 'small', 1)
+                path.write_bytes(original)
             measure.assert_not_called()
 
-    def test_each_sample_checks_output_and_requires_ir(self):
-        (self.root / 'input').write_bytes(self.case.data)
-        with patch.object(counts.subprocess, 'run') as run:
-            run.return_value.returncode = 0
-            run.return_value.stdout = b'wrong'
-            with self.assertRaisesRegex(ValueError, 'expected'):
-                counts.count('program', self.case, self.root)
-            run.return_value.stdout = self.case.stdout
-            with patch.object(counts, 'parse_cachegrind', return_value={'instructions': 0}):
-                with self.assertRaisesRegex(ValueError, 'missing instruction count'):
-                    counts.count('program', self.case, self.root)
+    def test_each_sample_checks_status_stdout_and_declared_stderr(self):
+        for status, out, err in [(1, self.case.stdout, b'unrecognised instruction'), (0, b'wrong', b''),
+                                 (0, self.case.stdout, b'wrong')]:
+            def run(args, **kwargs):
+                profile(args)
+                return subprocess.CompletedProcess(args, status, stdout=out, stderr=err)
+            with self.subTest(status=status, out=out, err=err), patch.object(counts.subprocess, 'run', side_effect=run):
+                with self.assertRaises(ValueError):
+                    counts.measure(self.root, self.manifest, 'small', 1)
+
+    def test_missing_events_and_zero_instructions_are_invalid(self):
+        incomplete = [{k: v for k, v in RAW.items() if k != missing} for missing in EVENTS]
+        for raw in [*incomplete, {**RAW, 'Ir': 0}, {**RAW, 'D1mw': -1}]:
+            def run(args, **kwargs):
+                profile(args, raw)
+                return subprocess.CompletedProcess(args, 0, stdout=self.case.stdout, stderr=b'')
+            with self.subTest(raw=raw), patch.object(counts.subprocess, 'run', side_effect=run):
+                with self.assertRaises(ValueError):
+                    counts.measure(self.root, self.manifest, 'small', 1)
+
+    def test_success_without_a_new_profile_cannot_reuse_the_previous_sample(self):
+        def run(args, **kwargs):
+            if launch.call_count == 1:
+                profile(args)
+            return subprocess.CompletedProcess(args, 0, stdout=self.case.stdout, stderr=b'')
+
+        with patch.object(counts.subprocess, 'run', side_effect=run) as launch:
+            with self.assertRaisesRegex(ValueError, 'missing Cachegrind profile'):
+                counts.measure(self.root, self.manifest, 'small', 2)
+            self.assertEqual(launch.call_count, 2)
 
     def test_kv_samples_restore_and_verify_store_for_every_port(self):
         case = counts.bp.Case('small', b'set a 2\nget a\n', b'2\n', args=('s.kv', 'batch'),
                               files=(('s.kv', b'initial'),), final_files=(('s.kv', b'updated'),))
-        self.base.rename(self.root / 'kv')
-        self.manifest['workloads']['kv'] = self.manifest['workloads'].pop('packets')
-        self.manifest['inputs'] = {'kv': {'small': case.metadata()}}
+        self.manifest['workloads'].clear()
+        self.manifest['inputs'].clear()
+        self.add_workload('kv', [case])
 
         def run(args, *, cwd, stdin, **kwargs):
-            self.assertEqual(tuple(args[4:]), case.args)
+            self.assertEqual(tuple(args[-2:]), case.args)
             self.assertEqual(stdin.read(), case.data)
             self.assertEqual({p.name: p.read_bytes() for p in cwd.iterdir()}, dict(case.files))
-            profile = Path(args[2].split('=', 1)[1])
-            profile.write_bytes(b'profile')
-            for name, content in case.final_files:
-                (cwd / name).write_bytes(content)
-            return counts.subprocess.CompletedProcess(args, 0, stdout=case.stdout)
+            profile(args)
+            if update:
+                for name, content in case.final_files:
+                    (cwd / name).write_bytes(content)
+            return subprocess.CompletedProcess(args, 0, stdout=case.stdout, stderr=b'')
 
-        with patch.dict(counts.bp.GENERATORS, {'kv': lambda: [case]}), \
-                patch.object(counts.subprocess, 'run', side_effect=run) as execute, \
-                patch.object(counts, 'parse_cachegrind', return_value={'instructions': 42}):
+        with patch.object(counts.subprocess, 'run', side_effect=run) as execute:
+            update = True
             rows = counts.measure(self.root, self.manifest, 'small', 2)['kv']
-            self.assertEqual(tuple(rows), self.keys)
-            self.assertEqual(execute.call_count, 2 * len(self.keys))
-            execute.side_effect = None
-            execute.return_value = counts.subprocess.CompletedProcess([], 0, stdout=case.stdout)
+            self.assertEqual(tuple(rows), RELEASES)
+            self.assertEqual(execute.call_count, 2 * len(RELEASES))
+            update = False
             with self.assertRaisesRegex(ValueError, 'expected final files'):
                 counts.measure(self.root, self.manifest, 'small', 1)
+
+    def test_unavailable_counts_cannot_be_confused_with_zero_or_partial_samples(self):
+        launches = []
+
+        def run(args, **kwargs):
+            key = Path(args[-1]).parent.name
+            launches.append(key)
+            if key == 'blood':
+                option_path(args, '--log-file=').write_text('vex: unrecognised instruction at 0x1234\n')
+                return subprocess.CompletedProcess(args, -4, stdout=b'', stderr=b'')
+            if key == 'goose':
+                raise FileNotFoundError('no Valgrind installation')
+            if key == 'go' and launches.count('go') == 2:
+                raise subprocess.TimeoutExpired(args, 17)
+            profile(args)
+            return subprocess.CompletedProcess(args, 0, stdout=self.case.stdout, stderr=b'')
+
+        with patch.object(counts.subprocess, 'run', side_effect=run):
+            rows = counts.measure(self.root, self.manifest, 'small', 3, timeout=17)['packets']
+        self.assertEqual(launches.count('go'), 2)
+        for key, reason in [('blood', 'instruction'), ('goose', 'Valgrind'), ('go', '17')]:
+            row = rows[key]
+            self.assertIn(reason, row['unavailable'])
+            self.assertEqual(row['instructions'], [])
+            self.assertEqual(row['events'], [])
+            self.assertIsNone(row['median'])
+            self.assertNotIn('event_medians', row)
+        self.assertEqual(rows['zig']['event_medians'], RAW)
+        self.assertNotIn('unavailable', rows['zig'])
+
+    def test_resource_sampling_validates_every_size_and_keeps_count_failures_separate(self):
+        sizes = ('small', 'medium', 'large')
+        cases = [counts.bp.Case(size, size.encode(), b'expected', stderr=b'') for size in sizes]
+        self.add_workload('packets', cases)
+        launches = []
+
+        def resources(program, case, work, timeout):
+            key = program.parent.name
+            launches.append((key, case.name))
+            self.assertEqual((work / 'input').read_bytes(), case.data)
+            self.assertEqual(timeout, 29)
+            if key == 'zig' and case.name == 'large':
+                raise counts.Unavailable('no resource supervision')
+            sample = launches.count((key, case.name))
+            return {'peak_rss_kib': 100 * sample, 'user_cpu_us': 12, 'input_blocks': 0}
+
+        def run(args, *, stdin, **kwargs):
+            self.assertEqual(stdin.read(), b'medium')
+            if Path(args[-1]).parent.name == 'blood':
+                raise FileNotFoundError('no profiler')
+            profile(args)
+            return subprocess.CompletedProcess(args, 0, stdout=b'expected', stderr=b'')
+
+        with patch.object(counts, 'resource_sample', resources), patch.object(counts.subprocess, 'run', side_effect=run) as execute:
+            with patch.dict(self.manifest['inputs']['packets']['large'], {'expected_stdout': 'changed'}):
+                with self.assertRaisesRegex(ValueError, 'validated'):
+                    counts.measure(self.root, self.manifest, 'medium', 1, resources=True)
+                self.assertFalse(launches)
+                execute.assert_not_called()
+            rows = counts.measure(self.root, self.manifest, 'medium', 1, resources=True,
+                                  resource_samples=2, timeout=29)['packets']
+            self.assertEqual(execute.call_count, len(RELEASES))
+        for key, row in rows.items():
+            self.assertCountEqual(row['resources'], sizes)
+            for size, data in row['resources'].items():
+                if key == 'zig' and size == 'large':
+                    self.assertIn('supervision', data['unavailable'])
+                    self.assertNotIn('medians', data)
+                    self.assertEqual(row['median'], 1000)
+                    continue
+                self.assertEqual([x['peak_rss_kib'] for x in data['samples']], [100, 200])
+                self.assertEqual(data['medians'], {'peak_rss_kib': 150, 'input_blocks': 0, 'user_cpu_us': 12})
+        self.assertIsNone(rows['blood']['median'])
+
+    def test_cli_reports_validation_identity_and_medians_of_per_run_misses(self):
+        self.manifest['system'].update(git_head='test-revision', platform='test-os', cpu='test-cpu')
+        validation = json.dumps(self.manifest).encode()
+        (self.root / 'validation.json').write_bytes(validation)
+        destination = self.root / 'reports'
+        misses = iter([(1, 100), (100, 1), (1, 1)] * (len(RELEASES) - 1))
+
+        def run(args, **kwargs):
+            if Path(args[-1]).parent.name == 'goose':
+                raise FileNotFoundError('missing profiler')
+            reads, writes = next(misses)
+            profile(args, {**RAW, 'D1mr': reads, 'D1mw': writes})
+            return subprocess.CompletedProcess(args, 0, stdout=self.case.stdout, stderr=b'')
+
+        with (patch('sys.argv', ['counts', str(self.root), '--size', 'small', '--samples', '3',
+                                 '--require-seven', '--output-dir', str(destination)]),
+              patch.object(counts.subprocess, 'check_output', return_value='valgrind-test\n'),
+              patch.object(counts.subprocess, 'run', side_effect=run)):
+            counts.main()
+        report = json.loads((destination / 'metrics.json').read_text())
+        self.assertEqual(report['validation_sha256'], counts.bp.digest(validation))
+        self.assertEqual(report['system'], self.manifest['system'])
+        self.assertEqual(report['valgrind'], 'valgrind-test')
+        self.assertIsNone(report['workloads']['packets']['goose']['median'])
+        summary = (destination / 'summary.md').read_text(encoding='utf-8')
+        self.assertIn('| packets | blood | 1,000 | 101 | 9 | 7 |', summary)
+        self.assertIn('| packets | goose | unavailable |', summary)
+        self.assertIn('missing profiler', summary)

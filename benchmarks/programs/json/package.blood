@@ -1,0 +1,6 @@
+Package {
+    name: "crank_json"
+    src: "."
+    entry: "crank_json.main"
+    caps: [.Stdio]
+}

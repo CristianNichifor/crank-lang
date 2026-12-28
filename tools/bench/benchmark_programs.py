@@ -2,6 +2,7 @@
 import argparse
 import base64
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -35,11 +36,14 @@ SOURCES = {'expressions': 'expression-evaluator', 'packets': 'packet-report'}
 # experiments (scalar locals, error results) iterate.
 STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'word-count',
             'json': 'json', 'sort': 'sort', 'group-by': 'group-by'}
-# Library workloads: count-gated (bench_changed.py) against a C port only; no
-# Rust, Go or Zig port, so the competitor run leaves them out.
+# Library examples used by bench_changed.py. Split-once also has competitor ports.
 LIBRARY = {'identifier-intern': 'identifier-intern', 'split-once': 'split-once'}
 APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check', 'kv': 'kv'}
 WORKLOADS = {**SOURCES, **STANDARD, **APPLICATIONS}
+# Keep the default local suite unchanged. CI selects explicit groups from the full set.
+ALL_WORKLOADS = {**WORKLOADS, 'hash-mix': 'hash-mix', 'split-once': 'split-once'}
+EXTRA_COMPILERS = ('blood', 'goose')
+BLOOD_ENV = {'BLOOD_TOOLCHAIN': 'local', 'BLOOD_TOOLCHAIN_AUTO': '0', 'BLOOD_CALLS': 'off'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
 PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random', 'split-once', 'random-fill', 'reading-queue'}
@@ -915,10 +919,13 @@ def interpreted(workload, case):
             and (workload, case.name) not in TOO_DEEP_TO_INTERPRET)
 
 
-def command(args, *, data=None, env=None, check=True, timeout=120):
-    result = subprocess.run(args, cwd=ROOT, env=env, input=data, capture_output=True, timeout=timeout)
+def command(args, *, data=None, env=None, check=True, timeout=120, cwd=ROOT):
+    result = subprocess.run(args, cwd=cwd, env=env, input=data, capture_output=True, timeout=timeout)
     if check and result.returncode:
-        raise RuntimeError(f'{args} exited {result.returncode}: {result.stderr.decode(errors="replace")}')
+        # Blood can report compiler errors on stdout. Keep both streams bounded.
+        details = ' '.join(f'{name}={data[:2048]!r}' for name, data in
+                           (('stdout', result.stdout), ('stderr', result.stderr)) if data)
+        raise RuntimeError(f'{args} exited {result.returncode}: {details}')
     return result
 
 
@@ -951,6 +958,40 @@ def frontend(source):
     return lower(checker)
 
 
+def native_runners(tools):
+    return (*NATIVE, *(key for key in ('zig', *EXTRA_COMPILERS) if tools.get(key)))
+
+
+def build_env(dest):
+    return {**os.environ, **BLOOD_ENV, 'GOCACHE': str(dest / 'go-cache'), 'GOTOOLCHAIN': 'local',
+            'GOPROXY': 'off', 'GOWORK': 'off', 'GOFLAGS': '',
+            'GOOSE_HOME': str(dest / 'goose-cache'),
+            'ZIG_GLOBAL_CACHE_DIR': str(dest / 'zig-global-cache'),
+            'ZIG_LOCAL_CACHE_DIR': str(dest / 'zig-local-cache')}
+
+
+@contextmanager
+def prepare_build(workload, dest, key):
+    """Keep Blood's writable package store private to one compiler invocation."""
+    (dest / key).mkdir(parents=True, exist_ok=True)
+    if key != 'blood':
+        yield ROOT
+        return
+    port = ROOT / 'benchmarks/programs' / workload
+    with tempfile.TemporaryDirectory(dir=dest / key) as folder:
+        cwd = Path(folder)
+        for name in ('main.blood', 'package.blood'):
+            shutil.copyfile(port / name, cwd / name)
+        yield cwd
+
+
+def compile_program(workload, dest, key, args, env):
+    with prepare_build(workload, dest, key) as cwd:
+        start = time.perf_counter_ns()
+        command(args, env=env, cwd=cwd, timeout=180 if key in EXTRA_COMPILERS else 120)
+        return (time.perf_counter_ns() - start) / 1e6
+
+
 def build_commands(workload, dest, tools):
     source = source_path(workload)
     port = ROOT / 'benchmarks/programs' / workload
@@ -975,6 +1016,13 @@ def build_commands(workload, dest, tools):
         # portable x86-64 target the C, Rust, Go and Crank builds use.
         commands['zig'] = [tools['zig'], 'build-exe', '-O', 'ReleaseSafe', '-mcpu', 'baseline', *libc,
                            str(port / 'main.zig'), '-femit-bin=' + str(artifact(dest, 'zig'))]
+    if tools.get('blood'):
+        module = 'crank_' + workload.replace('-', '_') + '.main'
+        commands['blood'] = [tools['blood'], 'build', '--release', module,
+                             '-o', str(artifact(dest, 'blood').resolve())]
+    if tools.get('goose'):
+        commands['goose'] = [tools['goose'], 'build', '--offline', '--cc', tools['clang'], '-o',
+                             str(artifact(dest, 'goose')), str(port / 'main.goose')]
     return commands
 
 
@@ -987,10 +1035,10 @@ def artifact_inventory(dest, commands):
                   'sha256': digest(artifact(dest, key).read_bytes())} for key in commands}
 
 
-def check_outcome(case, status, stdout, key):
+def check_outcome(case, status, stdout, key, stderr=b''):
     if (status, stdout) != (case.status, case.stdout):
         raise ValueError(f'{key}/{case.name}: expected ({case.status}, {case.stdout[:400]!r}), '
-                         f'got ({status}, {stdout[:400]!r})')
+                         f'got ({status}, {stdout[:400]!r}), stderr={stderr[:400]!r}')
 
 
 def execute(dest, key, case, tools):
@@ -1017,7 +1065,7 @@ def execute(dest, key, case, tools):
         times.update(metrics)
     else:
         status, stdout = run.returncode, run.stdout
-    check_outcome(case, status, stdout, key)
+    check_outcome(case, status, stdout, key, run.stderr)
     result = {'status': status, 'stdout': case.stdout_record(stdout)}
     if case.stderr is not None:
         if run.stderr != case.stderr:
@@ -1030,7 +1078,21 @@ def execute(dest, key, case, tools):
     return result, times
 
 
-def validate_log_cli(dest, commands, sample):
+@contextmanager
+def validation_check(failures, location):
+    """Only validation collects independent failures. Timed runs always fail immediately."""
+    try:
+        yield
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        if failures is None:
+            raise
+        detail = str(error).removeprefix(location.partition('/')[2] + ': ')
+        message = f'{location}: {detail}'[:6000]
+        failures.append(message)
+        print(f'FAILED {message}', file=sys.stderr, flush=True)
+
+
+def validate_log_cli(dest, commands, sample, failures=None):
     """Check file selection and error exits outside the timed stdin runs."""
     path = 'service log.txt'
     cases = (
@@ -1044,19 +1106,20 @@ def validate_log_cli(dest, commands, sample):
         for key in commands:
             if key in WASM:
                 continue  # The Wasm driver supplies stdin only.
-            run = run_case([artifact(dest, key)], case, timeout=30)
-            check_outcome(case, run.returncode, run.stdout, key)
-            # Platform and language runtimes spell OS errors differently.
-            if case.name == 'missing-file':
-                valid = (run.stderr.startswith(b'log_summary: ') and
-                         bool(run.stderr.removeprefix(b'log_summary: ').strip()) and b'usage:' not in run.stderr)
-            elif case.name == 'usage':
-                valid = run.stderr.strip() == b'log_summary: usage: log_summary [FILE]'
-            else:
-                valid = not run.stderr
-            if not valid:
-                raise ValueError(f'{key}/{case.name}: unexpected stderr {run.stderr[:400]!r}')
-            results[key] = {'status': run.returncode, 'stderr': run.stderr.decode(errors='replace')}
+            with validation_check(failures, f'log-summary/{key}/{case.name}'):
+                run = run_case([artifact(dest, key)], case, timeout=30)
+                check_outcome(case, run.returncode, run.stdout, key, run.stderr)
+                # Platform and language runtimes spell OS errors differently.
+                if case.name == 'missing-file':
+                    valid = (run.stderr.startswith(b'log_summary: ') and
+                             bool(run.stderr.removeprefix(b'log_summary: ').strip()) and b'usage:' not in run.stderr)
+                elif case.name == 'usage':
+                    valid = run.stderr.strip() == b'log_summary: usage: log_summary [FILE]'
+                else:
+                    valid = not run.stderr
+                if not valid:
+                    raise ValueError(f'{key}/{case.name}: unexpected stderr {run.stderr[:400]!r}')
+                results[key] = {'status': run.returncode, 'stderr': run.stderr.decode(errors='replace')}
         checks[case.name] = {'input': case.metadata(), 'results': results}
     return checks
 
@@ -1122,7 +1185,7 @@ def runtimes(dest, cases, tools, samples, *, orders=None):
     runs of the same size and kind compete, in orders of each workload's own,
     and every runner gets an unmeasured run first.
     """
-    native = (*NATIVE, *(('zig',) if tools['zig'] else ()))
+    native = native_runners(tools)
     records = {case.name: {key: {} for key in (*native, *WASM)} for case in cases if case.name in SIZES}
     for case in cases:
         if case.name not in SIZES:
@@ -1155,18 +1218,31 @@ def build_times(workload, dest, tools, env, samples):
     for key, args in build_commands(workload, dest, tools).items():
         if key == 'unified-debug':
             continue
-        (dest / key).mkdir(parents=True, exist_ok=True)
-        results[key + '_full_command'] = measure(lambda: command(args, env=env), samples)
+        results[key + '_full_command'] = summarize(
+            [compile_program(workload, dest, key, args, env) for _ in range(samples)])
     return results
 
 
-def file_hashes(paths):
-    return {str(p.relative_to(ROOT)): digest(p.read_bytes()) for p in sorted(paths)}
+def file_hashes(paths, failures=None):
+    hashes = {}
+    for path in sorted(paths):
+        name = str(path.relative_to(ROOT))
+        with validation_check(failures, name):
+            hashes[name] = digest(path.read_bytes())
+    return hashes
 
 
 def system_info(tools):
     versions = {k: command([v, 'version' if k in {'go', 'zig'} else '--version']).stdout.decode().strip()
-                for k, v in tools.items() if v}
+                for k, v in tools.items() if v and k not in EXTRA_COMPILERS}
+    compiler_sha256 = {}
+    for key in EXTRA_COMPILERS:
+        if tools.get(key):
+            exe = tools[key]
+            with tempfile.TemporaryDirectory() as cwd:
+                versions[key] = command([exe, '--version'], cwd=cwd, env={**os.environ, **BLOOD_ENV}).stdout.decode().strip()
+            with Path(exe).open('rb') as binary:
+                compiler_sha256[key] = hashlib.file_digest(binary, 'sha256').hexdigest()
     cpu = platform.processor()
     cpuinfo = Path('/proc/cpuinfo')
     if cpuinfo.exists():
@@ -1174,6 +1250,7 @@ def system_info(tools):
                     if line.startswith('model name')), cpu)
     return {'platform': platform.platform(), 'cpu': cpu, 'python': sys.version, 'tools': tools,
             'versions': versions, 'node_flags': NODE_FLAGS, 'zig_available': bool(tools['zig']),
+            'compiler_sha256': compiler_sha256,
             'cpu_affinity': sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None,
             'git_head': command(['git', 'rev-parse', 'HEAD']).stdout.decode().strip()}
 
@@ -1212,8 +1289,14 @@ def select_workloads(requested, go):
     return tuple(WORKLOADS if requested is None else requested)
 
 
-def run(phase, dest, samples, workloads=None):
+def run(phase, dest, samples, workloads=None, *, blood=None, goose=None):
     tools = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
+    for key, path in (('blood', blood), ('goose', goose)):
+        if path is not None:
+            exe = Path(path).resolve()
+            if not exe.is_file() or not os.access(exe, os.X_OK):
+                raise RuntimeError(f'{key} compiler is not executable: {exe}')
+            tools[key] = str(exe)
     workloads = select_workloads(workloads, tools['go'])
     for k in ('clang', 'rustc', 'go', 'node'):
         if not tools[k]:
@@ -1222,10 +1305,7 @@ def run(phase, dest, samples, workloads=None):
     # `crank build`: about 0.7 s of 1.2 s. An installed compiler has its bytecode.
     from scripts.compile_bytecode import compile_bytecode
     compile_bytecode(ROOT)
-    env = {**os.environ, 'GOCACHE': str(dest / 'go-cache'), 'GOTOOLCHAIN': 'local',
-           'GOPROXY': 'off', 'GOWORK': 'off', 'GOFLAGS': '',
-           'ZIG_GLOBAL_CACHE_DIR': str(dest / 'zig-global-cache'),
-           'ZIG_LOCAL_CACHE_DIR': str(dest / 'zig-local-cache')}
+    env = build_env(dest)
     dest.mkdir(parents=True, exist_ok=True)
     inputs = {k: GENERATORS[k]() for k in workloads}
     sources = [source_path(k) for k in workloads]
@@ -1238,13 +1318,15 @@ def run(phase, dest, samples, workloads=None):
                 sources.append(app / file)
     sources += [ROOT / 'benchmarks/programs' / k / ('main.' + ext)
                 for k in workloads for ext in ('c', 'rs', 'go')]
-    if tools['zig']:
-        sources += [ROOT / 'benchmarks/programs' / k / 'main.zig' for k in workloads]
+    for key, files in (('zig', ('main.zig',)), ('blood', ('main.blood', 'package.blood')), ('goose', ('main.goose',))):
+        if tools.get(key):
+            sources.extend(ROOT / 'benchmarks/programs' / k / file for k in workloads for file in files)
     sources += [ROOT / 'crank.py', Path(__file__).resolve(), *(ROOT / 'crank_lang').rglob('*.py')]
     for folder, pattern in (('core', '*.crk'), ('base', '*.crk'), ('runtime/c', '*.h'), ('runtime/js', '*.mjs')):
         sources.extend((ROOT / folder).rglob(pattern))
     sources.append(ROOT / 'tools/bench/benchmark_programs_wasm.mjs')
-    hashes = file_hashes(sources)
+    failures = [] if phase == 'validate' else None
+    hashes = file_hashes(sources, failures)
     datasets = {k: {c.name: c.metadata() for c in cases} for k, cases in inputs.items()}
     manifest = dest / 'validation.json'
     if phase == 'validate':
@@ -1254,11 +1336,17 @@ def run(phase, dest, samples, workloads=None):
         for workload, cases in inputs.items():
             base = dest / workload
             commands = build_commands(workload, base, tools)
+            artifacts = {}
             for key, args in commands.items():
-                (base / key).mkdir(parents=True, exist_ok=True)
-                command(args, env=env)
-            checks = {case.name: {key: execute(base, key, case, tools)[0] for key in commands}
-                      for case in cases}
+                with validation_check(failures, f'{workload}/{key}/build'):
+                    compile_program(workload, base, key, args, env)
+                    artifacts.update(artifact_inventory(base, [key]))
+            checks = {case.name: {} for case in cases}
+            # Never launch a stale executable after its replacement failed to build.
+            for case in cases:
+                for key in artifacts:
+                    with validation_check(failures, f'{workload}/{key}/{case.name}'):
+                        checks[case.name][key] = execute(base, key, case, tools)[0]
             interpreter_checks = {}
             source = source_path(workload)
             for case in cases:
@@ -1267,17 +1355,26 @@ def run(phase, dest, samples, workloads=None):
                     args = [sys.executable, ROOT / 'crank', 'run', source, '--steps', steps]
                     if case.args:
                         args.append('--')
-                    result = run_case(args, case)
-                    check_outcome(case, result.returncode, result.stdout, 'interpreter')
-                    interpreter_checks[case.name] = {'status': result.returncode, 'stdout': case.stdout_record(result.stdout)}
-                    if case.final_files is not None:
-                        interpreter_checks[case.name]['final_files'] = check_files(case, result, 'interpreter')
+                    with validation_check(failures, f'{workload}/interpreter/{case.name}'):
+                        result = run_case(args, case)
+                        check_outcome(case, result.returncode, result.stdout, 'interpreter', result.stderr)
+                        checked = {'status': result.returncode, 'stdout': case.stdout_record(result.stdout)}
+                        if case.final_files is not None:
+                            checked['final_files'] = check_files(case, result, 'interpreter')
+                        interpreter_checks[case.name] = checked
             report['workloads'][workload] = {'commands': commands, 'checks': checks, 'interpreter': interpreter_checks,
-                                             'artifacts': artifact_inventory(base, commands)}
+                                             'artifacts': artifacts}
             if workload == 'log-summary':
                 sample = next(case for case in cases if case.name == 'medium')
-                report['workloads'][workload]['native_cli'] = validate_log_cli(base, commands, sample)
-            print(f'{workload}: {len(cases)*len(commands)} compiled and {len(interpreter_checks)} interpreter checks passed', flush=True)
+                report['workloads'][workload]['native_cli'] = validate_log_cli(base, artifacts, sample, failures)
+            passed = sum(map(len, checks.values()))
+            print(f'{workload}: {passed}/{len(cases)*len(commands)} compiled and '
+                  f'{len(interpreter_checks)} interpreter checks passed', flush=True)
+            if failures:
+                report['failures'] = failures
+                write_json(manifest, report)
+        if failures:
+            raise RuntimeError(f'{len(failures)} validation failures. See {manifest}')
         report['complete'] = True
         write_json(manifest, report)
         return
@@ -1285,9 +1382,14 @@ def run(phase, dest, samples, workloads=None):
     if not report['complete'] or report['source_sha256'] != hashes or report['inputs'] != datasets:
         raise ValueError('Inputs or sources changed; rerun validate')
     system = system_info(tools)
-    if system['versions'] != report['system']['versions']:
+    if (system['versions'] != report['system']['versions'] or
+            system['compiler_sha256'] != report['system']['compiler_sha256']):
         raise ValueError('Toolchain changed; rerun validate')
+    if set(report['workloads']) != set(workloads):
+        raise ValueError('Workloads changed; rerun validate')
     for workload, entry in report['workloads'].items():
+        if entry['commands'] != build_commands(workload, dest / workload, tools):
+            raise ValueError(f'{workload} build commands changed; rerun validate')
         current = artifact_inventory(dest / workload, entry['commands'])
         if current != entry['artifacts']:
             raise ValueError(f'{workload} artifact changed; rerun validate')
@@ -1297,10 +1399,10 @@ def run(phase, dest, samples, workloads=None):
     report['native_rounds'] = NATIVE_ROUNDS
     report['methodology'] = {
         'files': 'Fresh working directory per launch. Initial files restored before timing, final file digests checked afterwards.',
-        'cache_state': 'Validation precedes measurement. OS cache uncontrolled. Go and Zig use persistent per-output build caches. No cache eviction.',
+        'cache_state': 'Validation precedes measurement. OS cache uncontrolled. Go, Goose and Zig use persistent per-output build caches. No cache eviction.',
         'native': 'Fresh process per invocation; same input pipe and captured stdout/status. Includes startup, reading, computation, formatting, exit.',
         'wasm': 'Fresh Node process, module and instance. Input preloaded before compilation. Guest time includes synchronous host byte copies and formatting. First guest invocation on each instance.',
-        'build': 'First two in-process stages omit output writes. Direct artifact API starts at typed IR. Full commands include process startup and normal artifact writes; native Unified produces executable and shared library. Go/Zig cache hits may reuse compiled work.',
+        'build': 'Blood uses a fresh package directory per invocation, staged outside timing. First two in-process stages omit output writes. Direct artifact API starts at typed IR. Full commands include process startup and normal artifact writes; native Unified produces executable and shared library. Go/Goose/Zig cache hits may reuse compiled work.',
         'paired': f'Per-round ratios to native C or Clang Wasm, median and percentile 95% interval from {BOOTSTRAP} seeded bootstrap resamples of the rounds. Shared-runner estimates only.',
         'order': 'One size at a time, native and Wasm apart, after one unmeasured run per runner. A new seeded order each round; sample i of every runner is round i. Runtime samples finish before any timed build command.',
     }
@@ -1325,10 +1427,12 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, default=ROOT / 'outputs/program-benchmarks')
     parser.add_argument('--samples', type=int, choices=range(5, 8), default=5,
                         help='rounds of the Wasm runs and of the builds; NATIVE_ROUNDS holds the native ones')
+    parser.add_argument('--blood', type=Path, help='include the native Blood port using this compiler executable')
+    parser.add_argument('--goose', type=Path, help='include the native Goose port using this compiler executable')
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument('--workloads', nargs='+', choices=list(WORKLOADS),
+    selection.add_argument('--workloads', nargs='+', choices=list(ALL_WORKLOADS),
                            help='validate and measure must use the same selection')
-    selection.add_argument('--all-workloads', dest='workloads', action='store_const', const=tuple(WORKLOADS),
+    selection.add_argument('--all-workloads', dest='workloads', action='store_const', const=tuple(ALL_WORKLOADS),
                            help='require all workloads, including KV on a compatible host with Go 1.25+')
     opts = parser.parse_args()
-    run(opts.phase, opts.output.resolve(), opts.samples, opts.workloads)
+    run(opts.phase, opts.output.resolve(), opts.samples, opts.workloads, blood=opts.blood, goose=opts.goose)

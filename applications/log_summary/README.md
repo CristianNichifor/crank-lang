@@ -33,7 +33,7 @@ error and the status is 1. `crank run` takes the file after `--`:
 
 [`core:lines`](../../docs/reference/lines.md) reads lines from any `Source`.
 `entry.crk` parses one and `main.crk` adds up and prints. `oracle.py` is the Python reference model, and
-the [C, Rust, Go and Zig ports](../../benchmarks/programs/log-summary) implement
+the [C, Rust, Go, Zig, Blood and Goose ports](../../benchmarks/programs/log-summary) implement
 the same streaming contract.
 
 ## Competitor comparison

@@ -1,0 +1,82 @@
+// Aggregate raw key,decimal rows. A final LF is optional.
+namespace crank_group_by
+
+// The alphabet excludes zero, so packing up to eight bytes per word is
+// unambiguous and avoids allocating a string for every lookup.
+@derive(Copy, Eq, Hash)
+priv struct Key { first: u64, second: u64 }
+
+@derive(Copy)
+priv struct Group { count: u64, sum: u64 }
+
+priv fn key_byte(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+priv fn aggregate(data: [u8]) -> Option<(u64, u64, u64, u64, u64)> {
+    let groups = Map.new<Key, Group>()
+    let rows = 0u64
+    let total = 0u64
+    let top = 0u64
+    let squares = 0u64
+    let pos = 0u64
+    while pos < data.len {
+        let start = pos
+        let key = Key { first: 0u64, second: 0u64 }
+        while pos < data.len && data[pos] != 44u8 {
+            let b = data[pos]
+            if !key_byte(b) || pos - start >= 16u64 { return .None }
+            if pos - start < 8u64 {
+                key.first = (key.first << 8u64) | b.to_u64()
+            } else {
+                key.second = (key.second << 8u64) | b.to_u64()
+            }
+            pos += 1u64
+        }
+        if pos == start || pos == data.len { return .None }
+        pos += 1u64
+
+        let digits = pos
+        let value = 0u64
+        while pos < data.len && data[pos] != 10u8 {
+            let b = data[pos]
+            if b < 48u8 || b > 57u8 || pos - digits >= 10u64 { return .None }
+            value = value * 10u64 + (b - 48u8).to_u64()
+            pos += 1u64
+        }
+        if pos == digits || value > 4294967295u64 { return .None }
+        if pos < data.len { pos += 1u64 }
+
+        let group = groups.lookup(key) ?? Group { count: 0u64, sum: 0u64 }
+        group.count += 1u64
+        group.sum += value
+        rows += 1u64
+        total += value
+        if group.sum > top { top = group.sum }
+        // Increment the sum of squared counts by n^2 - (n-1)^2.
+        squares += 2u64 * group.count - 1u64
+        groups.insert(key, group)
+    }
+    .Some((rows, groups.len(), total, top, squares))
+}
+
+priv fn read_groups() -> Option<(u64, u64, u64, u64, u64)> needs { std.sys.Stdio } {
+    match (try std.sys.Stdio.read_all_bytes(67108864u64)).ok() {
+        .Some(data) => aggregate(data.view_of()),
+        .None => .None,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let (rows, groups, total, top, squares) = match read_groups() {
+            .Some(summary) => summary,
+            .None => {
+                let _ = try std.sys.Stdio.write_out("error\n")
+                return 1u8
+            },
+        }
+        let line = "rows $rows groups $groups total $total top $top squares $squares\n"
+        if (try std.sys.Stdio.write_out(line)).is_ok() { 0u8 } else { 1u8 }
+    }
+}

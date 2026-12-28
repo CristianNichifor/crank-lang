@@ -9,70 +9,57 @@ on:
     branches: [dev]
     paths:
       - .github/workflows/benchmark-competitors.yml
+      - scripts/ci_bootstrap.sh
+      - scripts/ci_reference_archives.sh
       - scripts/ci_competitor_ports.sh
       - scripts/ci_competitor_summary.py
+      - tools/bench/competitor_counts.py
+      - tools/bench/competitor_resources.py
+      - scripts/bench_cachegrind.py
+      - crank_lang/tooling/benchmark_rss.py
+      - crank_lang/tooling/benchmark_rss.c
+      - tests/test_competitor_counts*.py
+      - tests/test_competitor_resources*.py
       - tools/bench/benchmark_competitor_ports.py
+      - tools/bench/benchmark_programs.py
+      - tools/bench/benchmark_programs_wasm.mjs
+      - tools/bench/benchmark_programs_wasm.test.mjs
+      - tests/test_program_benchmarks.py
       - tests/test_competitor_ports.py
+      - tests/test_kv_effects.py
+      - tests/test_kv_benchmark.py
+      - runtime/js/wasm-node-files.mjs
+      - runtime/js/wasm-runtime.mjs
+      - examples/expression-evaluator.crk
+      - examples/packet-report.crk
+      - examples/word-count.crk
+      - benchmarks/programs/expressions/**
+      - benchmarks/programs/packets/**
+      - benchmarks/programs/nbody/**
+      - benchmarks/programs/binary-trees/**
+      - benchmarks/programs/word-count/**
+      - benchmarks/programs/json/**
+      - benchmarks/programs/sort/**
+      - benchmarks/programs/group-by/**
+      - benchmarks/programs/log-summary/**
+      - benchmarks/programs/config-check/**
+      - benchmarks/programs/kv/**
       - benchmarks/programs/hash-mix/**
       - benchmarks/programs/split-once/**
-      - benchmarks/programs/log-summary/**
-      - benchmarks/programs/kv/**
       - applications/kv/**/*.crk
       - applications/kv/oracle.py
       - applications/kv/crank.toml
       - applications/kv/crank.lock
-      - tests/test_kv_effects.py
-      - tests/test_kv_benchmark.py
-      - runtime/js/wasm-node-files.mjs
-      - tools/bench/benchmark_programs_wasm.test.mjs
-      - benchmarks/programs/config-check/**
-      - applications/config_check/*.crk
+      - applications/config_check/**/*.crk
       - applications/config_check/oracle.py
       - applications/config_check/crank.toml
-      - applications/log_summary/*.crk
+      - applications/log_summary/**/*.crk
       - applications/log_summary/oracle.py
-      - tools/bench/benchmark_programs.py
-      - tools/bench/benchmark_programs_wasm.mjs
-      - tests/test_program_benchmarks.py
 permissions: { contents: read }
 concurrency:
   group: benchmark-competitors-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  ports:
-    name: Blood and Goose native comparison (x64)
-    env:
-      BLOOD_TOOLCHAIN: local
-      BLOOD_TOOLCHAIN_AUTO: "0"
-      BLOOD_CALLS: "off"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
-        with:
-          python-version: '3.14.0'
-      - name: Install pinned Blood and Goose compilers
-        run: bash scripts/ci_competitor_ports.sh
-      - name: Check and compare hash-mix and split-once
-        run: |
-          out="$RUNNER_TEMP/ports"
-          mkdir -p "$out"
-          { git rev-parse HEAD; python --version; clang --version; uname -a; lscpu; } > "$out/host.txt"
-          status=0
-          python tools/bench/benchmark_competitor_ports.py --output "$out" --require-complete || status=$?
-          if [[ -f "$out/summary.md" ]]; then cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
-          exit "$status"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        if: ${{ !cancelled() }}
-        with:
-          name: native-ports-${{ github.run_id }}
-          overwrite: true
-          retention-days: 7
-          path: ${{ runner.temp }}/ports/
-          if-no-files-found: error
   programs:
     name: competitor programs (${{ matrix.group }}, x64)
     # Keep every engine, launch and timed build for one workload on one host.
@@ -89,9 +76,14 @@ jobs:
             workloads: packets binary-trees sort
           - group: logs
             workloads: word-count group-by log-summary
+          - group: ports
+            workloads: hash-mix split-once
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_TOOLCHAIN_AUTO: "0"
+      BLOOD_CALLS: "off"
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
@@ -112,7 +104,20 @@ jobs:
           key: compiler-archives-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_bootstrap.sh') }}
       - name: Install LLVM and pinned reference compilers
         run: bash scripts/ci_bootstrap.sh
+      - name: Restore pinned Blood and Goose archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/competitor-port-archives
+          key: compiler-ports-v1-${{ runner.os }}-x64-${{ hashFiles('scripts/ci_competitor_ports.sh') }}
+      - name: Install pinned Blood and Goose compilers
+        run: bash scripts/ci_competitor_ports.sh
+      - name: Install Cachegrind when available
+        run: |
+          if ! sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=3 install --no-install-recommends -y valgrind; then
+            echo "::warning::Valgrind installation failed. Record unavailable counts if the tool is missing."
+          fi
       - name: Validate and measure the group serially
+        id: paired
         timeout-minutes: 60
         env:
           WORKLOADS: ${{ matrix.workloads }}
@@ -120,11 +125,12 @@ jobs:
           out="$RUNNER_TEMP/bench"
           mkdir -p "$out"
           { git rev-parse HEAD; python --version; clang --version; uname -a; lscpu; } > "$out/host.txt"
+          { valgrind --version || echo "Valgrind unavailable"; } >> "$out/host.txt"
           read -r -a workloads <<< "$WORKLOADS"
           node --test tools/bench/benchmark_programs_wasm.test.mjs
           zig version
-          python tools/bench/benchmark_programs.py validate --workloads "${workloads[@]}" --output "$out/programs"
-          python tools/bench/benchmark_programs.py measure --workloads "${workloads[@]}" --output "$out/programs" --samples 5
+          python tools/bench/benchmark_programs.py validate --workloads "${workloads[@]}" --output "$out/programs" --blood "$CRANK_BLOOD" --goose "$CRANK_GOOSE"
+          python tools/bench/benchmark_programs.py measure --workloads "${workloads[@]}" --output "$out/programs" --blood "$CRANK_BLOOD" --goose "$CRANK_GOOSE" --samples 5
       - name: Config arena
         if: ${{ !cancelled() && matrix.group == 'config' && github.event_name != 'pull_request' }}
         timeout-minutes: 12
@@ -133,6 +139,13 @@ jobs:
         if: ${{ !cancelled() && matrix.group == 'config' && github.event_name != 'pull_request' }}
         timeout-minutes: 14
         run: python scripts/ci_zig_build_times.py --output "$RUNNER_TEMP/bench/zig" --cold-samples 1 --warm-samples 2
+      - name: Collect native resource samples and Cachegrind counts after timing
+        if: ${{ !cancelled() && steps.paired.outcome == 'success' }}
+        timeout-minutes: 28
+        run: |
+          out="$RUNNER_TEMP/bench"
+          python -m tools.bench.competitor_counts "$out/programs" --output-dir "$out/native-metrics" \
+            --resources --require-seven --resource-samples 3 --size medium --samples 1 --timeout 60
       - name: Keep raw group reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -145,12 +158,14 @@ jobs:
           path: |
             ${{ runner.temp }}/bench/host.txt
             ${{ runner.temp }}/bench/programs/*.json
+            ${{ runner.temp }}/bench/native-metrics/metrics.json
+            ${{ runner.temp }}/bench/native-metrics/summary.md
             ${{ runner.temp }}/bench/arena/*.json
             ${{ runner.temp }}/bench/arena/report.md
             ${{ runner.temp }}/bench/zig/zig-build-times.*
   bench:
     name: competitor benchmarks (x64)
-    needs: [ports, programs]
+    needs: [programs]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -165,16 +180,10 @@ jobs:
         with:
           pattern: benchmark-programs-*
           path: ${{ runner.temp }}/groups
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        if: ${{ !cancelled() }}
-        with:
-          name: native-ports-${{ github.run_id }}
-          path: ${{ runner.temp }}/groups/ports
       - name: Verify the full matrix and report each host separately
         if: ${{ !cancelled() }}
         env:
           PROGRAMS_RESULT: ${{ needs.programs.result }}
-          PORTS_RESULT: ${{ needs.ports.result }}
         run: |
           groups="$RUNNER_TEMP/groups"
           mkdir -p "$groups"
@@ -188,8 +197,20 @@ jobs:
           status=0
           python scripts/ci_competitor_summary.py --commit "$GITHUB_SHA" --require-complete \
             --program-groups "$groups" "${extra[@]}" --output "$groups/summary.md" || status=$?
-          if [[ -f "$groups/summary.md" ]]; then cat "$groups/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
-          [[ "$PROGRAMS_RESULT" == success && "$PORTS_RESULT" == success ]] || exit 1
+          for directory in "$groups"/*; do
+            [[ -d "$directory" ]] || continue
+            group="${directory##*/}"
+            metrics="$directory/native-metrics"
+            printf '\n# Native metrics on the %s host\n\n' "$group" >> "$groups/summary.md"
+            if [[ -s "$metrics/metrics.json" && -s "$metrics/summary.md" ]]; then
+              cat "$metrics/summary.md" >> "$groups/summary.md"
+            else
+              echo "Unavailable because the group did not publish both metric reports. See the group log." >> "$groups/summary.md"
+              status=1
+            fi
+          done
+          cat "$groups/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$PROGRAMS_RESULT" == success ]] || exit 1
           exit "$status"
       - name: Upload summary and all raw reports
         if: ${{ !cancelled() }}

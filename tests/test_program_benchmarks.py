@@ -15,6 +15,15 @@ from tools.bench.benchmark_programs import (Case, binary_trees_output, check_out
                                 packet_case, packets, summarize, word_count_case)
 
 
+# Pin the intended workload partitions independently of the workflow and merger.
+GROUPS = {'kv': ('kv', 'expressions'), 'config': ('json', 'config-check', 'nbody'),
+          'trees': ('packets', 'binary-trees', 'sort'), 'logs': ('word-count', 'group-by', 'log-summary'),
+          'ports': ('hash-mix', 'split-once')}
+NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig', 'blood', 'goose')
+WASM = ('clang-wasm', 'direct-wasm')
+ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
+
+
 def expression_value(node):
     if isinstance(node, ast.Constant):
         return node.value
@@ -119,6 +128,54 @@ class ProgramBenchmarkTests(unittest.TestCase):
                     self.assertEqual(bench.select_workloads(['kv'], 'go'), ('kv',))
                     errors.write.assert_not_called()
 
+    def test_all_programs_use_the_selected_compilers_and_artifact_paths(self):
+        bench = benchmark_programs
+        tools = {name: 'pinned-' + name for name in ('clang', 'rustc', 'go', 'zig', 'blood', 'goose')}
+        self.assertEqual(tuple(bench.native_runners(tools)), NATIVE)
+        for name in bench.ALL_WORKLOADS:
+            with self.subTest(name=name):
+                dest = Path('results').resolve() / name
+                commands = bench.build_commands(name, dest, tools)
+                self.assertCountEqual(commands, (*NATIVE, *WASM, 'unified-debug'))
+                self.assertIn('--release', commands['blood'])
+                self.assertIn('crank_' + name.replace('-', '_') + '.main', commands['blood'])
+                self.assertIn(str(bench.ROOT / 'benchmarks/programs' / name / 'main.goose'), commands['goose'])
+                self.assertIn(tools['clang'], commands['goose'])
+                for key in ('blood', 'goose'):
+                    args = commands[key]
+                    self.assertEqual(args[0], tools[key])
+                    self.assertEqual(args[args.index('-o') + 1], str(bench.artifact(dest, key)))
+
+    def test_blood_packages_are_private_to_each_build(self):
+        bench = benchmark_programs
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            env = bench.build_env(dest)
+            self.assertEqual((env['BLOOD_TOOLCHAIN'], env['BLOOD_TOOLCHAIN_AUTO'], env['BLOOD_CALLS']),
+                             ('local', '0', 'off'))
+            source = bench.ROOT / 'benchmarks/programs/hash-mix'
+            for _ in range(2):
+                with bench.prepare_build('hash-mix', dest, 'blood') as cwd:
+                    self.assertTrue(cwd.is_relative_to(dest))
+                    for file in ('main.blood', 'package.blood'):
+                        self.assertEqual((cwd / file).read_bytes(), (source / file).read_bytes())
+                    self.assertFalse((cwd / 'cache').exists())
+                    (cwd / 'cache').touch()
+                self.assertFalse(cwd.exists())
+
+    def test_compiler_fingerprints_use_the_selected_binaries(self):
+        bench = benchmark_programs
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(bench, 'command') as command:
+            command.return_value.stdout = b'fixed version'
+            tools = {'zig': None}
+            for key in ('blood', 'goose'):
+                path = Path(tmp) / key
+                path.write_bytes(key.encode())
+                tools[key] = str(path)
+            info = bench.system_info(tools)
+            self.assertEqual(info['compiler_sha256'], {key: bench.digest(key.encode()) for key in ('blood', 'goose')})
+            self.assertEqual(info['versions'], {'blood': 'fixed version', 'goose': 'fixed version'})
+
     def test_application_competitor_commands(self):
         bench = benchmark_programs
         tools = {name: name for name in ('clang', 'rustc', 'go', 'zig')}
@@ -171,7 +228,7 @@ class ProgramBenchmarkTests(unittest.TestCase):
         expected = {'bytes': len(data) + 1, 'sha256': bench.digest(data + b'\n')}
         metadata = case.metadata()
         self.assertEqual(metadata['expected_stdout'], expected)
-        reply = mock.Mock(returncode=0, stdout=case.stdout, final_files=metadata['expected_final_files'], process_ms=1)
+        reply = mock.Mock(returncode=0, stdout=case.stdout, stderr=b'', final_files=metadata['expected_final_files'], process_ms=1)
         with mock.patch.object(bench, 'run_case', return_value=reply):
             result, _ = bench.execute(Path('out'), 'go', case, {})
             self.assertEqual(result['stdout'], expected)
@@ -231,7 +288,7 @@ class ProgramBenchmarkTests(unittest.TestCase):
         self.assertEqual(limit.metadata()['expected_stderr'], 'config_check: input is larger than 4 MiB\n')
         native = mock.Mock(returncode=1, stdout=case.stdout, stderr=b'')
         with mock.patch.object(bench, 'run_case', return_value=native):
-            for key in (*bench.NATIVE, 'zig', 'unified-debug'):
+            for key in (*NATIVE, 'unified-debug'):
                 result, _ = bench.execute(Path('out'), key, case, {})
                 self.assertEqual(result['stderr'], '')
             native.stderr = b'unexpected extra output'
@@ -287,7 +344,8 @@ class ProgramBenchmarkTests(unittest.TestCase):
                 check_outcome(case, status, output, 'test')
         self.assertEqual(summarize([5, 1, 2]), {'median_ms': 2, 'samples_ms': [5, 1, 2]})
 
-    def timed_runs(self, workload, zig='zig'):
+    def timed_runs(self, workload, optional=('zig', 'blood', 'goose')):
+        tools = {key: key if key in optional else None for key in ('zig', 'blood', 'goose')}
         runs = []
         def execute(dest, key, case, tools):
             runs.append((case.name, key))
@@ -295,18 +353,18 @@ class ProgramBenchmarkTests(unittest.TestCase):
         cases = [Case(name, b'', b'') for name in ('empty', 'small', 'medium', 'large')]
         orders = {}
         with mock.patch.object(benchmark_programs, 'execute', execute):
-            result = benchmark_programs.runtimes(Path(workload), cases, {'zig': zig}, 5, orders=orders)
+            result = benchmark_programs.runtimes(Path(workload), cases, tools, 5, orders=orders)
         for size in benchmark_programs.SIZES:
-            for group, keys in [('native', benchmark_programs.NATIVE), ('wasm', benchmark_programs.WASM)]:
-                sample_order = [key for name, key in runs if name == size and (key in keys or group == 'native' and key == 'zig')]
+            for group, keys in [('native', NATIVE), ('wasm', benchmark_programs.WASM)]:
+                sample_order = [key for name, key in runs if name == size and key in keys]
                 rounds = orders[size][group]
                 self.assertEqual(sample_order[len(rounds[0]):], [key for row in rounds for key in row])
         return runs, result
 
     def test_timed_runs_never_mix_sizes_or_kinds(self):
-        for zig in ('zig', None):
-            native = {*benchmark_programs.NATIVE, *(['zig'] if zig else [])}
-            runs, result = self.timed_runs('json', zig)
+        for optional in ((), ('zig',), ('blood',), ('goose',), ('zig', 'blood', 'goose')):
+            native = {*benchmark_programs.NATIVE, *optional}
+            runs, result = self.timed_runs('json', optional)
             start = 0
             for size in benchmark_programs.SIZES:
                 for runners, rounds in ((native, benchmark_programs.NATIVE_ROUNDS[size]), ({*benchmark_programs.WASM}, 5)):
@@ -358,10 +416,10 @@ class CompetitorReport(unittest.TestCase):
     def setUp(self):
         bench = benchmark_programs
         self.report = {'complete': True, 'native_rounds': bench.NATIVE_ROUNDS, 'samples': 5, 'workloads': {}}
-        for name in bench.WORKLOADS:
+        for name in bench.ALL_WORKLOADS:
             runtime = {}
             for size, rounds in bench.NATIVE_ROUNDS.items():
-                cells = {key: {'process_ms': summarize([2.0] * rounds)} for key in (*bench.NATIVE, 'zig')}
+                cells = {key: {'process_ms': summarize([2.0] * rounds)} for key in NATIVE}
                 cells.update({key: {'guest_ms': summarize([1.0] * 5)} for key in bench.WASM})
                 runtime[size] = cells
             self.report['workloads'][name] = {'runtime': runtime, 'build': {}}
@@ -372,8 +430,13 @@ class CompetitorReport(unittest.TestCase):
         self.report['inputs'] = {'config-check': {name: case.metadata() for name in names}}
         self.report['workloads']['config-check']['checks'] = {
             name: {key: {'status': case.status, 'stdout': case.stdout.decode(), 'stderr': '', 'consumed_bytes': 1}
-                   for key in (*bench.NATIVE, 'unified-debug', 'zig', *bench.WASM)} for name in names
+                   for key in (*NATIVE, 'unified-debug', *bench.WASM)} for name in names
         }
+
+        for name, required in competitor_summary.PORT_CASES.items():
+            inputs = {case: Case(case, b'x', b'ok').metadata() for case in required}
+            self.report['inputs'][name] = inputs
+            self.report['workloads'][name].update(validation_entry(inputs, (*NATIVE, *WASM, 'unified-debug')))
 
         # Exercise the report contract without generating million-line timing inputs.
         cases = [bench.kv_case(name, {}, b'set a 1\nget a\n') for name in (*bench.SIZES, 'longest-value')]
@@ -389,7 +452,7 @@ class CompetitorReport(unittest.TestCase):
         self.report['workloads']['kv']['checks'] = {
             case.name: {key: {'status': case.status, 'stdout': {'bytes': len(case.stdout), 'sha256': bench.digest(case.stdout)},
                               'final_files': case.metadata()['expected_final_files'], 'consumed_bytes': len(case.data)}
-                        for key in (*bench.NATIVE, 'unified-debug', 'zig', *bench.WASM)} for case in cases
+                        for key in (*NATIVE, 'unified-debug', *bench.WASM)} for case in cases
         }
 
 
@@ -399,6 +462,8 @@ class CompetitorCoverageTests(CompetitorReport):
         for name, key, change in (
                 ('medium', 'unified-release', {'stdout': 'wrong'}),
                 ('missing', 'unified-debug', {'status': 0}),
+                ('bad-line', 'blood', {'final_files': {}}),
+                ('list', 'goose', {'stdout': 'wrong'}),
                 ('bad-line', 'rust', {'final_files': {}}),
                 ('empty', 'zig', {'final_files': {'s.kv': '0' * 64}}),
                 ('no-store', 'go', {'final_files': {'s.kv': '0' * 64}}),
@@ -458,21 +523,24 @@ class CompetitorCoverageTests(CompetitorReport):
             competitor_summary.require_complete(self.report)
 
     def test_strict_program_matrix(self):
-        self.assertEqual(len(self.report['workloads']), 11)
+        self.assertEqual(len(self.report['workloads']), 13)
         self.assertIn('kv', competitor_summary.PR_PROGRAMS)
         competitor_summary.require_complete(self.report)
         del self.report['workloads']['binary-trees']
         del self.report['workloads']['sort']['runtime']['medium']
         cells = self.report['workloads']['log-summary']['runtime']['large']
         del cells['zig']
+        del cells['blood']
+        del self.report['workloads']['hash-mix']['runtime']['medium']['goose']
         cells['direct-wasm'] = {'process_ms': summarize([1.0] * 5)}
         cells['rust']['process_ms']['samples_ms'].pop()
         cells['c']['process_ms']['samples_ms'][0] = float('nan')
         with self.assertRaises(ValueError) as caught:
             competitor_summary.require_complete(self.report)
         message = str(caught.exception)
-        self.assertIn('32 missing or invalid measurements', message)
+        self.assertIn('42 missing or invalid measurements', message)
         for label in ('binary-trees/small/go', 'sort/medium/c', 'log-summary/large/zig',
+                      'log-summary/large/blood', 'hash-mix/medium/goose',
                       'log-summary/large/direct-wasm/guest_ms', 'log-summary/large/rust', 'log-summary/large/c'):
             self.assertIn(label, message)
 
@@ -490,7 +558,7 @@ class CompetitorCoverageTests(CompetitorReport):
             with mock.patch('sys.argv', argv):
                 competitor_summary.main()
             self.assertIn('Blood and Goose', out.read_text())
-            self.assertIn('unmeasured', out.read_text())
+            self.assertNotIn('| sort | large |', out.read_text())
             with mock.patch('sys.argv', argv + ['--require-complete']):
                 with self.assertRaisesRegex(SystemExit, 'sort/large/c'):
                     competitor_summary.main()
@@ -498,15 +566,6 @@ class CompetitorCoverageTests(CompetitorReport):
                 source.unlink()
                 with self.assertRaisesRegex(SystemExit, 'Missing programs report'):
                     competitor_summary.main()
-
-
-# Pin the intended workload partitions independently of the workflow and merger.
-GROUPS = {'kv': ('kv', 'expressions'), 'config': ('json', 'config-check', 'nbody'),
-          'trees': ('packets', 'binary-trees', 'sort'), 'logs': ('word-count', 'group-by', 'log-summary')}
-NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig')
-WASM = ('clang-wasm', 'direct-wasm')
-PORTS = ('unified-release', 'c', 'blood', 'goose')
-ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 
 
 def validation_entry(inputs, runners):
@@ -537,6 +596,7 @@ def measured_entry(entry):
             paired[size][key] = {'reference': reference, 'metric': metric, 'ratios': [ratio] * count,
                                  'median_ratio': ratio, 'interval95': [ratio, ratio]}
     return {**entry, 'orders': orders, 'paired': paired, 'runtime': runtime,
+            'build_commands': {key: [key, 'build'] for key in (*NATIVE, *WASM)},
             'build': {key + '_full_command': summarize([1] * 5) for key in (*NATIVE, *WASM)}}
 
 
@@ -554,7 +614,9 @@ class CompetitorGroupTests(CompetitorReport):
         self.enterContext(mock.patch.object(competitor_summary, 'oracle_inputs',
                                             side_effect=lambda name: (self.inputs[name], self.interpreted.get(name, {}))))
         for group, names in GROUPS.items():
-            system = {'git_head': self.commit, 'cpu': f'cpu-{group}', 'versions': {'clang': 'clang 22'}}
+            system = {'git_head': self.commit, 'cpu': f'cpu-{group}',
+                      'versions': {'clang': 'clang 22', 'blood': '1', 'goose': '2'},
+                      'compiler_sha256': {'blood': 'b' * 64, 'goose': 'c' * 64}}
             workloads = {}
             for name in names:
                 workloads[name] = {**validation_entry(self.inputs[name], (*NATIVE, *WASM, 'unified-debug')),
@@ -571,15 +633,6 @@ class CompetitorGroupTests(CompetitorReport):
             dest.mkdir(parents=True)
             (dest / 'validation.json').write_text(json.dumps(valid))
             (dest / 'report.json').write_text(json.dumps(measured))
-
-        ports = {}
-        for name, cases in competitor_summary.PORT_CASES.items():
-            self.inputs[name] = inputs = {case: Case(case, b'x', b'ok').metadata() for case in cases}
-            ports[name] = {**validation_entry(inputs, PORTS), 'inputs': inputs,
-                           'runtime': {size: {key: summarize([2] * rounds) for key in PORTS} for size, rounds in ROUNDS.items()}}
-        (self.root / 'ports').mkdir()
-        (self.root / 'ports/report.json').write_text(json.dumps({'commit': self.commit, 'machine': 'x86_64', 'workloads': ports}))
-        for group in (*GROUPS, 'ports'):
             (self.root / group / 'host.txt').write_text(f'{self.commit}\nModel name: cpu-{group}\n')
 
     def summary(self):
@@ -595,14 +648,13 @@ class CompetitorGroupTests(CompetitorReport):
             self.assertIn(f'cpu-{group}', summary)
             for name in names:
                 self.assertIn(f'| {name} | large |', summary)
-        self.assertIn('cpu-ports', summary)
-        self.assertIn('## Native hash-mix', summary)
-        self.assertIn('## Native split-once', summary)
+        self.assertIn('Verified 351 program timings', summary)
+        self.assertIn('Crank, C, Rust, Go, Zig, Blood and Goose', summary)
         self.assertIn('2.000–2.000', summary)
         self.assertIn('3.000–3.000', summary)
 
     def test_missing_group_and_wrong_commit_block_the_summary(self):
-        for relative in ('config/programs/validation.json', 'trees/programs/report.json', 'ports/report.json'):
+        for relative in ('config/programs/validation.json', 'trees/programs/report.json', 'ports/programs/report.json'):
             path = self.root / relative
             content = path.read_bytes()
             path.unlink()
@@ -656,7 +708,29 @@ class CompetitorGroupTests(CompetitorReport):
         self.reject_change(path, ('source_sha256', 'crank.py'), 'b' * 64)
         self.reject_change('logs/programs/validation.json', ('complete',), False)
         self.reject_change('kv/programs/validation.json', ('workloads', 'kv', 'artifacts', 'rust', 'sha256'), 'b' * 64)
-        self.reject_change('ports/report.json', ('commit',), '0' * 40)
+        self.reject_change('ports/programs/report.json', ('system', 'git_head'), '0' * 40)
+
+    def test_even_locally_consistent_compilers_must_match_other_hosts(self):
+        for path in (self.root / 'ports/programs').glob('*.json'):
+            report = json.loads(path.read_text())
+            for field in ('system', 'measurement_system'):
+                if field in report:
+                    report[field]['compiler_sha256']['goose'] = 'e' * 64
+            path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(SystemExit, 'compiler fingerprints differ'):
+            self.summary()
+
+    def test_compiler_identity_and_port_metrics_are_mandatory(self):
+        path = 'ports/programs/report.json'
+        for key in ('blood', 'goose'):
+            self.reject_change(path, ('measurement_system', 'compiler_sha256', key), 'a' * 64)
+            self.reject_change(path, ('measurement_system', 'versions', key), 'changed')
+            workload = ('workloads', 'hash-mix')
+            self.reject_change(path, (*workload, 'build_commands', key), [])
+            self.reject_change(path, (*workload, 'build', key + '_full_command'), {})
+            self.reject_change(path, (*workload, 'paired', 'medium', key, 'reference'), 'clang-wasm')
+        self.reject_change(path, ('workloads', 'split-once', 'orders', 'large', 'native', 0), list(NATIVE[:5]))
+        self.reject_change(path, ('workloads', 'hash-mix', 'runtime', 'small', 'direct-wasm'), {})
 
     def test_indivisible_rounds_and_retained_oracle_gates(self):
         path = 'config/programs/report.json'
@@ -671,46 +745,73 @@ class CompetitorGroupTests(CompetitorReport):
         self.reject_change(path, (*key, 'build', 'go_full_command', 'samples_ms'), [1] * 4)
         self.reject_change(path, ('workloads', 'config-check', 'checks', 'columns', 'clang-wasm', 'consumed_bytes'), 0)
         self.reject_change('kv/programs/report.json', ('workloads', 'kv', 'checks', 'empty', 'go', 'final_files'), {})
-        self.reject_change('ports/report.json', ('workloads', 'split-once', 'checks', 'edges', 'blood', 'status'), 1)
+        self.reject_change('ports/programs/report.json', ('workloads', 'split-once', 'checks', 'edges', 'blood', 'status'), 1)
 
 
 class CompetitorWorkflowTests(unittest.TestCase):
     workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/benchmark-competitors.yml').read_text(encoding='utf-8')
 
+    def test_all_program_sources_trigger_the_competitor_workflow(self):
+        paths = self.workflow.split('  pull_request:')[1].split('permissions:')[0].splitlines()
+        for names in GROUPS.values():
+            for name in names:
+                self.assertIn(f'      - benchmarks/programs/{name}/**', paths)
+        for name in ('expression-evaluator', 'packet-report', 'word-count'):
+            self.assertIn(f'      - examples/{name}.crk', paths)
+
     def test_matrix_partitions_workloads_without_splitting_engines(self):
         programs = self.workflow.split('\n  programs:\n')[1].split('\n  bench:\n')[0]
         rows = re.findall(r'(?m)^ +- group: (\S+)\n +workloads: (.+)$', programs)
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 5)
         matrix = {key: tuple(value.split()) for key, value in rows}
         self.assertEqual(matrix, GROUPS)
         self.assertEqual(matrix, competitor_summary.PROGRAM_GROUPS)
-        self.assertCountEqual([name for names in matrix.values() for name in names], benchmark_programs.WORKLOADS)
+        self.assertCountEqual([name for names in matrix.values() for name in names], benchmark_programs.ALL_WORKLOADS)
         self.assertEqual(benchmark_programs.NATIVE_ROUNDS, ROUNDS)
         self.assertEqual(competitor_summary.PR_NATIVE_ROUNDS, ROUNDS)
         self.assertEqual(competitor_summary.PR_WASM_ROUNDS, 5)
         self.assertIn('fail-fast: false', programs)
+        self.assertIn('run: bash scripts/ci_competitor_ports.sh', programs)
+        for setting in ('BLOOD_TOOLCHAIN: local', 'BLOOD_TOOLCHAIN_AUTO: "0"', 'BLOOD_CALLS: "off"'):
+            self.assertIn(setting, programs)
         self.assertIn('WORKLOADS: ${{ matrix.workloads }}', programs)
         self.assertIn('read -r -a workloads <<< "$WORKLOADS"', programs)
         commands = re.findall(r'(?m)^ +python tools/bench/benchmark_programs.py (.+)$', programs)
         selection = '--workloads "${workloads[@]}" --output "$out/programs"'
+        selection += ' --blood "$CRANK_BLOOD" --goose "$CRANK_GOOSE"'
         self.assertEqual(commands, [f'validate {selection}', f'measure {selection} --samples 5'])
         self.assertIn('node --test tools/bench/benchmark_programs_wasm.test.mjs', programs)
         self.assertIn('name: benchmark-programs-${{ matrix.group }}', programs)
         self.assertIn('/bench/host.txt', programs)
         self.assertIn('/bench/programs/*.json', programs)
 
-    def test_aggregate_requires_both_upstream_jobs_and_preserves_artifacts(self):
-        ports = self.workflow.split('\n  ports:\n')[1].split('\n  programs:\n')[0]
-        self.assertIn('benchmark_competitor_ports.py --output "$out" --require-complete', ports)
+    def test_native_metrics_follow_timing_on_the_same_host(self):
+        programs, aggregate = self.workflow.split('\n  bench:\n')
+        for path in ('tools/bench/competitor_counts.py', 'tools/bench/competitor_resources.py',
+                     'crank_lang/tooling/benchmark_rss.c', 'crank_lang/tooling/benchmark_rss.py'):
+            self.assertIn('      - ' + path, programs)
+        self.assertIn('install --no-install-recommends -y valgrind', programs)
+        self.assertIn('valgrind --version', programs)
+        steps = ('benchmark_programs.py measure', "steps.paired.outcome == 'success'",
+                 'python -m tools.bench.competitor_counts "$out/programs" --output-dir "$out/native-metrics"',
+                 '--resources --require-seven --resource-samples 3 --size medium --samples 1 --timeout 60',
+                 'name: benchmark-programs-${{ matrix.group }}')
+        positions = [programs.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        for report in ('metrics.json', 'summary.md'):
+            self.assertIn('/bench/native-metrics/' + report, programs)
+            self.assertIn('-s "$metrics/' + report + '"', aggregate)
+        self.assertIn('cat "$metrics/summary.md" >> "$groups/summary.md"', aggregate)
+
+    def test_aggregate_requires_every_group_and_preserves_artifacts(self):
+        self.assertNotIn('python tools/bench/benchmark_competitor_ports.py', self.workflow)
         aggregate = self.workflow.split('\n  bench:\n')[1]
-        self.assertIn('needs: [ports, programs]', aggregate)
+        self.assertIn('needs: [programs]', aggregate)
         self.assertIn('pattern: benchmark-programs-*', aggregate)
         self.assertNotIn('merge-multiple: true', aggregate)
-        self.assertIn('path: ${{ runner.temp }}/groups/ports', aggregate)
         self.assertIn('ci_competitor_summary.py --commit "$GITHUB_SHA" --require-complete', aggregate)
         self.assertIn('--program-groups "$groups"', aggregate)
         self.assertIn('PROGRAMS_RESULT: ${{ needs.programs.result }}', aggregate)
-        self.assertIn('PORTS_RESULT: ${{ needs.ports.result }}', aggregate)
-        self.assertIn('[[ "$PROGRAMS_RESULT" == success && "$PORTS_RESULT" == success ]] || exit 1', aggregate)
+        self.assertIn('[[ "$PROGRAMS_RESULT" == success ]] || exit 1', aggregate)
         self.assertIn('exit "$status"', aggregate)
         self.assertIn('path: ${{ runner.temp }}/groups/', aggregate)

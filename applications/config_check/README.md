@@ -132,7 +132,7 @@ python3 -m unittest tests.test_config_check
 ## Competitor comparison
 
 The [competitor workflow](../../.github/workflows/benchmark-competitors.yml)
-runs the [C, Rust, Go and Zig ports](../../benchmarks/programs/config-check)
+runs the [C, Rust, Go, Zig, Blood and Goose ports](../../benchmarks/programs/config-check)
 against the same [Python oracle](oracle.py) as Crank. These ports implement
 stdin with ordinary text diagnostics. File arguments, help and JSON Lines
 are separate Crank application features.

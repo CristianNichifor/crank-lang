@@ -1,0 +1,7 @@
+Package {
+    name: "crank_kv"
+    src: "."
+    entry: "crank_kv.main"
+    caps: [.Env, .Stdio]
+    ffi: Ffi { symbols: ["open", "read", "close", "fsync", "unlink", "rename", "fchmod", "fstat"] }
+}

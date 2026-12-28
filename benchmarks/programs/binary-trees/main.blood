@@ -1,0 +1,102 @@
+namespace crank_binary_trees
+
+priv fn parse_count(data: [u8]) -> Option<u32> {
+    let size: u64 = data.len
+    if size > 0u64 && data[size - 1u64] == 10u8 { size -= 1u64 }
+    if size == 0u64 || size > 2u64 { return .None }
+
+    let count: u32 = 0u32
+    for i in 0u64..size {
+        let digit: u8 = data[i]
+        if digit < 48u8 || digit > 57u8 { return .None }
+        count = count * 10u32 + (digit - 48u8).to_u32()
+    }
+    if count < 4u32 || count > 20u32 { .None } else { .Some(count) }
+}
+
+priv fn read_count() -> Option<u32> needs { std.sys.Stdio } {
+    match (try std.sys.Stdio.read_all_bytes(3u64)).ok() {
+        .Some(data) => parse_count(data.view_of()),
+        .None => .None,
+    }
+}
+
+// One preallocated arena per tree, in preorder. Zero denotes a missing child.
+@derive(Copy)
+priv struct Node { left: u32, right: u32 }
+
+priv fn build(mut nodes: Vec<Node>, depth: u32) -> u32 {
+    let index = nodes.len()
+    nodes.push(Node { left: 0u32, right: 0u32 })
+    if depth > 0u32 {
+        let left = build(mut nodes, depth - 1u32)
+        let right = build(mut nodes, depth - 1u32)
+        nodes[index] = Node { left, right }
+    }
+    index.to_u32()
+}
+
+priv fn check(nodes: [Node], index: u32) -> u64 {
+    let node = nodes[index.to_u64()]
+    if node.left == 0u32 { return 1u64 }
+    1u64 + check(nodes, node.left) + check(nodes, node.right)
+}
+
+priv fn make_tree(depth: u32) -> Vec<Node> {
+    let capacity = (1u64 << (depth + 1u32).to_u64()) - 1u64
+    let nodes = Vec.with_capacity<Node>(capacity)
+    let _ = build(mut nodes, depth)
+    move nodes
+}
+
+priv fn tree_check(depth: u32) -> u64 {
+    let nodes = make_tree(depth)
+    check(nodes.view_of(), 0u32)
+}
+
+priv fn report(n: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    let stretch = tree_check(n + 1u32)
+    out.push_str("stretch tree of depth ")
+    out.push_u64((n + 1u32).to_u64())
+    out.push_str(" check ")
+    out.push_u64(stretch)
+    out.push_byte(10u8)
+
+    let long_lived = make_tree(n)
+    let depth = 4u32
+    while depth <= n {
+        let iterations = 1u32 << (n - depth + 4u32)
+        let total = 0u64
+        for i in 0u32..iterations {
+            total += tree_check(depth)
+        }
+        out.push_u64(iterations.to_u64())
+        out.push_str(" trees of depth ")
+        out.push_u64(depth.to_u64())
+        out.push_str(" check ")
+        out.push_u64(total)
+        out.push_byte(10u8)
+        depth += 2u32
+    }
+    out.push_str("long lived tree of depth ")
+    out.push_u64(n.to_u64())
+    out.push_str(" check ")
+    out.push_u64(check(long_lived.view_of(), 0u32))
+    out.push_byte(10u8)
+    move out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let depth = match read_count() {
+            .Some(value) => value,
+            .None => {
+                let _ = try std.sys.Stdio.write_out("error\n")
+                return 1u8
+            },
+        }
+        let out = report(depth)
+        if (try std.sys.Stdio.write_out(out.view_of())).is_ok() { 0u8 } else { 1u8 }
+    }
+}

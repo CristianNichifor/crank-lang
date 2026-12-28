@@ -1,0 +1,6 @@
+Package {
+    name: "crank_expressions"
+    src: "."
+    entry: "crank_expressions.main"
+    caps: [.Stdio]
+}
