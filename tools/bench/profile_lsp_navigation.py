@@ -27,6 +27,9 @@ the earlier stages. In CI, the base checkout takes the candidate report
 as --compare. Only the candidate must reuse its importer from the first
 request. The combined totals include open notifications and navigation,
 then one or all moving edits with their notifications and navigation.
+Each notification records diagnostic_rechecks by open entry. Counts cover
+only completed incremental checks. A missing entry means no incremental
+answer, while zero means the store answered without rechecking a module.
 """
 from __future__ import annotations
 
@@ -181,7 +184,23 @@ class NavigationServer(Server):
         return result, total, timing
 
     def notify(self, method, params):
-        _, _, timing = self._timed_handle(method, params)
+        # Only the open stores answer diagnostics. Count completed checks
+        # during this notification, never stale work from a retained store
+        # or a later reference request. Both checkouts expose Stores.check.
+        original = self.stores.check
+        counts = {}
+
+        def check(entry, *args, **kwargs):
+            result = original(entry, *args, **kwargs)
+            if result is not None:
+                counts[entry] = counts.get(entry, 0) + len(result[0].modules)
+            return result
+
+        with patch.object(self.stores, "check", check):
+            _, _, timing = self._timed_handle(method, params)
+        timing["diagnostic_rechecks"] = {
+            Path(path).relative_to(self.workload).as_posix(): count for path, count in sorted(counts.items())
+        }
         return timing
 
     def measure(self, method, params):
@@ -318,8 +337,9 @@ def markdown(projects):
                          f"{timing['discoveries']} / {timing['discovery_ms']:.3f} | "
                          f"{timing['whole_checks']} / {timing['whole_check_ms']:.3f} |")
     lines.extend(["", "Moving edits including both navigation requests. Syntax counts cover module and index checks.", "",
-                  "| Project | Edit | Notification ms | Definition ms | References ms | Combined ms | Syntax hits / misses | Index rechecks / ms |",
-                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
+                  "Diagnostic counts show modules rechecked per open entry. A dash means no incremental answer.", "",
+                  "| Project | Edit | Notification ms | Definition ms | References ms | Combined ms | Syntax hits / misses | Index rechecks / ms | Diagnostic modules by entry |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"])
     for name, project in projects.items():
         edits = [project["first_valid_edit"], *project["repeated_valid_edits"]]
         for number, (notice, edit) in enumerate(zip(project["edit_notifications"], edits, strict=True), 1):
@@ -332,7 +352,9 @@ def markdown(projects):
                 counts = " / ".join(str(sum(row[key] for row in reuse)) for key in ("store_hits", "store_misses"))
             calls = sum(row["index_rechecks"] for row in requests)
             elapsed = sum(row["index_recheck_ms"] for row in requests)
-            lines.append(f"| {name} | {number} | {cells} | {sum(times):.3f} | {counts} | {calls} / {elapsed:.3f} |")
+            entries = ", ".join(f"`{path}` ({count})" for path, count in notice.get("diagnostic_rechecks", {}).items())
+            lines.append(f"| {name} | {number} | {cells} | {sum(times):.3f} | {counts} | {calls} / {elapsed:.3f} | "
+                         f"{entries or '—'} |")
     lines.extend(["",
         "| Project | Navigation stage | Request | Total ms | Workspace analysis calls / ms | Outside analysis calls / ms | Module answers / attempts / reused / ms | Setup / check / index ms | Modules rechecked | Scan only ms | Lookup ms | Slowest workspace entries (calls / ms) |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
@@ -449,6 +471,15 @@ def comparison_markdown(base, candidate):
             current = after[stage]
             lines.append(f"| {name} | {stage.replace('_', ' ')} | {before:.3f} | {current:.3f} | "
                          f"{current - before:+.3f} |")
+    lines.extend(["", "Modules rechecked for first edit diagnostics by open entry. "
+                  "A dash means no incremental answer.", "",
+                  "| Project | Entry | Base modules | Candidate modules |",
+                  "| --- | --- | ---: | ---: |"])
+    for name, project in base.items():
+        before = project["edit_notifications"][0].get("diagnostic_rechecks", {})
+        after = candidate[name]["edit_notifications"][0].get("diagnostic_rechecks", {})
+        for path in sorted(before.keys() | after.keys()):
+            lines.append(f"| {name} | `{path}` | {before.get(path, '—')} | {after.get(path, '—')} |")
     return "\n".join(lines)
 
 

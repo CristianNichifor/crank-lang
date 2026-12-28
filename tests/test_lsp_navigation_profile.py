@@ -24,6 +24,7 @@ class NavigationProfileTests(unittest.TestCase):
         opened = report["notifications"]["open dependency"]
         self.assertEqual(opened["discoveries"], 2)
         self.assertEqual(opened["whole_checks"], 2)
+        self.assertEqual(opened["diagnostic_rechecks"], {})
 
     def test_profiles_open_and_moving_edits(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -82,6 +83,11 @@ class NavigationProfileTests(unittest.TestCase):
         self.assertEqual(len(report["repeated_valid_edits"]), 2)
         first_edit, *later = report["edit_notifications"]
         self.assertEqual(len(later), 2)
+        for notice in [first_edit, *later]:
+            counts = notice["diagnostic_rechecks"]
+            self.assertEqual(set(counts), {"main.crk", "worker.crk"})
+            self.assertGreaterEqual(counts["main.crk"], 1)
+            self.assertGreaterEqual(counts["worker.crk"], 1)
         self.assertGreater(first_edit["parse_reuse"]["store_hits"], 0)
         # The already navigated open importer can provide definition spans
         # directly from its first check. The edited module still indexes lazily.
@@ -147,6 +153,8 @@ class NavigationProfileTests(unittest.TestCase):
         table = markdown({"toy": report})
         self.assertIn("Module answers / attempts / reused / ms", table)
         self.assertIn("Syntax hits / misses", table)
+        self.assertIn("Diagnostic modules by entry", table)
+        self.assertIn(f"`main.crk` ({first_edit['diagnostic_rechecks']['main.crk']})", table)
         self.assertIn("Index rechecks / ms", table)
         self.assertIn(f"| toy | 1 | {first_edit['total_ms']:.3f} |", table)
         self.assertIn("| toy | open dependency |", table)
@@ -206,7 +214,12 @@ class NavigationComparisonTests(unittest.TestCase):
         verify_locations(candidate, base)
         verify_reuse(candidate)
         self.assertEqual(combined_ms(project), {"open": 14, "open_plus_first_edit": 24, "open_plus_all_edits": 35})
-        self.assertIn("| kv | open plus all edits | 37.000 | 35.000 | -2.000 |", comparison_markdown(base, candidate))
+        base["kv"]["edit_notifications"][0]["diagnostic_rechecks"] = {"main.crk": 6, "worker.crk": 0}
+        project["edit_notifications"][0]["diagnostic_rechecks"] = {"main.crk": 2}
+        table = comparison_markdown(base, candidate)
+        self.assertIn("| kv | open plus all edits | 37.000 | 35.000 | -2.000 |", table)
+        self.assertIn("| kv | `main.crk` | 6 | 2 |", table)
+        self.assertIn("| kv | `worker.crk` | 0 | — |", table)
         with self.assertRaisesRegex(ValueError, "kv open"):
             verify_reuse(base)
         for field, value in (("retained", ["checks.crk", "other.crk"]), ("answers", 0), ("reused", 0),
