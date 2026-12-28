@@ -16,8 +16,8 @@ sudo -n /usr/bin/unshare --net -- /bin/sh -eu -c '
         /usr/bin/env -i HOME="$4" PATH="$5" LD_LIBRARY_PATH="$6" \
         CRANK_PARENT_NETNS="$3" CRANK_SCALE_RUNNER=github-hosted \
         CRANK_SERVER_SCALE=1 GITHUB_ACTIONS=true RUNNER_OS=Linux \
-        GITHUB_EVENT_NAME=workflow_dispatch PYTHONUNBUFFERED=1 \
+        GITHUB_EVENT_NAME=workflow_dispatch GITHUB_RUN_ID="$9" GITHUB_RUN_ATTEMPT="${10}" PYTHONUNBUFFERED=1 \
         "$7" -m tools.bench.server_scale --output "$8" \
         --sizes 10000 50000 100000 250000 500000 1000000
 ' scale "$(id -u)" "$(id -g)" "$parent" "$HOME" "$PATH" "${LD_LIBRARY_PATH:-}" \
-    "$(command -v python)" "$RUNNER_TEMP/scale/report.json"
+    "$(command -v python)" "$RUNNER_TEMP/scale/report.json" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"

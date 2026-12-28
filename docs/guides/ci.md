@@ -330,10 +330,21 @@ settings unchanged.
 
 The [driver](../../tools/bench/server_scale.py) opens TCP connections
 to one Crank echo process over IPv4 loopback. It spreads clients across
-loopback source addresses to stay within the ephemeral port range.
+loopback source addresses, budgeting at most a quarter of the usable
+ephemeral ports per address. The driver reports bind and connect time
+for each group of at most 25,000 new clients.
 The stages request 10,000, 50,000, 100,000, 250,000, 500,000 and
 1,000,000 simultaneous connections. Each stage keeps earlier clients
 open and checks a tagged echo from every peer in bounded batches.
+At the highest admitted stage, the driver keeps those same sockets
+open for 60 seconds and repeats the full check with distinct tags.
+Confirm the held reply and descriptor counts as well as clean shutdown.
+
+Compare host memory and socket samples before launch, after connecting,
+after each echo sweep and after shutdown. The kernel counters include
+other activity on the runner. Server and driver RSS cover only those
+processes. Per-stage connection time covers just the new clients, while
+echo time covers every occupied slot.
 
 Read the `scale-linux-*` artifact. Count only passed stages with
 `occupied` and `replies` equal to the requested size. A successful
