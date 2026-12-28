@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.bench import benchmark_programs as bench
 
@@ -13,14 +14,28 @@ TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
 
 def native_engines(tools):
     engines = ['unified-release', 'c']
-    for engine, compiler in [('rust', 'rustc'), ('go', 'go'), ('zig', 'zig')]:
-        # Zig's file adapter uses POSIX openat and libc.
-        if tools[compiler] and (engine != 'zig' or os.name == 'posix'):
-            engines.append(engine)
+    if tools['rustc']:
+        engines.append('rust')
+    if tools['go'] and bench.kv_go_supported(tools['go']):
+        engines.append('go')
+    # Zig's file adapter uses POSIX openat and libc.
+    if tools['zig'] and os.name == 'posix':
+        engines.append('zig')
     return engines
 
 
 class CaseTests(unittest.TestCase):
+    def test_only_compatible_go_is_selected_for_kv(self):
+        tools = dict(rustc='rustc', go=None, zig=None)
+        baseline = ['unified-release', 'c', 'rust']
+        with patch.object(bench, 'kv_go_supported', side_effect=[False, True]) as supported:
+            self.assertEqual(native_engines(tools), baseline)
+            supported.assert_not_called()
+            tools['go'] = '/local/go'
+            self.assertEqual(native_engines(tools), baseline)
+            supported.assert_called_once_with(tools['go'])
+            self.assertEqual(native_engines(tools), baseline + ['go'])
+
     def test_a_case_with_arguments_and_files_runs_in_a_folder_of_its_own(self):
         case = bench.Case('named', b'in', b'', 0, ('f', 'g'), (('f', b'one '), ('g', b'two ')))
         listing = "sys.stdout.buffer.write(('\\n'.join(sorted(os.listdir())) + '\\n').encode())"
