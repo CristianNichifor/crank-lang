@@ -41,7 +41,7 @@ _WRAP, _EXTEND_S, _EXTEND_U = 0xa7, 0xac, 0xad
 _ZERO = (b'\x41\x00', b'\x42\x00')
 _ONE = (b'\x41\x01', b'\x42\x01')
 _I32_MUL, _I64_MUL = 0x6c, 0x7e
-_I64_ADD = 0x7c
+_I64_ADD, _I64_LT_U = 0x7c, 0x54
 # i32.load8_u and i32.load16_u to their zero-extending i64 forms.
 _WIDE_LOAD = {0x2d: 0x31, 0x2f: 0x33}
 _I32_LT_U, _I32_GT_U, _I32_LE_U, _I32_GE_U = 0x49, 0x4b, 0x4d, 0x4f
@@ -50,7 +50,7 @@ _I64_NE, _I64_LT_S, _I64_GT_S, _I64_EXTEND32_S = 0x52, 0x53, 0x55, 0xc4
 _I32_MIN_AS_I64 = const(-(1 << 31), 'i64')
 _I32_MAX_AS_I64 = const((1 << 31) - 1, 'i64')
 # i64 comparisons without a sign and what they are for i32: ne, lt, gt, le and ge.
-_INDEX_TESTS = {0x52: 0x47, 0x54: 0x49, 0x56: 0x4b, 0x58: 0x4d, 0x5a: 0x4f}
+_INDEX_TESTS = {0x52: 0x47, _I64_LT_U: _I32_LT_U, 0x56: 0x4b, 0x58: 0x4d, 0x5a: 0x4f}
 _EQUAL_ZERO = {0x46: _I32_EQZ, 0x51: _I64_EQZ}
 # add, sub, or and xor of i32 and i64: a zero on the right changes nothing.
 _ZERO_IDENTITY = frozenset((0x6a, _I32_SUB, _I32_OR, 0x73, 0x7c, 0x7d, 0x84, 0x85))
@@ -327,6 +327,14 @@ def _fold(instructions):
                 out.pop()
                 continue
         elif op in _INDEX_TESTS:
+            # A checked usize increment traps when the sum is below one.
+            # Zero is the only unsigned value below one, even after wrap.
+            if op == _I64_LT_U and raw == _ONE[1]:
+                if len(out) > 1 and out[-2][0] == _EXTEND_U:
+                    out[-2:] = [_op(_I32_EQZ)]
+                else:
+                    out[-1] = _op(_I64_EQZ)
+                continue
             # A widened u32 against a constant that an i32 holds.
             if before == _I64_CONST and len(out) > 1 and out[-2][0] == _EXTEND_U and 0 <= _signed_leb(raw) < 1 << 31:
                 out[-2:] = [[_I32_CONST, None, const(_signed_leb(raw), 'i32')]]
