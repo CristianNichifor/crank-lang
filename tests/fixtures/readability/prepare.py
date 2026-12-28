@@ -6,7 +6,11 @@ import re
 import shutil
 
 ROOT = Path(__file__).resolve().parent
-PAIRS = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
+SUITES = {name: json.loads((ROOT / file).read_text(encoding="utf-8"))
+          for name, file in (("original", "cases.json"), ("workflows", "workflows.json"))}
+PAIRS = {topic: pair for suite in SUITES.values() for topic, pair in suite.items()}
+if len(PAIRS) != sum(map(len, SUITES.values())):
+    raise ValueError("readability topics must be unique across suites")
 
 
 def prepare(task, destination, rename=None):

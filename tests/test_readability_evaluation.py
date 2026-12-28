@@ -37,6 +37,37 @@ class HumanEvaluationTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.packet()
 
+    def test_workflows_have_their_own_numbers_and_score_denominators(self):
+        original = self.packet()
+        self.assertEqual([r["task"] for r in evaluate.read_sheet(original)],
+                         [topic + "-" + mode for topic in
+                          ("parsing", "borrowing", "output", "cleanup", "paired", "ownership")
+                          for mode in ("edit", "repair")])
+        sheet = self.packet("workflows", 4, suite="workflows", rename="trial_lime")
+        tasks = ["offset-edit", "offset-repair", "lookup-edit", "lookup-repair", "field-edit", "field-repair"]
+        rows = evaluate.read_sheet(sheet)
+        self.assertEqual([r["task"] for r in rows], tasks[::-1])
+        for number in range(1, 7):
+            folder = sheet.parent / "reader" / f"{number:02}"
+            self.assertEqual({f.name for f in folder.iterdir()}, {"main.crk", "prompt.txt"})
+            self.assertIn("trial_lime", (folder / "main.crk").read_text())
+        other = self.packet("comparison", 3, paired=sheet, suite="workflows", rename="trial_lime")
+        self.assertEqual(evaluate.score([sheet, other]), {"status": "unknown", "variants": {}})
+        rows[0]["first_check_ok"] = "yes"
+        with sheet.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=evaluate.FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+        group = evaluate.score([sheet, other])["variants"]["library"]
+        self.assertEqual(list(group["tasks"]), tasks)
+        self.assertEqual(group["overall"]["first_check"], evaluate.ratio(1, 1))
+        self.assertEqual(group["overall"]["explanations"]["owner"]["unknown"], 6)
+        with self.assertRaisesRegex(ValueError, "other variant"):
+            self.packet("wrong", 3, paired=sheet)
+        for sheets in ([original, sheet], [sheet, original]):
+            with self.assertRaisesRegex(ValueError, "separately"):
+                evaluate.score(sheets)
+
     def test_counterbalance_and_pairing(self):
         packets = [self.packet(str(slot), slot) for slot in range(1, 5)]
         sheets = [evaluate.read_sheet(path) for path in packets]

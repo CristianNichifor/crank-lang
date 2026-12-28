@@ -25,13 +25,33 @@ prepare = CORPUS["prepare"]
 
 class ReadabilityTests(unittest.TestCase):
     def test_sheets_cover_every_task_without_answers(self):
-        self.assertEqual(set(PAIRS), {"parsing", "borrowing", "output", "cleanup", "paired", "ownership"})
-        tasks = [topic + "-" + mode for topic in PAIRS for mode in ("edit", "repair")]
-        for kind in ("human", "agent"):
-            with (FIXTURES / f"{kind}.csv").open(encoding="utf-8", newline="") as stream:
-                rows = list(csv.DictReader(stream))
-            self.assertCountEqual([row.pop("task") for row in rows], tasks)
-            self.assertTrue(all(value == "" for row in rows for value in row.values()))
+        expected = {"original": {"parsing", "borrowing", "output", "cleanup", "paired", "ownership"},
+                    "workflows": {"offset", "lookup", "field"}}
+        self.assertEqual(set(CORPUS["SUITES"]), set(expected))
+        for suite, topics in expected.items():
+            self.assertEqual(set(CORPUS["SUITES"][suite]), topics)
+            tasks = [topic + "-" + mode for topic in topics for mode in ("edit", "repair")]
+            prefix = "" if suite == "original" else suite + "-"
+            for kind in ("human", "agent"):
+                with (FIXTURES / f"{prefix}{kind}.csv").open(encoding="utf-8", newline="") as stream:
+                    rows = list(csv.DictReader(stream))
+                self.assertCountEqual([row.pop("task") for row in rows], tasks)
+                self.assertTrue(all(value == "" for row in rows for value in row.values()))
+
+    def test_held_out_workflow_repairs_match_all_file_and_data_cases(self):
+        for topic, pair in CORPUS["SUITES"]["workflows"].items():
+            with self.subTest(topic=topic), tempfile.TemporaryDirectory() as work:
+                folder = Path(work) / "starter"
+                prepare(topic + "-repair", folder, "trial_lime")
+                path = folder / "main.crk"
+                source = path.read_text(encoding="utf-8")
+                broken, fixed = (pair[key].replace(pair["identifier"], "trial_lime")
+                                 for key in ("broken", "example"))
+                self.assertEqual(source.count(broken), 1)
+                path.write_text(source.replace(broken, fixed), encoding="utf-8")
+                program = checked(path)
+                for case in pair["cases"]:
+                    self.assert_case(program, case)
 
     def test_broken_starters_report_the_expected_first_diagnostic(self):
         for topic, pair in PAIRS.items():

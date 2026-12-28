@@ -9,11 +9,13 @@ import shutil
 import subprocess
 
 if __package__:
-    from .prepare import PAIRS, ROOT, prepare
+    from .prepare import PAIRS, ROOT, SUITES, prepare
 else:
-    from prepare import PAIRS, ROOT, prepare
+    from prepare import PAIRS, ROOT, SUITES, prepare
 
-TASKS = [topic + "-" + mode for topic in PAIRS for mode in ("edit", "repair")]
+ORDERS = {name: [topic + "-" + mode for topic in suite for mode in ("edit", "repair")]
+          for name, suite in SUITES.items()}
+TASKS = ORDERS["original"]
 QUESTIONS = ("owner", "mutation", "allocation_or_blocking", "error", "view_lifetime")
 COUNTS = ("corrections", "unrelated_diagnostics", "behavior_changes", "files_changed")
 MEASURES = ("declarations", "tokens", "nesting")
@@ -28,9 +30,10 @@ def read_sheet(path):
         if reader.fieldnames != FIELDS:
             raise ValueError("expected the human.csv header")
         rows = list(reader)
-    if len(rows) != len(TASKS) or any(None in row or None in row.values() for row in rows):
+    if not rows or any(None in row or None in row.values() for row in rows):
         raise ValueError("expected one complete CSV row per task")
-    if [row["task"] for row in rows] not in (TASKS, TASKS[::-1]):
+    names = [row["task"] for row in rows]
+    if not any(names in (order, order[::-1]) for order in ORDERS.values()):
         raise ValueError("expected all tasks in forward or reverse order")
     for field, pattern in (("revision", r"[a-f0-9]{40}"), ("anonymous_id", r"[a-f0-9]{16}"),
                            ("variant", r"current|library")):
@@ -45,14 +48,14 @@ def read_sheet(path):
     return rows
 
 
-def pack(destination, revision, slot, rename=None, paired=None):
+def pack(destination, revision, slot, rename=None, paired=None, suite="original"):
     """Alternate variants in each direction. Keep order and names fixed for paired trials."""
     participant = secrets.token_hex(8)
-    tasks = TASKS if slot in (1, 2) else TASKS[::-1]
+    tasks = ORDERS[suite] if slot in (1, 2) else ORDERS[suite][::-1]
     variant = "current" if slot in (1, 3) else "library"
     if paired:
         previous = read_sheet(paired)
-        if previous[0]["variant"] == variant or previous[0]["task"] != tasks[0]:
+        if previous[0]["variant"] == variant or [r["task"] for r in previous] != tasks:
             raise ValueError("pair with the other variant in the same task order")
         participant = previous[0]["anonymous_id"]
     rows = []
@@ -137,8 +140,14 @@ def summarize(rows):
 def score(paths):
     """Keep evaluator notes, experience, identifiers and individual grades out of the report."""
     variants, seen, revisions = {}, {}, {}
+    tasks = None
     for path in paths:
         rows = read_sheet(path)
+        topics = {r["task"] for r in rows}
+        if tasks is None:
+            tasks = next(order for order in ORDERS.values() if set(order) == topics)
+        elif set(tasks) != topics:
+            raise ValueError("score each task suite separately")
         first = rows[0]
         variant, revision, participant = (first[k] for k in ("variant", "revision", "anonymous_id"))
         if (variant, participant) in seen:
@@ -161,7 +170,7 @@ def score(paths):
     for group in variants.values():
         rows = group.pop("rows")
         group["overall"] = summarize(rows)
-        group["tasks"] = {task: summarize([r for r in rows if r["task"] == task]) for task in TASKS}
+        group["tasks"] = {task: summarize([r for r in rows if r["task"] == task]) for task in tasks}
     return {"status": "observed" if variants else "unknown", "variants": variants}
 
 
@@ -172,6 +181,8 @@ def main(argv=None):
     make.add_argument("destination", type=Path)
     make.add_argument("--slot", type=int, choices=range(1, 5), required=True,
                       help="1 current forward, 2 library forward, 3 current reverse, 4 library reverse")
+    make.add_argument("--suite", choices=tuple(SUITES), default="original",
+                      help="prepare a separate task suite, retaining original task numbers by default")
     make.add_argument("--rename", help="held-out trial_ name followed by lowercase letters")
     make.add_argument("--paired", type=Path, help="first variant's evaluator sheet for the same participant")
     report = commands.add_parser("score", help="summarize human sheets as JSON on stdout")
@@ -184,7 +195,7 @@ def main(argv=None):
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             if subprocess.run(["git", "diff", "--quiet", revision, "--", ".", str(REFERENCE)], cwd=ROOT).returncode:
                 raise ValueError("use a clean corpus and quick reference to pin the trial revision")
-            pack(args.destination, revision, args.slot, args.rename, args.paired)
+            pack(args.destination, revision, args.slot, args.rename, args.paired, args.suite)
         else:
             print(json.dumps(score(args.sheets), indent=2, sort_keys=True))
     except (ValueError, OSError, csv.Error, subprocess.CalledProcessError) as error:
