@@ -108,9 +108,17 @@ jobs:
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json, os
           from pathlib import Path
-          from tools.bench.benchmark_lsp import compare_projects
+          from tools.bench.benchmark_lsp import compare_projects, compare_startup
           folder = Path(os.environ["RUNNER_TEMP"]) / "measurements"
           base, candidate = [json.loads((folder / f"editor{suffix}.json").read_text()) for suffix in ("-base", "")]
+          print("### Open through first valid edit in ms (base → candidate)")
+          print("Includes diagnostics and navigation on both open and edit. Excludes process startup.")
+          print("| Project | Open | First edit | Combined |")
+          print("| --- | ---: | ---: | ---: |")
+          for name, old, new in compare_startup(base, candidate):
+              cells = [f"{a:.2f} → {b:.2f}" for a, b in zip(old, new)]
+              print(f"| {name} | " + " | ".join(cells) + " |")
+          print()
           print("### Editor replay in ms (base → candidate)")
           print("| Project | Edit | First diagnostics | First with navigation | Later median with navigation |")
           print("| --- | --- | ---: | ---: | ---: |")

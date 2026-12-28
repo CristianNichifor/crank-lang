@@ -4,7 +4,9 @@ Run with --output outputs/reference-memory.json. Replay the navigation workload
 in fresh processes on the same checkout, changing only the unopened importer
 store limit. tracemalloc includes the driver and server, excludes allocations
 before the replay, and measures neither RSS nor peak memory. Ignore timings
-while tracing. After closing the edited file, main.crk remains open.
+while tracing. Check that the first cross-document lookup retains one
+importer, edits reuse that store, and closing the dependency evicts it.
+After closing the edited file, main.crk remains open.
 """
 import argparse
 import gc
@@ -26,9 +28,15 @@ from tools.bench.profile_lsp_navigation import NavigationServer, profile_project
 class MemoryServer(NavigationServer):
     def retained(self):
         gc.collect()
-        return {"bytes": tracemalloc.get_traced_memory()[0],
-                "importers": len(self.reference_stores.held),
-                "ordinary_entries": len(self.scanned)}
+        live = tracemalloc.get_traced_memory()[0]
+        held = self.reference_stores.held
+        if len(held) > 1 or held.keys() & self.scanned.keys():
+            raise AssertionError("expected one slot and no duplicate ordinary importer")
+        # Record plain values only. Retaining a store here would keep it alive after close.
+        path = next(iter(held), None)
+        return {"bytes": live, "importers": len(held), "ordinary_entries": len(self.scanned),
+                "importer": Path(path).relative_to(self.workload).as_posix() if path else None,
+                "store_turn": held[path][0].turn if path else 0}
 
     def measure(self, method, params):
         result, report = super().measure(method, params)
@@ -64,10 +72,20 @@ def compare(name, disabled, enabled):
         stages["unchanged"] = profile["unchanged"]
         samples[mode] = {label: stage["references"]["retained"] for label, stage in stages.items()}
         samples[mode]["closed"] = run["closed"]
+        previous_turn = 0
         for label, sample in samples[mode].items():
-            expected = int(mode == "enabled" and label not in ("open", "closed"))
+            expected = int(mode == "enabled" and label != "closed")
             if sample["importers"] != expected:
                 raise AssertionError(f"{name} {mode} {label} expected {expected} retained importers")
+            if not expected:
+                continue
+            path = sample["importer"]
+            if not path or path != samples[mode]["open"]["importer"] or sample["store_turn"] <= previous_turn:
+                raise AssertionError(f"{name} {label} did not reuse the initial importer store")
+            previous_turn = sample["store_turn"]
+            references = stages[label]["references"]
+            if path in references["workspace_entries"] or references["module_analysis"]["answers"] != 1:
+                raise AssertionError(f"{name} {label} expected a single module answer without an ordinary rescan")
     return samples
 
 
@@ -101,7 +119,9 @@ def main():
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("\n### Live Python allocations after collection (MiB)\n")
     print("Both runs use the candidate. Only the unopened importer store changes. "
-          "Closing the edited file leaves main.crk open.\n")
+          "All locations matched. The enabled run reused a single importer from the first lookup "
+          "through the last unchanged query. Closing the edited file released that slot "
+          "and left main.crk open.\n")
     print("| Project | Stage | Disabled | Enabled | Difference |")
     print("| --- | --- | ---: | ---: | ---: |")
     for name, samples in projects.items():

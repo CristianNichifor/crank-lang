@@ -132,8 +132,12 @@ importer for the first time after the edit. Only the most recently
 queried importer is eligible. The server discards unused locations on
 the next refresh. Later edits collect locations on demand.
 
-After an edit to an open declaration, Find References can reuse checked
-modules for one unopened importer. It rechecks the importer against the
+Find References can retain checked modules for one unopened importer.
+When the caller and declaration are both open, the first query across
+those files can fill the slot with a direct importer of the declaration.
+This lets the next edit reuse work from the first query. A query within
+the declaration file can still use the ordinary index until an edit.
+The server rechecks the importer against the
 current buffers and disk files on each request. When the module index
 cannot answer, the server analyzes the whole importer. Rename always
 uses the whole index for unopened files. Closing a document or refreshing
