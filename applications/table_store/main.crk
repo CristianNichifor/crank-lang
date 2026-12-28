@@ -98,7 +98,7 @@ fn read(host: ref core_host.Host, at: ref path.Path, asked: ref options.Options)
         options.Command.Count { table, range } { try count(host, mut heap, mut p, mut c, state, table, range, mut out) }
         options.Command.Lookup { table } { if !try lookup(host, mut heap, mut p, mut c, state, table, mut out) { status = 1 } }
         options.Command.Tables { try list(host, mut heap, mut p, mut c, state, mut out) }
-        options.Command.ExportCsv { table } { try export_csv(host, mut heap, mut p, mut c, state, table, mut out) }
+        options.Command.ExportCsv { table, range } { try export_csv(host, mut heap, mut p, mut c, state, table, range, mut out) }
         options.Command.Dump { try dump(host, mut heap, mut p, mut c, state, mut out) }
         options.Command.Check { try check(host, mut heap, mut p, c, state, mut out) }
         _ {}
@@ -192,16 +192,20 @@ fn list(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: 
     }
 }
 
-// Merge pending changes with stored keys in byte order, as dump does.
-fn export_csv(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, out: mut output.Output) -> Failure!void {
+// Seek both stored and pending keys to the start. Check the end before loading a value.
+fn export_csv(host: ref core_host.Host, space: mut Allocator, p: mut pagers.Pager, c: mut changes.Changes, state: journal.State, table: []u8, range: ref options.Range, out: mut output.Output) -> Failure!void {
     try changes.sort(mut c, mut space)
     let root = try fold.table_root(mut space, mut p, state.tables, table)
-    mut s = try cursor.scan(mut space, mut p, root, c, changes.group_of(c, table), "")
+    mut s = try cursor.scan(mut space, mut p, root, c, changes.group_of(c, table), range.from)
     mut value = try buffer.reserve(u8, mut space, 0)
-    while try cursor.next_key(mut s, mut p, c) {
+    mut left = range.limit
+    while left > 0 and try cursor.next_key(mut s, mut p, c) {
+        let key = cursor.scan_key(s, c)
+        if range.to.len > 0 and layout.compare(key, range.to) >= 0 { break }
         buffer.truncate(mut value, 0)
         try cursor.append_value(s, mut p, c, mut value)
-        try csv_output.row(host.stdout, mut out, cursor.scan_key(s, c), value)
+        try csv_output.row(host.stdout, mut out, key, value)
+        left -= 1
     }
 }
 

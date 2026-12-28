@@ -17,12 +17,12 @@ c-inputs = [
 [[root]]
 name = "store_cli"
 path = "../store_cli"
-tree = "sha256:63bfaf3c36231a5e3f5ffa7f8a65b3917eee0f20fdf1834b9836e73ce8fd847f"
+tree = "sha256:c10dff518275d54f0497d15102e1b0c8d6870d74dd27e13b03628de8bdba263a"
 files = [
   ["csv_input.crk", "sha256:a70c16bc8721104aa08277fa0d150648d4cb5f97c4df48bf52060640ff5c734f"],
   ["csv_output.crk", "sha256:37824ebce9dff66ea7744bb125483253a050472af7ee4b277ec63ba881839f7a"],
   ["input.crk", "sha256:27bcbad6a1d6e4ac11c29a7b2a1194acf8b9d7c611377e99dfb1c3025aec7a52"],
   ["limits.crk", "sha256:a6f147bcace6bb8bbee75d8f6d6d9527d86a7abdbd968922247dbff4f49d01dd"],
-  ["options.crk", "sha256:37a1d4614149da4539708a3e4ccfd82d6bce5f49b6779e103d66fb252b4ee9d5"],
+  ["options.crk", "sha256:6db6e989aca80709b91f271435b05ad60fa99fb3d1a1b286f15009785ef27ff5"],
   ["output.crk", "sha256:17555bb07f795ee7ae9da295ce38dc377d8c318397eb8ffc0de402e20bf2066d"],
 ]

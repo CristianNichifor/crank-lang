@@ -7,7 +7,7 @@ for later work.
 
 ## Tasks by host
 
-These results cover individual checks through #410. **Ran** means the
+These results cover individual checks through #420. **Ran** means the
 named case executed. **Refused** identifies a specific diagnostic or
 runtime refusal. **Unmeasured** means the cited checks establish no result.
 A dash marks a native executable outside a Wasm engine's scope.
@@ -18,7 +18,7 @@ columns identify the runtime independently of the OS.
 | --- | --- | --- | --- | --- | --- |
 | [Task file I/O](../design/threads-and-task-io.md#parallel-file-io) | [Ran mixed groups and alias fallback][mixed] | [Ran mixed groups and alias fallback][mixed] | [Ran reads and hard-link fallback][winreads] | [Ran worker read cancellation][workers] | [Unmeasured for workers][worker-host] |
 | [Serve with `core:server`](../reference/server.md) | [Ran 10,000 slots][capacity] | [Ran 10,000 slots][capacity] (experimental) | [Refused, NoBackend][server] | [Refused, NoBackend][server] | [Refused, WASI E209][server] |
-| [SQLite store](../../applications/sqlite_store/README.md) | [Ran 10× input under 24 MiB][stream] | [Ran 20 store and index tests on ARM64][sqlite] | [Unmeasured][sqlite-host] | [Refused, C inputs E212][inputs] | [Refused, C inputs E212][inputs] |
+| [SQLite store](../../applications/sqlite_store/README.md) | [Ran 10× input under 24 MiB][stream] | [Ran 29 store and index tests on ARM64][sqlite] | [Ran x64 C probe][winsqlite], [Crank store unmeasured][sqlite-host] | [Refused, C inputs E212][inputs] | [Refused, C inputs E212][inputs] |
 | [File-backed Wasm](../../tests/test_kv.py) | Ran KV on Node | [Ran KV with Node addon][mac] | [Ran KV with Node addon][windows] | Ran Direct and Clang KV | [Ran WASI file cases on Linux][wasi] |
 | [Build and run native commands after moving the installation][install] | Ran via PATH | Ran via PATH | Ran via Python | — | — |
 
@@ -27,8 +27,15 @@ file groups and Wasm files. The [Windows probe list][windows] separates
 Node grants from native reads. The [#388 reports](production-readiness.md#ci-coverage-for-388)
 record the relocated launcher tests. The [#407 server trial][capacity]
 measured occupied loopback slots and client replacement. Sustained service
-capacity remains unmeasured. The [#410 SQLite job][sqlite] used the macOS
-SDK stub. E212 occurs at build time, before either Wasm engine runs.
+capacity remains unmeasured.
+
+The [#419 macOS SQLite job][sqlite] passed all 29 native tests without
+skips. The [#420 Windows x64 probe][winsqlite] verified all 19 SQLite
+imports used by the wrapper and passed the store, error handling and
+documentation index SQL checks. The [standalone C program](../../tests/support/winsqlite3-probe.c)
+used the SDK's SQLite 3.51.1 header and loaded SQLite 3.53.4 from
+`System32\winsqlite3.dll`. Crank's Windows provider selection is unchanged.
+E212 occurs at build time, before either Wasm engine runs.
 
 [mixed]: ../../tests/test_parallel_io.py
 [winreads]: ../../tests/test_task_file_windows_identity.py
@@ -37,7 +44,8 @@ SDK stub. E212 occurs at build time, before either Wasm engine runs.
 [capacity]: https://github.com/CristianNichifor/crank-lang/actions/runs/52198768572
 [server]: ../../tests/test_server_hosts.py
 [stream]: https://github.com/CristianNichifor/crank-lang/actions/runs/52133579299
-[sqlite]: https://github.com/CristianNichifor/crank-lang/actions/runs/52219118596
+[sqlite]: https://github.com/CristianNichifor/crank-lang/actions/runs/52283013852
+[winsqlite]: https://github.com/CristianNichifor/crank-lang/actions/runs/52288595381
 [sqlite-host]: ../../tests/sqlite_host.py
 [inputs]: ../../tests/test_c_inputs.py
 [mac]: ../../.github/workflows/platforms-macos.yml

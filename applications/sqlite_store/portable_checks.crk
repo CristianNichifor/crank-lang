@@ -32,6 +32,22 @@ test "check takes only the file and command" {
     assert(sqlite_usage("store.db\0check\0--limit\02\0"))
 }
 
+test "CSV export accepts scan bounds in any order and a zero limit" {
+    let chosen = try options.parse_sqlite(view("store.db\0export-csv\0fruit\0--to\0pear\0--limit\00\0--from\0apple\0"))
+    match borrow chosen.command {
+        options.Command.ExportCsv { table, range } {
+            assert(table == "fruit")
+            assert(range.from == "apple")
+            assert(range.to == "pear")
+            assert_equal(range.limit, 0)
+        }
+        _ { assert(false) }
+    }
+    assert(sqlite_usage("store.db\0export-csv\0fruit\0--from\0"))
+    assert(sqlite_usage("store.db\0export-csv\0fruit\0--limit\0-1\0"))
+    assert(sqlite_usage("store.db\0import-csv\0fruit\0--limit\02\0"))
+}
+
 test "import-csv requires one table" {
     let chosen = try options.parse_sqlite(view("store.db\0import-csv\0fruit\0"))
     match borrow chosen.command {

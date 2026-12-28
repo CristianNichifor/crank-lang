@@ -298,16 +298,65 @@ class SqliteStoreTests(unittest.TestCase):
         self.agree(("export-csv", "other"), b"key,keep\r\n")
         self.agree(("export-csv", "absent"))
 
+    def test_export_csv_ranges_match_byte_order_and_scan_after_changes(self):
+        rows = {b"key%03d" % i: b"value,%d" % i for i in range(500)}
+        rows.update({b"a": b"", b"a,b": b'"', b"aa": b"old", b"b": b"deleted",
+                     b"\x80": b"\0\xff\t", b"\xff": b"last"})
+        batch = b"".join(b"put\tt\t" + key + b"\t" + value + b"\n" for key, value in reversed(rows.items()))
+        self.agree(("batch",), data=batch + b"put\tother\taa\tuntouched\n")
+        # Range selection must merge pending inserts, replacements and deletes with stored leaves.
+        compact = self.invoke(TABLE.name, "compact")
+        self.assertEqual((compact.returncode, compact.stdout, compact.stderr), (0, b"", b""))
+        del rows[b"b"]
+        rows[b"aa"] = b'after, "change"\r'
+        rows[b"ab"] = b"x" * 65536 + b","
+        changes = b"delete\tt\tb\nput\tt\taa\t" + rows[b"aa"] + b"\nput\tt\tab\t" + rows[b"ab"] + b"\n"
+        self.agree(("batch",), data=changes)
+        ordered = sorted(rows.items())
+        for start, end, limit in (
+            (b"", b"", 0), (b"", b"", (1 << 64) - 1), (b"a", b"aa", 9),
+            (b"aa", b"key001", 2), (b"ab", b"ab", 1), (b"b", b"a", 10),
+            (b"b", b"key001", 1), (b"key019!", b"key303", 400), (b"key097", b"key299", 12),
+            (b"\x80", b"\xff", 2), (b"\xff", b"", 1), (b"\xff!", b"", 2),
+        ):
+            with self.subTest(start=start, end=end, limit=limit):
+                selected = [(k, v) for k, v in ordered if k >= start and (not end or k < end)][:limit]
+                flags = ("--to", end, "--limit", str(limit), "--from", start)
+                self.agree(("export-csv", "t", *flags), csv_bytes(selected))
+                self.agree(("scan", "t", *flags), b"".join(k + b"\t" + v + b"\n" for k, v in selected))
+        self.agree(("export-csv", "t", "--limit", "2"), csv_bytes(ordered[:2]))
+        self.agree(("export-csv", "t", "--from", "aa", "--from", b"\x80"), csv_bytes(ordered[-2:]))
+        self.agree(("export-csv", "missing", "--to", "z"))
+
+    def test_export_csv_validates_only_selected_sqlite_rows(self):
+        with closing(sqlite3.connect(self.directory / "sqlite_store.db")) as db:
+            db.execute(SCHEMA)
+            db.executemany("INSERT INTO entries VALUES (?,?,?)", [
+                (b"t", b"a" * 513, b"too long a key"),
+                (b"t", b"b", b"valid"),
+                (b"t", b"c", b"x" * ((1 << 20) + 1)),
+            ])
+            db.commit()
+        for flags, expected in ((("--limit", "0"), b""),
+                                (("--from", "b", "--to", "c"), b"b,valid\r\n"),
+                                (("--from", "b", "--limit", "1"), b"b,valid\r\n")):
+            result = self.invoke(SQLITE.name, "export-csv", "t", *flags)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""), flags)
+        for start, reason in (("a", BAD_KEY), ("c", BAD_VALUE)):
+            result = self.invoke(SQLITE.name, "export-csv", "t", "--from", start, "--limit", "1")
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", b"sqlite_store: " + reason + b"\n"))
+
     def test_export_csv_refuses_missing_store_and_bad_arguments_without_creating_files(self):
         for app in (SQLITE, TABLE):
             with self.subTest(app=app.name):
                 missing = self.invoke(app.name, "export-csv", "t")
                 self.assertEqual((missing.returncode, missing.stdout), (2, b""))
                 self.assertTrue(missing.stderr.startswith(app.name.encode() + b": "), missing.stderr)
-                for args in ((), ("t", "extra"), ("t", "--limit", "2")):
+                for args in ((), ("t", "extra"), ("t", "--limit", "-1"), ("t", "--from"),
+                             ("t", "--limit", str(1 << 64)), ("t", "--unknown", "a")):
                     usage = self.invoke(app.name, "export-csv", *args)
                     self.assertEqual((usage.returncode, usage.stdout), (2, b""))
-                    self.assertIn(b"export-csv TABLE", usage.stderr)
+                    self.assertIn(b"(scan | count | export-csv) TABLE [--from KEY] [--to KEY] [--limit N]", usage.stderr)
                 self.assertEqual(list(self.directory.iterdir()), [])
 
     def test_export_csv_reports_failure_during_a_flush_and_at_the_end(self):
