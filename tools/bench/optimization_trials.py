@@ -13,13 +13,14 @@ import tempfile
 from tools.bench import benchmark_programs as programs
 
 WORKFLOW = '.github/workflows/paired-optimization.yml'
+HARNESS = (WORKFLOW, 'tools/bench/optimization_trials.py', 'tests/test_optimization_trials.py')
 ARMS = ('base', 'candidate')
 NBODY_PATHS = ('benchmarks/programs/nbody/main.crk', 'crank_lang/backends/c/backend.py')
 KV_PATH = 'applications/kv/commands.crk'
 SCAN_PATHS = ('core/bytes.crk', 'examples/word-count.crk', 'applications/log_summary/entry.crk')
 GROUPS = ('config', 'direct', 'nbody', 'kv', 'scan')
 SCOPES = ('all', *('+'.join(parts) for n in range(1, len(GROUPS)) for parts in combinations(GROUPS, n)))
-OTHER_SIZES = {'nbody': ('small', 'medium'), 'kv': ('small',),
+OTHER_SIZES = {'config-check': ('small', 'medium'), 'nbody': ('small', 'medium'), 'kv': ('small',),
                'split-once': ('small', 'medium'), 'word-count': ('small', 'medium'),
                'log-summary': ('small', 'medium')}
 BATCH_STOPPED = b'kv: the batch stopped there; what came before that line is kept\n'
@@ -28,11 +29,11 @@ KV_ERRORS = {
     'bad-line': b'kv: line 3: a line is: get KEY, set KEY VALUE or delete KEY\n' + BATCH_STOPPED,
     'bad-key': b'kv: line 1: a key is 1 to 255 bytes of UTF-8 without spaces and control characters\n' + BATCH_STOPPED,
 }
-EDGES = {'config-check': ('duplicates', 'truncated-pair'),
+EDGES = {'config-check': ('duplicates', 'truncated-pair', 'changed-control', 'small', 'medium'),
          'log-summary': ('reasons', 'long-lines', 'long-name', 'wide-blanks', 'service-lanes', 'small', 'medium'),
          'word-count': ('empty', 'blank', 'tiny', 'edges', 'non-ascii', 'control', 'delete', 'vertical-tab',
                         'form-feed', 'word-boundaries', 'invalid-lane', 'invalid-tail', 'invalid-tail-15', 'small', 'medium'),
-         'group-by': ('bounds', 'missing-comma'),
+         'group-by': ('bounds', 'missing-comma', 'long-key'),
          'split-once': ('empty', 'edges', 'trailing-newline', 'short-tails', 'small', 'medium'),
          'kv': ('empty', 'no-final-newline', 'missing', 'bad-line', 'bad-key', 'small'),
          'nbody': ('zero', 'tiny', 'no-newline', 'empty-input', 'only-newline', 'sign', 'space',
@@ -41,7 +42,7 @@ EDGES = {'config-check': ('duplicates', 'truncated-pair'),
 
 def scope_for(paths):
     """The workflow and manual runs exercise every cell once."""
-    if WORKFLOW in paths:
+    if any(path in HARNESS for path in paths):
         return 'all'
     config = any(Path(path).parent.as_posix() == 'applications/config_check' and path.endswith('.crk')
                  for path in paths)
@@ -58,7 +59,8 @@ def scope_for(paths):
 def engines(scope):
     selected = {}
     if scope == 'all' or 'direct' in scope:
-        selected.update({name: ('direct-wasm',) for name in ('config-check', 'log-summary', 'group-by', 'split-once')})
+        for name in ('config-check', 'log-summary', 'group-by', 'split-once', 'word-count', 'kv'):
+            selected[name] = ('direct-wasm',)
     if scope == 'all' or 'config' in scope:
         selected['config-check'] = ('unified-release', *programs.WASM)
     if scope == 'all' or 'nbody' in scope:
@@ -69,6 +71,49 @@ def engines(scope):
         for name in ('word-count', 'log-summary'):
             selected[name] = ('unified-release', *programs.WASM)
     return selected
+
+
+def focused_cases(workload, repeats=8192):
+    """Paired inputs that separate repeated scans from their near misses."""
+    if workload == 'config-check':
+        # The scalar prefix takes two bytes. Each subsequent eight-byte
+        # block contains both CRLF and indentation. The control changes only
+        # the last byte in alternate blocks, keeping length and LF count.
+        block = b'\r\n\t     '
+        prefix = b'  ' + (block * 2) * (8 * repeats)
+        alternate = b'  ' + (block + block[:-1] + b'\t') * (8 * repeats)
+        # Keep every report on one line after a long, multibyte prefix.
+        fields = b''.join(b',"u%d":0' % n for n in range(100))
+        document = b'{"name":"caf\xc3\xa9","port":1,"limits":{"memory":1}' + b' ' * (16 * repeats) + fields + b'}'
+        yield programs.config_case('repeat-block', prefix + programs.CONFIG_GOOD)
+        yield programs.config_case('changing-block', alternate + programs.CONFIG_GOOD)
+        yield programs.config_case('same-line-errors', document)
+        return
+    if workload not in ('word-count', 'group-by', 'kv', 'log-summary'):
+        return
+    # Repeated lookups read equal bytes from distinct offsets. Each length
+    # has two keys differing only in the last byte. Seven and seventeen
+    # straddle the two-word path. Group-by rejects keys longer than 16.
+    def keys(lengths):
+        return [b'x' * (n - 1) + last for n in lengths for last in (b'a', b'b')]
+
+    hot = keys((8, 9, 15, 16))
+    outside = keys((7, 17))
+    if workload == 'word-count':
+        # Match distinct counts, repetition counts and total input bytes.
+        controls = outside + [b'y' + key[1:] for key in outside]
+        yield programs.word_count_case('keys-8-16', (b' '.join(hot) + b'\n') * (4 * repeats))
+        yield programs.word_count_case('keys-7-17', (b' '.join(controls) + b'\n') * (4 * repeats))
+    elif workload == 'group-by':
+        rows = [(key, n) for n, key in enumerate(hot + keys((7,)), 1)]
+        yield programs.group_by_case('key-boundaries', rows * (2 * repeats))
+    elif workload == 'log-summary':
+        lines = b''.join(b'2026-12-12T13:37:00Z INFO ' + key + b' 1 x\n' for key in hot + outside)
+        yield programs.log_case('key-boundaries', lines * repeats)
+    elif workload == 'kv':
+        held = {key: key for key in hot + outside}
+        script = b''.join(b'get ' + key + b'\n' for key in held)
+        yield programs.kv_case('key-boundaries', held, script * repeats)
 
 
 def trial_cases(workload):
@@ -93,6 +138,10 @@ def trial_cases(workload):
         lines = [b'2026-12-12T13:37:00Z INFO ' + b'x' * n + suffix + b' 1 x\n'
                  for n in range(7, 17) for suffix in (b'', b'\x7f', b'\xff')]
         cases['service-lanes'] = replace(programs.log_case('service-lanes', b''.join(lines)), stderr=b'')
+    elif workload == 'config-check':
+        # The last byte changes from a valid blank to an illegal control.
+        data = b'  ' + b'\r\n\t     ' * 3 + b'\r\n\t    \x0b' + programs.CONFIG_GOOD
+        cases['changed-control'] = programs.config_case('changed-control', data)
     return cases
 
 
@@ -107,17 +156,18 @@ def build(tree, dest, workload, engine):
     return {'command': args, **programs.artifact_inventory(dest, [engine])[engine]}
 
 
-def trial(workload, engine, cases, dirs, tools):
+def trial(workload, engine, cases, dirs, tools, focused=()):
     """One validation run per input, followed by alternating timed pairs."""
     checks = {}
     # execute verifies exit status and exact output on every invocation, and
     # bytes consumed for Wasm. Both revisions use the same Node driver.
-    for name in (*EDGES[workload], 'large'):
+    for name in (*EDGES[workload], *focused, 'large'):
         checks[name] = {arm: programs.execute(dirs[arm], engine, cases[name], tools)[0] for arm in ARMS}
     cell = {'checks': checks, **timings(workload, engine, cases['large'], dirs, tools)}
-    if workload in OTHER_SIZES:
+    sizes = (*OTHER_SIZES.get(workload, ()), *focused)
+    if sizes:
         cell['other_sizes'] = {size: timings(workload, engine, cases[size], dirs, tools)
-                               for size in OTHER_SIZES[workload]}
+                               for size in sizes}
     return cell
 
 
@@ -146,7 +196,9 @@ def summary(report):
              'instantiation. Every invocation must match the shared oracle.', '',
              'Ratios below one favor the candidate. The interval resamples whole pairs on this runner. '
              'Timing alone does not determine success.', '',
-             '| Program | Size | Engine | Metric | Base median ms | Candidate median ms | Median candidate/base | '
+             'Named inputs isolate repeated CRLF blocks, alternating last bytes, same-line diagnostics and '
+             'repeated key lookups. The standard sizes use the original application workloads.', '',
+             '| Program | Input | Engine | Metric | Base median ms | Candidate median ms | Median candidate/base | '
              '95% interval | Faster pairs |', '|---|---|---|---|---:|---:|---:|---:|---:|']
     for name, result in report['workloads'].items():
         for key, engine in result['engines'].items():
@@ -209,6 +261,12 @@ def run(base, scope, output):
             for name, keys in selected.items():
                 dirs = {arm: Path(work) / arm / name for arm in ARMS}
                 cases = trial_cases(name)
+                focused = []
+                for case in focused_cases(name):
+                    if case.name in cases:
+                        raise ValueError(f'{name}/{case.name}: duplicate paired input')
+                    focused.append(case.name)
+                    cases[case.name] = replace(case, stderr=case.stderr or b'')
                 record = {'inputs': {key: case.metadata() for key, case in cases.items()}, 'engines': {}}
                 report['workloads'][name] = record
                 for engine in keys:
@@ -218,7 +276,7 @@ def run(base, scope, output):
                         record['reference'] = nbody_reference(Path(work) / 'reference', output / name / 'c', cases, tools)
                         for arm, directory in dirs.items():
                             save_native_evidence(directory, engine, output / 'nbody' / arm, tools)
-                    record['engines'][engine] = {'builds': builds, **trial(name, engine, cases, dirs, tools)}
+                    record['engines'][engine] = {'builds': builds, **trial(name, engine, cases, dirs, tools, focused)}
         report['complete'] = True
     finally:
         programs.write_json(output / 'paired.json', report)

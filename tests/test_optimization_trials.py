@@ -29,7 +29,8 @@ class TrialTests(unittest.TestCase):
         for path in trials.SCAN_PATHS:
             self.assertEqual(trials.scope_for([path]), 'scan')
             self.assertEqual(trials.scope_for([direct, path]), 'direct+scan')
-        self.assertEqual(trials.scope_for([trials.WORKFLOW]), 'all')
+        for path in trials.HARNESS:
+            self.assertEqual(trials.scope_for([path]), 'all')
         self.assertEqual(trials.scope_for([trials.KV_PATH]), 'kv')
         self.assertEqual(trials.scope_for([trials.KV_PATH, direct]), 'direct+kv')
         with self.assertRaises(ValueError):
@@ -41,7 +42,7 @@ class TrialTests(unittest.TestCase):
             return [(name, key) for name, keys in trials.engines(scope).items() for key in keys]
 
         self.assertEqual(cells('config'), [('config-check', key) for key in ('unified-release', *programs.WASM)])
-        self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by', 'split-once')])
+        self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by', 'split-once', 'word-count', 'kv')])
         self.assertEqual(cells('nbody'), [('nbody', 'unified-release')])
         self.assertEqual(cells('kv'), [('kv', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('scan'), [(name, key) for name in ('word-count', 'log-summary')
@@ -54,7 +55,7 @@ class TrialTests(unittest.TestCase):
         workflow = (programs.ROOT / trials.WORKFLOW).read_text()
         paths = workflow.split('    paths:\n', 1)[1].split('permissions:', 1)[0]
         self.assertEqual([line.strip().removeprefix('- ') for line in paths.splitlines()],
-                         [trials.WORKFLOW, 'applications/config_check/*.crk',
+                         [*trials.HARNESS, 'applications/config_check/*.crk',
                           'crank_lang/backends/direct_wasm/**', *trials.NBODY_PATHS, trials.KV_PATH, *trials.SCAN_PATHS])
         self.assertIn("if: steps.select.outputs.scope != 'direct'", workflow)
         self.assertNotIn('ci_bootstrap.sh', workflow)
@@ -82,6 +83,49 @@ class TrialTests(unittest.TestCase):
             cases = trials.trial_cases('word-count')
         self.assertEqual(cases['invalid-tail'].data, fixtures[0].data)
         self.assertEqual(cases['invalid-tail-15'].data, b'abcdefghijklmno\x7f')
+
+    def test_repeated_and_changed_blocks_track_exact_diagnostics(self):
+        repeated, changed, errors = trials.focused_cases('config-check', repeats=1)
+        self.assertEqual(len(repeated.data), len(changed.data))
+        self.assertEqual([i for i, (a, b) in enumerate(zip(repeated.data, changed.data)) if a != b],
+                         list(range(17, 130, 16)))
+        for case in (repeated, changed):
+            self.assertEqual((case.status, case.stdout), (0, b''))
+        self.assertEqual(errors.status, 1)
+        self.assertEqual(len(errors.stdout.splitlines()), 100)
+        self.assertEqual(errors.stdout.splitlines()[0], b'1:63: unknown field "u0"')
+        with patch.dict(programs.GENERATORS, {'config-check': lambda: []}):
+            control = trials.trial_cases('config-check')['changed-control']
+        self.assertEqual((control.status, control.stdout), (1, b'5:6: unexpected character\n'))
+
+    def test_equal_counts_and_bytes_control_for_different_key_widths(self):
+        hot, control = trials.focused_cases('word-count', repeats=1)
+        self.assertEqual(len(hot.data), len(control.data))
+        self.assertEqual(hot.stdout, control.stdout)
+        self.assertEqual(hot.stdout, b'words 32 distinct 8 max 4 squares 128\n')
+        self.assertEqual(set(map(len, hot.data.split())), {8, 9, 15, 16})
+        self.assertEqual(set(map(len, control.data.split())), {7, 17})
+        group, = trials.focused_cases('group-by', repeats=1)
+        self.assertEqual(group.stdout, b'rows 20 groups 10 total 110 top 20 squares 40\n')
+        log, = trials.focused_cases('log-summary', repeats=1)
+        self.assertIn(b'malformed lines: 0', log.stdout)
+        kv, = trials.focused_cases('kv', repeats=1)
+        self.assertEqual(kv.files, kv.final_files)
+        self.assertEqual(kv.stdout, kv.data.replace(b'get ', b''))
+        self.assertEqual(set(map(len, kv.stdout.splitlines())), {7, 8, 9, 15, 16, 17})
+
+    def test_paired_key_lookups_check_every_result_including_file_effects(self):
+        dirs = {arm: Path(arm) for arm in trials.ARMS}
+        case, = trials.focused_cases('kv', repeats=1)
+        cases = dict.fromkeys((*trials.EDGES['kv'], 'large', case.name), case)
+        valid = SimpleNamespace(returncode=0, stdout=case.stdout, stderr=b'', process_ms=1,
+                                final_files=case.metadata()['expected_final_files'])
+        stale = SimpleNamespace(returncode=0, stdout=case.stdout, stderr=b'', process_ms=1, final_files={})
+        # Both validation arms and the large and small pairs pass. The
+        # first targeted lookup changes the file, despite matching stdout.
+        replies = [valid] * (len(cases) * 2 + 80) + [stale]
+        with patch.object(programs, 'run_case', side_effect=replies), self.assertRaisesRegex(ValueError, 'final files'):
+            trials.trial('kv', 'unified-release', cases, dirs, {}, [case.name])
 
     def test_build_uses_each_trees_compiler_and_program(self):
         with tempfile.TemporaryDirectory() as work, patch.object(trials.subprocess, 'run') as command, \
@@ -258,8 +302,8 @@ class TrialTests(unittest.TestCase):
                 calls.append(case.name)
                 metrics = {'guest_ms': 2, 'status': 0, 'stdout_base64': base64.b64encode(case.stdout).decode(),
                            'consumed_bytes': len(case.data)}
-                # Two edge cases plus one large warmup on each arm precede timing.
-                if len(calls) == 8:
+                # Break the second timed invocation after both large warmups.
+                if calls.count('large') == 4:
                     metrics[field] = value
                 err = metrics.pop('stderr', b'')
                 return SimpleNamespace(returncode=0, stdout=json.dumps(metrics).encode(), stderr=err)
@@ -293,6 +337,7 @@ class TrialTests(unittest.TestCase):
                 patch.object(trials, 'revision', return_value='before'), \
                 patch.object(programs, 'system_info', return_value={'git_head': 'after'}), \
                 patch.dict(programs.GENERATORS, {'config-check': lambda: [case]}), \
+                patch.object(trials, 'focused_cases', return_value=[]), \
                 patch.object(trials, 'build', return_value={}), \
                 patch.object(trials, 'trial', side_effect=[first, ValueError('wrong result')]):
             output = Path(work)
