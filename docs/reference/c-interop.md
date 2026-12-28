@@ -159,6 +159,43 @@ Two native wrappers illustrate how the release obligation depends on what C reta
 | [SQLite `bind_blob`](../../libraries/sqlite/api.crk#L125) | The caller keeps its input. SQLite takes a separate copy allocated with `sqlite3_malloc`. | SQLite calls `sqlite_release_blob` on the same thread to free the copy during replacement, clearing or finalization. | If binding fails, SQLite still releases the copy. The wrapper must never free it again. |
 | [`registered` test wrapper](../../tests/native-c-interop/cleanup.crk#L55) | Crank owns the local array. [C](../../tests/native-c-interop/cleanup.c#L28) borrows one byte and stores the callback. | `apply_byte` calls `increment` synchronously while the registration is live. | On return or a propagated error, `defer unregister_byte()` clears both pointers before the array leaves scope. |
 
+## Keeping a parent open until a child closes
+
+The [archive writer](../../tests/native-c-interop/handles/writer.crk) wraps a
+[C library](../../tests/native-c-interop/handles/archive.c) whose entries must
+close before their archive. The [caller](../../tests/native-c-interop/handles/main.crk)
+needs no raw pointers.
+
+```crk
+fn save(key: i32, value: i32) -> WriteError!void {
+    let archive = try create()
+    mut entry = try begin(archive, key)
+    try write(mut entry, value)
+    try finish(move entry)
+}
+```
+
+Give each owner a private pointer and implement `cleanup.Cleanup`. The
+caller then has to move the owner to hand it off. A pointer alone cannot
+tell Crank that an entry still needs the archive. Keep a private
+`owner: ref Archive` in `Entry` and initialize it with `ref owner` in
+`begin`. This keeps the archive alive through entry cleanup even though
+the caller last names it on the second line of the function body.
+The [SQLite statement](../../libraries/sqlite/api.crk) uses the same pattern.
+
+Choose a close policy from the C contract. Here `entry_end` consumes the
+entry even when a flush fails. Keep a nullable pointer in the entry.
+`finish(move entry)` saves the non-null pointer and clears the field with
+`c.null(entry_t)` before calling C. It can now return a flush error without
+triggering a second close. If writing fails first, cleanup still sees a
+live pointer and closes it once. Cleanup cannot report a second error,
+so the caller receives the write error. If C leaves a handle live on a
+failed close, clearing its field before the call would lose that handle.
+
+Run the native example with Clang available using
+`python3 -m unittest tests.test_native_c_interop.NativeScalarCTests.test_child_closes_once_before_parent_even_on_failed_flush`.
+The example checks both success and each failure path in debug and optimized builds.
+
 ## Calling Crank from C and other languages
 
 `export extern "C" fn` with a body is the opposite direction. No shim is needed:

@@ -1,4 +1,4 @@
-"""bytes.inspect against a Python oracle in optimized builds of the compiled engines."""
+"""Word operations in core:bytes, including elimination of unused scans."""
 from pathlib import Path
 import random
 import shutil
@@ -27,6 +27,26 @@ def inputs():
     yield bytes(range(256)) * 9
     for byte in (b'\n', b'9', b'\xff'):
         yield byte * 2055
+
+
+class VisibleAsciiTests(unittest.TestCase):
+    def test_unused_scan_keeps_emitted_c_and_direct_wasm_identical(self):
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from crank_lang.frontend.modules import compile_path
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'main.crk'
+
+            def emit(source):
+                path.write_text(source, encoding='utf-8')
+                _, checker, diagnostics, _ = compile_path(path)
+                self.assertEqual(diagnostics, [])
+                return CBackend(checker).generate(), DirectWasmBackend(checker).generate()
+
+            main = 'fn main() { print(1) }\n'
+            extra = 'import "core:bytes"\n'
+            self.assertEqual(emit(main), emit(extra + main))
 
 
 class InspectTests(unittest.TestCase):

@@ -149,3 +149,84 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual(missing.returncode, 2)
         self.assertEqual(missing.stdout, b"")
         self.assertIn(b"no such file", missing.stderr)
+
+    def test_pointers_match_python_objects_across_refills(self):
+        # Build the request from logical keys. The oracle traverses the Python
+        # objects directly without parsing either JSON or pointer syntax.
+        def pointer(keys):
+            return "".join("/" + key.replace("~", "~0").replace("/", "~1") for key in keys)
+
+        missing = object()
+
+        def resolve(value, keys):
+            for key in keys:
+                if isinstance(value, dict):
+                    value = value.get(key, missing)
+                elif isinstance(value, list) and key in map(str, range(len(value))):
+                    value = value[int(key)]
+                else:
+                    return missing
+            return value
+
+        filter_keys = ["a/b", "0", "~1", ""]
+        output_keys = ["", "café", "1", "x~/y"]
+        records = []
+        for i in range(1200):
+            value = ("ok", "other", None, False, "ok")[i % 5]
+            item = {"~1": {"": value}}
+            source = ([item], {"0": item}, [], None)[i % 4]
+            projected = [None, False, ["a\nb", i], {"k": i}][i // 4 % 4]
+            target = {"x~/y": projected} if i % 7 else {}
+            records.append({"a/b": source, "": {"café": [i, target]}})
+        matched = [row for row in records if resolve(row, filter_keys) == "ok"]
+        values = [resolve(row, output_keys) for row in matched]
+        emitted = [json.dumps(v).encode() + b"\n" for v in values if v is not missing]
+        self.assertTrue(0 < len(emitted) < len(matched) < len(records))
+        path = self.folder / "pointer input.jsonl"
+        path.write_bytes(b"\r\n".join(json.dumps(row).encode() for row in records))
+        self.assertGreater(path.stat().st_size, 65536)
+        result = self.invoke("--pointer", pointer(filter_keys), "ok", pointer(output_keys), path,
+                             data=b"ignored stdin\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"".join(emitted))
+        self.assertEqual(result.stderr, (
+            f"lines={len(records)} matched={len(matched)} emitted={len(emitted)} errors=0\n"
+        ).encode())
+
+    def test_pointer_preserves_first_raw_value_and_recovers_after_errors(self):
+        row = br'{"k":{"a":"o\u006b","a":"no"},"x":[{"\u0062":1.20e+03,"b":0}]}'
+        wire = b"  " + row + b" \r\n[]\n" + row[:-1] + b',]\n{"k":{"a":"ok"}}'
+        result = self.invoke("--pointer", "/k/a", "ok", "/x/0/b", "-", data=wire)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"1.20e+03\n")
+        self.assertEqual(result.stderr.splitlines(), [
+            b"jsonl_query: line 2: invalid JSON syntax",
+            b"jsonl_query: line 3: invalid JSON syntax",
+            b"lines=4 matched=2 emitted=1 errors=2",
+        ])
+        root = self.invoke("--pointer", "/k/a", "ok", "", "-", data=b"  " + row + b" \r\n")
+        self.assertEqual((root.returncode, root.stdout, root.stderr),
+                         (0, row + b"\n", b"lines=1 matched=1 emitted=1 errors=0\n"))
+
+    def test_pointer_array_index_spelling_does_not_restrict_object_keys(self):
+        for token in ("00", "-", "+0", "1", "18446744073709551616"):
+            with self.subTest(token=token):
+                wire = b"\n".join(json.dumps({"k": "ok", "x": x}).encode()
+                                  for x in (["zero"], {token: "found"}, False))
+                result = self.invoke("--pointer", "/k", "ok", "/x/" + token, "-", data=wire)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b'"found"\n', b"lines=3 matched=3 emitted=1 errors=0\n"))
+
+    def test_pointer_usage_before_io_and_literal_field_compatibility(self):
+        self.assertIn(b"jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-",
+                      self.invoke("--help").stdout)
+        for field, output in (("x", "/y"), ("/x", "y"), ("/~2", "/y"), ("/x", "/missing/~")):
+            with self.subTest(field=field, output=output):
+                result = self.invoke("--pointer", field, "ok", output, "absent.jsonl")
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(b"usage: jsonl_query", result.stderr)
+        record = b'{"--pointer":"ok","/x":"literal","x":"other"}'
+        for file in ([], ["-"]):
+            result = self.invoke("--pointer", "ok", "/x", *file, data=record)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b'"literal"\n', b"lines=1 matched=1 emitted=1 errors=0\n"))

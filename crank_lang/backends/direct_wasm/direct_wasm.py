@@ -1730,22 +1730,24 @@ class FunctionEmitter:
 
     def find_byte(self, args):
         """bytes_find: the first position of the byte at or after the start, or
-        the length. Eight bytes at a time, then the rest one by one; no trap."""
+        the length. Only searches shorter than eight bytes need a byte loop."""
         low, high = 0x0101010101010101, 0x8080808080808080
         layout = self.backend.layouts.layout(args[0].attrs["resolved"], "wasm32")
         code, (source, byte, at) = self.eager_slots(args)
-        length, pattern, word = (self.local(Ty("u64")) for _ in range(3))
+        length, last, pattern, word = (self.local(Ty("u64")) for _ in range(4))
         data = self.local(Ty("u32"))
         address = local_get(data) + local_get(at) + OP["i32.wrap_i64"] + OP["i32.add"]
         def step(count): return local_get(at) + const(count, "i64") + OP["i64.add"] + local_set(at)
         code += local_get(source) + memory_op("i64.load", offset=layout.offset("len")) + local_set(length)
         code += local_get(source) + memory_op("i32.load", offset=layout.offset("data")) + local_set(data)
         code += OP["block"] + BLOCK_VOID
-        code += local_get(length) + const(8, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
+        # Both tests are required. The wrapping subtraction is harmless for
+        # shorter slices because the first test keeps them on the scalar path.
+        code += local_get(length) + const(8, "i64") + OP["i64.ge_u"]
+        code += local_get(at) + local_get(length) + const(8, "i64") + OP["i64.sub"] + local_tee(last)
+        code += OP["i64.le_u"] + OP["i32.and"] + OP["if"] + BLOCK_VOID
         code += local_get(byte) + OP["i64.extend_i32_u"] + const(low, "i64") + OP["i64.mul"] + local_set(pattern)
         code += OP["loop"] + BLOCK_VOID
-        # A length is at least 8 here, so length - 8 cannot wrap.
-        code += local_get(at) + local_get(length) + const(8, "i64") + OP["i64.sub"] + OP["i64.le_u"] + OP["if"] + BLOCK_VOID
         code += address + memory_op("i64.load") + local_get(pattern) + OP["i64.xor"] + local_tee(word)
         # A byte of hits has its high bit set where the word holds the byte. Bits
         # above the first hit may be false, so the lowest counts.
@@ -1753,8 +1755,13 @@ class FunctionEmitter:
         code += const(high, "i64") + OP["i64.and"] + local_tee(word)
         code += OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID
         code += local_get(at) + local_get(word) + OP["i64.ctz"] + const(3, "i64") + OP["i64.shr_u"] + OP["i64.add"] + local_set(at)
-        code += OP["br"] + uleb(4) + OP["end"]
-        code += step(8) + OP["br"] + uleb(1) + OP["end"] + OP["end"] + OP["end"]
+        code += OP["br"] + uleb(3) + OP["end"]
+        code += step(8) + local_get(at) + local_get(last) + OP["i64.le_u"] + OP["br_if"] + uleb(0)
+        code += local_get(at) + local_get(length) + OP["i64.eq"] + OP["br_if"] + uleb(2)
+        # One to seven bytes remain. The final word overlaps only bytes we
+        # already searched without a hit. It ends exactly at the slice end,
+        # so a miss in that word takes the equality exit above.
+        code += local_get(last) + local_set(at) + OP["br"] + uleb(0) + OP["end"] + OP["end"]
         code += OP["loop"] + BLOCK_VOID
         code += local_get(at) + local_get(length) + OP["i64.lt_u"] + OP["if"] + BLOCK_VOID
         code += address + memory_op("i32.load8_u") + local_get(byte) + OP["i32.eq"] + OP["br_if"] + uleb(2)

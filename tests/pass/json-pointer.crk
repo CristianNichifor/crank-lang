@@ -1,0 +1,84 @@
+import "core:json"
+import "core:option"
+
+fn found(data: []u8, path: []u8, expected: []u8, kind: json.Kind) -> json.Error!void {
+    match try json.pointer(data, path) {
+        option.Option.None { assert(false) }
+        option.Option.Some(child) {
+            assert_equal(child.kind, kind)
+            assert(child.raw == expected)
+        }
+    }
+}
+
+fn missing(data: []u8, path: []u8) -> json.Error!void {
+    match try json.pointer(data, path) {
+        option.Option.None {}
+        option.Option.Some(_) { assert(false) }
+    }
+}
+
+fn bad(data: []u8, path: []u8, expected: json.Error) {
+    let unused = json.pointer(data, path) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+fn main() -> json.Error!void {
+    try found(" { \"a/b\": [ {}, { \"~\": -0.5E+2 } ] } ", "/a~1b/1/~0", "-0.5E+2", json.Kind.Number)
+    try found("[1, [ 2, 3 ], 4]", "/1", "[ 2, 3 ]", json.Kind.Array)
+    try found("{\"\": {\"\":null}}", "//", "null", json.Kind.Null)
+}
+
+test "nested pointers preserve spelling, duplicates and null" {
+    try main()
+    try json.validate_pointer("")
+    try found(" true\n", "", "true", json.Kind.Boolean)
+    try found("{\"\\u0061\":\"\\n\",\"a\":2}", "/a", "\"\\n\"", json.Kind.String)
+    try found("{\"~1\":{},\"/\":1}", "/~01", "{}", json.Kind.Object)
+    try found("{\"\\u007e\\/\\ud83d\\ude00\":7}", "/~0~1😀", "7", json.Kind.Number)
+    try found("{\"\\u0000\":7}", [2]u8 { '/', 0 }, "7", json.Kind.Number)
+    try found("{\"01\":0}", "/01", "0", json.Kind.Number)
+    try found("[0,1,2,3,4,5,6,7,8,9,10]", "/10", "10", json.Kind.Number)
+    try missing("{\"é\":0}", [4]u8 { '/', 101, 204, 129 })
+    try missing("{\"a\":null,\"a\":{\"b\":1}}", "/a/b")
+    assert_equal(live_allocations(), 0)
+}
+
+test "unresolved tokens and noncanonical array indices yield None" {
+    for path in [11]str { "/", "/00", "/01", "/+0", "/-1", "/-", "/ 0", "/1", "/0/a", "/~1", "/18446744073709551616" } {
+        try missing("[null]", view(path))
+    }
+    try missing("[]", "/0")
+    try missing("{}", "/")
+    try missing("[{}]", "/0/a")
+    try missing("{\"abc\":0}", "/ab")
+    try missing("{\"ab\":0}", "/abc")
+    assert_equal(live_allocations(), 0)
+}
+
+test "validate complete input and pointer before returning a match or miss" {
+    for path in [6]str { "key", "#/a", "/~", "/~2", "/missing/~x", "/~/a" } {
+        bad("{}", view(path), json.Error.InvalidSyntax)
+    }
+    bad("{\"a\":1,\"b\":[1,]}", "/a", json.Error.InvalidSyntax)
+    bad("false false", "", json.Error.InvalidSyntax)
+    bad("{\"x\\ud800\":0,\"a\":1}", "/a", json.Error.InvalidUtf8)
+    try found("{\"a\":1,\"\\ud800\":0}", "/a", "1", json.Kind.Number)
+    bad("[0,]", [2]u8 { '/', 255 }, json.Error.InvalidSyntax)
+    bad("[0]", [2]u8 { '/', 255 }, json.Error.InvalidUtf8)
+    bad([4]u8 { '[', '0', ']', 255 }, "/0", json.Error.InvalidUtf8)
+}
+
+test "pointer descent keeps the original 64-container limit" {
+    mut deep = [131]u8 { repeat ']' }
+    mut path = [128]u8 { repeat '0' }
+    for i in 0..65 { deep[i] = '[' }
+    deep[65] = '7'
+    for i in 0..64 { path[2 * i] = '/' }
+    bad(deep, path, json.Error.NestingLimit)
+    try found(deep[1..130], path, "7", json.Kind.Number)
+    assert_equal(live_allocations(), 0)
+}

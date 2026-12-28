@@ -41,7 +41,21 @@ def compare_probe(folder):
 #include <errno.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+
+// In the sequential timed command only, each delivered byte costs one
+// millisecond. A reset budget on each block or fragment changes the result.
+static long delivered;
+
+int clock_gettime(clockid_t id, struct timespec *out) {
+    if (id == CLOCK_MONOTONIC && getenv("PIPELINE_BYTE_CLOCK")) {
+        *out = (struct timespec){10 + delivered / 1000, (delivered % 1000) * 1000000};
+        return 0;
+    }
+    int (*real_now)(clockid_t, struct timespec *) = dlsym(RTLD_NEXT, "clock_gettime");
+    return real_now(id, out);
+}
 
 static int matches(int fd, const char *path) {
     struct stat file, expected;
@@ -58,7 +72,11 @@ ssize_t read(int fd, void *data, size_t size) {
     }
     if (matches(fd, "left") && size > 257) size = 257;
     if (matches(fd, "right") && size > 509) size = 509;
-    return real_read(fd, data, size);
+    ssize_t n = real_read(fd, data, size);
+    if (n > 0 && getenv("PIPELINE_BYTE_CLOCK") && (matches(fd, "left") || matches(fd, "right"))) {
+        delivered += n;
+    }
+    return n;
 }
 
 int close(int fd) {
@@ -70,6 +88,10 @@ int close(int fd) {
         // A failed fill keeps its partial cursor. Its join_all sibling
         // finishes the whole second block even when the left join fails.
         off_t expected = matches(fd, fault) ? 8192 + (left ? 257 : 509) : 16384;
+        if (lseek(fd, 0, SEEK_CUR) != expected) write(STDERR_FILENO, "wrong cursor\n", 13);
+    }
+    if ((left || right) && getenv("PIPELINE_BYTE_CLOCK")) {
+        long expected = atol(getenv(left ? "LEFT_CURSOR" : "RIGHT_CURSOR"));
         if (lseek(fd, 0, SEEK_CUR) != expected) write(STDERR_FILENO, "wrong cursor\n", 13);
     }
     int status = real_close(fd);
@@ -86,6 +108,65 @@ int close(int fd) {
 
 
 class FilePipelineTests(unittest.TestCase):
+    def test_timed_comparison_on_each_backend(self):
+        app = APP.with_name('timed_compare.crk')
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            left, right = folder / 'left file', folder / 'right file'
+            left.write_bytes(b'\xff\x00z')
+            for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+                for millis, data, code, output in (
+                        (0, b'x', 2, b''),
+                        (60000, b'\xff\x00z', 0, b'equal\n'),
+                        (60000, b'\xff\x00', 1, b'different 2\n')):
+                    with self.subTest(backend=backend, millis=millis, data=data):
+                        right.write_bytes(data)
+                        run = subprocess.run([*CRANK, 'run', '--backend', backend, app, '--',
+                                              str(millis), left, right], capture_output=True, timeout=120)
+                        self.assertEqual((run.returncode, run.stdout), (code, output), run.stderr)
+                        if code == 2:
+                            self.assertIn(b'deadline exceeded, verified bytes 0', run.stderr)
+
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('clang'), 'requires clang and LD_PRELOAD')
+    def test_single_budget_across_blocks_and_short_reads(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            out = folder / 'timed'
+            subprocess.run([*CRANK, 'build', APP.with_name('timed_compare.crk'), '--target', 'native',
+                            '--native-artifact', 'exe', '-o', out], check=True, capture_output=True, timeout=120)
+            program = out / host_target().program_name
+            probe = compare_probe(folder)
+            data = bytes(range(256)) * 70
+            for name in ('left', 'right'):
+                (folder / name).write_bytes(data)
+            expired = b'deadline exceeded, verified bytes 8192'
+            # Expire in the left fill, in the right fill, and after the
+            # final fragment but before the comparison. A close fault
+            # must never hide an earlier deadline or read failure.
+            for millis, left, right, fault, close, diagnostic in (
+                    (0, 0, 0, '', '', b'deadline exceeded, verified bytes 0'),
+                    (16385, 8192 + 257, 8192, '', '', expired),
+                    (24577, 16384, 8192 + 509, '', 'left', expired),
+                    (32768, 16384, 16384, '', '', expired),
+                    (60000, 16384, 8192 + 509, 'right', 'right', b'input read failed'),
+                    (60000, len(data), len(data), '', 'right', b'file close failed'),
+                    (60000, len(data), len(data), '', '', None)):
+                with self.subTest(millis=millis, fault=fault, close=close):
+                    env = {**os.environ, 'LD_PRELOAD': str(probe), 'PIPELINE_BYTE_CLOCK': '1',
+                           'LEFT_CURSOR': str(left), 'RIGHT_CURSOR': str(right),
+                           'FAIL_READ': fault, 'FAIL_CLOSE': close}
+                    run = subprocess.run([program, str(millis), 'left', 'right'], cwd=folder, env=env,
+                                         capture_output=True, timeout=30)
+                    expected = (2, b'') if diagnostic else (0, b'equal\n')
+                    self.assertEqual((run.returncode, run.stdout), expected, run.stderr)
+                    self.assertEqual(run.stderr.splitlines(), [b'closed left', b'closed right'] +
+                                     ([diagnostic] if diagnostic else []))
+            for args in ([], ['1'], ['1', 'left'], ['0', 'left', 'right', 'extra'], ['1', '', 'right'],
+                         ['-1', 'left', 'right'], ['4294967296', 'left', 'right'], ['bad', 'left', 'right']):
+                run = subprocess.run([program, *args], cwd=folder, capture_output=True, timeout=30)
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (2, b'', b'usage: timed_compare MILLISECONDS LEFT RIGHT\n'), args)
+
     def test_scans_run_beside_one_another(self):
         report = json.loads(subprocess.check_output([*CRANK, 'effects', APP], timeout=60))
         expected = [(function, task, 'pool', [peer for peer in group if peer != task])

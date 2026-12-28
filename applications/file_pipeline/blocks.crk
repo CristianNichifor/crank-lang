@@ -1,0 +1,45 @@
+module applications.file_pipeline.blocks
+
+import "core:fs"
+import "core:host"
+import "core:number"
+
+pub const BLOCK: usize = 8192
+
+pub fn common_prefix(left: []u8, right: []u8) -> usize {
+    let length = number.min(left.len, right.len)
+    for i in 0..length {
+        if left[i] != right[i] { return i }
+    }
+    return length
+}
+
+// Two nonempty paths separated by one NUL. Zero signals bad arguments.
+pub fn separator(paths: []u8) -> usize {
+    mut end: usize = 0
+    while end < paths.len and paths[end] != 0 { end += 1 }
+    if end == 0 or end + 1 >= paths.len { return 0 }
+    for byte in paths[end + 1..] { if byte == 0 { return 0 } }
+    return end
+}
+
+// A short read can precede more data. Recheck the same deadline on every
+// fragment, including the read needed to distinguish a short block from EOF.
+pub fn fill_cancellable(file: mut host.FileAccess, dest: mut []u8, cancel: task.Cancel) -> fs.TransferError!usize {
+    mut used: usize = 0
+    while used < dest.len {
+        let n = try fs.read_cancellable(mut file, mut dest[used..], cancel)
+        if n == 0 { break }
+        used += n
+    }
+    return used
+}
+
+// Both comparisons report a close failure only after successful reads.
+pub fn close_pair(left: host.FileAccess, right: host.FileAccess) -> fs.Error!void {
+    fs.close(move left) catch |why| {
+        fs.discard(move right)
+        fail why
+    }
+    try fs.close(move right)
+}

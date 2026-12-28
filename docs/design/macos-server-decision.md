@@ -92,5 +92,12 @@ The two machines differ. These results establish occupancy and progress on
 the tested hosts only. Keep S3 experimental pending sustained application
 workloads and repeated measurements of tail latency.
 
+The [persistent HTTP trials](../guides/ci.md#persistent-http-service)
+record per-connection progress and latency at a separate fixed load.
+Their twelve open clients exercise the application, including acknowledged
+writes across orderly shutdown and restart. Keep that evidence separate
+from the table above. A larger table does not imply the same service
+latency at higher occupancy.
+
 Windows S5, multiprocessing, channels, shared mutation, TLS and changes
 to `core:listener` need separate decisions.

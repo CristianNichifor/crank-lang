@@ -127,6 +127,27 @@ export fn until(data: []u8, byte: u8, from: usize) -> []u8 {
 
 const EACH_BYTE: u64 = 0x0101010101010101
 
+/// The first position at or after from outside '!' through '~', or data.len
+/// if the remaining bytes are visible ASCII or from is past the end.
+/// The caller can distinguish allowed separators from invalid bytes there.
+export fn visible_ascii_end(data: []u8, from: usize) -> usize {
+    if from >= data.len { return data.len }
+    mut at = from
+    while data.len - at >= 8 {
+        let word = load_little_endian(data, u64, at)
+        // For ASCII, adding 95 sets the high bit from '!' up. Adding 1
+        // marks DEL alone. A non-ASCII byte already has its high bit set.
+        // Only such a byte can carry into the next lane, after the first stop.
+        let high = EACH_BYTE << 7
+        let low = int.wrapping_add(word, 0x5f5f5f5f5f5f5f5f) ^ high
+        let stops = (word | low | int.wrapping_add(word, EACH_BYTE)) & high
+        if stops != 0 { return at + (int.trailing_zeros(stops) >> 3) as usize }
+        at += 8
+    }
+    while at < data.len and data[at] >= '!' and data[at] <= '~' { at += 1 }
+    return at
+}
+
 // The high bit of each byte of word that is in set. Bytes above the first of them
 // can be marked wrongly, as the difference borrows from them, so only the first counts.
 fn marks(word: u64, set: []u8) -> u64 {

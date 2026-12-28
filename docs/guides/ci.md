@@ -24,6 +24,9 @@ behind them.
   times in `scripts/unit_times.json`. A module stays on one shard, since every
   further shard builds the module's fixtures again; only one longer than a
   quarter of a shard is divided into its classes, and those into their tests.
+  `test_http_service.ServiceTests` stays together even above that threshold.
+  Its class setup builds six executables. [PR #428](https://github.com/CristianNichifor/crank-lang/actions/runs/52328201968)
+  spread its 32 tests across 22 shards per architecture, repeating that setup.
   Every job and the aggregate compute the same division from the same checkout,
   and stale or missing times make shards uneven, never incomplete.
   Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest
@@ -284,7 +287,41 @@ has 30 minutes including setup and artifact upload. Inspect both
 `capacity-*` artifacts for completed stages, host limits and measured
 resource use. An unavailable or missing stage provides no evidence for
 that size. Even a successful run describes the tested host and workload
-only. Regular pull requests run the behavioral checks without the load.
+only. The large occupancy sweep runs only on dispatch.
+
+### Persistent HTTP service
+
+For relevant pull requests and dispatches, both hosts also run three
+[HTTP trials](../../tools/bench/server_service.py) against the real
+[JSON store](../../applications/http_service/README.md). Each trial
+starts a fresh process and data directory on an ephemeral IPv4 loopback
+port. The service uses the same native build as the application tests.
+The trials exercise the experimental macOS adapter without changing
+the supported platforms.
+
+Twelve persistent connections each write a distinct value. During a
+four-second window, eleven peers read their own item once per batch.
+One peer pipelines 32 reads per batch, twice the per-turn request budget.
+Clients start together and each skips missed 10 ms ticks independently.
+Each peer must finish at least one correct batch in every one-second
+interval. A stalled peer fails the run even when the total looks good.
+The driver checks every reply byte. A batch that finishes after the
+window counts toward verified replies and latency only.
+
+For shutdown, one peer sends a PUT header and waits for 100 Continue.
+The driver signals the service, observes all idle connections close,
+then finishes the body and checks the final 201 reply and EOF. It
+requires a clean exit and verifies all thirteen items through a second
+service process using the same directory.
+
+Each `service-*` artifact holds the host, tested SHA and per-trial
+`report.json` data. Check for three passed trials on each host. Each
+client reports completions by second and nearest-rank p50, p95, p99
+and maximum batch latency in microseconds, including client scheduling.
+Compare like pipeline depths within one host. Stop time runs from the
+signal through process exit. The four-minute step limit and 45-second
+trial limit bound the exercise. These short paced checks cannot
+establish saturation throughput or production capacity.
 
 ## macOS and Windows
 

@@ -2,6 +2,7 @@ module applications.file_pipeline.checkpoint
 
 import "core:fs"
 import "core:host"
+import blocks.{fill_cancellable}
 
 error Failure {
     include host.Error,
@@ -15,11 +16,11 @@ fn checkpoint(file: mut host.FileAccess, payload: mut []u8) -> fs.TransferError!
     mut header = [1]u8 { 0 }
     try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
         let token = task.cancel_token(group)
-        let first = try spawn group, fs.read_cancellable(mut file, mut header, token)
+        let first = try spawn group, fill_cancellable(mut file, mut header, token)
         task.request_cancel(group)
         let used = try task.join(move first)
         print("header", used, header[0])
-        let second = try spawn group, fs.read_cancellable(mut file, mut payload, token)
+        let second = try spawn group, fill_cancellable(mut file, mut payload, token)
         try task.join(move second)
     }
 }
@@ -28,7 +29,7 @@ fn expired(file: mut host.FileAccess, payload: mut []u8) -> fs.TransferError!voi
     try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
         time.cancel_after(group, time.test_clock(), time.from_nanos(0))
         let token = task.cancel_token(group)
-        let pending = try spawn group, fs.read_cancellable(mut file, mut payload, token)
+        let pending = try spawn group, fill_cancellable(mut file, mut payload, token)
         try task.join(move pending)
     }
 }

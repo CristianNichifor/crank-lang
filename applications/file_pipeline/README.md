@@ -1,7 +1,8 @@
 # File pipeline
 
 Count bytes, LF characters, words and the longest word in one file, or
-[compare two files](#compare-two-files) byte by byte.
+[compare two files](#compare-two-files) byte by byte. A separate command
+[limits the comparison time](#compare-with-a-deadline).
 
 ## Count words
 
@@ -86,6 +87,39 @@ identity cannot be established, the caller reads in spawn order.
 A parallel build with `--build-facts` lists the pair under `guarded_io`
 in `build.json`. These reports describe eligibility. The runtime checks
 the open files on each visit to the task scope.
+
+## Compare with a deadline
+
+Use [timed_compare.crk](timed_compare.crk) with an unsigned 32-bit budget
+in milliseconds and two paths. This command uses the host monotonic clock.
+The original comparison keeps its parallel file eligibility and does not
+require a clock.
+
+```sh
+mkdir -p outputs
+printf 'red' > outputs/left
+printf 'redder' > outputs/right
+./crank run --backend interpreter applications/file_pipeline/timed_compare.crk -- 5000 outputs/left outputs/right
+```
+
+This prints `different 3` and exits with status 1. Equal files print
+`equal` and exit with status 0. A zero budget expires before the first
+read. The command exits with status 2, leaves stdout empty and writes
+`deadline exceeded, verified bytes 0` to stderr.
+
+One sequential task uses a single deadline from after both opens through
+the last block. It fills the left buffer before the right one. The
+[shared reader](blocks.crk) checks the token before every read, including
+retries after short reads. The task checks again before comparing each
+pair of buffers. A deadline reached during a blocking call can only be
+observed when control returns. Opening and closing files can also block
+outside this budget.
+
+Only compared bytes count toward the verified prefix. For example, if
+the first 8192 bytes matched and the next right read expires, both file
+positions can be ahead of 8192. The diagnostic still reports 8192. Both
+handles are closed once, with any earlier read or task failure taking
+precedence over a close error. No incomplete comparison prints a verdict.
 
 ## Resume after cancellation
 

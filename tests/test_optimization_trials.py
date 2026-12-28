@@ -22,9 +22,13 @@ class TrialTests(unittest.TestCase):
         for path in trials.NBODY_PATHS:
             self.assertEqual(trials.scope_for([path]), 'nbody')
             self.assertEqual(trials.scope_for([path, config, direct]), 'config+direct+nbody')
-            self.assertEqual(trials.scope_for([path, config, direct, trials.KV_PATH]), 'all')
+            self.assertEqual(trials.scope_for([path, config, direct, trials.KV_PATH]), 'config+direct+nbody+kv')
+            self.assertEqual(trials.scope_for([path, config, direct, trials.KV_PATH, *trials.SCAN_PATHS]), 'all')
             self.assertEqual(trials.scope_for([path, config]), 'config+nbody')
             self.assertEqual(trials.scope_for([path, direct]), 'direct+nbody')
+        for path in trials.SCAN_PATHS:
+            self.assertEqual(trials.scope_for([path]), 'scan')
+            self.assertEqual(trials.scope_for([direct, path]), 'direct+scan')
         self.assertEqual(trials.scope_for([trials.WORKFLOW]), 'all')
         self.assertEqual(trials.scope_for([trials.KV_PATH]), 'kv')
         self.assertEqual(trials.scope_for([trials.KV_PATH, direct]), 'direct+kv')
@@ -37,9 +41,11 @@ class TrialTests(unittest.TestCase):
             return [(name, key) for name, keys in trials.engines(scope).items() for key in keys]
 
         self.assertEqual(cells('config'), [('config-check', key) for key in ('unified-release', *programs.WASM)])
-        self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by')])
+        self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by', 'split-once')])
         self.assertEqual(cells('nbody'), [('nbody', 'unified-release')])
         self.assertEqual(cells('kv'), [('kv', key) for key in ('unified-release', *programs.WASM)])
+        self.assertEqual(cells('scan'), [(name, key) for name in ('word-count', 'log-summary')
+                                         for key in ('unified-release', *programs.WASM)])
         for scope in trials.SCOPES:
             parts = trials.GROUPS if scope == 'all' else scope.split('+')
             self.assertCountEqual(cells(scope), {item for part in parts for item in cells(part)})
@@ -49,9 +55,33 @@ class TrialTests(unittest.TestCase):
         paths = workflow.split('    paths:\n', 1)[1].split('permissions:', 1)[0]
         self.assertEqual([line.strip().removeprefix('- ') for line in paths.splitlines()],
                          [trials.WORKFLOW, 'applications/config_check/*.crk',
-                          'crank_lang/backends/direct_wasm/**', *trials.NBODY_PATHS, trials.KV_PATH])
+                          'crank_lang/backends/direct_wasm/**', *trials.NBODY_PATHS, trials.KV_PATH, *trials.SCAN_PATHS])
         self.assertIn("if: steps.select.outputs.scope != 'direct'", workflow)
         self.assertNotIn('ci_bootstrap.sh', workflow)
+
+    def test_scan_trial_boundaries_and_standard_sizes(self):
+        for name, extra in [('log-summary', 'service-lanes'), ('word-count', 'invalid-tail-15'),
+                            ('split-once', 'short-tails')]:
+            with self.subTest(name=name), patch.dict(programs.GENERATORS, {name: lambda: []}):
+                case = trials.trial_cases(name)[extra]
+                self.assertIn(extra, trials.EDGES[name])
+                self.assertEqual(case.stderr, b'')
+                self.assertEqual((*trials.OTHER_SIZES[name], 'large'), programs.SIZES)
+                self.assertTrue(set(trials.OTHER_SIZES[name]) <= set(trials.EDGES[name]))
+                if name == 'split-once':
+                    self.assertEqual(case.stdout.split()[:2], [b'34', b'17'])
+                elif name == 'word-count':
+                    self.assertEqual((case.status, case.stdout), (1, b'error\n'))
+                else:
+                    self.assertIn(b'\xff', case.data)
+                    self.assertIn(b'malformed lines: 20', case.stdout)
+
+    def test_word_count_keeps_standard_tail_and_paired_tail_distinct(self):
+        fixtures = [programs.Case('invalid-tail', b'12345678\x7f', b'error\n', 1)]
+        with patch.dict(programs.GENERATORS, {'word-count': lambda: fixtures}):
+            cases = trials.trial_cases('word-count')
+        self.assertEqual(cases['invalid-tail'].data, fixtures[0].data)
+        self.assertEqual(cases['invalid-tail-15'].data, b'abcdefghijklmno\x7f')
 
     def test_build_uses_each_trees_compiler_and_program(self):
         with tempfile.TemporaryDirectory() as work, patch.object(trials.subprocess, 'run') as command, \

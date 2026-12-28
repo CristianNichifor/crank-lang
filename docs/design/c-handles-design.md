@@ -1,11 +1,15 @@
 # C handles: owning a pointer from a C library
 
-Status: partly built.
+Status: built.
 
-- Built: the core of option A (#335): E214 holds in imported modules too, and a private pointer
-  field is allowed in a type with `Cleanup`, SPEC.md "base:c types, pointers and callbacks".
-- Not built: the guide in [c-interop.md](../reference/c-interop.md), the test with a parent, a child
-  and a close that can fail, and the warning of option B.
+- Built: E214 applies in imported modules. A public type with `Cleanup` can hold
+  private C pointer fields (#335).
+- The [guide](../reference/c-interop.md#keeping-a-parent-open-until-a-child-closes)
+  and [native example](../../tests/native-c-interop/handles/main.crk) use a shared
+  reference field to keep a parent alive and a consuming call to report close errors.
+  [Tests](../../tests/test_native_c_interop.py) check close order and reject moving
+  the parent early, using a consumed child and reading its private pointer.
+- The warning in option B remains outside the selected design.
 
 The owner chose option A on 2026-12-25. "Problem" describes the state before #335. The programs
 below were built and run on 2026-12-24 (native, with a small C library).
@@ -46,14 +50,14 @@ Three traps for the author of a wrapper come on top:
    program. `MustConsume` alone is E334 on a record without an owner.
 3. **A close that can fail** cannot take the pointer out of the record (E332).
 
-Traps 1 and 3 have an answer in today's language:
+Use the existing language rules for both lifetimes.
 
-- The child keeps a view of its parent: `Db` gets a field `anchor: [1]u8`, the row
-  gets `of: []u8`, and `query` fills it from `d.anchor[0..]`. The checker then
-  keeps `d` open until the row is closed, and refuses to move `d` before (E715).
-- The field is a `NullableMutPtr`. `close` takes the pointer, writes `c.null` in
-  its place and reports the error. `Cleanup` does nothing for null, and still
-  closes a handle that an error path left behind.
+- The child stores a shared reference to its parent, such as `private db: ref Database`
+  in a statement. The checker keeps the parent open through child cleanup and
+  refuses an early move (E715).
+- For a close that always consumes the handle, use a `NullableMutPtr`. Save the
+  pointer, write `c.null` in its place and report the close result. Cleanup
+  skips null and closes any live handle left behind on an error path.
 
 C handles exist only on the native target; the other backends refuse them (E212).
 
@@ -68,13 +72,9 @@ C handles exist only on the native target; the other backends refuse them (E212)
 [The interop design](interop-design.md), section 3.4, plans wrappers of this shape for
 `vendor:` packages. It mentions neither the conflict with E214 nor the parent.
 
-## Recommendation
+## Decision
 
-**A.** The pieces exist. At run time they cost one word in the parent and one slice in
-the child. What is missing is a rule that agrees with the pattern, and a page that
-shows an author traps 1 to 3. B can follow when wrappers exist to try it on.
-
-What it takes: the change to E214 with reject and pass fixtures that import a module, one
-sentence in SPEC.md, a section in [c-interop.md](../reference/c-interop.md), and a
-native test with parent, child and a close that can fail, which checks the order of the
-closes.
+Option A uses the existing ownership and cleanup rules. The child stores
+one shared reference to its parent. The parent needs no extra anchor field.
+A nullable pointer lets a consuming close disarm cleanup when C always
+consumes the handle.

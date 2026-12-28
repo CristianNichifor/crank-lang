@@ -22,6 +22,20 @@ test "until a byte of a set" {
     assert_equal(bytes.until_any([3]u8 { 129, 128, 1 }, [2]u8 { 128, 0 }, 0).len, 1)
 }
 
+test "visible ASCII spans stop before separators and invalid bytes" {
+    assert_equal(bytes.visible_ascii_end("", 0), 0)
+    assert_equal(bytes.visible_ascii_end(" !~", 18446744073709551615), 3)
+    assert_equal(bytes.visible_ascii_end(" !~", 0), 0)
+    assert_equal(bytes.visible_ascii_end(" !~", 1), 3)
+    assert_equal(bytes.visible_ascii_end("01234567!~\tmore", 0), 10)
+    assert_equal(bytes.visible_ascii_end("!1234567\x7f0123456", 0), 8)
+    assert_equal(bytes.visible_ascii_end("!123456é!1234567", 0), 7)
+    mut data = [12]u8 { repeat '!' }
+    data[1] = 255
+    assert_equal(bytes.visible_ascii_end(data, 0), 1)
+    assert_equal(bytes.visible_ascii_end(data, 2), 12)
+}
+
 test "while bytes are of a set" {
     assert_equal(bytes.while_any("a \t b", " \t", 1), " \t ")
     assert_equal(bytes.while_any("a \t b", " \t", 0), "")

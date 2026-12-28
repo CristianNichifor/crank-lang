@@ -1,0 +1,67 @@
+import "base:c"
+import "base:cleanup"
+
+extern "C" type archive_t;
+extern "C" type entry_t;
+extern "C" fn archive_new() -> NullableMutPtr(archive_t);
+extern "C" fn archive_release(owner: MutPtr(archive_t));
+extern "C" fn entry_begin(owner: MutPtr(archive_t), key: i32) -> NullableMutPtr(entry_t);
+extern "C" fn entry_write(item: MutPtr(entry_t), value: i32) -> i32;
+extern "C" fn entry_end(item: MutPtr(entry_t)) -> i32;
+
+pub error WriteError { Open, Begin, Write, Finish }
+
+pub type Archive { private raw: MutPtr(archive_t) }
+
+impl cleanup.Cleanup for Archive {
+    fn cleanup(self: mut Archive) {
+        unsafe { archive_release(self.raw) }
+    }
+}
+
+pub type Entry {
+    private owner: ref Archive,
+    private raw: NullableMutPtr(entry_t),
+}
+
+impl cleanup.Cleanup for Entry {
+    fn cleanup(self: mut Entry) {
+        unsafe {
+            let item = c.non_null(self.raw) catch return
+            // An earlier error takes precedence over a close error.
+            let ignored = entry_end(item)
+        }
+    }
+}
+
+pub fn create() -> WriteError!Archive {
+    unsafe {
+        let raw = c.non_null(archive_new()) catch fail WriteError.Open
+        return Archive { raw }
+    }
+}
+
+pub fn begin(owner: ref Archive, key: i32) -> WriteError!Entry {
+    unsafe {
+        let raw = entry_begin(owner.raw, key)
+        let item = c.non_null(raw) catch fail WriteError.Begin
+        return Entry { owner: ref owner, raw }
+    }
+}
+
+pub fn write(entry: mut Entry, value: i32) -> WriteError!void {
+    unsafe {
+        let item = c.non_null(entry.raw) catch fail WriteError.Write
+        if entry_write(item, value) != 0 { fail WriteError.Write }
+    }
+}
+
+pub fn finish(entry: Entry) -> WriteError!void {
+    mut owned = move entry
+    unsafe {
+        let item = c.non_null(owned.raw) catch fail WriteError.Finish
+        // This C API consumes the entry even when flushing fails.
+        owned.raw = c.null(entry_t)
+        if entry_end(item) != 0 { fail WriteError.Finish }
+    }
+}

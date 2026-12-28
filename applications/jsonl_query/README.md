@@ -35,6 +35,32 @@ emits nothing. The projected value keeps its original spelling, including
 quotes around strings. An absent filter field or a filter field of any other
 JSON type never matches. Use `--help` for the command syntax.
 
+## Select nested values
+
+Use `jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-`
+to select a string and project a value inside nested objects or arrays.
+Supply a filename or `-` for standard input. With three or four arguments,
+the command treats `--pointer` as a literal field name.
+
+```sh
+printf '%s\n' '{"meta":{"kind":"ok"},"rows":[{"a/b":1.00e2}]}' |
+    outputs/jsonl_query/program --pointer /meta/kind ok /rows/0/a~1b -
+```
+
+This prints `1.00e2`. A slash starts each path component. Write `~1` for
+a slash in a key and `~0` for a tilde. An empty pointer identifies the
+whole object, so passing `''` as the output pointer emits each matching
+record without surrounding whitespace. Array indices start at zero and
+take decimal digits without leading zeros. On an object, `01` is a
+literal key. On an array, it yields a missing value.
+
+Both pointers are checked before opening the input. An invalid escape
+or missing initial slash in a nonempty pointer is a usage error. The
+first matching key at each level wins. A missing filter skips the
+record and a missing projection leaves it matched without output.
+
+## Record handling
+
 Every physical line counts, including blank lines, so a blank line is a
 record error. CRLF and a final line without LF are accepted. Each line can
 contain up to 65,535 bytes before its LF, counting any CR. The program
