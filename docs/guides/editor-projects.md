@@ -111,3 +111,36 @@ Hover over the opening bracket of an indexed access to see why the native
 backend retains a bounds check. The server uses the current buffers and
 computes the report on demand. A missing hover can also mean the program
 could not be lowered.
+
+## Omit inferred comptime arguments
+
+Place the cursor on `keep(i32, x)` and choose **Omit inferred comptime
+arguments** from the editor's refactoring menu. The edit produces
+`keep(x)`. The type of `x` selects the same `i32` specialization.
+
+```crk test
+fn keep(comptime T: Type, x: T) -> T { return x }
+
+fn run(x: i32) -> i32 { return keep(i32, x) }
+
+fn main() { print(run(7)) }
+```
+
+```text
+7
+```
+
+The action handles a direct call to a generic function in the same file
+from a non-generic function. Each explicit numeric or boolean type must
+follow directly from a named scalar argument. The call must fit on one
+line and contain no comments. The editor checks the proposed edit in
+memory and compares the specialization, argument bindings, result type
+and inferred effects of the lowered calls. It withholds the edit for stale
+or invalid source, tracked effects in the callee, and calls involving
+borrows or ownership transfers.
+
+Keep the type in `keep(i32, 7)` when the literal is the only clue. A
+numeric literal supplies no type for inference. A result annotation
+can sometimes supply it, but the action requires the arguments themselves
+to do so. For the compiler's wider rules, see
+[Generics and comptime](../reference/agent-quick-reference.md#generics-and-comptime).
