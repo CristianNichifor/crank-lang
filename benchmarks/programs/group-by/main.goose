@@ -40,7 +40,7 @@ fn aggregate() -> bool {
         if pos == digits || value > 4294967295 { return false; }
         if pos < input.len { pos += 1; }
 
-        let group = groups.get_or_insert(key, Group { 0, 0 });
+        let group: Group& = groups.get_or_insert(key, Group { 0, 0 });
         group.count += 1;
         group.sum += value;
         rows += 1;
