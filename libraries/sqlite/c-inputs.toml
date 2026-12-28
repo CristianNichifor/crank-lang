@@ -1,6 +1,6 @@
-# Linux SQLite 3.45 with the SQLite 3 ABI and public domain upstream code.
+# Linux and macOS SQLite 3.45 with the SQLite 3 ABI and public domain upstream code.
 [[system]]
 name = "sqlite3"
-soname = ["libsqlite3.so.0"]
+soname = ["libsqlite3.so.0", "libsqlite3.dylib"]
 version = "3.45"
 license = "blessing"

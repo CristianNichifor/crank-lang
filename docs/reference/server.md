@@ -5,8 +5,8 @@ listens. The program takes clients from the open listener and sets their
 deadlines. The server allocates its connection table once at startup.
 
 Native Linux uses `epoll`. The [native macOS trial](../design/macos-server-decision.md)
-uses `kqueue` with the same API and launcher flags. macOS capacity and
-performance remain unmeasured. The [HTTP service](../../applications/http_service/README.md)
+uses `kqueue` with the same API and launcher flags. The [loopback trials](../design/macos-server-decision.md#capacity-follow-up)
+reached 10,000 occupied slots on each tested host. The [HTTP service](../../applications/http_service/README.md)
 uses the Linux server. For up to eight clients, [core:listener](listener.md)
 is simpler.
 
@@ -177,7 +177,7 @@ The flags are those of [core:listener](listener.md#the-grant), with these differ
 
 | Flag | Meaning |
 | --- | --- |
-| `--max-connections N` | Request 1 to 10,000 table places. The launcher needs a descriptor limit of at least N + 64 and raises the soft limit if necessary. The table size alone gives no guarantee of host capacity. |
+| `--max-connections N` | Request 1 to 10,000 table places. The launcher needs a descriptor limit of at least N + 64 on Linux or N + 66 on macOS and raises the soft limit if necessary. The table size alone gives no guarantee of host capacity. |
 | `--max-per-address N` | connections of one address at once, where an IPv6 /64 counts as one address. Required when a range goes beyond loopback. Behind a proxy all clients have its address: give the number of connections |
 | `--stop-timeout SECONDS` | from the signal to the kill; 10 without it |
 | `--timeout SECONDS` | the program is asked to stop after this long, with the same time to do it; the status is 1 |

@@ -1,0 +1,56 @@
+name: SQLite applications on macOS
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - .github/workflows/sqlite-macos.yml
+      - libraries/sqlite/**
+      - applications/sqlite_store/**
+      - applications/doc_site/index/**
+      - applications/store_cli/**
+      - tests/test_sqlite_store.py
+      - tests/sqlite_host.py
+      - tests/test_macos_c_inputs.py
+      - crank_lang/backends/c/native_build.py
+      - crank_lang/frontend/c_inputs.py
+      - tests/test_doc_site_index.py
+permissions: { contents: read }
+concurrency:
+  group: sqlite-macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  applications:
+    name: SQLite store and documentation index (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+      - name: Record toolchain and host
+        run: |
+          git rev-parse HEAD
+          sw_vers
+          uname -m
+          clang --version
+          xcrun --show-sdk-version
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          /usr/bin/sqlite3 --version
+      - name: Require native application tests
+        shell: python
+        run: |
+          import sys
+          import unittest
+          sys.path.insert(0, ".")
+          cases = [
+              "tests.test_sqlite_store.SqliteStoreTests",
+              "tests.test_doc_site_index.DocSiteIndexTests",
+              "tests.test_doc_site_index.DocSiteIndexDependencyTests",
+          ]
+          suite = unittest.defaultTestLoader.loadTestsFromNames(cases)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(int(not result.wasSuccessful() or bool(result.skipped) or not result.testsRun))

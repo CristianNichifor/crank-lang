@@ -2,7 +2,6 @@
 
 from contextlib import closing
 from pathlib import Path
-import platform
 import random
 import shutil
 import sqlite3
@@ -11,10 +10,12 @@ import sys
 import tempfile
 import unittest
 
+from crank_lang.backends.c.native_build import macos_sdk
+from tests.sqlite_host import CLANG, sqlite_link_file, verify_sqlite_link
+
 ROOT = Path(__file__).resolve().parents[1]
 SQLITE = ROOT / "applications/sqlite_store"
 TABLE = ROOT / "applications/table_store"
-NATIVE = sys.platform == "linux" and platform.machine() in ("x86_64", "aarch64")
 
 SCHEMA = """CREATE TABLE entries (
     name BLOB NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY(name,key)
@@ -35,19 +36,10 @@ class SqliteParserTests(unittest.TestCase):
         self.assertEqual(checked.stdout.count(b"tests passed"), 4, checked.stdout)
 
 
-@unittest.skipUnless(NATIVE, "needs a native Linux x86-64 or ARM64 host")
 class SqliteStoreTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.clang = shutil.which("clang")
-        if not cls.clang:
-            raise unittest.SkipTest("needs clang")
-        probe = subprocess.run(
-            [cls.clang, "-print-file-name=libsqlite3.so"], capture_output=True, text=True, timeout=30
-        )
-        cls.library = Path(probe.stdout.strip())
-        if probe.returncode or not cls.library.is_absolute() or not cls.library.is_file():
-            raise unittest.SkipTest("needs the SQLite development library (libsqlite3.so)")
+        cls.library = sqlite_link_file()
         scratch = tempfile.TemporaryDirectory()
         cls.addClassCleanup(scratch.cleanup)
         cls.builds = Path(scratch.name)
@@ -58,6 +50,7 @@ class SqliteStoreTests(unittest.TestCase):
             )
             if result.returncode:
                 raise AssertionError(result.stderr.decode())
+        verify_sqlite_link(cls.builds / SQLITE.name, cls.library)
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -315,8 +308,9 @@ class SqliteStoreTests(unittest.TestCase):
     def test_native_sanitizers_on_binary_batch_and_rollback(self):
         sanitized = self.builds / "sanitized"
         sanitized.mkdir()
+        sdk = ["-isysroot", macos_sdk()] if sys.platform == "darwin" else []
         checked = subprocess.run(
-            [self.clang, "-std=c11", "-O1", "-g", "-w", "-fsanitize=address,undefined",
+            [CLANG, *sdk, "-std=c11", "-O1", "-g", "-w", "-fsanitize=address,undefined",
              "-fno-sanitize-recover=all", self.builds / SQLITE.name / "module.c",
              self.library, "-lm", "-o", sanitized / "program"],
             cwd=ROOT, capture_output=True, timeout=300,

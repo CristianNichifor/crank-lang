@@ -49,8 +49,8 @@ The [HTTP service](applications/http_service/README.md) and the
 [`core:server`](docs/reference/server.md) on native Linux (slices S1 and S2 of the
 [large-server design](docs/design/large-servers-design.md)). Its Linux table has up to 10,000
 places on one thread. The [S3 macOS trial](docs/design/macos-server-decision.md)
-uses `kqueue` and the same behavior tests. A separate follow-up will measure
-macOS capacity, fairness and stop latency. The listener remains available
+uses `kqueue` and the same behavior tests. The [loopback trials](docs/design/macos-server-decision.md#capacity-follow-up)
+reached 10,000 occupied slots on each tested host. The listener remains available
 for native programs with up to eight clients.
 
 Nongeneric records can hold [shared reference fields](docs/reference/stored-views.md#reference-fields)

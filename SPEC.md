@@ -3699,11 +3699,16 @@ license = "MIT"
   objects of all targets, and prints each C input that is new or changed, the names of the
   C library that it replaces, and the `allow-c` line where it is missing. For a system
   library the lock pins the entry, not the file.
-- **System libraries.** The build asks the compiler driver for `libNAME.so` and gives the
-  linker exactly that file. Its SONAME must be in `soname`. Another one, a linker script
-  or no file is **E824**, and a static `libNAME.a` is not taken instead. `c` is libc and
-  needs no `soname`; every program has it and `m`. A system library that two libraries name is linked once and must
-  satisfy both.
+- **System libraries.** On Linux the build asks the compiler driver for `libNAME.so`
+  and requires its ELF SONAME in `soname`. On macOS the build opens
+  `usr/lib/libNAME.tbd` in the active SDK selected by an absolute `SDKROOT` or
+  `xcrun`. The main stub must name one dylib under `/usr/lib`. Its basename,
+  for example `libsqlite3.dylib`, must be in `soname`. One manifest may list
+  both host names. The linker receives the exact shared object or SDK stub.
+  A missing file, unreadable stub or name mismatch is **E824**. A static
+  archive cannot substitute for a system library. The special name `c` stands
+  for libc and needs no `soname`. On macOS it selects `libSystem.tbd`.
+  A system library that two libraries name is linked once and must satisfy both.
 - **What an object may hold.** Only sections on a list: code, constants, data, thread
   storage, constructors and destructors (`.init_array`, `.fini_array`), unwind and debug
   information, notes, and sections named as a C identifier. Any other is E823, so an
@@ -3721,14 +3726,18 @@ license = "MIT"
 - **Order.** Inputs given by options come first, then those of each library, a library
   before the libraries it imports, in the order of its file. System libraries come after
   all objects.
-- **Targets.** Only native builds for Linux on x86-64 and ARM64. Any other target or
-  system, the interpreter and Wasm give E212 at the import. A library with files, but none
-  for the target, is E824. `--emit c`, `--native-artifact static`, freestanding builds and
+- **Targets.** Native Linux on x86-64 and ARM64 accepts files and system libraries.
+  Native macOS on x86-64 and ARM64 accepts system libraries only. A `[[file]]`
+  entry on macOS gives E212 at the import. So does any C input on other hosts,
+  the interpreter or Wasm. On Linux a library with files but none for the target
+  gives E824. `--emit c`, `--native-artifact static`, freestanding builds and
   compiler sessions refuse such a library.
 - **Evidence.** `module.native.json` and `build.json` record each input with its library,
-  version, license and SHA-256; for a system library those of the file at build time and
-  its SONAME. `crank sbom` lists every input as a component of its own, a system library
-  with `soname` and without a digest. `crank report unsafe` lists them too.
+  version, license and SHA-256. For system inputs the digest covers the shared
+  object on Linux or the SDK stub on macOS. The `soname` field holds the ELF
+  SONAME or the dylib basename. `crank sbom` lists every input as a component
+  of its own, a system library with `soname` and without a digest.
+  `crank report unsafe` lists them too.
 - **Changes.** `c-inputs.toml`, also when it appears or disappears, and the files it names
   are inputs of every cache of checks and builds. `crank check --watch` and the language
   server follow them. A build with C inputs of a library is always linked again, so a new
@@ -3750,7 +3759,7 @@ section groups (COMDAT) with one name the linker keeps the first, as C++ needs i
 the code of the other without a message. A system library loads its own
 dependencies, and the loader of the system chooses the file at run time.
 
-Test: `tests/test_c_inputs.py`.
+See `tests/test_c_inputs.py` and `tests/test_macos_c_inputs.py`.
 
 ## Experimental direct-Wasm stages 1–5
 

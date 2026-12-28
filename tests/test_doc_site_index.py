@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import platform
 import shlex
 import shutil
 import sqlite3
@@ -15,20 +14,12 @@ from contextlib import closing
 
 from applications.doc_site import oracle
 from crank_lang.frontend.lockfile import bytes_digest, read_lock
+from tests.sqlite_host import CLANG, NATIVE, sqlite_link_file, verify_sqlite_link
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC_SITE = ROOT / "applications/doc_site"
 INDEX = DOC_SITE / "index"
 SQLITE = ROOT / "libraries/sqlite"
-CLANG = shutil.which("clang")
-NATIVE = CLANG and sys.platform == "linux" and platform.machine() in ("x86_64", "aarch64")
-
-
-def sqlite_link_file():
-    if NATIVE:
-        result = subprocess.run([CLANG, "-print-file-name=libsqlite3.so"], capture_output=True, text=True, timeout=60, check=True)
-        return Path(result.stdout.strip()).is_absolute()
-    return False
 
 
 def crank(*args, env=None):
@@ -50,10 +41,10 @@ def model(pages):
     return records
 
 
-@unittest.skipUnless(sqlite_link_file(), "needs supported native Linux, clang and libsqlite3.so")
 class DocSiteIndexTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        library = sqlite_link_file()
         scratch = tempfile.TemporaryDirectory()
         cls.addClassCleanup(scratch.cleanup)
         output = Path(scratch.name) / "out"
@@ -61,14 +52,13 @@ class DocSiteIndexTests(unittest.TestCase):
         if result.returncode:
             raise AssertionError(result.stderr)
         cls.program = output / "program"
-        [entry] = json.loads((output / "build.json").read_text())["c_inputs"]
-        if (entry["library"], entry["soname"]) != ("sqlite", "libsqlite3.so.0"):
-            raise AssertionError(entry)
+        verify_sqlite_link(output, library)
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.folder = Path(scratch.name)
+        # SQLite opens with NOFOLLOW. macOS may spell the temporary root via /var.
+        self.folder = Path(scratch.name).resolve(strict=True)
         self.source = self.folder / "source"
         self.source.mkdir()
         self.db = self.folder / "index.sqlite"
@@ -215,21 +205,30 @@ class DocSiteIndexDependencyTests(unittest.TestCase):
             self.assertIn("E802", result.stderr)
             self.assertIn("sqlite:c-inputs.toml", result.stderr)
 
-    @unittest.skipUnless(NATIVE, "needs supported native Linux and clang")
+    @unittest.skipUnless(NATIVE, "needs supported native Linux or macOS and clang")
     def test_missing_sqlite_stops_the_index_build_but_not_the_site(self):
         with tempfile.TemporaryDirectory() as scratch:
             area = Path(scratch)
-            clang = area / "clang"
-            clang.write_text('#!/bin/sh\nif [ "$1" = "-print-file-name=libsqlite3.so" ]; then\n'
-                             '    echo libsqlite3.so\n    exit 0\nfi\n'
-                             f'exec {shlex.quote(CLANG)} "$@"\n')
-            clang.chmod(0o755)
-            env = {**os.environ, "PATH": f"{scratch}{os.pathsep}{os.environ['PATH']}"}
+            if sys.platform == "darwin":
+                # Only the index resolution sees the empty SDK. Building the
+                # independent site still needs the actual SDK for libc.
+                env = {**os.environ, "SDKROOT": str(area)}
+            else:
+                clang = area / "clang"
+                clang.write_text('#!/bin/sh\nif [ "$1" = "-print-file-name=libsqlite3.so" ]; then\n'
+                                 '    echo libsqlite3.so\n    exit 0\nfi\n'
+                                 f'exec {shlex.quote(CLANG)} "$@"\n')
+                clang.chmod(0o755)
+                env = {**os.environ, "PATH": f"{scratch}{os.pathsep}{os.environ['PATH']}"}
             result = crank("build", INDEX / "main.crk", "--target", "native", "-o", area / "index", env=env)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn("E824", result.stderr)
-            self.assertIn("libsqlite3.so", result.stderr)
-            self.assertIn("libsqlite3-dev", result.stderr)
+            if sys.platform == "darwin":
+                self.assertIn("libsqlite3.tbd", result.stderr)
+                env = None
+            else:
+                self.assertIn("libsqlite3.so", result.stderr)
+                self.assertIn("libsqlite3-dev", result.stderr)
             output = area / "site"
             result = crank("build", DOC_SITE / "main.crk", "--target", "native", "--release", "-o", output, env=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

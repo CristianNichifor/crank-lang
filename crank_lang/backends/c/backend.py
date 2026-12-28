@@ -5654,7 +5654,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     c_inputs = getattr(checker, "c_inputs", ())
     if c_inputs:
         from crank_lang.backends.c.native_build import c_input_target
-        c_target = c_input_target()
+        c_target = c_input_target(c_inputs)
         if target != "native" or c_target is None:
             reject_foreign_features(program, f"--target {target}" if target != "native" else f"{sys.platform} on {platform.machine()}")
         if profile == "freestanding": raise ValueError(f"{c_inputs[0].name} brings C inputs: a freestanding object is not linked")

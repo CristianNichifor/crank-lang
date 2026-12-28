@@ -152,6 +152,13 @@ The wrapper and the linked C implementation must establish the memory contract.
    its own partial state. Provider callbacks cannot reenter the instance.
    Traps have no cleanup guarantee.
 
+Two native wrappers illustrate how the release obligation depends on what C retains.
+
+| Wrapper | Who releases the storage | When C may call back | Ordinary failure |
+| --- | --- | --- | --- |
+| [SQLite `bind_blob`](../../libraries/sqlite/api.crk#L125) | The caller keeps its input. SQLite takes a separate copy allocated with `sqlite3_malloc`. | SQLite calls `sqlite_release_blob` on the same thread to free the copy during replacement, clearing or finalization. | If binding fails, SQLite still releases the copy. The wrapper must never free it again. |
+| [`registered` test wrapper](../../tests/native-c-interop/cleanup.crk#L55) | Crank owns the local array. [C](../../tests/native-c-interop/cleanup.c#L28) borrows one byte and stores the callback. | `apply_byte` calls `increment` synchronously while the registration is live. | On return or a propagated error, `defer unregister_byte()` clears both pointers before the array leaves scope. |
+
 ## Calling Crank from C and other languages
 
 `export extern "C" fn` with a body is the opposite direction. No shim is needed:
@@ -290,7 +297,14 @@ SHA-256. On macOS, `--link-library c` links the active SDK's
 `usr/lib/libSystem.tbd` and records the digest of that stub. Set `SDKROOT`
 to an absolute SDK path or let Crank query `xcrun`. At runtime the program
 loads the system library.
-Worked examples, with `qsort`: `tests/test_c_types.py`.
+See the `qsort` examples in `tests/test_c_types.py`.
+
+A [named collection](../../SPEC.md#c-inputs-of-a-library) can supply system
+libraries through its pinned `c-inputs.toml` on Linux and macOS. For example,
+the [SQLite wrapper](../../libraries/sqlite/README.md) lists the Linux SONAME
+and macOS dylib basename together. Objects and archives in that manifest
+remain Linux-only. The explicit `--foreign-object` option below has its own
+target rules.
 
 ## Native objects and build evidence
 

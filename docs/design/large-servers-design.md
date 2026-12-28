@@ -43,7 +43,7 @@ lowest turn in brackets):
 | System | Mechanism | Note |
 | --- | --- | --- |
 | Linux, first | `epoll`, level-triggered | goes round the ready connections when the list is short (read: epoll_wait(2); measured: 5,000 ready, a list of 50, each reported once in 100 calls) |
-| macOS, second | `kqueue`, level-triggered | [S3 trial](macos-server-decision.md), capacity measurements pending |
+| macOS, second | `kqueue`, level-triggered | [S3 trial and loopback measurements](macos-server-decision.md#capacity-follow-up) |
 | Windows, third | `ProcessSocketNotifications`, level-triggered | needs [build 20348](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-processsocketnotifications) (read). Older systems keep `WSAPoll` and at most 512 places. A registration must be gone before its socket is closed |
 
 Level-triggered, because edge-triggered turns one forgotten read into a client that hangs for ever. Interest changes only when a client

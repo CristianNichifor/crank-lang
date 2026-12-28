@@ -1,13 +1,22 @@
 # SQLite
 
-This Crank library wraps the system SQLite 3 C API for native Linux x86-64 and ARM64.
+This Crank library wraps the system SQLite 3 C API for native Linux and macOS on x86-64 and ARM64.
 [SQLite store](../../applications/sqlite_store/README.md) and the
 [doc-site index](../../applications/doc_site/README.md#persistent-page-index) use it as an optional named collection.
 
 Projects admit the `sqlite` collection with `allow-c` and `allow-unsafe`, permit `extern` and `unsafe`, and pin
-`api.crk` and `c-inputs.toml` with `crank lock`. The manifest declares SQLite 3.45 and accepts the `libsqlite3.so.0`
-SONAME. The linker resolves `libsqlite3.so` from the development package, and the build records the SHA-256 of
-the library it linked. See [C inputs of a library](../../SPEC.md#c-inputs-of-a-library).
+`api.crk` and `c-inputs.toml` with `crank lock`. The manifest declares SQLite 3.45. Both applications use the same
+locked wrapper on both hosts. The build checks the library name in the manifest.
+The declared version is package metadata. The store uses SQLite strict tables.
+
+| Native host | Build prerequisite | File hashed in the build receipt | Runtime library |
+| --- | --- | --- | --- |
+| Linux | SQLite development files, e.g. `libsqlite3-dev` on Debian and Ubuntu | Shared object selected through `libsqlite3.so` | `libsqlite3.so.0` |
+| macOS | Active macOS SDK and Clang | SDK stub `usr/lib/libsqlite3.tbd` | `/usr/lib/libsqlite3.dylib` |
+
+On macOS select the SDK with `SDKROOT` or let Crank query `xcrun`. If a build reports
+E824, check the selected SDK for the stub and the expected install name. The system
+provides the library at runtime. See [C inputs of a library](../../SPEC.md#c-inputs-of-a-library).
 
 ## Ownership
 
