@@ -113,6 +113,13 @@ and `compact` puts a new one in its place.
 | the sorted keys of `list` and `compact` | an arena of the exact size, from a count of the keys and their bytes | two blocks, gone at once |
 | the index, the records that wait for a write, the new file of `compact` | the heap | they grow, or have no honest fixed bound below 64 MiB; an arena gives no room back |
 
+A batch reads standard input into one immutable buffer (at most 64 MiB).
+For a key set in the current batch, the index remembers the value's offset
+in that buffer. Later gets copy directly from the input even after a flush.
+This uses four bytes of padding in the 16-byte index value on x64 and
+requires no second copy of the input. Values from earlier batches still
+use positional reads. A flush never changes which value a get sees.
+
 Batch output and pending records each flush at 64 KiB. After a successful
 write, the program empties the buffer and reuses up to 128 KiB of capacity.
 It replaces larger buffers so an unusually long value does not determine
@@ -167,6 +174,25 @@ Fixture setup and final verification are outside the clock. Native timings
 include process startup. Wasm timings cover one guest invocation in a fresh
 Node instance with filesystem operations enabled in the temporary directory.
 The debug build and interpreter supply correctness checks only.
+
+Each timed launch runs one `batch` against an existing, complete log.
+[Crank](main.crk) and [Blood](../../benchmarks/programs/kv/main.blood)
+open the append handle once, buffer records and standard output separately
+at 64 KiB, and sync the log once at the end of a successful batch. These
+inputs never trigger repair, compaction or atomic file replacement.
+The untimed `longest-value` case reads a key before and after a log flush,
+then overwrites, deletes and recreates it. The model checks the answers
+and every appended record, including the tombstone. Final bytes alone
+cannot establish how a port behaves during a crash.
+
+The read paths differ. Blood retains the log in memory and copies values
+from it. In Crank at `2db3cdfcb`, `get` used `fs.read_at` for nonempty
+values already in the file, including those flushed earlier in the batch.
+[Crank](store.crk) can now reuse bytes from the batch input for values
+set earlier in that batch. About half the mixed commands are reads.
+Compare system CPU time alongside peak memory for the same input size.
+System time alone cannot identify which calls cost the most, and
+Cachegrind instruction counts exclude work inside the kernel.
 
 The [full CI comparison](../../docs/guides/ci.md#competitor-benchmarks)
 uses Linux x86-64-v3 for the pinned Blood compiler. The local KV suite

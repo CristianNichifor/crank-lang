@@ -53,6 +53,18 @@ class CaseTests(unittest.TestCase):
         self.assertEqual(sorted(case.metadata()['files']), ['f', 'g'])
         self.assertNotIn('args', bench.Case('plain', b'', b'').metadata())
 
+    def test_batch_reads_across_a_log_flush_and_keeps_each_version(self):
+        case = bench.kv_longest_value()
+        self.assertNotIn(case.name, bench.SIZES)
+        self.assertEqual(case.status, 0)
+        value = b'x' * (1 << 20)
+        self.assertEqual(case.stdout, (value + b'\n') * 2 + b'1\n1\n2\n3\n')
+        record = bench.kv_oracle.record
+        expected = (bench.kv_oracle.store({b'v': value}) + record(b'w', b'1') +
+                    record(b'pad', b'p' * 65536) + record(b'w', b'2') +
+                    record(b'w', deleted=True) + record(b'w', b'3'))
+        self.assertEqual(case.final_files, ((bench.KV_STORE, expected),))
+
     def test_the_model_answers_as_the_format_says(self):
         held = {b'a': b'1'}
         self.assertEqual(bench.kv_oracle.batch(held, b'get a\nset b x y\nget b\ndelete a\nget a'), (1, b'1\nx y\n'))

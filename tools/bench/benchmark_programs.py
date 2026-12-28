@@ -843,6 +843,14 @@ def kv_script(rng, held, lines):
     return b'\n'.join(script) + b'\n'
 
 
+def kv_longest_value():
+    # Keep this untimed. Read w before and after the pending log crosses
+    # 64 KiB, then overwrite, delete and recreate it without another flush.
+    script = (b'get v\nset w 1\nget v\nget w\nset pad ' + b'p' * 65536 +
+              b'\nget w\nset w 2\nget w\ndelete w\nset w 3\nget w\n')
+    return kv_case('longest-value', {b'v': b'x' * kv_oracle.MAX_VALUE}, script)
+
+
 def kv():
     cases = []
     for i, (name, keys, lines) in enumerate(zip(SIZES, (200, 10_000, 100_000), (2_000, 100_000, 1_000_000))):
@@ -855,7 +863,7 @@ def kv():
               kv_case('empty', {}, b''),
               kv_case('no-final-newline', {}, b'set a 1\nset b two words\nget a\nget b'),
               kv_case('missing', {b'a': b'1'}, b'get a\nget b\ndelete b\ndelete a\nget a\nset a  2 \nget a\n'),
-              kv_case('longest-value', {b'v': b'x' * 1048576}, b'get v\nset w 1\nget v\nget w\n'),
+              kv_longest_value(),
               kv_case('bad-line', {}, b'set a 1\nget a\nlist\nget a\n'),
               kv_case('bad-key', {}, b'get a\tb\n'),
               kv_case('no-store', None, b'', 'list'),

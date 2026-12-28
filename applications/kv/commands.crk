@@ -84,9 +84,14 @@ pub fn from_arguments(arguments: []u8) -> Error!Command {
 // The command in one line of a batch. A value is all that follows the key and one
 // space, so it may have spaces, and none at all is an empty value.
 pub fn from_line(line: []u8) -> Error!Command {
-    if bytes.starts_with(line, "get ") { return get(line[4..line.len]) }
-    if bytes.starts_with(line, "delete ") { return delete(line[7..line.len]) }
-    if !bytes.starts_with(line, "set ") { fail Error.BadLine }
+    // One word covers both short verbs and their required trailing space.
+    if line.len < 4 { fail Error.BadLine }
+    let verb = load_little_endian(line, u32, 0)
+    if verb == 0x20746567 { return get(line[4..line.len]) } // "get "
+    if verb != 0x20746573 { // "set "
+        if bytes.starts_with(line, "delete ") { return delete(line[7..line.len]) }
+        fail Error.BadLine
+    }
     match bytes.index_of_from(line, ' ', 4) {
         option.Option.Some(space) { return set(line[4..space], line[space + 1..line.len]) }
         option.Option.None { fail Error.BadLine }
