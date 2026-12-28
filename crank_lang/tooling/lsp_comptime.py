@@ -9,33 +9,26 @@ from crank_lang.semantics.function_effects import compute_function_effects, effe
 
 
 _SCALARS = NUMBERS | {"bool"}
+_TYPE_ARGUMENT = re.compile(r"\([ \t]*(?:" + "|".join(sorted(_SCALARS)) + r")[ \t]*,")
 _CLOSE = re.compile(r"[ \t]*\)")
 
 
 def _candidate(program, source, start, end):
     """Use the unmodified syntax. Checking can insert inferred arguments."""
-    functions = {fn.value: fn for fn in program.children if fn.kind == "fn"}
-    for caller in functions.values():
-        if any(p.attrs["comptime"] for p in caller.attrs["params"]):
+    for caller in program.children:
+        if caller.kind != "fn" or any(p.attrs["comptime"] for p in caller.attrs["params"]):
             continue
         for call in nodes_of(caller):
             if call.kind != "call" or len(call.children) < 3:
                 continue
             name, *args = call.children
-            if name.token.start > start or any(n.kind != "name" for n in call.children):
+            if any(arg.kind != "name" for arg in args) or args[0].value not in _SCALARS:
                 continue
-            fn = functions.get(name.value)
-            if fn is None or any(fn.attrs.get(key) for key in ("foreign", "constraints", "using")):
-                continue
-            params = fn.attrs["params"]
-            types = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"].name == "Type"}
-            count = len(types)
-            if not count or count >= len(args) or len(params) != len(args):
-                continue
-            runtime = params[count:]
-            if (any(p.attrs["comptime"] or p.attrs["mutable"] or p.attrs.get("readonly") for p in runtime)
-                    or not types <= {p.attrs["type"].name for p in runtime}
-                    or any(arg.value not in _SCALARS for arg in args[:count])):
+            if name.kind == "member" and name.children[0].kind == "name":
+                base = name.children[0].token
+                if base.start > start or source[base.end:name.token.start].strip(" \t") != ".":
+                    continue
+            elif name.kind != "name" or name.token.start > start:
                 continue
             # Require the exact separators too. No parentheses around arguments,
             # comments or line breaks can be swallowed by the deletion.
@@ -47,7 +40,37 @@ def _candidate(program, source, start, end):
                 continue
             closing = _CLOSE.match(source, args[-1].token.end)
             if closing and end <= closing.end():
-                return caller.value, call, fn, args[count].token.start
+                return caller.value, call
+
+
+def _type_arguments(analysis, path, call):
+    """Match the checked declaration by source location, even across imports."""
+    name, *args = call.children
+    site = analysis.index.at(path, name.token.start)
+    if site is None or site[:2] != (name.token.start, name.token.end) or site[3] is None:
+        return None
+    target = site[3]
+    if target[0] not in analysis.sources or (name.kind == "member" and target[0] == path):
+        return None
+    matches = [fn for fn in analysis.declarations()
+               if fn.kind == "fn" and fn.token.file == target[0] and fn.token.text == "fn"
+               and analysis.index.site(fn.token, fn.value) == target]
+    if len(matches) != 1:
+        return None
+    fn, = matches
+    if any(fn.attrs.get(key) for key in ("foreign", "constraints", "using")):
+        return None
+    params = fn.attrs["params"]
+    types = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"].name == "Type"}
+    count = len(types)
+    if not count or count >= len(args) or len(params) != len(args):
+        return None
+    runtime = params[count:]
+    if (any(p.attrs["comptime"] or p.attrs["mutable"] or p.attrs.get("readonly") for p in runtime)
+            or not types <= {p.attrs["type"].name for p in runtime}
+            or any(arg.value not in _SCALARS for arg in args[:count])):
+        return None
+    return target, args[count].token.start
 
 
 def _evidence(analysis, path, caller, call, target):
@@ -65,7 +88,8 @@ def _evidence(analysis, path, caller, call, target):
     node, = calls
     name, args = ir.call_parts(node)
     fn = ir.functions.get(name)
-    if fn is None or not fn.attrs.get("specialization_identity"):
+    if (fn is None or not fn.attrs.get("specialization_identity")
+            or analysis.index.site(fn.token, call.children[0].value) != target):
         return None
     result = node.attrs.get("resolved")
     params = fn.attrs["params"]
@@ -92,7 +116,7 @@ def comptime_actions(server, params):
     uri = params["textDocument"]["uri"]
     path = path_from_uri(uri)
     source = server.documents.get(path)
-    if not selection or not source or "comptime" not in source:
+    if not selection or not source or ("comptime" not in source and "import" not in source):
         return []
     lines = LineIndex(source)
     start, end = (lines.offset(selection[key], server.encoding) for key in ("start", "end"))
@@ -101,20 +125,21 @@ def comptime_actions(server, params):
     # Avoid copying the parsed module on unrelated cursor movements.
     line_start = source.rfind("\n", 0, start) + 1
     line_end = source.find("\n", start)
-    if "," not in source[line_start:line_end if line_end >= 0 else None]:
+    if not _TYPE_ARGUMENT.search(source, line_start, line_end if line_end >= 0 else len(source)):
         return []
     try:
         candidate = _candidate(server.parse_cache.parse(Path(path), source), source, start, end)
         if candidate is None:
             return []
-        caller, call, fn, finish = candidate
+        caller, call = candidate
         original = server.analysis(path)
         # Request the whole program when the editor only has a module index.
         if original.sources.get(path) != source or any(original.grouped.values()) or original.program is None:
             return []
-        target = original.index.site(fn.token, fn.value)
-        if target is None or target[0] != path:
+        arguments = _type_arguments(original, path, call)
+        if arguments is None:
             return []
+        target, finish = arguments
         before = _evidence(original, path, caller, call, target)
         if before is None:
             return []
@@ -124,7 +149,7 @@ def comptime_actions(server, params):
         if (checked is None or any(checked.grouped.values())
                 or checked.sources != {**original.sources, path: edited}):
             return []
-        if target[1] >= finish:
+        if target[0] == path and target[1] >= finish:
             shift = finish - begin
             target = path, target[1] - shift, target[2] - shift
         if before != _evidence(checked, path, caller, call, target):

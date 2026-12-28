@@ -1,4 +1,4 @@
-"""A missing mut marker alone does not establish that the call is safe."""
+"""A mode diagnostic alone does not establish that adding or removing mut is safe."""
 
 import io
 from pathlib import Path
@@ -67,3 +67,65 @@ class MutArgumentRefusals(unittest.TestCase):
             self.assertEqual(self.server.handle(request), [])
         action, = self.server.handle(request)
         self.assertEqual(action["title"], "Add mut to argument")
+
+    def test_removal_requires_a_supported_parameter_and_simple_argument(self):
+        for declaration, body in (
+            ("fn show(comptime T: Type, n: T) {}", "mut x = 1 show(mut x)"),
+            ("type Box { n: i32 } fn show(b: Box) {}", "mut x = Box { n: 1 } show(mut x)"),
+            ("type Box { n: i32 } fn show(n: i32) {}", "mut x = Box { n: 1 } show(mut x.n)"),
+            ("fn show(n: i32) {}", "mut x = [1]i32 { 1 } show(mut x[0])"),
+            ("fn show(n: i32) {}", "mut x = 1 show(mut // keep this\n x)"),
+            ("fn show(n: i32) {}", "mut x = 1 show(mut\n x)"),
+        ):
+            with self.subTest(declaration=declaration, body=body):
+                source = declaration + "\nfn main() { " + body + " }"
+                request = self.request(source)
+                # A clean recheck alone would allow all these deletions.
+                edited = source.replace("show(mut", "show(")
+                checked = self.server.analyse_overlay(self.path, {self.path: edited})
+                self.assertFalse(any(checked.grouped.values()))
+                self.assertEqual(self.server.handle(request), [])
+
+    def test_removal_cannot_supply_a_borrow_or_transfer_ownership(self):
+        for source in (
+            "fn show(n: ref i32) {} fn main() { mut x = 1 show(mut x) }",
+            'import "base:atomic"\nfn main() { let x = atomic.cell(u32, 0) '
+            'print(atomic.load(mut x, atomic.MemoryOrder.relaxed)) }',
+            'import "base:mem"\nfn consume(data: Buffer(u8)) {}\n'
+            'fn main() -> mem.Error!void { mut heap = system_allocator() '
+            'mut data = try buffer.reserve(u8, mut heap, 1) consume(mut data) }',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.server.handle(self.request(source)), [])
+
+    def test_removal_would_alias_a_writable_slice(self):
+        source = ("fn copy(src: []u8, dest: mut []u8) { dest[0] = src[0] }\n"
+                  "fn main() { mut x = [1]u8 { 1 } copy(mut x, mut x) }")
+        request = self.request(source)
+        edited = source.replace("copy(mut x", "copy(x")
+        checked = self.server.analyse_overlay(self.path, {self.path: edited})
+        self.assertIn("E112", [d.code for d in checked.grouped[self.path]])
+        self.assertEqual(self.server.handle(request), [])
+
+    def test_removal_rechecks_unsaved_signature_with_same_diagnostic(self):
+        api = Path(self.path).with_name("api.crk")
+        api.write_text("pub fn show(n: i32) {}")
+        request = self.request("import api.{show}\nfn main() { mut x = 1 show(mut x) }")
+        action, = self.server.handle(request)
+        self.assertEqual(action["title"], "Remove mut from argument")
+        self.server.handle({"method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": api.as_uri(), "text": "pub fn show(comptime T: Type, n: T) {}"}}})
+        # The call still reports E111 at exactly the old location, but the
+        # declaration no longer promises a scalar parameter.
+        analysis = self.server.analysis(self.path)
+        diagnostic, = analysis.grouped[self.path]
+        self.assertEqual(self.server._diagnostic(analysis.line_index(self.path), diagnostic),
+                         request["params"]["context"]["diagnostics"][0])
+        self.assertEqual(self.server.handle(request), [])
+
+    def test_removal_needs_a_completed_recheck(self):
+        request = self.request("fn show(n: i32) {} fn main() { mut x = 1 show(mut x) }")
+        with patch.object(self.server, "analyse_overlay", return_value=None):
+            self.assertEqual(self.server.handle(request), [])
+        action, = self.server.handle(request)
+        self.assertEqual(action["title"], "Remove mut from argument")

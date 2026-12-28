@@ -60,6 +60,14 @@ change `count`. The fix leaves the declaration alone and only applies
 to a bare name. Fields, indexed expressions and explicit `ref` arguments
 need a manual edit.
 
+If E111 says a parameter does not accept `mut`, request a quick fix on
+the `mut` keyword. **Remove mut from argument** changes `show(mut count)`
+to `show(count)` for a parameter declared as an integer, float or `bool`.
+For a read-only slice parameter such as `data: []u8`, removing `mut`
+lets the call borrow the data without copying it. The fix requires a
+bare name separated from `mut` by spaces or tabs. For a `ref` parameter,
+write `ref count` yourself.
+
 The server checks the proposed edit in memory with the open buffers.
 It withholds the fix if the check cannot finish or any errors remain.
 For example, a `let` binding is immutable, and a view used after the call
@@ -130,8 +138,13 @@ fn main() { print(run(7)) }
 7
 ```
 
-The action handles a direct call to a generic function in the same file
-from a non-generic function. Each explicit numeric or boolean type must
+The caller must be a non-generic function. The generic function can be
+local, selected with `import library.{keep}`, or called through a module
+name or alias. For example, `chosen.keep(i32, x)` becomes
+`chosen.keep(x)`. The editor checks that both calls resolve to the same
+source declaration and edits only the caller.
+
+Each explicit numeric or boolean type must
 follow directly from a named scalar argument. The call must fit on one
 line and contain no comments. The editor checks the proposed edit in
 memory and compares the specialization, argument bindings, result type
