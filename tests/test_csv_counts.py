@@ -17,10 +17,10 @@ from crank_lang.backends.c.native_build import host_target
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'applications/csv_counts/main.crk'
 CRANK = [sys.executable, ROOT / 'crank']
-USAGE = b'usage: csv_counts [--fields N] [--column N | --header NAME] | csv_counts --merge\n'
+USAGE = b'usage: csv_counts [--fields N] [--column N | --header NAME] [--top N] | csv_counts --merge [--top N]\n'
 
 
-def reference(data, fields=None, *, column=1, header=None, merge=False):
+def reference(data, fields=None, *, column=1, header=None, merge=False, top=None):
     """Use Python's CSV codec on well-formed input, mapping each byte to one character."""
     if header is not None and not data:
         return 1, b'', b'record 1: expected a header row\n'
@@ -60,7 +60,12 @@ def reference(data, fields=None, *, column=1, header=None, merge=False):
         if counts[key] >= 2 ** 64:
             return 1, b'', b'group count exceeds u64\n'
     output = io.StringIO(newline='')
-    csv.writer(output).writerows(sorted(counts.items()))
+    if top is None:
+        rows = sorted(counts.items())
+    else:
+        # Latin-1 maps byte order to character order, even for UTF-8 keys.
+        rows = sorted(counts.items(), key=lambda row: (-row[1], row[0]))[:top]
+    csv.writer(output).writerows(rows)
     return 0, output.getvalue().encode('latin1'), b''
 
 
@@ -232,6 +237,51 @@ class CsvCountsTests(unittest.TestCase):
         self.assertEqual(expected, (1, b'', b'record 6 field 2: expected 2 fields, got 1\n'))
         self.check_backends(data, *expected, args=['--fields', '0'])
 
+    def test_top_orders_decoded_keys_and_breaks_cutoff_ties(self):
+        data = b'\xc3\xa9\nz\n"a,a"\n"b""b"\nz\n"a,a"\n"b""b"\n\n\n\xc3\xa9\nlast\nlast\nlast'
+        expected = reference(data, top=3)
+        self.assertEqual(expected, (0, b'last,3\r\n,2\r\n"a,a",2\r\n', b''))
+        self.check_backends(data, *expected, args=['--top', '0003'], steps=300000)
+        for limit in (0, 1, 5, 6, 4294967295):
+            with self.subTest(limit=limit):
+                self.check_native(data, ['--top', str(limit)], reference(data, top=limit))
+        self.check_native(b'', ['--top', '1'], reference(b'', top=1))
+
+    def test_top_compares_merged_counts_as_unsigned_before_truncating(self):
+        data = (b'z,9223372036854775808\na,9223372036854775807\n'
+                b'b,18446744073709551615\nz,9223372036854775807')
+        expected = reference(data, merge=True, top=2)
+        self.assertEqual(expected, (0, b'b,18446744073709551615\r\nz,18446744073709551615\r\n', b''))
+        for args in (['--top', '2', '--merge'], ['--merge', '--top', '2']):
+            self.check_native(data, args, expected)
+
+    def test_top_applies_after_selection_and_validation(self):
+        data = b'id,category\n1,a\n2,b\n3,b'
+        self.check_native(data, ['--top', '1', '--fields', '0', '--header', 'category'],
+                          reference(data, 0, header='category', top=1))
+        self.check_native(data, ['--column', '2', '--top', '1', '--fields', '2'],
+                          reference(data, 2, column=2, top=1))
+        for args, source, options in [
+            (['--fields', '2'], data + b'\n4', dict(fields=2)),
+            (['--column', '2'], data + b'\n4', dict(column=2)),
+            (['--header', 'unknown'], data, dict(header='unknown')),
+            (['--merge'], b'a,5\nb,0', dict(merge=True)),
+            (['--merge'], b'a,18446744073709551615\na,1', dict(merge=True)),
+        ]:
+            with self.subTest(args=args, source=source):
+                self.check_native(source, [*args, '--top', '0'], reference(source, top=0, **options))
+
+    def test_top_keeps_all_groups_until_eof(self):
+        full = b''.join(b'%04d\n' % i for i in range(1024)) + b'1023\n'
+        self.check_native(full, ['--top', '1'], reference(full, top=1))
+        self.check_native(full + b'new', ['--top', '0'], (1, b'', b'more than 1024 distinct keys\n'))
+
+    def test_top_arguments(self):
+        for suffix in ([], [''], ['+1'], ['-1'], ['1x'], ['4294967296'], ['0', '--top', '1'],
+                       ['1', '--merge', '--fields', '2'], ['1', '--merge', '--merge']):
+            with self.subTest(suffix=suffix):
+                self.check_native(b'a,1', ['--top', *suffix], (2, b'', USAGE))
+
     def test_merge_imports_counts_from_two_independent_runs(self):
         parts = [b'"x\ny",1\r\n,\n"a""b",\xff', b',\n"x\ny",\x00\n"x\ny",']
         reports = [self.check_native(data, [], reference(data)) for data in parts]
@@ -250,7 +300,7 @@ class CsvCountsTests(unittest.TestCase):
                 self.check_native(data, ['--merge'], reference(data, merge=True))
 
     def test_malformed_csv_precedes_width_or_count_errors(self):
-        for args in (['--fields', '2'], ['--merge']):
+        for args in (['--fields', '2'], ['--merge'], ['--top', '0']):
             with self.subTest(args=args):
                 proc = subprocess.run([self.program, *args], input=b'a,1\nb,invalid,"unfinished',
                                       capture_output=True, timeout=30)
