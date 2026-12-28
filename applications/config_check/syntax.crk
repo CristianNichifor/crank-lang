@@ -43,7 +43,8 @@ pub type Cursor {
     line_start: usize,
     fault: usize,
     stopped: bool,
-    // The last string read: its first KEY_BYTES bytes decoded, and its length in characters.
+    // A plain ASCII string starts after its quote. Zero selects decoded storage.
+    raw_start: usize,
     key: Buffer(u8),
     key_len: usize,
     key_overflow: bool,
@@ -55,7 +56,7 @@ pub fn cursor(data: []u8) -> mem.Error!Cursor {
     let key = try buffer.fill(mut heap, KEY_BYTES, 0 as u8)
     return Cursor {
         data, pos: 0, line: 1, line_start: 0, fault: NO_FAULT, stopped: false,
-        key: move key, key_len: 0, key_overflow: false, chars: 0,
+        raw_start: 0, key: move key, key_len: 0, key_overflow: false, chars: 0,
     }
 }
 
@@ -70,10 +71,43 @@ pub fn column(c: ref Cursor, at: usize) -> u64 {
     return count
 }
 
+const LOW_SEVEN: u64 = 0x7f7f7f7f7f7f7f7f
+const HIGH_BITS: u64 = 0x8080808080808080
+
+// Mark each byte equal to the repeated pattern. Adding 127 to seven
+// bits cannot carry into a neighbour, so every marked LF is exact.
+fn equal_bytes(word: u64, pattern: u64) -> u64 {
+    let other = word ^ pattern
+    return (((other & LOW_SEVEN) + LOW_SEVEN) | other | LOW_SEVEN) ^ int.max_value(u64)
+}
+
+// Consume only full words of JSON whitespace. The scalar loop handles
+// the first mixed word and the tail without counting past a token.
+fn skip_blocks(c: mut Cursor, from: usize) -> usize {
+    mut pos = from
+    while c.data.len - pos >= 8 {
+        let word = load_little_endian(c.data, u64, pos)
+        let feeds = equal_bytes(word, 0x0a0a0a0a0a0a0a0a)
+        let spaces = equal_bytes(word, 0x2020202020202020)
+        let tabs = equal_bytes(word, 0x0909090909090909)
+        let returns = equal_bytes(word, 0x0d0d0d0d0d0d0d0d)
+        if (feeds | spaces | tabs | returns) != HIGH_BITS { break }
+        pos += 8
+        if feeds != 0 {
+            c.line += int.count_ones(feeds)
+            // The last LF has the highest set bit in the little-endian word.
+            c.line_start = pos - (int.leading_zeros(feeds) >> 3) as usize
+        }
+    }
+    return pos
+}
+
 pub fn skip_space(c: mut Cursor) {
     mut pos = c.pos
     while pos < c.data.len {
         let byte = c.data[pos]
+        // A token usually starts here or after one space.
+        if byte > ' ' { break }
         if byte == '\n' {
             c.line += 1
             c.line_start = pos + 1
@@ -81,6 +115,11 @@ pub fn skip_space(c: mut Cursor) {
             break
         }
         pos += 1
+        // Only try a full block if its last byte could be whitespace.
+        // skip_blocks checks every byte before consuming the word.
+        if pos - c.pos == 2 and c.data.len - pos >= 8 and c.data[pos + 7] <= ' ' {
+            pos = skip_blocks(mut c, pos)
+        }
     }
     c.pos = pos
 }
@@ -216,8 +255,36 @@ fn escape(c: mut Cursor, at: usize) -> Error!usize {
     return at + 2
 }
 
-// At the opening quote. The decoded text goes to c.key, its length in characters to c.chars.
+// The first KEY_BYTES of the last string, borrowed until the cursor changes.
+pub fn key_bytes(c: ref Cursor) -> []u8 {
+    if c.raw_start == 0 { return c.key[0..c.key_len] }
+    return c.data[c.raw_start..c.raw_start + c.key_len]
+}
+
+// Plain ASCII needs neither decoding nor a copy. A special byte hands the
+// whole string to the decoder with the cursor still at the opening quote.
 pub fn scan_string(c: mut Cursor) -> Error!void {
+    let start = c.pos + 1
+    mut pos = start
+    while pos < c.data.len {
+        let byte = c.data[pos]
+        if byte == '"' {
+            c.raw_start = start
+            c.chars = pos - start
+            c.key_overflow = c.chars > c.key.len
+            c.key_len = c.chars
+            if c.key_overflow { c.key_len = c.key.len }
+            c.pos = pos + 1
+            return
+        }
+        if byte < ' ' or byte >= 128 or byte == '\\' { break }
+        pos += 1
+    }
+    try decode_string(mut c)
+}
+
+fn decode_string(c: mut Cursor) -> Error!void {
+    c.raw_start = 0
     mut pos = c.pos + 1
     c.key_len = 0
     c.key_overflow = false

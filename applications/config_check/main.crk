@@ -205,7 +205,6 @@ fn array(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Fi
     }
     mut count: usize = 0
     while true {
-        syntax.skip_space(mut c)
         if count == limit and limit > 0 {
             match spec {
                 option.Option.Some(field) { try record(mut c, mut found, c.pos, Problem.TooMany { field }) }
@@ -226,6 +225,7 @@ fn array(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Fi
             c.fault = c.pos - 1
             fail syntax.Error.ExpectedCommaOrBracket
         }
+        syntax.skip_space(mut c)
     }
 }
 
@@ -242,7 +242,6 @@ fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: 
     }
     mut more = c.data[c.pos] != '}'
     while more {
-        syntax.skip_space(mut c)
         let start = c.pos
         if start >= c.data.len {
             c.fault = start
@@ -258,11 +257,12 @@ fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: 
         if c.key_overflow {
             try record(mut c, mut found, start, Problem.KeyTooLong)
         } else {
-            let fresh = try set.insert(mut seen, c.key[0..c.key_len])
+            let key = syntax.key_bytes(c)
+            let fresh = try set.insert(mut seen, key)
             if !fresh {
                 try record(mut c, mut found, start, Problem.Duplicate { start, end })
             } else {
-                match find_field(shape, c.key[0..c.key_len]) {
+                match find_field(shape, key) {
                     option.Option.Some(field) {
                         present = present | (1 as u32) << (field.index as u32)
                         spec = option.Option.Some(field)
@@ -278,6 +278,7 @@ fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: 
             fail syntax.Error.ExpectedColon
         }
         c.pos += 1
+        syntax.skip_space(mut c)
         try value(mut c, mut found, spec, depth)
         syntax.skip_space(mut c)
         if c.pos >= c.data.len { c.fault = c.pos
@@ -286,6 +287,7 @@ fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: 
         let byte = c.data[c.pos]
         if byte == ',' {
             c.pos += 1
+            syntax.skip_space(mut c)
         } else if byte == '}' {
             more = false
         } else {
@@ -301,8 +303,8 @@ fn object(c: mut syntax.Cursor, found: mut Buffer(Report), shape: Shape, depth: 
     c.pos += 1
 }
 
+// The caller skips whitespace before each value, including the first array item.
 fn value(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Field), depth: u64) -> syntax.Error!void {
-    syntax.skip_space(mut c)
     let at = c.pos
     if at >= c.data.len {
         c.fault = at
@@ -348,6 +350,7 @@ fn value(c: mut syntax.Cursor, found: mut Buffer(Report), spec: option.Option(Fi
 }
 
 fn whole_document(c: mut syntax.Cursor, found: mut Buffer(Report)) -> syntax.Error!void {
+    syntax.skip_space(mut c)
     try value(mut c, mut found, option.Option.Some(DOCUMENT), 0)
     syntax.skip_space(mut c)
     if c.pos < c.data.len {
