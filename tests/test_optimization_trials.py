@@ -21,10 +21,15 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(trials.scope_for([config, direct]), 'config+direct')
         for path in trials.NBODY_PATHS:
             self.assertEqual(trials.scope_for([path]), 'nbody')
-            self.assertEqual(trials.scope_for([path, config, direct]), 'all')
+            self.assertEqual(trials.scope_for([path, config, direct]), 'config+direct+nbody')
+            self.assertEqual(trials.scope_for([path, config, direct, trials.KV_PATH]), 'all')
             self.assertEqual(trials.scope_for([path, config]), 'config+nbody')
             self.assertEqual(trials.scope_for([path, direct]), 'direct+nbody')
         self.assertEqual(trials.scope_for([trials.WORKFLOW]), 'all')
+        self.assertEqual(trials.scope_for([trials.KV_PATH]), 'kv')
+        self.assertEqual(trials.scope_for([trials.KV_PATH, direct]), 'direct+kv')
+        with self.assertRaises(ValueError):
+            trials.scope_for(['applications/kv/export.crk'])
         with self.assertRaises(ValueError):
             trials.scope_for(['applications/config_check/oracle.py', 'applications/log_summary/main.crk'])
 
@@ -34,8 +39,9 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(cells('config'), [('config-check', key) for key in ('unified-release', *programs.WASM)])
         self.assertEqual(cells('direct'), [(name, 'direct-wasm') for name in ('config-check', 'log-summary', 'group-by')])
         self.assertEqual(cells('nbody'), [('nbody', 'unified-release')])
+        self.assertEqual(cells('kv'), [('kv', key) for key in ('unified-release', *programs.WASM)])
         for scope in trials.SCOPES:
-            parts = ('config', 'direct', 'nbody') if scope == 'all' else scope.split('+')
+            parts = trials.GROUPS if scope == 'all' else scope.split('+')
             self.assertCountEqual(cells(scope), {item for part in parts for item in cells(part)})
 
     def test_workflow_only_triggers_for_trial_inputs(self):
@@ -43,7 +49,7 @@ class TrialTests(unittest.TestCase):
         paths = workflow.split('    paths:\n', 1)[1].split('permissions:', 1)[0]
         self.assertEqual([line.strip().removeprefix('- ') for line in paths.splitlines()],
                          [trials.WORKFLOW, 'applications/config_check/*.crk',
-                          'crank_lang/backends/direct_wasm/**', *trials.NBODY_PATHS])
+                          'crank_lang/backends/direct_wasm/**', *trials.NBODY_PATHS, trials.KV_PATH])
         self.assertIn("if: steps.select.outputs.scope != 'direct'", workflow)
         self.assertNotIn('ci_bootstrap.sh', workflow)
 
@@ -59,6 +65,70 @@ class TrialTests(unittest.TestCase):
             self.assertIn('--release', args)
             self.assertEqual(args[args.index('--wasm-backend') + 1], 'direct')
             self.assertEqual(args[-1], str(out / 'direct-wasm'))
+
+    def test_kv_native_and_wasm_reset_files_and_pair_mixed_batches(self):
+        dirs = {arm: Path(arm) for arm in trials.ARMS}
+        # Tiny stand-ins exercise the real file staging, status, stdout and digest checks.
+        fixtures = [programs.kv_case(name, {b'a': b'1'}, script) for name, script in {
+            'small': b'get a\nset b 2\ndelete a\nget b\n',
+            'large': b'get a\nset b 2\ndelete a\nget b\nset c 3\n',
+            'empty': b'',
+            'no-final-newline': b'get a',
+            'missing': b'get a\nget b\ndelete b\ndelete a\nget a\n',
+            'bad-line': b'set b 1\nget b\nlist\nget b\n',
+            'bad-key': b'get a\tb\n',
+        }.items()]
+        with patch.dict(programs.GENERATORS, {'kv': lambda: fixtures}):
+            cases = trials.trial_cases('kv')
+        self.assertIn(b'line 3: a line is:', cases['bad-line'].stderr)
+        self.assertEqual(cases['missing'].stderr.count(b'no such key'), 3)
+        for engine in ('unified-release', *programs.WASM):
+            order = []
+            by_input = {case.data: case for case in cases.values()}
+
+            def launch(args, *, cwd, input, **kwargs):
+                case = by_input[input]
+                binary = args[-4] if engine in programs.WASM else args[0]
+                order.append((case.name, Path(binary).parent.parent.name))
+                store = Path(cwd) / programs.KV_STORE
+                self.assertEqual(input, case.data)
+                self.assertEqual(store.read_bytes(), dict(case.files)[store.name])
+                self.assertEqual(args[-2:], [store.name, 'batch'])
+                store.write_bytes(dict(case.final_files)[store.name])
+                if engine in programs.WASM:
+                    self.assertEqual(args[-3], '--')
+                    metrics = {'guest_ms': 2, 'status': case.status, 'consumed_bytes': len(input),
+                               'stdout_base64': base64.b64encode(case.stdout).decode()}
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(metrics).encode(), stderr=case.stderr)
+                return SimpleNamespace(returncode=case.status, stdout=case.stdout, stderr=case.stderr)
+
+            with self.subTest(engine=engine), patch.object(programs.subprocess, 'run', side_effect=launch):
+                cell = trials.trial('kv', engine, cases, dirs, {'node': 'node'})
+                self.assertEqual(set(cell['checks']), set(cases))
+                self.assertEqual(set(cell['other_sizes']), {'small'})
+                for size, data in [('small', cell['other_sizes']['small']), ('large', cell)]:
+                    rounds = 10 if engine in programs.WASM else 20
+                    self.assertEqual(data['orders'].count(trials.ARMS), rounds // 2)
+                    self.assertEqual([arm for name, arm in order if name == size],
+                                     [*trials.ARMS, *(arm for pair in data['orders'] for arm in pair)])
+                    for arm in trials.ARMS:
+                        self.assertEqual(cell['checks'][size][arm]['final_files'],
+                                         cases[size].metadata()['expected_final_files'])
+
+    def test_kv_refuses_missing_file_contract_and_timed_mutation(self):
+        lost = programs.Case('small', b'', b'')
+        with patch.dict(programs.GENERATORS, {'kv': lambda: [lost]}), self.assertRaisesRegex(ValueError, 'contract'):
+            trials.trial_cases('kv')
+        case = programs.kv_case('large', {}, b'set key value\n')
+        cases = dict.fromkeys((*trials.EDGES['kv'], 'large'), case)
+        dirs = {arm: Path(arm) for arm in trials.ARMS}
+        valid = SimpleNamespace(returncode=0, stdout=b'', stderr=b'', process_ms=1,
+                                final_files=case.metadata()['expected_final_files'])
+        stale = SimpleNamespace(returncode=0, stdout=b'', stderr=b'', process_ms=1,
+                                final_files=case.metadata()['files'])
+        replies = [valid] * (len(cases) * 2 + 1) + [stale]
+        with patch.object(programs, 'run_case', side_effect=replies), self.assertRaisesRegex(ValueError, 'final files'):
+            trials.trial('kv', 'unified-release', cases, dirs, {})
 
     def test_native_nbody_checks_every_case_and_pairs_each_size(self):
         dirs = {arm: Path(arm) for arm in trials.ARMS}
