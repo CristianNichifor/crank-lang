@@ -25,26 +25,26 @@ fn parse(data: []u8, values: mut Buffer(u32)) -> Error!void {
     mut pos: usize = 0
     mut at: usize = 0
     while pos < data.len {
-        // Require one digit before looking for LF. A one-digit piece
-        // needs no multiply and an empty piece fails here.
-        let first = int.wrapping_sub(data[pos], '0')
-        if first > 9 { fail Error.Failed }
-        mut n = first as u64
-        // The input is at most 64 MiB. The digit limit, the position
-        // one past EOF and the record count all fit in usize.
-        let limit = int.wrapping_add(pos, 10)
-        pos = int.wrapping_add(pos, 1)
-        while pos < data.len and data[pos] != '\n' {
-            let digit = int.wrapping_sub(data[pos], '0')
-            if digit > 9 or pos == limit { fail Error.Failed }
+        let start = pos
+        mut n: u64 = 0
+        while pos < data.len {
+            // One range test handles both bounds. Bytes below '0' wrap
+            // above nine, and only LF may terminate the current number.
+            let byte = data[pos]
+            let digit = int.wrapping_sub(byte, '0')
+            if digit > 9 {
+                if byte != 10 { fail Error.Failed }
+                break
+            }
+            if pos - start == 10 { fail Error.Failed }
             // Ten decimal digits fit in u64, including 9999999999.
             n = int.wrapping_add(int.wrapping_mul(n, 10), digit as u64)
-            pos = int.wrapping_add(pos, 1)
+            pos += 1
         }
-        if n > 4294967295 { fail Error.Failed }
+        if pos == start or n > 4294967295 { fail Error.Failed }
         values[at] = n as u32
-        at = int.wrapping_add(at, 1)
-        pos = int.wrapping_add(pos, 1)
+        at += 1
+        pos += 1
     }
 }
 
