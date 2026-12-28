@@ -28,7 +28,7 @@ class ScaleTrials(unittest.TestCase):
         self.preflight = self.enterContext(patch.object(scale.limits, "preflight"))
         self.preflight.side_effect = lambda size, stage: stage.update(limits={"sources": 2})
         self.recheck = self.enterContext(patch.object(scale.limits, "recheck"))
-        self.server = Mock()
+        self.server = Mock(EMPTY=6)
         self.child = Mock(pid=999, returncode=0)
         self.child.communicate.return_value = (b"", None)
         self.server.served.return_value = nullcontext((self.child, 1234))
@@ -39,7 +39,8 @@ class ScaleTrials(unittest.TestCase):
         self.peers = [Mock() for _ in range(5)]
         self.connect = self.enterContext(patch.object(scale, "connect", side_effect=self.peers))
         self.echo = self.enterContext(patch.object(scale.capacity, "echo_round"))
-        self.snapshot = self.enterContext(patch.object(scale, "snapshot", return_value={"descriptors": 10}))
+        self.snapshot = self.enterContext(patch.object(scale, "snapshot"))
+        self.snapshot.side_effect = lambda pid: {"descriptors": self.connect.call_count + 6}
 
     def invoke(self, *args):
         return scale.main(["--output", str(self.output), *args])
@@ -121,9 +122,16 @@ class ScaleTrials(unittest.TestCase):
             peer.close.assert_called_once()
 
     def test_short_descriptor_reading_cannot_qualify_occupancy(self):
-        self.snapshot.return_value = {"descriptors": 1}
+        self.snapshot.side_effect = None
+        self.snapshot.return_value = {"descriptors": 7}
         self.assertEqual(self.invoke(), 1)
         self.assertNotIn("occupied", self.report()["stages"][0])
+
+    def test_surplus_server_descriptor_also_fails_occupancy(self):
+        self.snapshot.side_effect = None
+        self.snapshot.return_value = {"descriptors": 9}
+        self.assertEqual(self.invoke(), 1)
+        self.assertIn("expected 8 server descriptors after full echo, observed 9", self.report()["reason"])
 
     def test_unclean_shutdown_fails_the_overall_trial(self):
         self.child.returncode = 1

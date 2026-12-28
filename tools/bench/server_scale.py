@@ -97,8 +97,12 @@ def measure(child, port, peers, sources, stage, save):
     stage["echo_ms"] = round((time.monotonic() - ready) * 1000, 3)
     stage["server"] = snapshot(child.pid)
     stage["driver"] = snapshot(os.getpid())
-    if stage["server"]["descriptors"] < size or stage["driver"]["descriptors"] < size:
-        raise AssertionError(f"descriptor count below {size} after full echo")
+    expected = stage["expected_server_descriptors"]
+    observed = stage["server"]["descriptors"]
+    if observed != expected:
+        raise AssertionError(f"expected {expected} server descriptors after full echo, observed {observed}")
+    if stage["driver"]["descriptors"] < size:
+        raise AssertionError(f"driver descriptor count below {size} after full echo")
     stage.update(status="passed", occupied=size)
     print(json.dumps(stage, sort_keys=True), flush=True)
     save()
@@ -119,6 +123,7 @@ def sweep(server, stages, report, save):
         peers = []
         try:
             for stage in stages:
+                stage["expected_server_descriptors"] = server.EMPTY + stage["size"]
                 measure(child, port, peers, sources, stage, save)
             started = time.monotonic()
             child.send_signal(signal.SIGTERM)
