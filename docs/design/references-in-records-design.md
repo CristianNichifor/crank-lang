@@ -4,7 +4,9 @@ Status: partly built.
 
 - Built: slices 0 and 1 ([stored views, "Reference fields"](../reference/stored-views.md#reference-fields) and SPEC.md),
   approved by the owner on 2026-12-25.
-- Not built: slices 2 to 5.
+- Slice 2 supports disjoint field loans. Slice 3 extends shared fields to generic records.
+- The [formatter and build tool](reference-field-applications.md) use concrete fields from slice 4.
+  Slice 5 remains deferred.
 
 The text below is the proposal as it was written against commit c1bf1cbe, before the compiler changed;
 section 10 says what the built slices differ in. Continues [stored views](../reference/stored-views.md) (slices 1 to 7) and
@@ -418,9 +420,16 @@ Each can merge alone. Sizes are estimates.
 | 0 | Messages only. E172 on a `ref` field says "A record cannot hold ref T" and names this page. `mut` before a field type that is not a slice or `dyn` is an error | two reject fixtures; no accepted program changes (grep found no such field) | 15 lines, half a day |
 | **1** | `ref T` fields in a record that is not generic: section 3.1 to 3.4. Payloads and type arguments refused (R3). The review of every `"slice"` test in `origins.py` and `frontend.py` | a pass fixture with the six tests of the prototype (copy and pattern; calls, results and nesting; references to elements; a writer; two tasks) on four backends and under the address and undefined-behaviour sanitizers. One reject fixture for each row of section 6 but S6 and the lent-apart case. The 463 fixtures `tests/reject/*{view,ref,borrow,dyn}*` unchanged. Emitted C of `kv`, `search`, `build_tool` and `formatter` byte-identical. `impl .. from fields` refused (I2). `tools/checks/ownership_programs.py` learns to put a reference in a record | 80 lines and tests, 2 days |
 | 2 | Fields lent apart with a `ref` field in the record (section 3.5) | `emit(mut s.out, s.env, mut s.at)` on four backends; S1 to S6 as reject fixtures; `tests/test_field_borrows.py` extended; every module that mentions E112 run | 20 lines and tests, 1 day |
-| 3 | Generic records, `Box(T) { item: ref T }`, and templates nothing calls (`generic_data.py`, E172 today) | the rows E1, W1, R1 for an instance and for an uncalled template | 40 lines, 1 day |
+| 3 | Generic records, `Box(T) { item: ref T }`, and templates nothing calls (`generic_data.py`) | the rows E1, W1, R1 for an instance and for an uncalled template | 40 lines, 1 day |
 | 4 | Use it: `text_diff/main.crk` as in section 2.1, `build_tool` with `host` and `plan` in `Build`, `lexer.Code` in the formatter | same output as before for each program; parameter counts of section 2 | 1 day |
 | 5 | Only if R2 is answered with yes: a bare name as initialiser | `Run { host, options }` from `ref` parameters and from owners; a temporary stays refused | 30 lines, half a day |
+
+**Built, slice 3.** A generic record may store `item: ref T`. The compiler
+checks the field declaration and rechecks the concrete target at each
+instantiation. The [generic fixture](../../tests/pass/generic-reference-fields.crk)
+exercises the ordinary origin and lifetime rules. A reference-bearing
+record still cannot be a type argument or an enum payload. The initializer
+still requires `ref place`.
 
 **Built, slice 2.** `tests/pass/reference-fields-beside-mut.crk`, `tests/reject/ref-field-beside-*.crk`,
 `tools/checks/field_arguments.py`. S1 to S6 have their reject fixtures.
@@ -429,7 +438,7 @@ Each can merge alone. Sizes are estimates.
 `tests/test_reference_fields.py`. What differs from the table and from the sections above:
 
 - Slice 0 kept the code E172 for `mut T` as a field type and gave it its own message; the message for a `ref` field
-  in a place that still refuses it names what is refused (a generic record, a payload, a type argument).
+  in a place that still refuses it names what is refused (a payload or a type argument).
 - The four holes of section 5 are closed, each with a reject fixture: field assignment (`ref-field-assign*`), a
   reference taken out by a pattern (`ref-field-pattern-*`), a `mut` parameter rebuilt to refer to itself
   (`ref-field-self-rebuilt-*`) and `impl Equal ... from fields` (`ref-field-equal-from-fields*`; `Hash`, `Ordered` and
