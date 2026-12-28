@@ -1,7 +1,9 @@
 """Small independent checks on the benchmark generator and result gate."""
 import ast
+import json
 import operator
 from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
@@ -76,6 +78,51 @@ class ProgramBenchmarkTests(unittest.TestCase):
         self.assertEqual(word_count_case('t', b'a bb a\nccc bb a').stdout,
                          b'words 6 distinct 3 max 3 squares 14\n')
 
+    def test_log_summary_competitor_commands(self):
+        bench = benchmark_programs
+        self.assertIn('log-summary', bench.WORKLOADS)
+        tools = {name: name for name in ('clang', 'rustc', 'go', 'zig')}
+        commands = bench.build_commands('log-summary', Path('results'), tools)
+        self.assertEqual(set(commands), {*bench.NATIVE, *bench.WASM, 'unified-debug', 'zig'})
+        self.assertIn(str(bench.ROOT / 'applications/log_summary/main.crk'), commands['unified-release'])
+        for key, suffix in (('c', 'c'), ('rust', 'rs'), ('go', 'go'), ('zig', 'zig')):
+            source = bench.ROOT / 'benchmarks/programs/log-summary' / ('main.' + suffix)
+            self.assertTrue(source.is_file(), source)
+            self.assertIn(str(source), commands[key])
+        self.assertIn('ReleaseSafe', commands['zig'])
+        self.assertIn('overflow-checks=yes', commands['rust'])
+
+    def test_log_summary_native_cli_gate(self):
+        bench = benchmark_programs
+        sample = Case('medium', b'log', b'report')
+        commands = ['c', 'go', *bench.WASM]
+
+        def execute(args, case, timeout):
+            if case.name == 'named-file':
+                self.assertEqual(dict(case.files)[case.args[0]], sample.data)
+                self.assertIn(' ', case.args[0])
+                self.assertNotEqual(case.data, sample.data)
+                return mock.Mock(returncode=0, stdout=b'report', stderr=b'')
+            if case.name == 'usage':
+                self.assertEqual(len(case.args), 2)
+                error = b'usage: log_summary [FILE]'
+            else:
+                self.assertEqual(case.files, ())
+                error = b'No such file or directory'
+            return mock.Mock(returncode=1, stdout=b'', stderr=b'log_summary: ' + error + b'\n')
+
+        with mock.patch.object(bench, 'run_case', side_effect=execute) as run:
+            checks = bench.validate_log_cli(Path('out'), commands, sample)
+        self.assertEqual(run.call_count, 6)
+        self.assertEqual(set(checks), {'named-file', 'missing-file', 'usage'})
+        for check in checks.values():
+            self.assertEqual(set(check['results']), {'c', 'go'})
+        for status, output, error in ((0, b'', b''), (1, b'', b''), (1, b'leak', b'log_summary: missing')):
+            responses = [mock.Mock(returncode=0, stdout=b'report', stderr=b''),
+                         mock.Mock(returncode=status, stdout=output, stderr=error)]
+            with mock.patch.object(bench, 'run_case', side_effect=responses), self.assertRaises(ValueError):
+                bench.validate_log_cli(Path('out'), ['rust'], sample)
+
     def test_exit_status_and_entire_stdout_are_mandatory(self):
         case = Case('invalid', b'?', b'error\n', 1)
         check_outcome(case, 1, b'error\n', 'test')
@@ -90,8 +137,14 @@ class ProgramBenchmarkTests(unittest.TestCase):
             runs.append((case.name, key))
             return {}, {'process_ms': float(len(runs))}
         cases = [Case(name, b'', b'') for name in ('empty', 'small', 'medium', 'large')]
+        orders = {}
         with mock.patch.object(benchmark_programs, 'execute', execute):
-            result = benchmark_programs.runtimes(Path(workload), cases, {'zig': zig}, 5)
+            result = benchmark_programs.runtimes(Path(workload), cases, {'zig': zig}, 5, orders=orders)
+        for size in benchmark_programs.SIZES:
+            for group, keys in [('native', benchmark_programs.NATIVE), ('wasm', benchmark_programs.WASM)]:
+                sample_order = [key for name, key in runs if name == size and (key in keys or group == 'native' and key == 'zig')]
+                rounds = orders[size][group]
+                self.assertEqual(sample_order[len(rounds[0]):], [key for row in rounds for key in row])
         return runs, result
 
     def test_timed_runs_never_mix_sizes_or_kinds(self):
@@ -102,13 +155,13 @@ class ProgramBenchmarkTests(unittest.TestCase):
             for size in benchmark_programs.SIZES:
                 for runners, rounds in ((native, benchmark_programs.NATIVE_ROUNDS[size]), ({*benchmark_programs.WASM}, 5)):
                     with self.subTest(size=size, runners=runners):
-                        # One unmeasured run of the same size and kind comes first.
-                        block = runs[start:start + 1 + rounds * len(runners)]
+                        # Each runner gets one unmeasured run of this size first.
+                        block = runs[start:start + (1 + rounds) * len(runners)]
                         start += len(block)
                         self.assertEqual({name for name, _ in block}, {size})
-                        self.assertLessEqual({key for _, key in block}, runners)
+                        self.assertEqual({key for _, key in block[:len(runners)]}, runners)
                         orders = [tuple(key for _, key in block[i:i + len(runners)])
-                                  for i in range(1, len(block), len(runners))]
+                                  for i in range(len(runners), len(block), len(runners))]
                         self.assertEqual(len(orders), rounds)
                         for order in orders: self.assertEqual({*order}, runners)
                         for before, after in zip(orders, orders[1:]): self.assertNotEqual(before, after)
@@ -119,6 +172,90 @@ class ProgramBenchmarkTests(unittest.TestCase):
         self.assertEqual(self.timed_runs('json')[0], self.timed_runs('json')[0])
         self.assertNotEqual(self.timed_runs('json')[0], self.timed_runs('sort')[0])
 
+    def test_paired_application_timings_use_matching_clocks(self):
+        def runner(process, guest=None):
+            data = {'process_ms': summarize(process)}
+            if guest:
+                data['guest_ms'] = summarize(guest)
+            return data
+        runtime = {'large': {'c': runner([5, 10, 15]), 'unified-release': runner([10, 20, 30]),
+                             'clang-wasm': runner([80, 90, 100], [2, 4, 6]),
+                             'direct-wasm': runner([80, 90, 100], [1, 2, 3])}}
+        comparisons = benchmark_programs.paired_timings('log-summary', runtime)
+        native = comparisons['large']['unified-release']
+        self.assertEqual((native['reference'], native['interval95']), ('c', [2.0, 2.0]))
+        wasm = comparisons['large']['direct-wasm']
+        self.assertEqual((wasm['reference'], wasm['interval95']), ('clang-wasm', [0.5, 0.5]))
+        report = {'native_rounds': {'large': 3}, 'samples': 3, 'workloads': {
+            'log-summary': {'runtime': runtime, 'paired': comparisons, 'build': {}}
+        }}
+        summary = '\n'.join(competitor_summary.programs(report))
+        self.assertIn('2.000–2.000', summary)
+        self.assertIn('0.500–0.500', summary)
+
     def test_summary_reports_paired_ratios_with_their_spread(self):
         self.assertEqual(competitor_summary.paired([2, 3, 8, 5], [1, 2, 2, 5]), '1.75x [1.38–2.50]')
         self.assertEqual(competitor_summary.paired(None, [1]), '—')
+
+
+class CompetitorCoverageTests(unittest.TestCase):
+    def setUp(self):
+        bench = benchmark_programs
+        self.report = {'complete': True, 'native_rounds': bench.NATIVE_ROUNDS, 'samples': 5, 'workloads': {}}
+        for name in bench.WORKLOADS:
+            runtime = {}
+            for size, rounds in bench.NATIVE_ROUNDS.items():
+                cells = {key: {'process_ms': summarize([2.0] * rounds)} for key in (*bench.NATIVE, 'zig')}
+                cells.update({key: {'guest_ms': summarize([1.0] * 5)} for key in bench.WASM})
+                runtime[size] = cells
+            self.report['workloads'][name] = {'runtime': runtime, 'build': {}}
+
+    def test_strict_program_matrix(self):
+        self.assertEqual(len(self.report['workloads']), 9)
+        competitor_summary.require_complete(self.report)
+        del self.report['workloads']['binary-trees']
+        del self.report['workloads']['sort']['runtime']['medium']
+        cells = self.report['workloads']['log-summary']['runtime']['large']
+        del cells['zig']
+        cells['direct-wasm'] = {'process_ms': summarize([1.0] * 5)}
+        cells['rust']['process_ms']['samples_ms'].pop()
+        cells['c']['process_ms']['samples_ms'][0] = float('nan')
+        with self.assertRaises(ValueError) as caught:
+            competitor_summary.require_complete(self.report)
+        message = str(caught.exception)
+        self.assertIn('32 missing or invalid measurements', message)
+        for label in ('binary-trees/small/go', 'sort/medium/c', 'log-summary/large/zig',
+                      'log-summary/large/direct-wasm/guest_ms', 'log-summary/large/rust', 'log-summary/large/c'):
+            self.assertIn(label, message)
+
+    def test_incomplete_validation_is_rejected(self):
+        self.report['complete'] = False
+        with self.assertRaisesRegex(ValueError, 'validation incomplete'):
+            competitor_summary.require_complete(self.report)
+
+    def test_hash_mix_requires_all_native_ports(self):
+        from tools.bench import benchmark_competitor_ports as ports
+        report = {'runtime': {size: {name: summarize([1.0] * rounds) for name in ports.RUNNERS}
+                              for size, rounds in benchmark_programs.NATIVE_ROUNDS.items()}}
+        competitor_summary.require_complete(report, hash_mix=True)
+        del report['runtime']['large']['goose']
+        with self.assertRaisesRegex(ValueError, 'hash-mix/large/goose/process_ms'):
+            competitor_summary.require_complete(report, hash_mix=True)
+
+    def test_partial_reports_allowed_unless_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, out = Path(tmp) / 'data.json', Path(tmp) / 'summary.md'
+            del self.report['workloads']['sort']
+            source.write_text(json.dumps(self.report))
+            argv = ['summary', '--programs', str(source), '--output', str(out)]
+            with mock.patch('sys.argv', argv):
+                competitor_summary.main()
+            self.assertIn('Blood and Goose', out.read_text())
+            self.assertIn('unmeasured', out.read_text())
+            with mock.patch('sys.argv', argv + ['--require-complete']):
+                with self.assertRaisesRegex(SystemExit, 'sort/large/c'):
+                    competitor_summary.main()
+                self.assertIn('sort/large/c', out.read_text())
+                source.unlink()
+                with self.assertRaisesRegex(SystemExit, 'Missing programs report'):
+                    competitor_summary.main()

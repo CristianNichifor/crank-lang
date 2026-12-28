@@ -5,7 +5,7 @@ set -euo pipefail
 source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]]
 bash scripts/ci_llvm_repository.sh
-sudo apt-get install --no-install-recommends -y clang-22 lld-22 libclang-rt-22-dev build-essential
+sudo apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=6 install --no-install-recommends -y clang-22 lld-22 libclang-rt-22-dev build-essential
 ci_bin="$RUNNER_TEMP/unified-ci-bin"
 mkdir -p "$ci_bin"
 ln -sf /usr/bin/clang-22 "$ci_bin/clang"

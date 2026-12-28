@@ -39,7 +39,6 @@ import json
 import math
 import os
 from pathlib import Path
-import random
 import shutil
 import statistics
 import subprocess
@@ -54,7 +53,7 @@ ROOT = bench.ROOT
 APPLICATIONS = ('log-summary',)
 CANDIDATE, BASE = 'unified-release', 'c'
 ARMS = (CANDIDATE, BASE)
-BOOTSTRAP = 2000
+paired = bench.paired
 MIN_ROUNDS = 3
 
 
@@ -119,19 +118,6 @@ def validate(dest, selected, found):
         for arm in ARMS:
             bench.execute(dest, arm, case, found)
     return len(selected) * len(ARMS)
-
-
-def paired(base, candidate, seed):
-    """Per-round candidate/base ratios, their median and a seeded bootstrap 95% interval of it."""
-    if len(base) != len(candidate) or not base:
-        raise ValueError(f'paired samples need equal, nonzero counts, got {len(base)} and {len(candidate)}')
-    ratios = [c / b for b, c in zip(base, candidate)]
-    rng = random.Random(seed)
-    medians = sorted(statistics.median(rng.choices(ratios, k=len(ratios))) for _ in range(BOOTSTRAP))
-    return {'ratios': ratios, 'median_ratio': statistics.median(ratios),
-            'interval95': [medians[int(BOOTSTRAP * 0.025)], medians[int(BOOTSTRAP * 0.975) - 1]],
-            'min_ratio': min(ratios), 'max_ratio': max(ratios),
-            'candidate_faster_rounds': sum(ratio < 1 for ratio in ratios)}
 
 
 def runtime(dest, case, found, rounds, seed):

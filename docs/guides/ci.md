@@ -571,22 +571,33 @@ To repeat with already installed compilers, use their executable paths.
 python3 tools/bench/benchmark_competitor_ports.py --blood /path/to/blood --goose /path/to/goose --output outputs/ports
 ```
 
-`benchmark-competitors.yml` produces fresh, discardable numbers for Unified
-against C, Rust, Go and Zig, and Direct Wasm against Clang Wasm, on a hosted x64
-runner: the programs suite (expressions, packets), the config arena with
-reduced rounds, and Zig build times. The summary names the processor: compare
-ratios only between runs on the same one. Ports build at their release defaults:
-C with Clang `-O3`, Rust with `opt-level=3` and overflow checks, matching
-Unified native `--release` (`-O3`, no fast-math, no FP contraction); Clang
-Wasm and Unified Wasm stay at `-O2`. Push any commit to a `bench/<name>`
-branch (or dispatch the workflow manually), read the run summary, then delete
-the branch:
+`benchmark-competitors.yml` also compares native Crank with C, Rust, Go
+and Zig, and Direct Wasm with Clang Wasm on one hosted x64 runner. The
+programs suite covers expressions, packets, N-body, binary trees, word
+count, JSON, sort, group-by and [log summary](../../applications/log_summary/README.md).
+Both jobs run on PRs touching the paths in the workflow, including the
+log-summary ports, application sources, oracle and benchmark driver.
+Manual runs and pushes to `bench/**` also measure the config arena and
+Zig build times.
 
-```sh
-git push origin HEAD:bench/<name>
-gh run watch
-git push origin --delete bench/<name>
-```
+The summary identifies the processor. Compare paired ratios on the same
+host. Native timings include process startup. Wasm guest timings exclude
+compilation and instantiation. The suite uses Clang `-O3` for C, Rust
+`opt-level=3` with overflow checks, Go's normal optimized build, Zig
+`ReleaseSafe` targeting a baseline CPU and Crank `--release`. CI requires
+all five native implementations. PR checks require all 189 timing cells
+(nine programs, three sizes and seven implementations) and the separate
+12 native hash-mix cells. Missing or truncated results fail the check.
+Blood and Goose remain unmeasured on the nine programs. Manual summaries
+accept partial reports. Local runs omit Zig when unavailable.
+
+One untimed launch per implementation and size precedes the shuffled
+rounds. The report retains the order of every timed round and the raw
+samples. A native ratio pairs each process time with C in the same round.
+The Wasm ratio pairs guest time with Clang Wasm. Each median has a
+percentile interval from 2,000 seeded bootstrap samples of the paired
+rounds. The 95% interval describes these samples on this machine. A
+short run cannot establish a repeatable advantage across machines.
 
 Raw JSON reports are kept as an artifact for 7 days; nothing is committed back.
 Shared-runner timings show direction only. The Zig table times ReleaseSafe (the

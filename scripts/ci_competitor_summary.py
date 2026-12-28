@@ -1,12 +1,49 @@
 """Combine competitor benchmark reports into one Markdown summary."""
 import argparse
 import json
+import math
 from pathlib import Path
 import statistics
 
 NATIVE = ('unified-release', 'c', 'rust', 'go', 'zig')
 ARENA_NATIVE = ('unified-native', 'c', 'rust', 'go', 'zig')
 WASM = ('direct-wasm', 'clang-wasm')
+
+
+# Keep the expected PR matrix independent of the generators and of the report.
+PR_PROGRAMS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'json',
+               'sort', 'group-by', 'log-summary')
+PR_NATIVE_ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
+PR_WASM_ROUNDS = 5
+HASH_MIX = ('unified-release', 'c', 'blood', 'goose')
+COVERAGE = ('The native hash-mix job covers Blood and Goose. '
+            'Their results for the nine programs and Wasm are unmeasured.')
+
+
+def require_complete(report, *, hash_mix=False):
+    """Reject missing cells, incorrect clocks, truncated rounds and invalid timings on PRs."""
+    missing = []
+    workloads = ('hash-mix',) if hash_mix else PR_PROGRAMS
+    runners = HASH_MIX if hash_mix else (*NATIVE, *WASM)
+    for name in workloads:
+        entry = report if hash_mix else report.get('workloads', {}).get(name, {})
+        for size, rounds in PR_NATIVE_ROUNDS.items():
+            cells = entry.get('runtime', {}).get(size, {})
+            for key in runners:
+                metric = 'guest_ms' if key in WASM else 'process_ms'
+                count = PR_WASM_ROUNDS if key in WASM else rounds
+                cell = cells.get(key, {})
+                timing = cell if hash_mix else cell.get(metric, {})
+                values = timing.get('samples_ms', [])
+                if (not isinstance(values, list) or len(values) != count or
+                        not all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in values) or
+                        timing.get('median_ms') != statistics.median(values)):
+                    missing.append(f'{name}/{size}/{key}/{metric}')
+    if missing:
+        raise ValueError(f'{len(missing)} missing or invalid measurements: ' + ', '.join(missing))
+    if not hash_mix and (report.get('native_rounds') != PR_NATIVE_ROUNDS or report.get('samples') != PR_WASM_ROUNDS
+                         or report.get('complete') is not True):
+        raise ValueError('Program validation incomplete or declared rounds do not match the PR matrix')
 
 
 def ms(value):
@@ -32,8 +69,9 @@ def programs(report):
     lines = ['## Programs (benchmark_programs.py)', '',
              f'Native: process wall ms (startup included), rounds: {rounds}. '
              f'Wasm: guest ms in a fresh Node instance (startup, compile and instantiate excluded), {report["samples"]} rounds. '
-             'Medians; the two groups are not comparable. A ratio is the median of the per-round '
-             'ratios, with the middle half of them in brackets.', '']
+             'Each group uses its own clock. Each ratio is the median of the paired rounds. '
+             'Brackets show the middle half of individual ratios.', '']
+    intervals = []
     rows, ratio_rows, wasm_rows, build_rows = [], [], [], []
     for workload, entry in report['workloads'].items():
         for size, runners in entry['runtime'].items():
@@ -44,12 +82,25 @@ def programs(report):
                                                  for k in NATIVE if k != 'c')])
             wasm_rows.append([workload, size, *(ms(get(k, 'guest_ms')) for k in WASM),
                               paired(*(samples(k, 'guest_ms') for k in WASM))])
+            if 'paired' in entry:
+                def interval(key):
+                    record = entry['paired'][size].get(key)
+                    if record is None:
+                        return '—'
+                    low, high = record['interval95']
+                    return f'{low:.3f}–{high:.3f}'
+                intervals.append([workload, size, *(interval(k) for k in NATIVE if k != 'c'), interval('direct-wasm')])
         build = entry['build']
         build_rows.append([workload, *(ms(build.get(k + '_full_command', {}).get('median_ms'))
                                        for k in ('unified-release', 'direct-wasm', 'clang-wasm', *NATIVE[1:]))])
     lines += table(['Workload', 'Size', *NATIVE], rows)
     lines += table(['Workload', 'Size', *(f'{k} / c' for k in NATIVE if k != 'c')], ratio_rows)
     lines += table(['Workload', 'Size', 'Direct Wasm guest', 'Clang Wasm guest', 'Direct/Clang'], wasm_rows)
+    if intervals:
+        lines += ['## Approximate 95% bootstrap intervals for the median paired ratios', '',
+                  'These intervals describe the sampled rounds on this runner. '
+                  'Few Wasm rounds limit precision. Repeat on a quiet host before claiming a win.', '']
+        lines += table(['Workload', 'Size', *(f'{k} / c' for k in NATIVE if k != 'c'), 'Direct/Clang'], intervals)
     lines += ['Full build command ms (warm caches):', '']
     lines += table(['Workload', 'unified-release', 'direct-wasm', 'clang-wasm', *NATIVE[1:]], build_rows)
     return lines
@@ -87,26 +138,40 @@ def arena(raw):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--programs', type=Path)
+    parser.add_argument('--require-complete', action='store_true', help='Require the full PR measurement matrix')
     parser.add_argument('--arena', type=Path)
     parser.add_argument('--zig', type=Path)
     parser.add_argument('--commit', default='')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     lines = ['# Competitor benchmarks (discardable CI run)', '',
              f'Commit {args.commit or "unknown"} on a shared GitHub-hosted runner: timings are noisy '
              'and only indicate direction. Raw reports are in the run artifact.', '']
-    if args.programs and args.programs.exists():
-        system = json.loads(args.programs.read_text()).get('measurement_system', {})
+    lines += [COVERAGE, '']
+    report = json.loads(args.programs.read_text()) if args.programs and args.programs.exists() else None
+    if args.require_complete:
+        try:
+            if report is None:
+                raise ValueError('Missing programs report')
+            require_complete(report)
+        except ValueError as error:
+            lines += ['## Incomplete competitor measurements', '', str(error), '']
+            args.output.write_text('\n'.join(lines) + '\n')
+            raise SystemExit(str(error))
+    if report is not None:
+        system = report.get('measurement_system', {})
         lines[2:2] = [f'Processor: **{system.get("cpu", "unknown")}**. Compare ratios only between runs on the same one.', '']
-    for path, render in ((args.programs, lambda p: programs(json.loads(p.read_text()))),
-                         (args.arena, lambda p: arena(json.loads(p.read_text()))),
+        lines += programs(report)
+    elif args.programs:
+        lines += [f'_{args.programs.name} missing: that step failed._', '']
+    for path, render in ((args.arena, lambda p: arena(json.loads(p.read_text()))),
                          (args.zig, lambda p: p.read_text().splitlines())):
         if path is None:
             continue
         lines += render(path) if path.exists() else [f'_{path.name} missing: that step failed._', '']
         lines.append('')
-    if args.programs and args.programs.exists():
-        system = json.loads(args.programs.read_text()).get('measurement_system', {})
+    if report is not None:
         lines += ['Versions: '
                   + '; '.join(v.splitlines()[0] for v in system.get('versions', {}).values()), '']
     args.output.write_text('\n'.join(lines) + '\n')

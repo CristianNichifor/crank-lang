@@ -11,7 +11,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.bench import benchmark_programs as programs
-from scripts.ci_competitor_summary import paired
+from scripts.ci_competitor_summary import COVERAGE, paired, require_complete
 
 PORT = programs.ROOT / 'benchmarks/programs/hash-mix'
 RUNNERS = ('unified-release', 'c', 'blood', 'goose')
@@ -50,7 +50,7 @@ def compare(dest, cases):
 
 
 def markdown(report):
-    lines = ['## Native hash-mix', '',
+    lines = ['## Native hash-mix', '', COVERAGE, '',
              f"All {len(report['cases'])} cases passed for each program. Timings include process startup.",
              'Ratios compare each round with C. Brackets give the middle half of the ratios.', '',
              '| Input | Program | Rounds | Median ms | Time / C | Executable bytes |',
@@ -67,6 +67,7 @@ def markdown(report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--require-complete', action='store_true', help='Require all PR hash-mix timings')
     parser.add_argument('--blood', default=os.environ.get('CRANK_BLOOD'))
     parser.add_argument('--goose', default=os.environ.get('CRANK_GOOSE'))
     args = parser.parse_args()
@@ -87,6 +88,12 @@ def main():
                   'commands': commands, 'cases': [case.name for case in cases],
                   'artifacts': programs.artifact_inventory(dest, commands), 'runtime': compare(dest, cases)}
         (args.output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+        if args.require_complete:
+            try:
+                require_complete(report, hash_mix=True)
+            except ValueError as error:
+                (args.output / 'summary.md').write_text(f'## Incomplete hash-mix measurements\n\n{error}\n')
+                raise SystemExit(str(error))
         (args.output / 'summary.md').write_text(markdown(report))
         print(markdown(report))
 
