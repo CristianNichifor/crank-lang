@@ -125,3 +125,38 @@ class WatchRoundIOTests(unittest.TestCase):
         path.unlink()
         self.assertEqual(self.wait(watch), {str(path)})
         self.assertEqual(pauses, [check_watch.POLL, *([check_watch.SETTLE] * check_watch.GONE)])
+
+    def test_rejected_install_retries_even_if_a_missing_input_disappears_again(self):
+        missing = self.root / "candidate.crk"
+        attempts, answers = [], []
+
+        def build(watch):
+            attempts.append(True)
+            watch.files.note(missing)
+            if len(attempts) == 1: missing.write_bytes(b"briefly present")
+            try:
+                watch.install([], self.root)
+            except ValueError as error:
+                missing.unlink()
+                return 1, "", str(error)
+            return 0, "", ""
+
+        watch = build_watch.Rounds(build, lambda *answer: answers.append(answer), sleep=lambda _: None, incremental=True)
+        watch.round(2, set())
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(answers, [(2, [str(missing)], 1, 0, "", "")])
+        self.assertFalse(watch.changed_during_round())
+
+    def test_restoring_the_driver_after_rejection_keeps_the_retry_and_new_edits(self):
+        path = self.files[0]
+        watch = build_watch.Rounds(None, None)
+        with watch.files:
+            watch.files.note(path)
+            self.driver.return_value = ("compiler", "compiler", check_watch.stamp(path))
+            with self.assertRaisesRegex(ValueError, "file changed"):
+                watch.install([], self.root)
+            self.driver.return_value = None
+            path.write_bytes(b"later")
+        self.assertEqual(set(watch.changed_during_round()), {"compiler", str(path)})
+        self.start(watch, [path])
+        self.assertFalse(watch.changed_during_round())
