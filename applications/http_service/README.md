@@ -74,7 +74,8 @@ client. When the memory of the program itself is not enough for a client, that c
 
 The parser is [core:http](../../docs/reference/http.md). It takes what ordinary clients and proxies send: HTTP/1.0,
 targets with `http://` and a host, any field name, `Upgrade` (ignored), chunk extensions and trailers (dropped), and
-`Expect: 100-continue`, which is answered before the body.
+`Expect: 100-continue`, which is answered before the body. If the waiting request and interim reply would exceed
+the budget, the service sends 503 directly and leaves earlier replies in order.
 
 | Refused | Answer |
 | --- | --- |

@@ -105,6 +105,7 @@ const SMALL: usize = 1024
 // Answer what is whole, and keep of the rest what the budget allows.
 fn work(space: mut Allocator, client: mut Session, all: mut items.Items, kept: mut budget.Budget, now: time.Instant) -> map.Error!void {
     mut answered: usize = 0
+    mut invite = false
     while client.stage == Stage.Open and answered < TURN and client.out.len < ENOUGH and (client.out.len == 0 or fits(client, kept)) {
         mut used: usize = 0
         let found = try request.feed(mut client.reader, client.unread[client.at..client.unread.len], mut used)
@@ -112,7 +113,7 @@ fn work(space: mut Allocator, client: mut Session, all: mut items.Items, kept: m
         match found {
             request.Found.Part {
                 if !client.ended {
-                    if request.take_wait(mut client.reader) { try reply.go_on(mut client.out) }
+                    invite = request.take_wait(mut client.reader)
                     break
                 }
                 client.stage = Stage.Last
@@ -141,8 +142,11 @@ fn work(space: mut Allocator, client: mut Session, all: mut items.Items, kept: m
         }
     }
     try tidy(mut space, mut client)
+    // Count the provisional reply against the budget, but on overload keep
+    // only earlier replies. A 100 would invite a body we have already refused.
+    let said = client.out.len
+    if invite { try reply.go_on(mut client.out) }
     if client.stage == Stage.Open and (request.begun(client.reader) or client.unread.len > 0) and !fits(client, kept) {
-        let said = client.out.len
         try too_busy(mut space, mut client, said)
         try tidy(mut space, mut client)
     }
