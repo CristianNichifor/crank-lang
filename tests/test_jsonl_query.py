@@ -87,9 +87,10 @@ class JsonlQueryTests(unittest.TestCase):
         data = b'bad\n{"kind":"ok","id":7}\nbad\n'
         path = self.folder / "failed projection.jsonl"
         path.write_bytes(data)
-        for args in ([], [path]):
+        for args in (["kind", "ok", "id"], ["kind", "ok", "id", path],
+                     ["--project", "/kind", "ok", "-", "/id", "/id"]):
             with self.subTest(args=args), open("/dev/full", "wb") as full:
-                run = subprocess.run([self.program, "kind", "ok", "id", *args], cwd=self.folder,
+                run = subprocess.run([self.program, *args], cwd=self.folder,
                                      input=data, stdout=full, stderr=subprocess.PIPE, timeout=30)
                 self.assertEqual(run.returncode, 2)
                 self.assertEqual(run.stderr.splitlines(), [
@@ -193,6 +194,22 @@ class JsonlQueryTests(unittest.TestCase):
             f"lines={len(records)} matched={len(matched)} emitted={len(emitted)} errors=0\n"
         ).encode())
 
+        # Request an array element, a nested key, the containing array and
+        # the same key again. A missing key suppresses the entire result.
+        columns = [output_keys[:-2] + ["0"], output_keys, output_keys[:-2], output_keys]
+        projected = []
+        for row in matched:
+            items = [resolve(row, keys) for keys in columns]
+            if missing not in items:
+                projected.append(b"[" + b",".join(json.dumps(item).encode() for item in items) + b"]\n")
+        result = self.invoke("--project", pointer(filter_keys), "ok", path,
+                             *map(pointer, columns), data=b"ignored stdin\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"".join(projected))
+        self.assertEqual(result.stderr, (
+            f"lines={len(records)} matched={len(matched)} emitted={len(projected)} errors=0\n"
+        ).encode())
+
     def test_pointer_preserves_first_raw_value_and_recovers_after_errors(self):
         row = br'{"k":{"a":"o\u006b","a":"no"},"x":[{"\u0062":1.20e+03,"b":0}]}'
         wire = b"  " + row + b" \r\n[]\n" + row[:-1] + b',]\n{"k":{"a":"ok"}}'
@@ -230,3 +247,43 @@ class JsonlQueryTests(unittest.TestCase):
             result = self.invoke("--pointer", "ok", "/x", *file, data=record)
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, b'"literal"\n', b"lines=1 matched=1 emitted=1 errors=0\n"))
+
+    def test_project_preserves_raw_spelling_and_skips_incomplete_rows(self):
+        row = br'{"kind":"o\u006b","x":1.20e+03,"x":2,"a":[false, null]}'
+        wire = (b'{"kind":"ok","a":[1,2]}\r\n[]\n' + row[:-1] + b',]\n'
+                b'{"kind":"ok","x":0}\n  ' + row + b'  ')
+        result = self.invoke("--project", "/kind", "ok", "-", "/x", "", "/a/1", data=wire)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"[1.20e+03," + row + b",null]\n")
+        self.assertEqual(result.stderr.splitlines(), [
+            b"jsonl_query: line 2: invalid JSON syntax",
+            b"jsonl_query: line 3: invalid JSON syntax",
+            b"lines=5 matched=3 emitted=1 errors=2",
+        ])
+
+    def test_project_one_and_sixteen_outputs_can_exceed_input_capacity(self):
+        # The largest input record fits in one line buffer. The array of
+        # duplicate root projections exceeds that buffer even for one root.
+        prefix = b'{"kind":"ok","data":"'
+        row = prefix + b'x' * (65535 - len(prefix) - 2) + b'"}'
+        for count in (1, 16):
+            with self.subTest(count=count):
+                result = self.invoke("--project", "/kind", "ok", "-", *([""] * count), data=row)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b"[" + b",".join([row] * count) + b"]\n")
+                self.assertEqual(result.stderr, b"lines=1 matched=1 emitted=1 errors=0\n")
+
+    def test_project_validates_every_pointer_before_io_and_keeps_literal_fields(self):
+        self.assertIn(b"jsonl_query --project", self.invoke("--help").stdout)
+        for args in (("bad", "ok", "missing.jsonl", "/x"),
+                     ("/k", "ok", "missing.jsonl", "/x", "/bad~2"),
+                     ("/k", "ok", "missing.jsonl", *(["/x"] * 17)),
+                     ("/k", "ok", "", "/x")):
+            with self.subTest(args=args):
+                result = self.invoke("--project", *args)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(b"usage: jsonl_query", result.stderr)
+        for file in ([], ["-"]):
+            result = self.invoke("--project", "ok", "/x", *file, data=b'{"--project":"ok","/x":1}')
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b"1\n", b"lines=1 matched=1 emitted=1 errors=0\n"))
