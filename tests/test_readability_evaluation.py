@@ -194,6 +194,89 @@ class HumanEvaluationTests(unittest.TestCase):
         self.assertEqual(overall["completion"], evaluate.ratio(1, 2))
         self.assertEqual(overall["measures"]["trial"]["elapsed"]["complete"]["observed"], 0)
 
+    def ranking_sheet(self, name, grades, *, paired=None, slot=1):
+        # Synthetic rows for exercising the ranking arithmetic only.
+        sheet = self.packet(name, slot, paired=paired, suite="workflows", rename="trial_lime")
+        rows = evaluate.read_sheet(sheet)
+        for row in rows:
+            row.update(notes="private notes", experience="private background")
+            row.update(grades.get(row["task"], {}))
+        with sheet.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=evaluate.FIELDS)
+            writer.writeheader()
+            writer.writerows(rows)
+        return sheet
+
+    def test_rank_per_measure_suppression_ties_and_redaction(self):
+        sheets = []
+        for n in range(4):
+            grades = {
+                "offset-edit": dict(first_check_ok="no", first_correct_patch="none"),
+                "lookup-repair": dict(first_correct_patch="1" if n < 2 else "none"),
+                "field-edit": dict(first_correct_patch=("1", "none", "", "")[n]),
+                "field-repair": dict(explanation_before_feedback="yes",
+                                     owner=("correct", "incorrect", "unknown", "na")[n])}
+            sheets.append(self.ranking_sheet(str(n), grades, slot=3 if n % 2 else 1))
+        evaluate.record(sheets[0], "offset-repair", "complete", "89999", ["E111", "ok"])
+        evaluate.record(sheets[1], "offset-repair", "skipped", "", [])
+        with redirect_stdout(io.StringIO()) as out:
+            evaluate.main(["rank", "--consented", "--minimum-readers", "2", *map(str, sheets)])
+        data = json.loads(out.getvalue())
+        self.assertEqual(data, evaluate.rank(sheets[::-1], 2))
+        self.assertEqual(data["contributors"], 4)
+        rankings = data["variants"]["current"]["rankings"]
+        self.assertEqual(rankings["completion"], [
+            dict(rank=1, task="offset-edit", **evaluate.ratio(0, 4)),
+            dict(rank=2, task="lookup-repair", **evaluate.ratio(2, 4)),
+            dict(rank=2, task="field-edit", **evaluate.ratio(1, 2))])
+        self.assertEqual(rankings["owner"], [dict(rank=1, task="field-repair", **evaluate.ratio(1, 2))])
+        self.assertEqual(rankings["first_check"], [dict(rank=1, task="offset-edit", **evaluate.ratio(0, 4))])
+        for private in ("89999", "E111", "offset-repair", "private", "trial_lime", str(self.root),
+                        *(evaluate.read_sheet(path)[0]["anonymous_id"] for path in sheets)):
+            self.assertNotIn(private, out.getvalue())
+        self.assertNotIn("owner", evaluate.rank(sheets)["variants"]["current"]["rankings"])
+        self.assertEqual(evaluate.rank(sheets, 5)["variants"], {})
+
+    def test_rank_paired_intersects_each_measure_without_counting_readers_twice(self):
+        sheets = []
+        for n in range(3):
+            current = self.ranking_sheet(f"current-{n}", {
+                "lookup-edit": dict(first_correct_patch="1" if n < 2 else "none", first_check_ok="yes"),
+                "offset-edit": dict(first_correct_patch="1" if n != 1 else "")})
+            library = self.ranking_sheet(f"library-{n}", {
+                "lookup-edit": dict(first_correct_patch="2" if n < 2 else "none",
+                                    first_check_ok="no" if n == 0 else ""),
+                "offset-edit": dict(first_correct_patch="1" if n != 2 else "")}, paired=current, slot=2)
+            sheets.extend((library, current))
+        sheets.append(self.ranking_sheet("unpaired", {"lookup-edit": dict(first_correct_patch="none")}))
+        report = evaluate.rank(sheets, 2, paired=True)
+        self.assertEqual(report["contributors"], 3)
+        for variant in ("current", "library"):
+            ranks = report["variants"][variant]["rankings"]
+            self.assertEqual(set(ranks), {"completion", "first_patch"})
+            self.assertEqual(ranks["completion"], [dict(task="lookup-edit", rank=1, **evaluate.ratio(2, 3))])
+            self.assertEqual(ranks["first_patch"][0]["successes"], 2 if variant == "current" else 0)
+        self.assertEqual(evaluate.rank(sheets, 2)["contributors"], 4)
+        self.assertEqual(evaluate.rank(sheets[1::2], 2, paired=True)["status"], "insufficient")
+
+    def test_rank_requires_consent_and_valid_distinct_sheets(self):
+        sheet = self.ranking_sheet("private", {"field-edit": dict(first_correct_patch="1")})
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            evaluate.main(["rank", str(sheet)])
+        for threshold in (0, 1, 2.5):
+            with self.assertRaisesRegex(ValueError, "at least two"):
+                evaluate.rank([sheet], threshold)
+        duplicate = self.root / "copy.csv"
+        duplicate.write_bytes(sheet.read_bytes())
+        with self.assertRaisesRegex(ValueError, "duplicate participant"):
+            evaluate.rank([sheet, duplicate], 2)
+        with self.assertRaisesRegex(ValueError, "separately"):
+            evaluate.rank([sheet, self.packet("original")])
+        with self.assertRaisesRegex(ValueError, "human.csv"):
+            evaluate.rank([evaluate.ROOT / "workflows-agent.csv"])
+        self.assertEqual(evaluate.rank([sheet], 2), {
+            "status": "insufficient", "contributors": 0, "paired": False, "minimum_readers": 2, "variants": {}})
+
     def test_grade_arithmetic_excludes_unknowns_and_unobserved_pairs(self):
         # Exercise only the arithmetic with isolated field values.
         blank = dict.fromkeys(evaluate.FIELDS, "")
