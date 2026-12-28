@@ -16,6 +16,11 @@ on:
       - tests/test_server.py
       - tests/test_server_hosts.py
       - tests/test_server_capacity.py
+      - tests/test_server_service.py
+      - tests/test_http_service.py
+      - applications/http_service/**
+      - applications/kv/log/**
+      - tools/bench/server_service.py
       - tools/bench/server_capacity.py
       - tests/support/server-*.c
       - runtime/c/c_listener_runtime.h
@@ -85,5 +90,19 @@ jobs:
         with:
           name: capacity-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/capacity/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Require repeated HTTP progress and shutdown on loopback
+        id: service
+        timeout-minutes: 4
+        run: |
+          python -m unittest tests.test_server_service
+          python -m tools.bench.server_service --output "$RUNNER_TEMP/service/report.json"
+      - name: Keep per-client HTTP results
+        if: always() && steps.service.outcome != 'skipped'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: service-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/service/
           if-no-files-found: error
           retention-days: 30
