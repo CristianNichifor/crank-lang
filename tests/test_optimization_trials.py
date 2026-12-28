@@ -60,7 +60,7 @@ class TrialTests(unittest.TestCase):
         self.assertNotIn('ci_bootstrap.sh', workflow)
 
     def test_scan_trial_boundaries_and_standard_sizes(self):
-        for name, extra in [('log-summary', 'service-lanes'), ('word-count', 'invalid-tail'),
+        for name, extra in [('log-summary', 'service-lanes'), ('word-count', 'invalid-tail-15'),
                             ('split-once', 'short-tails')]:
             with self.subTest(name=name), patch.dict(programs.GENERATORS, {name: lambda: []}):
                 case = trials.trial_cases(name)[extra]
@@ -75,6 +75,13 @@ class TrialTests(unittest.TestCase):
                 else:
                     self.assertIn(b'\xff', case.data)
                     self.assertIn(b'malformed lines: 20', case.stdout)
+
+    def test_word_count_keeps_standard_tail_and_paired_tail_distinct(self):
+        fixtures = [programs.Case('invalid-tail', b'12345678\x7f', b'error\n', 1)]
+        with patch.dict(programs.GENERATORS, {'word-count': lambda: fixtures}):
+            cases = trials.trial_cases('word-count')
+        self.assertEqual(cases['invalid-tail'].data, fixtures[0].data)
+        self.assertEqual(cases['invalid-tail-15'].data, b'abcdefghijklmno\x7f')
 
     def test_build_uses_each_trees_compiler_and_program(self):
         with tempfile.TemporaryDirectory() as work, patch.object(trials.subprocess, 'run') as command, \

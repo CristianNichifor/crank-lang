@@ -31,7 +31,7 @@ KV_ERRORS = {
 EDGES = {'config-check': ('duplicates', 'truncated-pair'),
          'log-summary': ('reasons', 'long-lines', 'long-name', 'wide-blanks', 'service-lanes', 'small', 'medium'),
          'word-count': ('empty', 'blank', 'tiny', 'edges', 'non-ascii', 'control', 'delete', 'vertical-tab',
-                        'form-feed', 'invalid-tail', 'small', 'medium'),
+                        'form-feed', 'word-boundaries', 'invalid-lane', 'invalid-tail', 'invalid-tail-15', 'small', 'medium'),
          'group-by': ('bounds', 'missing-comma'),
          'split-once': ('empty', 'edges', 'trailing-newline', 'short-tails', 'small', 'medium'),
          'kv': ('empty', 'no-final-newline', 'missing', 'bad-line', 'bad-key', 'small'),
@@ -88,7 +88,7 @@ def trial_cases(workload):
         lines = [b'x' * n + suffix for n in range(7, 24) for suffix in (b'', b'=', b'=b=')]
         cases['short-tails'] = replace(programs.split_once_case('short-tails', b'\n'.join(lines)), stderr=b'')
     elif workload == 'word-count':
-        cases['invalid-tail'] = programs.Case('invalid-tail', b'abcdefghijklmno\x7f', b'error\n', 1, stderr=b'')
+        cases['invalid-tail-15'] = programs.Case('invalid-tail-15', b'abcdefghijklmno\x7f', b'error\n', 1, stderr=b'')
     elif workload == 'log-summary':
         lines = [b'2026-12-12T13:37:00Z INFO ' + b'x' * n + suffix + b' 1 x\n'
                  for n in range(7, 17) for suffix in (b'', b'\x7f', b'\xff')]
