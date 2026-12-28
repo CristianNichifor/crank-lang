@@ -1,9 +1,49 @@
 # What works, and its limits
 
-The first section records capabilities from the [#290 qualification](qualification-290.md).
+The [qualification section](#at-the-290-qualification) records capabilities from the [#290 qualification](qualification-290.md).
 The [later changes](#since-290) are a summary through #371 (`ff42617a3`). The
 [readiness checks](production-readiness.md) link the qualification matrix and the tests
 for later work.
+
+## Tasks by host
+
+These results cover individual checks through #410. **Ran** means the
+named case executed. **Refused** identifies a specific diagnostic or
+runtime refusal. **Unmeasured** means the cited checks establish no result.
+A dash marks a native executable outside a Wasm engine's scope.
+The OS columns use native builds unless the row names Wasm. Engine
+columns identify the runtime independently of the OS.
+
+| Task | Linux | macOS | Windows | Node | Wasmtime |
+| --- | --- | --- | --- | --- | --- |
+| [Task file I/O](../design/threads-and-task-io.md#parallel-file-io) | [Ran mixed groups and alias fallback][mixed] | [Ran mixed groups and alias fallback][mixed] | [Ran reads and hard-link fallback][winreads] | [Ran worker read cancellation][workers] | [Unmeasured for workers][worker-host] |
+| [Serve with `core:server`](../reference/server.md) | [Ran 10,000 slots][capacity] | [Ran 10,000 slots][capacity] (experimental) | [Refused, NoBackend][server] | [Refused, NoBackend][server] | [Refused, WASI E209][server] |
+| [SQLite store](../../applications/sqlite_store/README.md) | [Ran 10× input under 24 MiB][stream] | [Ran 20 store and index tests on ARM64][sqlite] | [Unmeasured][sqlite-host] | [Refused, C inputs E212][inputs] | [Refused, C inputs E212][inputs] |
+| [File-backed Wasm](../../tests/test_kv.py) | Ran KV on Node | [Ran KV with Node addon][mac] | [Ran KV with Node addon][windows] | Ran Direct and Clang KV | [Ran WASI file cases on Linux][wasi] |
+| [Build and run native commands after moving the installation][install] | Ran via PATH | Ran via PATH | Ran via Python | — | — |
+
+The [#398 CI runs](production-readiness.md#ci-coverage-for-398) cover
+file groups and Wasm files. The [Windows probe list][windows] separates
+Node grants from native reads. The [#388 reports](production-readiness.md#ci-coverage-for-388)
+record the relocated launcher tests. The [#407 server trial][capacity]
+measured occupied loopback slots and client replacement. Sustained service
+capacity remains unmeasured. The [#410 SQLite job][sqlite] used the macOS
+SDK stub. E212 occurs at build time, before either Wasm engine runs.
+
+[mixed]: ../../tests/test_parallel_io.py
+[winreads]: ../../tests/test_task_file_windows_identity.py
+[workers]: ../../tests/test_wasm_worker_io_cancel.py
+[worker-host]: ../reference/wasm-workers.md
+[capacity]: https://github.com/CristianNichifor/crank-lang/actions/runs/52198768572
+[server]: ../../tests/test_server_hosts.py
+[stream]: https://github.com/CristianNichifor/crank-lang/actions/runs/52133579299
+[sqlite]: https://github.com/CristianNichifor/crank-lang/actions/runs/52219118596
+[sqlite-host]: ../../tests/sqlite_host.py
+[inputs]: ../../tests/test_c_inputs.py
+[mac]: ../../.github/workflows/platforms-macos.yml
+[windows]: ../../scripts/ci_windows_focus.py
+[wasi]: ../../scripts/check_wasmtime.py
+[install]: ../../tests/test_local_install.py
 
 ## At the #290 qualification
 
