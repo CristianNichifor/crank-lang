@@ -9,6 +9,8 @@ on:
       - tests/test_optimization_trials.py
       - applications/config_check/*.crk
       - crank_lang/backends/direct_wasm/**
+      - benchmarks/programs/sort/main.crk
+      - examples/expression-evaluator.crk
       - benchmarks/programs/nbody/main.crk
       - crank_lang/backends/c/backend.py
       - applications/kv/commands.crk
