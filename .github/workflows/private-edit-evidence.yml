@@ -18,7 +18,7 @@ jobs:
   evidence:
     name: sustained edits and KV emission (x64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -50,15 +50,14 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
           out="$RUNNER_TEMP/edits"
           python tools/bench/benchmark_private_edits.py --base "$RUNNER_TEMP/base" \
-            --projects kv edit-reuse generated --collection off --emit-c --samples 3 --rounds 2 \
+            --projects kv edit-reuse generated formatter build_tool --collection off --emit-c --samples 3 --rounds 2 \
             --json "$out/paired.json" | tee "$out/paired.md"
           cat "$out/paired.md" >> "$GITHUB_STEP_SUMMARY"
           python tools/bench/benchmark_private_edits.py --base "$RUNNER_TEMP/base" \
             --projects kv --collection off --emit-c --samples 1 --rounds 1 \
             --profile-passes --profile-bodies --json "$out/paired-profiles.json" | tee "$out/paired-profiles.md"
           cat "$out/paired-profiles.md" >> "$GITHUB_STEP_SUMMARY"
-      # Pre-fix compilers fail build_tool IR parity. Compare all candidate
-      # workloads to fresh compilation, keeping both paired runs above.
+      # Keep profiled replay separate from the paired timings.
       - name: Verify C emission profiles on three applications
         shell: bash
         run: |

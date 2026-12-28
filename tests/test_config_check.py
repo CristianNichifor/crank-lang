@@ -14,8 +14,7 @@ TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
 ENGINES = ('unified-debug', 'unified-release', 'clang-wasm', 'direct-wasm')
 APPLICATION = bench.ROOT / 'applications' / 'config_check'
 # The interpreter is slow: a few cases, each of the kinds of answer.
-INTERPRETED = ('empty', 'good', 'trailing', 'depth-over', 'escapes', 'bad-utf8-string', 'columns', 'duplicates',
-               'wrong-types', 'tags', 'truncated-pair', 'random-0', 'random-1', 'random-2')
+INTERPRETED = bench.CONFIG_INTERPRETED
 
 
 def crank(*args, data=b''):

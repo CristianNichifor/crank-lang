@@ -78,19 +78,47 @@ class ProgramBenchmarkTests(unittest.TestCase):
         self.assertEqual(word_count_case('t', b'a bb a\nccc bb a').stdout,
                          b'words 6 distinct 3 max 3 squares 14\n')
 
-    def test_log_summary_competitor_commands(self):
+    def test_application_competitor_commands(self):
         bench = benchmark_programs
-        self.assertIn('log-summary', bench.WORKLOADS)
         tools = {name: name for name in ('clang', 'rustc', 'go', 'zig')}
-        commands = bench.build_commands('log-summary', Path('results'), tools)
-        self.assertEqual(set(commands), {*bench.NATIVE, *bench.WASM, 'unified-debug', 'zig'})
-        self.assertIn(str(bench.ROOT / 'applications/log_summary/main.crk'), commands['unified-release'])
-        for key, suffix in (('c', 'c'), ('rust', 'rs'), ('go', 'go'), ('zig', 'zig')):
-            source = bench.ROOT / 'benchmarks/programs/log-summary' / ('main.' + suffix)
-            self.assertTrue(source.is_file(), source)
-            self.assertIn(str(source), commands[key])
-        self.assertIn('ReleaseSafe', commands['zig'])
-        self.assertIn('overflow-checks=yes', commands['rust'])
+        for name in ('log-summary', 'config-check'):
+            self.assertIn(name, bench.WORKLOADS)
+            commands = bench.build_commands(name, Path('results'), tools)
+            self.assertEqual(set(commands), {*bench.NATIVE, *bench.WASM, 'unified-debug', 'zig'})
+            app = bench.ROOT / 'applications' / name.replace('-', '_') / 'main.crk'
+            self.assertIn(str(app), commands['unified-release'])
+            for key, suffix in (('c', 'c'), ('rust', 'rs'), ('go', 'go'), ('zig', 'zig')):
+                source = bench.ROOT / 'benchmarks/programs' / name / ('main.' + suffix)
+                self.assertTrue(source.is_file(), source)
+                self.assertIn(str(source), commands[key])
+            self.assertIn('ReleaseSafe', commands['zig'])
+            self.assertIn('overflow-checks=yes', commands['rust'])
+
+    def test_config_diagnostics_and_wasm_consumption(self):
+        bench = benchmark_programs
+        case = bench.config_case('invalid', b'\n ?')
+        self.assertEqual((case.status, case.stdout, case.stderr), (1, b'2:2: unexpected character\n', b''))
+        with mock.patch.object(bench.config_oracle, 'INPUT_LIMIT', 2):
+            limit = bench.config_case('too-large', case.data)
+        self.assertEqual(limit.metadata()['expected_stderr'], 'config_check: input is larger than 4 MiB\n')
+        native = mock.Mock(returncode=1, stdout=case.stdout, stderr=b'')
+        with mock.patch.object(bench, 'run_case', return_value=native):
+            for key in (*bench.NATIVE, 'zig', 'unified-debug'):
+                result, _ = bench.execute(Path('out'), key, case, {})
+                self.assertEqual(result['stderr'], '')
+            native.stderr = b'unexpected extra output'
+            with self.assertRaisesRegex(ValueError, 'expected stderr'):
+                bench.execute(Path('out'), 'go', case, {})
+        metrics = {'status': 2, 'stdout_base64': '', 'consumed_bytes': len(limit.data)}
+        wasm = mock.Mock(returncode=0, stdout=json.dumps(metrics), stderr=limit.stderr)
+        with mock.patch.object(bench, 'run_case', return_value=wasm):
+            for key in bench.WASM:
+                result, _ = bench.execute(Path('out'), key, limit, {'node': 'node'})
+                self.assertEqual(result['consumed_bytes'], len(limit.data))
+                self.assertEqual(result['stderr'], limit.stderr.decode())
+            wasm.stdout = json.dumps({**metrics, 'consumed_bytes': len(limit.data) - 1})
+            with self.assertRaisesRegex(ValueError, 'input not fully read'):
+                bench.execute(Path('out'), 'direct-wasm', limit, {'node': 'node'})
 
     def test_log_summary_native_cli_gate(self):
         bench = benchmark_programs
@@ -210,8 +238,30 @@ class CompetitorCoverageTests(unittest.TestCase):
                 runtime[size] = cells
             self.report['workloads'][name] = {'runtime': runtime, 'build': {}}
 
+        names = [*bench.SIZES, 'good', 'wrong-types', 'columns', 'duplicates', 'bad-utf8-string', 'depth-over',
+                 'many-problems', 'at-limit', 'too-large', *(f'random-{i}' for i in range(24))]
+        case = bench.config_case('invalid', b'?')
+        self.report['inputs'] = {'config-check': {name: case.metadata() for name in names}}
+        self.report['workloads']['config-check']['checks'] = {
+            name: {key: {'status': case.status, 'stdout': case.stdout.decode(), 'stderr': '', 'consumed_bytes': 1}
+                   for key in (*bench.NATIVE, 'unified-debug', 'zig', *bench.WASM)} for name in names
+        }
+
+    def test_config_reports_require_every_diagnostic_and_wasm_read(self):
+        checks = self.report['workloads']['config-check']['checks']
+        checks['columns']['clang-wasm']['consumed_bytes'] = 0
+        with self.assertRaisesRegex(ValueError, 'columns/clang-wasm: incomplete input'):
+            competitor_summary.require_complete(self.report)
+        checks['columns']['clang-wasm']['consumed_bytes'] = 1
+        del checks['random-23']['zig']['stderr']
+        with self.assertRaisesRegex(ValueError, 'random-23/zig: missing'):
+            competitor_summary.require_complete(self.report)
+        del self.report['inputs']['config-check']['random-23']
+        with self.assertRaisesRegex(ValueError, 'Missing config-check oracle inputs'):
+            competitor_summary.require_complete(self.report)
+
     def test_strict_program_matrix(self):
-        self.assertEqual(len(self.report['workloads']), 9)
+        self.assertEqual(len(self.report['workloads']), 10)
         competitor_summary.require_complete(self.report)
         del self.report['workloads']['binary-trees']
         del self.report['workloads']['sort']['runtime']['medium']

@@ -12,12 +12,33 @@ WASM = ('direct-wasm', 'clang-wasm')
 
 # Keep the expected PR matrix independent of the generators and of the report.
 PR_PROGRAMS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'json',
-               'sort', 'group-by', 'log-summary')
+               'sort', 'group-by', 'log-summary', 'config-check')
 PR_NATIVE_ROUNDS = {'small': 41, 'medium': 41, 'large': 21}
 PR_WASM_ROUNDS = 5
 HASH_MIX = ('unified-release', 'c', 'blood', 'goose')
 COVERAGE = ('The native hash-mix job covers Blood and Goose. '
-            'Their results for the nine programs and Wasm are unmeasured.')
+            'Their results for the ten programs and Wasm are unmeasured.')
+
+
+def require_config_checks(report):
+    """Match every timed port and the debug build to the config oracle before quoting times."""
+    inputs = report.get('inputs', {}).get('config-check', {})
+    checks = report['workloads']['config-check'].get('checks', {})
+    required = {*PR_NATIVE_ROUNDS, 'good', 'wrong-types', 'columns', 'duplicates', 'bad-utf8-string',
+                'depth-over', 'many-problems', 'at-limit', 'too-large', *(f'random-{i}' for i in range(24))}
+    missing = required.difference(inputs)
+    if missing:
+        raise ValueError(f'Missing config-check oracle inputs: {sorted(missing)}')
+    for name, case in inputs.items():
+        if not {'bytes', 'expected_status', 'expected_stdout', 'expected_stderr'}.issubset(case):
+            raise ValueError(f'config-check/{name}: missing oracle metadata')
+        expected = (case['expected_status'], case['expected_stdout'], case['expected_stderr'])
+        for key in (*NATIVE, 'unified-debug', *WASM):
+            found = checks.get(name, {}).get(key, {})
+            if (found.get('status'), found.get('stdout'), found.get('stderr')) != expected:
+                raise ValueError(f'config-check/{name}/{key}: missing or mismatched diagnostics')
+            if key in WASM and found.get('consumed_bytes') != case['bytes']:
+                raise ValueError(f'config-check/{name}/{key}: incomplete input consumption')
 
 
 def require_complete(report, *, hash_mix=False):
@@ -44,6 +65,8 @@ def require_complete(report, *, hash_mix=False):
     if not hash_mix and (report.get('native_rounds') != PR_NATIVE_ROUNDS or report.get('samples') != PR_WASM_ROUNDS
                          or report.get('complete') is not True):
         raise ValueError('Program validation incomplete or declared rounds do not match the PR matrix')
+    if not hash_mix:
+        require_config_checks(report)
 
 
 def ms(value):
@@ -71,6 +94,10 @@ def programs(report):
              f'Wasm: guest ms in a fresh Node instance (startup, compile and instantiate excluded), {report["samples"]} rounds. '
              'Each group uses its own clock. Each ratio is the median of the paired rounds. '
              'Brackets show the middle half of individual ratios.', '']
+    if 'config-check' in report['workloads']:
+        count = len(report['workloads']['config-check'].get('checks', {}))
+        lines += [f'Config check recorded {count} stdin cases. The timings cover whitespace scanning '
+                  'and validation of a small schema. They exclude the file and JSON Lines modes.', '']
     intervals = []
     rows, ratio_rows, wasm_rows, build_rows = [], [], [], []
     for workload, entry in report['workloads'].items():

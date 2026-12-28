@@ -15,6 +15,10 @@ on:
       - tests/test_competitor_ports.py
       - benchmarks/programs/hash-mix/**
       - benchmarks/programs/log-summary/**
+      - benchmarks/programs/config-check/**
+      - applications/config_check/*.crk
+      - applications/config_check/oracle.py
+      - applications/config_check/crank.toml
       - applications/log_summary/*.crk
       - applications/log_summary/oracle.py
       - tools/bench/benchmark_programs.py
@@ -86,7 +90,7 @@ jobs:
         run: bash scripts/ci_bootstrap.sh
       # Each benchmark step runs even if an earlier one failed, so the summary
       # reports whatever finished.
-      - name: Programs (standard workloads and log summary)
+      - name: Programs (standard workloads, log summary and config check)
         if: ${{ !cancelled() }}
         timeout-minutes: 35
         run: |

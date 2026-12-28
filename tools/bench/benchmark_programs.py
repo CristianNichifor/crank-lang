@@ -37,9 +37,10 @@ STANDARD = {'nbody': 'nbody', 'binary-trees': 'binary-trees', 'word-count': 'wor
 # Library workloads: count-gated (bench_changed.py) against a C port only; no
 # Rust, Go or Zig port, so the competitor run leaves them out.
 LIBRARY = {'identifier-intern': 'identifier-intern', 'split-once': 'split-once'}
-# Each application has a C port. Only log-summary also has Rust, Go and Zig ports.
+# KV has a C port only. Both other applications have the full competitor set.
 APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check', 'kv': 'kv'}
-WORKLOADS = {**SOURCES, **STANDARD, 'log-summary': APPLICATIONS['log-summary']}
+WORKLOADS = {**SOURCES, **STANDARD, 'log-summary': APPLICATIONS['log-summary'],
+             'config-check': APPLICATIONS['config-check']}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
 PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random', 'split-once', 'random-fill', 'reading-queue'}
@@ -73,10 +74,13 @@ class Case:
     # directory. A case with either runs in a new folder of its own.
     args: tuple = ()
     files: tuple = ()
+    # None leaves platform-dependent diagnostics outside the case contract.
+    stderr: bytes | None = None
 
     def metadata(self):
         found = {'bytes': len(self.data), 'sha256': digest(self.data),
                  'expected_stdout': self.stdout.decode('ascii'), 'expected_status': self.status}
+        if self.stderr is not None: found['expected_stderr'] = self.stderr.decode('ascii')
         if self.args: found['args'] = list(self.args)
         if self.files: found['files'] = {name: digest(content) for name, content in self.files}
         return found
@@ -723,7 +727,8 @@ def config_document(rng):
 
 def config_case(name, wire):
     status, stdout = config_oracle.check(wire)
-    return Case(name, wire, stdout, status)
+    stderr = b'config_check: input is larger than 4 MiB\n' if len(wire) > config_oracle.INPUT_LIMIT else b''
+    return Case(name, wire, stdout, status, stderr=stderr)
 
 
 def config_check():
@@ -884,7 +889,14 @@ GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
 TOO_DEEP_TO_INTERPRET = {('json', 'depth-64'), ('json', 'depth-65')}
 
 
+# Keep interpreter coverage representative without interpreting large scanner inputs.
+CONFIG_INTERPRETED = ('empty', 'good', 'trailing', 'depth-over', 'escapes', 'bad-utf8-string', 'columns',
+                      'duplicates', 'wrong-types', 'tags', 'truncated-pair', 'random-0', 'random-1', 'random-2')
+
+
 def interpreted(workload, case):
+    if workload == 'config-check':
+        return case.name in CONFIG_INTERPRETED
     # Standard workloads run their timed sizes only when compiled.
     return (len(case.data) <= 2048 and (workload in SOURCES or case.name not in SIZES)
             and (workload, case.name) not in TOO_DEEP_TO_INTERPRET)
@@ -973,13 +985,21 @@ def execute(dest, key, case, tools):
         metrics = json.loads(run.stdout)
         status = metrics.pop('status')
         stdout = base64.b64decode(metrics.pop('stdout_base64'), validate=True)
-        if metrics.pop('consumed_bytes') != len(case.data):
+        consumed = metrics.pop('consumed_bytes')
+        if consumed != len(case.data):
             raise ValueError(f'{key}/{case.name}: input not fully read')
         times.update(metrics)
     else:
         status, stdout = run.returncode, run.stdout
     check_outcome(case, status, stdout, key)
-    return {'status': status, 'stdout': stdout.decode('ascii')}, times
+    result = {'status': status, 'stdout': stdout.decode('ascii')}
+    if case.stderr is not None:
+        if run.stderr != case.stderr:
+            raise ValueError(f'{key}/{case.name}: expected stderr {case.stderr!r}, got {run.stderr[:400]!r}')
+        result['stderr'] = run.stderr.decode('ascii')
+        if is_wasm:
+            result['consumed_bytes'] = consumed
+    return result, times
 
 
 def validate_log_cli(dest, commands, sample):
@@ -1150,9 +1170,12 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
     dest.mkdir(parents=True, exist_ok=True)
     inputs = {k: GENERATORS[k]() for k in workloads}
     sources = [source_path(k) for k in workloads]
-    if 'log-summary' in workloads:
-        app = source_path('log-summary').parent
-        sources += [app / 'entry.crk', app / 'oracle.py']
+    for name in set(workloads).intersection(APPLICATIONS):
+        app = source_path(name).parent
+        sources.extend(path for path in app.glob('*.crk') if path.name != 'main.crk')
+        sources.append(app / 'oracle.py')
+        if (app / 'crank.toml').exists():
+            sources.append(app / 'crank.toml')
     sources += [ROOT / 'benchmarks/programs' / k / ('main.' + ext)
                 for k in workloads for ext in ('c', 'rs', 'go')]
     if tools['zig']:
@@ -1180,7 +1203,7 @@ def run(phase, dest, samples, workloads=tuple(WORKLOADS)):
             source = source_path(workload)
             for case in cases:
                 if interpreted(workload, case):
-                    steps = '2000000' if workload == 'log-summary' else '200000'
+                    steps = {'log-summary': '2000000', 'config-check': '20000000'}.get(workload, '200000')
                     result = command([sys.executable, ROOT / 'crank', 'run', source, '--steps', steps],
                                      data=case.data, check=False)
                     check_outcome(case, result.returncode, result.stdout, 'interpreter')
