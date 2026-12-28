@@ -256,7 +256,7 @@ the permission `listen`, its transfers `network`, both off by default.
 
 | Limit | Value | Where |
 | --- | --- | --- |
-| Connections | `--max-connections`, up to 10,000 | launcher; required |
+| Connections | `--max-connections`, up to 1,000,000 on Linux and 10,000 on macOS | launcher; required |
 | Descriptors | connections + 64, or the start is refused | launcher |
 | One address | `--max-per-address`, no default; an IPv6 /64 counts as one | runtime, before the first byte |
 | Waiting clients | the smaller of connections and the system's limit (4,096 on this machine, read from `somaxconn`) | launcher |
@@ -411,3 +411,19 @@ The release instruction count increased by 0.22% with 1,000 idle peers and staye
 CRANK_NIGHTLY=1 python3 -m unittest \
   tests.test_http_service.ServiceTests.test_measure_work_per_request_with_idle_peers
 ```
+
+## Larger Linux tables
+
+For tables with at most 10,000 places, a peer keeps its original 16-bit
+place and 47-bit turn. A larger table needs 20 place bits. From high
+to low the 64 bits are a zero sign bit, a 41-bit turn, the high six
+place bits, the tag `01` and the low 14 place bits. Small place numbers
+have `00` in the tag position. Reserved events have `11`. This lets
+`server.place` decode an opaque peer without consulting the server.
+The runtime compares the complete name before using the socket and
+retires a place when its final turn ends.
+
+The Linux grant ceiling is 1,000,000. The macOS trial stays at 10,000.
+The [staged exercise](../guides/ci.md#large-linux-connection-trial)
+records actual occupancy separately from the table size. Admission skips
+address counting only when the address limit equals the table size.

@@ -7,9 +7,8 @@
 
    The table belongs to the program: core/server.crk allocates it once from the
    allocator that it is given and passes it with every call. Only this file
-   reads or writes a socket in it. A name is 47 bits of turn and 16 of place,
-   and every call compares all of it with the place before it touches the
-   socket. So a wrong name, whoever made it, reaches no other client. */
+   reads or writes a socket in it. Every call compares the complete name
+   (place and turn) with the live entry before it touches the socket. */
 #if defined(__linux__) || defined(__APPLE__)
 #include <signal.h>
 #include <time.h>
@@ -21,12 +20,18 @@
 #endif
 
 enum {
-    uni_serve_most = 10000,  /* tools/connected_stream/_listen.py, SERVER_PLACES */
+    uni_serve_small = 10000,
+    /* Keep these grant limits in sync with tools/connected_stream/_listen.py. */
+#ifdef __APPLE__
+    uni_serve_most = uni_serve_small,
+#else
+    uni_serve_most = 1000000,
+#endif
     uni_serve_pause = 100,   /* milliseconds that the door rests after a failure */
     uni_serve_list = 256,    /* ready peers in one wait; core/server.crk, READY */
     uni_serve_head = 8, uni_serve_line = 4,
     uni_serve_reads = 1, uni_serve_writes = 2, uni_serve_live = 4, uni_serve_lost = 8,
-    uni_serve_door = 65534, uni_serve_ring = 65535, uni_serve_nowhere = 65535,
+    uni_serve_door = 65534, uni_serve_ring = 65535, uni_serve_nowhere = 1048575,
     /* The states of the door in the table. */
     uni_serve_watched = 1, uni_serve_paused = 2, uni_serve_shut = 4
 };
@@ -102,9 +107,33 @@ static int uni_serve_table(const uni_u64 *table, uni_u64 len) {
     return uni_serve_stage == 2 && len == uni_serve_words() && table[uni_serve_mark] == uni_serve_marked(table);
 }
 
+/* Tables through 10,000 places keep their original 16-bit place and 47-bit
+   turn. Larger tables use this layout, from most to least significant bit:
+
+       0 | turn (41) | place high (6) | 01 | place low (14)
+
+   The tag distinguishes the two layouts without the table, as required by
+   core/server.crk's place(peer). The door and bell both have tag 11.
+   The sign bit stays clear because accept returns negative error codes. */
+static uni_u64 uni_serve_first(uni_u64 place) {
+    if (uni_serve_places <= uni_serve_small) return place;
+    return ((place >> 14) << 16) | 16384 | (place & 16383);
+}
+
+static uni_u64 uni_serve_step(void) {
+    return uni_serve_places <= uni_serve_small ? 1ULL << 16 : 1ULL << 22;
+}
+
+static uni_u64 uni_serve_place(uni_u64 name) {
+    uni_u64 low = name & 65535;
+    if (low < 16384) return low;
+    if (low >= 32768) return uni_serve_nowhere;
+    return (((name >> 16) & 63) << 14) | (low & 16383);
+}
+
 /* The place that this name is the name of, or 0. */
 static uni_u64 *uni_serve_find(const uni_u64 *table, uni_u64 name) {
-    uni_u64 place = name & 65535;
+    uni_u64 place = uni_serve_place(name);
     if (place >= uni_serve_places) return 0;
     uni_u64 *line = (uni_u64 *)table + uni_serve_head + place * uni_serve_line;
     return line[uni_serve_name] == name && (line[uni_serve_socket] >> 32 & uni_serve_live) ? line : 0;
@@ -250,7 +279,7 @@ static int uni_serve_open(uni_u64 *table, uni_u64 len) {
     }
     for (unsigned place = 0; place < uni_serve_places; ++place) {
         uni_u64 *line = table + uni_serve_head + place * uni_serve_line;
-        line[uni_serve_name] = place;
+        line[uni_serve_name] = uni_serve_first(place);
         line[uni_serve_socket] = place + 1 < uni_serve_places ? place + 1 : uni_serve_nowhere;
     }
     table[uni_serve_state] = uni_serve_watched;
@@ -270,6 +299,8 @@ static int uni_serve_open(uni_u64 *table, uni_u64 len) {
 /* Whether this address has all its places. An IPv6 network of 64 bits is one address: its owner
    can use any number in it. The table is read only here, when a client comes. */
 static int uni_serve_crowded(const uni_u64 *table, const void *address) {
+    /* A free place already proves this address has room at the table-wide
+       limit. Never scan the other places on this admission path. */
     if (uni_serve_each >= uni_serve_places) return 0;
     uni_u64 wanted = 0;
     unsigned found = 0;
@@ -341,11 +372,12 @@ static void uni_serve_drop(uni_u64 *table, uni_u64 *line) {
         uni_serve_forget(table, socket, flags);
     if (flags & uni_serve_lost) --table[uni_serve_broken];
     uni_listen_shut(socket);
-    uni_u64 place = line[uni_serve_name] & 65535;
+    uni_u64 place = uni_serve_place(line[uni_serve_name]);
     line[uni_serve_socket] = uni_serve_nowhere;
     /* A place whose turns are used up is not used again, so no name ever comes back. */
-    if (line[uni_serve_name] >> 16 < (1ULL << 47) - 1) {
-        line[uni_serve_name] += 65536;
+    uni_u64 step = uni_serve_step();
+    if (line[uni_serve_name] < (1ULL << 63) - step) {
+        line[uni_serve_name] += step;
         line[uni_serve_socket] = table[uni_serve_free];
         table[uni_serve_free] = place;
     }

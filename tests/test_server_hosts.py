@@ -1,4 +1,6 @@
 """Server launcher and compiler boundaries without opening sockets or changing host limits."""
+from contextlib import nullcontext, redirect_stderr
+from io import StringIO
 import sys
 from types import SimpleNamespace
 import unittest
@@ -15,6 +17,72 @@ class ServerHostTests(unittest.TestCase):
         replacement = patch.dict(sys.modules, resource=self.limits)
         replacement.start()
         self.addCleanup(replacement.stop)
+
+    def launcher(self, host, places, *options, server=True):
+        from tools.connected_stream import run
+
+        self.output = StringIO()
+        self.listener = Mock()
+        self.listener.fileno.return_value = 18
+        self.listener.getsockname.return_value = ("127.0.0.1", 9000)
+        typed = SimpleNamespace(source_native_only_token=None)
+        with (
+            patch.object(sys, "platform", host),
+            patch.object(_listen.signal, "signal"),
+            patch.object(_listen, "lowered", return_value=(typed, {"listen"})),
+            patch.object(_listen, "serves", return_value=server),
+            patch.object(run, "guest_directory", return_value=nullcontext(".")),
+            patch.object(_listen, "built") as self.build,
+            patch.object(_listen, "bound_listener", return_value=nullcontext(self.listener)) as self.bind,
+            patch.object(_listen, "launch", return_value=0) as self.launch,
+            redirect_stderr(self.output),
+        ):
+            return _listen.main(["--listen", "127.0.0.1:0", "--accept-from", "127.0.0.0/8",
+                                 "--max-connections", str(places), "--files", ".", "main.crk", *options])
+
+    def test_linux_maximum_reaches_the_server_grant_without_narrowing(self):
+        for options, each in (((), 1_000_000), (("--max-per-address", "250000"), 250_000)):
+            with self.subTest(each=each):
+                self.limits.getrlimit.return_value = (1024, 1_000_064)
+                self.limits.setrlimit.reset_mock()
+                self.assertEqual(self.launcher("linux", 1_000_000, *options), 0)
+                self.limits.setrlimit.assert_called_once_with(7, (1_000_064, 1_000_064))
+                self.assertEqual(self.bind.call_args.args[-1], 1_000_000)
+                self.assertEqual(self.launch.call_args.args[4:7], (
+                    f"2,18,1000000,{each},9000,127.0.0.1,127.0.0.0/8", None, "CRANK_SERVE"))
+
+    def test_macos_keeps_its_ten_thousand_places_with_wake_pipe(self):
+        self.limits.getrlimit.return_value = (64, 10_066)
+        self.assertEqual(self.launcher("darwin", 10_000), 0)
+        self.limits.setrlimit.assert_called_once_with(7, (10_066, 10_066))
+        self.assertEqual(self.launch.call_args.args[4], "2,18,10000,10000,9000,127.0.0.1,127.0.0.0/8")
+
+    def test_limits_are_checked_before_changing_descriptors_or_binding(self):
+        for host, places, options, server, message in (
+                ("linux", 1_000_001, (), True, "up to 1000000)"),
+                ("darwin", 10_001, (), True, "up to 10000)"),
+                ("linux", 9, (), False, "1 <= N <= 8"),
+                ("linux", 1_000_000, ("--max-per-address", "1000001"), True, "--max-per-address N needs"),
+                ("linux", 1_000_000, ("--accept-from", "0.0.0.0/0"), True, "requires --max-per-address")):
+            with self.subTest(host=host, places=places, options=options):
+                with self.assertRaises(SystemExit) as failed:
+                    self.launcher(host, places, *options, server=server)
+                self.assertEqual(failed.exception.code, 2)
+                self.assertIn(message, self.output.getvalue())
+                self.build.assert_not_called()
+                self.bind.assert_not_called()
+        self.limits.getrlimit.assert_not_called()
+        self.limits.setrlimit.assert_not_called()
+
+    def test_linux_descriptor_shortage_stops_before_build_and_bind(self):
+        self.limits.getrlimit.return_value = (1024, 1_000_063)
+        with self.assertRaises(SystemExit) as failed:
+            self.launcher("linux", 1_000_000)
+        self.assertEqual(failed.exception.code, 1)
+        self.assertIn("needs 1000064 open descriptors, and the hard limit is 1000063", self.output.getvalue())
+        self.limits.setrlimit.assert_not_called()
+        self.build.assert_not_called()
+        self.bind.assert_not_called()
 
     def test_only_the_macos_server_reserves_a_wake_pipe(self):
         self.limits.getrlimit.return_value = (64, 256)

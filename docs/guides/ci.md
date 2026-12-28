@@ -314,6 +314,51 @@ An unavailable or missing stage provides no evidence for
 that size. Even a successful run describes the tested host and workload
 only. The large occupancy sweep runs only on dispatch.
 
+### Large Linux connection trial
+
+Dispatch the Linux-only sweep on a GitHub-hosted runner with the branch under test.
+
+```sh
+gh workflow run server-contract.yml --ref BRANCH -f scale=true
+```
+
+The [launcher](../../scripts/ci_server_scale.sh) creates a disposable
+Linux network namespace with only loopback active. It sets the test
+process descriptor ceiling to 1,000,200 and drops privileges before
+running the driver. This leaves the runner's other processes and network
+settings unchanged.
+
+The [driver](../../tools/bench/server_scale.py) opens TCP connections
+to one Crank echo process over IPv4 loopback. It spreads clients across
+loopback source addresses, budgeting at most a quarter of the usable
+ephemeral ports per address. The driver reports bind and connect time
+for each group of at most 25,000 new clients.
+The stages request 10,000, 50,000, 100,000, 250,000, 500,000 and
+1,000,000 simultaneous connections. Each stage keeps earlier clients
+open and checks a tagged echo from every peer in bounded batches.
+At the highest admitted stage, the driver keeps those same sockets
+open for 60 seconds and repeats the full check with distinct tags.
+Confirm the held reply and descriptor counts as well as clean shutdown.
+
+Compare host memory and socket samples before launch, after connecting,
+after each echo sweep and after shutdown. The kernel counters include
+other activity on the runner. Server and driver RSS cover only those
+processes. Per-stage connection time covers just the new clients, while
+echo time covers every occupied slot.
+
+Read the `scale-linux-*` artifact. Count only passed stages with
+`occupied` and `replies` equal to the requested size. A successful
+workflow can report unavailable sizes. Inspect `limits` and the
+per-batch headroom checks for the reason. The runner must have enough
+open descriptors, file handles, epoll watches, ports and memory. The
+driver leaves a memory reserve and observes connection tracking limits
+when exposed. The test makes no system-wide configuration changes.
+
+This measures connected sockets and echo correctness. Use the separate
+HTTP and churn trials for service behavior. The client driver and server
+share the same machine, so neither the peak nor the elapsed time predicts
+a deployment limit.
+
 ### Persistent HTTP service
 
 For relevant pull requests and dispatches, both hosts also run three

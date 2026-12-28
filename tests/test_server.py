@@ -166,8 +166,10 @@ class Launcher(unittest.TestCase):
         return done.stderr
 
     def test_counts(self):
-        for count in ("0", "10001", "-1"):
-            with self.subTest(count=count): self.assertIn("up to 10000", self.refused("--max-connections", count))
+        maximum = 1_000_000 if LINUX else 10_000
+        for count in ("0", str(maximum + 1), "-1"):
+            with self.subTest(count=count):
+                self.assertIn(f"up to {maximum})", self.refused("--max-connections", count))
         # The table of core:listener still has eight places.
         self.assertIn("1 <= N <= 8 ", self.refused("--max-connections", "9", source=ROOT / "tests/fixtures/listener/echo-one.crk"))
         self.assertIn("--stop-timeout is for core:server", self.refused("--max-connections", "2", "--stop-timeout", "3", source=ROOT / "tests/fixtures/listener/echo-one.crk"))
@@ -317,7 +319,7 @@ class Grant(unittest.TestCase):
         forged = {
             "another version": "1,{fd},8,{port},127.0.0.1,127.0.0.0/8",
             "no place": "2,{fd},0,8,{port},127.0.0.1,127.0.0.0/8",
-            "too many places": "2,{fd},10001,8,{port},127.0.0.1,127.0.0.0/8",
+            "too many places": "2,{fd},1000001,8,{port},127.0.0.1,127.0.0.0/8",
             "no place for one address": "2,{fd},8,0,{port},127.0.0.1,127.0.0.0/8",
             "more for one address than all": "2,{fd},8,9,{port},127.0.0.1,127.0.0.0/8",
             "no limit for one address": "2,{fd},8,{port},127.0.0.1,127.0.0.0/8",
@@ -428,6 +430,24 @@ class ServerContract(unittest.TestCase):
             with connect(port) as second:
                 self.assertEqual(ask(second, b"next"), b"next")
             stopped(self, child, timeout=WAKE_TIMEOUT)
+
+    def test_largest_table_with_three_live_peers(self):
+        """Check the maximum allocation and grant. Only the scale trial fills every slot."""
+        places = 1_000_000 if LINUX else 10_000
+        # The table and deadlines take 52 bytes per slot, the echo fixture 18.
+        # Allow room for the event list, arguments and allocator bookkeeping.
+        BUILDS["scale"] = compiled("scale", "-O2", memory_limit=80_000_000)
+        with served("scale", 1_500_000, 256, 200, places=places) as (child, port):
+            with connect(port) as first, connect(port) as second, connect(port) as third:
+                payload = bytes(range(256)) * 4 + b"tail"
+                first.sendall(payload)
+                first.shutdown(socket.SHUT_WR)
+                self.assertEqual(ask(second, b"s1000000-999999"), b"s1000000-999999")
+                self.assertEqual(ask(third, b"independent"), b"independent")
+                self.assertEqual(read_all(first), payload)
+                self.assertEqual(ask(second, b"still here"), b"still here")
+                stopped(self, child, timeout=WAKE_TIMEOUT)
+                self.assertEqual(read_all(third), b"")
 
     def test_deadlines_agree_with_a_plain_list(self):
         self.assertEqual(self.probed("deadlines", 64, 64)[0], ["reported: true open: 40", "all ended"])

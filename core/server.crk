@@ -110,8 +110,16 @@ export fn count(door: ref Server) -> usize { return door.used }
 /// The index of the peer among `capacity(door)` places, for the program's own table.
 export fn place(peer: Peer) -> usize { return index(peer.name) }
 
-// The runtime puts the place in the lowest 16 bits of a name and its turn above them.
-fn index(name: u64) -> usize { return (name % 65536) as usize }
+// Keep this layout in step with uni_serve_place in c_server_runtime.h.
+// Small tables keep their original low 16 bits. A wide name has tag 01
+// in bits 15..14 and six more slot bits below its generation at bit 22.
+// The reserved names (including nobody) lie outside even a wide table.
+fn index(name: u64) -> usize {
+    let low = name & 65535
+    if low < 16384 { return low as usize }
+    if low >= 32768 { return 1048575 }
+    return (((name >> 16) & 63) * 16384 + (low & 16383)) as usize
+}
 
 /// An event of no connection, to fill a list with. Every call refuses its peer.
 export fn nobody() -> Event { return Event { peer: Peer { name: 65535 }, readable: false, writable: false, expired: false } }
@@ -297,4 +305,16 @@ export fn wait(door: mut Server, clock: time.Clock, events: mut []Event, limit: 
     }
     if size == 0 { size = expired(door, time.now(clock), mut events) }
     return Turn { count: size, incoming: answer & INCOMING != 0, stopping: answer & STOPPING != 0 }
+}
+
+test "peer slots exclude the generation and the empty marker" {
+    // The same generation bit belongs to the slot in a wide name.
+    assert_equal(index(65536 + 9999), 9999)
+    assert_equal(index(65536 + 16384), 16384)
+    assert_equal(index(4423679), 65535)
+    assert_equal(index(4472832), 65536)
+    assert_equal(index(8208959), 999999)
+    assert_equal(index(9223372036854596159), 999999)
+    assert_equal(place(nobody().peer), 1048575)
+    assert_equal(index(65534), 1048575)
 }

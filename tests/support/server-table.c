@@ -96,16 +96,100 @@ static int one_address(void) {
     return 0;
 }
 
-static int checks(void) {
+static int listening(void) {
     socklen_t size = sizeof here;
-    int more, on = 1, door = socket(AF_INET, SOCK_STREAM, 0);
+    int on = 1, door = socket(AF_INET, SOCK_STREAM, 0);
+    here.sin_family = AF_INET;
+    here.sin_port = 0;
+    here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (door < 0 || setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on)
+        || bind(door, (struct sockaddr *)&here, sizeof here) || listen(door, 16)
+        || getsockname(door, (struct sockaddr *)&here, &size)) return -1;
+    return door;
+}
+
+/* The public Peer decoder uses the low 14 bits and a group of 16384 above
+   the tag. A turn must change neither part, even for the last legal name. */
+static int wide_names(void) {
+    const uni_u64 step = 1ULL << 22, last_turn = (1ULL << 63) - step;
+    uni_serve_places = 10000;
+    CHECK(uni_serve_first(9999) == 9999 && uni_serve_step() == 65536);
+    uni_serve_places = 10001;
+    CHECK(uni_serve_first(0) == 16384 && uni_serve_step() == step);
+    uni_serve_places = uni_serve_most;
+    for (uni_u64 place = 0; place < uni_serve_places; ++place) {
+        uni_u64 name = uni_serve_first(place);
+        CHECK(name == (place / 16384) * 65536 + 16384 + place % 16384);
+        CHECK(uni_serve_place(name) == place && uni_serve_place(name + step) == place);
+        CHECK(name + last_turn <= INT64_MAX && uni_serve_place(name + last_turn) == place);
+    }
+
+    /* Leave only the last three places on the free list. This crosses both
+       old queue markers and the 16-bit boundary with just three sockets. */
+    int door = listening();
+    char grant[128];
+    CHECK(door >= 0);
+    snprintf(grant, sizeof grant, "1000000,1000000,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
+    CHECK(granted(door, grant) == 1 && uni_serve_places == 1000000);
+    snprintf(grant, sizeof grant, "65537,65537,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
+    CHECK(granted(door, grant) == 1 && uni_serve_places == 65537);
+    uni_u64 len = uni_serve_words(), *wide = calloc(len, sizeof *wide);
+    CHECK(wide && uni_net_serve(2, wide, len, 0, 0) == 0);
+    wide[uni_serve_free] = 65534;
+    /* Start the last peer far enough into its turns to catch 32-bit queue truncation. */
+    const uni_u64 first = uni_serve_first(65536), old = first + (1ULL << 48), next = old + step;
+    wide[uni_serve_head + 65536 * uni_serve_line + uni_serve_name] = old;
+    int clients[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        clients[i] = client();
+        CHECK(clients[i] >= 0 && uni_net_serve(4, wide, len, 8, 10000) == (1LL << 32));
+        CHECK(uni_net_serve(5, wide, len, 0, 0) == (uni_i64)(i == 2 ? old : uni_serve_first(65534 + i)));
+    }
+    CHECK(uni_net_serve(5, wide, len, 0, 0) == -3);
+    CHECK(uni_net_serve(8, wide, len, old, 0) == 0);
+    close(clients[2]);
+    clients[2] = client();
+    CHECK(clients[2] >= 0 && uni_net_serve(5, wide, len, 0, 0) == (uni_i64)next);
+
+    /* A delayed event from the previous turn must not report the new peer.
+       A real event must still deliver its complete name and its own byte. */
+    int stray[2];
+    unsigned char data[16] = {0};
+    CHECK(!pipe(stray) && write(stray[1], "s", 1) == 1);
+    CHECK(!uni_serve_watch(wide, EPOLL_CTL_ADD, stray[0], EPOLLIN, old));
+    CHECK(uni_net_serve(9, wide, len, next, 1) == 0 && uni_net_serve(4, wide, len, 8, 0) == 0);
+    close(stray[0]);
+    close(stray[1]);
+    CHECK(write(clients[2], "n", 1) == 1 && uni_net_serve(4, wide, len, 8, 10000) == 1);
+    CHECK(wide[len - 2 * uni_serve_list] == next && wide[len - 2 * uni_serve_list + 1] == uni_serve_reads);
+    const uni_u64 invalid[] = {65534, 65535, 65536, first, first + step, old, old + 65536, next + step, next | (1ULL << 63)};
+    for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        for (int op = 7; op <= 9; ++op) CHECK(uni_net_serve(op, wide, len, invalid[i], 3) == -3);
+        CHECK(uni_net_serve_read(0, wide, len, invalid[i], data, 1) == -3);
+        CHECK(uni_net_serve_read(1, wide, len, invalid[i], data, 16) == -3);
+        CHECK(uni_net_serve_write(wide, len, invalid[i], data, 1) == -3);
+    }
+    CHECK(uni_net_serve_read(0, wide, len, next, data, 1) == 1 && data[0] == 'n');
+    CHECK(uni_net_serve_write(wide, len, next, data, 1) == 1 && read(clients[2], data, 1) == 1 && data[0] == 'n');
+
+    /* The highest turn retires this place instead of wrapping to its first peer. */
+    uni_u64 *line = uni_serve_find(wide, next);
+    CHECK(line);
+    line[uni_serve_name] = first + last_turn;
+    CHECK(uni_net_serve(8, wide, len, first + last_turn, 0) == 0);
+    CHECK(uni_net_serve(8, wide, len, first + last_turn, 0) == -3 && uni_net_serve(5, wide, len, 0, 0) == -3);
+    CHECK(uni_net_serve(6, wide, len, 0, 0) == 0);
+    for (int i = 0; i < 3; ++i) close(clients[i]);
+    free(wide);
+    return 0;
+}
+
+static int checks(void) {
+    int more, door = listening();
     unsigned char bytes[16] = {0};
     char grant[128], much[128];
-    here.sin_family = AF_INET;
-    here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    CHECK(!setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on) && !bind(door, (struct sockaddr *)&here, sizeof here)
-          && !listen(door, 16) && !getsockname(door, (struct sockaddr *)&here, &size));
-    snprintf(much, sizeof much, "10001,1,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
+    CHECK(door >= 0);
+    snprintf(much, sizeof much, "%d,1,%d,127.0.0.1,127.0.0.0/8", uni_serve_most + 1, ntohs(here.sin_port));
     CHECK(!granted(door, much));
     snprintf(much, sizeof much, "0,1,%d,127.0.0.1,127.0.0.0/8", ntohs(here.sin_port));
     CHECK(!granted(door, much) && uni_net_serve(0, table, 1, 0, 0) == -1 && ask(2, 0, 0) == -1);
@@ -233,7 +317,7 @@ static int checks(void) {
 }
 
 int main(void) {
-    int failed = checks();
+    int failed = wide_names() || checks();
     printf("%s\n", failed ? "failed" : "all held");
     return failed;
 }

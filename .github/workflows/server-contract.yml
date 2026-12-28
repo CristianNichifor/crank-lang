@@ -2,6 +2,10 @@ name: native server contract
 on:
   workflow_dispatch:
     inputs:
+      scale:
+        description: Stage Linux loopback clients from 10,000 toward 1,000,000 within runner limits
+        type: boolean
+        default: false
       sustained:
         description: Repeat eight HTTP slow-reader windows on the same loopback connections
         type: boolean
@@ -19,6 +23,9 @@ on:
       - tools/connected_stream/_listen.py
       - tests/test_server.py
       - tests/test_server_hosts.py
+      - tests/test_server_scale*.py
+      - tools/bench/server_scale*.py
+      - scripts/ci_server_scale.sh
       - tests/test_server_capacity.py
       - tests/test_server_service.py
       - tests/test_http_service.py
@@ -39,9 +46,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: ${{ fromJSON(inputs.scale && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ inputs.capacity && 30 || 15 }}
+    timeout-minutes: ${{ inputs.scale && 65 || inputs.capacity && 30 || 15 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -118,5 +125,27 @@ jobs:
         with:
           name: service-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/service/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Measure simultaneous Linux loopback connections
+        id: scale
+        if: github.event_name == 'workflow_dispatch' && inputs.scale && runner.os == 'Linux'
+        timeout-minutes: 35
+        env:
+          CRANK_SERVER_SCALE: '1'
+          CRANK_SCALE_RUNNER: ${{ runner.environment }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/scale"
+          ulimit -Sn
+          ulimit -Hn
+          bash scripts/ci_server_scale.sh
+      - name: Keep staged connection results and runner limits
+        if: always() && (steps.scale.outcome == 'success' || steps.scale.outcome == 'failure')
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: scale-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scale/
           if-no-files-found: error
           retention-days: 30
