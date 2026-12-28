@@ -11,7 +11,6 @@ TOKEN = Token("name", "x", 0, 1, 1, 1, "walks.crk")
 def lowerer():
     made = Lowerer.__new__(Lowerer)
     made._erase_raw_pointers = True
-    made._has_drop_impls = False
     made._function_reuse = None
     made._active_source_function = None
     made.token = TOKEN

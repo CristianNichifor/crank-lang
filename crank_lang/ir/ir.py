@@ -316,7 +316,6 @@ class Lowerer:
         self._copied_templates = set()  # keys of instances made by _copy_template
         self._known_trees = set()  # id() of the templates it copied; the checker holds them
         self._active_function_keyed = None
-        self._has_drop_impls = "cleanup" in getattr(checker, "trait_methods", {})
 
     @property
     def erase_raw_pointers(self):
@@ -567,7 +566,9 @@ class Lowerer:
             n.attrs = {"type":Ty("usize")}
             return
         # Only the code that chose T answers for its Cleanup body (semantics/host_uses.py).
-        supplied = mapping and self._has_drop_impls and _is_parameter(
+        # Record that choice even when this module sees no Cleanup implementations.
+        # An unrelated importer may bring one into the whole program.
+        supplied = mapping and _is_parameter(
             attrs.get("type") if kind == "param" else attrs.get("resolved"), mapping)
         if type(attrs) is dict and kind != "simd":
             # Only the members that change are replaced, in a fresh dict: another

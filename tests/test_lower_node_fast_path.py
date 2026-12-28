@@ -26,10 +26,9 @@ PROGRAM = '''
 '''
 
 
-def lowerer(*, drops=False):
+def lowerer():
     made = Lowerer.__new__(Lowerer)
     made._erase_raw_pointers = True
-    made._has_drop_impls = drops
     made._function_reuse = None
     made._active_source_function = None
     made.token = TOKEN
@@ -75,11 +74,12 @@ class InlineAttributeTest(unittest.TestCase):
                      "body": [leaf], "fields": {"f": leaf}, "table": {"k": Ty("T")}}
             before = dict(attrs)
             expected = Lowerer.subst(lowerer(), attrs, mapping)
+            if mapping: expected["supplied_type"] = True
             node = Node("binary", TOKEN, "+", attrs=attrs)
             made = lowerer()
             made.node(node, mapping)
             self.assertEqual(node.attrs, expected)
-            self.assertEqual(list(node.attrs), list(attrs))
+            self.assertEqual(list(node.attrs), list(expected))
             self.assertIs(type(node.attrs), dict)
             # The node owns new containers; the dict it had is left as it was.
             self.assertIsNot(node.attrs, attrs)
@@ -129,23 +129,23 @@ class InlineAttributeTest(unittest.TestCase):
         mapping = {"T": Ty("u8")}
         node = Node("name", TOKEN, "x", attrs={"resolved": Named("T"), "rows": Rows([Ty("T")])})
         lowerer().node(node, mapping)
-        self.assertEqual(node.attrs, {"resolved": Ty("u8"), "rows": [Ty("u8")]})
+        self.assertEqual(node.attrs, {"resolved": Ty("u8"), "rows": [Ty("u8")], "supplied_type": True})
         self.assertIs(type(node.attrs["rows"]), list)
         node = Node("name", TOKEN, "x", attrs=Attrs(resolved=Ty("T")))
         lowerer().node(node, mapping)
-        self.assertEqual(node.attrs, {"resolved": Ty("u8")})
+        self.assertEqual(node.attrs, {"resolved": Ty("u8"), "supplied_type": True})
         self.assertIs(type(node.attrs), dict)
 
     def test_supplied_type_marks_only_the_fresh_dict(self):
         mapping = {"T": Ty("Owner")}
         attrs = {"type": Ty("T"), "comptime": False, "mutable": False}
         param = Node("param", TOKEN, "value", attrs=attrs)
-        lowerer(drops=True).node(param, mapping)
+        lowerer().node(param, mapping)
         self.assertEqual(param.attrs, {"type": Ty("Owner"), "comptime": False, "mutable": False, "supplied_type": True})
         self.assertNotIn("supplied_type", attrs)
-        for drops, given in ((False, mapping), (True, {})):
+        for given in ({"Other": Ty("Owner")}, {}):
             plain = Node("param", TOKEN, "value", attrs=dict(attrs))
-            lowerer(drops=drops).node(plain, given)
+            lowerer().node(plain, given)
             self.assertNotIn("supplied_type", plain.attrs)
 
     def test_a_failed_substitution_leaves_the_attributes_in_place(self):
