@@ -1,88 +1,240 @@
-"""Report whole-process Cachegrind instruction counts for validated native ports.
+"""Profile already validated native binaries after the separate timing pass.
 
-    python tools/bench/benchmark_programs.py validate --workloads packets word-count kv --output outputs/ports
     python -m tools.bench.competitor_counts outputs/ports > outputs/counts.json
+    python -m tools.bench.competitor_counts outputs/ports --resources --require-seven --output-dir outputs/metrics
 
-Requires Valgrind and a trusted local validation directory. Includes startup
-and exit. Uses a regular file for stdin to avoid scheduler-dependent pipe
-chunking. Go runs with one logical processor but its runtime can still vary.
-The raw samples and medians are descriptive only. No regression thresholds.
+Cachegrind includes startup and exit. It uses a regular file for stdin to
+avoid scheduler-dependent pipe chunking. Go runs with one logical processor
+but its runtime can still vary. Resource samples run without Valgrind.
 """
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import statistics
 import subprocess
 import tempfile
+from types import SimpleNamespace
 
-from scripts.bench_cachegrind import parse_cachegrind
+from scripts.bench_cachegrind import CACHES, parse_cachegrind
 from tools.bench import benchmark_programs as bp
 
+EVENTS = ('Ir', 'I1mr', 'ILmr', 'Dr', 'D1mr', 'DLmr', 'Dw', 'D1mw', 'DLmw', 'Bc', 'Bcm', 'Bi', 'Bim')
 
-def count(program, case, directory):
-    profile = directory / 'profile'
-    profile.unlink(missing_ok=True)
-    # Keep stdin and the profile outside the program's observable file set.
-    with tempfile.TemporaryDirectory(dir=directory) as folder, (directory / 'input').open('rb') as stdin:
+
+class Unavailable(RuntimeError):
+    """The host cannot collect this metric. Incorrect program results still fail."""
+
+
+@contextmanager
+def staged(case, directory, program):
+    # Keep profiler output and stdin outside the guest's observable file set.
+    with tempfile.TemporaryDirectory(dir=directory) as folder:
         work = Path(folder)
         for name, content in case.files:
             (work / name).write_bytes(content)
+        yield work
+        if case.final_files is not None:
+            files = {path.name: bp.digest(path.read_bytes()) for path in work.iterdir()}
+            bp.check_files(case, SimpleNamespace(final_files=files), str(program))
+
+
+def count(program, case, directory, timeout=180):
+    profile, log = directory / 'profile', directory / 'valgrind.log'
+    profile.unlink(missing_ok=True)
+    log.unlink(missing_ok=True)
+    with staged(case, directory, program) as work, (directory / 'input').open('rb') as stdin:
         result = subprocess.run(['valgrind', '--tool=cachegrind', f'--cachegrind-out-file={profile}',
+                                 f'--log-file={log}', '--cache-sim=yes', '--branch-sim=yes', *CACHES,
                                  program, *case.args],
                                 cwd=work, stdin=stdin, env={**os.environ, 'GOMAXPROCS': '1'},
-                                capture_output=True, timeout=180)
-        if case.final_files is not None:
-            result.final_files = {path.name: bp.digest(path.read_bytes()) for path in work.iterdir()}
-    if result.returncode != case.status:
-        raise RuntimeError(f'{program} exited {result.returncode}: {result.stderr[-1000:]!r}')
-    bp.check_outcome(case, result.returncode, result.stdout, str(program))
-    if case.final_files is not None:
-        bp.check_files(case, result, str(program))
-    instructions = parse_cachegrind(profile)['instructions']
-    if instructions <= 0:
+                                capture_output=True, timeout=timeout)
+        if result.returncode != case.status:
+            detail = log.read_text(errors='replace') if log.exists() else ''
+            # Startup failures can occur before Valgrind opens its log. Never
+            # interpret an ordinary program's diagnostic as an unsupported ISA.
+            if not detail and not profile.exists() and result.stderr.startswith(b'valgrind:'):
+                detail = result.stderr.decode(errors='replace')
+            for line in detail.splitlines():
+                diagnostic = ' '.join(line.lower().split())
+                if any(marker in diagnostic for marker in (
+                        'unrecognised instruction', 'unrecognized instruction', 'unhandled instruction bytes',
+                        'valgrind: failed to start tool', 'valgrind: fatal error at startup',
+                        'valgrind: unsupported', 'valgrind: debuginfo reader: ensure_valid failed',
+                        'vex: the "impossible" happened')):
+                    raise Unavailable(line.strip()[:400])
+        bp.check_outcome(case, result.returncode, result.stdout, str(program))
+        if case.stderr is not None and result.stderr != case.stderr:
+            raise ValueError(f'{program}/{case.name}: expected stderr {case.stderr!r}, got {result.stderr[:400]!r}')
+    try:
+        metrics = parse_cachegrind(profile)
+    except FileNotFoundError as error:
+        raise ValueError(f'{program}: missing Cachegrind profile') from error
+    if metrics['instructions'] <= 0:
         raise ValueError(f'{program}: missing instruction count')
-    return instructions
+    raw = metrics['raw']
+    if any(key not in raw or raw[key] < 0 for key in EVENTS) or raw['Ir'] != metrics['instructions']:
+        raise ValueError(f'{program}: missing or invalid Cachegrind events')
+    return metrics
 
 
-def measure(root, manifest, size, samples):
+def resource_sample(program, case, directory, timeout):
+    from tools.bench import competitor_resources
+
+    with staged(case, directory, program) as work:
+        try:
+            return competitor_resources.measure([program, *case.args], input_path=directory / 'input',
+                                                expected_stdout=case.stdout, expected_stderr=case.stderr,
+                                                expected_status=case.status, cwd=work, timeout=timeout)
+        except RuntimeError as error:
+            raise Unavailable(str(error)) from error
+
+
+def medians(samples):
+    return {key: statistics.median(sample[key] for sample in samples) for key in samples[0]}
+
+
+def collect(action, program, case, directory, samples, timeout):
+    try:
+        return [action(program, case, directory, timeout) for _ in range(samples)], None
+    except subprocess.TimeoutExpired:
+        return [], f'{action.__name__} exceeded {timeout}s'
+    except (Unavailable, FileNotFoundError) as error:
+        return [], str(error) or type(error).__name__
+
+
+def measure(root, manifest, size, samples, *, resources=False, resource_samples=3, require_seven=False, timeout=180):
     if not manifest['complete'] or not manifest['workloads']:
         raise ValueError('Run validation to completion before measuring')
-    keys = (*bp.NATIVE, 'zig') if manifest['system']['zig_available'] else bp.NATIVE
+    system = manifest['system']
+    keys = bp.native_runners(system.get('tools', {'zig': system.get('zig_available')}))
+    if require_seven and len(keys) != 7:
+        raise ValueError('Expected seven validated native releases')
+    if samples <= 0 or (resources and resource_samples <= 0):
+        raise ValueError('A measurement needs at least one sample')
     rows = {}
     for name, entry in manifest['workloads'].items():
-        if name not in bp.WORKLOADS:
+        if name not in bp.ALL_WORKLOADS:
             raise ValueError(f'Unsupported workload: {name}')
-        case = next(c for c in bp.GENERATORS[name]() if c.name == size)
-        if case.metadata() != manifest['inputs'][name][size]:
+        sizes = bp.SIZES if resources else (size,)
+        cases = {case.name: case for case in bp.GENERATORS[name]() if case.name in sizes}
+        if any(s not in cases or cases[s].metadata() != manifest['inputs'][name].get(s) for s in sizes):
             raise ValueError(f'{name}: expected the validated case')
         base = root.resolve() / name
         artifacts = bp.artifact_inventory(base, keys)
-        if any(artifacts[k] != entry['artifacts'][k] for k in keys):
+        if any(artifacts[k] != entry['artifacts'].get(k) for k in keys):
             raise ValueError(f'{name}: native artifact changed since validation')
+        rows[name] = {key: dict(artifacts[key]) for key in keys}
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
-            (work / 'input').write_bytes(case.data)
-            rows[name] = {}
-            for key in keys:
-                program = bp.artifact(base, key)
-                values = [count(program, case, work) for _ in range(samples)]
-                rows[name][key] = {'instructions': values, 'median': statistics.median(values),
-                                   'sha256': artifacts[key]['sha256']}
+            for s in sizes:
+                case = cases[s]
+                (work / 'input').write_bytes(case.data)
+                for key, row in rows[name].items():
+                    program = bp.artifact(base, key)
+                    if resources:
+                        values, reason = collect(resource_sample, program, case, work, resource_samples, timeout)
+                        result = {'unavailable': reason} if reason else {'samples': values, 'medians': medians(values)}
+                        row.setdefault('resources', {})[s] = result
+                    if s == size:
+                        profiles, reason = collect(count, program, case, work, samples, timeout)
+                        instructions = [p['instructions'] for p in profiles]
+                        events = [p['raw'] for p in profiles]
+                        row.update(instructions=instructions, median=statistics.median(instructions) if events else None,
+                                   events=events)
+                        if reason:
+                            row['unavailable'] = reason
+                        else:
+                            row['event_medians'] = medians(events)
     return rows
+
+
+def misses(samples, *events):
+    # Combine read/write misses within each sample before taking their median.
+    return statistics.median(sum(sample[event] for event in events) for sample in samples)
+
+
+def summary(report):
+    system = report['system']
+    lines = ['## Native release metrics', '',
+             f"Revision `{system.get('git_head', 'unknown')}` on {system.get('platform', 'unknown')} "
+             f"({system.get('cpu', 'unknown CPU')}).",
+             'Separate whole-process runs with regular-file input and GOMAXPROCS=1. '
+             'Values are medians. Raw samples are in metrics.json.', '',
+             f"### Cachegrind · {report['size']} · {report['samples']} sample(s)", '',
+             'Cache and branch events are simulated. Guest instruction counts include startup and exit.', '',
+             '| Program | Release | Ir | D1 misses | Last-level misses | Branch misses |',
+             '|---|---|---:|---:|---:|---:|']
+    unavailable = []
+    for name, entries in report['workloads'].items():
+        for key, row in entries.items():
+            prefix = f'| {name} | {key} |'
+            if 'unavailable' in row:
+                unavailable.append(f"{name}/{key} Cachegrind — {row['unavailable']}")
+                lines.append(prefix + ' unavailable | — | — | — |')
+            else:
+                events = row['events']
+                lines.append(prefix + f" {row['median']:,} | {misses(events, 'D1mr', 'D1mw'):,} | "
+                             f"{misses(events, 'ILmr', 'DLmr', 'DLmw'):,} | {misses(events, 'Bcm', 'Bim'):,} |")
+    if report['resource_samples']:
+        lines.extend(['', f"### Native resources · {report['resource_samples']} sample(s) per size", '',
+                      'Runs without Valgrind. I/O blocks include captured output and depend on kernel caching.', '',
+                      '| Program | Release | Size | Peak KiB | User µs | System µs | Minor faults | Major faults | '
+                      'Voluntary switches | Involuntary switches | Blocks in | Blocks out |',
+                      '|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|'])
+        fields = ('peak_rss_kib', 'user_cpu_us', 'system_cpu_us', 'minor_page_faults', 'major_page_faults',
+                  'voluntary_context_switches', 'involuntary_context_switches', 'input_blocks', 'output_blocks')
+        for name, entries in report['workloads'].items():
+            for key, row in entries.items():
+                for size, data in row['resources'].items():
+                    prefix = f'| {name} | {key} | {size} |'
+                    if 'unavailable' in data:
+                        unavailable.append(f"{name}/{key}/{size} resources — {data['unavailable']}")
+                        lines.append(prefix + ' unavailable |' + ' — |' * (len(fields) - 1))
+                    else:
+                        lines.append(prefix + ''.join(f" {data['medians'][k]:,} |" for k in fields))
+    if unavailable:
+        lines.extend(['', '### Unavailable measurements', '', *(f'- {item}' for item in unavailable)])
+    return '\n'.join(lines) + '\n'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
-    parser.add_argument('--size', choices=bp.SIZES, default='medium')
+    parser.add_argument('--size', choices=bp.SIZES, default='medium', help='Cachegrind input size')
     parser.add_argument('--samples', type=int, choices=range(1, 10), default=3)
+    parser.add_argument('--resources', action='store_true', help='Collect separate native wait4 samples for all sizes')
+    parser.add_argument('--resource-samples', type=int, choices=range(1, 10), default=3)
+    parser.add_argument('--timeout', type=int, default=180, help='Seconds per invocation')
+    parser.add_argument('--require-seven', action='store_true', help='Require all seven validated release artifacts')
+    parser.add_argument('--output-dir', type=Path, help='Write metrics.json and summary.md instead of printing JSON')
     args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error('--timeout must be positive')
     data = (args.directory / 'validation.json').read_bytes()
-    version = subprocess.check_output(['valgrind', '--version'], text=True).strip()
-    rows = measure(args.directory, json.loads(data), args.size, args.samples)
-    print(json.dumps({'validation_sha256': bp.digest(data), 'valgrind': version, 'size': args.size,
-                      'GOMAXPROCS': 1, 'workloads': rows}, indent=2))
+    manifest = json.loads(data)
+    try:
+        version = subprocess.check_output(['valgrind', '--version'], text=True, timeout=10).strip()
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    rows = measure(args.directory, manifest, args.size, args.samples, resources=args.resources,
+                   resource_samples=args.resource_samples, require_seven=args.require_seven, timeout=args.timeout)
+    sizes = bp.SIZES if args.resources else (args.size,)
+    inputs = {name: {s: manifest['inputs'][name][s] for s in sizes} for name in rows}
+    report = {'validation_sha256': bp.digest(data), 'system': manifest['system'], 'valgrind': version,
+              'inputs': inputs, 'timeout_seconds': args.timeout,
+              'cache_model': CACHES, 'size': args.size, 'samples': args.samples, 'GOMAXPROCS': 1,
+              'resource_samples': args.resource_samples if args.resources else 0, 'workloads': rows}
+    if args.resources:
+        from tools.bench import competitor_resources
+        report['resource_method'] = competitor_resources.METHOD
+    if args.output_dir is None:
+        print(json.dumps(report, indent=2))
+    else:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        bp.write_json(args.output_dir / 'metrics.json', report)
+        (args.output_dir / 'summary.md').write_text(summary(report), encoding='utf-8')
 
 
 if __name__ == '__main__':
