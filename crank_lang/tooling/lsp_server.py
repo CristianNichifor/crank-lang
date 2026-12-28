@@ -1187,7 +1187,7 @@ class Server:
         name = (analysis.sources.get(target[0]) or "")[target[1]:target[2]]
         found = {}
         for other in [*self._consistent_analyses(analysis, target[0]),
-                      *(other for _, other in (self._workspace_analyses(analysis, target[0], name, references=True)
+                      *(other for _, other in (self._workspace_analyses(analysis, target[0], name, references_from=path)
                                                if scan_workspace else ()))]:
             for file, items in other.index.uses(target[0]):
                 for start, end, _, site in items:
@@ -1245,7 +1245,26 @@ class Server:
             self.scanned[path] = result
         return result
 
-    def _workspace_analyses(self, analysis, declaring_file, name, *, references=False):
+    @staticmethod
+    def _direct_import(path, source, declaring_file):
+        """Hint for the one importer slot. The module check still resolves the entire graph."""
+        stem = Path(declaring_file).stem
+        if stem not in source:
+            return False
+        for match in _QUALIFIED_IMPORT.finditer(source):
+            collection, module_path, _ = match.groups()
+            if module_path.rsplit("/", 1)[-1] != stem:
+                continue
+            try:
+                target = _collection_module(path, collection, module_path)
+                if target is not None and str(target.resolve()) == declaring_file:
+                    return True
+            except (OSError, RuntimeError, ValueError):
+                # Leave unreadable roots and symlink loops to ordinary discovery.
+                return False
+        return False
+
+    def _workspace_analyses(self, analysis, declaring_file, name, *, references_from=None):
         """(path, Analysis) of unopened project .crk files that may use name declared in declaring_file.
 
         Every .crk file under the workspace root whose text spells name and
@@ -1334,6 +1353,8 @@ class Server:
 
         stores = self.reference_stores
         stores.begin_refresh()
+        reuse = references_from is not None and stores.limit > 0 and declaring_file in self.documents
+        cross_document = reuse and references_from != declaring_file and references_from in self.documents
         found, candidates = [], set()
         for file in _project_files(root):
             path = str(file.resolve())
@@ -1349,17 +1370,24 @@ class Server:
                     texts.pop(path)
                 continue
             cached = self.scanned.get(path)
-            # A first scan uses the ordinary index. Start a store only for
-            # an importer whose open dependency was subsequently edited.
-            # Rename still requires the whole index, including all bodies.
-            if (references and stores.limit and declaring_file in self.documents
-                    and (path in stores.held or cached is not None and cached.loaded
-                         and declaring_file in cached.sources and cached.sources[declaring_file] != text)):
+            # A query across two open files often precedes the first edit
+            # of the dependency. Start the existing bounded store on that
+            # first scan instead of checking the importer twice. Never
+            # evict a resident importer merely because a new file looks
+            # promising. Rename still requires the complete ordinary index.
+            first = (cross_document and not stores.held and cached is None
+                     and self._direct_import(path, source, declaring_file))
+            if reuse and (first or path in stores.held or cached is not None and cached.loaded
+                          and declaring_file in cached.sources and cached.sources[declaring_file] != text):
                 self.scanned.pop(path, None)
                 current_analysis = self._importer_references(path)
                 if current_analysis is not None:
                     if current_analysis.loaded and current_analysis.sources.get(declaring_file) == text:
                         found.append((path, current_analysis))
+                    elif first:
+                        # Resolution may have changed since the hint. Do
+                        # not hold a slot for an unrelated source graph.
+                        stores.held.pop(path, None)
                     continue
                 cached = None
             # Failed discovery has no resolution. A discovery-only entry
