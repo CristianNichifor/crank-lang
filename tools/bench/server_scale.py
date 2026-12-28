@@ -19,6 +19,8 @@ SIZES = (10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000)
 SECONDS = 1500
 BATCH = 1024
 HOLD_SECONDS = 60
+TURNOVER_SIZE = 1_000_000
+TURNOVER_STRIDE = 100
 
 
 def allowed():
@@ -119,8 +121,8 @@ def fill(child, port, peers, sources, stage):
 def verify(child, peers, expected, result, separator, save):
     size = len(peers)
     started = time.monotonic()
-    # Distinct separators prevent old replies from satisfying the second sweep.
-    # Both line forms fit in 16 bytes even at the largest stage.
+    # Each sweep has its own separator. At most five hex digits for size,
+    # three for batch, four decimal digits for peer, two separators and LF.
     for offset in range(0, size, BATCH):
         batch = peers[offset:offset + BATCH]
         capacity.echo_round(batch, f"{size:x}{separator}{offset // BATCH:x}")
@@ -138,7 +140,55 @@ def verify(child, peers, expected, result, separator, save):
         raise AssertionError(f"driver descriptor count below {size} after full echo")
 
 
-def measure(child, port, peers, sources, stage, save, final):
+def turnover(server, child, port, peers, sources, stage, save):
+    """Replace disjoint client positions, including the first and last, at maximum occupancy."""
+    size = len(peers)
+    expected = stage["expected_server_descriptors"]
+    stage.update(churn=[], replaced=0)
+    stride = TURNOVER_STRIDE
+    for number, first in enumerate((0, stride // 2, stride - 1), 1):
+        slots = range(first, size, stride)
+        wave = {"round": number, "first": first, "stride": stride, "target": len(slots),
+                "released": 0, "reconnected": 0, "replies": 0}
+        stage["churn"].append(wave)
+        save()
+        start = time.monotonic()
+        for index in slots:
+            server.reset(peers[index])
+            wave["released"] += 1
+        # Probe neighbors while the table is short, without copying the whole peer list.
+        retained = [peers[(index + 1) % size] for index in slots[:BATCH]]
+        capacity.echo_round(retained, f"live{number}")
+        wave["responsive"] = len(retained)
+
+        def released():
+            wave["remaining_descriptors"] = snapshot(child.pid)["descriptors"]
+            return wave["remaining_descriptors"] == expected - len(slots)
+
+        try:
+            server.until(released)
+        except AssertionError as exc:
+            raise AssertionError(f"round {number} release: expected {expected - len(slots)} descriptors, "
+                                 f"observed {wave['remaining_descriptors']}") from exc
+        wave["release_check_ms"] = round((time.monotonic() - start) * 1000, 3)
+        limits.recheck(stage, size - len(slots))
+        timing = {"bind_ns": 0, "connect_ns": 0}
+        start = time.monotonic()
+        for index in slots:
+            # Keep the original source distribution. A partial failure leaves
+            # every live socket reachable by the sweep's cleanup.
+            peers[index] = connect(port, sources[index % len(sources)], timing)
+            wave["reconnected"] += 1
+        wave.update(reconnect_ms=round((time.monotonic() - start) * 1000, 3),
+                    bind_ms=round(timing["bind_ns"] / 1e6, 3), connect_ms=round(timing["connect_ns"] / 1e6, 3))
+        save()
+        verify(child, peers, expected, wave, "xyz"[number - 1], save)
+        wave["occupied"] = size
+        stage["replaced"] += len(slots)
+        save()
+
+
+def measure(server, child, port, peers, sources, stage, save, final):
     size = stage["size"]
     started = time.monotonic()
     stage.update(status="running", connected=len(peers), replies=0, tranches=[])
@@ -163,6 +213,8 @@ def measure(child, port, peers, sources, stage, save, final):
             raise AssertionError("short occupancy hold")
         hold["before_echo"] = kernel_memory()
         verify(child, peers, expected, hold, ":", save)
+        if size == TURNOVER_SIZE:
+            turnover(server, child, port, peers, sources, stage, save)
     stage.update(status="passed", occupied=size)
     print(json.dumps(stage, sort_keys=True), flush=True)
     save()
@@ -184,7 +236,7 @@ def sweep(server, stages, report, save):
         try:
             for stage in stages:
                 stage["expected_server_descriptors"] = server.EMPTY + stage["size"]
-                measure(child, port, peers, sources, stage, save, final=stage["size"] == target)
+                measure(server, child, port, peers, sources, stage, save, final=stage["size"] == target)
             started = time.monotonic()
             child.send_signal(signal.SIGTERM)
             while peers:

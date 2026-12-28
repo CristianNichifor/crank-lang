@@ -99,6 +99,90 @@ class ScaleTrials(unittest.TestCase):
         self.assertEqual(final["hold"]["before_echo"], self.memory.return_value)
         self.assertEqual(data["after_stop"], self.memory.return_value)
 
+    def prepare_turnover(self):
+        self.enterContext(patch.object(scale, "SIZES", (6,)))
+        self.enterContext(patch.object(scale, "TURNOVER_SIZE", 6))
+        self.enterContext(patch.object(scale, "TURNOVER_STRIDE", 3))
+        self.peers = [Mock() for _ in range(12)]
+        self.connect.side_effect = self.peers
+        self.snapshot.side_effect = lambda pid: {"descriptors": 6 + self.connect.call_count - self.server.reset.call_count}
+
+        def poll(ready):
+            if not ready():
+                raise AssertionError("not released")
+
+        self.server.until.side_effect = poll
+
+    def test_turnover_refills_disjoint_positions_and_checks_all_live_peers_each_time(self):
+        self.prepare_turnover()
+        self.assertEqual(self.invoke(), 0)
+        stage, = self.report()["stages"]
+        self.assertEqual((stage["hold"]["replies"], stage["occupied"], stage["replaced"]), (6, 6, 6))
+        self.assertEqual([c.args[1] for c in self.recheck.call_args_list], [0, 2, 4, 4, 4, 4])
+        self.assertEqual(len(stage["churn"]), 3)
+        live = self.peers[:6]
+        for offset, wave in enumerate(stage["churn"]):
+            self.assertEqual((wave["first"], wave["stride"], wave["target"]), (offset, 3, 2))
+            self.assertEqual((wave["released"], wave["responsive"], wave["remaining_descriptors"]), (2, 2, 10))
+            self.assertEqual((wave["reconnected"], wave["replies"], wave["occupied"]), (2, 6, 6))
+            self.assertEqual(wave["server"]["descriptors"], 12)
+            self.assertEqual((wave["release_check_ms"], wave["reconnect_ms"], wave["echo_ms"]), (0, 0, 0))
+            start = 6 + offset * 4
+            neighbors = [live[(i + 1) % 6] for i in range(offset, 6, 3)]
+            self.assertEqual(self.echo.call_args_list[start], call(neighbors, f"live{offset + 1}"))
+            for count, index in enumerate(range(offset, 6, 3)):
+                new = 6 + offset * 2 + count
+                self.assertEqual(self.server.reset.call_args_list[new - 6], call(live[index]))
+                self.assertEqual(self.connect.call_args_list[new].args[1], self.connect.call_args_list[index].args[1])
+                live[index] = self.peers[new]
+            for batch in range(3):
+                self.assertEqual(self.echo.call_args_list[start + 1 + batch],
+                                 call(live[batch * 2:batch * 2 + 2], f"6{'xyz'[offset]}{batch}"))
+        self.assertEqual(self.server.reset.call_args_list[6:], [call(peer) for peer in reversed(live)])
+
+    def test_release_count_mismatch_prevents_reconnect(self):
+        self.prepare_turnover()
+        self.snapshot.side_effect = None
+        self.snapshot.return_value = {"descriptors": 12}
+        self.assertEqual(self.invoke(), 1)
+        self.assertIn("round 1 release: expected 10 descriptors, observed 12", self.report()["reason"])
+        self.assertEqual(self.connect.call_count, 6)
+        for peer in self.peers[:6]:
+            peer.close.assert_called_once()
+
+    def test_partial_refill_reports_unavailable_and_closes_replacements(self):
+        self.prepare_turnover()
+        self.connect.side_effect = self.peers[:7] + [scale.capacity.Unavailable("socket limit")]
+        self.assertEqual(self.invoke(), 0)
+        stage, = self.report()["stages"]
+        self.assertEqual(stage["status"], "unavailable")
+        self.assertNotIn("occupied", stage)
+        self.assertEqual((stage["churn"][0]["reconnected"], stage["replaced"]), (1, 0))
+        for peer in self.peers[1:7]:
+            peer.close.assert_called_once()
+        self.assertIn(call(self.peers[0]), self.server.reset.call_args_list)
+
+    def test_incomplete_turnover_echo_preserves_earlier_waves(self):
+        self.prepare_turnover()
+        self.echo.side_effect = [None] * 12 + [AssertionError("stale reply")]
+        self.assertEqual(self.invoke(), 1)
+        stage, = self.report()["stages"]
+        self.assertNotIn("occupied", stage)
+        first, second = stage["churn"]
+        self.assertEqual((first["occupied"], stage["replaced"], second["replies"]), (6, 2, 2))
+        self.assertNotIn("occupied", second)
+        self.assertIn("stale reply", stage["reason"])
+
+    def test_refill_requires_exact_descriptor_count_after_all_echoes(self):
+        self.prepare_turnover()
+        self.snapshot.side_effect = [{"descriptors": n} for n in (12, 12, 12, 12, 10, 11, 12)]
+        self.assertEqual(self.invoke(), 1)
+        stage, = self.report()["stages"]
+        self.assertNotIn("occupied", stage)
+        self.assertEqual(stage["churn"][0]["replies"], 6)
+        self.assertEqual(stage["replaced"], 0)
+        self.assertIn("expected 12 server descriptors after full echo, observed 11", stage["reason"])
+
     def test_partial_second_sweep_does_not_qualify_the_stage(self):
         self.echo.side_effect = [None, None, None, AssertionError("wrong echo")]
         self.assertEqual(self.invoke("--sizes", "3"), 1)
