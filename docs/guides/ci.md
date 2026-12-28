@@ -559,104 +559,107 @@ runs automatically on pull requests.
 
 ### Competitor benchmarks
 
-The **Blood and Goose native comparison** job in
-[benchmark competitors](../../.github/workflows/benchmark-competitors.yml)
-covers [hash-mix](../../benchmarks/programs/hash-mix/main.crk) and
-[split-once](../../benchmarks/programs/split-once/main.crk) on Linux x86-64-v3.
-It runs on manual dispatch, `bench/**` pushes and PRs to `dev` that
-change the ports, their driver, tests, installer or workflow. The
-[installer](../../scripts/ci_competitor_ports.sh) checks SHA-256 digests for
-[Blood v0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
-and [Goose v2026.6](https://github.com/aardappel/goose/releases/tag/v2026.6).
-The other workloads keep their existing compiler requirements.
+[Benchmark competitors](../../.github/workflows/benchmark-competitors.yml)
+runs on manual dispatch, pushes to `bench/**` and PRs to `dev` that
+change the paths listed in the workflow. These include the ports,
+application sources, oracles, drivers, host adapters and setup scripts.
+Each program runs at **small, medium and large** sizes with the same
+inputs across **seven native implementations** (Crank, C, Rust, Go, Zig,
+Blood and Goose) and **two Crank Wasm backends** (Clang Wasm and Direct
+Wasm). A complete comparison requires **351 timing cells** across 13
+programs. A cell contains repeated timings for one implementation,
+workload and size. Native Crank debug and the interpreter supply
+additional correctness checks.
 
-The [driver](../../tools/bench/benchmark_competitor_ports.py) builds native
-Crank and Blood in release mode, C with Clang `-O3` and Goose with its native
-Clang build. Before timing either workload, it checks stdout and exit
-status for every implementation against the shared Python oracles.
-Hash-mix has five valid inputs and seven errors. Split-once has six binary
-stdin cases, including empty input, repeated separators, non-UTF-8 bytes
-and a final newline. The timed inputs use 10,000, 200,000 and 2,000,000
-iterations for hash-mix and 32, 2,048 and 32,768 lines for split-once.
-Small and medium inputs run for 41 shuffled rounds each, large inputs
-for 21. Every timed output is checked. The job reports process wall time
-including startup, paired ratios to C and file sizes. The artifact
-includes runner details and a separate entry under
-`workloads` in `report.json` for each set of inputs, checks, build commands,
-executables and raw samples.
-To repeat with already installed compilers, use their executable paths.
+Five jobs can run in parallel. Each job validates and measures all
+implementations of its workloads serially on one runner.
 
-```sh
-python3 tools/bench/benchmark_competitor_ports.py --blood /path/to/blood --goose /path/to/goose --output outputs/ports
-```
-
-The programs suite compares native Crank with C, Rust, Go and Zig, and
-Direct Wasm with Clang Wasm. Four independent jobs can run in parallel,
-each on its own hosted x64 runner. For each workload, the same runner
-validates and times all seven implementations, one at a time.
-
-| Group | Workloads |
+| Group | Workload names for `--workloads` |
 | --- | --- |
-| `kv` | [Key-value store](../../applications/kv/README.md#competitor-comparison), expressions |
-| `config` | JSON, [config check](../../applications/config_check/README.md#competitor-comparison), N-body |
-| `trees` | Packets, binary trees, sort |
-| `logs` | Word count, group-by, [log summary](../../applications/log_summary/README.md) |
+| `kv` | `kv` `expressions` |
+| `config` | `json` `config-check` `nbody` |
+| `trees` | `packets` `binary-trees` `sort` |
+| `logs` | `word-count` `group-by` `log-summary` |
+| `ports` | `hash-mix` `split-once` |
 
-All four groups and the separate Blood and Goose job run on PRs touching
-the paths in the workflow, including the log-summary, config-check and KV
-ports, application sources, oracles and benchmark driver.
+#### Hosts and pins
 
-Config check uses the same stdin corpus as the Crank
-tests. A missing case, diagnostic mismatch or incomplete Wasm read
-fails the comparison. KV compares final file digests as well as stdout
-and exit status. The runner compares KV stdout byte for byte before
-recording its length and SHA-256 digest in both the validation and timing
-reports. Each launch starts in a fresh directory. Fixture writes
-and final checks happen outside the timed interval. The interpreter checks
-a representative subset.
-On manual runs and pushes to `bench/**`, the `config` runner also measures
-the config arena and Zig build times.
+The workflow uses Ubuntu 24.04 x64 with Python 3.14.0, Node 24.11.1
+and LLVM 22. [Compiler setup](../../scripts/ci_bootstrap.sh) pins Rust
+1.99.0, Go 1.27.4 and Zig 0.17.1. The
+[additional installer](../../scripts/ci_competitor_ports.sh) requires
+Linux x86-64 with x86-64-v3 support for the pinned Blood binary. It
+installs [Blood v0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
+and [Goose v2026.6](https://github.com/aardappel/goose/releases/tag/v2026.6).
+The installers verify archive SHA-256 digests before extraction, including
+cache hits. The summary checks that the Blood and Goose executable digests
+match across groups.
+Keep the runtime and standard library directories beside each compiler.
 
-The summary identifies the processor for each group. Compare paired
-ratios within a workload. Different groups can run on different CPUs.
-Native timings include process startup. Wasm guest timings exclude
-compilation and instantiation. The suite uses Clang `-O3` for C, Rust
-`opt-level=3` with overflow checks, Go's normal optimized build, Zig
-`ReleaseSafe` targeting a baseline CPU and Crank `--release`. CI requires
-all five native implementations. Every CI run requires all 231 timing cells
-(eleven programs, three sizes and seven implementations) and the separate
-12 native hash-mix and 12 native split-once cells. Missing or truncated
-results fail the check.
-Blood and Goose remain unmeasured on the eleven programs.
+To reproduce the selection locally, see the
+[program commands and methodology](../../benchmarks/programs/README.md).
+The workflow passes both executable paths to both phases. Every group
+requires Zig. A default local run covers a smaller matrix.
 
-Local runs omit Zig when unavailable.
-The default local selection keeps the ten stdin workloads when KV cannot
-run. KV needs macOS or Linux with `/proc/self/fd` for the Wasm file host,
-a POSIX target for Zig and Go 1.25 or newer for `os.Root.Rename`.
-Explicit `--workloads kv` and `--all-workloads` fail early when a KV
-prerequisite is missing. To repeat the `kv` group locally, pass
-`--workloads kv expressions` to both `validate` and `measure` in the
-[program comparison commands](compiler-guide.md#real-programs-and-comparisons).
+#### What the reports check
 
-One untimed launch per implementation and size precedes the shuffled
-rounds. The report retains the order of every timed round and the raw
-samples. A native ratio pairs each process time with C in the same round.
-The Wasm ratio pairs guest time with Clang Wasm. Each median has a
-percentile interval from 2,000 seeded bootstrap samples of the paired
-rounds. The 95% interval describes these samples on this machine. A
-short run cannot establish a repeatable advantage across machines.
+The [driver](../../tools/bench/benchmark_programs.py) checks complete
+stdout and exit status against shared Python expectations before timing
+and verifies each timed run outside the clock. [Config check](../../applications/config_check/README.md#competitor-comparison)
+also checks exact stderr and complete Wasm input consumption.
+[Log summary](../../applications/log_summary/README.md#competitor-comparison)
+checks native file arguments separately from stdin timing.
+[KV](../../applications/kv/README.md#competitor-comparison) starts each
+invocation in a fresh directory, compares stdout byte for byte and checks
+the final filenames and file digests. Initial file writes and final
+verification fall outside the timed interval. A rejected KV batch may
+stop reading early.
 
-The combined `benchmark-competitors-<run_id>-<run_attempt>` artifact keeps
-the summary and the evidence for each runner for seven days. Each program
-group has its own `host.txt`, `programs/validation.json` and
-`programs/report.json`. The separate `ports` directory holds the Blood and
-Goose comparison. The workflow commits nothing back.
+Each implementation gets one untimed launch per size. The driver shuffles
+the order in each round with a recorded seed. Small and medium inputs
+each get 41 native rounds and large inputs get 21. Wasm and build
+measurements use five samples.
+The [summary](../../scripts/ci_competitor_summary.py) checks coverage
+and reports each group's host. Missing or truncated data fail the
+comparison. Read the tables as follows.
 
-Shared-runner timings show direction only. The Zig table times ReleaseSafe (the
-harness mode), ReleaseFast and Debug with the self-hosted backend
-(`-fno-llvm -fno-lld`) from cold caches, an identical rerun and a one-line
-source edit. Debug rows are build times only and must not be compared with
-release runtimes.
+- **Native process time** includes startup through exit. Divide by C
+  in the same round. **Wasm guest time** covers one call in a fresh
+  Node instance. Divide Direct Wasm by Clang Wasm in the same round.
+  The breakdown includes total process time, Node startup, adapter
+  loading and input, module compilation, instantiation and guest time.
+- **Paired ratios** report the median and an approximate 95% percentile
+  interval from 2,000 seeded bootstrap resamples of the rounds. A ratio
+  below one means less time than the reference. Different groups can
+  run on different processors. Repeat on a quiet host before drawing
+  conclusions, especially with just five Wasm rounds.
+- **Build results** include full command wall time, executable or module
+  bytes and three Crank compiler stages. Compiler startup, debug data,
+  output selection and cache reuse affect these values.
+
+The combined `benchmark-competitors-<run_id>-<run_attempt>` artifact
+retains the Markdown summary and raw evidence for seven days. Each
+group, including `ports`, contains `host.txt`, `programs/validation.json`
+and `programs/report.json`. The workflow commits nothing back.
+
+#### Separate measurements
+
+Manual runs and `bench/**` pushes also run two experiments on the
+`config` host. Neither contributes cells to the 13-program comparison.
+
+- [Config arena](../../tools/bench/benchmark_config_arena.py) uses a
+  different parser and three rounds with native Crank, C, Rust, Go and
+  Zig plus both Crank Wasm backends. It compares first and fourth guest
+  calls, with three checked warmups for the fourth. Large-input peak
+  RSS belongs to this experiment. It provides no Blood or Goose data.
+- [Zig build times](../../scripts/ci_zig_build_times.py) compares
+  ReleaseSafe, ReleaseFast and self-hosted Debug (`-fno-llvm -fno-lld`)
+  with cold caches, an identical rerun and a one-line edit. These are
+  compiler timings only.
+
+Cachegrind instruction counts, compiler throughput and the Wasm fuel
+checks use their own workloads and baselines. They cannot fill a
+missing program timing or establish cross-language memory usage.
 
 ### Cachegrind instruction gate
 

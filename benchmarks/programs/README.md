@@ -1,26 +1,166 @@
 # Program benchmark methodology
 
-From the repository root, run `python3 tools/bench/benchmark_programs.py validate`. After the workers finish building and testing and the coordinator confirms a quiet window, run `python3 tools/bench/benchmark_programs.py measure`. Both commands accept `--output DIR` and must use the same directory. The default is `outputs/program-benchmarks/`. Measurement accepts `--samples 5`, `6`, or `7`; five is the default.
+The full [competitor workflow](../../docs/guides/ci.md#competitor-benchmarks)
+requires **13 programs × 3 sizes × 9 timed implementations = 351 timing
+cells**. Seven implementations run natively (Crank, C, Rust, Go, Zig,
+Blood and Goose). Crank also runs as Clang Wasm and Direct Wasm. Each
+cell contains repeated observations for a single program, input size
+and implementation. This is the coverage requirement. Results belong
+to a particular revision, toolchain and runner.
+
+## Reproduce the comparison
+
+Use a quiet machine. The workflow uses Python 3.14.0, Node 24.11.1,
+LLVM 22 (including Clang and wasm-ld), Rust 1.99.0, Go 1.27.4,
+Zig 0.17.1, Blood v0.0.25 and Goose v2026.6. For the full set use
+Linux x86-64 with x86-64-v3 support and `/proc/self/fd`. The
+[reference compiler setup](../../scripts/ci_bootstrap.sh) and
+[Blood and Goose installer](../../scripts/ci_competitor_ports.sh)
+record the compiler archive digests. Keep the unpacked distributions
+intact so each compiler can find its runtime files.
+
+From the repository root, with the installed compiler paths set in
+`CRANK_BLOOD` and `CRANK_GOOSE` and the other tools on `PATH`, run
+validation first. After it succeeds, measure using the same output
+directory, workload selection and compiler paths.
+
+```sh
+set -e
+zig version
+python3 tools/bench/benchmark_programs.py validate --all-workloads \
+  --blood "$CRANK_BLOOD" --goose "$CRANK_GOOSE" --output outputs/program-benchmarks
+python3 tools/bench/benchmark_programs.py measure --all-workloads \
+  --blood "$CRANK_BLOOD" --goose "$CRANK_GOOSE" --output outputs/program-benchmarks --samples 5
+```
+
+For a smaller run, replace `--all-workloads` in both commands with
+`--workloads kv expressions` or another selection from the table below.
+The [two-program driver](../../tools/bench/benchmark_competitor_ports.py)
+runs both phases for `hash-mix` and `split-once` with the full compiler
+set. It accepts the same two environment variables or explicit paths.
+
+```sh
+python3 tools/bench/benchmark_competitor_ports.py --output outputs/ports --require-complete
+```
+
+The general [program driver](../../tools/bench/benchmark_programs.py)
+enables Blood and Goose independently through their explicit path flags.
+It includes Zig when available. `--all-workloads` selects workloads only.
+With no workload selection the local driver omits `hash-mix` and
+`split-once`, leaving eleven programs. It also skips KV with a diagnostic
+when its requirements are missing. Explicit KV selection fails in that
+case. KV requires Go 1.25 or newer for `os.Root.Rename`, a POSIX target
+for Zig and either macOS or Linux with `/proc/self/fd` for the Node file
+host. The pinned Blood executable requires the Linux host described above.
+
+## Standard workloads
+
+Each row has small, medium and large timed inputs. The workflow can run
+the five groups on different hosts. All implementations of a given row
+run on the same host.
+
+| Group | Workload | What the reference checks |
+| --- | --- | --- |
+| kv | `kv` | [Mixed store commands](../../applications/kv/README.md#competitor-comparison), output, exit status and final files |
+| kv | `expressions` | Signed sum of expression lines generated from arithmetic trees, overflow and syntax errors |
+| config | `json` | Counts, character totals, number sum and depth for the supported JSON subset |
+| config | `config-check` | [Configuration schema](../../applications/config_check/README.md#competitor-comparison), exact text diagnostics and byte limits |
+| config | `nbody` | Five-body energy before and after the requested steps, scaled by a billion and truncated toward zero |
+| trees | `packets` | Frame checksums, tag counts, payload bytes and a rolling digest over the wire data |
+| trees | `binary-trees` | Stretch, repeated and long-lived tree checks against analytic node counts |
+| trees | `sort` | Total and distinct counts, extremes and a digest over sorted distinct integers |
+| logs | `word-count` | Printable ASCII words, distinct count, highest frequency and sum of squared counts |
+| logs | `group-by` | Per-key aggregation, total, highest group sum and squared frequencies |
+| logs | `log-summary` | [Per-service totals](../../applications/log_summary/README.md#competitor-comparison), ordering and malformed lines |
+| ports | `hash-mix` | Four 32-bit and 64-bit mixing results after 10,000, 200,000 or 2,000,000 iterations |
+| ports | `split-once` | Counts, lengths and byte sums for 32, 2,048 or 32,768 binary lines split at the first equals sign |
 
 ## Data and validation
 
-The generator uses a recorded Python version and fixed seed. Expression lines are rendered from four arithmetic trees. Python computes their expected signed sum from the operands independently of any parser. Packet input contains all three tags and variable-size binary payloads. The generator produces each frame checksum, then independently computes tag counts, payload bytes and a rolling digest over the entire wire stream, including headers and trailers. Each size has its own generated input. The report records its byte length, SHA-256, exact expected stdout and status. Re-running the generator reproduces the bytes.
+The generator records its Python version and seed. Each case records
+input length, SHA-256, expected output and exit status. Validation runs
+every compiled implementation against the same cases, including boundary
+inputs, plus a native Crank debug build. The interpreter checks a subset
+selected by workload, size and step budget. A Wasm trap fails validation
+even if the expected application status is nonzero.
 
-All compiled programs receive the same stdin bytes. Before timing, the harness checks the complete output and exit status of Unified native debug/release, release Clang Wasm, direct Wasm, C, Rust, Go and installed Zig. Cases include malformed input after valid data, overflow, empty input and format boundaries. Unified's interpreter also checks inputs up to 2 KiB with a 200,000-step budget. A guest trap fails validation even when the expected application status is 1. `validation.json` records every checked outcome, source hash, build command and artifact size/hash. The measurement phase verifies this record before launch and rechecks every timed result outside its timer.
+The timed cases use the same stdin bytes across implementations. Log
+summary also checks native file selection and usage errors outside the
+timings. Config check times valid documents with varying whitespace.
+The comparison covers its stdin and text-diagnostic mode. KV supplies
+the same arguments and initial files in a fresh directory per launch.
+The driver checks stdout byte for byte before recording its length and
+digest, then verifies every final filename and digest. A malformed KV
+batch can stop reading early. Other Wasm runs must consume all stdin.
+
+`validation.json` records cases, checked outcomes, source hashes, build
+commands, compiler versions, Blood and Goose executable hashes and
+artifact sizes and hashes. Measurement verifies the validation inputs,
+tools and artifacts before timing. Each timed result is checked outside
+the clock. `report.json` retains raw samples, launch orders and paired
+ratios. In these files `unified-release` and `unified-debug` denote the
+native Crank builds.
 
 ## Runtime measurements
 
-Each workload runs sequentially, one input size at a time, native and Wasm apart, so that only like runs share an order. One unmeasured run comes first, then each round runs every implementation once in a new, reproducible order. Compare implementations by the median of the per-round ratios. `NATIVE_ROUNDS` sets the native rounds per size, `--samples` those of Wasm. Dataset construction is outside the timers. Native process timings include launching a new executable, delivering input over a pipe, reading and processing data, formatting and collecting stdout, and process exit. The executables use their normal stdin readers and allocators. The expression C port uses a fixed buffer. The Unified runtime reads dynamically, so large-input differences include buffering and allocation as well as parser work.
+Each size starts with one untimed launch per implementation. The order
+within each timed round is shuffled reproducibly. Native and Wasm runs
+have separate rounds. Native uses 41 rounds each for small and medium,
+then 21 for large. `--samples` controls Wasm rounds and build repetitions.
+It accepts 5, 6 or 7 and defaults to 5.
 
-The Node runner launches a new process for each invocation of either Wasm build. It records process start to driver entry, adapter loading and binary/stdin reads, `new WebAssembly.Module`, production host instantiation of that compiled module, and the `uni_run` guest call. Guest time includes the synchronous read/write callbacks, data copies and numeric formatting. The parent records total process wall time, including the driver's JSON response and exit. `--no-wasm-lazy-compilation` is used for both backends; V8 may still tier during execution. Compare guest times to each other, and native process times to each other. Small native timings can be dominated by process launch.
+- **Native** uses process wall time including startup, input, computation,
+  formatting, output collection and exit. KV fixture creation and final
+  verification are outside the clock. Filesystem work by the program
+  itself remains inside. Small runs can be dominated by process startup.
+- **Wasm** uses the first guest invocation in a fresh Node process and
+  instance. Guest time includes synchronous host calls, byte copies,
+  formatting and file operations. The [runner](../../tools/bench/benchmark_programs_wasm.mjs)
+  records Node startup, adapter loading and input, module compilation,
+  instantiation and guest time separately. The parent records total
+  process time. V8 may still tier during execution with
+  `--no-wasm-lazy-compilation`.
+
+For each round, divide native process time by C process time or Direct
+Wasm guest time by Clang Wasm guest time. The median of these paired
+ratios gives equal weight to each round. The 95% percentile interval
+resamples rounds 2,000 times with a fixed seed. It describes variation
+on that runner. Five Wasm samples give limited precision. Compare like
+metrics for the same workload, size and host.
 
 ## Builds and interpretation
 
-All runtime samples finish before timed builds begin. In-process Unified measurements cover source resolution/checking/lowering to typed IR, direct binary/manifest generation from that IR, and direct artifact generation from that IR including file writes. Full command wall times include startup and normal outputs. A Unified native build generates C, metadata, a shared library and an executable. Full Clang Wasm builds generate C/metadata and link the module; direct Wasm builds emit binary/metadata without Clang.
+After timing all programs in a group, the driver times full build commands
+and three Crank operations separately. The latter cover the frontend
+through typed IR, Direct Wasm binary and manifest generation in memory
+from that IR, and Direct Wasm artifact generation including file writes
+from that IR. The two Direct Wasm operations overlap. Adding their times
+would double count generation.
 
-Unified native release and the standalone C port use Clang -O3 with debug information; Unified also passes `-ffp-contract=off -fno-fast-math`. Rust uses opt-level 3 and signed overflow checks. Clang Wasm builds stay at -O2. Go uses its normal optimizing compiler. Zig uses ReleaseSafe. The expression Zig port links libc. Validation also builds Unified native debug at -O0. Sizes are as-built file sizes, including emitted debug information and each runtime's link choices. Compiler commands, versions and artifact sizes are in the report.
+| Native implementation | Build selection |
+| --- | --- |
+| Crank | `--release` with the normal native outputs |
+| C | Clang C11 `-O3 -g` |
+| Rust | Edition 2021, `opt-level=3`, overflow checks enabled |
+| Go | `go build -trimpath` with the local toolchain |
+| Zig | `ReleaseSafe`, baseline CPU, libc for expressions and KV |
+| Blood | `build --release` from a fresh package directory with local toolchain selection |
+| Goose | `build --offline --cc` with the selected Clang executable |
 
-Validation preconditions the filesystem. Go and Zig use persistent build caches under the output directory, including during timed builds; a full command can be a cache hit. The benchmark makes no cold-cache or isolated compile/link claim. The machine is left in its normal configuration. Report medians and raw sample times together: frequency scaling, scheduling and background load can affect small differences. Results describe these programs, inputs, safety settings and toolchains on this machine.
+Compiler startup and normal output writes count toward command time.
+Blood package staging happens before the timer. Go, Goose and Zig have
+persistent per-output cache directories. Validation warms the filesystem.
+Artifacts are measured as built, including any debug information. Different
+libraries, buffering, allocation policies, runtime checks and linking
+choices can all affect these measurements.
+
+The [separate config arena and Zig build experiments](../../docs/guides/ci.md#separate-measurements)
+use different inputs or build modes. Config arena covers five native
+implementations and two Crank Wasm backends, with first and fourth guest
+calls and separate peak RSS measurements. The program matrix has no
+equivalent RSS comparison. Instruction counts, Wasm fuel and compiler
+throughput also answer separate questions. The archived experiments
+below describe their own revisions and sample counts.
 
 ## Paired scalar-local benchmark
 
@@ -29,35 +169,6 @@ With the archived foundation workload artifacts under `outputs/program-benchmark
 In a project quiet window, `benchmark_scalar_locals.py measure` took the samples. The two revisions share the input bytes, Node flags, driver and host adapter. Each fresh sample starts a new Node process and records the first guest call. Each warmed sample also starts a new process, checks three preliminary calls on the same instance and measures the fourth. Host input and output reset between calls. Large workloads use 15 fresh and 10 warmed samples per module. Small and medium use five each. The harness shuffles jobs within rounds. Group the fresh module-compilation observations by exact module SHA-256 across all three input sizes to see variation when Node receives identical bytes.
 
 After guest measurements, the harness interleaves five samples of each compiler operation. Source to typed IR, direct emission from pre-lowered IR, and direct artifact writing from that IR have separate timers. Full compiler commands include Python startup, all requested outputs and any Clang invocations. The two candidate native commands differ only in artifact selection and output directory. Their ordinary outputs include C and metadata in both cases. Scheduling, filesystem caches and V8 tiering remain uncontrolled. [Paired measurement results](SCALAR-LOCALS.md)
-
-## Standard workloads
-
-`nbody`, `binary-trees` and `word-count` broaden the comparison beyond the two
-parsers. Each has a Uni program under `examples/` and C, Rust, Go and Zig ports
-here; select workloads with `--workloads` (validate and measure must match).
-
-- **nbody** (`benchmarks/programs/nbody/main.crk`): Benchmarks Game five-body simulation, f64 math and
-  `float.sqrt`. Stdin is the step count (1 to 9 digits, optional LF, at most 100,000,000).
-  Prints the energy before and after, times 1e9 truncated toward zero. Python
-  recomputes both with the same operation order; the C port disables FP contraction.
-- **binary-trees** (`benchmarks/programs/binary-trees/main.crk`): Benchmarks Game output over a
-  per-tree index arena (preorder nodes, child 0 means none), since the language has
-  no recursive owning types. Stdin is the maximum depth, 4 to 20. Checks are computed
-  analytically by the oracle.
-- **word-count** (`examples/word-count.crk`): counts whitespace-separated words
-  (bytes 33 to 126; space, tab, CR, LF separate; any other byte is an error) with
-  a hash map. Prints the word total, distinct words, highest count and sum of
-  squared counts.
-
-In `word-count` and `group-by`, Rust, Go and Zig use the hash map of their
-standard library with its default hash function. C has none, so its port has an
-open-addressing table with the hash function of `core:map` and 32-bit key places.
-The gap to C is therefore one of generated code and table layout; the gap to the
-other three is also one of library design.
-
-Invalid input prints `error` and exits 1. The interpreter checks only the small
-and error cases. `tests/test_standard_programs.py` validates every engine and port
-on all cases except the medium and large sizes.
 
 ## Error-result construction
 
