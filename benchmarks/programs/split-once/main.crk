@@ -2,9 +2,12 @@ import "core:bytes"
 import "core:io"
 import "core:option"
 
+// read_stream returns one buffer of at most 64 MiB. Each byte contributes
+// to at most one side, so even 255 * 2^26 fits in u64. Line counts are
+// at most data.len + 1. No addition below can wrap.
 fn checksum(data: []u8) -> u64 {
     mut total: u64 = 0
-    for byte in data { total += byte as u64 }
+    for byte in data { total = int.wrapping_add(total, byte as u64) }
     return total
 }
 
@@ -23,14 +26,26 @@ fn main(host: Host) -> io.Error!void {
     for line in lines {
         match bytes.split_once(line, '=') {
             option.Option.Some(parts) {
-                matched += 1
-                left_bytes += parts.left.len as u64
-                right_bytes += parts.right.len as u64
-                left_sum += checksum(parts.left)
-                right_sum += checksum(parts.right)
+                matched = int.wrapping_add(matched, 1)
+                left_bytes = int.wrapping_add(left_bytes, parts.left.len as u64)
+                right_bytes = int.wrapping_add(right_bytes, parts.right.len as u64)
+                left_sum = int.wrapping_add(left_sum, checksum(parts.left))
+                right_sum = int.wrapping_add(right_sum, checksum(parts.right))
             }
-            option.Option.None { missing += 1 }
+            option.Option.None { missing = int.wrapping_add(missing, 1) }
         }
     }
     print(matched, missing, left_bytes, right_bytes, left_sum, right_sum)
+}
+
+test "checksums include high bytes and further separators" {
+    let high = [258]u8 { repeat 255 }
+    assert_equal(checksum(high), 65790)
+    match bytes.split_once("=a=b", '=') {
+        option.Option.Some(parts) {
+            assert_equal(checksum(parts.left), 0)
+            assert_equal(checksum(parts.right), 256)
+        }
+        option.Option.None { assert(false) }
+    }
 }
