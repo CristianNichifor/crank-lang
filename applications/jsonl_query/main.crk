@@ -8,6 +8,7 @@ import "core:io_sink"
 import "core:json"
 import "core:lines"
 import "core:option"
+import "core:parse"
 import "core:utf8"
 import "core:views"
 
@@ -20,11 +21,12 @@ error Failure {
     include io_sink.Error,
     include system.Error,
     include utf8.Error,
-    Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]\n       jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-\n       jsonl_query --scalar FILTER_POINTER JSON_SCALAR OUTPUT_POINTER FILE|-\n       jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...",
+    Usage = "usage: jsonl_query FILTER_FIELD STRING_VALUE OUTPUT_FIELD [FILE|-]\n       jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-\n       jsonl_query --scalar FILTER_POINTER JSON_SCALAR OUTPUT_POINTER FILE|-\n       jsonl_query --project FILTER_POINTER STRING_VALUE FILE|- OUTPUT_POINTER...\n       prefix any form with --limit N to stop after N output rows (positive decimal)",
     CountOverflow = "line count exceeds u64",
 }
 
 type Query {
+    limit: u64,
     pointers: bool,
     columns: usize,
     field: []u8,
@@ -37,17 +39,32 @@ type Query {
 type Selection { matched: bool, size: usize }
 type Counts { lines: u64, matched: u64, emitted: u64, errors: u64 }
 
-fn query(arguments: []u8) -> Failure!Query {
-    mut ends = [MAX_COLUMNS + 4]usize { repeat 0 }
+fn query(argv: []u8) -> Failure!Query {
+    mut ends = [MAX_COLUMNS + 6]usize { repeat 0 }
     mut count: usize = 0
-    for i in 0..arguments.len {
-        if arguments[i] == 0 {
+    for i in 0..argv.len {
+        if argv[i] == 0 {
             if count == ends.len { fail Failure.Usage }
             ends[count] = i
             count += 1
         }
     }
-    if count < 3 or ends[count - 1] + 1 != arguments.len { fail Failure.Usage }
+    if count < 3 or ends[count - 1] + 1 != argv.len { fail Failure.Usage }
+    // A valid query must remain after the prefix. Keep "--limit" as a
+    // literal field when only three or four arguments were supplied.
+    mut limit: u64 = 0
+    mut offset: usize = 0
+    if count >= 5 and argv[0..ends[0]] == view("--limit") {
+        let digits = argv[ends[0] + 1..ends[1]]
+        if digits.len == 0 or digits[0] < '0' or digits[0] > '9' { fail Failure.Usage }
+        limit = parse.value(u64, digits) catch fail Failure.Usage
+        if limit == 0 { fail Failure.Usage }
+        offset = ends[1] + 1
+        count -= 2
+        for i in 0..count { ends[i] = ends[i + 2] - offset }
+    }
+    if count > MAX_COLUMNS + 4 { fail Failure.Usage }
+    let arguments = argv[offset..]
     // Three and four arguments always denote literal fields, including
     // "--scalar", "--project" and "--pointer". Pointer modes require a source.
     if count >= 5 and arguments[0..ends[0]] == view("--project") {
@@ -61,7 +78,7 @@ fn query(arguments: []u8) -> Failure!Query {
             json.validate_pointer(arguments[ends[i - 1] + 1..ends[i]]) catch fail Failure.Usage
         }
         let project = arguments[ends[3] + 1..]
-        return Query { pointers: true, columns: count - 4, field, kind: json.Kind.String,
+        return Query { limit, pointers: true, columns: count - 4, field, kind: json.Kind.String,
             quoted: false, value, project, file }
     }
     if count > 5 { fail Failure.Usage }
@@ -96,10 +113,10 @@ fn query(arguments: []u8) -> Failure!Query {
         let expected = json.parse(value) catch fail Failure.Usage
         if expected.kind == json.Kind.Object or expected.kind == json.Kind.Array { fail Failure.Usage }
         let raw: []u8 = expected.raw
-        return Query { pointers, columns: 0, field, kind: expected.kind,
+        return Query { limit, pointers, columns: 0, field, kind: expected.kind,
             quoted: expected.kind == json.Kind.String, value: raw, project, file }
     }
-    return Query { pointers, columns: 0, field, kind: json.Kind.String, quoted: false, value, project, file }
+    return Query { limit, pointers, columns: 0, field, kind: json.Kind.String, quoted: false, value, project, file }
 }
 
 fn find_value(data: []u8, key: []u8, pointers: bool) -> json.Error!option.Option(json.Value) {
@@ -214,6 +231,7 @@ fn scan(comptime S: Type, comptime T: Type, comptime E: Type, input: mut S, outp
                 if selection.size > 0 {
                     try io_sink.write_all(mut output, decoded[0..selection.size])
                     counts.emitted += 1
+                    if counts.emitted == q.limit { return counts }
                 }
             }
             lines.Next.TooLong {
@@ -253,7 +271,7 @@ fn run(host: mut system.Host) -> Failure!i32 {
         let project: []u8 = q.project
         let file: []u8 = q.file
         let value = view(text)[0..size]
-        let normalized = Query { pointers: true, columns: 0, field, kind: json.Kind.String,
+        let normalized = Query { limit: q.limit, pointers: true, columns: 0, field, kind: json.Kind.String,
             quoted: false, value, project, file }
         return try execute(mut host, normalized, mut heap)
     }
@@ -473,4 +491,36 @@ test "scalar filters require one complete JSON scalar and valid pointers" {
     invalid("--scalar\x00/k\x00{}\x00/id\x00-\x00")
     invalid("--scalar\x00/k\x0001\x00/id\x00-\x00")
     invalid("--scalar\x00/k\x00null\x00/~2\x00-\x00")
+}
+
+test "a limit stops before the next record or refill" {
+    let q = try query("--limit\x0001\x00k\x00x\x00v\x00")
+    mut input = Records { at: 0 }
+    mut heap = system_allocator()
+    mut reader = try lines.reader(mut heap, 16)
+    mut decoded = [16]u8 { repeat 0 }
+    mut values = [2]u8 { repeat 0 }
+    mut messages = [1]u8 { repeat 0 }
+    mut output = io_sink.Memory { out: values[0..], used: 0 }
+    mut errors = io_sink.Memory { out: messages[0..], used: 0 }
+    let counts = try scan(mut input, mut output, mut errors, q, mut reader, mut decoded)
+    assert_equal(output.out[0..output.used], view("7\n"))
+    assert_equal(errors.used, 0)
+    assert_equal(input.at, 16)
+    assert_equal(counts.lines, 1)
+    assert_equal(counts.matched, 1)
+    assert_equal(counts.emitted, 1)
+}
+
+test "limit keeps literal fields and accepts only positive decimal u64 counts" {
+    let literal = try query("--limit\x00yes\x00v\x00-\x00")
+    assert_equal(literal.field, view("--limit"))
+    assert_equal(literal.limit, 0)
+    let q = try query("--limit\x0018446744073709551615\x00--project\x00/k\x00x\x00-\x00/id\x00")
+    assert_equal(q.limit, 18446744073709551615)
+    assert_equal(q.columns, 1)
+    invalid("--limit\x00\x00k\x00x\x00v\x00")
+    invalid("--limit\x000\x00k\x00x\x00v\x00")
+    invalid("--limit\x00+1\x00k\x00x\x00v\x00")
+    invalid("--limit\x0018446744073709551616\x00k\x00x\x00v\x00")
 }

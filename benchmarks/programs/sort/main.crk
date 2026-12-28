@@ -113,3 +113,21 @@ fn main(host: Host) -> Error!i32 {
     }
     return 0
 }
+
+test "decimal pieces allow a final unterminated digit and reject blank or overlong pieces" {
+    mut heap = system_allocator()
+    mut values = try buffer(u32, mut heap, 5)
+    try parse("0\n9\n0000000007\n4294967295\n1", mut values)
+    assert_equal(values[0], 0)
+    assert_equal(values[1], 9)
+    assert_equal(values[2], 7)
+    assert_equal(values[3], 4294967295)
+    assert_equal(values[4], 1)
+    for line in [7]str { "\n", "1\n\n", "/\n", "0:", "1\r\n", "00000000000", "4294967296\n" } {
+        parse(view(line), mut values) catch |why| {
+            assert_equal(error_name(why), "Error.Failed")
+            continue
+        }
+        assert(false)
+    }
+}

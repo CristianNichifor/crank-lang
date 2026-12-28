@@ -98,7 +98,7 @@ def publish(registry, version, license_id):
     return 0
 
 
-def add_registry(name, registry, constraint, *, update=False, preview=False):
+def add_registry(name, registry, constraint, *, update=False, preview=False, diff=False):
     if not constraint:
         raise ValueError("--registry requires --version")
     if preview:
@@ -157,7 +157,7 @@ def add_registry(name, registry, constraint, *, update=False, preview=False):
             raise ValueError(f"registry metadata or digest mismatch for {name} {version}")
 
     if preview:
-        return preview_snapshot(name, "registry", origin, update, snapshot)
+        return preview_snapshot(name, "registry", origin, update, snapshot, diff=diff)
     result = install_snapshot(name, "registry", origin, update, snapshot)
     print(origin)
     return result

@@ -3,6 +3,7 @@
 from contextlib import closing
 import csv
 import io
+import json
 from pathlib import Path
 import random
 import shutil
@@ -44,6 +45,34 @@ def crank(*args):
     return subprocess.run(
         [sys.executable, ROOT / "crank", *args], cwd=ROOT, capture_output=True, timeout=300
     )
+
+
+class StatementOwnershipTests(unittest.TestCase):
+    def test_returned_statement_cannot_outlive_its_database(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = root / "applications/sqlite_store"
+            project.mkdir(parents=True)
+            for name in ("crank.toml", "crank.lock"):
+                shutil.copyfile(SQLITE / name, project / name)
+            for package in ("libraries/sqlite", "applications/store_cli"):
+                shutil.copytree(ROOT / package, root / package)
+            source = project / "main.crk"
+            source.write_text('''import "sqlite:api"
+
+fn escape() -> api.Error!api.Statement {
+    mut heap = system_allocator()
+    let db = try api.open(mut heap, ":memory:", true)
+    return api.prepare(db, "SELECT ?1")
+}
+
+fn main() {}
+''', encoding="utf-8")
+            checked = crank("check", source, "--strict-unsafe", "--target", "native", "--json")
+            self.assertEqual(checked.returncode, 1, checked.stderr)
+            issues = json.loads(checked.stdout)["issues"]
+            self.assertEqual([(issue["code"], issue["line"]) for issue in issues], [("E713", 6)])
+            self.assertEqual(issues[0]["notes"][0]["line"], 5)
 
 
 @unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "needs clang and node")

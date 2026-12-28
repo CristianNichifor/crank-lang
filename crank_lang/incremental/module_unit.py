@@ -108,7 +108,6 @@ class CheckedModule(PlainData):
         self.nodes = {node.value: node for node in program.children if node.kind in DECLARATIONS and node.attrs.get("module_id") == unit.number}
         # No module imports the entry. The checker writes into the nodes, so the forms are made before it runs.
         if unit.number: self._declare(unit)
-        if unit.store.keep_lowered: program.attrs["first_closure"] = (unit.number + 1) << 32  # program_join.py
         with unit.own_passes(program):
             unit.stage = "check"
             checker, diagnostics = unit.check(program)

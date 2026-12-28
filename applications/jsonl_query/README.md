@@ -35,6 +35,23 @@ emits nothing. The projected value keeps its original spelling, including
 quotes around strings. An absent filter field or a filter field of any other
 JSON type never matches. Use `--help` for the command syntax.
 
+## Stop after the first results
+
+Prefix any query with `--limit N` to stop after writing N complete rows.
+Use a positive decimal integer up to 18446744073709551615, without a sign.
+With only three or four arguments, `--limit` stays a literal filter field.
+
+```sh
+printf '%s\n' '{"kind":"ok"}' '{"kind":"ok","id":7}' '{"kind":"ok","id":9}' |
+    outputs/jsonl_query/program --limit 1 kind ok id
+```
+
+This prints `7` and reports `lines=2 matched=2 emitted=1 errors=0`.
+A missing projection consumes no output slot. In `--project` mode one
+array counts as one row. The reader can buffer bytes from later records,
+but the query stops parsing and requesting input as soon as the last row
+is written. Errors before that point still affect the exit status.
+
 ## Select nested values
 
 Use `jsonl_query --pointer FILTER_POINTER STRING_VALUE OUTPUT_POINTER FILE|-`
@@ -124,7 +141,7 @@ consumer can delay the next read.
 
 Exit status is 0 for a clean stream, 1 if any records were invalid, or 2 for
 a usage or I/O error. Results already written to stdout can be used after a
-record error. The summary is printed after normal EOF. A failed result or
+record error. The summary is printed at EOF or when the output limit is reached. A failed result or
 diagnostic write stops the scan immediately. A failure writing the summary
 also gives status 2. Earlier output may already have reached the consumer.
 

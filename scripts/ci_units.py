@@ -17,11 +17,13 @@ ASSUMED_SECONDS = 1.5
 # stale_times speaks up when this share of the time is in other modules than the file says. On eight runs, times of
 # the other seven were off by 0.09 to 0.13, and a table that had gone stale by 0.16 to 0.19.
 STALE_SHARE = 0.15
-# These classes compile one or more programs in setUpClass. Keep their tests
-# together so each architecture pays that cost once. The combined time still
-# counts toward shard placement. See the #428 and #429 receipts in the CI guide.
+# Keep each expensive setUpClass or cached corpus plan in one process per
+# architecture. The combined time still counts toward shard placement.
+# See the fixture receipts in the CI guide.
 SHARED_FIXTURES = frozenset({
+    'test_ci_sharding.CorpusShardInventoryTests',
     'test_config_check.ConfigCheckTests',
+    'test_config_hashed.HashedConfigTests',
     'test_doc_site.DocSiteTests',
     'test_gzip_tool.GzipToolTests',
     'test_http_service.ServiceTests',

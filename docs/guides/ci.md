@@ -30,6 +30,13 @@ behind them.
   six executables. [PR #429](https://github.com/CristianNichifor/crank-lang/actions/runs/52336275497)
   ran that fixture on one shard. Each of the other eight classes now grouped
   this way previously ran on four to eighteen shards per architecture.
+  In [PR #440](https://github.com/CristianNichifor/crank-lang/actions/runs/52392968131),
+  three unit tests built the same corpus plans in three processes. Grouping
+  them shares the cached test names and plans while still compiling shard
+  zero again to verify repeatability. The initial combined estimate is 71
+  seconds after removing two repeated planning costs (43 and 61 seconds).
+  The hashed configuration class also builds its two native programs once
+  per architecture instead of once on each of six shards.
   Every job and the aggregate compute the same division from the same checkout,
   and stale or missing times make shards uneven, never incomplete.
   Receipts retain raw test IDs plus global occurrence IDs, so duplicate unittest
@@ -338,7 +345,18 @@ The stages request 10,000, 50,000, 100,000, 250,000, 500,000 and
 open and checks a tagged echo from every peer in bounded batches.
 At the highest admitted stage, the driver keeps those same sockets
 open for 60 seconds and repeats the full check with distinct tags.
-Confirm the held reply and descriptor counts as well as clean shutdown.
+At one million clients, three waves then replace 10,000 clients each.
+They use disjoint client positions spaced 100 apart, including the first
+and last. Each wave checks 1,024 surviving neighbors and exactly 990,006
+server descriptors before refilling. It rechecks resource headroom,
+reconnects from the original source addresses, then verifies a new tagged
+reply from every client and exactly 1,000,006 server descriptors.
+
+Check the final stage's `hold` and `churn` entries and clean shutdown.
+For a passed million-client stage, `replaced` must be 30,000.
+`release_check_ms` includes the resets, neighbor probe and descriptor check.
+`reconnect_ms` covers the new clients only. Each wave's `echo_ms` covers
+all one million clients after refill.
 
 Compare host memory and socket samples before launch, after connecting,
 after each echo sweep and after shutdown. The kernel counters include

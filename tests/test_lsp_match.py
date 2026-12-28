@@ -25,9 +25,10 @@ class MatchActions(unittest.TestCase):
         analysis = self.server.analysis(path)
         return [self.server._diagnostic(analysis.line_index(path), d) for d in analysis.grouped[path]]
 
-    def actions(self, diagnostics, only=None):
+    def actions(self, diagnostics, only=None, selection=None):
         return self.server.handle({"method": "textDocument/codeAction", "params": {
-            "textDocument": {"uri": self.entry.as_uri()}, "context": {"diagnostics": diagnostics, "only": only}}})
+            "textDocument": {"uri": self.entry.as_uri()}, "range": selection,
+            "context": {"diagnostics": diagnostics, "only": only}}})
 
     def apply(self):
         diagnostics = self.diagnostics()
@@ -139,3 +140,58 @@ class MatchActions(unittest.TestCase):
         diagnostics = self.diagnostics()
         self.assertIn("E192", [d["code"] for d in diagnostics])
         self.assertEqual(self.actions(diagnostics), [])
+
+    def test_text_operand_borrows_a_named_place_in_the_open_document(self):
+        for declarations, parameter, place, call in (
+                ("", "b: [2]u8", "b", "view"),
+                ("", "b: ref Buffer(u8)", "b", "view"),
+                ("type Row { name: Buffer(u8) }\n", "r: ref Row", "r.name", "view"),
+                ('import "core:text" as words\n', "t: ref words.Text", "t", "words.as_bytes")):
+            with self.subTest(parameter=parameter):
+                source = declarations + f'fn f({parameter}) {{ print("🌐") match {place} {{ "ok" {{}} _ {{}} }} }}\r\n'
+                self.open(self.entry, source)
+                diagnostic, = self.diagnostics()
+                self.assertEqual(diagnostic["code"], "E704")
+                action, = self.actions([diagnostic], selection=diagnostic["range"])
+                self.assertEqual(action["title"], f"Match bytes with {call}")
+                self.assertFalse(action.get("isPreferred"))
+                self.assertEqual(action["diagnostics"], [diagnostic])
+                uri = self.entry.as_uri()
+                edit, = action["edit"]["changes"][uri]
+                expected = source.replace(f"match {place}", f"match {call}({place})")
+                self.assertEqual(self.server.documents[str(self.entry)], source)
+                self.server.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": uri}, "contentChanges": [{"range": edit["range"], "text": edit["newText"]}]}})
+                self.assertEqual(self.server.documents[str(self.entry)], expected)
+                self.assertEqual(self.diagnostics(), [])
+                self.assertEqual(self.actions([diagnostic]), [])
+
+    def test_text_operand_refuses_ambiguous_stale_or_unverified_edits(self):
+        from unittest.mock import patch
+
+        for source in ('fn f(b: Buffer(u8)) { match move b { "ok" {} _ {} } }',
+                       'fn f(x: f64) { match x { 1 {} _ {} } }',
+                       'fn f(b: [2]u8) { match b { "ok" {} _ {} } match b { "x" {} _ {} } }'):
+            with self.subTest(source=source):
+                self.open(self.entry, source)
+                diagnostics = self.diagnostics()
+                self.assertIn("E704", [d["code"] for d in diagnostics])
+                with patch.object(self.server, "analyse_overlay") as check:
+                    self.assertEqual(self.actions(diagnostics), [])
+                    check.assert_not_called()
+
+        self.open(self.entry, 'fn f(b: [2]u8) { match b { "ok" {} _ {} } }')
+        diagnostic, = self.diagnostics()
+        with patch.object(self.server, "analyse_overlay", return_value=None) as check:
+            point = {"line": 0, "character": 0}
+            self.assertEqual(self.actions([diagnostic], selection={"start": point, "end": point}), [])
+            self.assertEqual(self.actions([{**diagnostic, "message": "stale"}]), [])
+            check.assert_not_called()
+            self.assertEqual(self.actions([diagnostic]), [])
+            check.assert_called_once()
+
+    def test_text_operand_rechecks_the_previously_unchecked_arms(self):
+        self.open(self.entry, 'fn f(b: [2]u8) { match b { "ok" { print(unknown) } _ {} } }')
+        diagnostic, = self.diagnostics()
+        self.assertEqual(diagnostic["code"], "E704")
+        self.assertEqual(self.actions([diagnostic]), [])

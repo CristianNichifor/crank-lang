@@ -5,6 +5,7 @@
    call returns. Readiness is dependable for a pipe with a single reader;
    a regular-file read may still block after poll and cannot be interrupted
    by this adapter. A deadline alone needs no wake descriptor. */
+#ifndef UNI_CANCEL_FILE_READ_SUPPORTED
 #if (defined(__linux__) || defined(__APPLE__)) && !defined(__wasm__) && !defined(_WIN32)
 #define UNI_CANCEL_FILE_READ_SUPPORTED 1
 #include <errno.h>
@@ -210,6 +211,34 @@ static inline int uni_cancel_file_read(const uni_cancel_read_wake *wake, int fil
     return uni_cancel_file_read_until(wake, file, into, capacity, NULL);
 }
 
+#ifdef UNI_TOKEN_FIFO_READ
+/* fs.read_cancellable can carry its own live monotonic deadline without
+   --file-read-deadlines. Only a FIFO needs a readiness wait. Leave test
+   clocks, empty reads and ordinary files on the original input path. */
+#undef uni_file_read_cancel
+static inline int uni_file_read_cancel(uni_i32 file, uni_u8 *data, uni_u64 capacity, uni_i64 cancel) {
+    if (!capacity || cancel < 5 || !(cancel & 1))
+        return uni_file_read_some(file, data, capacity);
+    uni_i64 limit = cancel / 2 - 2;
+    struct timespec deadline = {(time_t)(limit / 1000000000), (long)(limit % 1000000000)};
+    if ((uni_i64)deadline.tv_sec != limit / 1000000000) return -1;
+    struct stat status;
+    while (fstat(file, &status) < 0) {
+        if (errno != EINTR) return -1;
+        int stopped = uni_cancel_read_check(NULL, &deadline);
+        if (stopped) return stopped == UNI_CANCEL_READ_DEADLINE ? -2 : -1;
+    }
+    if (!S_ISFIFO(status.st_mode)) return uni_file_read_some(file, data, capacity);
+    int got = uni_cancel_file_read_until(NULL, file, data,
+        capacity > 0x40000000u ? 0x40000000u : (uint32_t)capacity, &deadline);
+    /* The private adapter and host_file_read_cancel use different status codes. */
+    if (got == UNI_CANCEL_READ_DEADLINE) return -2;
+    if (got == UNI_CANCEL_READ_CANCELLED) return -3;
+    return got;
+}
+#endif
+
 #else
 #define UNI_CANCEL_FILE_READ_SUPPORTED 0
 #endif
+#endif /* UNI_CANCEL_FILE_READ_SUPPORTED */

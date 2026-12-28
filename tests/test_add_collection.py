@@ -56,6 +56,7 @@ class AddCollectionTests(unittest.TestCase):
         plan = self.preview(*args)
         self.assertEqual(plan["status"], "changed")
         self.assertIsNone(plan["lock"]["before"])
+        self.assertNotIn("diff", plan)
         self.assertIsNone(plan["previous_tree"])
         self.assertEqual(plan["manifest"]["before"], bytes_digest(before))
         change, = plan["changes"]
@@ -72,6 +73,27 @@ class AddCollectionTests(unittest.TestCase):
         self.assertEqual(repeat["previous_tree"], plan["tree"])
         self.assertFalse(repeat["lock"]["changed"])
         self.assertFalse(repeat["manifest"]["changed"])
+
+    def test_diff_describes_both_edits_and_preserves_line_endings(self):
+        before = self.config.read_bytes()
+        args = ("--path", "../../my library", "--diff")
+        self.assertIn("--diff requires --dry-run", self.cli("add", "math", *args, fail=True))
+        patch = self.preview(*args, "--dry-run")["diff"]
+        self.assertIn("--- a/crank.toml\n+++ b/crank.toml\n", patch)
+        self.assertIn('-name = "hello"\n\\ No newline at end of file\n+name = "hello"\r\n', patch)
+        self.assertIn('+"math" = "../my library"\r\n', patch)
+        self.assertIn("--- /dev/null\n+++ b/crank.lock\n", patch)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse(self.lock.exists())
+        self.add()
+        added = patch.split("+++ b/crank.lock\n")[1].split("\n", 1)[1]
+        self.assertEqual("".join(line[1:] for line in added.splitlines(True)).encode(), self.lock.read_bytes())
+        self.assertEqual(self.preview(*args, "--dry-run")["diff"], "")
+        self.lib.write_bytes(self.lib.read_bytes() + b"\n")
+        output = self.cli("add", "math", *args, "--dry-run", "--update")
+        self.assertIn("--- a/crank.lock\n+++ b/crank.lock", output)
+        self.assertNotIn("+++ b/crank.toml", output)
+        self.assertIn('+  ["numbers.crk", "' + bytes_digest(self.lib.read_bytes()), output)
 
     def test_preview_update_preserves_every_pin(self):
         (self.dep / "removed.crk").touch()

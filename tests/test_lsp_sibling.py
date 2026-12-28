@@ -63,6 +63,38 @@ class SiblingTests(unittest.TestCase):
         self.assertEqual(self.sibling.turn, 1)
         self.verify(text)
 
+    def test_edited_entry_checks_only_itself_and_keeps_private_dependency_cursors(self):
+        text = "\n" + self.worker.read_text()
+        self.change(text)
+        edited = self.server.stores.held[str(self.worker)][0]
+        self.assertEqual(edited.rechecked, [str(self.worker)])
+        self.assertEqual(edited.files[0], self.worker)
+        self.assertEqual(self.sibling.files[0], self.checks)
+        self.assertEqual(edited.numbers[self.helper], self.sibling.numbers[self.helper])
+        self.assertNotIn(self.checks, edited.modules)
+        self.assertIsNone(edited.captured)
+        self.assertIsNot(edited.modules[self.helper], self.sibling.modules[self.helper])
+        self.assertIsNot(edited.modules[self.helper].placed, self.sibling.modules[self.helper].placed)
+        self.assertIs(edited.index.sound[str(self.helper)].module, edited.modules[self.helper])
+        self.assertEqual(len(self.server.reference_stores.held), 1)
+        self.verify(text)
+
+    def test_edited_entry_rechecks_a_dependency_imported_under_another_name(self):
+        text = "import helper.{number}\npub fn value() -> i32 { return number() }\n"
+        self.change(text)
+        edited = self.server.stores.held[str(self.worker)][0]
+        self.assertIn(str(self.helper), edited.rechecked)
+        self.verify(text)
+
+    def test_edited_entry_can_import_the_previous_root_after_removing_the_old_edge(self):
+        self.checks.write_text("pub fn other() -> i32 { return 9 }\n")
+        text = 'import "project:checks"\npub fn value() -> i32 { return checks.other() }\n'
+        self.change(text)
+        edited = self.server.stores.held[str(self.worker)][0]
+        self.assertIn(str(self.checks), edited.rechecked)
+        self.assertNotIn(self.helper, edited.modules)
+        self.verify(text)
+
     def test_unannounced_disk_change_is_observed_and_repaired(self):
         original = self.helper.read_text()
         self.helper.write_text("pub fn number() -> bool { return true }\n")

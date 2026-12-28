@@ -220,8 +220,8 @@ class ReferenceStore(_CaptureStore):
     """Unopened importers need an index on every references request."""
 
 
-class FirstEditStore(_CaptureStore):
-    """Observe only a navigated importer's first check. Later edits stay lazy."""
+class SiblingStore(BufferStore):
+    """Start an entry with dependencies already checked in the navigated graph."""
 
     def __init__(self, entry, buffers, *, sibling=None):
         super().__init__(entry, buffers)
@@ -230,7 +230,7 @@ class FirstEditStore(_CaptureStore):
     def _start(self):
         sibling, self.sibling = self.sibling, None
         if (sibling is None or not sibling.modules_checked or len(sibling.modules) < 2
-                or self.entry.parent != sibling.entry.parent or self.entry in sibling.numbers
+                or self.entry.parent != sibling.entry.parent or self.entry == sibling.entry
                 or len(sibling.files) != len(sibling.modules)):
             return super()._start()
 
@@ -238,7 +238,18 @@ class FirstEditStore(_CaptureStore):
         # and share the read-only interface trees, never the entry result.
         # Each store advances its own dependency and index cursors.
         paths = sibling.files[1:]
-        modules = {path: copy(sibling.modules[path]) for path in paths}
+        shared = paths
+        promoted = sibling.numbers.get(self.entry)
+        if promoted is not None:
+            # The edited file was an import in the other graph. Check it
+            # anew as entry zero (including tests). Reserve its old number
+            # for the former entry. Only modules strictly below it keep
+            # their identity, so none can refer to either exchanged slot.
+            shared = sibling.modules[self.entry].reach
+            if not shared:
+                return super()._start()
+            paths[promoted - 1] = sibling.entry
+        modules = {path: copy(sibling.modules[path]) for path in shared}
         sound = {}
         for path, module in modules.items():
             if any(sibling.modules.get(dep) is not used or dep not in modules
@@ -247,6 +258,8 @@ class FirstEditStore(_CaptureStore):
             module.used = {dep: modules[dep] for dep in module.used}
             module.placed, module._digests, module._declarations = {}, {}, {}
             module.files = [str(self.entry), *module.files[1:]]
+            if promoted is not None and promoted < len(module.files):
+                module.files[promoted] = str(sibling.entry)
             if sibling.index is not None:
                 part = sibling.index.sound.get(str(path))
                 if part is not None and part.module is sibling.modules[path]:
@@ -255,19 +268,30 @@ class FirstEditStore(_CaptureStore):
         self.files.extend(paths)
         self.numbers.update({path: number for number, path in enumerate(paths, 1)})
         self.modules = modules
-        self.tasks = sibling.tasks.intersection(paths)
-        self.checked_names = sibling.checked_names
+        self.tasks = sibling.tasks.intersection(shared)
+        if promoted is None:
+            self.checked_names = sibling.checked_names
         self.keeps_calls = sibling.keeps_calls
         # Read all inputs, resolve imports and check pins as on every edit.
         # ModuleStore discards modules on renamed identities, then checks
         # source, target and transitive dependencies before each reuse.
         super()._start()
+        # Promotion changes the names of the exchanged slots. Check every
+        # retained dependency against its previous name before using it.
         if self.permissions != sibling.permissions or self.named != sibling.named:
             self.modules.clear()
+        elif promoted is not None:
+            previous = sibling.names()
+            if any(self.checked_names[self.numbers[path]] != previous[self.numbers[path]] for path in shared):
+                self.modules.clear()
         if self.modules and sound:
             self.index = IndexStore()
             self.index.sound = sound
             self.index.texts = sibling.index.texts
+
+
+class FirstEditStore(SiblingStore, _CaptureStore):
+    """Observe only a navigated importer's first check. Later edits stay lazy."""
 
     def check_resident(self):
         if self.turn:

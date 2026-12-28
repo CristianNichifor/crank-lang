@@ -89,6 +89,15 @@ class RegistryPreviewTests(unittest.TestCase):
         self.store.rename(self.root / "offline")
         self.assertEqual(self.preview()["cache"], "reuse")
 
+    def test_origin_only_change_is_visible_in_the_diff(self):
+        self.apply_plan(self.preview())
+        self.publish("1.1.0")
+        plan = self.preview("--update", "--diff")
+        self.assertEqual(plan["changes"], [])
+        self.assertIn('-origin = "registry+1.0.0#MIT"', plan["diff"])
+        self.assertIn('+origin = "registry+1.1.0#MIT"', plan["diff"])
+        self.assertNotIn("+++ b/crank.toml", plan["diff"])
+
     def test_restore_checks_metadata_and_locked_tree_without_creating_cache(self):
         self.apply_plan(self.preview())
         shutil.rmtree(self.cache.parent)

@@ -125,6 +125,24 @@ static void errors(const char *path) {
     CHECK(released == before + 1);
     CHECK(sqlite3_finalize(stmt) == SQLITE_OK && released == before + 2);
 
+    /* Mirror sqlite.api.reset. A failed reset still needs a clear before reuse. */
+    execute(db, "CREATE TEMP TABLE copies(value BLOB UNIQUE)", SQLITE_DONE);
+    execute(db, "INSERT INTO copies VALUES(x'61')", SQLITE_DONE);
+    stmt = prepare(db, "INSERT INTO copies VALUES(?1)");
+    before = released;
+    CHECK(bind_blob(stmt, 1, "b", 1) == SQLITE_OK);
+    CHECK(bind_blob(stmt, 1, "a", 1) == SQLITE_OK && released == before + 1);
+    CHECK(sqlite3_step(stmt) == SQLITE_CONSTRAINT);
+    CHECK(sqlite3_reset(stmt) == SQLITE_CONSTRAINT && released == before + 1);
+    CHECK(sqlite3_clear_bindings(stmt) == SQLITE_OK && released == before + 2);
+    CHECK(sqlite3_step(stmt) == SQLITE_DONE);
+    CHECK(sqlite3_reset(stmt) == SQLITE_OK);
+    CHECK(bind_blob(stmt, 1, "", 0) == SQLITE_OK);
+    CHECK(sqlite3_step(stmt) == SQLITE_DONE);
+    CHECK(sqlite3_finalize(stmt) == SQLITE_OK && released == before + 3);
+    number(db, "SELECT count(*) FROM copies WHERE value IS NULL", 1);
+    number(db, "SELECT count(*) FROM copies WHERE value=x''", 1);
+
     CHECK(sqlite3_open_v2(path, &reader, SQLITE_OPEN_READONLY | NOFOLLOW_BIT, NULL) == SQLITE_OK);
     execute(reader, "DELETE FROM entries", SQLITE_READONLY);
     execute(reader, "BEGIN", SQLITE_DONE);

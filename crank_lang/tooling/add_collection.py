@@ -73,6 +73,20 @@ class _Edit:
     def changed(self):
         return self.before != self.after
 
+    def diff(self):
+        """Show project edits based on the exact bytes that passed validation."""
+        from difflib import unified_diff
+        from io import StringIO
+
+        def lines(raw):
+            return StringIO((raw or b"").decode("utf-8")).readlines()
+
+        if not self.changed:
+            return ""
+        before = "/dev/null" if self.before is None else f"a/{self.path.name}"
+        patch = unified_diff(lines(self.before), lines(self.after), before, f"b/{self.path.name}")
+        return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in patch)
+
     def report(self):
         return {"path": str(self.path), "changed": self.changed,
                 "before": lockfile.bytes_digest(self.before) if self.before is not None else None,
@@ -171,20 +185,23 @@ def add_command(name, path, *, update=False, origin=None):
     return 0
 
 
-def _preview(name, path, update):
-    return _preview_report(*_prepare_add(name, path, update, None))
+def _preview(name, path, update, *, diff=False):
+    return _preview_report(*_prepare_add(name, path, update, None), diff=diff)
 
 
-def _preview_report(manifest, lock, old, pin):
+def _preview_report(manifest, lock, old, pin, *, diff=False):
     changes = []
     for field, kind in (("files", "source"), ("inputs", "c_input")):
         before, after = old[field] if old else {}, pin[field]
         for key in sorted(before.keys() | after.keys()):
             if before.get(key) != after.get(key):
                 changes.append({"kind": kind, "path": key, "before": before.get(key), "after": after.get(key)})
-    return {"status": "changed" if manifest.changed or lock.changed else "current",
-            "manifest": manifest.report(), "lock": lock.report(), "changes": changes,
-            "previous_tree": old["tree"] if old else None, "tree": pin["tree"]}
+    report = {"status": "changed" if manifest.changed or lock.changed else "current",
+              "manifest": manifest.report(), "lock": lock.report(), "changes": changes,
+              "previous_tree": old["tree"] if old else None, "tree": pin["tree"]}
+    if diff:
+        report["diff"] = manifest.diff() + lock.diff()
+    return report
 
 
 def preview_command(args):
@@ -194,17 +211,19 @@ def preview_command(args):
     result = dict(schema="crank.add.preview", schema_version=1, name=args.name, ok=False,
                   status="error", diagnostics=[])
     try:
+        diff = getattr(args, "diff", False)
+        if diff and not args.dry_run: raise ValueError("--diff requires --dry-run")
         if not args.dry_run: raise ValueError("--json requires --dry-run")
         if args.rev is not None and args.git is None: raise ValueError("--rev requires --git")
         if args.version is not None and args.registry is None: raise ValueError("--version requires --registry")
         if args.git is not None:
             from crank_lang.tooling.git_collection import add_git
-            report = add_git(args.name, args.git, args.rev, update=args.update, preview=True)
+            report = add_git(args.name, args.git, args.rev, update=args.update, preview=True, diff=diff)
         elif args.registry is not None:
             from crank_lang.tooling.registry import add_registry
-            report = add_registry(args.name, args.registry, args.version, update=args.update, preview=True)
+            report = add_registry(args.name, args.registry, args.version, update=args.update, preview=True, diff=diff)
         else:
-            report = _preview(args.name, args.path, args.update)
+            report = _preview(args.name, args.path, args.update, diff=diff)
         result.update(report, ok=True)
     except Fault as error:
         result["diagnostics"] = [f"error[{d.code}]: {d.message}" for d in error.diagnostics]
@@ -225,6 +244,9 @@ def preview_command(args):
         for change in result["changes"]:
             action = "add" if change["before"] is None else "remove" if change["after"] is None else "update"
             print(lockfile.plain(f"  {action} {change['path']}"))
+        if result.get("diff"):
+            for line in result["diff"].removesuffix("\n").split("\n"):
+                print(lockfile.plain(line.removesuffix("\r")))
     return 0 if result["ok"] else 1
 
 
@@ -274,7 +296,7 @@ def _snapshot_target(name, kind, origin, update):
     return root, pin, action
 
 
-def preview_snapshot(name, kind, origin, update, snapshot):
+def preview_snapshot(name, kind, origin, update, snapshot, *, diff=False):
     """Reuse a verified cache or inspect a temporary source tree without replacing it."""
     root, pin, action = _snapshot_target(name, kind, origin, update)
     if action == "reuse":
@@ -293,7 +315,7 @@ def preview_snapshot(name, kind, origin, update, snapshot):
             if action == "restore":
                 _check_cache(stage, pin)
             plan = _prepare_add(name, str(root), update, origin, stage=stage)
-    report = _preview_report(*plan)
+    report = _preview_report(*plan, diff=diff)
     report.update(cache=action, origin=origin, previous_origin=pin["origin"] if pin else None)
     if action != "reuse":
         report["status"] = "changed"

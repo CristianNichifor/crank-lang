@@ -112,9 +112,12 @@ One sequential task uses a single deadline from after both opens through
 the last block. It fills the left buffer before the right one. The
 [shared reader](blocks.crk) checks the token before every read, including
 retries after short reads. The task checks again before comparing each
-pair of buffers. A deadline reached during a blocking call can only be
-observed when control returns. Opening and closing files can also block
-outside this budget.
+pair of buffers. On native Linux, `fs.read_cancellable` also limits the
+wait for input on an open FIFO with an exclusive reader. An idle writer
+can stay connected while the comparison times out. This wait leaves the
+descriptor flags unchanged. A competing reader can take ready bytes before
+the read, and a regular file read can still block past the deadline.
+Opening and closing files can also block outside this budget.
 
 Only compared bytes count toward the verified prefix. For example, if
 the first 8192 bytes matched and the next right read expires, both file

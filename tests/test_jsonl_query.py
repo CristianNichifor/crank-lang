@@ -45,6 +45,42 @@ class JsonlQueryTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"[1, false]\nnull\n")
         self.assertEqual(result.stderr, b"lines=4 matched=3 emitted=2 errors=0\n")
 
+    def test_limit_counts_complete_rows_and_stops_before_later_errors(self):
+        wire = (b'{"k":"skip","v":1}\n{"k":"x"}\n{"k":"x","v":null}\n'
+                b'{"k":"x","v":1.20e+03}\ninvalid\n')
+        path = self.folder / "bounded query.jsonl"
+        path.write_bytes(wire)
+        for args in (("k", "x", "v"), ("--pointer", "/k", "x", "/v", "-"),
+                     ("--scalar", "/k", r'"\u0078"', "/v", path),
+                     ("--project", "/k", "x", "-", *(["/v"] * 16))):
+            with self.subTest(args=args):
+                result = self.invoke("--limit", "02", *args, data=b"ignored" if path in args else wire)
+                rows = [b"null", b"1.20e+03"]
+                if args[0] == "--project":
+                    rows = [b"[" + b",".join([value] * 16) + b"]" for value in rows]
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b"\n".join(rows) + b"\n", b"lines=4 matched=3 emitted=2 errors=0\n"))
+
+    def test_limit_preserves_earlier_errors_and_normal_eof(self):
+        result = self.invoke("--limit", "1", "k", "x", "v", data=b'?\n{"k":"x","v":7}\n?\n')
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (1, b"7\n", b"jsonl_query: line 1: invalid JSON syntax\n"
+                                     b"lines=2 matched=1 emitted=1 errors=1\n"))
+        result = self.invoke("--limit", "2", "k", "x", "v", data=b'{"k":"x","v":7}')
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"7\n", b"lines=1 matched=1 emitted=1 errors=0\n"))
+
+    def test_limit_validation_precedes_file_open_and_keeps_literal_field(self):
+        self.assertIn(b"--limit N", self.invoke("--help").stdout)
+        for value in ("", "0", "00", "-1", "+1", "1.5", " 1", "1 ", "18446744073709551616"):
+            with self.subTest(value=value):
+                result = self.invoke("--limit", value, "k", "x", "v", "missing.jsonl")
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(b"usage: jsonl_query", result.stderr)
+        result = self.invoke("--limit", "x", "v", data=b'{"--limit":"x","v":7}')
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"7\n", b"lines=1 matched=1 emitted=1 errors=0\n"))
+
     def test_stream_across_buffer_refills_matches_decoded_json(self):
         records = [{"kind": "café" if index % 3 else "other",
                     "data": [index, {"message": "a\nb" * (index % 11)}]}

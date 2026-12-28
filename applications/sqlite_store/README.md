@@ -127,6 +127,16 @@ chosen by the user and supplies its own SQL with bound values.
 python3 -m unittest -v tests.test_sqlite_store
 ```
 
+A failed insert can leave a statement available for another operation.
+The [reset check](checks.crk) replaces a bound blob, tries a duplicate
+key and gets the same constraint error from both step and reset. The
+wrapper clears the bindings before reporting the reset error. The next
+insert on the same statement stores NULL, then binding an empty value
+stores a distinct zero-length blob. The [Windows SDK probe](../../tests/support/winsqlite3-probe.c)
+counts one release for each copy at replacement, clear and finalization.
+The compiler rejects returning a statement that borrows a local database
+with E713.
+
 The native checks require zero live statements after failed prepares, binds, and writes.
 They verify that every database close succeeds and that SQLite's live allocation count
 returns to its initialized baseline after each of 24 failed opens and open/failure/close
