@@ -7217,8 +7217,18 @@ class Checker(ViewTypes):
             elif parameter in sources and mapping[parameter] != value:
                 (first, first_type), first_value = sources[parameter]
                 show = lambda v: self.type_display(v) if isinstance(v, Ty) else str(v)
-                evidence = (f"Returns of callback {first}" if first == source[0] and arg.kind == "closure"
-                            else f"Arguments {first} and {source[0]}")
+                second = source[0]
+                if first == second and arg.kind == "closure":
+                    evidence = f"Returns of callback {first}"
+                elif first == second:
+                    subject = "The expected result" if first == "expected result" else f"Argument {first}"
+                    self.fail("E361", f"{subject} of {self.function_display(name)} requires conflicting values for comptime parameter {parameter}", arg,
+                              f"In {show(first_type)}, {parameter} would have to be both {show(first_value)} and {show(value)}.")
+                elif "expected result" in (first, second):
+                    argument = second if first == "expected result" else first
+                    evidence = f"Argument {argument} and the expected result"
+                else:
+                    evidence = f"Arguments {first} and {second}"
                 self.fail("E361", f"{evidence} of {self.function_display(name)} determine different values for comptime parameter {parameter}", arg,
                           f"{first}: {show(first_type)} gives {parameter} = {show(first_value)}; "
                           f"{source[0]}: {show(source[1])} gives {parameter} = {show(value)}.")
